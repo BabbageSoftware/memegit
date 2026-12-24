@@ -17,8 +17,9 @@
  * - the graph dropping the selected commit, no longer in the history (`afterDrop`, which the
  *   workspace calls with HEAD as the references just read give it): HEAD's commit on a
  *   clean, idle tree, else none. That status may be older than the drop (a `reset --soft`
- *   whose status has not arrived): the next status undoes the choice if it has files or an
- *   operation, unless the person has selected something meanwhile (`dropPick`).
+ *   whose status has not arrived): a status within `DROP_STATUS_MS` of the choice undoes it
+ *   if it has files or an operation, unless the person has selected something meanwhile
+ *   (`dropPick`).
  * For the last two HEAD is read again from the core when the moment comes, so a commit made
  * just before is never missed for a references read still on its way. One read at a time;
  * its answer moves the selection only if the tree is still clean and idle with nothing
@@ -54,14 +55,26 @@ type Options = {
   /** Selects one commit (or none), as a click on its row does. */
   select: (oid: string | null) => void;
   /**
-   * The commit the app chose after the graph dropped the selection (`afterDrop`), while it is
-   * still what is selected; null otherwise. The workspace sets it and forgets it on any other
-   * selection; the next status forgets it too, and if that status has files or an operation
-   * the selection goes to none, as if the drop had been decided on it.
+   * The commit the app chose after the graph dropped the selection (`afterDrop`) and when
+   * (`performance.now()`), while it is still what is selected; null otherwise. Shared and
+   * mutable: the workspace sets it and forgets it on any other selection, and this hook's
+   * status listener forgets it on the next status. That status, if it comes within
+   * `DROP_STATUS_MS` and has files or an operation, takes the selection to none, as if the
+   * drop had been decided on it; a later one leaves the selection alone.
    */
-  dropPick: { current: string | null };
+  dropPick: { current: DropPick | null };
   onError: (e: unknown) => void;
 };
+
+/** The app's own choice at a drop: the commit, and when it was chosen. */
+export type DropPick = { oid: string; at: number };
+
+/**
+ * How long after a drop a status still belongs to the outside change that caused it: a
+ * status read after an outside change answers well within this time, so files reported
+ * later are the person's own edits, which never move the selection.
+ */
+export const DROP_STATUS_MS = 5_000;
 
 // The status's facts for the row, as one number of bits: read, files (more than none), an operation.
 const READ = 1;
@@ -145,10 +158,11 @@ export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, sel
         setStatusFacts(next);
         // The moment is decided now, before the render: the facts it reads are the new ones.
         factsNow.current = { ...factsNow.current, statusRead: true, files: next & FILES ? 1 : 0, operation: (next & OPERATION) !== 0 };
-        // A commit chosen at a drop on a status older than it: this status decides again.
+        // A commit chosen at a drop on a status that may be older than it: this status, if
+        // it belongs to the same change, decides again.
         const pick = dropPick.current;
         dropPick.current = null;
-        if (pick !== null && (next & (FILES | OPERATION)) !== 0) selectNow.current(null);
+        if (pick !== null && performance.now() - pick.at <= DROP_STATUS_MS && (next & (FILES | OPERATION)) !== 0) selectNow.current(null);
         if (before === null) {
           if (!opened.has(repoId)) {
             opened.add(repoId);

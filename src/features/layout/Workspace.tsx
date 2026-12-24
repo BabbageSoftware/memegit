@@ -80,7 +80,7 @@ import { PriorityDialog } from "../priority/PriorityDialog";
 import { openCreatePull } from "../pulls/entry";
 import { RebaseDialog } from "../rebase/RebaseDialog";
 import { PreviewLine, WorkingRow } from "../working/WorkingRow";
-import { useWorkingRow } from "../working/useWorkingRow";
+import { useWorkingRow, type DropPick } from "../working/useWorkingRow";
 import { headOid, type CommitTarget, type DialogRequest, type Watch, type Workbench } from "../refs/actions";
 import { BranchDialog } from "../refs/BranchDialog";
 import { RefMenu, type RefTarget } from "../refs/RefMenu";
@@ -155,14 +155,15 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   // selected, and decided again when the references are next read (any other selection
   // change forgets it).
   const keptDrop = useRef<string | null>(null);
-  // The commit the app chose when the graph dropped the selection, while still selected by
-  // nobody else (`useWorkingRow`'s `dropPick`): the next status may take it back.
-  const dropPick = useRef<string | null>(null);
+  // The commit the app chose when the graph dropped the selection, and when, while still
+  // selected by nobody else (`useWorkingRow`'s `dropPick`): a status of the same change
+  // (within `DROP_STATUS_MS`) that has files takes it back.
+  const dropPick = useRef<DropPick | null>(null);
   /** The graph dropped the selection: HEAD's commit on a clean, idle tree, else none; marked as the app's choice. */
   const dropTo = (head: string | null) => {
     const pick = row.afterDrop(head);
     setSelectedOid(pick);
-    dropPick.current = pick;
+    dropPick.current = pick === null ? null : { oid: pick, at: performance.now() };
   };
   /** Selects one commit (or none); a run that commit does not anchor goes. */
   const setSelectedOid = (oid: string | null) => {

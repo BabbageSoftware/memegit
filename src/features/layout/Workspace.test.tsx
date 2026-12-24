@@ -2020,7 +2020,23 @@ describe("the working row steps aside (spec, Part 4)", () => {
       expect(screen.getByRole("complementary", { name: "Working changes" })).toBeTruthy();
     });
 
-    test("a reset that leaves the tree clean: graph, references, then the status: the new HEAD commit stays selected, once", async () => {
+    test("a reset that leaves the tree clean, then a file edited later than the window: the new HEAD commit stays selected, the row comes in", async () => {
+      const real = performance.now.bind(performance);
+      let later = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => real() + later);
+      await open();
+      await graphAnswers();
+      await refsAnswer();
+      expect(selected()).toBe(NEW_HEAD);
+      expect(rowButton()).toBeNull();
+      // The person edits a file well after the reset: their own change, not the reset's.
+      later = 5_001;
+      await statusNow(DIRTY);
+      expect(selected()).toBe(NEW_HEAD);
+      expect(rowButton()!.getAttribute("aria-label")).toBe("Working changes: 1 changed");
+    });
+
+    test("a reset that leaves the tree clean: graph, references, and a clean status the store does not send again: the new HEAD commit stays selected, once", async () => {
       await graphRefsThenStatus(CLEAN);
       expect(selected()).toBe(NEW_HEAD);
       expect(rowButton()).toBeNull();
