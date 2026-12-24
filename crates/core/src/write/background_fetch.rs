@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::prompt::PromptOperation;
+use crate::write::net::{NetRun, NetTarget, net_plan};
 use crate::write::remote_ops::{NO_PROGRAM_TRANSPORTS, remote_addresses};
 use crate::write::runner::{Prompts, epoch_ms};
 use crate::write::{CancelToken, GitCmd, RepoWriter, WriteTurn};
@@ -143,7 +144,16 @@ async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetc
 
     // Git's last lines, already redacted: the words of a fetch stopped at the limit.
     let heard = Arc::new(Mutex::new(VecDeque::<String>::new()));
-    let mut cmd = GitCmd::new(args.clone());
+    let mut cmd = net_plan(
+        turn.runner(),
+        Some(turn.repo().workdir()),
+        NetRun::Fetch,
+        NetTarget::Remote(&active),
+    )
+    .await
+    .apply(GitCmd::new(args));
+    // What Git runs, as its log line says.
+    let args = cmd.args.clone();
     cmd.prompts = Prompts::Refuse;
     cmd.remote_addresses = addresses;
     cmd.unlogged = true;

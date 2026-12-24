@@ -828,6 +828,7 @@ mod tests {
             );
             env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
             env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
+            env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
             for k in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
                 env.insert(k.into(), "T".into());
             }

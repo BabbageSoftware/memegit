@@ -2516,6 +2516,7 @@ pub(crate) mod tests {
             .args(["-c", "commit.gpgsign=false"])
             .args(args)
             .current_dir(dir)
+            .env("GIT_ALLOW_PROTOCOL", "file")
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "Test")

@@ -107,6 +107,9 @@ pub struct GitCmd {
     /// command whose output is not Git's own (a merge tool's) and must not be logged raw.
     /// [`GitOutput`] still holds what it printed.
     pub log_output_as: Option<String>,
+    /// Variables the command's environment does not have, whatever set them (see
+    /// [`NetPlan`](crate::write::net::NetPlan)). Empty by default.
+    pub env_remove: Vec<String>,
 }
 
 /// Who answers the credential prompts of one command.
@@ -144,6 +147,7 @@ impl GitCmd {
             unlogged: false,
             remote_addresses: Vec::new(),
             log_output_as: None,
+            env_remove: Vec::new(),
         }
     }
 }
@@ -295,6 +299,7 @@ impl GitRunner {
             unlogged,
             remote_addresses,
             log_output_as,
+            env_remove,
         } = cmd;
         let display = display_command(&args);
         let started_ms = epoch_ms();
@@ -357,9 +362,11 @@ impl GitRunner {
             .args(&args)
             .current_dir(cwd)
             .env_clear()
-            .envs(child_env(
-                &env, askpass, prompt_env, extra_env, hold_gc, config,
-            ))
+            .envs(
+                child_env(&env, askpass, prompt_env, extra_env, hold_gc, config)
+                    .into_iter()
+                    .filter(|(k, _)| !env_remove.contains(k)),
+            )
             .stdin(if stdin.is_some() {
                 Stdio::piped()
             } else {

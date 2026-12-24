@@ -52,6 +52,9 @@ impl Endpoints {
 pub(crate) enum Method {
     Post,
     Patch,
+    // Sent by nothing yet: a pull request's merge (`PUT …/pulls/N/merge`) will.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Put,
 }
 
 /// Why a request got no answer to read.
@@ -172,6 +175,7 @@ impl Endpoints {
         let request = match method {
             Method::Post => agent.post(url),
             Method::Patch => agent.patch(url),
+            Method::Put => agent.put(url),
         };
         let sent = request
             .header("Accept", "application/vnd.github+json")
@@ -217,4 +221,34 @@ fn read(
         headers,
         body,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::github::test_server::{Reply, TestServer};
+
+    #[test]
+    fn a_put_sends_its_json_body_with_the_token_and_reads_the_answer() {
+        let server = TestServer::start(vec![Reply::json(200, r#"{"merged":true}"#)]);
+        let endpoints = Endpoints::local(&server.base);
+        let token = Secret::new("gho_KNOWNtokenFORtests0123456789abcdef".into());
+        let url = format!("{}/repos/o/r/pulls/7/merge", endpoints.api);
+        let body = serde_json::json!({ "merge_method": "squash" });
+        let answer = endpoints
+            .send_json(Method::Put, &url, &token, &body, MAX_BODY)
+            .unwrap();
+        assert_eq!(answer.status, 200);
+        assert_eq!(answer.body.unwrap(), br#"{"merged":true}"#);
+        let seen = server.seen();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].method, "PUT");
+        assert_eq!(seen[0].path, "/repos/o/r/pulls/7/merge");
+        assert_eq!(seen[0].body, r#"{"merge_method":"squash"}"#);
+        assert_eq!(seen[0].header("Content-Type"), Some("application/json"));
+        assert_eq!(
+            seen[0].header("Authorization"),
+            Some("Bearer gho_KNOWNtokenFORtests0123456789abcdef")
+        );
+    }
 }

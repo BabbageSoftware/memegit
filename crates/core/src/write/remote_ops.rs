@@ -33,6 +33,7 @@ use crate::read::worktrees;
 pub use crate::write::clone_url::{CloneUrl, check_clone_url, clone_folder_name};
 pub use crate::write::github_remote::GithubRemote;
 use crate::write::history_ops::{OpOutcome, ensure_not_stopped, refused, run_may_stop_as};
+use crate::write::net::{NetRun, NetTarget, net_plan};
 use crate::write::progress::{Progress, Throttle, parse_line};
 use crate::write::{CancelToken, GitCmd, GitRunner, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, HeadState, Repo, Result};
@@ -143,7 +144,14 @@ async fn clone_claiming(
 
     let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
     args.extend(["clone", "--progress", "--", url.as_str(), dest_arg]);
-    let mut cmd = GitCmd::new(args);
+    let mut cmd = net_plan(
+        runner,
+        None,
+        NetRun::Clone,
+        NetTarget::Address(url.as_str()),
+    )
+    .await
+    .apply(GitCmd::new(args));
     cmd.remote_addresses = vec![url.as_str().to_string()];
     let (cmd, pacer) = with_progress(cmd, on_progress);
     let context = PromptContext {
@@ -303,7 +311,14 @@ impl RepoWriter {
             };
             let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
             args.extend(["fetch", "--prune", "--progress", "--", active.as_str()]);
-            let mut cmd = GitCmd::new(args);
+            let mut cmd = net_plan(
+                turn.runner(),
+                Some(turn.repo().workdir()),
+                NetRun::Fetch,
+                NetTarget::Remote(&active),
+            )
+            .await
+            .apply(GitCmd::new(args));
             cmd.remote_addresses = remote_addresses(turn, std::slice::from_ref(&active))?;
             let (cmd, pacer) = with_progress(cmd, on_progress);
             let result = turn
@@ -334,6 +349,8 @@ impl RepoWriter {
             }
             let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
             args.extend(["fetch", "--all", "--prune", "--progress"]);
+            // Not through `net_plan`: one run for every remote has no one target, so it is
+            // never a run the sign-in may answer. Fetch all becomes one run per remote.
             let mut cmd = GitCmd::new(args);
             cmd.remote_addresses = remote_addresses(turn, &remotes)?;
             let (cmd, pacer) = with_progress(cmd, on_progress);
@@ -453,7 +470,14 @@ impl RepoWriter {
                 remote.as_str(),
                 source.as_str(),
             ]);
-            let mut cmd = GitCmd::new(args);
+            let mut cmd = net_plan(
+                turn.runner(),
+                Some(turn.repo().workdir()),
+                NetRun::Fetch,
+                NetTarget::Remote(&remote),
+            )
+            .await
+            .apply(GitCmd::new(args));
             cmd.remote_addresses = remote_addresses(turn, std::slice::from_ref(&remote))?;
             let (cmd, pacer) = with_progress(cmd, on_progress);
             let result = turn
@@ -1086,7 +1110,16 @@ pub(crate) async fn run_push(
     cancel: &CancelToken,
 ) -> Result<Option<PushRefused>> {
     let (source, target) = pair;
-    let mut cmd = GitCmd::new(args.clone());
+    let mut cmd = net_plan(
+        turn.runner(),
+        Some(turn.repo().workdir()),
+        NetRun::Push,
+        NetTarget::Remote(remote),
+    )
+    .await
+    .apply(GitCmd::new(args));
+    // What Git runs, for the failure's words.
+    let args = cmd.args.clone();
     // 1: some ref was not updated. Its status line is read before failing.
     cmd.ok_codes = vec![0, 1];
     cmd.remote_addresses = remote_addresses(turn, &[remote.to_string()])?;
@@ -1615,6 +1648,7 @@ mod tests {
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ALLOW_PROTOCOL", "file")
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}");

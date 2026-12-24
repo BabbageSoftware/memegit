@@ -100,7 +100,17 @@ const OVERSCAN = 12;
 const DEFAULT_VIEW = 800;
 
 const SECTIONS = ["Local", "Remote", "Tags", "Stashes", "Worktrees"] as const;
-type SectionName = (typeof SECTIONS)[number];
+export type SectionName = (typeof SECTIONS)[number];
+
+/**
+ * What a section's heading may carry beyond its fold button, plus and count: a control
+ * shown in the column before the count (beside the fold button, never in it), and a menu
+ * opened by a right-click on the heading, the context-menu key or Shift+F10 on it.
+ */
+export type SectionHeading = {
+  control?: ReactNode;
+  onMenu?: (x: number, y: number) => void;
+};
 const ICONS: Record<SectionName, (props: { className?: string }) => ReactNode> = {
   Local: LocalIcon,
   Remote: RemoteIcon,
@@ -212,10 +222,12 @@ type Props = {
   onSwitch?: OnSwitch;
   /** The repository's priority branches, most significant first; none when absent. */
   priority?: readonly string[];
+  /** A section's heading's control and menu; a section not named has neither. */
+  headings?: Partial<Record<SectionName, SectionHeading>>;
   ref?: Ref<RefsHandle>;
 };
 
-export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote, onAddWorktree, onSwitch, priority = NO_PRIORITY, ref }: Props) {
+export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote, onAddWorktree, onSwitch, priority = NO_PRIORITY, headings, ref }: Props) {
   const [refs, setRefs] = useState<Refs_Serialize | null>(null);
   const latest = useRef(0);
   const report = useRef(onError);
@@ -358,17 +370,30 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
     if (top >= first) {
       const Icon = ICONS[name];
       const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
-      // The fold button spans the row; the plus sits over the column before the count,
-      // as a sibling (a button holds no button), so it neither folds nor renames the heading.
+      const heading = headings?.[name];
+      const headingMenu = heading?.onMenu;
+      // The fold button spans the row; the plus sits over the column before the count (a
+      // heading's control, when it has one, over a column of its own between them), as a
+      // sibling (a button holds no button), so it neither folds nor renames the heading.
       shown.push(
         <div
           key="header"
           style={{ top: top * LINE_HEIGHT, height: LINE_HEIGHT }}
-          className="absolute inset-x-0 grid grid-cols-[minmax(0,1fr)_auto_auto] border-b border-line bg-raised"
+          className={`absolute inset-x-0 grid ${heading?.control ? "grid-cols-[minmax(0,1fr)_auto_auto_auto]" : "grid-cols-[minmax(0,1fr)_auto_auto]"} border-b border-line bg-raised`}
         >
           <button
             aria-expanded={open}
             className="col-span-full row-start-1 grid grid-cols-subgrid items-center px-3 text-left text-xs font-semibold tracking-wider text-fg-muted uppercase"
+            onContextMenu={headingMenu && menuAtPointer(headingMenu)}
+            onKeyDown={
+              headingMenu &&
+              ((e: KeyboardEvent<HTMLButtonElement>) => {
+                if (e.key !== "ContextMenu" && !(e.key === "F10" && e.shiftKey)) return;
+                e.preventDefault();
+                const box = e.currentTarget.getBoundingClientRect();
+                headingMenu(box.left + 24, box.bottom);
+              })
+            }
             onClick={() =>
               setFolded((c) => {
                 const next = new Set(c);
@@ -383,8 +408,9 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
               <Icon className="size-3.5 shrink-0" />
               {name}
             </span>{" "}
-            <span className="col-start-3 ml-auto font-normal text-accent tabular-nums">{count}</span>
+            <span className={`${heading?.control ? "col-start-4" : "col-start-3"} ml-auto font-normal text-accent tabular-nums`}>{count}</span>
           </button>
+          {heading?.control && <div className="col-start-3 row-start-1 flex items-center">{heading.control}</div>}
           {name === "Remote" && (
             <button
               aria-label="Add remote"

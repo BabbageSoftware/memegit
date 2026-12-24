@@ -140,6 +140,21 @@ async fn sets_every_required_environment_variable() {
 }
 
 #[tokio::test]
+async fn variables_a_command_names_to_remove_are_not_in_its_environment() {
+    let repo = TestRepo::new();
+    let mut env = isolated_env(&repo);
+    env.insert("GIT_TRACE_CURL".into(), "1".into());
+    env.insert("GIT_TRACE".into(), "1".into());
+    let s = setup_with(repo, EnvSource::fixed(env), None);
+    let mut removing = cmd(&["-c", "alias.e=!env", "e"]);
+    removing.env_remove = vec!["GIT_TRACE_CURL".into()];
+    let out = s.writer.run(removing).await.unwrap();
+    let env = parse_env(&out.stdout);
+    assert!(!env.contains_key("GIT_TRACE_CURL"));
+    assert_eq!(env["GIT_TRACE"], "1");
+}
+
+#[tokio::test]
 async fn variables_git_sets_for_its_children_are_removed_and_profile_settings_kept() {
     let repo = TestRepo::new();
     let mut env = isolated_env(&repo);

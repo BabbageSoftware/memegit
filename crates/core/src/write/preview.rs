@@ -119,8 +119,20 @@ pub enum PreviewKey {
 }
 
 impl PreviewKey {
-    /// Every key, in declaration order.
-    pub const ALL: [PreviewKey; 90] = [
+    /// Every key, in declaration order: [`PreviewKey::LISTED`], whose length it takes.
+    pub const ALL: [PreviewKey; PreviewKey::LISTED.len()] = {
+        let mut all = [PreviewKey::Fetch; PreviewKey::LISTED.len()];
+        let mut i = 0;
+        while i < all.len() {
+            all[i] = PreviewKey::LISTED[i];
+            i += 1;
+        }
+        all
+    };
+
+    /// Every key, in declaration order; a new key is added here, at its place. A key left
+    /// out fails the test `all_is_every_key_once_in_declaration_order`.
+    const LISTED: &[PreviewKey] = &[
         PreviewKey::Fetch,
         PreviewKey::Pull,
         PreviewKey::Push,
@@ -650,11 +662,31 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
 ];
 
 /// Public async methods in `src/write/` that run no working Git command.
-pub const NO_PREVIEW: &[&str] = &["push_target", "file_write"];
+pub const NO_PREVIEW: &[&str] = &["push_target", "file_write", "net_plan"];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The key declared at `index` (serde's variant index); `None` past the last.
+    fn declared(index: usize) -> Option<PreviewKey> {
+        use serde::de::IntoDeserializer;
+        use serde::de::value::{Error, U32Deserializer};
+        let index: U32Deserializer<Error> = u32::try_from(index).ok()?.into_deserializer();
+        PreviewKey::deserialize(index).ok()
+    }
+
+    #[test]
+    fn all_is_every_key_once_in_declaration_order() {
+        for (i, key) in PreviewKey::ALL.into_iter().enumerate() {
+            assert_eq!(Some(key), declared(i), "PreviewKey::ALL[{i}]");
+        }
+        assert_eq!(
+            declared(PreviewKey::ALL.len()),
+            None,
+            "a key declared last is missing from PreviewKey::ALL"
+        );
+    }
 
     #[test]
     fn matches_literal_words_and_placeholders() {

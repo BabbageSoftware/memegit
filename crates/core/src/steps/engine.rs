@@ -175,10 +175,11 @@ pub(crate) fn planner(kind: StepKind) -> Option<Planner> {
     }
 }
 
-/// Every kind, in declaration order.
-const ALL_KINDS: [StepKind; 44] = {
+/// Every kind, in declaration order; a new kind is added here, at its place. A kind left
+/// out fails the test `every_kind_is_listed_once_in_declaration_order`.
+const ALL_KINDS: &[StepKind] = {
     use StepKind as K;
-    [
+    &[
         K::Stage,
         K::Unstage,
         K::StageLines,
@@ -230,7 +231,8 @@ const ALL_KINDS: [StepKind; 44] = {
 #[doc(hidden)]
 pub fn kinds_with_a_planner() -> Vec<StepKind> {
     ALL_KINDS
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|kind| planner(*kind).is_some())
         .collect()
 }
@@ -916,6 +918,7 @@ mod tests {
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ALLOW_PROTOCOL", "file")
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}");
@@ -997,9 +1000,24 @@ mod tests {
         );
     }
 
+    /// The kind declared at `index` (serde's variant index); `None` past the last.
+    fn declared(index: usize) -> Option<StepKind> {
+        use serde::Deserialize;
+        use serde::de::IntoDeserializer;
+        use serde::de::value::{Error, U32Deserializer};
+        let index: U32Deserializer<Error> = u32::try_from(index).ok()?.into_deserializer();
+        StepKind::deserialize(index).ok()
+    }
+
     #[test]
-    fn every_kind_is_listed_once() {
-        let unique: std::collections::HashSet<_> = ALL_KINDS.iter().collect();
-        assert_eq!(unique.len(), ALL_KINDS.len());
+    fn every_kind_is_listed_once_in_declaration_order() {
+        for (i, kind) in ALL_KINDS.iter().enumerate() {
+            assert_eq!(Some(*kind), declared(i), "ALL_KINDS[{i}]");
+        }
+        assert_eq!(
+            declared(ALL_KINDS.len()),
+            None,
+            "a kind declared last is missing from ALL_KINDS"
+        );
     }
 }

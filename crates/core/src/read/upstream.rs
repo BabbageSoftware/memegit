@@ -1,0 +1,62 @@
+//! A local branch's upstream, validated before any of it is used (design, constraint 3),
+//! and the remote a branch's pull requests and first push default to. Read in-process
+//! from the configuration, never by a Git command.
+//!
+//! `branch.<b>.remote` and `branch.<b>.merge` are untrusted input: the remote counts only
+//! when it is, byte for byte, one of the configured remotes' names that may reach Git
+//! ([`is_usable_remote`]: not empty, not starting with `-`, not `.`), or exactly `.` for an
+//! upstream in this repository; the merge value only when it is `refs/heads/NAME` with a
+//! valid NAME, set once ([`upstream_branch`]). Anything else means "no upstream", and
+//! nothing of the raw values is returned.
+
+use gix::bstr::ByteSlice;
+
+use super::refs::{active_remote, remote_names, upstream_branch, upstream_settings};
+use crate::write::remote_ops::is_usable_remote;
+use crate::{Repo, Result};
+
+/// Where a local branch's upstream is, once validated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Upstream {
+    /// A branch on a configured remote: `remote` is its listed name, `branch` the branch's
+    /// name on that remote (without `refs/heads/`).
+    Remote { remote: String, branch: String },
+    /// A branch of this repository (`branch.<b>.remote` is `.`).
+    Local { branch: String },
+}
+
+/// The validated upstream of a local branch (design, constraint 3); `None` when unset or invalid.
+pub fn upstream_of(repo: &Repo, local: &str) -> Result<Option<Upstream>> {
+    let gix = repo.gix_for_read()?;
+    Ok(validated(&gix, local))
+}
+
+/// The remote a branch's pull requests and first push default to: its upstream's remote when that is a remote, else the active remote.
+///
+/// `local`: the branch, or `None` for none (a detached HEAD); the active remote is then
+/// the answer. `None` when the repository has no remote that can be active.
+pub fn home_remote(repo: &Repo, local: Option<&str>) -> Result<Option<String>> {
+    let gix = repo.gix_for_read()?;
+    if let Some(Upstream::Remote { remote, .. }) = local.and_then(|l| validated(&gix, l)) {
+        return Ok(Some(remote));
+    }
+    Ok(active_remote(&gix, &remote_names(&gix)))
+}
+
+/// [`upstream_of`] on an open handle.
+fn validated(gix: &gix::Repository, local: &str) -> Option<Upstream> {
+    let name = local.as_bytes().as_bstr();
+    let settings = upstream_settings(gix, name);
+    if !settings.remote_is_text {
+        return None;
+    }
+    let remote = settings.remote?;
+    let branch = upstream_branch(gix, name)?;
+    if remote.as_slice() == b"." {
+        return Some(Upstream::Local { branch });
+    }
+    let remote = remote_names(gix)
+        .into_iter()
+        .find(|n| n.as_bytes() == remote.as_slice() && is_usable_remote(n))?;
+    Some(Upstream::Remote { remote, branch })
+}

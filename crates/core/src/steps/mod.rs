@@ -52,6 +52,8 @@ pub(crate) const ANOTHER_PROGRAM: &str = "another program";
 
 /// What kind of write a step is.
 #[derive(Serialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+// For the test that every kind is listed once, which reads kinds by their index.
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub enum StepKind {
     Stage,
     Unstage,

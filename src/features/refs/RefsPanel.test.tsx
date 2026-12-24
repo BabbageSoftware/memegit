@@ -844,6 +844,51 @@ describe("right-clicking the list", () => {
   });
 });
 
+describe("a section heading's control and menu", () => {
+  test("a heading shows its control before its count, and its menu opens on a right-click and from the keyboard", async () => {
+    const onMenu = vi.fn();
+    const onPick = vi.fn();
+    render(
+      <RefsPanel
+        repoId={2}
+        onJump={() => {}}
+        onAddRemote={() => {}}
+        headings={{ Tags: { control: <button onClick={onPick}>Mine</button>, onMenu } }}
+      />,
+    );
+    const fold = await screen.findByRole("button", { name: "Tags 2", expanded: true });
+    const control = screen.getByRole("button", { name: "Mine" });
+    // Beside the fold button, not in it (a button holds no button), and in the column before the count.
+    expect(fold.contains(control)).toBe(false);
+    expect(fold.parentElement!.contains(control)).toBe(true);
+    expect(fold.parentElement!.className).toContain("grid-cols-[minmax(0,1fr)_auto_auto_auto]");
+    expect(control.parentElement!.className).toContain("col-start-3");
+    expect(within(fold).getByText("2").className).toContain("col-start-4");
+    fireEvent.click(control);
+    expect(onPick).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Tags 2", expanded: true })).toBe(fold);
+
+    // The browser's own menu gives way to the heading's, at the pointer; nothing folds.
+    expect(fireEvent.contextMenu(fold, { button: 2, clientX: 31, clientY: 41 })).toBe(false);
+    expect(onMenu).toHaveBeenLastCalledWith(31, 41);
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.keyDown(fold, { key: "F10", shiftKey: true });
+    fireEvent.keyDown(fold, { key: "ContextMenu" });
+    expect(onMenu).toHaveBeenCalledTimes(3);
+    // Right-clicking the control is the control's, not the heading's.
+    fireEvent.contextMenu(control, { button: 2, clientX: 5, clientY: 5 });
+    expect(onMenu).toHaveBeenCalledTimes(3);
+
+    // Every other heading is as it was: no control, no menu.
+    const local = screen.getByRole("button", { name: /^Local/ });
+    expect(local.parentElement!.className).toContain("grid-cols-[minmax(0,1fr)_auto_auto]");
+    expect(local.parentElement!.className).not.toContain("auto_auto_auto");
+    expect(fireEvent.contextMenu(local, { button: 2, clientX: 5, clientY: 5 })).toBe(true);
+    fireEvent.keyDown(local, { key: "F10", shiftKey: true });
+    expect(onMenu).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe("a line per remote", () => {
   /** `up` is a prefix of `upstream`; `stale` is no longer configured; `empty` has no branch. */
   const several: Refs_Serialize = {
