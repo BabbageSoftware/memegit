@@ -1679,3 +1679,101 @@ async fn an_amend_failing_for_another_reason_is_told_as_that() {
     assert!(status_of(&repo).rebase_step.unwrap().message_refused);
     writer.op_abort().await.unwrap();
 }
+
+// ----- follow-up 2: a stop with no conflicted file where Git made no commit -----
+
+/// `conflicting()` with rerere on, auto-staging, and `two.txt`'s resolution recorded by a
+/// first run of the Squash plan, then aborted; the second run stops at `two` with the
+/// recorded resolution staged and nothing conflicted.
+async fn stopped_where_rerere_resolved(
+    repo: &TestRepo,
+    writer: &RepoWriter,
+) -> Result<OpOutcome, memegit_core::CoreError> {
+    repo.git(&["config", "rerere.enabled", "true"]);
+    repo.git(&["config", "rerere.autoUpdate", "true"]);
+    stopped_at_a_squash_target(repo, writer).await;
+    repo.git(&["rerere"]);
+    writer.op_abort().await.unwrap();
+    let from = RebaseFrom::Onto("refs/heads/other".into());
+    let l = list(repo, from.clone());
+    let mut p = plan(&l, from, &[Pick, Squash, Pick, Pick]);
+    p.lines[2].message = Some("two and three\n".into());
+    run(writer, &p).await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn s3_a_stop_rerere_resolved_asks_before_skip_drops_the_squashed_commits() {
+    let (repo, _, other) = conflicting();
+    let (writer, _) = repo.writer();
+    let outcome = stopped_where_rerere_resolved(&repo, &writer).await;
+    let git = repo.path().join(".git");
+    // Git left the pending commit's message: it made no commit.
+    assert!(outcome.is_err(), "{outcome:?}");
+    assert!(git.join("MERGE_MSG").exists());
+    let record = std::fs::read_to_string(git.join("rebase-merge/memegit/stop")).unwrap();
+    assert!(record.starts_with("conflict "), "{record}");
+    let status = status_of(&repo);
+    assert!(status.conflicted.is_empty(), "{status:?}");
+    assert_eq!(
+        status.staged.len(),
+        1,
+        "rerere staged the resolution: {status:?}"
+    );
+    assert_eq!(status.in_progress, Some(OpKind::Rebase));
+    assert!(status.rebase_step.unwrap().drops_joined);
+    let asked = writer.op_skip(false).await;
+    assert_eq!(
+        asked.as_ref().map_err(|e| e.kind),
+        Err(ErrorKind::ConfirmDrop),
+        "{asked:?}"
+    );
+    assert_eq!(writer.op_skip(true).await.unwrap(), OpOutcome::Conflicts);
+    repo.write("four.txt", b"four resolved\n");
+    writer.conflict_mark_resolved("four.txt").await.unwrap();
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
+    assert_eq!(subjects(&repo, &other), ["four", "one"]);
+    assert_eq!(
+        commits_with(&repo, &other, "three.txt"),
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn s3_continue_with_rerere_s_resolution_staged_makes_the_commit_and_drops_nothing() {
+    let (repo, _, other) = conflicting();
+    let (writer, _) = repo.writer();
+    let _ = stopped_where_rerere_resolved(&repo, &writer).await;
+    assert_eq!(
+        writer.op_continue(false).await.unwrap(),
+        OpOutcome::Conflicts
+    );
+    repo.write("four.txt", b"four resolved\n");
+    writer.conflict_mark_resolved("four.txt").await.unwrap();
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
+    assert_eq!(subjects(&repo, &other), ["four", "two and three", "one"]);
+    assert_eq!(commits_with(&repo, &other, "three.txt"), ["two and three"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_amend_of_a_refused_message_commits_the_message_only() {
+    let (repo, _) = four();
+    let (writer, _) = repo.writer();
+    refused_not_fast_forwarded(&repo, &writer).await;
+    let before = repo.git(&["rev-parse", "HEAD^{tree}"]);
+    let base = repo.git(&["rev-parse", "HEAD~2"]);
+    repo.write("extra.txt", b"staged at the stop\n");
+    repo.git(&["add", "extra.txt"]);
+    std::fs::write(repo.path().join(".git/accept"), "").unwrap();
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
+    // The amended commit keeps its tree; the staged file stayed staged, and Git's own
+    // Continue made a commit of its own for it, as Git does.
+    let amended = repo.git(&["rev-list", "--reverse", &format!("{base}..HEAD")]);
+    let amended = amended.lines().nth(1).unwrap().to_string();
+    assert_eq!(message(&repo, &amended), b"two typed\n");
+    assert_eq!(
+        repo.git(&["rev-parse", &format!("{amended}^{{tree}}")]),
+        before
+    );
+    assert_eq!(commits_with(&repo, &base, "extra.txt").len(), 1);
+    assert!(!files_at(&repo, &amended).contains(&"extra.txt".to_string()));
+}
