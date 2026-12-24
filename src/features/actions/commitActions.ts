@@ -2,12 +2,14 @@
  * What can be done with one commit, as the commit menu offers it. The commit is
  * captured by its id (never a row number). Why an item is disabled, in order: a write
  * is running, the commit is a merge (cherry-pick and revert), there is no commit on the
- * current branch yet.
+ * current branch yet. `Open on GitHub` comes last, only while the active remote is on
+ * GitHub.
  */
 import { checkout, cherryPick, headName, reset, revert, short, type CommitTarget, type Workbench } from "../refs/actions";
 import { DETACHED, detached, HOLDS_MERGE } from "../rebase/open";
 import { oneLine } from "../oplog/text";
 import type { ForecastKind } from "../../ipc/bindings";
+import { commitOpen } from "../github/githubActions";
 import type { Action, CommitPicker, Entry, GhostAsk } from "./types";
 
 type Item = Omit<Action, "kind" | "disabled">;
@@ -29,6 +31,8 @@ export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: 
   const noHead = unborn ? NO_HEAD : null;
   const item = (i: Item, why: string | null = null): Action => ({ kind: "run", disabled: busy ?? why, ...i });
   const ask = (kind: ForecastKind): GhostAsk => ({ kind, rev: commit.oid, name: id, branch });
+  // Open on GitHub, last: only when the active remote is a GitHub one.
+  const onGithub = commitOpen(bench, commit.oid);
   return [
     item(
       {
@@ -111,6 +115,7 @@ export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: 
       preview: "CheckoutDetached",
       run: () => checkout(bench, commit.oid),
     }),
+    ...(onGithub ? (["separator", onGithub] as Entry[]) : []),
   ];
 }
 

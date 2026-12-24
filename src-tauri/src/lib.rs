@@ -149,12 +149,22 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::github::github_repos_start,
             commands::github::github_repos_read,
             commands::github::github_repos_cancel,
+            commands::github_repos::github_owners,
+            commands::github_repos::github_pick_folder,
+            commands::github_repos::github_create,
+            commands::github_repos::github_fork,
+            commands::github_repos::github_related,
+            commands::github_repos::github_open,
             commands::pulls::pr_entry,
             commands::pulls::pr_people,
             commands::pulls::pr_labels,
             commands::pulls::pr_create,
             commands::pulls::pr_refresh,
             commands::pulls::pr_open,
+            commands::pull_panel::pr_list,
+            commands::pull_panel::pr_checkout,
+            commands::pull_panel::pr_merge,
+            commands::pull_panel::pr_open_list,
         ])
         .events(events::all())
         .typ::<memegit_core::CoreError>()

@@ -158,7 +158,7 @@ test("pullText holds every sentence of the design, verbatim", () => {
   expect(text.SIGN_IN_ENTRY).toBe("Sign in to GitHub to create pull requests…");
   expect(text.CONNECT_AGAIN_ENTRY).toBe("Connect GitHub again to create pull requests…");
   expect(text.CHECK_OUT_FIRST).toBe("Check out a branch first.");
-  expect(text.NOT_GITHUB).toBe("The active remote is not a GitHub repository.");
+  expect(text.NOT_GITHUB).toBe("This branch's remote is not a GitHub repository.");
   // The dialog.
   expect(text.DIALOG_TITLE).toBe("Create pull request");
   expect([text.FROM, text.INTO, text.TITLE, text.DESCRIPTION, text.REVIEWERS, text.ASSIGNEES, text.LABELS, text.DRAFT]).toEqual([

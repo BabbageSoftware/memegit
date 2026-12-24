@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
 
+use super::pull_panel::{held, held_parent};
 use super::remote::after_push;
 use super::repo::off_main;
 use crate::events::{PrCreateSending, op_progress};
@@ -45,6 +46,9 @@ const MOST_LABELS: usize = 20;
 
 /// What the fresh look says when the dialog no longer matches the repository.
 const CHANGED: &str = "The branch or the remote changed. Open the dialog again.";
+
+/// What a create into the parent says when the held list names no parent.
+const NO_PARENT: &str = "The repository this one was forked from is not known. Refresh the pull requests, then try again.";
 
 /// What the entry to create a pull request offers now.
 #[derive(Serialize, specta::Type)]
@@ -113,6 +117,11 @@ pub struct PrInput {
     pub labels: Vec<String>,
     /// Push the branch first.
     pub push: bool,
+    /// Into the repository this one was forked from (as the held pull request list names
+    /// it), not into this one: `target` is then that repository's default branch, as held.
+    #[serde(default)]
+    #[specta(optional)]
+    pub into_parent: bool,
 }
 
 /// Which of the follow-up requests failed after the pull request was created.
@@ -212,7 +221,7 @@ pub async fn pr_open(app: AppHandle, id: RepoId, number: u32) -> Result<()> {
 }
 
 /// How the account stands now; reads what the account holds, no request.
-fn standing(state: &AppState) -> PrAccount {
+pub(super) fn standing(state: &AppState) -> PrAccount {
     match state.github().signed_in() {
         None => PrAccount::SignIn,
         Some(s) if !s.can_list => PrAccount::ConnectAgain,
@@ -220,7 +229,7 @@ fn standing(state: &AppState) -> PrAccount {
     }
 }
 
-fn entry(state: &AppState, id: RepoId) -> Result<PrEntry> {
+pub(super) fn entry(state: &AppState, id: RepoId) -> Result<PrEntry> {
     match standing(state) {
         PrAccount::SignIn => return Ok(PrEntry::SignIn),
         PrAccount::ConnectAgain => return Ok(PrEntry::ConnectAgain),
@@ -295,7 +304,7 @@ fn ready(state: &AppState, id: RepoId) -> Result<PrContext> {
 }
 
 /// The design's sentence for `problem` as an error.
-fn problem_error(problem: PullProblem, branch: &str, target: &str) -> CoreError {
+pub(super) fn problem_error(problem: PullProblem, branch: &str, target: &str) -> CoreError {
     let kind = match problem {
         // The two refusals after which the interface asks for the chips again.
         PullProblem::AlreadyOpen => ErrorKind::PullAlreadyOpen,
@@ -395,9 +404,16 @@ fn refresh(state: &AppState, id: RepoId, now: &PrHead) -> Result<Vec<OpenPull>> 
     }
 }
 
-/// The body of [`pr_open`]: a number held for the current branch, or one created here in
-/// this session, either in the owner and repository behind the active remote now.
-fn open(state: &AppState, id: RepoId, number: u32) -> Result<()> {
+/// The body of [`pr_open`]: a number the pull request panel's list holds for the
+/// repository, remote and account as they are now; or a number held for the current
+/// branch, or one created here in this session, either in the owner and repository behind
+/// the active remote now; else one created here into the repository that one was forked
+/// from (as the held list names it).
+pub(super) fn open(state: &AppState, id: RepoId, number: u32) -> Result<()> {
+    // One the panel's list holds for the repository, remote and account as they are now.
+    if let Ok((key, ..)) = held(state, id, number) {
+        return (state.opener())(&pulls::page_address(&key.repo, number));
+    }
     let unknown = || refusal("This pull request is not one memegit knows for this branch.");
     let now = head(state, id)?.map_err(|_| unknown())?;
     let held = state.pulls().get(&id).is_some_and(|p| {
@@ -412,10 +428,23 @@ fn open(state: &AppState, id: RepoId, number: u32) -> Result<()> {
                 .any(|(r, n)| *r == now.repo && *n == number)
         })
     };
-    if !held && !created() {
-        return Err(unknown());
+    if held || created() {
+        return (state.opener())(&pulls::page_address(&now.repo, number));
     }
-    (state.opener())(&pulls::page_address(&now.repo, number))
+    let parent = held_parent(state, id, &now.repo).map(|p| GithubRepo {
+        owner: p.owner,
+        name: p.name,
+    });
+    let into_parent = parent.filter(|parent| {
+        state
+            .pr_kept()
+            .get(&id)
+            .is_some_and(|k| k.created.iter().any(|(r, n)| r == parent && *n == number))
+    });
+    match into_parent {
+        Some(parent) => (state.opener())(&pulls::page_address(&parent, number)),
+        None => Err(unknown()),
+    }
 }
 
 /// Marks a refresh in flight for `repo` and `head` of repository `id` as ended when
@@ -561,11 +590,28 @@ pub(crate) async fn create(
                 && ctx.prepare.remote == input.remote
                 && ctx.prepare.remote_branch == input.remote_branch
                 && opened.as_ref() == Some(&ctx.repo)
-                && ctx.prepare.targets.contains(&input.target) =>
+                && (input.into_parent || ctx.prepare.targets.contains(&input.target)) =>
         {
             ctx
         }
         _ => return Err(refusal(CHANGED)),
+    };
+    // Into the parent: its owner, name and default branch as the held list has them; the
+    // target must be that branch, byte for byte (the parent's branches are not listed here).
+    let into = if input.into_parent {
+        match held_parent(state, id, &ctx.repo) {
+            Some(parent) if parent.base.as_deref() == Some(input.target.as_str()) => Some(Into {
+                repo: GithubRepo {
+                    owner: parent.owner,
+                    name: parent.name,
+                },
+                head_owner: ctx.repo.owner.clone(),
+            }),
+            Some(_) => return Err(refusal(CHANGED)),
+            None => return Err(refusal(NO_PARENT)),
+        }
+    } else {
+        None
     };
 
     let started = Instant::now();
@@ -637,8 +683,17 @@ pub(crate) async fn create(
     let head = ctx.prepare.remote_branch.clone();
     let target = input.target.clone();
     let targets = ctx.prepare.targets.clone();
+    let sent_into = into.clone();
     let sent = tokio::task::spawn_blocking(move || {
-        send(&github, &repo, &head, &target, &targets, &chosen)
+        send(
+            &github,
+            &repo,
+            &head,
+            &target,
+            &targets,
+            &chosen,
+            sent_into.as_ref(),
+        )
     })
     .await
     .map_err(|_| refusal("The command stopped unexpectedly."));
@@ -652,7 +707,10 @@ pub(crate) async fn create(
     match sent {
         Ok((outcome, pull)) => {
             let number = pull.number;
-            hold(state, id, &ctx.repo, &ctx.prepare.remote_branch, pull);
+            match &into {
+                Some(into) => created_in(state, id, &into.repo, number),
+                None => hold(state, id, &ctx.repo, &ctx.prepare.remote_branch, pull),
+            }
             log(Some(0), &format!("#{number}"));
             Ok(outcome)
         }
@@ -664,9 +722,18 @@ pub(crate) async fn create(
     }
 }
 
+/// Where a pull request from a fork into its parent goes: the parent, and the head given
+/// as `OWNER:BRANCH`, the owner being the fork's.
+#[derive(Clone)]
+struct Into {
+    repo: GithubRepo,
+    head_owner: String,
+}
+
 /// Creates the pull request and makes its follow-ups (Part 3, steps 3 to 5); blocks on
 /// the network. A create whose answer cannot be read is looked for once, with the
-/// target: exactly one found is the outcome, and no follow-up is made.
+/// target: exactly one found is the outcome, and no follow-up is made. With `into`, every
+/// request goes to the parent, and the head is `OWNER:BRANCH`.
 fn send(
     github: &GithubAccount,
     repo: &GithubRepo,
@@ -674,7 +741,16 @@ fn send(
     target: &str,
     targets: &[String],
     chosen: &Chosen,
+    into: Option<&Into>,
 ) -> std::result::Result<(PrOutcome, OpenPull), PullProblem> {
+    let (repo, head_owner) = match into {
+        Some(into) => (&into.repo, into.head_owner.as_str()),
+        None => (repo, repo.owner.as_str()),
+    };
+    let sent_head = match into {
+        Some(_) => format!("{head_owner}:{head}"),
+        None => head.to_string(),
+    };
     // A `401` met where the outcome keeps its own words (the recheck, a follow-up) is
     // noted, so the sign-in is dropped all the same.
     github.with_token_noting(|e, t, refused| {
@@ -688,16 +764,17 @@ fn send(
         let new = NewPull {
             title: &chosen.title,
             body: &chosen.body,
-            head,
+            head: &sent_head,
             base: target,
             draft: chosen.draft,
         };
         let number = match pulls::create(e, t, repo, &new)? {
             Created::Number(number) => number,
             Created::Unreadable => {
-                let found = pulls::list_open(e, t, repo, head, Some(target), &|b| {
-                    targets.iter().any(|t| t == b)
-                });
+                let found =
+                    pulls::list_open_from(e, t, repo, head_owner, head, Some(target), &|b| {
+                        targets.iter().any(|t| t == b) || (into.is_some() && b == target)
+                    });
                 return match found.as_deref() {
                     Ok([one]) => Ok((PrOutcome::OpenUnread { number: one.number }, one.clone())),
                     Ok(_) => Err(PullProblem::Unreachable),
@@ -740,22 +817,27 @@ fn send(
     })
 }
 
+/// Keeps pull request `number`, just created or found in `repo` (a fork's parent), as
+/// created there for repository `id`, so its notice can open it. Nothing is kept once its
+/// tab is closed.
+fn created_in(state: &AppState, id: RepoId, repo: &GithubRepo, number: u32) {
+    let mut kept = state.pr_kept();
+    // Under the lock `forget` takes after the tab is gone.
+    if state.repo(id).is_err() {
+        return;
+    }
+    let created = &mut kept.entry(id).or_default().created;
+    if !created.iter().any(|(r, n)| r == repo && *n == number) {
+        created.push((repo.clone(), number));
+    }
+}
+
 /// Holds `pull`, just created or found, for repository `id`: kept as created there in
 /// `repo` (so its notice can open it whatever the branch), and held for the chips when
 /// `repo` and `head` are still its owner and repository and its branch. Nothing is kept
 /// once its tab is closed.
 fn hold(state: &AppState, id: RepoId, repo: &GithubRepo, head: &str, pull: OpenPull) {
-    {
-        let mut kept = state.pr_kept();
-        // Under the lock `forget` takes after the tab is gone.
-        if state.repo(id).is_err() {
-            return;
-        }
-        let created = &mut kept.entry(id).or_default().created;
-        if !created.iter().any(|(r, n)| r == repo && *n == pull.number) {
-            created.push((repo.clone(), pull.number));
-        }
-    }
+    created_in(state, id, repo, pull.number);
     let Ok(Ok(now)) = self::head(state, id) else {
         return;
     };
@@ -976,6 +1058,7 @@ mod tests {
             assignees: vec![],
             labels: vec![],
             push,
+            into_parent: false,
         }
     }
 

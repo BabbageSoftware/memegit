@@ -53,6 +53,18 @@ pub enum ErrorKind {
     /// Git asked). The message is the design's sentence; nothing of Git's is carried. The
     /// interface offers `Connect…`. The sign-in itself is kept.
     SignInFailed,
+    /// A pull request is no longer as the held list says (GitHub's `409` on a merge, or a
+    /// number or head the list does not hold): the interface asks for the list again.
+    PullChanged,
+    /// GitHub refused creating a repository: the owner already has one of that name. The
+    /// form stays open for another name.
+    GithubNameTaken,
+    /// GitHub refused creating a repository in an organisation that does not allow it.
+    GithubOrgRefused,
+    /// GitHub refused for want of a permission of the sign-in: connect again in Settings.
+    GithubNoPermission,
+    /// GitHub's rate limit refused a request about a repository.
+    GithubRateLimited,
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;

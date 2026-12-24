@@ -16,6 +16,7 @@ pub mod net;
 pub mod patch;
 pub mod preview;
 pub mod progress;
+pub mod pull_ops;
 pub mod queue;
 pub mod rebase_interactive;
 pub(crate) mod remote_address;

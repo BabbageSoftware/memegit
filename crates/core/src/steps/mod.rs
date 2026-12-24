@@ -106,6 +106,8 @@ pub enum StepKind {
     FlowSetup,
     /// An annotated tag (`tag_create`).
     Tag,
+    /// A pull request merged on GitHub (`pr_merge_record`): nothing local changes.
+    PullRequestMerge,
     Undo,
 }
 
@@ -152,6 +154,8 @@ pub enum CannotUndo {
     /// A setting of the remote, or of a branch tracking it, is not text, so it could not
     /// be kept as it is.
     SettingNotText,
+    /// A merge on GitHub: it was done there, not in this repository.
+    OnGithub,
 }
 
 /// Where a step stands.

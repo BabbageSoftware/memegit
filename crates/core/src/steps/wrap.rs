@@ -415,6 +415,8 @@ fn first_state(
         StepKind::Push | StepKind::DeleteRemoteBranch | StepKind::Fetch => {
             return cannot(CannotUndo::NothingToUndo);
         }
+        StepKind::PullRequestMerge if ok => return cannot(CannotUndo::OnGithub),
+        StepKind::PullRequestMerge => return cannot(CannotUndo::NothingToUndo),
         StepKind::Undo => return cannot(CannotUndo::UndoOfUndo),
         // Once a `git config` ran (failed part-way or not), its settings are changed
         // again in the Git flow settings dialog. Refused before Git ran: it changed nothing.

@@ -34,6 +34,9 @@ const NAMES = [
   "PullRequestIcon",
   "HomeIcon",
   "AccountIcon",
+  "PullReadyIcon",
+  "PullWaitingIcon",
+  "PullBlockedIcon",
 ] as const;
 
 test("the icon set exports exactly the icons other parts import", () => {

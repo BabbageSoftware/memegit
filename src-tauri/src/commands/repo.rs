@@ -1,7 +1,10 @@
 //! Opening, creating, closing and switching repositories, and restoring the session.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use memegit_core::prompt::{PromptAsker, PromptContext, PromptOperation};
+use memegit_core::write::runner::Prompts;
+use memegit_core::write::{CancelToken, GitCmd};
 use memegit_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -44,6 +47,33 @@ pub async fn repo_init_dialog(
         Some(path) => state.init(&path).map(Some),
         None => Ok(None),
     }
+}
+
+/// Runs `git init` in the existing folder `folder` and opens it in a tab: the first step
+/// of creating a repository `On GitHub`. Git runs through the shared runner (the app's
+/// environment for Git, logged, prompts refused), so it reads the configuration every
+/// other write reads. Refused when writes have not started.
+pub(crate) async fn init_folder(
+    state: &AppState,
+    folder: &Path,
+    cancel: &CancelToken,
+) -> Result<RepoInfo, CoreError> {
+    let runner = state.runner()?;
+    let mut cmd = GitCmd::new(["init", "--quiet"]);
+    cmd.prompts = Prompts::Refuse;
+    let context = PromptContext {
+        op_id: None,
+        operation: PromptOperation::OtherGitCommand,
+        asker: PromptAsker::Clone {
+            folder: folder
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            address: String::new(),
+        },
+    };
+    runner.run(folder, cmd, context, cancel).await?;
+    state.open(folder)
 }
 
 /// Closes a tab.

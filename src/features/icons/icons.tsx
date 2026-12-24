@@ -355,3 +355,33 @@ export function AccountIcon({ className }: IconProps) {
     </Svg>
   );
 }
+
+/** A tick inside a ring: a pull request ready to merge (checks passed, approved or no review asked). */
+export function PullReadyIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <circle cx="8" cy="8" r="5.75" />
+      <path d="M5.5 8.25 7.25 10l3.25-3.75" />
+    </Svg>
+  );
+}
+
+/** A clock's face, its hands at three: a pull request waiting (checks running, or a review pending). */
+export function PullWaitingIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <circle cx="8" cy="8" r="5.75" />
+      <path d="M8 5v3h2.5" />
+    </Svg>
+  );
+}
+
+/** A cross, no ring, its strokes long: a pull request blocked (a check failed, or changes were requested). */
+export function PullBlockedIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M3.5 3.5l9 9" />
+      <path d="M12.5 3.5l-9 9" />
+    </Svg>
+  );
+}

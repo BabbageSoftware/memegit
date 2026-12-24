@@ -16,7 +16,7 @@ export const CONNECT_AGAIN_ENTRY = "Connect GitHub again to create pull requests
 
 // Reasons an entry is disabled.
 export const CHECK_OUT_FIRST = "Check out a branch first.";
-export const NOT_GITHUB = "The active remote is not a GitHub repository.";
+export const NOT_GITHUB = "This branch's remote is not a GitHub repository.";
 
 // The dialog.
 export const DIALOG_TITLE = "Create pull request";

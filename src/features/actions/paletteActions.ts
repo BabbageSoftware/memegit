@@ -1,13 +1,14 @@
 /**
  * Every action the palette lists, in its order: the toolbar's and the commit box's
  * first, then the working changes', the stopped operation's, the running write's
- * cancel, undo of the newest step, adding a remote, the current branch's set and remove upstream, creating a pull request, a new worktree, the
+ * cancel, undo of the newest step, adding a remote, the current branch's set and remove upstream, creating a pull request, publishing to GitHub, a new worktree, the
  * priority branches' dialog, git flow's set up and starts, the reference pickers (choosing the active
  * remote first), the commit picker of an interactive rebase, the selected commit's (the selected run's in
  * their place while a run is selected), the repositories' and the view's. With no workspace shown, only opening, creating, cloning, Settings and showing the
  * notifications.
  */
 import { flowPalette } from "../flow/flowActions";
+import { publishAction } from "../github/githubActions";
 import { openCreatePull, pullEntry } from "../pulls/entry";
 import { runningWrite } from "../layout/writeGate";
 import { remoteOps } from "../remotes/ops";
@@ -76,6 +77,7 @@ export function paletteActions(app: AppContext | null, ws: WorkspaceContext | nu
     addRemoteAction(bench),
     ...currentUpstreamActions(bench, busy),
     ...(createPull ? [createPull] : []),
+    publishAction(bench, busy),
     newWorktreeAction(bench),
     priorityDialogAction(bench),
     ...flowPalette(bench, busy),

@@ -136,41 +136,29 @@ pub fn local_date() -> String {
 /// Opens GitHub's device page, [`DEVICE_PAGE`], in the default browser. No other address
 /// can be opened this way.
 pub fn open_device_page() -> Result<()> {
-    let status = Command::new("/usr/bin/open")
-        .arg(DEVICE_PAGE)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    match status {
-        Ok(s) if s.success() => Ok(()),
-        _ => Err(CoreError::new(
+    open_in_browser(DEVICE_PAGE).map_err(|_| {
+        CoreError::new(
             ErrorKind::Io,
             "Could not open the browser. Go to github.com/login/device yourself.",
-        )),
-    }
+        )
+    })
 }
 
-/// What the address of a pull request's page starts with.
-const PULL_PAGES: &str = "https://github.com/";
-
-/// Opens `address`, a pull request's page as
-/// [`pulls::page_address`](crate::github::pulls::page_address) builds it, in the default
-/// browser. Anything else is refused: an address not on `https://github.com/`, or holding a
-/// character other than the unreserved ones, `%` and `/`.
-pub fn open_pull_page(address: &str) -> Result<()> {
-    let path = address.strip_prefix(PULL_PAGES).unwrap_or_default();
-    let shaped = !path.is_empty()
-        && path.contains("/pull/")
-        && path.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'%' | b'/')
-        });
-    if !shaped {
+/// Opens `address`, a page on GitHub as the core builds it, in the default browser;
+/// anything [`is_github_page`] does not accept is refused before anything runs.
+pub fn open_github_page(address: &str) -> Result<()> {
+    if !is_github_page(address) {
         return Err(CoreError::new(
             ErrorKind::Internal,
-            "This is not a pull request's address on GitHub.",
+            "This is not an address on GitHub that memegit opens.",
         ));
     }
+    open_in_browser(address)
+}
+
+/// Runs `/usr/bin/open address`. Not compiled into tests: their twin runs nothing.
+#[cfg(not(test))]
+fn open_in_browser(address: &str) -> Result<()> {
     let status = Command::new("/usr/bin/open")
         .arg(address)
         .stdin(Stdio::null())
@@ -181,6 +169,19 @@ pub fn open_pull_page(address: &str) -> Result<()> {
         Ok(s) if s.success() => Ok(()),
         _ => Err(CoreError::new(ErrorKind::Io, "Could not open the browser.")),
     }
+}
+
+/// The tests' twin of the browser: runs nothing, opens nothing.
+#[cfg(test)]
+fn open_in_browser(_address: &str) -> Result<()> {
+    Err(CoreError::new(ErrorKind::Io, "No browser in tests."))
+}
+
+/// Whether `address` is exactly the address of a page memegit builds on GitHub, every
+/// part checked ([`GithubPage::parse`](crate::github::web::GithubPage::parse)): a
+/// repository, a branch, a commit, a pull request, or a repository's pull requests.
+pub fn is_github_page(address: &str) -> bool {
+    crate::github::web::GithubPage::parse(address).is_some()
 }
 
 /// The sign-in in the login Keychain: one generic password item of memegit's.
@@ -224,13 +225,58 @@ impl SecretStore for KeychainStore {
 mod tests {
     use super::*;
 
-    /// Only refusals are tried here: an address of the right shape would open the browser.
+    /// The pages the core builds are accepted.
     #[test]
-    fn an_address_not_a_pull_requests_page_is_refused_before_anything_runs() {
+    fn the_pages_the_core_builds_are_accepted() {
+        for address in [
+            "https://github.com/o/r",
+            "https://github.com/octo-cat/my.app_2",
+            "https://github.com/o/r/pull/1",
+            "https://github.com/o/r/pull/999999999",
+            "https://github.com/o/r/pulls",
+            "https://github.com/o/r/tree/main",
+            "https://github.com/o/r/tree/fix/%C3%A4%231",
+            "https://github.com/o/r/commit/0123456789abcdef0123456789abcdef01234567",
+        ] {
+            assert!(is_github_page(address), "{address}");
+        }
+    }
+
+    /// Each refusal is checked to be one, then refused by the opener. The browser itself is
+    /// not compiled into tests ([`open_in_browser`]'s twin runs nothing).
+    #[test]
+    fn an_address_not_a_page_on_github_is_refused_before_anything_runs() {
         for address in [
             "",
             "https://github.com/",
+            "https://github.com/o",
+            "https://github.com/o/",
+            "https://github.com//r",
+            "https://github.com/o//r",
+            "https://github.com/o/r/tree/a//b",
+            "https://github.com/o/r/tree/",
+            "https://github.com/o/r/tree/a b",
+            "https://github.com/o/r:x",
             "https://github.com/login/device",
+            "https://github.com/login/oauth",
+            "https://github.com/-o/r",
+            "https://github.com/o/..",
+            "https://github.com/o/r/pull/0",
+            "https://github.com/o/r/pull/01",
+            "https://github.com/o/r/pull/4294967296",
+            "https://github.com/o/r/tree/../../../settings/tokens",
+            "https://github.com/o/r/tree/%2e%2e/%2e%2e/%2e%2e/login/device",
+            "https://github.com/settings/tokens",
+            "https://github.com/orgs/x",
+            "https://github.com/sponsors/x",
+            "https://github.com/apps/x",
+            "https://github.com/marketplace/x",
+            "https://github.com/Login/device",
+            "https://github.com/o/r/pull/x",
+            "https://github.com/o/r/pull/1/files",
+            "https://github.com/o/r/commit/abc",
+            "https://github.com/o/r/settings",
+            "https://github.com/o/r/blob/main/x",
             "http://github.com/o/r/pull/1",
             "https://github.com.evil.example/o/r/pull/1",
             "https://evil.example/o/r/pull/1",
@@ -241,7 +287,8 @@ mod tests {
             "https://user@github.com/o/r/pull/1",
             "https://github.com/o/r/pull/1\n",
         ] {
-            let err = open_pull_page(address).unwrap_err();
+            assert!(!is_github_page(address), "{address}");
+            let err = open_github_page(address).unwrap_err();
             assert_eq!(err.kind, ErrorKind::Internal, "{address}");
         }
     }

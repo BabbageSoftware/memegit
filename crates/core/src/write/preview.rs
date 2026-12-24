@@ -126,6 +126,7 @@ pub enum PreviewKey {
     UndoTagDelete,
     /// The second run of a clone the GitHub sign-in answers: its files checked out.
     CloneCheckout,
+    PrFetchHead,
 }
 
 impl PreviewKey {
@@ -237,6 +238,7 @@ impl PreviewKey {
         PreviewKey::PushTag,
         PreviewKey::UndoTagDelete,
         PreviewKey::CloneCheckout,
+        PreviewKey::PrFetchHead,
     ];
 
     /// The logged command with its variable arguments as placeholders (S1).
@@ -406,6 +408,10 @@ impl PreviewKey {
                 "git update-ref -m <reason> -d refs/tags/<name> <tag-object>"
             }
             PreviewKey::CloneCheckout => "git reset --hard --quiet",
+            // pull_ops
+            PreviewKey::PrFetchHead => remote!(
+                "fetch --progress -- <remote> refs/pull/<number>/head:refs/heads/pr/<number>"
+            ),
         }
     }
 }
@@ -676,6 +682,8 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
     ("flow_delete", &[PreviewKey::BranchDeleteForce]),
     ("tag_create", &[PreviewKey::TagCreate]),
     ("push_tag", &[PreviewKey::PushTag]),
+    // A pull request's checkout: its remote's branches, or a fork's head as `pr/N`.
+    ("pr_fetch", &[PreviewKey::Fetch, PreviewKey::PrFetchHead]),
     (
         "undo_run",
         &[
@@ -711,7 +719,7 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
 ];
 
 /// Public async methods in `src/write/` that run no working Git command.
-pub const NO_PREVIEW: &[&str] = &["push_target", "file_write", "net_plan"];
+pub const NO_PREVIEW: &[&str] = &["push_target", "file_write", "net_plan", "pr_merge_record"];
 
 #[cfg(test)]
 mod tests {
@@ -773,13 +781,13 @@ mod tests {
     #[test]
     fn templates_hold_every_key_once() {
         let t = templates();
-        assert_eq!(t.len(), 94);
+        assert_eq!(t.len(), 95);
         assert_eq!(
             t.iter()
                 .map(|p| p.key)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            94
+            95
         );
         assert!(t.iter().all(|p| p.template.starts_with("git ")));
     }
