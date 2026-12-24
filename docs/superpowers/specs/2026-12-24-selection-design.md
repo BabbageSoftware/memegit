@@ -222,8 +222,7 @@ that collides with dragging out a run.
 
 **Text**
 
-- The details panel shows the full id (it showed 10 characters), which is what a person
-  copies.
+- The details panel shows the full id, which is what a person copies.
 - The operation log's command sits inside a button, where a selection cannot start. An open
   entry's output block starts with the command as its first line (`$ ` and the command), and
   the block can be selected.
@@ -231,6 +230,9 @@ that collides with dragging out a run.
   makes the whole of a live error notice selectable, its title and buttons too, where Part 1
   says a notice's title and buttons select nothing. The rule is to be narrowed to the notice's
   message and detail.
+- Not settled: the interactive rebase dialog's refusal (`That commit is not on the current
+  branch.` and the others it shows in place of the list or under it) is plain text that cannot
+  be selected, where Part 1 says a refusal can be. It is to be made selectable.
 
 **The run**
 

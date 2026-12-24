@@ -16,6 +16,9 @@ You need:
   `target/release/bundle/macos/memegit.app` from Finder or the Dock, not from a terminal.
   Revert `src-tauri/Cargo.toml` afterwards if the build changed it.
 - VoiceOver (Cmd+F5) for the steps that name it.
+- Your own Git identity (`user.name`, `user.email`): what memegit commits in this walk (the
+  cherry-picked commits, the rebased ones) follows your Git settings, as any commit you make in
+  the app does.
 - Repositories made for this session, in a folder of their own. Copy these lines into
   Terminal as they are. They stop without touching anything if `~/sel-smoke` exists already
   (remove it first, or move it away). They run in a subshell, so nothing they set stays in
@@ -96,8 +99,8 @@ You need:
    highlights. Double-click the word `All`: nothing highlights.
 4. [ ] With `Eighth` still selected (the focus in the graph), press ⌘A. Nothing in the window
    highlights.
-5. [ ] With the focus still in the graph, choose Edit > Select All in the menu bar. Nothing in
-   the window highlights.
+5. [ ] With the focus still in the graph, choose Edit > Select All in the menu bar (the Edit
+   menu is the one Tauri gives every app). Nothing in the window highlights.
 6. [ ] Press `← Working changes` above the details. Click in `Summary` and type `hello
    world`. The caret moves with Left and Right; Shift+Left selects a letter; a double click
    selects `world`; a drag selects part of it. ⌘A selects only the field's text. Delete it.
@@ -107,8 +110,8 @@ You need:
    selects part of it, ⌘A selects only its text. Delete it.
 9. [ ] Press the plus beside `REMOTE` (`Add remote`). Drag across the labels `Name` and `GitHub
    address`: nothing highlights. In `Name`, typing, the caret and selecting work as in step 6.
-10. [ ] In `GitHub address` type `http://github.com/a/b`. Under the field, in the danger
-    colour: `This address cannot be added: GitHub addresses use https://, not http://.` Drag
+10. [ ] In `GitHub address` type `http://github.com/a/b` and wait a moment (the address is
+    checked once typing stops). Under the field, in the danger colour: `This address cannot be added: GitHub addresses use https://, not http://.` Drag
     across it: the text highlights. Press Cancel.
 11. [ ] Click `Eighth`, then `notes.txt` in its list of files: its diff opens. Drag across two
     of its lines: they highlight. Press ⌘A: the diff's text highlights, and nothing outside the
@@ -119,13 +122,15 @@ You need:
     · ` and the date, then the full 40-character id followed by ` ← ` and the 7 characters of
     its parent. In the terminal, `~/sel-smoke/g -C ~/sel-smoke/repo rev-parse main` prints the
     same 40 characters. Drag across the message, the author line and the id: each highlights.
-14. [ ] Triple-click the id line and press ⌘C. In the terminal run `pbpaste`. Write down what
-    it printed. (The id and its parents are one line, so the triple click takes the id, ` ← `
-    and the parent's 7 characters.)
+14. [ ] Triple-click the id line and press ⌘C. In the terminal run `pbpaste`. It prints one
+    line: the 40 characters of the id, ` ← ` and the 7 characters of the parent (the id and its
+    parents are one line of text). If WebKit's triple click took something else, write down
+    what it printed.
 15. [ ] In a terminal: `touch ~/sel-smoke/repo/.git/index.lock`. Double-click `topic` under
     `LOCAL`. An error notice: `Git could not lock the index: the file index.lock exists.
     Another Git process may be running in this repository; if none is, delete index.lock and
-    try again.`, with Git's output under it (`fatal: Unable to create …`). Drag across Git's
+    try again.`, with Git's output under it (`fatal: Unable to create …`). (This message was
+    read in the code, not yet seen: if the notice says something else, write it down.) Drag across Git's
     output: it highlights; ⌘C copies it. Then `rm ~/sel-smoke/repo/.git/index.lock`.
 16. [ ] Double-click `topic` under `LOCAL` again: you are on `topic`. Press ⌘Z: the undo
     dialog `Undo: Switch to topic` lists its commands. Drag across them: they highlight. Press
@@ -157,7 +162,8 @@ You need:
 1. [ ] Click `Eighth`. Press on `Sixth` (not selected) and move down slowly to `Fourth`. As the
    pointer enters each row the run follows it, row by row: first `Sixth` and `Fifth`, then
    `Fourth` too. `Topic three` and `Topic two` stay unselected. The pointer stays an arrow and
-   no text highlights. Let go: `3 commits selected`.
+   no text highlights. Let go: `3 commits selected`. Write down whether the run follows the
+   pointer smoothly.
 2. [ ] Press on `Fifth`, which is selected now, and move a little: that drags the run (a chip
    `3 commits` follows the pointer). With the button still held, press Escape: the chip goes.
    Let go: nothing is dropped, and the run is still selected.
@@ -276,22 +282,24 @@ Turn VoiceOver on for this section.
    editor's bar. In the pane of either side, drag across a line: it highlights. Click in that
    pane and press ⌘A: nothing highlights (known, not done: the design records it).
 5. [ ] Press `◂ Take` beside the block in the right pane (`Incoming change`), then `Save and
-   mark resolved`. (Taking the left pane's side would leave `Topic three` with no change, and
-   Git would stop again at it as empty.) `Continue` is enabled; press it: `Topic four` lands after `Topic
-   three`, and the banner goes. `main` has `Topic four`, `Topic three` and `Topic two` on top
-   of `Eighth`.
-6. [ ] Press ⌘Z: the undo dialog says `Undo: Cherry-pick 3 commits`. Press `Undo`: `main` is
+   mark resolved`. `Continue` is enabled. (Taking the left pane's side would leave `Topic
+   three` with no change, and Git would stop again at it as empty.)
+6. [ ] Press `Continue`: `Topic four` lands after `Topic three`, and the banner goes. `main`
+   has `Topic four`, `Topic three` and `Topic two` on top of `Eighth`.
+7. [ ] Press ⌘Z: the undo dialog says `Undo: Cherry-pick 3 commits`. Press `Undo`: `main` is
    at `Eighth` again (`~/sel-smoke/g -C ~/sel-smoke/repo log --oneline -1 main` prints
    `Eighth`), with nothing in progress.
-7. [ ] Click `Topic two`, then Shift+click `Topic one`, and choose `Cherry-pick 2 commits`. An
+8. [ ] Click `Topic two`, then Shift+click `Topic one`, and choose `Cherry-pick 2 commits`. An
    error notice that begins `git cherry-pick failed: ` with Git's own words and ends `The
-   cherry-pick is still in progress: continue or abort it.`; Git's output under it says the
+   cherry-pick is still in progress: continue or abort it.` (read in the code; Git's words in
+   the middle depend on its version: write down what they are); Git's output under it says the
    cherry-pick is now empty. The banner: `The cherry-pick stopped. Nothing is conflicted. Git
    may have stopped because the commit became empty or a hook failed: Continue to commit what
    is staged, Skip to leave out the commit it stopped at, or Abort to end the cherry-pick.`
-8. [ ] Press `Skip`. The confirmation `Skip this commit of the cherry-pick?`; press `Skip
+9. [ ] Press `Skip`. The confirmation `Skip this commit of the cherry-pick?`; press `Skip
    commit`. `Topic two` lands on `main`, and the banner goes.
-9. [ ] Press ⌘Z: `Undo: Cherry-pick 2 commits`. Press `Undo`: `main` is at `Eighth` again.
+10. [ ] Press ⌘Z: `Undo: Cherry-pick 2 commits` (the Skip joined the cherry-pick's own step, so
+    one undo takes `Topic two` back too). Press `Undo`: `main` is at `Eighth` again.
 
 ## 8. Squash and drop
 
