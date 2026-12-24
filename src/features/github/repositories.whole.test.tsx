@@ -1,7 +1,7 @@
 /**
  * Repositories on GitHub in the whole app, over one stand-in for the core: where each
  * entry is found (the tab bar's `New…`, the REMOTE heading's menu, a GitHub remote's menu,
- * `Add a remote`'s picker) and what it opens.
+ * `Add a remote`'s `GitHub` tab) and what it opens.
  */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -81,7 +81,7 @@ test("the REMOTE heading's menu offers Publish to GitHub…, which opens its dia
   expect((screen.getByRole("textbox", { name: "Remote name" }) as HTMLInputElement).value).toBe("octo");
 });
 
-test("a GitHub remote's menu: Fork on GitHub… opens the fork dialog; Add a remote's picker shows Related, asked once", async () => {
+test("a GitHub remote's menu: Fork on GitHub… opens the fork dialog; Add a remote's GitHub tab shows Related, asked once", async () => {
   await start();
   fireEvent.contextMenu(screen.getByText("origin"), { button: 2, clientX: 10, clientY: 10 });
   await settle();
@@ -97,8 +97,8 @@ test("a GitHub remote's menu: Fork on GitHub… opens the fork dialog; Add a rem
   commands.githubRelated.mockResolvedValue({ parent: { owner: "root", name: "app", private: false }, forks: [] });
   fireEvent.click(screen.getByRole("button", { name: "Add remote" }));
   await settle();
-  fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
-  await settle();
+  // The fork dialog's status read said connected: Add a remote opens on GitHub.
+  expect(screen.getByRole("tab", { name: "GitHub" }).getAttribute("aria-selected")).toBe("true");
   expect(commands.githubRelated).toHaveBeenCalledTimes(1);
   expect(commands.githubRelated).toHaveBeenCalledWith(alpha.id);
   expect(screen.getAllByTestId("github-group").map((e) => e.textContent)).toEqual(["Related"]);

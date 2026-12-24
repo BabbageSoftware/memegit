@@ -89,7 +89,6 @@ import { busyText, toMenuItem } from "../actions/types";
 import { publishAction } from "../github/githubActions";
 import type { SectionHeading, SectionName } from "../refs/RefsPanel";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
-import { AddRemoteDialog } from "../remotes/AddRemoteDialog";
 import { RemoteFieldDialog } from "../remotes/RemoteFieldDialog";
 import { RemoveRemoteDialog } from "../remotes/RemoveRemoteDialog";
 import { NewWorktreeDialog } from "../worktrees/NewWorktreeDialog";
@@ -113,6 +112,7 @@ const DeleteRemoteBranchDialog = lazy(() => import("../remotes/DeleteRemoteBranc
 const ConnectDialog = lazy(() => import("../github/ConnectDialog").then((m) => ({ default: m.ConnectDialog })));
 const PublishDialog = lazy(() => import("../github/NewRepositoryDialog").then((m) => ({ default: m.PublishDialog })));
 const ForkDialog = lazy(() => import("../github/ForkDialog"));
+const AddRemoteDialog = lazy(() => import("../remotes/AddRemoteDialog"));
 
 type OpenMenu =
   | { kind: "Ref"; target: RefTarget; x: number; y: number }
@@ -701,7 +701,16 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
         <BranchDialog bench={bench} request={dialog} onClose={() => setDialog(null)} />
       )}
       {dialog?.kind === "Stash" && <StashDialog bench={bench} onClose={() => setDialog(null)} />}
-      {dialog?.kind === "AddRemote" && <AddRemoteDialog bench={bench} taken={refsShown?.remote_names ?? []} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "AddRemote" && (
+        <Suspense fallback={null}>
+          <AddRemoteDialog
+            bench={bench}
+            taken={refsShown?.remote_names ?? []}
+            onClose={() => setDialog(null)}
+            onFork={(remote) => bench.openDialog({ kind: "ForkGithub", remote })}
+          />
+        </Suspense>
+      )}
       {dialog?.kind === "NewWorktree" && <NewWorktreeDialog bench={bench} branch={dialog.branch} onClose={() => setDialog(null)} />}
       {dialog?.kind === "RemoveWorktree" && <RemoveWorktreeDialog bench={bench} path={dialog.path} from={dialog.from} branch={dialog.branch} onClose={() => setDialog(null)} />}
       {(dialog?.kind === "RenameRemote" || dialog?.kind === "RemoteAddress") && (
