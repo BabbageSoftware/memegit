@@ -71,7 +71,7 @@ import { CreatePullDialog } from "./CreatePullDialog";
 import * as text from "./pullText";
 import { dropPulls, followPulls, heldPulls, pullsKey, refreshAllPulls, resetPullsForTests } from "./store";
 import { INTO_REPOSITORY } from "./CreatePullDialog";
-import { heldList, resetListsForTests } from "./listStore";
+import { followHome, heldList, resetListsForTests } from "./listStore";
 import { knownAccount, resetAccountForTests } from "../github/account";
 import { closeConnect, connectAsk } from "../github/connect";
 
@@ -1158,4 +1158,51 @@ test("a list already held is used as it is: no request when the dialog opens", a
   await settle();
   expect(commands.prList).not.toHaveBeenCalled();
   expect(screen.getByLabelText(INTO_REPOSITORY)).toBeTruthy();
+});
+
+test("a parent that arrives after the person changed the form shows Into repository with the fork kept chosen", async () => {
+  let answer!: (v: unknown) => void;
+  commands.prList.mockReturnValue(new Promise((r) => (answer = r)));
+  renderDialog();
+  await settle();
+  expect(screen.queryByLabelText(INTO_REPOSITORY)).toBeNull();
+  fireEvent.change(screen.getByLabelText(text.TITLE), { target: { value: "Mine, into my fork" } });
+  await act(async () => answer(forkList({ owner: "o", name: "r", base: "main" })));
+  await settle();
+  const choice = screen.getByLabelText(INTO_REPOSITORY) as HTMLSelectElement;
+  expect(choice.value).toBe("fork");
+  expect(chips(text.INTO)).toEqual(["develop"]);
+  fireEvent.click(mainButton());
+  await settle();
+  const input = commands.prCreate.mock.calls[0][1] as Record<string, unknown>;
+  expect(input.target).toBe("develop");
+  expect("into_parent" in input).toBe(false);
+});
+
+test("a parent that arrives before anything was changed is the default, as when it is there from the start", async () => {
+  let answer!: (v: unknown) => void;
+  commands.prList.mockReturnValue(new Promise((r) => (answer = r)));
+  renderDialog();
+  await settle();
+  await act(async () => answer(forkList({ owner: "o", name: "r", base: "main" })));
+  await settle();
+  expect((screen.getByLabelText(INTO_REPOSITORY) as HTMLSelectElement).value).toBe("parent");
+  expect(chips(text.INTO)).toEqual(["main"]);
+});
+
+test("the list going unknown while the dialog is open does not move the pull request back to the fork", async () => {
+  commands.prList.mockResolvedValue(forkList({ owner: "o", name: "r", base: "main" }));
+  followHome(1, "origin https://github.com/me/r.git");
+  renderDialog();
+  await settle();
+  expect((screen.getByLabelText(INTO_REPOSITORY) as HTMLSelectElement).value).toBe("parent");
+  // The home changed elsewhere: what was shown goes, and the new answer has not come.
+  commands.prList.mockReturnValue(new Promise(() => {}));
+  act(() => followHome(1, "origin https://github.com/me/other.git"));
+  await settle();
+  expect(heldList(1).shown.kind).toBe("unknown");
+  expect((screen.getByLabelText(INTO_REPOSITORY) as HTMLSelectElement).value).toBe("parent");
+  fireEvent.click(mainButton());
+  await settle();
+  expect(commands.prCreate.mock.calls[0][1]).toMatchObject({ target: "main", into_parent: true });
 });
