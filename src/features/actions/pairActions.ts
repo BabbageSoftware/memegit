@@ -38,6 +38,8 @@ const TWO_STEPS = "Two steps: the switch and the action. Each can be undone on i
  * menu's order; disabled ones included.
  */
 export function pairEntries(bench: Workbench, source: DragSource, busy: string | null, target?: { name: string }): Action[] {
+  // A run's entries are not offered yet: a run dropped anywhere opens nothing.
+  if (source.kind === "Run") return [];
   if (target !== undefined && target.name !== headName(bench.refs()?.head)) return switchFirst(bench, source, busy, target.name);
   const entries: Entry[] =
     source.kind === "Ref" ? refMenuEntries(bench, source.target, busy) : commitMenuEntries(bench, source.commit, busy);
@@ -51,7 +53,7 @@ export function pairEntries(bench: Workbench, source: DragSource, busy: string |
 }
 
 /** The entries for `source` onto local branch `b`, which is not the current one. */
-function switchFirst(bench: Workbench, source: DragSource, busy: string | null, b: string): Action[] {
+function switchFirst(bench: Workbench, source: Exclude<DragSource, { kind: "Run" }>, busy: string | null, b: string): Action[] {
   if (!(bench.refs()?.locals.some((l) => l.name === b) ?? false)) return [];
   /** `second` runs under `secondLabel`, the label its write carries. */
   const entry = (id: string, label: string, why: string | null, secondLabel: string, second: () => Promise<{ ok: boolean } | null>): Action => ({

@@ -1,5 +1,5 @@
 /**
- * Dragging a branch, a tag or a commit onto the working row or a local branch's name,
+ * Dragging a branch, a tag, a commit or a run of commits onto the working row or a local branch's name,
  * with pointer events and pointer capture (not HTML drag and drop, so the window's own
  * file drop stays as it is).
  *
@@ -45,17 +45,19 @@ import { showGhost } from "../ghost/ghostStore";
 import { oneLine } from "../oplog/text";
 import { headName, short, type CommitTarget, type Workbench } from "../refs/actions";
 import type { RefTarget } from "../refs/RefMenu";
+import type { Run } from "../graph/run";
 
-export type DragSource = { kind: "Ref"; target: RefTarget } | { kind: "Commit"; commit: CommitTarget };
+export type DragSource = { kind: "Ref"; target: RefTarget } | { kind: "Commit"; commit: CommitTarget } | { kind: "Run"; run: Run };
 
-/** X for a source: the reference's short name, or the commit id's first 7 characters. */
+/** X for a source: the reference's short name, the commit id's first 7 characters, or `N commits` for a run. */
 export function dragName(source: DragSource): string {
   if (source.kind === "Commit") return short(source.commit.oid);
+  if (source.kind === "Run") return `${source.run.commits.length} commits`;
   return source.target.kind === "Stash" ? `stash ${source.target.index}` : source.target.name;
 }
 
-/** Movement, in px, after which a press is a drag. */
-const THRESHOLD = 4;
+/** Movement, in px, after which a press is a drag (or a sweep of the graph's rows). */
+export const THRESHOLD = 4;
 /** How long the click after a drag is waited for. */
 const SWALLOW_MS = 300;
 
@@ -362,7 +364,7 @@ let unswallow: (() => void) | null = null;
 let unwait: (() => void) | null = null;
 
 /** Starts stopping the next click once `pointerId` is released; the next press ends the wait. */
-function swallowAfterRelease(pointerId: number) {
+export function swallowAfterRelease(pointerId: number) {
   unwait?.();
   const released = (e: PointerEvent) => {
     if (e.pointerId !== pointerId) return;
@@ -382,7 +384,7 @@ function swallowAfterRelease(pointerId: number) {
 }
 
 /** Stops the next click, until a press of a button or key, or 300 ms. */
-function swallowNextClick() {
+export function swallowNextClick() {
   unswallow?.();
   const click = (e: MouseEvent) => {
     e.stopPropagation();

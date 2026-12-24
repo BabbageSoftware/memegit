@@ -39,6 +39,7 @@ function drawn(r: GraphRow, refsWidth: number, current: CurrentBranch | null): s
     rowCount: 1,
     row: () => r,
     selectedOid: null,
+    run: null,
     theme: { bg: "", fg: "", muted: "", accent: "", selection: "", lanes: [""], font: "13px x" },
     lanes: 1,
     now: 0,
@@ -145,6 +146,46 @@ test("PILL_STYLES and paintColour give each kind the look drawLabel gave it befo
   expect(look(ticked.ticked ? "Head" : ticked.label.kind)).toEqual({ fill: "#accent", stroke: null, text: "#bg", radius: 9 });
 });
 
+test("the rows of a run are filled as the selected row is; a row between them that the run lacks is not", () => {
+  const rows = [0, 1, 2, 3].map((i) => ({ ...row([]), oid: String(i).repeat(40) }));
+  const fills: number[] = [];
+  const state: Record<string, unknown> = {};
+  const ctx = new Proxy(
+    {},
+    {
+      get: (_t, name) => {
+        if (name === "measureText") return (s: string) => ({ width: s.length * 7 });
+        if (name === "fillRect") return (_x: number, y: number) => state.fillStyle === "#sel" && fills.push(y / ROW_HEIGHT);
+        return () => {};
+      },
+      set: (_t, name, value) => {
+        state[String(name)] = value;
+        return true;
+      },
+    },
+  ) as unknown as CanvasRenderingContext2D;
+  drawGraph({
+    ctx,
+    width: 800,
+    height: 4 * ROW_HEIGHT,
+    dpr: 1,
+    scrollTop: 0,
+    rowCount: 4,
+    row: (i) => rows[i],
+    selectedOid: rows[3].oid,
+    run: new Set([rows[0].oid, rows[2].oid]),
+    theme: { bg: "", fg: "", muted: "", accent: "", selection: "#sel", lanes: [""], font: "13px x" },
+    lanes: 1,
+    now: 0,
+    text: new TextFitter(),
+    ghost: null,
+    refsWidth: 160,
+    current: null,
+    target: null,
+  });
+  expect(fills).toEqual([0, 2, 3]);
+});
+
 describe("a local branch on a remote carries its server's icons", () => {
   const github = { remote: "origin", server: { kind: "github" as const, host: "github.com" } };
   const other = { remote: "mirror", server: { kind: "other" as const, host: null } };
@@ -190,6 +231,7 @@ describe("a local branch on a remote carries its server's icons", () => {
       rowCount: 1,
       row: () => r,
       selectedOid: null,
+      run: null,
       theme: { bg: "", fg: "", muted: "", accent: "", selection: "", lanes: [""], font: "13px x" },
       lanes: 1,
       now: 0,
@@ -296,6 +338,7 @@ describe("a local branch on a remote carries its server's icons", () => {
         rowCount: 1,
         row: () => r,
         selectedOid: null,
+        run: null,
         theme: { bg: "", fg: "", muted: "", accent: "", selection: "", lanes: [""], font: "13px x" },
         lanes: 1,
         now: 0,

@@ -17,6 +17,11 @@
  * search and the open diff) is kept per tab in `viewState.ts`, so switching tabs and
  * back finds it as it was; only the shown tab's workspace is mounted.
  *
+ * The graph may select a run of commits anchored at the selected commit (`graph/run.ts`):
+ * the workspace holds it beside the selection, shows its list (`RunDetails`) in place of
+ * the commit's details, and drops it when another commit (or none) is selected. A run is not
+ * kept with the tab: the tab shown again has its anchor alone selected.
+ *
  * The workspace hosts the reference and commit menus and the dialogs they open, each
  * mounted only while open. A menu or dialog keeps the subject it was opened on; it is
  * withdrawn when a references read shows that subject gone (the branch deleted or
@@ -45,12 +50,14 @@ import { askChanges, dropChanges } from "../changes/requests";
 import { currentStatus } from "../changes/statusStore";
 import { ChangesPanel } from "../changes/ChangesPanel";
 import { CommitDetails } from "../commit/CommitDetails";
+import { RunDetails } from "../commit/RunDetails";
 import { closeOnEscape, DiffBar, type CentreShown } from "../diff/DiffBar";
 import { ConflictBanner } from "../conflicts/ConflictBanner";
 import { discardAll } from "../conflicts/drafts";
 import { CommitMenu } from "../graph/CommitMenu";
 import { GraphCanvas, type GraphHandle, type GraphInfo } from "../graph/GraphCanvas";
 import { GraphHeader } from "../graph/GraphHeader";
+import type { Run } from "../graph/run";
 import { ScopeChips } from "../graph/ScopeChips";
 import { SearchBox } from "../graph/SearchBox";
 import { DragChip } from "../drag/DragChip";
@@ -83,6 +90,7 @@ import { cancelWrite, useRunningWrite } from "./writeGate";
 type OpenMenu =
   | { kind: "Ref"; target: RefTarget; x: number; y: number }
   | { kind: "Commit"; commit: CommitTarget; x: number; y: number }
+  | { kind: "Run"; run: Run; x: number; y: number }
   | { kind: "Drop"; source: DragSource; at: DropAt; x: number; y: number };
 
 /** Whether reference `target` is still in `refs` as it was. */
@@ -119,11 +127,24 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   // As this tab was left; a new tab starts from the defaults.
   const [initial] = useState(() => viewOf(repoId));
   const [selectedOid, setSelected] = useState<string | null>(initial.selectedOid);
+  // The run the graph selected, anchored at the selected commit; not kept with the tab.
+  const [run, setRun] = useState<Run | null>(null);
+  const runNow = useRef(run);
+  runNow.current = run;
   const [left, setLeftWidth] = useState(initial.left);
   const [right, setRightWidth] = useState(initial.right);
+  /** Selects one commit (or none); a run that commit does not anchor goes. */
   const setSelectedOid = (oid: string | null) => {
     saveView(repoId, { selectedOid: oid });
     setSelected(oid);
+    if (runNow.current !== null && runNow.current.anchor !== oid) {
+      runNow.current = null;
+      setRun(null);
+    }
+  };
+  const takeRun = (next: Run | null) => {
+    runNow.current = next;
+    setRun(next);
   };
   const setLeft = (width: number) => {
     saveView(repoId, { left: width });
@@ -252,6 +273,8 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     const selectNone = () => {
       saveView(repoId, { selectedOid: null });
       setSelected(null);
+      runNow.current = null;
+      setRun(null);
     };
     return {
       bench,
@@ -261,6 +284,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       status: () => currentStatus(repoId),
       selected: () => graph.current?.selectedCommit?.() ?? null,
       selectedOid: () => selectedNow.current,
+      run: () => runNow.current,
       graph: () => graph.current,
       graphInfo: () => graphInfoNow.current,
       showFileDiff: (side, path) => {
@@ -508,6 +532,9 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               repoId={repoId}
               selectedOid={selectedOid}
               onSelect={setSelectedOid}
+              run={run}
+              onRun={takeRun}
+              onRunMenu={(r, x, y) => setMenu({ kind: "Run", run: r, x, y })}
               scrollTop={initial.scrollTop}
               onScrolled={(top) => saveView(repoId, { scrollTop: top })}
               onInfo={setGraphInfo}
@@ -555,7 +582,11 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
                 {back.short ?? back.label}
               </button>
               <div className="min-h-0 flex-1">
-                <CommitDetails repoId={repoId} oid={selectedOid} onError={onError} diffHost={diffHost} onDiffOpen={onDiffOpen} />
+                {run !== null ? (
+                  <RunDetails run={run} />
+                ) : (
+                  <CommitDetails repoId={repoId} oid={selectedOid} onError={onError} diffHost={diffHost} onDiffOpen={onDiffOpen} />
+                )}
               </div>
             </>
           ) : (

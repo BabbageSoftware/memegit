@@ -67,14 +67,17 @@ function benchOf(r: Refs_Serialize | null): Workbench {
 const featureRef: RefTarget = { kind: "Local", name: "feature", oid: oid("b"), isHead: false };
 const feature: DragSource = { kind: "Ref", target: featureRef };
 const commit: CommitTarget = { oid: oid("d"), summary: "Fix it", isMerge: false };
+const runCommit = (c: string, row: number) => ({ oid: oid(c), row, summary: `summary ${c}`, author: "ana", time: 0, is_merge: false });
+const run: DragSource = { kind: "Run", run: { anchor: oid("e"), commits: [runCommit("e", 1), runCommit("f", 2), runCommit("9", 3)], capped: false } };
 
 const ids = (actions: Action[]) => actions.map((a) => a.id);
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
 describe("dragName", () => {
-  test("a branch is its name; a commit its first 7 characters", () => {
+  test("a branch is its name; a commit its first 7 characters; a run says how many commits", () => {
     expect(dragName(feature)).toBe("feature");
     expect(dragName({ kind: "Commit", commit })).toBe("ddddddd");
+    expect(dragName(run)).toBe("3 commits");
   });
 });
 
@@ -90,6 +93,10 @@ describe("pairEntries", () => {
       "commit.reset.mixed",
       "commit.reset.hard",
     ]);
+  });
+  test("a run: nothing yet, onto the current branch or another", () => {
+    expect(pairEntries(benchOf(refs), run, null)).toEqual([]);
+    expect(pairEntries(benchOf(refs), run, null, { name: "feature" })).toEqual([]);
   });
   test("a reference while the current branch has no commit: nothing", () => {
     expect(pairEntries(benchOf(unborn), feature, null)).toEqual([]);
@@ -638,6 +645,17 @@ describe("dropping on a branch", () => {
     // When asked, the chip was still where the move before had put it.
     expect(seen).toEqual(["translate(22px, 532px)", "translate(52px, 612px)"]);
     expect(document.querySelector<HTMLElement>("[data-drag-chip]")!.style.transform).toBe("translate(52px, 622px)");
+  });
+
+  test("a run: the chip says how many commits; no branch takes it, and a release drops nothing", async () => {
+    source = run;
+    await start();
+    expect(chip()).toBe("3 commits");
+    await move(RELEASE);
+    expect(over()).toBeNull();
+    fireEvent.pointerUp(from, { clientX: 40, clientY: RELEASE, pointerId: 1 });
+    await settle();
+    expect(dropped).not.toHaveBeenCalled();
   });
 
   test("a commit over another branch: the chip names the commit and the branch", async () => {

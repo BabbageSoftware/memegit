@@ -368,6 +368,7 @@ test("a worktree's pill shows its folder's name and makes room for its mark", ()
     rowCount: 1,
     row: () => row,
     selectedOid: null,
+    run: null,
     theme: { bg: "", fg: "", muted: "", accent: "", selection: "", lanes: [""], font: "13px x" },
     lanes: 1,
     now: 0,

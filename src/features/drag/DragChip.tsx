@@ -1,6 +1,6 @@
 /**
  * The chip that follows the pointer while something is dragged: the reference's short
- * name, or the commit's 7 characters and its summary, cut to fit 240 px. Over a branch
+ * name, the commit's 7 characters and its summary, or `N commits` for a run, cut to fit 240 px. Over a branch
  * that takes the drop, it names both: `dragged → target` (a commit by its 7 characters).
  * It renders when a drag starts, changes target and ends; the drag moves it by writing
  * its style.

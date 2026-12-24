@@ -53,6 +53,7 @@ function input(marks: RemoteMarks | null, data: GraphRow[]): DrawInput {
     rowCount: ROWS,
     row: (i) => data[i],
     selectedOid: null,
+    run: null,
     theme: { bg: "#000", fg: "#fff", muted: "#888", accent: "#08f", selection: "#222", lanes: ["#f00", "#0f0", "#00f"], font: "13px x" },
     lanes: 3,
     now: 0,

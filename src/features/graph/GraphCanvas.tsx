@@ -6,7 +6,10 @@
  *
  * A commit's menu opens with a right click on its row, or the context-menu key or
  * Shift+F10 on the selected row; the owner is handed the commit itself (id, summary,
- * whether it is a merge), never a row number. A right click on a branch's or a tag's pill
+ * whether it is a merge), never a row number. With a run selected, a right click on a row
+ * of the run, or the context-menu key or Shift+F10 (below the far end's row), opens the
+ * run's menu (`onRunMenu`, handed the run); a right click on any other row selects that row
+ * alone first, then opens its menu. With no run a right click selects nothing. A right click on a branch's or a tag's pill
  * (found as a press finds it, the current branch's ticked pill included) opens that
  * reference's menu instead (`onRefMenu`); on HEAD's pill, the count, a ghost's pill, the
  * scrollbar's column or below the last row nothing opens. A secondary or a Control-press
@@ -34,14 +37,36 @@
  * read from `refs` on each render (before the first read, from the tab's own `head`): a change (a switch between two branches at one
  * commit changes no row) or a new branch column width schedules one frame.
  *
- * A press on a row may become a drag (`drag/drag.ts`) of that row's commit, or of the
- * reference whose pill is under the press when it is a local branch (the current one's
- * ticked pill included), a remote branch or a tag; HEAD's, a ghost's and the count drag
- * the commit. Nothing starts from the rightmost 16 px (the scrollbar), from
- * a row whose data is not loaded, or below the last row. The scroller holds the pointer
- * while dragging. What is dragged is held by name and commit id, never by row. Such a
+ * A press (the primary button, no modifier key) on the pill of a local branch (the current
+ * one's ticked pill included), a remote branch or a tag may become a drag (`drag/drag.ts`)
+ * of that reference, on any row. Elsewhere on a row (HEAD's, a ghost's and a worktree's
+ * pill and the count are the row) it depends on the row: on a selected row (the commit, or
+ * any commit of the run) the press may become a drag of the selection, the commit or the
+ * run; on any other row it may become a sweep (`sweep.ts`): once moved 4 px, the pressed
+ * row is chosen (the anchor) and the run extends to the row under the pointer, the core
+ * being asked when that row changes; within 24 px of the scroller's top or bottom edge, or
+ * past it, the graph scrolls on animation frames (6 px a frame, up to 24 px 48 px past the
+ * edge) and the row under the pointer is asked for again. A sweep cancelled (Escape, the
+ * window losing focus, `pointercancel`) leaves the anchor alone selected; the click after
+ * a sweep selects nothing. Nothing starts from the rightmost 16 px (the scrollbar), from a
+ * row whose data is not loaded, or below the last row. The scroller holds the pointer while
+ * dragging or sweeping. What is dragged is held by name and commit ids, never by row. Such a
  * press cancels its `mousedown`'s default (no text selection to scroll the graph by
  * itself), so it gives the scroller the focus itself.
+ *
+ * The selection is one commit (`selectedOid`), or a run anchored at it: two or more commits
+ * along one line, as the core answers them (`graph_run`), held by the owner (`run`,
+ * `onRun`) by commit ids. Shift+click on a row asks for the run from the anchor to it;
+ * Shift+Down and Shift+Up move the far end one commit along the line (toward the anchor:
+ * one fewer, without asking), and the far end is scrolled into view; Escape leaves the
+ * anchor alone. A click, an arrow without Shift, a search result or a reveal selects one
+ * commit, and the run goes. One `graph_run` is on its way at a time; a newer ask waits, and
+ * replaces any other waiting. An answer from another graph than the one in place is not
+ * taken: it is asked again once the view has the newer graph. A run taken is drawn (its ids
+ * made into a set once, which each frame tests its rows against) and said in the live
+ * region (`3 commits selected`, and when the run stopped at its most commits, that too).
+ * When the graph is read again with a run selected, the run is asked again from the anchor
+ * to its far end: the same commits keep it, anything else leaves the anchor alone.
  *
  * During a drag the graph is one of the repository's drop surfaces: a local branch's pill
  * under the pointer, found by the layout that draws it, takes the drop; nothing else in
@@ -68,7 +93,7 @@
  * alone: nothing is added to the frame or to the pointer's other events.
  */
 import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type Ref } from "react";
-import { commands, type GraphLength, type GraphRow, type GraphScope, type HeadState, type RefLabel, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
+import { commands, type GraphLength, type GraphRow, type GraphRun, type GraphScope, type HeadState, type RefLabel, type Refs_Serialize, type RepoId, type RunTo } from "../../ipc/bindings";
 import { onGraphProgress } from "../../ipc/events";
 import { markFirstGraphRows, scrollIfMeasuring } from "../../measure/measure";
 import { addDropSurface, currentDrag, subscribeDrag, useDrag, watchPress, type DragSource, type DropAt } from "../drag/drag";
@@ -105,6 +130,8 @@ import {
 import { endLine, NO_EMAIL, noneMine, olderThanLoaded, SHOWING_ALL } from "./limitText";
 import { MARK_GAP, MARK_SIZE, marksOf, remoteMarks, rowOnRemote, type BranchMarks, type RemoteMarks } from "./remoteMarks";
 import { createRowCache, type RowCache } from "./rowCache";
+import { CAPPED, far, idsOf, runOf, sameRun, selectedText, shorter, type Run } from "./run";
+import { edgeStep, watchSweep } from "./sweep";
 
 /**
  * What the graph in place was built with, as the core reports it: its scope, its commit
@@ -176,6 +203,16 @@ type Props = {
   onGraphWidth?: (width: number, meta: boolean, scrollbar: number) => void;
   /** A local or a remote branch's pill was double-clicked: switch to it if possible. */
   onSwitch?: (target: RefTarget) => void;
+  /**
+   * The selected run, as the owner holds it (anchored at `selectedOid`); null when one
+   * commit or none is selected. Optional in the type only so tests that select no run need
+   * not pass it; the workspace always does.
+   */
+  run?: Run | null;
+  /** The person selected a run, or went back to the anchor alone (`null`). */
+  onRun?: (run: Run | null) => void;
+  /** The run's menu was asked for, at a point in the window. */
+  onRunMenu?: (run: Run, x: number, y: number) => void;
   ref?: Ref<GraphHandle>;
 };
 
@@ -197,6 +234,9 @@ const END_LEFT = `calc(var(--mg-refs-col) + var(--mg-graph-col, ${GRAPH_MIN}px) 
 /** The rightmost px of the scroller, where the scrollbar is drawn: no drag starts there. */
 const SCROLLBAR = 16;
 
+/** A press of the primary button with no modifier key: only such a press drags or sweeps. */
+const plainPress = (e: globalThis.PointerEvent) => e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey;
+
 /** How long the pointer rests on a row's part of the branch column before its card shows. */
 const HOVER_MS = 120;
 /** The card's border and padding: its first pill sits where the row's first pill is drawn. */
@@ -207,7 +247,7 @@ const CARD_GAP = 4;
 /** The row whose card is shown. */
 type HoverTarget = { index: number; oid: string };
 
-type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onRefMenu" | "onScrolled" | "onInfo" | "onLeaveTop" | "refs" | "head" | "onGraphWidth" | "onSwitch"> & {
+type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onRefMenu" | "onScrolled" | "onInfo" | "onLeaveTop" | "refs" | "head" | "onGraphWidth" | "onSwitch" | "onRun" | "onRunMenu"> & {
   onLive: (text: string) => void;
   /**
    * The line below the last row, and its row; `null` when the graph is not cut and is
@@ -234,6 +274,9 @@ export function GraphCanvas({
   refsWidth = REFS_DEFAULT,
   onGraphWidth,
   onSwitch,
+  run,
+  onRun,
+  onRunMenu,
   ref,
 }: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -243,8 +286,8 @@ export function GraphCanvas({
   const [live, setLive] = useState("");
   const [end, setEnd] = useState<{ row: number; text: string } | null>(null);
   const [card, setCard] = useState<HoverTarget | null>(null);
-  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onRefMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onSwitch, onLive: setLive, onEnd: setEnd, onCard: setCard });
-  hooks.current = { onSelect, onError, onMenu, onRefMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onSwitch, onLive: setLive, onEnd: setEnd, onCard: setCard };
+  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onRefMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onSwitch, onRun, onRunMenu, onLive: setLive, onEnd: setEnd, onCard: setCard });
+  hooks.current = { onSelect, onError, onMenu, onRefMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onSwitch, onRun, onRunMenu, onLive: setLive, onEnd: setEnd, onCard: setCard };
   const selected = useRef(selectedOid);
   selected.current = selectedOid;
   const restoreTop = useRef(scrollTop);
@@ -268,6 +311,11 @@ export function GraphCanvas({
   useEffect(() => {
     viewRef.current?.select(selectedOid);
   }, [selectedOid]);
+
+  // After the selection's: a run the owner drops with a new selection is dropped once.
+  useEffect(() => {
+    if (run !== undefined) viewRef.current?.setRun(run);
+  }, [run]);
 
   useEffect(() => {
     viewRef.current?.setRefsWidth(refsWidth);
@@ -315,7 +363,7 @@ export function GraphCanvas({
           viewRef.current?.cancelReveal();
           viewRef.current?.press(e.nativeEvent);
         }}
-        onClick={(e: MouseEvent) => viewRef.current?.click(e.clientY, e.detail)}
+        onClick={(e: MouseEvent) => viewRef.current?.click(e.clientY, e.detail, e.shiftKey)}
         onDoubleClick={(e: MouseEvent) => viewRef.current?.doubleClick(e.clientX, e.clientY)}
         onContextMenu={(e: MouseEvent) => {
           if (viewRef.current?.menuAt(e.clientX, e.clientY)) e.preventDefault();
@@ -324,7 +372,7 @@ export function GraphCanvas({
           if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
             e.preventDefault();
             viewRef.current?.menuForSelection();
-          } else if (viewRef.current?.key(e.key)) e.preventDefault();
+          } else if (viewRef.current?.key(e.key, e.shiftKey)) e.preventDefault();
         }}
       >
         {/* As tall as the rows shown; its height is set by the view, frame by frame. */}
@@ -469,6 +517,14 @@ function CardMarks({ name, marks }: { name: string; marks: BranchMarks }) {
   );
 }
 
+/**
+ * A question to the core about a run: from `anchor` toward `to`. `extend`: the person moved
+ * the far end (a Shift+click, a sweep); `key`: by Shift+Up or Shift+Down (the far end is
+ * scrolled into view); `renew`: the graph was read again with the run selected. `epoch` is
+ * the view's when asked: an answer to an ask made before the run was last dropped is not taken.
+ */
+type Ask = { anchor: string; to: RunTo; why: "extend" | "key" | "renew"; epoch: number };
+
 /** Everything that changes per frame lives here, outside React. */
 class GraphView {
   private generation = -1;
@@ -495,6 +551,24 @@ class GraphView {
   private revealOid: string | null = null;
   /** A `graph_index_of` is on its way. */
   private locating = false;
+  /** The selected run, anchored at `selectedOid`; null when one commit or none is selected. */
+  private run: Run | null = null;
+  /** The run's ids, built when the run changes: what a frame tests its rows against. */
+  private runSet: Set<string> | null = null;
+  /** A `graph_run` is on its way. */
+  private asking = false;
+  /** The ask sent when the one on its way has answered; a newer ask replaces it. */
+  private nextAsk: Ask | null = null;
+  /** An answer came from this newer graph: nothing is asked until the view has it (-1: none). */
+  private askAfter = -1;
+  /** Moves on whenever the run is dropped: answers to asks made before are not taken. */
+  private askEpoch = 0;
+  /** During a sweep: the commit last asked for (the anchor's at first); null otherwise. */
+  private sweepOid: string | null = null;
+  /** During a sweep: the pointer's y in the window. */
+  private sweepY = 0;
+  /** The animation frame that scrolls the graph during a sweep near an edge; 0 when none. */
+  private edgeFrame = 0;
   /** What the current generation was built with; null scope before the first report. */
   private scope: GraphScope | null = null;
   private limit = 0;
@@ -627,6 +701,7 @@ class GraphView {
 
   dispose() {
     this.endHover();
+    this.endSweep();
     this.disposed = true;
     cancelAnimationFrame(this.frame);
     this.cache.dispose();
@@ -733,6 +808,10 @@ class GraphView {
     // Find the selected commit in this graph, or the one to scroll to, until it is known
     // or the walk completes without it.
     if ((this.selectedOid && this.selectedIndex < 0) || this.revealOid) this.locate();
+    // A run held is asked for again in this graph (an extension waiting is asked anyway).
+    if (this.askAfter >= 0 && this.generation >= this.askAfter) this.askAfter = -1;
+    if (replaced && this.run && this.nextAsk === null) this.ask({ Row: far(this.run).oid }, "renew");
+    this.sendNext();
     this.setShownRows();
     this.schedule();
   }
@@ -784,6 +863,8 @@ class GraphView {
   /** The selection as the owner holds it. */
   select(oid: string | null) {
     if (oid === this.selectedOid) return;
+    // The owner drops a run that another selection does not anchor; so does the view, at once.
+    if (this.run && oid !== this.run.anchor) this.setRun(null);
     if (this.revealOid !== oid) this.revealOid = null;
     this.scopeMoved = false;
     this.selectedOid = oid;
@@ -842,8 +923,9 @@ class GraphView {
         if (generation < this.generation) return this.locate();
         if (index !== null) {
           if (oid === this.revealOid) {
-            // The commit to show: select it, then scroll to it.
+            // The commit to show: select it alone, then scroll to it.
             this.revealOid = null;
+            this.dropRun();
             if (oid !== this.selectedOid) {
               this.selectedOid = oid;
               this.hooks.current.onSelect(oid);
@@ -894,6 +976,7 @@ class GraphView {
               this.scopeMoved = false;
               this.jumpWhenLoaded(0);
             }
+            this.dropRun();
             this.hooks.current.onSelect(null);
           }
         }
@@ -971,8 +1054,9 @@ class GraphView {
     return { oid: row.oid, summary: row.summary, isMerge: row.is_merge };
   }
 
-  /** Selects row `index` because the person chose it. */
+  /** Selects row `index` alone because the person chose it. */
   private choose(index: number, row: GraphRow) {
+    this.dropRun();
     this.revealOid = null;
     this.scopeMoved = false;
     this.jumpTop = null;
@@ -984,9 +1068,11 @@ class GraphView {
 
   /**
    * A click on the scroller selects its row. `detail` is the click's count in its series: a
-   * first click (1, or 0 where it is not counted) starts a series on the row.
+   * first click (1, or 0 where it is not counted) starts a series on the row. With Shift and
+   * a commit selected, the run from it toward that row is asked for instead (on the anchor's
+   * own row: the anchor alone).
    */
-  click(clientY: number, detail = 0) {
+  click(clientY: number, detail = 0, shift = false) {
     if (detail <= 1) this.seriesOnCard = false;
     // A later click of a series begun on the card: the card may have gone (its row was
     // scrolled into view), and the row now under the pointer is not the one chosen.
@@ -995,15 +1081,237 @@ class GraphView {
     const index = Math.floor((clientY - top + this.scroller.scrollTop) / ROW_HEIGHT);
     const row = index < this.known ? this.cache.get(index) : undefined;
     this.scroller.focus();
-    if (row) this.choose(index, row);
+    if (!row) return;
+    if (shift && this.selectedOid !== null) {
+      if (row.oid === this.selectedOid) this.dropRun();
+      else this.ask({ Row: row.oid }, "extend");
+      return;
+    }
+    this.choose(index, row);
   }
 
-  /** A press on the scroller: watched, in case it becomes a drag; a watched press focuses the scroller itself. */
+  /**
+   * A press on the scroller: watched, in case it becomes a drag or a sweep (see the header); a
+   * watched press focuses the scroller itself.
+   */
   press(e: globalThis.PointerEvent) {
     // A card pending or shown goes: the press is on the row, not on a card.
     this.pressHeld = true;
     this.hideCard();
-    if (watchPress(this.id, e, this.scroller, () => this.dragAt(e.clientX, e.clientY))) this.scroller.focus();
+    if (!plainPress(e)) return;
+    const at = this.pointAt(e.clientX, e.clientY);
+    if (at) this.pressOn(e, at.index, at.row, at.label);
+  }
+
+  /**
+   * A plain press on `row` (at `index`), on `label`'s pill or on none: a draggable reference's
+   * pill drags it; a selected row drags the selection (the run, or the commit); any other row
+   * starts a sweep.
+   */
+  private pressOn(e: globalThis.PointerEvent, index: number, row: GraphRow, label: RefLabel | null) {
+    const target = label && this.refTarget(row, label);
+    // A worktree's pill is not dragged: the press is on the row.
+    if (target && target.kind !== "Worktree") {
+      if (watchPress(this.id, e, this.scroller, () => ({ kind: "Ref", target }))) this.scroller.focus();
+      return;
+    }
+    if (row.oid === this.selectedOid || this.runSet?.has(row.oid)) {
+      const run = this.run;
+      const source: DragSource = run ? { kind: "Run", run } : { kind: "Commit", commit: { oid: row.oid, summary: row.summary, isMerge: row.is_merge } };
+      if (watchPress(this.id, e, this.scroller, () => source)) this.scroller.focus();
+      return;
+    }
+    this.sweep(e, index, row.oid);
+    this.scroller.focus();
+  }
+
+  /**
+   * Watches a press on row `index` (commit `oid`, not selected) that may become a sweep: once
+   * it is one, that row is chosen and the run extends to the row under the pointer, asked
+   * for when that row changes; near an edge the graph scrolls. Cancelled, the anchor alone
+   * stays selected.
+   */
+  private sweep(e: globalThis.PointerEvent, index: number, oid: string) {
+    watchSweep(e, this.scroller, {
+      start: () => {
+        const row = this.cache.get(index);
+        // The graph was replaced under the press: its row is another commit now.
+        if (this.disposed || row?.oid !== oid) return;
+        // A card pressed goes, as it goes when a drag starts.
+        this.hideCard();
+        this.choose(index, row);
+        this.sweepOid = oid;
+        this.sweepY = e.clientY;
+      },
+      move: (_x, y) => {
+        if (this.sweepOid === null) return;
+        this.sweepY = y;
+        this.sweepTo();
+        this.edgeScroll();
+      },
+      end: (reason) => {
+        const swept = this.sweepOid !== null;
+        this.endSweep();
+        if (swept && reason === "cancel" && !this.disposed) this.dropRun();
+      },
+    });
+  }
+
+  /** During a sweep: the run toward the loaded row under the pointer (at the scroller's edge when past it), when that row changed. */
+  private sweepTo() {
+    const s = this.scroller;
+    const top = s.getBoundingClientRect().top;
+    const y = Math.min(Math.max(this.sweepY, top), top + s.clientHeight - 1);
+    const index = Math.floor((y - top + s.scrollTop) / ROW_HEIGHT);
+    const row = index >= 0 && index < this.known ? this.cache.get(index) : undefined;
+    if (!row || row.oid === this.sweepOid) return;
+    this.sweepOid = row.oid;
+    this.ask({ Row: row.oid }, "extend");
+  }
+
+  /** How far the graph scrolls this frame for the sweep's pointer; 0 away from the edges. */
+  private edgeStepNow(): number {
+    const top = this.scroller.getBoundingClientRect().top;
+    return edgeStep(this.sweepY, top, top + this.scroller.clientHeight);
+  }
+
+  /** Starts scrolling on animation frames while a sweep's pointer is near an edge. */
+  private edgeScroll() {
+    if (this.edgeFrame || this.sweepOid === null || this.edgeStepNow() === 0) return;
+    this.edgeFrame = requestAnimationFrame(this.edgeTick);
+  }
+
+  private readonly edgeTick = () => {
+    this.edgeFrame = 0;
+    if (this.disposed || this.sweepOid === null) return;
+    const step = this.edgeStepNow();
+    if (step === 0) return;
+    this.scroller.scrollTop += step;
+    this.scrolled();
+    this.sweepTo();
+    this.edgeFrame = requestAnimationFrame(this.edgeTick);
+  };
+
+  /** The sweep is over: its frame loop ends with it. */
+  private endSweep() {
+    this.sweepOid = null;
+    if (this.edgeFrame) cancelAnimationFrame(this.edgeFrame);
+    this.edgeFrame = 0;
+  }
+
+  /** The run as the owner holds it; dropped from outside (a new selection), the asks on their way go with it. */
+  setRun(run: Run | null) {
+    if (run === this.run) return;
+    if (run === null) {
+      this.askEpoch++;
+      this.nextAsk = null;
+    }
+    this.holdRun(run);
+  }
+
+  private holdRun(run: Run | null) {
+    if (sameRun(run, this.run) && run !== null) {
+      // The same commits (rows renewed): the frame's set stays.
+      this.run = run;
+      return;
+    }
+    this.run = run;
+    this.runSet = run && new Set(idsOf(run));
+    this.schedule();
+  }
+
+  /** The person's run: held, drawn, and told to the owner. */
+  private takeRun(run: Run | null) {
+    if (run === this.run) return;
+    this.holdRun(run);
+    this.hooks.current.onRun?.(run);
+  }
+
+  /** Back to the anchor alone (or nothing): no answer asked for before is taken. */
+  private dropRun() {
+    this.askEpoch++;
+    this.nextAsk = null;
+    this.takeRun(null);
+  }
+
+  /** Says the run in the live region, or the anchor once the run is gone. */
+  private speakRun() {
+    const run = this.run;
+    if (run) this.hooks.current.onLive(run.capped ? `${selectedText(run.commits.length)}. ${CAPPED}` : selectedText(run.commits.length));
+    else this.hooks.current.onLive(this.selectedRow && this.selectedRow.oid === this.selectedOid ? this.spoken(this.selectedRow) : "");
+  }
+
+  /** Asks the core for the run from the selected commit toward `to`; one ask on its way at a time, the newest waiting. */
+  private ask(to: RunTo, why: Ask["why"]) {
+    const anchor = this.selectedOid;
+    if (anchor === null || this.disposed) return;
+    this.nextAsk = { anchor, to, why, epoch: this.askEpoch };
+    this.sendNext();
+  }
+
+  private sendNext() {
+    const q = this.nextAsk;
+    if (q === null || this.asking || this.askAfter >= 0 || this.disposed) return;
+    this.nextAsk = null;
+    this.asking = true;
+    commands.graphRun(this.id, q.anchor, q.to).then(
+      (answer) => {
+        this.asking = false;
+        if (this.disposed) return;
+        this.answered(q, answer);
+        this.sendNext();
+      },
+      (e) => {
+        this.asking = false;
+        this.report(e);
+        this.sendNext();
+      },
+    );
+  }
+
+  private answered(q: Ask, answer: GraphRun) {
+    if (answer.generation !== this.generation) {
+      // Rows of another graph: asked again in the view's, unless a newer extension waits.
+      if (q.epoch === this.askEpoch && (this.nextAsk === null || this.nextAsk.why === "renew")) this.nextAsk = q;
+      if (answer.generation > this.generation) {
+        // The view follows the newer graph first.
+        this.askAfter = answer.generation;
+        this.refresh();
+      }
+      return;
+    }
+    if (q.epoch !== this.askEpoch || q.anchor !== this.selectedOid) return;
+    const run = runOf(q.anchor, answer);
+    if (q.why === "renew") {
+      // The same commits keep the run (its rows renewed); anything else leaves the anchor.
+      if (run !== null && sameRun(run, this.run)) this.takeRun(run);
+      else this.takeRun(null);
+      return;
+    }
+    this.takeRun(run);
+    this.speakRun();
+    const end = run ? far(run).row : this.selectedIndex;
+    if (q.why === "key" && end >= 0) this.scrollIntoView(end);
+  }
+
+  /** Shift+Down (1) or Shift+Up (-1): the far end one commit along the run's line, away from or toward the anchor. */
+  private extendByKey(step: 1 | -1) {
+    const run = this.run;
+    // With no run the far end is the anchor.
+    const farAbove = run !== null && run.commits[0].oid !== run.anchor;
+    if (run !== null && (step > 0) === farAbove) {
+      // Toward the anchor: one fewer, without asking; an extension on its way is overtaken.
+      const next = shorter(run);
+      this.askEpoch++;
+      this.nextAsk = null;
+      this.takeRun(next);
+      this.speakRun();
+      const index = next ? far(next).row : this.selectedIndex;
+      if (index >= 0) this.scrollIntoView(index);
+      return;
+    }
+    const end = run ? far(run).oid : this.selectedOid!;
+    this.ask(step > 0 ? { Older: end } : { Newer: end }, "key");
   }
 
   /** The scroller scrolled: a frame is drawn, and the hover card goes with the row it was on. */
@@ -1189,8 +1497,8 @@ class GraphView {
   /** A press on the card: as a press on that label's pill in the row (`label`), or on the row (null). */
   pressCard(e: globalThis.PointerEvent, target: HoverTarget, label: { label: RefLabel; ticked: boolean } | null) {
     const row = this.cache.get(target.index);
-    if (!row || row.oid !== target.oid) return;
-    if (watchPress(this.id, e, this.scroller, () => this.sourceFor(row, label?.label ?? null))) this.scroller.focus();
+    if (!row || row.oid !== target.oid || !plainPress(e)) return;
+    this.pressOn(e, target.index, row, label?.label ?? null);
   }
 
   /** A click on the card chooses its row, as a click on the row does. */
@@ -1251,23 +1559,17 @@ class GraphView {
   menuCard(target: HoverTarget, label: RefLabel | null, clientX: number, clientY: number) {
     const row = this.cache.get(target.index);
     if (!row || row.oid !== target.oid) return this.hideCard();
-    this.openMenu(row, label, clientX, clientY);
+    this.openMenu(target.index, row, label, clientX, clientY);
   }
 
-  /** What a press at a point drags: a reference by its pill, else the row's commit; null for nothing. */
-  private dragAt(clientX: number, clientY: number): DragSource | null {
-    const at = this.pointAt(clientX, clientY);
-    return at && this.sourceFor(at.row, at.label);
-  }
-
-  /** The row at a window point and the label drawn there (null: none); null for no loaded row or the scrollbar. */
-  private pointAt(clientX: number, clientY: number, box = this.scroller.getBoundingClientRect()): { row: GraphRow; label: RefLabel | null } | null {
+  /** The row at a window point, its index, and the label drawn there (null: none); null for no loaded row or the scrollbar. */
+  private pointAt(clientX: number, clientY: number, box = this.scroller.getBoundingClientRect()): { index: number; row: GraphRow; label: RefLabel | null } | null {
     const at = this.rowAt(clientX, clientY, box);
-    return at && { row: at.row, label: labelAt(at.row, at.x, this.refsWidth, this.current, at.ghost, this.text, this.marks) };
+    return at && { index: at.index, row: at.row, label: labelAt(at.row, at.x, this.refsWidth, this.current, at.ghost, this.text, this.marks) };
   }
 
-  /** The loaded row at a window point, the x in it, and the ghost's pill text it carries; null for no loaded row or the scrollbar. */
-  private rowAt(clientX: number, clientY: number, box = this.scroller.getBoundingClientRect()): { row: GraphRow; x: number; ghost: string | null } | null {
+  /** The loaded row at a window point, its index, the x in it, and the ghost's pill text it carries; null for no loaded row or the scrollbar. */
+  private rowAt(clientX: number, clientY: number, box = this.scroller.getBoundingClientRect()): { index: number; row: GraphRow; x: number; ghost: string | null } | null {
     const s = this.scroller;
     const x = clientX - box.left;
     const width = s.clientWidth;
@@ -1277,7 +1579,7 @@ class GraphView {
     if (!row) return null;
     // Laid out as drawn: with the ghost's pill when this row carries it.
     const ghost = this.ghost?.label?.oid === row.oid ? this.ghost.label.text : null;
-    return { row, x, ghost };
+    return { index, row, x, ghost };
   }
 
   /**
@@ -1298,13 +1600,6 @@ class GraphView {
   /** The current local branch, as the owner knows it now. */
   private headBranch(): string | null {
     return headBranch(this.hooks.current.refs?.(), this.hooks.current.head);
-  }
-
-  /** What a press on `row` drags: `label`'s reference when it may be dragged, else the commit. */
-  private sourceFor(row: GraphRow, label: RefLabel | null): DragSource {
-    const target = label && this.refTarget(row, label);
-    // A worktree's pill is not dragged: the press drags the commit.
-    return target && target.kind !== "Worktree" ? { kind: "Ref", target } : { kind: "Commit", commit: { oid: row.oid, summary: row.summary, isMerge: row.is_merge } };
   }
 
   /**
@@ -1328,20 +1623,29 @@ class GraphView {
   menuAt(clientX: number, clientY: number): boolean {
     const at = this.rowAt(clientX, clientY);
     if (!at) return false;
-    return this.openMenu(at.row, pillAt(at.row, at.x, this.refsWidth, this.current, at.ghost, this.text, this.marks), clientX, clientY);
+    return this.openMenu(at.index, at.row, pillAt(at.row, at.x, this.refsWidth, this.current, at.ghost, this.text, this.marks), clientX, clientY);
   }
 
   /**
-   * Opens the menu of what was right-clicked on `row`: a reference's pill, the row itself
-   * (null), or nothing (the count, a ghost's pill, HEAD's pill). The card hides when a menu
-   * opens; true when one did.
+   * Opens the menu of what was right-clicked on `row` (at `index`): a reference's pill, the
+   * row itself (null), or nothing (the count, a ghost's pill, HEAD's pill). A row of the run
+   * opens the run's menu; with a run selected, any other row is selected first. The card
+   * hides when a menu opens; true when one did.
    */
-  private openMenu(row: GraphRow, pill: RefLabel | "count" | "ghost" | null, clientX: number, clientY: number): boolean {
+  private openMenu(index: number, row: GraphRow, pill: RefLabel | "count" | "ghost" | null, clientX: number, clientY: number): boolean {
     if (typeof pill === "string") return false;
-    const { onMenu, onRefMenu } = this.hooks.current;
+    const { onMenu, onRefMenu, onRunMenu } = this.hooks.current;
     if (pill === null) {
+      const run = this.run;
+      if (run && this.runSet?.has(row.oid)) {
+        if (!onRunMenu) return false;
+        this.hideCard();
+        onRunMenu(run, clientX, clientY);
+        return true;
+      }
       if (!onMenu) return false;
       this.hideCard();
+      if (run) this.choose(index, row);
       onMenu({ oid: row.oid, summary: row.summary, isMerge: row.is_merge }, clientX, clientY);
       return true;
     }
@@ -1352,8 +1656,18 @@ class GraphView {
     return true;
   }
 
-  /** Opens the selected row's menu below it, when it is known. */
+  /** Opens the selected row's menu below it, when it is known; with a run, the run's below its far end. */
   menuForSelection() {
+    const run = this.run;
+    if (run) {
+      const onRunMenu = this.hooks.current.onRunMenu;
+      if (!onRunMenu) return;
+      const at = far(run).row;
+      this.scrollIntoView(at);
+      const box = this.scroller.getBoundingClientRect();
+      onRunMenu(run, box.left + this.refsWidth + 48, box.top + (at + 1) * ROW_HEIGHT - this.scroller.scrollTop);
+      return;
+    }
     const index = this.selectedIndex;
     const row = index >= 0 ? this.cache.get(index) : undefined;
     if (!row || !this.hooks.current.onMenu) return;
@@ -1363,14 +1677,24 @@ class GraphView {
     this.hooks.current.onMenu({ oid: row.oid, summary: row.summary, isMerge: row.is_merge }, box.left + this.refsWidth + 48, y);
   }
 
-  /** Handles a key; true when it was used. */
-  key(key: string): boolean {
+  /** Handles a key (`shift`: with Shift held); true when it was used. */
+  key(key: string, shift = false): boolean {
     const s = this.scroller;
     const page = Math.max(ROW_HEIGHT, s.clientHeight - ROW_HEIGHT);
     switch (key) {
+      case "Escape":
+        // With a run: the anchor alone. With none, the key is not the graph's.
+        if (this.run === null) return false;
+        this.dropRun();
+        this.speakRun();
+        return true;
       case "ArrowDown":
       case "ArrowUp": {
         const step = key === "ArrowDown" ? 1 : -1;
+        if (shift && this.selectedOid !== null) {
+          this.extendByKey(step);
+          return true;
+        }
         // Up from the top row, or with nothing selected: to the row above the graph.
         const leave = this.hooks.current.onLeaveTop;
         if (step < 0 && leave && (this.selectedOid === null || this.selectedIndex === 0)) {
@@ -1516,6 +1840,7 @@ class GraphView {
       rowCount: view.stale ? this.shownRows : this.known,
       row: view.row,
       selectedOid: this.selectedOid,
+      run: this.runSet,
       theme: this.theme,
       lanes: this.lanes,
       now: Date.now() / 1000,

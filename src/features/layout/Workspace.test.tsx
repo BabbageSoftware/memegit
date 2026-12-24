@@ -12,6 +12,7 @@ const commands = vi.hoisted(() => ({
   graphLen: vi.fn(),
   graphRows: vi.fn(),
   graphIndexOf: vi.fn(),
+  graphRun: vi.fn(),
   repoGone: vi.fn(),
   commitDetails: vi.fn(),
   diffCommitFile: vi.fn(),
@@ -126,6 +127,14 @@ beforeEach(() => {
   commands.graphIndexOf.mockImplementation((_id: number, oid: string) =>
     Promise.resolve({ generation: 0, index: Number(oid) < 100_000 ? Number(oid) : null }),
   );
+  // Every row on one line: a run takes every row between its ends.
+  commands.graphRun.mockImplementation((_id: number, anchor: string, to: { Row?: string; Older?: string; Newer?: string }) => {
+    const a = Number(anchor);
+    const t = to.Row !== undefined ? Number(to.Row) : to.Older !== undefined ? Number(to.Older) + 1 : Number(to.Newer) - 1;
+    const [lo, hi] = a <= t ? [a, t] : [t, a];
+    const commits = Array.from({ length: hi - lo + 1 }, (_, i) => ({ oid: oidOf(lo + i), row: lo + i, summary: `summary ${lo + i}`, author: "a", time: 0, is_merge: false }));
+    return Promise.resolve({ generation: 0, commits, capped: false });
+  });
   commands.repoGone.mockResolvedValue(false);
   commands.priorityBranches.mockResolvedValue([]);
   commands.status.mockResolvedValue({ staged: [], unstaged: [{ path: "w.txt", old_path: null, kind: "Modified" }], conflicted: [], in_progress: null });
@@ -172,6 +181,63 @@ test("a reference click scrolls the graph to its commit and selects it", async (
   expect(commands.graphIndexOf).toHaveBeenCalledWith(5, oidOf(9_000));
   expect(graph().scrollTop).toBe(9_000 * ROW_HEIGHT - VIEWPORT / 2);
   expect(liveText()).toContain("summary 9000");
+});
+
+describe("a run of commits", () => {
+  const at = (index: number) => index * ROW_HEIGHT + 5;
+  beforeEach(() => {
+    // A context that draws nothing, so the graph loads the rows in view and a click selects.
+    const ctx = new Proxy({}, { get: (_t, name) => (name === "measureText" ? (t: string) => ({ width: t.length * 7 }) : () => {}), set: () => true });
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+  });
+  async function selectRun() {
+    render(<Workspace key={5} repoId={5} onError={() => {}} />);
+    await frame();
+    await frame();
+    fireEvent.click(graph(), { clientX: 400, clientY: at(2) });
+    await frame();
+    fireEvent.click(graph(), { clientX: 400, clientY: at(4), shiftKey: true });
+    await act(async () => {});
+    await frame();
+  }
+
+  test("a run reported by the graph shows the run's details in place of the commit's", async () => {
+    await selectRun();
+    const details = screen.getByRole("complementary", { name: "Commit details" });
+    expect(within(details).getByRole("heading", { name: "3 commits selected" })).toBeTruthy();
+    expect(within(details).getAllByRole("listitem").map((l) => l.textContent?.slice(0, 7))).toEqual(["0000000", "0000000", "0000000"]);
+    expect(within(details).getByText("summary 2")).toBeTruthy();
+    expect(within(details).queryByText("message of 2")).toBeNull();
+    expect(commands.graphRun).toHaveBeenCalledWith(5, oidOf(2), { Row: oidOf(4) });
+  });
+
+  test("ws.run() gives the run", async () => {
+    await selectRun();
+    const run = workspaceContext()!.run!()!;
+    expect(run.anchor).toBe(oidOf(2));
+    expect(run.commits.map((c) => c.oid)).toEqual([oidOf(2), oidOf(3), oidOf(4)]);
+  });
+
+  test("selecting another commit drops the run", async () => {
+    await selectRun();
+    fireEvent.click(graph(), { clientX: 400, clientY: at(7) });
+    await frame();
+    expect(screen.queryByRole("heading", { name: /commits selected/ })).toBeNull();
+    expect(await screen.findByText("message of 7")).toBeTruthy();
+    expect(workspaceContext()!.run!()).toBeNull();
+  });
+
+  test("a tab shown again has the anchor selected and no run", async () => {
+    await selectRun();
+    expect(viewOf(5).selectedOid).toBe(oidOf(2));
+    cleanup();
+    render(<Workspace key={5} repoId={5} onError={() => {}} />);
+    await frame();
+    await frame();
+    expect(await screen.findByText("message of 2")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: /commits selected/ })).toBeNull();
+    expect(workspaceContext()!.run!()).toBeNull();
+  });
 });
 
 test("a reference change refetches the references", async () => {

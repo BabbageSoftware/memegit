@@ -8,6 +8,7 @@
 import { useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import type { RepoId, RepoInfo, Status } from "../../ipc/bindings";
 import type { GraphHandle, GraphInfo } from "../graph/GraphCanvas";
+import type { Run } from "../graph/run";
 import type { CommitTarget, Workbench } from "../refs/actions";
 
 export type WorkspaceContext = {
@@ -22,6 +23,12 @@ export type WorkspaceContext = {
    * type only so stand-in contexts in tests need not have it; the workspace's always does.
    */
   selectedOid?: () => string | null;
+  /**
+   * The selected run, anchored at the selected commit; null when one commit or none is
+   * selected. Optional in the type only so stand-in contexts in tests need not have it; the
+   * workspace's always does.
+   */
+  run?: () => Run | null;
   graph: () => GraphHandle | null;
   /**
    * The scope, limit and e-mail of the graph in place, as it last reported them; null

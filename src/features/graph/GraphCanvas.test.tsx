@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi, type Mock } from "vitest";
 import { resetViews } from "../layout/viewState";
-import type { GraphLength_Serialize, GraphProgress, GraphRow, RefLabel, Refs_Serialize } from "../../ipc/bindings";
+import type { GraphLength_Serialize, GraphProgress, GraphRow, RefLabel, Refs_Serialize, RunCommit, RunTo } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
@@ -13,6 +13,7 @@ const commands = vi.hoisted(() => ({
   graphRows: vi.fn(),
   graphIndexOf: vi.fn(),
   graphSetScope: vi.fn(),
+  graphRun: vi.fn(),
   forecast: vi.fn(),
 }));
 const measure = vi.hoisted(() => ({ markFirstGraphRows: vi.fn(), scrollIfMeasuring: vi.fn() }));
@@ -34,13 +35,14 @@ vi.mock("../../ipc/bindings", () => ({
   },
 }));
 
-import { createRef } from "react";
+import { createRef, useState, type ComponentProps } from "react";
 import type { Forecast } from "../../ipc/bindings";
 import { showGhost } from "../ghost/ghostStore";
 import { GraphCanvas, type GraphHandle } from "./GraphCanvas";
 import { currentDrag, dropAt, setDropTarget, type DragSource, type DropAt } from "../drag/drag";
 import { drawGraph, graphColumnWidth, labelAt, ROW_HEIGHT, TextFitter, type DrawInput } from "./draw";
 import { PAGE_SIZE } from "./rowCache";
+import { idsOf, type Run } from "./run";
 
 function row(index: number, tag = ""): GraphRow {
   return {
@@ -65,6 +67,8 @@ let core: {
   pastLimit?: (oid: string) => boolean;
   /** Whether the commit has no row because of the graph's scope. */
   outsideScope?: (oid: string) => boolean;
+  /** What `graph_run` answers; every row between the two ends (one line) when not given. */
+  runFor?: (anchor: string, to: RunTo) => { commits: RunCommit[]; capped: boolean };
 };
 const plainIndex = (oid: string) => (/^\d{40}$/.test(oid) ? Number(oid) : null);
 
@@ -126,7 +130,27 @@ beforeEach(() => {
       outside_scope: core.outsideScope?.(oid) ?? false,
     }),
   );
+  commands.graphRun.mockImplementation((_id: number, anchor: string, to: RunTo) =>
+    Promise.resolve({ generation: core.generation, ...(core.runFor ?? lineRun)(anchor, to) }),
+  );
 });
+
+/** Row `index` of the stub as a commit of a run. */
+const runCommit = (index: number): RunCommit => {
+  const r = core.rowAt(index);
+  return { oid: r.oid, row: index, summary: r.summary, author: r.author, time: r.time, is_merge: r.is_merge };
+};
+
+/** A run as the core answers it when every row is on one line: every row between the anchor and the target, at most 200. */
+function lineRun(anchor: string, to: RunTo): { commits: RunCommit[]; capped: boolean } {
+  const a = core.indexOf(anchor);
+  if (a === null) return { commits: [], capped: false };
+  const at = (oid: string) => core.indexOf(oid) ?? a;
+  const target = Math.max(0, to.Row !== undefined ? at(to.Row) : to.Older !== undefined ? at(to.Older) + 1 : at(to.Newer!) - 1);
+  const capped = Math.abs(target - a) >= 200;
+  const [lo, hi] = target >= a ? [a, Math.min(target, a + 199)] : [Math.max(target, a - 199), a];
+  return { commits: Array.from({ length: hi - lo + 1 }, (_, i) => runCommit(lo + i)), capped };
+}
 afterEach(() => {
   resetViews();
   cleanup();
@@ -1328,6 +1352,7 @@ test("a ghost's pill in the narrowest branch column is drawn cut to the column; 
     rowCount: 1,
     row: () => row(0),
     selectedOid: null,
+    run: null,
     theme: { bg: "", fg: "", muted: "", accent: "", selection: "", lanes: [""], font: "12px x" },
     lanes: 1,
     now: 0,
@@ -1367,6 +1392,7 @@ function drawRows(rows: GraphRow[], over: Partial<DrawInput> = {}) {
     rowCount: rows.length,
     row: (i) => rows[i],
     selectedOid: null,
+    run: null,
     theme: THEME,
     lanes: 3,
     now: 0,
@@ -1770,10 +1796,12 @@ describe("dragging from the graph", () => {
       { name: "main", kind: "Local" },
       { name: "v1", kind: "Tag" },
     ],
+    // Row 3 is selected: a press on a row that is not selected starts a run, not a drag.
+    selected: string | null = row(3).oid,
   ) {
     recordCalls();
     core.rowAt = (i) => (i === 3 ? { ...row(3), refs: labels } : row(i));
-    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} onSwitch={onSwitch} refs={refs} refsWidth={refsWidth} />);
+    render(<GraphCanvas repoId={3} selectedOid={selected} onSelect={onSelect} onSwitch={onSwitch} refs={refs} refsWidth={refsWidth} />);
     await frame();
     await frame();
     await frame();
@@ -1785,10 +1813,18 @@ describe("dragging from the graph", () => {
     onSwitch = vi.fn();
   });
 
-  test("a press on a row moved 10 px drags its commit, by id", async () => {
+  test("a press on the selected row moved 10 px drags its commit, by id", async () => {
     await showGraph();
     press(400, at(3), 10);
     expect(source()).toEqual({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } });
+  });
+
+  test("a press on a bare row that is not selected, moved 10 px, drags nothing: it selects that row", async () => {
+    await showGraph(undefined, undefined, undefined, null);
+    press(400, at(3), 10);
+    expect(source()).toBeNull();
+    expect(onSelect).toHaveBeenCalledWith(row(3).oid);
+    fireEvent.pointerUp(scroller(), { clientX: 410, clientY: at(3), pointerId: 1 });
   });
 
   test("a press on a branch's (the current one's included) or a tag's pill drags that reference; on HEAD's, the commit", async () => {
@@ -1855,7 +1891,7 @@ describe("dragging from the graph", () => {
     const before = pillsOn(3);
     cleanup();
     recordCalls();
-    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} refs={() => refsOf("main")} refsWidth={80} />);
+    render(<GraphCanvas repoId={3} selectedOid={row(3).oid} onSelect={onSelect} refs={() => refsOf("main")} refsWidth={80} />);
     await frame();
     await frame();
     await frame();
@@ -1893,9 +1929,11 @@ describe("dragging from the graph", () => {
     fireEvent.click(scroller(), { clientX: 403, clientY: at(2) });
     expect(onSelect).toHaveBeenCalledWith(row(2).oid);
     onSelect.mockClear();
-    press(400, at(4), 10);
-    fireEvent.pointerUp(scroller(), { clientX: 410, clientY: at(4), pointerId: 1 });
-    fireEvent.click(scroller(), { clientX: 410, clientY: at(4) });
+    // A drag of the commit just selected.
+    press(400, at(2), 10);
+    expect(source()).toEqual({ kind: "Commit", commit: { oid: row(2).oid, summary: "summary 2", isMerge: false } });
+    fireEvent.pointerUp(scroller(), { clientX: 410, clientY: at(2), pointerId: 1 });
+    fireEvent.click(scroller(), { clientX: 410, clientY: at(2) });
     expect(onSelect).not.toHaveBeenCalled();
   });
 
@@ -2286,15 +2324,15 @@ describe("hovering the branch column", () => {
     fireEvent.pointerDown(document.body);
   });
 
-  /** Shows the graph at 160 px with `main` current, then fakes the timers. */
-  async function show() {
+  /** Shows the graph at 160 px with `main` current (`selected` selected), then fakes the timers. */
+  async function show(selected: string | null = null) {
     core.rowAt = (i) => {
       if (i === 3 || i === 20) return { ...row(i), refs: many };
       if (i === 4) return { ...row(4), refs: [{ name: `${LONG}-hover`, kind: "Local" }] };
       if (i === 5) return { ...row(5), refs: [{ name: "dev", kind: "Local" }] };
       return row(i);
     };
-    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} onMenu={onMenu} onRefMenu={onRefMenu} onSwitch={onSwitch} refs={() => refsOf("main")} refsWidth={160} />);
+    render(<GraphCanvas repoId={3} selectedOid={selected} onSelect={onSelect} onMenu={onMenu} onRefMenu={onRefMenu} onSwitch={onSwitch} refs={() => refsOf("main")} refsWidth={160} />);
     await frame();
     await frame();
     await frame();
@@ -2400,8 +2438,8 @@ describe("hovering the branch column", () => {
     expect(vi.getTimerCount()).toBe(timers);
   });
 
-  test("a press on a card pill drags that reference, the current branch's included; on the card's empty part, the row's commit", async () => {
-    await show();
+  test("a press on a card pill drags that reference, the current branch's included; on the card's empty part, the selected row's commit", async () => {
+    await show(row(3).oid);
     const commit = { kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } };
     const drag = (target: Element) => {
       fireEvent.pointerDown(target, { button: 0, clientX: 40, clientY: at(3), pointerId: 1 });
@@ -2648,6 +2686,18 @@ describe("hovering the branch column", () => {
     fireEvent.doubleClick(card()!);
     expect(onSwitch).not.toHaveBeenCalled();
     expect(card()).not.toBeNull();
+  });
+
+  test("a press on the card's empty part of a row that is not selected starts a run there, as on the row", async () => {
+    await show();
+    move(40, at(3));
+    await wait(120);
+    fireEvent.pointerDown(card()!, { button: 0, clientX: 40, clientY: at(3), pointerId: 1 });
+    fireEvent.pointerMove(scroller(), { clientX: 50, clientY: at(3), pointerId: 1, buttons: 1 });
+    expect(currentDrag()).toBeNull();
+    expect(onSelect).toHaveBeenCalledWith(row(3).oid);
+    expect(card()).toBeNull();
+    fireEvent.pointerUp(scroller(), { pointerId: 1 });
   });
 
   test("a press within the 120 ms cancels the card, and the press selects the row as on the row", async () => {
@@ -2927,5 +2977,390 @@ describe("right-clicking the graph", () => {
     }
     fireEvent.doubleClick(scroller(), { clientX: feature.x + 2, clientY: at(3), detail: 2 });
     expect(onSwitch).toHaveBeenCalledWith({ kind: "Local", name: "feature", oid: row(3).oid, isHead: false });
+  });
+});
+
+describe("a run of commits", () => {
+  const refsOf = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null, worktrees: [] });
+  const at = (index: number) => index * ROW_HEIGHT + 5;
+  const oids = (...indexes: number[]) => indexes.map((i) => row(i).oid);
+  const scroller = () => screen.getByLabelText("Commit graph");
+  let onSelect: Mock<(oid: string | null) => void>;
+  let onRun: Mock<(run: Run | null) => void>;
+  let onMenu: Mock;
+  let onRunMenu: Mock;
+  /** What the owner holds, as last rendered. */
+  let held: { selected: string | null; run: Run | null };
+
+  beforeEach(() => {
+    vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+    document.documentElement.style.setProperty("--mg-selection", "#sel");
+    onSelect = vi.fn();
+    onRun = vi.fn();
+    onMenu = vi.fn();
+    onRunMenu = vi.fn();
+    held = { selected: null, run: null };
+  });
+  afterEach(() => {
+    fireEvent.blur(window);
+    fireEvent.pointerDown(document.body);
+    document.documentElement.style.removeProperty("--mg-selection");
+  });
+
+  /** The workspace's part: the selection and the run in state; a new selection drops a run it does not anchor. */
+  function Owner({ initial, ...props }: { initial: string | null } & Partial<ComponentProps<typeof GraphCanvas>>) {
+    const [selected, setSelected] = useState(initial);
+    const [run, setRun] = useState<Run | null>(null);
+    held = { selected, run };
+    return (
+      <GraphCanvas
+        repoId={3}
+        selectedOid={selected}
+        onSelect={(oid) => {
+          onSelect(oid);
+          setSelected(oid);
+          setRun((r) => (r && r.anchor !== oid ? null : r));
+        }}
+        run={run}
+        onRun={(r) => {
+          onRun(r);
+          setRun(r);
+        }}
+        onMenu={onMenu}
+        onRunMenu={onRunMenu}
+        {...props}
+      />
+    );
+  }
+  async function show(initial: string | null = row(2).oid, props: Partial<ComponentProps<typeof GraphCanvas>> = {}) {
+    recordCalls();
+    render(<Owner initial={initial} {...props} />);
+    await frame();
+    await frame();
+    await frame();
+  }
+  /** Lets the core's answers land, then draws a frame. */
+  async function settle() {
+    await act(async () => {});
+    await frame();
+  }
+  /** The rows filled in the selection's colour in the last frame. */
+  const filled = () => calls.filter((c) => c.name === "fillRect" && c.fill === "#sel").map((c) => (c.args[1] as number) / ROW_HEIGHT);
+  async function shiftClick(index: number) {
+    fireEvent.click(scroller(), { clientX: 400, clientY: at(index), shiftKey: true });
+    await settle();
+  }
+  const pressAt = (index: number, x = 400) => fireEvent.pointerDown(scroller(), { button: 0, clientX: x, clientY: at(index), pointerId: 1 });
+  const moveTo = (y: number, x = 410) => fireEvent.pointerMove(scroller(), { clientX: x, clientY: y, pointerId: 1, buttons: 1 });
+  const release = (y: number) => fireEvent.pointerUp(scroller(), { clientX: 410, clientY: y, pointerId: 1 });
+  /** `graph_run` answers when told, with the generation given. */
+  function holdAnswers() {
+    const answers: ((generation?: number) => void)[] = [];
+    commands.graphRun.mockImplementation(
+      (_id: number, anchor: string, to: RunTo) =>
+        new Promise((resolve) => answers.push((generation = core.generation) => resolve({ generation, ...lineRun(anchor, to) }))),
+    );
+    return answers;
+  }
+
+  test("Shift+click asks the core from the anchor to that row and paints every commit of the answer", async () => {
+    // Row 4 is on another line.
+    core.runFor = () => ({ commits: [2, 3, 5].map(runCommit), capped: false });
+    await show();
+    expect(filled()).toEqual([2]);
+    await shiftClick(5);
+    expect(commands.graphRun).toHaveBeenCalledWith(3, row(2).oid, { Row: row(5).oid });
+    expect(onRun).toHaveBeenCalledTimes(1);
+    expect(idsOf(onRun.mock.calls[0][0]!)).toEqual(oids(2, 3, 5));
+    expect(held.selected).toBe(row(2).oid);
+    expect(held.run?.anchor).toBe(row(2).oid);
+    expect(filled()).toEqual([2, 3, 5]);
+  });
+
+  test("a plain click, an arrow key and Escape go back to one commit", async () => {
+    await show();
+    await shiftClick(4);
+    expect(held.run).not.toBeNull();
+    fireEvent.click(scroller(), { clientY: at(7) });
+    await settle();
+    expect(held).toEqual({ selected: row(7).oid, run: null });
+    expect(filled()).toEqual([7]);
+    // A click on the anchor itself.
+    await shiftClick(9);
+    fireEvent.click(scroller(), { clientY: at(7) });
+    await settle();
+    expect(held).toEqual({ selected: row(7).oid, run: null });
+    await shiftClick(9);
+    expect(held.run?.commits).toHaveLength(3);
+    fireEvent.keyDown(scroller(), { key: "ArrowDown" });
+    await settle();
+    expect(held).toEqual({ selected: row(8).oid, run: null });
+    await shiftClick(10);
+    expect(fireEvent.keyDown(scroller(), { key: "Escape" })).toBe(false);
+    await settle();
+    expect(held).toEqual({ selected: row(8).oid, run: null });
+    expect(filled()).toEqual([8]);
+    // With no run, Escape is not the graph's.
+    expect(fireEvent.keyDown(scroller(), { key: "Escape" })).toBe(true);
+  });
+
+  test("a press on an unselected row moved 10 px selects that row and extends to the row under the pointer", async () => {
+    await show();
+    pressAt(6);
+    moveTo(at(6));
+    expect(onSelect.mock.calls).toEqual([[row(6).oid]]);
+    expect(currentDrag()).toBeNull();
+    expect(commands.graphRun).not.toHaveBeenCalled();
+    moveTo(at(9));
+    await settle();
+    expect(commands.graphRun).toHaveBeenCalledWith(3, row(6).oid, { Row: row(9).oid });
+    expect(idsOf(held.run!)).toEqual(oids(6, 7, 8, 9));
+    expect(filled()).toEqual([6, 7, 8, 9]);
+    // Back up past the anchor: the run goes the other way.
+    moveTo(at(4));
+    await settle();
+    expect(idsOf(held.run!)).toEqual(oids(4, 5, 6));
+    release(at(4));
+    // The click after it selects no single row.
+    fireEvent.click(scroller(), { clientY: at(4) });
+    await settle();
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(held.selected).toBe(row(6).oid);
+    expect(idsOf(held.run!)).toEqual(oids(4, 5, 6));
+  });
+
+  test("while the pointer keeps to one row the core is asked once", async () => {
+    await show();
+    pressAt(6);
+    moveTo(at(6));
+    moveTo(at(9));
+    moveTo(at(9) + 10);
+    moveTo(at(9) + 10, 600);
+    await settle();
+    moveTo(at(9) + 20, 300);
+    await settle();
+    expect(commands.graphRun).toHaveBeenCalledTimes(1);
+    release(at(9));
+  });
+
+  test("a second ask waits for the first, and only the last waiting one is sent", async () => {
+    const answers = holdAnswers();
+    await show();
+    pressAt(6);
+    moveTo(at(6));
+    moveTo(at(8));
+    moveTo(at(9));
+    moveTo(at(10));
+    const asked = () => commands.graphRun.mock.calls.map(([, , to]) => to);
+    expect(asked()).toEqual([{ Row: row(8).oid }]);
+    await act(async () => answers.shift()!());
+    expect(asked()).toEqual([{ Row: row(8).oid }, { Row: row(10).oid }]);
+    await act(async () => answers.shift()!());
+    await frame();
+    expect(idsOf(held.run!)).toEqual(oids(6, 7, 8, 9, 10));
+    release(at(10));
+  });
+
+  test("a sweep ended by Escape leaves the anchor alone selected, even when an answer lands after it", async () => {
+    const answers = holdAnswers();
+    await show();
+    pressAt(6);
+    moveTo(at(6));
+    moveTo(at(9));
+    fireEvent.keyDown(window, { key: "Escape" });
+    await act(async () => answers.shift()!());
+    await frame();
+    expect(held).toEqual({ selected: row(6).oid, run: null });
+    expect(filled()).toEqual([6]);
+    release(at(9));
+    fireEvent.click(scroller(), { clientY: at(9) });
+    expect(onSelect.mock.calls).toEqual([[row(6).oid]]);
+  });
+
+  test("a press on the selected row moved 10 px drags the commit, as before", async () => {
+    await show(row(3).oid);
+    pressAt(3);
+    moveTo(at(3));
+    expect(currentDrag()?.source).toEqual({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } });
+    expect(onSelect).not.toHaveBeenCalled();
+    release(at(3));
+  });
+
+  test("a press on a row of the run drags the run", async () => {
+    await show();
+    await shiftClick(4);
+    pressAt(3);
+    moveTo(at(3));
+    const source = currentDrag()?.source;
+    expect(source?.kind).toBe("Run");
+    expect(source?.kind === "Run" && idsOf(source.run)).toEqual(oids(2, 3, 4));
+    expect(currentDrag()?.name).toBe("3 commits");
+    expect(onSelect).not.toHaveBeenCalled();
+    release(at(3));
+  });
+
+  test("a press on a branch's pill of an unselected row drags the branch", async () => {
+    core.rowAt = (i) => (i === 5 ? { ...row(5), refs: [{ name: "feature", kind: "Local" }] } : row(i));
+    await show(row(2).oid, { refs: () => refsOf("main"), refsWidth: 160 });
+    const [feature] = pillsOn(5);
+    pressAt(5, feature.x + 2);
+    moveTo(at(5), feature.x + 12);
+    expect(currentDrag()?.source).toEqual({ kind: "Ref", target: { kind: "Local", name: "feature", oid: row(5).oid, isHead: false } });
+    expect(onSelect).not.toHaveBeenCalled();
+    release(at(5));
+  });
+
+  test("near the bottom edge a sweep scrolls the graph and asks for the new row; the scrolling stops with the sweep", async () => {
+    await show(null);
+    pressAt(15);
+    // Row 21, 5 px from the bottom edge: 6 px a frame.
+    moveTo(VIEWPORT - 5);
+    await settle();
+    expect(commands.graphRun).toHaveBeenCalledWith(3, row(15).oid, { Row: row(21).oid });
+    for (let i = 0; i < 4; i++) await frame();
+    await settle();
+    expect(scroller().scrollTop).toBeGreaterThanOrEqual(24);
+    expect(commands.graphRun).toHaveBeenLastCalledWith(3, row(15).oid, { Row: row(22).oid });
+    release(VIEWPORT - 5);
+    const top = scroller().scrollTop;
+    await frame();
+    await frame();
+    expect(scroller().scrollTop).toBe(top);
+  });
+
+  test("Shift+Down extends by one older commit, Shift+Up toward the anchor shortens without asking", async () => {
+    await show(row(5).oid);
+    const key = async (k: string) => {
+      fireEvent.keyDown(scroller(), { key: k, shiftKey: true });
+      await settle();
+    };
+    await key("ArrowDown");
+    expect(commands.graphRun).toHaveBeenLastCalledWith(3, row(5).oid, { Older: row(5).oid });
+    expect(idsOf(held.run!)).toEqual(oids(5, 6));
+    await key("ArrowDown");
+    expect(commands.graphRun).toHaveBeenLastCalledWith(3, row(5).oid, { Older: row(6).oid });
+    expect(idsOf(held.run!)).toEqual(oids(5, 6, 7));
+    commands.graphRun.mockClear();
+    await key("ArrowUp");
+    expect(idsOf(held.run!)).toEqual(oids(5, 6));
+    await key("ArrowUp");
+    expect(held).toEqual({ selected: row(5).oid, run: null });
+    expect(commands.graphRun).not.toHaveBeenCalled();
+    expect(filled()).toEqual([5]);
+    // Above the anchor: the mirror.
+    await key("ArrowUp");
+    expect(commands.graphRun).toHaveBeenCalledWith(3, row(5).oid, { Newer: row(5).oid });
+    expect(idsOf(held.run!)).toEqual(oids(4, 5));
+    commands.graphRun.mockClear();
+    await key("ArrowDown");
+    expect(held).toEqual({ selected: row(5).oid, run: null });
+    expect(commands.graphRun).not.toHaveBeenCalled();
+  });
+
+  test("the far end is scrolled into view", async () => {
+    await show(row(19).oid);
+    expect(scroller().scrollTop).toBe(0);
+    fireEvent.keyDown(scroller(), { key: "ArrowDown", shiftKey: true });
+    await settle();
+    fireEvent.keyDown(scroller(), { key: "ArrowDown", shiftKey: true });
+    await settle();
+    expect(idsOf(held.run!)).toEqual(oids(19, 20, 21));
+    expect(scroller().scrollTop).toBe(22 * ROW_HEIGHT - VIEWPORT);
+  });
+
+  test('the live region says "3 commits selected", and the capped sentence when capped', async () => {
+    await show();
+    await shiftClick(4);
+    expect(liveText()).toBe("3 commits selected");
+    core.runFor = (anchor, to) => ({ ...lineRun(anchor, to), capped: true });
+    await shiftClick(6);
+    expect(liveText()).toBe("5 commits selected. A selection holds at most 200 commits.");
+  });
+
+  test("a new generation asks again: the same commits keep the run, others leave the anchor", async () => {
+    await show();
+    await shiftClick(4);
+    commands.graphRun.mockClear();
+    // The same commits, each a row lower.
+    core.generation = 1;
+    core.rowAt = (i) => row(i - 1);
+    core.indexOf = (oid) => (plainIndex(oid) === null ? null : plainIndex(oid)! + 1);
+    await replaceGraph(1);
+    await settle();
+    await frame();
+    expect(commands.graphRun).toHaveBeenCalledWith(3, row(2).oid, { Row: row(4).oid });
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4));
+    expect(held.run!.commits.map((c) => c.row)).toEqual([3, 4, 5]);
+    expect(filled()).toEqual([3, 4, 5]);
+    // A graph in which they are not that run any more.
+    core.generation = 2;
+    core.runFor = (anchor) => ({ commits: [runCommit(core.indexOf(anchor)!), runCommit(core.indexOf(anchor)! + 1)], capped: false });
+    await replaceGraph(2);
+    await settle();
+    await frame();
+    expect(held).toEqual({ selected: row(2).oid, run: null });
+    expect(filled()).toEqual([3]);
+  });
+
+  test("an answer of an old generation is dropped, and asked again in the new one", async () => {
+    const answers = holdAnswers();
+    await show();
+    fireEvent.click(scroller(), { clientX: 400, clientY: at(4), shiftKey: true });
+    core.generation = 1;
+    await replaceGraph(1);
+    await act(async () => answers.shift()!(0));
+    await frame();
+    expect(onRun).not.toHaveBeenCalled();
+    expect(commands.graphRun).toHaveBeenCalledTimes(2);
+    await act(async () => answers.shift()!(1));
+    await frame();
+    expect(onRun).toHaveBeenCalledTimes(1);
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4));
+  });
+
+  test("an answer of a newer generation waits for that graph, then is asked again", async () => {
+    const answers = holdAnswers();
+    await show();
+    fireEvent.click(scroller(), { clientX: 400, clientY: at(4), shiftKey: true });
+    core.generation = 1;
+    commands.graphLen.mockResolvedValue(len({ generation: 1 }));
+    await act(async () => answers.shift()!(1));
+    await frame();
+    expect(onRun).not.toHaveBeenCalled();
+    // The view read the new graph's length and asked again in it.
+    expect(commands.graphRun).toHaveBeenCalledTimes(2);
+    await act(async () => answers.shift()!(1));
+    await frame();
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4));
+  });
+
+  test("a right click on a row of the run asks for the run's menu; on a row outside it selects that row and asks for its menu; with no run it selects nothing", async () => {
+    await show();
+    fireEvent.contextMenu(scroller(), { clientX: 400, clientY: at(8) });
+    expect(onMenu).toHaveBeenCalledWith({ oid: row(8).oid, summary: "summary 8", isMerge: false }, 400, at(8));
+    expect(onSelect).not.toHaveBeenCalled();
+    onMenu.mockClear();
+    await shiftClick(4);
+    expect(fireEvent.contextMenu(scroller(), { clientX: 400, clientY: at(3) })).toBe(false);
+    expect(onRunMenu).toHaveBeenCalledWith(held.run, 400, at(3));
+    expect(onMenu).not.toHaveBeenCalled();
+    fireEvent.contextMenu(scroller(), { clientX: 400, clientY: at(8) });
+    await settle();
+    expect(onSelect).toHaveBeenLastCalledWith(row(8).oid);
+    expect(held).toEqual({ selected: row(8).oid, run: null });
+    expect(onMenu).toHaveBeenCalledWith({ oid: row(8).oid, summary: "summary 8", isMerge: false }, 400, at(8));
+    expect(onRunMenu).toHaveBeenCalledTimes(1);
+  });
+
+  test("the context-menu key with a run asks for the run's menu, below its far end", async () => {
+    await show(row(2).oid, { refsWidth: 200 });
+    await shiftClick(4);
+    fireEvent.keyDown(scroller(), { key: "ContextMenu" });
+    expect(onRunMenu).toHaveBeenCalledWith(held.run, 200 + 48, 5 * ROW_HEIGHT);
+    fireEvent.keyDown(scroller(), { key: "F10", shiftKey: true });
+    expect(onRunMenu).toHaveBeenCalledTimes(2);
+    expect(onMenu).not.toHaveBeenCalled();
   });
 });

@@ -249,6 +249,7 @@ function Header({ details }: { details: Details }) {
   );
 }
 
-function formatTime(seconds: number): string {
+/** A commit's time as the details show it. */
+export function formatTime(seconds: number): string {
   return new Date(seconds * 1000).toLocaleString("en", { dateStyle: "medium", timeStyle: "short" });
 }

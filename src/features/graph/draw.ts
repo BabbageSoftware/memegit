@@ -96,6 +96,8 @@ export type DrawInput = {
   rowCount: number;
   row: (index: number) => GraphRow | undefined;
   selectedOid: string | null;
+  /** The commits of the selected run, filled as the selected row is; built when the run changes, never per frame. Null when none. */
+  run: ReadonlySet<string> | null;
   theme: Theme;
   /** Lanes the graph column makes room for. */
   lanes: number;
@@ -376,7 +378,7 @@ export function fullLabels(row: GraphRow, current: CurrentBranch | null): { labe
 }
 
 export function drawGraph(input: DrawInput): DrawResult {
-  const { ctx, width, height, dpr, scrollTop, rowCount, row, selectedOid, theme, now, text, ghost, refsWidth, current, target } = input;
+  const { ctx, width, height, dpr, scrollTop, rowCount, row, selectedOid, run, theme, now, text, ghost, refsWidth, current, target } = input;
   const marks = input.marks ?? null;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
@@ -399,7 +401,7 @@ export function drawGraph(input: DrawInput): DrawResult {
   // Selection behind everything.
   for (let i = first; i < last; i++) {
     const r = row(i);
-    if (r && r.oid === selectedOid) {
+    if (r && (r.oid === selectedOid || run?.has(r.oid))) {
       ctx.fillStyle = theme.selection;
       ctx.fillRect(0, y(i), width, ROW_HEIGHT);
     }
