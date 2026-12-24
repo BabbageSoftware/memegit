@@ -39,7 +39,9 @@
  * first answer, and again from the moment the account changes (`refreshAllPulls`, which
  * a sign-in and a sign-out call) until an answer asked for since says how it stands; an
  * answer asked for before is not taken for it, nor one that does not say (the core reads
- * the account only for a repository on GitHub with a branch). `prEntry`, asked when the
+ * the account only for a repository on GitHub with a branch). Of answers asked together,
+ * the first says how it stands, and a later one only when it finds an able account lost,
+ * so a loss met by any repository asks every one again. `prEntry`, asked when the
  * entry is chosen, and a create refused as signed out tell it too (`accountSaid`).
  *
  * A failed refresh keeps what is held for the same key and is not reported: the design's
@@ -79,8 +81,10 @@ const listeners = new Map<RepoId, Set<() => void>>();
 
 /** How the account stands, as the core last said; null before an answer, or since it changed. */
 let standing: PrAccount | null = null;
-/** Counts what was learned or cleared: an answer asked for before then is not taken for `standing`. */
+/** Counts what was learned or cleared: an answer asked for before then is not taken for `standing`, unless it finds an able account lost. */
 let standingAge = 0;
+/** Counts the account's changes (`refreshAllPulls`): an answer asked for before one is never taken. */
+let changeAge = 0;
 
 /** How the account stands for pull requests, as last heard; null when not known. No call. */
 export function accountStanding(): PrAccount | null {
@@ -138,6 +142,7 @@ function hold(repoId: RepoId, e: Entry, pulls: readonly OpenPull[]) {
 function ask(repoId: RepoId, e: Entry, key: string) {
   const flight: Flight = { key };
   const age = standingAge;
+  const change = changeAge;
   e.flight = flight;
   e.again = false;
   // A microtask later: never inside a render or an event's handler, and a command missing
@@ -148,7 +153,11 @@ function ask(repoId: RepoId, e: Entry, key: string) {
       (answer) => {
         const ours = answersKey(key, answer.branch, answer.remote);
         if (ours && entries.get(repoId) === e && e.key === key) hold(repoId, e, answer.open);
-        if (age === standingAge && answer.account !== null) accountSaid(answer.account);
+        // Of several asked together, the first answer says how the account stands; a later
+        // one is taken only when it finds an able account lost, so a loss is never missed.
+        const next = answer.account;
+        const lost = standing === "Ready" && next !== "Ready";
+        if (next !== null && change === changeAge && (age === standingAge || lost)) accountSaid(next);
       },
       // Not reported: see the header.
       () => {},
@@ -183,6 +192,7 @@ export function refreshPulls(repoId: RepoId): void {
  */
 export function refreshAllPulls(next: PrAccount | null = null): void {
   learnStanding(next);
+  changeAge++;
   forgetLists();
   for (const repoId of [...entries.keys()]) refreshPulls(repoId);
 }

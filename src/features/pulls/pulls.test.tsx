@@ -76,7 +76,7 @@ import { fetchRepo, pullRepo, pushRepo, resetOpsForTests } from "../remotes/ops"
 import { Toolbar } from "../remotes/Toolbar";
 import { PullChips } from "./PullChips";
 import * as text from "./pullText";
-import { accountStanding, dropPulls, pullsKey, refreshPulls, resetPullsForTests, setPulls } from "./store";
+import { accountStanding, dropPulls, pullsKey, refreshAllPulls, refreshPulls, resetPullsForTests, setPulls } from "./store";
 
 type Shape = { branch?: string | null; remote?: string | null; address?: string; tags?: string[]; ahead?: number; upstream?: string };
 
@@ -548,6 +548,48 @@ test("an answer that finds the account gone after it was able asks every reposit
   await answer([], 0, {}, { account: "SignIn" });
   await answer([], 0, {}, { account: "SignIn" });
   expect(chipNames()).toEqual([]);
+});
+
+test.each([
+  ["able, the able answer first", "Ready", false],
+  ["able, the lost answer first", "Ready", true],
+  ["not known, the able answer first", null, false],
+  ["not known, the lost answer first", null, true],
+] as const)("of two repositories asked together, the one that finds the account lost is heard (%s)", async (_, before, lostFirst) => {
+  await show(refsOf());
+  render(<PullChips repoId={2} refs={refsOf()} />);
+  await flush();
+  await answer([pr(12)]);
+  await answer([pr(30)]);
+  expect(accountStanding()).toBe("Ready");
+  // Both asked at once: a fetch's end, or the account changed (not known until an answer).
+  if (before === "Ready") {
+    act(() => {
+      refreshPulls(1);
+      refreshPulls(2);
+    });
+  } else act(() => refreshAllPulls());
+  await flush();
+  expect(accountStanding()).toBe(before);
+  const asked = commands.prRefresh.mock.calls.length;
+  // Repository 2's request met the 401; repository 1's was answered before it.
+  const [one, two] = answers.list;
+  const able = () => act(async () => one?.resolve({ account: "Ready", branch: "main", remote: "origin", open: [pr(12)] }));
+  const lost = () => act(async () => two?.resolve({ account: "SignIn", branch: "main", remote: "origin", open: [] }));
+  answers.list = [];
+  if (lostFirst) {
+    await lost();
+    await able();
+  } else {
+    await able();
+    await lost();
+  }
+  await flush();
+  expect(accountStanding()).toBe("SignIn");
+  // Every repository is asked again, when the account was able before (its chips go).
+  if (before === "Ready" || !lostFirst) {
+    expect(commands.prRefresh.mock.calls.slice(asked).map(([id]) => id)).toEqual(expect.arrayContaining([1, 2]));
+  }
 });
 
 test("an answer without the account's standing leaves it as it was", async () => {
