@@ -10,6 +10,7 @@ import type { PrList_Serialize, PullItem_Serialize, Refs_Serialize } from "../..
 vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
 
 import { commands, emit, resetBindings } from "../../test/bindings";
+import { passArming } from "../../test/clock";
 import { resetAutoFetchForTests, startAutoFetch } from "../remotes/autoFetch";
 import { resetOpsForTests } from "../remotes/ops";
 import { clearNotices } from "../oplog/Notice";
@@ -112,6 +113,7 @@ afterEach(async () => {
   await settle();
   clearNotices();
   resetAutoFetchForTests();
+  vi.useRealTimers();
 });
 
 test("shown only for a repository on GitHub, and only where the panel is given what it acts with", async () => {
@@ -377,9 +379,11 @@ test("Merge…: the design's sentence, the title, only allowed methods with the 
   const radios = within(dialog).getAllByRole("radio") as HTMLInputElement[];
   expect(radios.map((r) => r.labels![0].textContent)).toEqual(["Squash and merge", "Rebase and merge"]);
   expect(radios.map((r) => r.checked)).toEqual([true, false]);
-  expect(document.activeElement).toBe(radios[0]);
+  // Like every dialog that cannot be undone, it opens on Cancel.
+  expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" }));
   fireEvent.click(radios[1]);
   commands.prList.mockClear();
+  passArming();
   fireEvent.click(within(dialog).getByRole("button", { name: "Merge #128" }));
   await settle();
   expect(commands.prMerge).toHaveBeenCalledTimes(1);
@@ -397,14 +401,25 @@ test("Merge…: the design's sentence, the title, only allowed methods with the 
   expect(commands.fetchAll.mock.calls[0][0]).toBe(ID);
 });
 
-test("Enter presses Merge #N; Escape cancels", async () => {
+test("Enter never merges, a press before the dialog is armed sends nothing, Escape cancels", async () => {
   renderPanel();
   await settle();
   let dialog = await openMerge(128);
   fireEvent.keyDown(dialog, { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
   dialog = await openMerge(128);
+  // From Cancel, where the focus starts, and from the chosen method.
   fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+  const radio = within(dialog).getAllByRole("radio")[0];
+  radio.focus();
+  fireEvent.keyDown(radio, { key: "Enter" });
+  // A press that lands as the dialog opens (a held key, a double click) does not count.
+  fireEvent.click(within(dialog).getByRole("button", { name: "Merge #128" }));
+  await settle();
+  expect(commands.prMerge).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  passArming();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Merge #128" }));
   await settle();
   expect(commands.prMerge).toHaveBeenCalledTimes(1);
 });
@@ -437,6 +452,7 @@ test.each([
   await openMerge(128);
   commands.prMerge.mockRejectedValue({ kind: sentence.startsWith("#") ? "PullChanged" : "Io", message: sentence, detail: null });
   commands.prList.mockClear();
+  passArming();
   fireEvent.click(screen.getByRole("button", { name: "Merge #128" }));
   await settle();
   expect(notifications().map((n) => [n.message, n.action])).toEqual([[sentence, null]]);
@@ -475,8 +491,10 @@ test("a title never reaches a notification or a live region", async () => {
   renderPanel();
   await settle();
   await openMerge(128);
+  passArming();
   fireEvent.click(screen.getByRole("button", { name: "Merge #128" }));
   await settle();
+  expect(commands.prMerge).toHaveBeenCalledTimes(1);
   for (const n of notifications()) expect(n.message).not.toContain("Secret plan");
   for (const live of document.querySelectorAll("[aria-live]")) expect(live.textContent).not.toContain("Secret plan");
 });
