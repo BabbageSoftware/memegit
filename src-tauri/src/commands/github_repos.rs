@@ -20,6 +20,7 @@ use memegit_core::github::{Endpoints, GithubAccount, Secret, key, web};
 use memegit_core::watch::ChangeScope;
 use memegit_core::write::CancelToken;
 use memegit_core::write::progress::Progress;
+use memegit_core::write::remote_ops::PushTo;
 use memegit_core::{CoreError, ErrorKind, Repo, Result};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -324,29 +325,34 @@ pub(crate) async fn create(
     outcome.remote = Some(remote.clone());
 
     // 5. A publish pushes the current branch, when it has a commit, through the existing
-    // push, which goes to the active remote and sets the upstream of a branch without one.
+    // push: to the new remote, under the branch's own name, making it the branch's
+    // upstream (one it had before is replaced: the person asked to publish this branch),
+    // whichever remote is the active one.
     if outcome.repo.is_some() {
         return Ok(outcome);
     }
-    let read = state.repo(id).and_then(|repo| {
-        let branch = repos_write::publish_branch(&repo)?;
-        let active = repos_write::is_active_remote(&repo, &remote)?;
-        Ok((repo, branch, active))
-    });
+    let read = state
+        .repo(id)
+        .and_then(|repo| Ok((repos_write::publish_branch(&repo)?, repo)));
     let (repo, branch) = match read {
-        Ok((_, None, _)) => return Ok(outcome),
-        Ok((repo, Some(branch), true)) => (repo, branch),
-        Ok((_, Some(_), false)) | Err(_) => {
+        Ok((None, _)) => return Ok(outcome),
+        Ok((Some(branch), repo)) => (repo, branch),
+        Err(_) => {
             outcome.notice = Some(repos_write::push_failed(&gh));
             return Ok(outcome);
         }
     };
     before_push(&repo, &remote);
+    let to = PushTo {
+        remote: remote.clone(),
+        name: branch.clone(),
+        set_upstream: true,
+    };
     let pushed = writer
         .push(
             Some(op.id()),
             Some(&branch),
-            None,
+            Some(&to),
             None,
             on_progress,
             op.cancel_token(),
@@ -1141,6 +1147,60 @@ mod tests {
             repos.at(&["remote", "get-url", "origin"]),
             "https://github.com/octo-me/app.git"
         );
+        // "Push again from the toolbar": the branch has no upstream yet, so the toolbar's
+        // Push asks where first (the first-push dialog, the active remote chosen: here
+        // the new `origin`, the only remote).
+        let repo = a.state.repo(a.id).unwrap();
+        assert_eq!(
+            memegit_core::read::upstream::upstream_of(&repo, "main").unwrap(),
+            None
+        );
+        assert!(repos_write::is_active_remote(&repo, "origin").unwrap());
+    }
+
+    #[test]
+    fn publish_beside_an_existing_origin_pushes_to_the_new_remote_and_replaces_the_branchs_upstream_because_publish_was_asked()
+     {
+        let server = TestServer::start(vec![created()]);
+        let repos = Repos::new();
+        // `origin` is taken, a local folder, and `main` already follows `origin/main`.
+        let old = repos.base.join("old.git");
+        repos.git(
+            &repos.base,
+            &["init", "-q", "--bare", "-b", "main", "old.git"],
+        );
+        repos.at(&["remote", "add", "origin", old.to_str().unwrap()]);
+        repos.at(&["push", "-q", "-u", "origin", "main"]);
+        let a = app(&repos, Account::Signed, &server.base);
+        let (result, pushed) = create_in(
+            &a,
+            publish(&a, "github"),
+            Some((&repos, repos.bare.clone())),
+        );
+        let out = result.unwrap();
+        assert!(
+            out.on_github && out.pushed && out.notice.is_none(),
+            "{out:?}"
+        );
+        assert_eq!(pushed, Some(true));
+        assert_eq!(out.remote.as_deref(), Some("github"));
+        assert_eq!(
+            repos.at(&["remote", "get-url", "github"]),
+            "https://github.com/octo-me/app.git"
+        );
+        // Pushed to the new remote's local stand-in, which is now the branch's upstream.
+        assert_eq!(
+            repos.git(&repos.bare, &["rev-parse", "main"]),
+            repos.at(&["rev-parse", "main"])
+        );
+        assert_eq!(repos.at(&["config", "branch.main.remote"]), "github");
+        assert_eq!(
+            repos.at(&["config", "branch.main.merge"]),
+            "refs/heads/main"
+        );
+        // The active remote stays `origin`.
+        let repo = a.state.repo(a.id).unwrap();
+        assert!(repos_write::is_active_remote(&repo, "origin").unwrap());
     }
 
     #[test]

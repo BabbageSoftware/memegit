@@ -51,6 +51,7 @@ const branch = (name: string, up: { remote: string; branch: string } | null = nu
   upstream_configured: up !== null,
   upstream_remote: up?.remote ?? null,
   upstream_branch: up?.branch ?? null,
+  upstream_kind: up ? { Remote: { remote: up.remote, branch: up.branch } } : null,
   ahead: 0,
   behind: 0,
   is_head: head,
@@ -143,6 +144,28 @@ describe("menus", () => {
     expect(labels(commitMenuEntries(elsewhere, { oid: oid("c"), summary: "s", isMerge: false }, null))).not.toContain("Open on GitHub");
     const none = benchOf(refsWith({ remote_names: [], remote_addresses: [], active_remote: null }));
     expect(labels(commitMenuEntries(none, { oid: oid("c"), summary: "s", isMerge: false }, null))).not.toContain("Open on GitHub");
+  });
+
+  test("a local branch opens the upstream push and pull follow, as the core validated it", async () => {
+    // `topic` follows `trunk` on `fork`, a GitHub remote that is not the active one;
+    // `stale` has settings naming `origin` that the core did not accept as an upstream.
+    const refs = refsWith({
+      locals: [
+        { ...branch("topic"), upstream_configured: true, upstream_remote: "fork", upstream_branch: "trunk", upstream_kind: { Remote: { remote: "fork", branch: "trunk" } } },
+        { ...branch("stale"), upstream_configured: true, upstream_remote: "origin", upstream_branch: "stale", upstream_kind: null },
+      ],
+      remote_names: ["fork", "mirror", "origin"],
+      remote_addresses: [
+        { name: "fork", address: "https://github.com/me/app.git", separate_push: false, holds_secret: false },
+        { name: "mirror", address: "https://gitlab.com/o/r.git", separate_push: false, holds_secret: false },
+        { name: "origin", address: "git@github.com:octo/app.git", separate_push: false, holds_secret: false },
+      ],
+    } as Partial<Refs_Serialize>);
+    const bench = benchOf(refs);
+    expect(labels(refMenuEntries(bench, { kind: "Local", name: "stale", oid: oid("a"), isHead: false }, null))).not.toContain("Open on GitHub");
+    find(refMenuEntries(bench, { kind: "Local", name: "topic", oid: oid("a"), isHead: false }, null), "Open on GitHub")!.run();
+    await settle();
+    expect(commands.githubOpen.mock.calls).toEqual([[7, { Branch: { remote: "fork", name: "trunk" } }]]);
   });
 
   test("a refusal to open is a notice", async () => {

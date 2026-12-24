@@ -9,6 +9,7 @@
  * through the same host check that draws the remotes' icons). The core checks again when
  * an entry runs: it opens only addresses it builds from checked parts.
  */
+import { upstreamOfBranch } from "../remotes/upstream";
 import { commands, type Open, type Refs_Serialize } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import type { Action } from "../actions/types";
@@ -90,15 +91,16 @@ export function remoteBranchOpen(bench: Workbench, name: string): Action | null 
 
 /**
  * `Open on GitHub` for local branch `name`: its upstream branch, as the references read
- * gives it, when that is on a GitHub remote; null with no such upstream.
+ * gives it validated (`upstream_kind`, the upstream push and pull follow), when that is on
+ * a GitHub remote; null with no such upstream.
  */
 export function localBranchOpen(bench: Workbench, name: string): Action | null {
   const refs = bench.refs();
   const info = refs?.locals.find((b) => b.name === name);
-  const remote = info?.upstream_remote ?? null;
-  const branch = info?.upstream_branch ?? null;
-  if (remote === null || remote === "." || branch === null || !isGithubRemote(refs, remote)) return null;
-  return openAction(bench, { Branch: { remote, name: branch } });
+  // The upstream as push and pull follow it (the core's validated one), not the raw settings.
+  const upstream = refs && info ? upstreamOfBranch(refs, info) : null;
+  if (upstream === null || upstream.kind !== "Remote" || !isGithubRemote(refs, upstream.remote)) return null;
+  return openAction(bench, { Branch: { remote: upstream.remote, name: upstream.branch } });
 }
 
 /**
