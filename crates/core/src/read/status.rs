@@ -103,6 +103,14 @@ pub fn status(repo: &Repo, git: &GitStatus) -> Result<Status> {
         StatusRoute::InProcess => status_with_gix(repo),
         StatusRoute::Git => run_git_status(repo, &git.git, Some(&git.env.get_blocking())),
     }
+    .map_err(redacted)
+}
+
+/// `err` with its detail redacted: it can hold Git's output or a configured filter's
+/// command, which may name a URL with credentials.
+fn redacted(mut err: CoreError) -> CoreError {
+    err.detail = err.detail.map(|d| crate::oplog::redact_anywhere(&d));
+    err
 }
 
 /// Which implementation [`status`] uses for `repo`: [`StatusRoute::Git`] when any
@@ -191,7 +199,9 @@ fn run_git_status(
     if !exit.success() {
         let detail = stderr
             .and_then(|rx| rx.recv_timeout(Duration::from_secs(1)).ok())
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+            // Shown to the person: a filter driver's output can name a URL with
+            // credentials, so redacted before anything else is done with it.
+            .map(|bytes| crate::oplog::redact_anywhere(&String::from_utf8_lossy(&bytes)));
         return Err(CoreError {
             kind: ErrorKind::GitFailed,
             message: "git status failed.".into(),

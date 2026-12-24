@@ -640,3 +640,38 @@ fn a_repository_without_a_filter_driver_is_read_in_process() {
         status::StatusRoute::Git
     );
 }
+
+/// B10: a failed `git status` shows Git's output only redacted: no URL credentials and no
+/// registered secret, on both the plain and the runner's route.
+#[test]
+fn a_failed_git_status_shows_git_s_output_without_a_password_or_token() {
+    let t = filtered("", true);
+    let bin = program(
+        &t,
+        "leaky",
+        "echo 'cannot reach https://me:hunter2@example.com/x with b10-registered-token' >&2\nexit 1",
+    );
+    t.git(&[
+        "config",
+        "filter.probe.clean",
+        bin.join("leaky").to_str().unwrap(),
+    ]);
+    memegit_core::oplog::OpLog::new(|_| {}).add_redaction("b10-registered-token".into());
+    let repo = t.repo();
+    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+    env.extend(t.isolation_env());
+    let routed = status::GitStatus {
+        git: locate_git().unwrap(),
+        env: memegit_core::write::EnvSource::fixed(env),
+    };
+    for err in [
+        status::status_with_git(&repo, &locate_git().unwrap()).unwrap_err(),
+        status::status(&repo, &routed).unwrap_err(),
+    ] {
+        let detail = err.detail.expect("Git's output is the detail");
+        assert!(detail.contains("example.com/x"), "{detail}");
+        assert!(!detail.contains("hunter2"), "{detail}");
+        assert!(!detail.contains("me:"), "{detail}");
+        assert!(!detail.contains("b10-registered-token"), "{detail}");
+    }
+}
