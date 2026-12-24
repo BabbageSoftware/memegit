@@ -11,6 +11,9 @@ You need:
   `target/release/bundle/macos/memegit.app` from Finder or the Dock, not from a terminal.
   Revert `src-tauri/Cargo.toml` afterwards if the build changed it.
 - macOS VoiceOver (Cmd+F5 turns it on and off) for the steps that check what is said.
+- The theme is switched in Settings (press Cmd+K, type `Settings`, press Enter): under
+  `Theme` choose `Light` or `Dark`. The steps that check contrast say which.
+- A window tall enough that the whole of `LOCAL` is in view (part 3's Tab step needs it).
 - Two bare repositories to act as remotes, a clone with branches in folders, and a second
   worktree, made in a terminal:
 
@@ -21,10 +24,11 @@ You need:
   git clone -q remote.git work
   cd work
   git commit -q --allow-empty -m base
-  for b in features/login features/search release/2026/q1 release/2026/q2 hotfix-1 sdd/mem-probe; do
+  for b in features/login features/search release/2026/q1 release/hotfix hotfix-1 \
+           sdd/mem-probe fix-1 fix/a team/api team/ui/menu team/ui/panel; do
     git branch "$b"
   done
-  git push -q origin main features/login features/search release/2026/q1 release/2026/q2 hotfix-1
+  git push -q origin main features/login features/search release/2026/q1 release/hotfix hotfix-1
   git remote add fork ../fork.git
   git push -q fork main
   git branch -q old-stray && git update-ref refs/remotes/upstream-old/main HEAD
@@ -40,6 +44,11 @@ You need:
 
 - [ ] Open `~/pn-smoke/work`. Under `REMOTE` the line `origin` starts with a fold arrow (▾)
   and its server's icon, and ends with `active` and then `6`. `fork` has its arrow and `1`.
+- [ ] Look closely at the arrow of `origin` (zoom with the macOS accessibility zoom if
+  needed). It is drawn whole, wholly inside the line: no part of it is cut by, or touches,
+  the panel's left edge. It stands in the same column as the arrow of `fork`, and its left
+  edge lines up with the arrows of the folders under `LOCAL` (`features`, part 3). Click the
+  arrow itself, not the name: the remote folds. Click it again: it opens.
 - [ ] Under `origin` its branches are indented one step and read without `origin/` in front,
   in this order: the folder `features`, `hotfix-1`, `main`, the folder `release` (part 3).
 - [ ] Point at `main` under `origin`: its tip starts with `origin/main`. Open its menu (`⋯`):
@@ -75,8 +84,13 @@ You need:
   icon) has neither.
 - [ ] In the first tab, in a terminal: `git -C ~/pn-smoke/work worktree lock
   ../work-a-much-longer-worktree-name`. Its line shows the chip `locked` at the line's end.
-  In the second tab (where that worktree is the one shown, on the tint) the chip and the
-  branch name read clearly, not faint. Unlock it: `git -C ~/pn-smoke/work worktree unlock
+- [ ] Contrast on the tint, in both themes. Go to the second tab (where
+  `work-a-much-longer-worktree-name` is the one shown, on the tint). In Settings choose
+  `Light`. On that line the name, the branch name, the chip `locked` and the `⋯` button are
+  all dark text, as dark as the names on lines without the tint; none is faint grey. Choose
+  `Dark`: the same, in light text. (To measure: macOS Digital Color Meter gives the text's
+  and the tint's colours; any contrast checker must give at least 4.5:1.) Choose `System`
+  again. Unlock it: `git -C ~/pn-smoke/work worktree unlock
   ../work-a-much-longer-worktree-name`.
 - [ ] Turn on VoiceOver. In the first tab move to the line `work`: it is read as `work, main
   worktree, shown in this window`, then `main`. Move to the other line: its name is read with
@@ -86,16 +100,30 @@ You need:
 ## 3. Folders
 
 - [ ] Under `LOCAL`: `features` is a folder line (arrow, name, `2` at the end), with `login`
-  and `search` indented one step under it. `release` is a folder (`2`) holding `2026/q1` and
-  `2026/q2` on one level, the level `2026` kept joined. `sdd` is a folder of two
-  (`a-branch-with-a-very-long-name-indeed`, `mem-probe`). The order is `features`,
-  `hotfix-1`, `main`, `old-stray`, `release`, `sdd`: each folder stands where its name sorts.
+  and `search` indented one step under it.
+- [ ] `release` is a folder (`2`) holding `2026/q1` and `hotfix`, one step in: the level
+  `2026` is kept joined, because only one branch continues it.
+- [ ] `team` is a folder (`3`) holding `api` and the folder `ui` (`2`), one step in; `ui`
+  holds `menu` and `panel`, two steps in.
+- [ ] `sdd` is a folder of two (`a-branch-with-a-very-long-name-indeed`, `mem-probe`).
+- [ ] The order under `LOCAL` is `features`, `fix-1`, `fix/a`, `hotfix-1`, `main`,
+  `old-stray`, `release`, `sdd`, `team`: each folder stands where its name sorts.
+  `fix/a` is alone under its prefix, so it is a plain line with its full name. It stands
+  after `fix-1`, sorted by its full name, not before it as the prefix `fix` would.
 - [ ] Point at `login`: its tip starts with `features/login`. Open its menu: it is about
   `features/login`. Drag `login` onto `main`: the drop menu is about `features/login`. Press
   Escape.
 - [ ] Click the folder `features`: `login` and `search` fold away, the arrow points right,
   and the `2` stays. Click it again: they are back. Press Tab to it and press Enter, then
   Space, then Left, then Right: it folds, opens, folds, opens.
+- [ ] Tab order follows the drawing. Fold `release` and `ui` (under `team`); leave
+  `features`, `sdd` and `team` open. Click the `LOCAL` heading twice (it folds and opens), so
+  the focus is on it. Press Tab again and again. The focus goes, in this order: `features`;
+  `login`, its `⋯`; `search`, its `⋯`; `fix-1`, its `⋯`; `fix/a`, its `⋯`; `hotfix-1`, its `⋯`;
+  `main`, its `⋯`; `old-stray`, its `⋯`; `release` (folded: nothing inside it is reached);
+  `sdd`; `a-branch-with-a-very-long-name-indeed`, its `⋯`; `mem-probe`, its `⋯`; `team`;
+  `api`, its `⋯`; `ui` (folded: `menu` and `panel` are not reached); then the `REMOTE`
+  heading. Press Shift+Tab: the same order backwards. Open `release` and `ui` again.
 - [ ] Right-click the folder `features`: no menu opens. Double-click it: nothing is switched.
   Press on it and drag: nothing is dragged. Drag `main` over the folder: it is not marked as
   a drop target.
@@ -104,9 +132,14 @@ You need:
   folder and press Right so it opens; move the pointer a little: the mark is on the line now
   under the pointer. Press Escape.
 - [ ] Switch to `features/login` (double-click `login`). Fold `features`: the folder line now
-  has the tint and the bar and its name is in bold. Open it: the tint and the bar move to
-  `login`. With VoiceOver, the folded folder is read `features, folder, 2 branches, holds the
-  current branch`. Switch back to `main`.
+  has the tint and the bar and its name is in bold. With VoiceOver, the folded folder is
+  read `features, folder, 2 branches, holds the current branch`.
+- [ ] Contrast on the tint, in both themes. With `features` still folded, in Settings choose
+  `Light`. On the folder's line the arrow, the name `features` and the count `2` are all
+  dark text, as dark as the names on lines without the tint; the count is not faint grey.
+  Choose `Dark`: the same, in light text. (To measure: Digital Color Meter and a contrast
+  checker, at least 4.5:1.) Choose `System` again.
+- [ ] Open `features`: the tint and the bar move to `login`. Switch back to `main`.
 - [ ] Under `origin`, the folder `release` folds on its own: folding it does not fold
   `release` under `LOCAL`.
 - [ ] Make `main` a priority branch (its menu, `Make main a priority branch`). It stands
