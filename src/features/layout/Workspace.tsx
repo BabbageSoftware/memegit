@@ -27,6 +27,9 @@
  * withdrawn when a references read shows that subject gone (the branch deleted or
  * renamed, the stash list changed), and with everything else when the repository goes.
  *
+ * The pull request dialog and the GitHub sign-in it may need instead are loaded when first
+ * opened (`pulls/entry.ts` decides which).
+ *
  * The finish dialog asked for by a stopped finish's notice (`flow/finish.ts`) opens here when
  * this repository's view is shown.
  *
@@ -37,7 +40,7 @@
  * A branch, tag or commit dragged from the list or the graph onto the working row opens
  * the drop menu there (`drag/`); the drag itself renders only the row and its chip.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
 import { commands, type HeadState, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
@@ -66,6 +69,7 @@ import { useDropTarget, type DragSource, type DropAt } from "../drag/drag";
 import { DropMenu } from "../drag/DropMenu";
 import { loadPriority, usePriority } from "../priority/priority";
 import { PriorityDialog } from "../priority/PriorityDialog";
+import { learnAccount, openCreatePull } from "../pulls/entry";
 import { RebaseDialog } from "../rebase/RebaseDialog";
 import { WorkingRow } from "../working/WorkingRow";
 import type { CommitTarget, DialogRequest, Watch, Workbench } from "../refs/actions";
@@ -87,6 +91,10 @@ import { BottomPanel } from "./BottomPanel";
 import { saveView, viewOf } from "./viewState";
 import { cancelOp, useRepoOp } from "../remotes/ops";
 import { cancelWrite, useRunningWrite } from "./writeGate";
+
+// Loaded when first opened: neither is part of the first paint.
+const CreatePullDialog = lazy(() => import("../pulls/CreatePullDialog"));
+const ConnectDialog = lazy(() => import("../github/ConnectDialog").then((m) => ({ default: m.ConnectDialog })));
 
 type OpenMenu =
   | { kind: "Ref"; target: RefTarget; x: number; y: number }
@@ -312,6 +320,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       },
       backToWorkingChanges: selectNone,
       cancelRunning: () => cancelNow.current(),
+      openCreatePull: (target) => openCreatePull(bench, target),
     };
   }, [repoId]);
   // Provided only while the repository's own view is shown, not while checking or gone.
@@ -621,6 +630,23 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       {dialog?.kind === "FlowStart" && <FlowStartDialog key={dialog.flow} bench={bench} flow={dialog.flow} onClose={() => setDialog(null)} />}
       {dialog?.kind === "FlowFinish" && <FlowFinishDialog key={dialog.branch} bench={bench} branch={dialog.branch} refs={refsShown} onClose={() => setDialog(null)} />}
       {dialog?.kind === "RebaseInteractive" && <RebaseDialog bench={bench} from={dialog.from} ontoName={dialog.ontoName} preset={dialog.preset} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "CreatePull" && (
+        <Suspense fallback={null}>
+          <CreatePullDialog bench={bench} prepare={dialog.prepare} target={dialog.target} onClose={() => setDialog(null)} />
+        </Suspense>
+      )}
+      {dialog?.kind === "GithubConnect" && (
+        <Suspense fallback={null}>
+          <ConnectDialog
+            onConnected={() => {
+              // What the account can do is asked again when the entry is next chosen.
+              learnAccount(null);
+              setDialog(null);
+            }}
+            onClose={() => setDialog(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -1,0 +1,297 @@
+/**
+ * The Create pull request dialog (design Part 2): From (the current branch, as text, with
+ * `as NAME on REMOTE` when it is pushed to a branch of another name), Into, Title,
+ * Description, Reviewers, Assignees, Labels and Draft; the line above the buttons says
+ * what pressing the button will do. Mounted while open only, and loaded only when first
+ * opened.
+ *
+ * It opens with what the core read when the entry was chosen (`PrPrepare`, no request to
+ * GitHub). Into is preset with the branch the menu named when the remote has it, else
+ * the core's preset. The people (Reviewers and Assignees) and the labels are asked for
+ * when it opens, each by itself; one that has not loaded never blocks creating. The
+ * account's own login, read from the same status the Settings section reads, is left out
+ * of Reviewers (GitHub refuses the author); with none known, nobody is.
+ *
+ * Pressing the button (or Cmd+Enter) sends one create (`createPull`); a second press while
+ * one runs sends nothing. Meanwhile every field is disabled and the button reads
+ * `Pushing…`, then `Creating…`; Cancel cancels the push while it runs and is disabled
+ * during the requests to GitHub. A pull request created closes the dialog (the
+ * notification follows from `createPull`); a refusal leaves it open with the sentence and
+ * every field as it was; a cancelled push leaves it as it was, with nothing said. Escape
+ * cancels while idle only.
+ *
+ * Title and description are only ever sent with `prCreate`: they are kept in this
+ * dialog's state and nowhere else.
+ */
+import { useEffect, useId, useRef, useState } from "react";
+import { commands, type Label_Serialize as Label, type PrPrepare_Serialize as PrPrepare } from "../../ipc/bindings";
+import { toCoreError } from "../../ipc/errors";
+import { busyText } from "../actions/types";
+import { Modal } from "../layout/Modal";
+import { cancelWrite, useRunningWrite, useWriteInFlight } from "../layout/writeGate";
+import { notifyError } from "../oplog/Notice";
+import { oneLine } from "../oplog/text";
+import type { Workbench } from "../refs/actions";
+import { createPull, type Phase } from "./create";
+import { Picker, type PickState } from "./Picker";
+import * as t from "./pullText";
+import { pullsKey } from "./store";
+
+/** The most characters of a title and of a description. */
+export const MAX_TITLE = 256;
+export const MAX_BODY = 65_536;
+/** The most reviewers, assignees and labels chosen. */
+export const MOST_REVIEWERS = 15;
+export const MOST_ASSIGNEES = 10;
+export const MOST_LABELS = 20;
+
+type Props = {
+  bench: Workbench;
+  prepare: PrPrepare;
+  /** The branch the entry named, preset in Into when the remote has it. */
+  target: string | null;
+  onClose: () => void;
+};
+
+const self = (s: string) => s;
+const labelName = (l: Label) => l.name;
+const labelColour = (l: Label) => l.colour ?? null;
+
+/** A list asked for again each time `ask` changes; its failure is shown in its picker. */
+function useList<T>(load: () => Promise<{ entries: T[]; capped: boolean }>, ask: number): PickState<T> {
+  const [state, setState] = useState<PickState<T>>({ kind: "loading" });
+  useEffect(() => {
+    let alive = true;
+    setState({ kind: "loading" });
+    load().then(
+      (list) => alive && setState({ kind: "ready", entries: list.entries, capped: list.capped }),
+      // Shown in the picker, as its sentence: never a notice (the dialog may be closed).
+      () => alive && setState({ kind: "failed" }),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [ask]);
+  return state;
+}
+
+export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
+  const { repoId } = bench;
+  const titleId = useId();
+  const box = useRef<HTMLDivElement>(null);
+  // The chip's key the dialog was opened for: a create's number is held only for it.
+  const [key] = useState(() => {
+    const refs = bench.refs();
+    return refs ? pullsKey(refs) : null;
+  });
+  const [into, setInto] = useState<string[]>(() => {
+    const first = target !== null ? target : (prepare.preset ?? null);
+    return first !== null && prepare.targets.includes(first) ? [first] : [];
+  });
+  const [title, setTitle] = useState(prepare.title);
+  const [body, setBody] = useState("");
+  const [reviewers, setReviewers] = useState<string[]>([]);
+  const [assignees, setAssignees] = useState<string[]>([]);
+  const [labels, setLabels] = useState<string[]>([]);
+  const [draft, setDraft] = useState(false);
+  const [peopleAsk, setPeopleAsk] = useState(0);
+  const [labelsAsk, setLabelsAsk] = useState(0);
+  const people = useList(() => commands.prPeople(repoId), peopleAsk);
+  const labelList = useList(() => commands.prLabels(repoId), labelsAsk);
+  const [login, setLogin] = useState<string | null>(null);
+  const [phase, setPhase] = useState<Phase | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const sending = useRef(false);
+  const alive = useRef(true);
+  const running = useRunningWrite(repoId);
+  const busy = busyText(useWriteInFlight(repoId));
+
+  useEffect(() => {
+    alive.current = true;
+    commands.githubStatus().then(
+      (s) => alive.current && setLogin(s.login ?? null),
+      (e) => notifyError(toCoreError(e)),
+    );
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  const own = login?.toLowerCase() ?? null;
+  const reviewerList: PickState<string> =
+    people.kind === "ready" && own !== null ? { ...people, entries: people.entries.filter((p) => p.toLowerCase() !== own) } : people;
+
+  const { standing, remote, remote_branch: remoteBranch, branch } = prepare;
+  const ahead = typeof standing === "object" && standing !== null && "Ahead" in standing ? standing.Ahead : null;
+  const push = standing === "NotOnRemote" || ahead !== null;
+  const diverged = standing === "BehindOrDiverged";
+  const line =
+    standing === "NotOnRemote" ? t.notOnRemote(remote)
+    : ahead !== null ? t.aheadOf(ahead, remote, remoteBranch)
+    : diverged ? t.diverged(remote, remoteBranch)
+    : null;
+
+  const locked = phase !== null;
+  const blocked = locked || diverged || title.trim() === "" || into.length === 0 || busy !== null;
+
+  function send() {
+    if (sending.current || blocked) return;
+    sending.current = true;
+    setError(null);
+    const input = { branch, remote, target: into[0], title, body, draft, reviewers, assignees, labels, push };
+    createPull(repoId, input, key, (p) => alive.current && setPhase(p)).then((end) => {
+      sending.current = false;
+      if (!alive.current) return;
+      if (end.kind === "done") {
+        onClose();
+        return;
+      }
+      setPhase(null);
+      if (end.kind === "refused") setError(end.message);
+    });
+  }
+
+  function cancel() {
+    if (phase === null) onClose();
+    else if (phase === "pushing") cancelWrite(repoId, (e) => notifyError(toCoreError(e)));
+  }
+
+  const button = "rounded border border-border px-3 py-1 hover:bg-surface disabled:text-fg-muted disabled:hover:bg-transparent";
+  const field = "rounded border border-border bg-bg px-2 py-1 text-xs outline-none focus:border-accent disabled:text-fg-muted";
+  const word = phase === "pushing" ? t.PUSHING : phase === "creating" ? t.CREATING : push ? t.PUSH_AND_CREATE : t.CREATE;
+
+  return (
+    <Modal
+      rank="dialog"
+      initialFocus={() => box.current?.querySelector<HTMLElement>("[role=combobox]") ?? null}
+      onEscape={() => phase === null && onClose()}
+      onKey={(e) => {
+        if (e.key !== "Enter" || !e.metaKey) return false;
+        e.preventDefault();
+        e.stopPropagation();
+        send();
+        return true;
+      }}
+    >
+      {() => (
+        <div
+          ref={box}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+          className="flex max-h-full w-full max-w-lg flex-col gap-3 overflow-y-auto rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
+        >
+          <h2 id={titleId} className="font-semibold">
+            {t.DIALOG_TITLE}
+          </h2>
+          <div className="flex flex-col gap-0.5">
+            <span className="text-xs text-fg-muted">{t.FROM}</span>
+            <span className="truncate font-mono text-xs">{oneLine(branch)}</span>
+            {remoteBranch !== branch && <span className="text-xs text-fg-muted">{t.asOn(remoteBranch, remote)}</span>}
+          </div>
+          <Picker
+            label={t.INTO}
+            state={{ kind: "ready", entries: prepare.targets, capped: false }}
+            nameOf={self}
+            chosen={into}
+            onChange={setInto}
+            limit={1}
+            single
+            disabled={locked}
+          />
+          <label className="flex flex-col gap-1">
+            <span className="text-xs text-fg-muted">{t.TITLE}</span>
+            <input
+              value={title}
+              maxLength={MAX_TITLE}
+              disabled={locked}
+              spellCheck={false}
+              autoComplete="off"
+              onChange={(e) => setTitle(e.target.value)}
+              className={field}
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-xs text-fg-muted">{t.DESCRIPTION}</span>
+            <textarea
+              value={body}
+              maxLength={MAX_BODY}
+              rows={5}
+              disabled={locked}
+              onChange={(e) => setBody(e.target.value)}
+              className={`${field} resize-y`}
+            />
+          </label>
+          <Picker
+            label={t.REVIEWERS}
+            placeholder={t.ADD_REVIEWERS}
+            state={reviewerList}
+            failed={t.COULD_NOT_LOAD_REVIEWERS}
+            onRetry={() => setPeopleAsk((n) => n + 1)}
+            nameOf={self}
+            chosen={reviewers}
+            onChange={setReviewers}
+            limit={MOST_REVIEWERS}
+            disabled={locked}
+          />
+          <Picker
+            label={t.ASSIGNEES}
+            placeholder={t.ADD_ASSIGNEES}
+            state={people}
+            failed={t.COULD_NOT_LOAD_ASSIGNEES}
+            onRetry={() => setPeopleAsk((n) => n + 1)}
+            nameOf={self}
+            chosen={assignees}
+            onChange={setAssignees}
+            limit={MOST_ASSIGNEES}
+            disabled={locked}
+          />
+          <Picker
+            label={t.LABELS}
+            placeholder={t.ADD_LABELS}
+            state={labelList}
+            failed={t.COULD_NOT_LOAD_LABELS}
+            onRetry={() => setLabelsAsk((n) => n + 1)}
+            nameOf={labelName}
+            colourOf={labelColour}
+            chosen={labels}
+            onChange={setLabels}
+            limit={MOST_LABELS}
+            disabled={locked}
+          />
+          <label className="flex items-center gap-2 self-start">
+            <input type="checkbox" checked={draft} disabled={locked} onChange={(e) => setDraft(e.target.checked)} />
+            <span>{t.DRAFT}</span>
+          </label>
+          {line && <p className={`text-xs ${diverged ? "text-danger" : "text-fg-muted"}`}>{line}</p>}
+          {error && (
+            <p role="alert" className="select-text text-xs break-words text-danger">
+              {error}
+            </p>
+          )}
+          {busy && !locked && <p className="text-xs text-fg-muted">{busy}.</p>}
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              className={button}
+              disabled={phase === "creating" || (phase === "pushing" && (running?.cancelling ?? false))}
+              onClick={cancel}
+            >
+              {t.CANCEL}
+            </button>
+            <button
+              type="button"
+              disabled={blocked}
+              onClick={send}
+              className="rounded border border-accent px-3 py-1 font-medium text-accent hover:bg-surface disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent"
+            >
+              {word}
+            </button>
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+export default CreatePullDialog;

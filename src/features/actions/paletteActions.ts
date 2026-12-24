@@ -1,13 +1,14 @@
 /**
  * Every action the palette lists, in its order: the toolbar's and the commit box's
  * first, then the working changes', the stopped operation's, the running write's
- * cancel, undo of the newest step, adding a remote, fetching every remote, a new worktree, the
+ * cancel, undo of the newest step, adding a remote, fetching every remote, creating a pull request, a new worktree, the
  * priority branches' dialog, git flow's set up and starts, the reference pickers (choosing the active
  * remote first), the commit picker of an interactive rebase, the selected commit's (the selected run's in
  * their place while a run is selected), the repositories' and the view's. With no workspace shown, only opening, creating, cloning, Settings and showing the
  * notifications.
  */
 import { flowPalette } from "../flow/flowActions";
+import { openCreatePull, pullEntry } from "../pulls/entry";
 import { runningWrite } from "../layout/writeGate";
 import { remoteOps } from "../remotes/ops";
 import { stepsOf } from "../steps/store";
@@ -53,6 +54,10 @@ export function paletteActions(app: AppContext | null, ws: WorkspaceContext | nu
   const entries = run ? runMenuEntries(bench, run, busy) : selected ? commitMenuEntries(bench, selected, busy) : [];
   const commit = entries.filter((e): e is Action => e !== "separator");
 
+  // Create pull request…: the current branch's; the workspace opens it when it can.
+  const pr = pullEntry(bench, null, busy);
+  const createPull = pr && { ...pr, run: () => (ws.openCreatePull ? ws.openCreatePull() : openCreatePull(bench)) };
+
   const close = app && app.activeId !== null ? [closeTabAction(app.activeId, ws.name, app.closeTab)] : [];
 
   const present = <T,>(xs: (T | null)[]) => xs.filter((x): x is T => x !== null);
@@ -70,6 +75,7 @@ export function paletteActions(app: AppContext | null, ws: WorkspaceContext | nu
     undoAction(repoId, stepsOf(repoId), busy),
     addRemoteAction(bench),
     fetchAllAction(bench, refs, ws.name, busy),
+    ...(createPull ? [createPull] : []),
     newWorktreeAction(bench),
     priorityDialogAction(bench),
     ...flowPalette(bench, busy),

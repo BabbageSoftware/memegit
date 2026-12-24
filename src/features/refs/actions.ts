@@ -11,7 +11,7 @@
  * branch deleted or moved, the stash list changed, HEAD moved) or the workspace closes,
  * through `Workbench.watch`.
  */
-import { commands, type CoreError, type FlowKind, type HeadState, type OpOutcome, type RebaseFrom, type Refs_Serialize, type RepoId, type ResetMode } from "../../ipc/bindings";
+import { commands, type CoreError, type FlowKind, type HeadState, type OpOutcome, type PrPrepare_Serialize, type RebaseFrom, type Refs_Serialize, type RepoId, type ResetMode } from "../../ipc/bindings";
 import { confirm } from "../confirm/confirm";
 import { askCover } from "../confirm/cover";
 import type { CoverRequest } from "../steps/store";
@@ -58,7 +58,14 @@ export type DialogRequest =
    * Rebasing the current branch's commits interactively: from a commit, or onto a reference
    * shown as `ontoName`; with `preset`, the listed lines start squashed or dropped.
    */
-  | { kind: "RebaseInteractive"; from: RebaseFrom; ontoName: string | null; preset?: RebasePreset };
+  | { kind: "RebaseInteractive"; from: RebaseFrom; ontoName: string | null; preset?: RebasePreset }
+  /**
+   * Creating a pull request from the current branch, with what the core read when the
+   * entry was chosen; `target`, the branch the entry named, preset in Into.
+   */
+  | { kind: "CreatePull"; prepare: PrPrepare_Serialize; target: string | null }
+  /** The existing sign-in to GitHub (`Connect to GitHub`), as the Settings section runs it. */
+  | { kind: "GithubConnect" };
 
 /** What actions need from the workspace they run in. */
 export type Workbench = {
