@@ -1,6 +1,7 @@
 /**
  * The settings dialog: the theme (Light, Dark or System), how many commits each
- * repository's graph loads, whether a merge fast-forwards, how often the core fetches in
+ * repository's graph loads, whether a merge fast-forwards, the pull the Pull button runs
+ * (`Default pull`: the three pulls of its menu), how often the core fetches in
  * the background, and the GitHub sign-in (see `github/GithubSection`). Mounted only while
  * open; a choice takes effect once the core has saved it.
  *
@@ -27,6 +28,7 @@ import { Modal } from "../layout/Modal";
 import { notifyError } from "../oplog/Notice";
 import { GithubSection } from "../github/GithubSection";
 import { chooseFastForward, fastForwardChoices, readFastForward, useFastForward } from "./fastForward";
+import { choosePullMode, PULL_MODES, pullModeChoices, readPullMode, usePullMode } from "./pullMode";
 import { chooseTheme, useThemeChoice } from "./theme";
 
 /** The commit limits the core accepts. */
@@ -71,6 +73,8 @@ export function SettingsDialog({ onClose, onError }: Props) {
   const fastForwardHelp = useId();
   const autoFetchId = useId();
   const fastForward = useFastForward();
+  const pullModeName = useId();
+  const pull = usePullMode();
   const [limit, setLimit] = useState<string | null>(null);
   const [limitError, setLimitError] = useState(false);
   const [seconds, setSeconds] = useState<string | null>(null);
@@ -82,9 +86,11 @@ export function SettingsDialog({ onClose, onError }: Props) {
   useEffect(() => {
     let alive = true;
     const since = fastForwardChoices();
+    const pullSince = pullModeChoices();
     commands.settingsGet().then(
       (s) => {
         readFastForward(s.merge_fast_forward, since);
+        readPullMode(s.pull_mode, pullSince);
         // Not over what the person has started typing.
         if (alive) setLimit((typed) => typed ?? String(s.graph_commit_limit));
         if (alive && typeof s.auto_fetch_seconds === "number") {
@@ -233,6 +239,22 @@ export function SettingsDialog({ onClose, onError }: Props) {
             branch has nothing of its own, it just moves forward.
           </p>
         </div>
+        <fieldset className="flex flex-col gap-1">
+          <legend className="mb-1 text-xs text-fg-muted">Default pull</legend>
+          {PULL_MODES.map((m) => (
+            <label key={m.mode} className="flex items-center gap-2">
+              <input
+                type="radio"
+                name={pullModeName}
+                value={m.mode}
+                checked={pull === m.mode}
+                onChange={() => top && choosePullMode(m.mode, fail)}
+                className="accent-accent"
+              />
+              {m.label}
+            </label>
+          ))}
+        </fieldset>
         <GithubSection top={top} />
         <div className="flex justify-end">
           <button

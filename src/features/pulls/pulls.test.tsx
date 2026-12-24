@@ -327,7 +327,7 @@ test("a fetch, a pull and a push each ask once when they end", async () => {
   await act(async () => void (await pullRepo(1, "memegit")));
   expect(commands.prRefresh).toHaveBeenCalledTimes(3);
   await answer([]);
-  await act(async () => void (await pushRepo(1, "memegit", null, null)));
+  await act(async () => void (await pushRepo(1, "memegit", null, null, null)));
   expect(commands.prRefresh).toHaveBeenCalledTimes(4);
 });
 
@@ -447,7 +447,7 @@ test("refreshes asked for while one is in flight for the same key run once more 
   await flush();
   expect(commands.prRefresh).toHaveBeenCalledTimes(1);
   // A push that ends while the request runs is not lost.
-  await act(async () => void (await pushRepo(1, "memegit", null, null)));
+  await act(async () => void (await pushRepo(1, "memegit", null, null, null)));
   expect(commands.prRefresh).toHaveBeenCalledTimes(1);
   await answer([pr(12)]);
   expect(chipNames()).toEqual(["#12"]);

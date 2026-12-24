@@ -69,7 +69,16 @@ export type DialogRequest =
   /** `Publish to GitHub…`: creating this repository on GitHub and adding it as a remote. */
   | { kind: "PublishGithub" }
   /** `Fork on GitHub…`: forking remote `remote`'s GitHub repository and adding the fork. */
-  | { kind: "ForkGithub"; remote: string };
+  | { kind: "ForkGithub"; remote: string }
+  /**
+   * Where to push local branch `local`, which has no upstream on a remote: `branch` as the
+   * push takes it (null: the current branch), the run labelled `label`.
+   */
+  | { kind: "Push"; branch: string | null; local: string; label: string }
+  /** Setting the upstream of local branch `branch`. */
+  | { kind: "SetUpstream"; branch: string }
+  /** Deleting branch `name` on remote `remote`, at commit `oid` when asked. */
+  | { kind: "DeleteRemoteBranch"; remote: string; name: string; oid: string };
 
 /** What actions need from the workspace they run in. */
 export type Workbench = {
@@ -144,7 +153,7 @@ const op = (bench: Workbench, label: string, call: (opId: string) => Promise<OpO
 export const switchTo = (bench: Workbench, name: string) =>
   write(bench, `Switching to ${name}`, (opId) => commands.branchSwitch(bench.repoId, name, opId));
 
-/** Makes remote `name` the active remote: the one Fetch, Pull and Push work with. */
+/** Makes remote `name` the active remote: the default where a branch has no upstream. */
 export const setActiveRemote = (bench: Workbench, name: string) =>
   write(bench, `Making ${name} the active remote`, (opId) => commands.remoteSetActive(bench.repoId, name, opId));
 

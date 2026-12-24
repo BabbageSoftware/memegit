@@ -9,7 +9,7 @@ use memegit_core::oplog::OpLog;
 use memegit_core::steps::{StepKind, UndoState};
 use memegit_core::write::CancelToken;
 use memegit_core::write::progress::Progress;
-use memegit_core::write::remote_ops::{ForcedPush, PushTarget};
+use memegit_core::write::remote_ops::{ForcedPush, PullMode, PushTarget, PushTo};
 use memegit_core::{CoreError, ErrorKind};
 
 fn ignore() -> impl Fn(Progress) + Send + 'static {
@@ -103,8 +103,16 @@ async fn push_of_a_branch_not_checked_out_goes_to_its_own_name_sets_its_upstream
     dirty(&local);
     let before = here(&local);
     let (writer, oplog) = local.writer();
+    let to = to("origin", "feat", true);
     writer
-        .push(None, Some("feat"), None, ignore(), &CancelToken::new())
+        .push(
+            None,
+            Some("feat"),
+            Some(&to),
+            None,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap();
     assert_eq!(remote.git(&["rev-parse", "refs/heads/feat"]), tip);
@@ -139,7 +147,7 @@ async fn push_of_another_branch_goes_to_its_upstream_on_the_active_remote_under_
     let tip = branch_with_commit_on(&local, "mine");
     let (writer, _) = local.writer();
     let target = writer
-        .push_target(Some("mine"), &CancelToken::new())
+        .push_target(Some("mine"), None, &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(
@@ -152,7 +160,14 @@ async fn push_of_another_branch_goes_to_its_upstream_on_the_active_remote_under_
     );
     assert!(!target.sets_upstream);
     writer
-        .push(None, Some("mine"), None, ignore(), &CancelToken::new())
+        .push(
+            None,
+            Some("mine"),
+            None,
+            None,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap();
     assert_eq!(remote.git(&["rev-parse", "refs/heads/main"]), tip);
@@ -177,25 +192,36 @@ fn branch_with_commit_on(repo: &TestRepo, name: &str) -> String {
     tip
 }
 
+/// Changed on purpose (remotes design): a push follows the branch's upstream, on whichever
+/// remote it is; the active remote no longer overrides it.
 #[tokio::test(flavor = "current_thread")]
-async fn push_of_a_branch_whose_upstream_is_on_another_remote_goes_to_the_active_one_and_keeps_its_upstream()
- {
+async fn push_of_a_branch_whose_upstream_is_on_another_remote_goes_there_and_keeps_its_upstream() {
     let remote = remote_with_commit();
     let fork = TestRepo::new_bare();
     let local = TestRepo::clone_from(&remote);
     local.git(&["remote", "add", "fork", &fork.url()]);
-    let tip = branch_with_commit(&local, "side");
+    branch_with_commit(&local, "side");
     local.git(&["push", "-q", "-u", "fork", "side"]);
+    let tip = branch_with_commit_on(&local, "side");
     let (writer, oplog) = local.writer();
     writer
-        .push(None, Some("side"), None, ignore(), &CancelToken::new())
+        .push(
+            None,
+            Some("side"),
+            None,
+            None,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap();
-    assert_eq!(remote.git(&["rev-parse", "refs/heads/side"]), tip);
+    assert_eq!(fork.git(&["rev-parse", "refs/heads/side"]), tip);
+    assert!(!has_ref(&remote, "refs/heads/side"));
     assert_eq!(local.git(&["config", "branch.side.remote"]), "fork");
     assert!(!last_command(&oplog, " push ").contains("--set-upstream"));
 }
 
+/// Half an upstream is none: the push goes where it is told, and the key set stays.
 #[tokio::test(flavor = "current_thread")]
 async fn push_of_a_branch_with_either_upstream_key_set_never_rewrites_it() {
     let remote = remote_with_commit();
@@ -203,8 +229,15 @@ async fn push_of_a_branch_with_either_upstream_key_set_never_rewrites_it() {
     let tip = branch_with_commit(&local, "half");
     local.git(&["config", "branch.half.merge", "refs/heads/elsewhere"]);
     let (writer, oplog) = local.writer();
+    let never = CancelToken::new();
+    let err = writer
+        .push(None, Some("half"), None, None, ignore(), &never)
+        .await
+        .unwrap_err();
+    assert_refused(&err, "half has no upstream. Choose where to push it.");
+    let to = to("origin", "half", false);
     writer
-        .push(None, Some("half"), None, ignore(), &CancelToken::new())
+        .push(None, Some("half"), Some(&to), None, ignore(), &never)
         .await
         .unwrap();
     assert_eq!(remote.git(&["rev-parse", "refs/heads/half"]), tip);
@@ -214,6 +247,15 @@ async fn push_of_a_branch_with_either_upstream_key_set_never_rewrites_it() {
         "refs/heads/elsewhere"
     );
     assert!(!local.try_git(&["config", "branch.half.remote"]));
+}
+
+/// Where the push dialog says a branch goes.
+fn to(remote: &str, name: &str, set_upstream: bool) -> PushTo {
+    PushTo {
+        remote: remote.into(),
+        name: name.into(),
+        set_upstream,
+    }
 }
 
 /// A refused push of a branch that is not checked out is `PushRejected`; the forced push
@@ -237,14 +279,21 @@ async fn a_rejected_push_of_another_branch_can_be_forced_only_where_it_was_confi
     let (writer, oplog) = ours.writer();
 
     let err = writer
-        .push(None, Some("feat"), None, ignore(), &CancelToken::new())
+        .push(
+            None,
+            Some("feat"),
+            None,
+            None,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::PushRejected, "{err:?}");
     assert!(err.message.contains("origin/feat"), "{}", err.message);
 
     let target = writer
-        .push_target(Some("feat"), &CancelToken::new())
+        .push_target(Some("feat"), None, &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(target.source, "feat");
@@ -261,6 +310,7 @@ async fn a_rejected_push_of_another_branch_can_be_forced_only_where_it_was_confi
         .push(
             None,
             Some("other"),
+            Some(&to("origin", "other", true)),
             Some(&forced),
             ignore(),
             &CancelToken::new(),
@@ -277,6 +327,7 @@ async fn a_rejected_push_of_another_branch_can_be_forced_only_where_it_was_confi
         .push(
             None,
             Some("feat"),
+            None,
             Some(&forced),
             ignore(),
             &CancelToken::new(),
@@ -299,13 +350,14 @@ async fn a_rejected_push_of_another_branch_can_be_forced_only_where_it_was_confi
 
     // Confirmed afresh: the forced push goes to origin/feat only.
     let target = writer
-        .push_target(Some("feat"), &CancelToken::new())
+        .push_target(Some("feat"), None, &CancelToken::new())
         .await
         .unwrap();
     writer
         .push(
             None,
             Some("feat"),
+            None,
             Some(&confirmed(&target)),
             ignore(),
             &CancelToken::new(),
@@ -342,7 +394,7 @@ async fn push_of_a_branch_is_refused_in_words_before_git_pushes() {
     let never = CancelToken::new();
 
     let err = writer
-        .push(None, Some("-x"), None, ignore(), &never)
+        .push(None, Some("-x"), None, None, ignore(), &never)
         .await
         .unwrap_err();
     assert_refused(
@@ -351,7 +403,7 @@ async fn push_of_a_branch_is_refused_in_words_before_git_pushes() {
     );
     for gone in ["gone", "", "refs/heads/main", "a..b", "x\ny"] {
         let err = writer
-            .push(None, Some(gone), None, ignore(), &never)
+            .push(None, Some(gone), None, None, ignore(), &never)
             .await
             .unwrap_err();
         assert_refused(
@@ -359,7 +411,10 @@ async fn push_of_a_branch_is_refused_in_words_before_git_pushes() {
             "There is no such branch now: it may have been renamed or deleted.",
         );
     }
-    let err = writer.push_target(Some("gone"), &never).await.unwrap_err();
+    let err = writer
+        .push_target(Some("gone"), None, &never)
+        .await
+        .unwrap_err();
     assert_refusal_has(&err, "no such branch");
     assert!(!ran(&oplog, " push "), "Git never pushed");
     // A name Git was never given is not kept in a title either.
@@ -373,10 +428,17 @@ async fn push_of_a_branch_with_no_remote_is_refused() {
     local.git(&["branch", "feat"]);
     let (writer, oplog) = local.writer();
     let err = writer
-        .push(None, Some("feat"), None, ignore(), &CancelToken::new())
+        .push(
+            None,
+            Some("feat"),
+            None,
+            None,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap_err();
-    assert_refused(&err, "There is no remote to push to. Add a remote first.");
+    assert_refused(&err, "feat has no upstream. Choose where to push it.");
     assert!(!ran(&oplog, " push "));
 }
 
@@ -390,7 +452,7 @@ async fn push_with_no_branch_named_pushes_the_current_branch() {
     branch_with_commit(&local, "feat");
     let (writer, _) = local.writer();
     writer
-        .push(None, None, None, ignore(), &CancelToken::new())
+        .push(None, None, None, None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(remote.git(&["rev-parse", "refs/heads/main"]), tip);
@@ -421,7 +483,13 @@ async fn pull_of_another_branch_fast_forwards_it_as_a_step_whose_undo_puts_it_ba
     let before = here(&ours);
     let (writer, oplog) = ours.writer();
     writer
-        .pull_branch(None, "feat", ignore(), &CancelToken::new())
+        .pull_branch(
+            None,
+            "feat",
+            PullMode::FfOnly,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap();
     assert_eq!(ours.git(&["rev-parse", "refs/heads/feat"]), new);
@@ -473,7 +541,13 @@ async fn undo_of_a_branch_pull_is_refused_once_the_branch_moved_or_is_checked_ou
     theirs.git(&["push", "-q", "origin", "feat"]);
     let (writer, _) = ours.writer();
     writer
-        .pull_branch(None, "feat", ignore(), &CancelToken::new())
+        .pull_branch(
+            None,
+            "feat",
+            PullMode::FfOnly,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap();
 
@@ -523,7 +597,13 @@ async fn pull_of_another_branch_that_diverged_or_is_ahead_moves_nothing_and_says
     let ahead = branch_with_commit_on(&ours, "feat");
     let (writer, oplog) = ours.writer();
     let err = writer
-        .pull_branch(None, "feat", ignore(), &CancelToken::new())
+        .pull_branch(
+            None,
+            "feat",
+            PullMode::FfOnly,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap_err();
     assert_refused(
@@ -536,7 +616,13 @@ async fn pull_of_another_branch_that_diverged_or_is_ahead_moves_nothing_and_says
     branch_with_commit_on(&theirs, "feat");
     theirs.git(&["push", "-q", "origin", "feat"]);
     let err = writer
-        .pull_branch(None, "feat", ignore(), &CancelToken::new())
+        .pull_branch(
+            None,
+            "feat",
+            PullMode::FfOnly,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap_err();
     assert_refused(
@@ -554,7 +640,7 @@ async fn pull_of_another_branch_that_diverged_or_is_ahead_moves_nothing_and_says
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn pull_of_another_branch_takes_its_upstream_on_the_active_remote_else_its_own_name() {
+async fn pull_of_another_branch_takes_its_upstream_and_refuses_one_with_none() {
     let remote = remote_with_commit();
     let theirs = TestRepo::clone_from(&remote);
     let ours = TestRepo::clone_from(&remote);
@@ -567,18 +653,42 @@ async fn pull_of_another_branch_takes_its_upstream_on_the_active_remote_else_its
     theirs.git(&["push", "-q", "origin", "main:solo"]);
     let (writer, oplog) = ours.writer();
     writer
-        .pull_branch(None, "mine", ignore(), &CancelToken::new())
+        .pull_branch(
+            None,
+            "mine",
+            PullMode::FfOnly,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap();
     assert_eq!(ours.git(&["rev-parse", "refs/heads/mine"]), main_tip);
     assert!(last_command(&oplog, " fetch ").ends_with("-- origin refs/heads/main"));
-    writer
-        .pull_branch(None, "solo", ignore(), &CancelToken::new())
+    // Changed on purpose (remotes design): no upstream, no pull.
+    let fetches = oplog
+        .list()
+        .iter()
+        .filter(|e| e.command.contains(" fetch "))
+        .count();
+    let err = writer
+        .pull_branch(
+            None,
+            "solo",
+            PullMode::FfOnly,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
-        .unwrap();
-    assert_eq!(ours.git(&["rev-parse", "refs/heads/solo"]), main_tip);
-    assert!(last_command(&oplog, " fetch ").ends_with("-- origin refs/heads/solo"));
-    // Its upstream setting is not changed.
+        .unwrap_err();
+    assert_refused(&err, "solo has no upstream. Set one from its menu.");
+    assert_eq!(
+        oplog
+            .list()
+            .iter()
+            .filter(|e| e.command.contains(" fetch "))
+            .count(),
+        fetches
+    );
     assert!(!ours.try_git(&["config", "branch.solo.remote"]));
 }
 
@@ -591,7 +701,7 @@ async fn pull_of_a_branch_is_refused_in_words_before_git_runs() {
     let never = CancelToken::new();
 
     let err = writer
-        .pull_branch(None, "-x", ignore(), &never)
+        .pull_branch(None, "-x", PullMode::FfOnly, ignore(), &never)
         .await
         .unwrap_err();
     assert_refused(
@@ -600,7 +710,7 @@ async fn pull_of_a_branch_is_refused_in_words_before_git_runs() {
     );
     for gone in ["gone", "", "a..b"] {
         let err = writer
-            .pull_branch(None, gone, ignore(), &never)
+            .pull_branch(None, gone, PullMode::FfOnly, ignore(), &never)
             .await
             .unwrap_err();
         assert_refused(
@@ -613,8 +723,8 @@ async fn pull_of_a_branch_is_refused_in_words_before_git_runs() {
 }
 
 /// The current branch (named by its entry, or by a window that had not seen the switch to
-/// it): the ordinary Pull, as the person's Git settings say, never a move under the
-/// working tree.
+/// it): the ordinary Pull, in the mode given (the upstream's remote fetched, then the
+/// merge), never a move under the working tree.
 #[tokio::test(flavor = "current_thread")]
 async fn pull_of_the_current_branch_is_the_ordinary_pull() {
     let (_remote, ours, theirs, _) = feat_on_both();
@@ -623,13 +733,20 @@ async fn pull_of_the_current_branch_is_the_ordinary_pull() {
     theirs.git(&["push", "-q", "origin", "main"]);
     let (writer, oplog) = ours.writer();
     let outcome = writer
-        .pull_branch(None, "main", ignore(), &CancelToken::new())
+        .pull_branch(
+            None,
+            "main",
+            PullMode::FfOnly,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap();
     assert_eq!(outcome, memegit_core::write::OpOutcome::Done);
     assert_eq!(ours.git(&["rev-parse", "HEAD"]), tip);
     assert!(ours.path().join("t.txt").exists());
-    assert!(ran(&oplog, " pull --progress"));
+    assert!(ran(&oplog, " fetch --prune --progress -- origin"));
+    assert!(ran(&oplog, " merge --ff-only --no-edit --end-of-options "));
     assert!(!ran(&oplog, " update-ref "));
     let step = newest(&writer);
     assert_eq!(
@@ -645,10 +762,16 @@ async fn pull_of_a_branch_with_no_remote_is_refused() {
     local.git(&["branch", "feat"]);
     let (writer, oplog) = local.writer();
     let err = writer
-        .pull_branch(None, "feat", ignore(), &CancelToken::new())
+        .pull_branch(
+            None,
+            "feat",
+            PullMode::FfOnly,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap_err();
-    assert_refused(&err, "There is no remote to pull from. Add a remote first.");
+    assert_refused(&err, "feat has no upstream. Set one from its menu.");
     assert!(!ran(&oplog, " fetch "));
 }
 
@@ -663,7 +786,13 @@ async fn pull_of_a_branch_checked_out_in_another_worktree_is_refused() {
     ours.git(&["worktree", "add", "-q", at.to_str().unwrap(), "feat"]);
     let (writer, _) = ours.writer();
     let err = writer
-        .pull_branch(None, "feat", ignore(), &CancelToken::new())
+        .pull_branch(
+            None,
+            "feat",
+            PullMode::FfOnly,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap_err();
     assert_refused(
@@ -681,7 +810,13 @@ async fn pull_of_a_branch_on_a_detached_head_still_pulls_that_branch() {
     ours.git(&["switch", "-q", "--detach"]);
     let (writer, _) = ours.writer();
     writer
-        .pull_branch(None, "feat", ignore(), &CancelToken::new())
+        .pull_branch(
+            None,
+            "feat",
+            PullMode::FfOnly,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap();
     assert_eq!(ours.git(&["rev-parse", "refs/heads/feat"]), new);
@@ -692,7 +827,13 @@ async fn pull_of_a_branch_already_up_to_date_succeeds_and_moves_nothing() {
     let (_remote, ours, _theirs, at) = feat_on_both();
     let (writer, oplog) = ours.writer();
     writer
-        .pull_branch(None, "feat", ignore(), &CancelToken::new())
+        .pull_branch(
+            None,
+            "feat",
+            PullMode::FfOnly,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap();
     assert_eq!(ours.git(&["rev-parse", "refs/heads/feat"]), at);
@@ -727,7 +868,13 @@ async fn pull_of_a_branch_a_bare_main_repository_names_in_its_head_is_not_checke
         2,
     );
     linked
-        .pull_branch(None, "feat", ignore(), &CancelToken::new())
+        .pull_branch(
+            None,
+            "feat",
+            PullMode::FfOnly,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap();
     assert_eq!(ours.git(&["rev-parse", "refs/heads/feat"]), new);
@@ -757,16 +904,19 @@ async fn a_symbolic_branch_is_refused_and_the_branch_it_names_never_moves() {
     let (writer, oplog) = ours.writer();
     let never = CancelToken::new();
     let err = writer
-        .pull_branch(None, "alias", ignore(), &never)
+        .pull_branch(None, "alias", PullMode::FfOnly, ignore(), &never)
         .await
         .unwrap_err();
     assert_refused(&err, SYMBOLIC);
     let err = writer
-        .push(None, Some("alias"), None, ignore(), &never)
+        .push(None, Some("alias"), None, None, ignore(), &never)
         .await
         .unwrap_err();
     assert_refused(&err, SYMBOLIC);
-    let err = writer.push_target(Some("alias"), &never).await.unwrap_err();
+    let err = writer
+        .push_target(Some("alias"), None, &never)
+        .await
+        .unwrap_err();
     assert_refused(&err, SYMBOLIC);
     assert_eq!(here(&ours), before, "main did not move");
     assert!(!ran(&oplog, " fetch "));
@@ -784,11 +934,11 @@ async fn the_current_branch_when_symbolic_is_refused_as_a_named_one() {
     let (writer, oplog) = ours.writer();
     let never = CancelToken::new();
     let err = writer
-        .push(None, None, None, ignore(), &never)
+        .push(None, None, None, None, ignore(), &never)
         .await
         .unwrap_err();
     assert_refused(&err, SYMBOLIC);
-    let err = writer.push_target(None, &never).await.unwrap_err();
+    let err = writer.push_target(None, None, &never).await.unwrap_err();
     assert_refused(&err, SYMBOLIC);
     assert!(!ran(&oplog, " push "));
 }
@@ -802,7 +952,13 @@ async fn a_branch_pull_and_its_undo_never_follow_a_symbolic_reference() {
     theirs.git(&["push", "-q", "origin", "feat"]);
     let (writer, oplog) = ours.writer();
     writer
-        .pull_branch(None, "feat", ignore(), &CancelToken::new())
+        .pull_branch(
+            None,
+            "feat",
+            PullMode::FfOnly,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap();
     assert!(
@@ -829,7 +985,14 @@ async fn push_of_the_unborn_current_branch_named_is_refused() {
     local.git(&["remote", "add", "origin", &remote.url()]);
     let (writer, oplog) = local.writer();
     let err = writer
-        .push(None, Some("main"), None, ignore(), &CancelToken::new())
+        .push(
+            None,
+            Some("main"),
+            None,
+            None,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap_err();
     assert_refused(
@@ -856,7 +1019,7 @@ async fn a_switch_while_the_pull_waits_its_turn_never_pulls_another_branch() {
 
     // Asked for main while main is checked out; then feat is checked out before its turn.
     let held = writer.turn().await.unwrap();
-    let pull = writer.pull_branch(None, "main", ignore(), &never);
+    let pull = writer.pull_branch(None, "main", PullMode::FfOnly, ignore(), &never);
     tokio::pin!(pull);
     assert!(
         tokio::time::timeout(wait, &mut pull).await.is_err(),
@@ -875,7 +1038,7 @@ async fn a_switch_while_the_pull_waits_its_turn_never_pulls_another_branch() {
 
     // Asked for main while feat is checked out; then main is checked out before its turn.
     let held = writer.turn().await.unwrap();
-    let pull = writer.pull_branch(None, "main", ignore(), &never);
+    let pull = writer.pull_branch(None, "main", PullMode::FfOnly, ignore(), &never);
     tokio::pin!(pull);
     assert!(
         tokio::time::timeout(wait, &mut pull).await.is_err(),

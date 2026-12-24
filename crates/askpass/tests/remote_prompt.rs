@@ -20,7 +20,7 @@ use memegit_core::platform::locate_git;
 use memegit_core::prompt::{
     PromptAsker, PromptContext, PromptEvent, PromptHub, PromptOperation, PromptRequest,
 };
-use memegit_core::write::remote_ops;
+use memegit_core::write::remote_ops::{self, PullMode};
 use memegit_core::write::{CancelToken, EnvSource, GitRunner, RepoWriter};
 use memegit_core::{CoreError, ErrorKind, Repo};
 
@@ -133,7 +133,7 @@ impl Setup {
                 .enable_all()
                 .build()
                 .unwrap()
-                .block_on(writer.fetch(Some(op_id), |_| {}, &CancelToken::new()))
+                .block_on(writer.fetch_all(Some(op_id), |_| {}, &CancelToken::new()))
         });
         (local, fetch)
     }
@@ -376,7 +376,12 @@ fn a_pull_prompt_names_its_repository_and_the_pull() {
     let writer = RepoWriter::new(local.repo(), s.runner.clone(), 5);
     let pull = on_thread(async move {
         writer
-            .pull(Some("op-pull"), |_| {}, &CancelToken::new())
+            .pull(
+                Some("op-pull"),
+                PullMode::FfIfPossible,
+                |_| {},
+                &CancelToken::new(),
+            )
             .await
     });
     let asked = s.requested();
@@ -406,7 +411,14 @@ fn a_push_prompt_names_its_repository_and_the_push() {
     let writer = RepoWriter::new(local.repo(), s.runner.clone(), 6);
     let push = on_thread(async move {
         writer
-            .push(Some("op-push"), None, None, |_| {}, &CancelToken::new())
+            .push(
+                Some("op-push"),
+                None,
+                None,
+                None,
+                |_| {},
+                &CancelToken::new(),
+            )
             .await
     });
     let asked = s.requested();

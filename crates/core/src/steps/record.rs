@@ -269,6 +269,7 @@ pub(crate) fn records_run(kind: StepKind) -> bool {
         kind,
         StepKind::Fetch
             | StepKind::Push
+            | StepKind::DeleteRemoteBranch
             | StepKind::Undo
             | StepKind::Continue
             | StepKind::Skip

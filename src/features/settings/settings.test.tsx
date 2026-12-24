@@ -12,6 +12,7 @@ const commands = vi.hoisted(() => ({
   settingsSetTheme: vi.fn(),
   settingsSetGraphCommitLimit: vi.fn(),
   settingsSetMergeFastForward: vi.fn(),
+  settingsSetPullMode: vi.fn(),
   settingsSetAutoFetchSeconds: vi.fn((seconds: number) => Promise.resolve(seconds === 0 ? 0 : Math.min(Math.max(seconds, 10), 3600))),
   promptCurrent: vi.fn(() => Promise.resolve([])),
   promptAnswer: vi.fn(() => Promise.resolve(null)),
@@ -34,6 +35,7 @@ import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { PromptLayer, resetPromptsForTests } from "../remotes/PromptDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { resetFastForwardForTests, startFastForward, useFastForward } from "./fastForward";
+import { pullMode, resetPullModeForTests } from "./pullMode";
 import { chooseTheme, resetTheme, startTheme } from "./theme";
 
 /** A stand-in for the OS theme as the web view sees it. */
@@ -65,6 +67,8 @@ beforeEach(() => {
   commands.settingsSetMergeFastForward.mockResolvedValue(null);
   resetTheme();
   resetFastForwardForTests();
+  resetPullModeForTests();
+  commands.settingsSetPullMode.mockResolvedValue(null);
   delete document.documentElement.dataset.theme;
 });
 afterEach(() => {
@@ -154,6 +158,7 @@ test("the settings dialog traps Tab, closes on Escape, restores focus and is ine
   const apply = screen.getByRole("button", { name: "Apply" });
   const autoFetch = screen.getByRole("textbox", { name: "Fetch automatically every seconds" });
   const fastForward = screen.getByRole("checkbox", { name: "Fast-forward merges when possible" });
+  const pull = screen.getByRole("radio", { name: "Pull (fast-forward if possible)" });
   expect(document.activeElement).toBe(system);
   fireEvent.keyDown(system, { key: "Tab" });
   expect(document.activeElement).toBe(limit);
@@ -164,6 +169,8 @@ test("the settings dialog traps Tab, closes on Escape, restores focus and is ine
   fireEvent.keyDown(autoFetch, { key: "Tab" });
   expect(document.activeElement).toBe(fastForward);
   fireEvent.keyDown(fastForward, { key: "Tab" });
+  expect(document.activeElement).toBe(pull);
+  fireEvent.keyDown(pull, { key: "Tab" });
   expect(document.activeElement).toBe(close);
   fireEvent.keyDown(close, { key: "Tab" });
   expect(document.activeElement).toBe(system);
@@ -370,6 +377,51 @@ test("the fast-forward setting read at launch is held; a choice made before the 
   await act(async () => answer({ theme: "System", graph_commit_limit: 1000, merge_fast_forward: true }));
   await settle();
   expect(seen.at(-1)).toBe(false);
+});
+
+test("Default pull offers the three pulls, shows the saved one, and saves a choice once the core has", async () => {
+  commands.settingsGet.mockResolvedValue({ theme: "System", graph_commit_limit: 1000, merge_fast_forward: false, pull_mode: "FfOnly" });
+  const report = vi.fn();
+  render(<SettingsDialog onClose={() => {}} onError={report} />);
+  await settle();
+  const group = screen.getByRole("group", { name: "Default pull" });
+  const radios = within(group).getAllByRole("radio") as HTMLInputElement[];
+  expect(radios.map((r) => r.labels?.[0]?.textContent)).toEqual(["Pull (fast-forward if possible)", "Pull (fast-forward only)", "Pull (rebase)"]);
+  expect(radios.map((r) => r.checked)).toEqual([false, true, false]);
+
+  let saved!: () => void;
+  commands.settingsSetPullMode.mockReturnValueOnce(new Promise<null>((r) => (saved = () => r(null))));
+  fireEvent.click(radios[2]);
+  expect(commands.settingsSetPullMode).toHaveBeenCalledExactlyOnceWith("Rebase");
+  expect(pullMode()).toBe("FfOnly");
+  await act(async () => saved());
+  await settle();
+  expect(pullMode()).toBe("Rebase");
+  expect(radios[2].checked).toBe(true);
+
+  // A failed save changes nothing and is reported.
+  commands.settingsSetPullMode.mockRejectedValueOnce({ kind: "Io", message: "Could not save settings.", detail: null });
+  fireEvent.click(radios[0]);
+  await settle();
+  expect(pullMode()).toBe("Rebase");
+  expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: "Could not save settings." }));
+});
+
+test("the saved pull is read at launch in the fast-forward's one read; a choice made before the read answers wins", async () => {
+  commands.settingsGet.mockResolvedValue({ theme: "System", graph_commit_limit: 1000, merge_fast_forward: false, pull_mode: "Rebase" });
+  startFastForward(vi.fn());
+  expect(commands.settingsGet).toHaveBeenCalledTimes(1);
+  await settle();
+  expect(pullMode()).toBe("Rebase");
+  let answer!: (s: unknown) => void;
+  commands.settingsGet.mockReturnValueOnce(new Promise((r) => (answer = r)));
+  startFastForward(vi.fn());
+  const { choosePullMode } = await import("./pullMode");
+  choosePullMode("FfOnly", vi.fn());
+  await settle();
+  await act(async () => answer({ theme: "System", graph_commit_limit: 1000, merge_fast_forward: false, pull_mode: "Rebase" }));
+  await settle();
+  expect(pullMode()).toBe("FfOnly");
 });
 
 const AUTO_FETCH_HELP = "0 turns it off. A background fetch never asks for a password and never interrupts what you are doing.";

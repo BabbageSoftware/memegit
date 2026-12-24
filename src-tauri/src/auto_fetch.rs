@@ -903,10 +903,11 @@ mod tests {
     }
 
     /// Every command that fetches or pushes by hand restarts the interval: the toolbar's
-    /// Fetch, Fetch all, Pull and Push, a branch's own `Pull NAME` and `Push NAME`
-    /// (`pull_branch`, and `push` with a branch), and `Push tag NAME` (`push_tag`). Each
-    /// tells the timer through [`by_hand`], a fetch saying whether it succeeded, a push
-    /// (through `after_push`, which both pushes share) that it fetched nothing.
+    /// Fetch, Fetch all, Pull and Push, `Fetch NAME` (`fetch_remote`), a branch's own
+    /// `Pull NAME` and `Push NAME` (`pull_branch`, and `push_branch` with a branch), the
+    /// delete of a remote branch (`delete_remote_branch`), and `Push tag NAME` (`push_tag`).
+    /// Each tells the timer through [`by_hand`], a fetch saying whether it succeeded, a push
+    /// (through `after_push`, which every push shares) that it fetched nothing.
     #[test]
     fn every_remote_command_by_hand_restarts_the_interval() {
         let remote = include_str!("commands/remote.rs");
@@ -914,11 +915,12 @@ mod tests {
         let fetched = "crate::auto_fetch::by_hand(&app, id, ByHand::fetch(result.is_ok()))";
         let pushed = "after_push(&app, id, result.is_ok())";
         for (source, command, call) in [
-            (remote, "pub async fn fetch(", fetched),
             (remote, "pub async fn fetch_all(", fetched),
+            (remote, "pub async fn fetch_remote(", fetched),
             (remote, "pub async fn pull(", fetched),
             (remote, "pub async fn pull_branch(", fetched),
-            (remote, "pub async fn push(", pushed),
+            (remote, "pub async fn push_branch(", pushed),
+            (remote, "pub async fn delete_remote_branch(", pushed),
             (flow, "pub async fn push_tag(", pushed),
             (
                 remote,

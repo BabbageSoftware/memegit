@@ -3,17 +3,17 @@
  * branch's name. The core asks GitHub (`prRefresh`, off the main thread); this store only
  * says when to ask and keeps the answer.
  *
- * What is held is held for one key: the active remote's name, its address as the
- * references give it, the current branch's name and its upstream's (`pullsKey`). With no
- * branch (HEAD detached or unborn) or no active remote there is no key: nothing is held
- * and nothing asked. A new key clears what was held at once, so no chip is ever shown for
- * a branch it does not belong to. Each answer says which branch and active remote the core
- * read: one that is not the key's (HEAD moved and the references are not read again yet)
- * is dropped.
+ * What is held is held for one key: the remote the current branch pushes to (its
+ * upstream's remote, else the active remote), that remote's address as the references give
+ * it, the current branch's name and its upstream's (`pullsKey`). With no branch (HEAD
+ * detached or unborn) or no such remote there is no key: nothing is held and nothing
+ * asked. A new key clears what was held at once, so no chip is ever shown for a branch it
+ * does not belong to. Each answer says which branch and remote the core read: one that is
+ * not the key's (HEAD moved and the references are not read again yet) is dropped.
  *
  * Asked (design Part 5), and at no other moment, never on a timer:
  * - the key is first known for the repository (its tab first shown) or changes (the
- *   current branch, the active remote or its address): `followPulls`, from the chips;
+ *   current branch, the remote it pushes to or its address): `followPulls`, from the chips;
  * - a fetch, pull or push run by the person ends: the remote operations' store;
  * - a fetch ends that the person did not run (the automatic fetch): the core's
  *   `FetchStatusChanged`, told while no fetch, pull or push of the repository runs (one
@@ -56,6 +56,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { commands, type OpenPull, type PrAccount, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { subscribeFetched } from "../remotes/autoFetch";
 import { remoteOps, subscribeOps } from "../remotes/ops";
+import { homeRemote, tracked } from "../remotes/upstream";
 import { forgetLists } from "./lists";
 
 /** What is held for a repository: the key it was asked for and its open pull requests, lowest number first. */
@@ -107,15 +108,15 @@ export function accountSaid(next: PrAccount): void {
   else learnStanding(next);
 }
 
-/** A key's parts: the active remote, its address, the current branch, its upstream. */
+/** A key's parts: the remote the branch pushes to, its address, the current branch, its upstream. */
 type KeyParts = [remote: string, address: string, branch: string, upstream: string];
 
-/** The key of `refs` (`KeyParts`, as JSON); null with no branch or no active remote. */
+/** The key of `refs` (`KeyParts`, as JSON); null with no branch or no remote it pushes to. */
 export function pullsKey(refs: Refs_Serialize): string | null {
   const head = refs.head;
   if (!("Branch" in head) || head.Branch === undefined) return null;
   const branch = head.Branch;
-  const remote = refs.active_remote ?? null;
+  const remote = homeRemote(refs, tracked(refs)?.upstream ?? null);
   if (remote === null) return null;
   const address = refs.remote_addresses?.find((a) => a.name === remote)?.address ?? "";
   const upstream = refs.locals.find((b) => b.name === branch)?.upstream ?? "";

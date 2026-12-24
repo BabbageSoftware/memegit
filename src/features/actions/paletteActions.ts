@@ -1,7 +1,7 @@
 /**
  * Every action the palette lists, in its order: the toolbar's and the commit box's
  * first, then the working changes', the stopped operation's, the running write's
- * cancel, undo of the newest step, adding a remote, fetching every remote, creating a pull request, publishing to GitHub, a new worktree, the
+ * cancel, undo of the newest step, adding a remote, the current branch's set and remove upstream, creating a pull request, publishing to GitHub, a new worktree, the
  * priority branches' dialog, git flow's set up and starts, the reference pickers (choosing the active
  * remote first), the commit picker of an interactive rebase, the selected commit's (the selected run's in
  * their place while a run is selected), the repositories' and the view's. With no workspace shown, only opening, creating, cloning, Settings and showing the
@@ -23,7 +23,7 @@ import {
   amendAction,
   cancelAction,
   commitAction,
-  fetchAllAction,
+  currentUpstreamActions,
   finishActions,
   newWorktreeAction,
   stageAllAction,
@@ -75,7 +75,7 @@ export function paletteActions(app: AppContext | null, ws: WorkspaceContext | nu
     ...cancel,
     undoAction(repoId, stepsOf(repoId), busy),
     addRemoteAction(bench),
-    fetchAllAction(bench, refs, ws.name, busy),
+    ...currentUpstreamActions(bench, busy),
     ...(createPull ? [createPull] : []),
     publishAction(bench, busy),
     newWorktreeAction(bench),

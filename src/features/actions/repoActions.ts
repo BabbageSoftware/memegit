@@ -1,113 +1,68 @@
 /**
  * The repository's own actions: the toolbar's (fetch, pull, push, new branch, stash, pop),
- * fetching every remote, the working changes' (stage all, unstage all, commit, amend), the
- * stopped operation's (continue, skip, abort) and the running write's cancel.
+ * the Pull button's menu (fetch all, the three pulls), a branch's upstream (set, remove),
+ * the working changes' (stage all, unstage all, commit, amend), the stopped operation's
+ * (continue, skip, abort) and the running write's cancel.
  *
- * Fetch, Pull and Push work with the active remote (`Refs.active_remote`); their tips name
- * it, and the branch, once the references are read. Before that, or with no remote, the
- * tips are those of before the active remote.
+ * Push and pull follow each branch's upstream (`remotes/upstream.ts`), never the active
+ * remote: their tips name where they go once the references are read. Fetch fetches every
+ * remote. Pull runs the saved pull (`settings/pullMode.ts`), or one chosen from its menu.
  *
  * Every local branch also has `Pull NAME` and `Push NAME` (`branchRemoteActions`), described
  * by the same functions with the branch given: the toolbar is the case "the current branch".
+ * Nothing here asks the core: every tip and command is built from what the interface holds.
  */
-import { commands, type BranchInfo_Serialize as BranchInfo, type RepoId, type Refs_Serialize, type Status } from "../../ipc/bindings";
+import { commands, type PullMode, type RepoId, type Refs_Serialize, type Status } from "../../ipc/bindings";
 import { moveEarly, refreshStatus, type FileWrite } from "../changes/statusStore";
 import { abort, conflictedFiles, cont, skip, SKIPPABLE } from "../conflicts/finish";
 import { OP_NAME } from "../conflicts/labels";
 import { oneLine } from "../oplog/text";
 import { gatedWrite } from "../layout/gatedWrite";
 import type { WriteResult } from "../layout/writeGate";
-import { headName, headOid, short, stashPop, type Workbench } from "../refs/actions";
-import { fetchAllRepo, fetchRepo, pullBranchRepo, pullRepo } from "../remotes/ops";
-import { pushWithForceOffer } from "../remotes/push";
+import { headName, headOid, short, stashPop, write, type Workbench } from "../refs/actions";
+import { fetchRepo, pullBranchRepo, pullRepo } from "../remotes/ops";
+import { pushOrAsk, pushPlan } from "../remotes/push";
+import { tracked, type Tracked } from "../remotes/upstream";
 import { previewText } from "../palette/previews";
+import { PULL_MODES, pullMode, pullWords } from "../settings/pullMode";
 import type { PreviewKey } from "./previewKey";
 import type { Action } from "./types";
 
 /**
- * Where Pull and Push go for local branch `branch` (null: the current branch), as the core
- * decides, once the references are read with an active remote and, for the current branch,
- * HEAD on a branch; null otherwise (the tips are then those of before the active remote). The upstream is on the active remote exactly
- * when its configured remote (`upstream_remote`) is the active remote and its configured
- * branch (`upstream_branch`) is known; any other branch (no upstream, a local one, one on
- * another remote, or one only half configured) goes to the branch of its own name on the
- * active remote. Its tracking name (`upstream`) is never used to decide. A branch with no
- * commits yet is not in `locals`: its upstream is `unborn_upstream`, and it follows the same
- * rule (without one, its own name on the active remote).
- */
-function destination(
-  refs: Refs_Serialize | null,
-  branch: string | null = null,
-): { remote: string; name: string; branch: BranchInfo | null; upstreamBranch: string | null } | null {
-  const remote = refs?.active_remote ?? null;
-  const head = refs?.head;
-  if (!refs || remote === null || !head) return null;
-  const unborn = "Unborn" in head && head.Unborn !== undefined ? head.Unborn : null;
-  if (unborn !== null && (branch === null || branch === unborn)) {
-    const up = refs.unborn_upstream;
-    return { remote, name: unborn, branch: null, upstreamBranch: up && up.remote === remote ? up.branch : null };
-  }
-  const name = branch ?? ("Branch" in head && head.Branch !== undefined ? head.Branch : null);
-  if (name === null) return null;
-  const info = refs.locals.find((b) => b.name === name) ?? null;
-  const onActive = info !== null && info.upstream_remote === remote && info.upstream_branch !== null;
-  return { remote, name, branch: info, upstreamBranch: onActive ? info.upstream_branch : null };
-}
-
-/**
- * The branch (null: the current one) and where it goes, as Push describes it (with an
- * active remote, named); names shown as repository text. Whether the push sets the upstream
- * follows the core's decision (`upstream_configured`), so a configured upstream whose
- * reference was pruned is not described as one to make.
+ * Push's tip for local branch `branch` (null: the current one): where it goes, or that it
+ * asks; names shown as repository text.
  */
 function pushTitle(refs: Refs_Serialize | null, branch: string | null = null): string {
-  const head = refs?.head;
-  if (branch === null && (!head || !("Branch" in head) || head.Branch === undefined)) return "Push the current branch";
-  const to = destination(refs, branch);
-  // No active remote: with none configured the button is disabled and shows why; with only
-  // remotes that cannot be used, the core refuses the push with these words.
-  if (!to) return NO_REMOTE_TO_PUSH;
-  const name = oneLine(to.name);
-  const remote = oneLine(to.remote);
-  if (!to.branch?.upstream_configured) return `Push ${name} to ${remote} and make the remote branch its upstream`;
-  if (to.upstreamBranch !== null) return `Push ${name} to ${remote}/${oneLine(to.upstreamBranch)}`;
-  // Any other upstream is left as it is; it is named by its tracking branch where there is one.
-  const stays = to.branch.upstream ? `; its upstream stays ${oneLine(to.branch.upstream)}` : "";
-  return `Push ${name} to ${remote}/${name}${stays}`;
+  const plan = pushPlan(refs, branch);
+  if (plan.kind === "Upstream") return `Push ${oneLine(plan.local)} to ${oneLine(plan.remote)}/${oneLine(plan.branch)}`;
+  if (plan.kind === "Ask") return `Push ${oneLine(plan.local)}… (choose where)`;
+  return branch === null ? "Push the current branch" : `Push ${oneLine(branch)}`;
 }
 
-/** The core's refusal of a push when there is no remote it can push to. */
-const NO_REMOTE_TO_PUSH = "There is no remote to push to. Add a remote first.";
+/** Why Pull of local branch `name` cannot run: it has no upstream. */
+const noUpstream = (name: string) => `${oneLine(name)} has no upstream. Set one from its menu.`;
 
 /**
- * What Pull pulls into `branch` (null: the current branch), as the core decides: the
- * upstream's branch when the upstream is on the active remote (`main` tracking
- * `origin/trunk` pulls `trunk`, with `git pull`), else the branch of its own name from the
- * active remote (`fromActive`: `git pull -- <active> refs/heads/<branch>`). Null where
- * `destination` is.
+ * Pull's tip for local branch `t`, pulled as `mode` says: what it pulls into what. With `t`
+ * not known (before the references are read, HEAD detached, a branch not listed): into
+ * `branch`, or (null) the current branch.
  */
-function pullFrom(refs: Refs_Serialize | null, branch: string | null = null): { remote: string; branch: string; fromActive: boolean } | null {
-  const to = destination(refs, branch);
-  if (!to) return null;
-  return to.upstreamBranch !== null
-    ? { remote: to.remote, branch: to.upstreamBranch, fromActive: false }
-    : { remote: to.remote, branch: to.name, fromActive: true };
+function pullTitle(t: Tracked | null, mode: PullMode | "FfOnlyElsewhere", branch: string | null = null): string {
+  const words = mode === "FfOnlyElsewhere" ? "fast-forward only" : pullWords(mode);
+  if (t === null) return branch === null ? `Pull the upstream branch into the current branch (${words})` : `Pull into ${oneLine(branch)} (${words})`;
+  const into = oneLine(t.name);
+  const up = t.upstream;
+  if (up === null) return `Pull into ${into} (${words})`;
+  const from = up.kind === "Remote" ? `${oneLine(up.remote)}/${oneLine(up.branch)}` : oneLine(up.branch);
+  return `Pull ${from} into ${into} (${words})`;
 }
 
-/**
- * The Pull tip for local branch `branch`; null: the current branch, the toolbar's Pull (as
- * Git's settings say, merge or rebase), whose words the current branch's `Pull NAME` shows
- * too. Any other branch is pulled by a fast-forward only.
- */
-function pullTitle(refs: Refs_Serialize | null, branch: string | null = null): string {
-  const pull = pullFrom(refs, branch);
-  if (branch === null) {
-    return pull
-      ? `Pull ${oneLine(pull.branch)} from ${oneLine(pull.remote)} into the current branch, as your Git settings say (merge or rebase)`
-      : "Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)";
-  }
-  const name = oneLine(branch);
-  return pull ? `Pull ${oneLine(pull.branch)} from ${oneLine(pull.remote)} into ${name} (fast-forward only)` : `Pull into ${name} (fast-forward only)`;
+/** The merge or rebase a pull of the current branch runs as `mode` says. */
+const JOIN: Record<PullMode, PreviewKey> = { FfIfPossible: "MergeFastForward", FfOnly: "MergeFastForwardOnly", Rebase: "Rebase" };
+
+/** Pull's preview for the current branch `t`: its fetch first when the upstream is on a remote, else the merge or rebase alone. */
+function pullPreview(t: Tracked | null, mode: PullMode): PreviewKey {
+  return t?.upstream?.kind === "Local" ? JOIN[mode] : "Fetch";
 }
 
 /**
@@ -123,33 +78,28 @@ function filled(key: PreviewKey, remote: string, refspec: string | null): string
   return refspec === null ? withRemote : withRemote.replace("<refspec>", () => refspec);
 }
 
-/** What Push of `branch` (null: the current one) runs, filled in, where `destination` knows it for a branch with commits; null otherwise. */
-function pushCommand(refs: Refs_Serialize | null, key: PreviewKey, branch: string | null = null): string | null {
-  const head = refs?.head;
-  const to = destination(refs, branch);
-  if (!to || !head) return null;
-  if (branch === null ? !("Branch" in head) || head.Branch === undefined : to.branch === null) return null;
-  return filled(key, to.remote, `refs/heads/${to.name}:refs/heads/${to.upstreamBranch ?? to.name}`);
+/** What Push of `branch` (null: the current one) runs, filled in, for a branch with commits and an upstream on a remote; null otherwise. */
+function pushCommand(refs: Refs_Serialize | null, branch: string | null = null): string | null {
+  const plan = pushPlan(refs, branch);
+  if (plan.kind !== "Upstream" || tracked(refs, branch)?.info == null) return null;
+  return filled("Push", plan.remote, `refs/heads/${plan.local}:refs/heads/${plan.branch}`);
 }
 
-/** What Pull runs, filled in: `git pull` as configured, or the branch of its own name from the active remote. */
-function pullCommand(pull: ReturnType<typeof pullFrom>): string | null {
-  if (!pull) return null;
-  return pull.fromActive ? filled("PullFrom", pull.remote, `refs/heads/${pull.branch}`) : previewText("Pull");
+/** What Pull of the current branch runs first, filled in: the fetch of its upstream's remote. */
+function pullCommand(t: Tracked | null): string | null {
+  return t?.upstream?.kind === "Remote" ? filled("Fetch", t.upstream.remote, null) : null;
 }
 
-/** Push's variant for `branch` (null: the head branch): one that sets the upstream when it has none configured, as the core decides. */
+/** Push's variant for `branch` (null: the current branch): one that sets the upstream when the dialog will. */
 function pushPreview(refs: Refs_Serialize | null, branch: string | null = null): PreviewKey {
-  const head = refs?.head;
-  const name = branch ?? (head && "Branch" in head && head.Branch !== undefined ? head.Branch : null);
-  if (name === null) return "Push";
-  return refs?.locals.find((b) => b.name === name)?.upstream_configured ? "Push" : "PushSetUpstream";
+  const plan = pushPlan(refs, branch);
+  return plan.kind === "Ask" && !plan.keeps ? "PushSetUpstream" : "Push";
 }
 
 /** Why Fetch, Pull and Push are disabled when the repository has no remote. */
 const NO_REMOTE = "Add a remote first: the plus beside REMOTE";
 
-/** What Fetch did before the active remote, and what Fetch all remotes does. */
+/** What Fetch and `Fetch all` do. */
 const FETCH_EVERY = "Fetch every remote and remove remote branches that are gone from it";
 
 /**
@@ -160,46 +110,58 @@ const FETCH_EVERY = "Fetch every remote and remove remote branches that are gone
 export const remoteDisabled = (refs: Refs_Serialize | null, busy: string | null) =>
   busy ?? (refs && refs.remote_names.length === 0 ? NO_REMOTE : null);
 
+/** Why a pull of `t` is disabled: a running write, no remote, or no upstream. */
+const pullDisabled = (refs: Refs_Serialize | null, t: Tracked | null, busy: string | null) =>
+  remoteDisabled(refs, busy) ?? (t !== null && t.upstream === null ? noUpstream(t.name) : null);
+
+/** Fetch, with the command it runs where there is one remote. */
+function fetchAction(bench: Workbench, refs: Refs_Serialize | null, name: string, busy: string | null, id: string, label: string): Action {
+  const only = refs?.remote_names.length === 1 ? refs.remote_names[0] : null;
+  return {
+    kind: "run",
+    id,
+    label,
+    title: FETCH_EVERY,
+    disabled: remoteDisabled(refs, busy),
+    preview: "Fetch",
+    command: only !== null ? filled("Fetch", only, null) : null,
+    run: () => fetchRepo(bench.repoId, name),
+  };
+}
+
+/** A pull of the current branch as `mode` says, labelled `label`; `mode` null: the saved one. */
+function pullAction(bench: Workbench, refs: Refs_Serialize | null, name: string, busy: string | null, id: string, label: string, mode: PullMode | null): Action {
+  const t = tracked(refs);
+  const shown = mode ?? pullMode();
+  return {
+    kind: "run",
+    id,
+    label,
+    title: pullTitle(t, shown),
+    disabled: pullDisabled(refs, t, busy),
+    preview: pullPreview(t, shown),
+    command: pullCommand(t),
+    run: () => pullRepo(bench.repoId, name, mode),
+  };
+}
+
 /** Fetch, Pull, Push, New branch…, Stash changes… and Pop (the newest stash), in the toolbar's order. */
 export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, name: string, busy: string | null): Action[] {
   const at = headOid(refs);
-  const needsRemote = remoteDisabled(refs, busy);
-  const active = refs?.active_remote ?? null;
-  const pull = pullFrom(refs);
-  const push = pushPreview(refs);
   // Stashes come newest first.
   const newest = refs?.stashes[0];
   return [
-    {
-      kind: "run",
-      id: "remote.fetch",
-      label: "Fetch",
-      title: active !== null ? `Fetch ${oneLine(active)} and remove remote branches that are gone from it` : FETCH_EVERY,
-      disabled: needsRemote,
-      preview: "Fetch",
-      // The active remote is all Fetch needs, on any HEAD.
-      command: active !== null ? filled("Fetch", active, null) : null,
-      run: () => fetchRepo(bench.repoId, name),
-    },
-    {
-      kind: "run",
-      id: "remote.pull",
-      label: "Pull",
-      title: pullTitle(refs),
-      disabled: needsRemote,
-      preview: pull?.fromActive ? "PullFrom" : "Pull",
-      command: pullCommand(pull),
-      run: () => pullRepo(bench.repoId, name),
-    },
+    fetchAction(bench, refs, name, busy, "remote.fetch", "Fetch"),
+    pullAction(bench, refs, name, busy, "remote.pull", "Pull", null),
     {
       kind: "run",
       id: "remote.push",
       label: "Push",
       title: pushTitle(refs),
-      disabled: needsRemote,
-      preview: push,
-      command: pushCommand(refs, push),
-      run: () => pushWithForceOffer(bench, name),
+      disabled: remoteDisabled(refs, busy),
+      preview: pushPreview(refs),
+      command: pushCommand(refs),
+      run: () => pushOrAsk(bench, name),
     },
     {
       kind: "run",
@@ -235,28 +197,41 @@ export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, na
 }
 
 /**
+ * The Pull button's menu: `Fetch all`, then the three pulls, the saved one's label ending
+ * ` (default)`. A pull chosen here runs once, as it says; the saved one stays as it is.
+ */
+export function pullMenuEntries(bench: Workbench, refs: Refs_Serialize | null, name: string, busy: string | null, saved: PullMode = pullMode()): Action[] {
+  return [
+    fetchAction(bench, refs, name, busy, "remote.fetchAll", "Fetch all"),
+    ...PULL_MODES.map((m) => pullAction(bench, refs, name, busy, `remote.pull.${m.mode}`, m.mode === saved ? `${m.label} (default)` : m.label, m.mode)),
+  ];
+}
+
+/**
  * `Pull NAME` and `Push NAME` for local branch `branch`, current or not: the reference
  * menu's (left panel, graph label) and, through it, the palette's. Where each goes is the
  * toolbar's own description with the branch given. Pull runs the core's `pull_branch`,
- * which pulls the current branch as the toolbar's Pull does and any other by a fast-forward
- * only; Push pushes that branch, with the same offer to force it.
+ * which pulls the current branch as the toolbar's Pull does (the saved pull) and any other
+ * by a fast-forward only; Push pushes that branch to its upstream on a remote, or asks
+ * where, with the same offer to force it.
  */
 export function branchRemoteActions(bench: Workbench, branch: string, busy: string | null): [Action, Action] {
   const refs = bench.refs();
   const disabled = remoteDisabled(refs, busy);
   const head = refs?.head;
   const current = head !== undefined && headName(head) === branch && !("Detached" in head && head.Detached !== undefined);
-  const pull = pullFrom(refs, branch);
-  const push = pushPreview(refs, branch);
+  const t = tracked(refs, branch);
+  const up = t?.upstream ?? null;
+  const elsewhere: PreviewKey = up?.kind === "Local" ? "PullBranchMove" : "PullBranchFetch";
   return [
     {
       kind: "run",
       id: "ref.pull",
       label: `Pull ${branch}`,
-      title: pullTitle(refs, current ? null : branch),
-      disabled,
-      preview: current ? (pull?.fromActive ? "PullFrom" : "Pull") : "PullBranchFetch",
-      command: current ? pullCommand(pull) : pull && filled("PullBranchFetch", pull.remote, `refs/heads/${pull.branch}`),
+      title: pullTitle(t, current ? pullMode() : "FfOnlyElsewhere", current ? null : branch),
+      disabled: pullDisabled(refs, t, busy),
+      preview: current ? pullPreview(t, pullMode()) : elsewhere,
+      command: current ? pullCommand(t) : up?.kind === "Remote" ? filled("PullBranchFetch", up.remote, `refs/heads/${up.branch}`) : null,
       run: () => pullBranchRepo(bench.repoId, branch),
     },
     {
@@ -265,24 +240,46 @@ export function branchRemoteActions(bench: Workbench, branch: string, busy: stri
       label: `Push ${branch}`,
       title: pushTitle(refs, branch),
       disabled,
-      preview: push,
-      command: pushCommand(refs, push, branch),
-      run: () => pushWithForceOffer(bench, branch, branch),
+      preview: pushPreview(refs, branch),
+      command: pushCommand(refs, branch),
+      run: () => pushOrAsk(bench, branch, branch),
     },
   ];
 }
 
-/** Fetch all remotes: the palette's, for what Fetch did before the active remote. */
-export function fetchAllAction(bench: Workbench, refs: Refs_Serialize | null, name: string, busy: string | null): Action {
-  return {
+/**
+ * `Set upstream…` (opens its dialog) and, when one is configured (on a remote, a local
+ * branch, or a value the core does not accept), `Remove upstream` for local branch `branch`.
+ */
+export function upstreamActions(bench: Workbench, branch: string, busy: string | null): Action[] {
+  const refs = bench.refs();
+  const info = refs?.locals.find((b) => b.name === branch);
+  const set: Action = {
     kind: "run",
-    id: "remote.fetchAll",
-    label: "Fetch all remotes",
-    title: FETCH_EVERY,
+    id: "branch.setUpstream",
+    label: "Set upstream…",
     disabled: remoteDisabled(refs, busy),
-    preview: "FetchAll",
-    run: () => fetchAllRepo(bench.repoId, name),
+    preview: "UpstreamSet",
+    run: () => bench.openDialog({ kind: "SetUpstream", branch }),
   };
+  if (!info?.upstream_configured) return [set];
+  const remove: Action = {
+    kind: "run",
+    id: "branch.unsetUpstream",
+    label: "Remove upstream",
+    disabled: busy,
+    preview: "UpstreamUnset",
+    run: () => void write(bench, `Removing the upstream of ${branch}`, () => commands.unsetUpstream(bench.repoId, branch)),
+  };
+  return [set, remove];
+}
+
+/** The palette's `Set upstream…` and `Remove upstream`, for the current branch once it has commits; none otherwise. */
+export function currentUpstreamActions(bench: Workbench, busy: string | null): Action[] {
+  const head = bench.refs()?.head;
+  const name = head && "Branch" in head && head.Branch !== undefined ? head.Branch : null;
+  if (name === null || !bench.refs()?.locals.some((b) => b.name === name)) return [];
+  return upstreamActions(bench, name, busy);
 }
 
 /**
