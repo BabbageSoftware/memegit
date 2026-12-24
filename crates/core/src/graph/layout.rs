@@ -232,6 +232,16 @@ impl Log {
         self.rows.heap_bytes() + self.ops.heap_bytes() + self.checkpoints.heap_bytes()
     }
 
+    /// The colour of row `row`'s line.
+    pub fn color(&self, row: usize) -> u16 {
+        self.rows[row].color
+    }
+
+    /// Whether row `row`'s commit has more than one parent.
+    pub fn is_merge(&self, row: usize) -> bool {
+        self.ops_of(row).is_merge
+    }
+
     fn ops_of(&self, row: usize) -> Ops<'_> {
         let words = self.ops.get(row);
         let ended = usize::from(words[0]);

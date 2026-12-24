@@ -17,6 +17,7 @@
 
 mod layout;
 mod priority;
+mod run;
 mod search;
 mod store;
 
@@ -24,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::read::refs::RefLabel;
 
+pub use run::{MAX_RUN, REACH, Run, RunCommit, RunTo, run};
 pub use store::GraphStore;
 
 /// Which commits a graph shows.

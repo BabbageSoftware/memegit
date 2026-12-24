@@ -143,6 +143,37 @@ impl Data {
         self.messages.get(self.at(row))
     }
 
+    /// Row `row`'s message's first paragraph on one line.
+    pub fn summary(&self, row: usize) -> String {
+        summary(self.message(row))
+    }
+
+    /// Row `row`'s author's name.
+    pub fn author_name(&self, row: usize) -> &str {
+        &self.people[self.author(row) as usize].name
+    }
+
+    /// Row `row`'s author time.
+    pub fn time(&self, row: usize) -> i64 {
+        self.times[self.at(row)]
+    }
+
+    /// The colour of row `row`'s line.
+    pub fn color(&self, row: usize) -> u16 {
+        self.log.color(row)
+    }
+
+    /// Whether row `row`'s commit has more than one parent.
+    pub fn is_merge(&self, row: usize) -> bool {
+        self.log.is_merge(row)
+    }
+
+    /// The row of commit `id` among the rows known: a binary search once the walk is
+    /// complete, a scan of every row known before.
+    pub fn row_of(&self, id: ObjectId) -> Option<usize> {
+        row_of(self, id)
+    }
+
     /// Heap bytes held, for the benchmark's report.
     fn heap_bytes(&self) -> usize {
         self.log.heap_bytes()
@@ -269,6 +300,12 @@ impl GraphStore {
                 }
             })
             .collect()
+    }
+
+    /// Runs `f` on the rows while holding a read of them. Rows `0..known` never change
+    /// once known, so what `f` reads of them stays true for this store after it returns.
+    pub(super) fn read_rows<R>(&self, f: impl FnOnce(&Data) -> R) -> R {
+        f(&read(&self.shared))
     }
 
     /// The row of commit `oid` (a full 40-character id), if it is known yet.

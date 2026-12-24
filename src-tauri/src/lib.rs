@@ -42,6 +42,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::read::graph_len,
             commands::read::graph_search,
             commands::read::graph_index_of,
+            commands::read::graph_run,
             commands::read::graph_set_scope,
             commands::read::repo_gone,
             commands::read::diff_commit_file,

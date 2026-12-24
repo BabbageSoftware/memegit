@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
-use memegit_core::graph::{GraphRow, GraphScope};
+use memegit_core::graph::{self, GraphRow, GraphScope, RunCommit, RunTo};
 use memegit_core::read::commits::{self, CommitDetails};
 use memegit_core::read::diff::{self, FileDiff, WorktreeSide};
 use memegit_core::read::forecast::{Forecast, ForecastKind};
@@ -58,6 +58,17 @@ pub struct GraphIndex {
     pub past_limit: bool,
     /// The commit has no row because of the graph's scope; see `GraphStore::outside_scope`.
     pub outside_scope: bool,
+}
+
+/// The commits a run takes in one generation of a repository's commit graph.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq)]
+pub struct GraphRun {
+    /// The generation of the graph that answered; rows of an older one are stale.
+    pub generation: u32,
+    /// Newest first; see `memegit_core::graph::Run`.
+    pub commits: Vec<RunCommit>,
+    /// Whether it stopped at `MAX_RUN` commits or `REACH` rows.
+    pub capped: bool,
 }
 
 /// The rows of one generation of a repository's commit graph that match a search.
@@ -188,6 +199,30 @@ async fn graph_index_of_in(
     off_runtime(move || Ok(index_of(&graph, &oid))).await
 }
 
+/// The commits of the run from commit `anchor` toward `to` in the current graph (full
+/// ids), newest first, with the generation they belong to.
+#[tauri::command]
+pub async fn graph_run(
+    state: State<'_, AppState>,
+    id: RepoId,
+    anchor: String,
+    to: RunTo,
+) -> Result<GraphRun, CoreError> {
+    graph_run_in(&state, id, anchor, to).await
+}
+
+async fn graph_run_in(
+    state: &AppState,
+    id: RepoId,
+    anchor: String,
+    to: RunTo,
+) -> Result<GraphRun, CoreError> {
+    // `live_graph`'s order: the repository (refused when gone), then its graph.
+    let repo = state.repo(id)?;
+    let graph = state.graph(id)?;
+    off_runtime(move || run_of(&graph, &repo, &anchor, &to)).await
+}
+
 /// Whether repository `id`'s folder has disappeared. A tab whose folder is gone shows
 /// only that, whenever it is shown: the `RepoGone` event comes once.
 #[tauri::command]
@@ -226,6 +261,15 @@ fn matches(graph: &Graph, query: &str) -> GraphMatches {
         scope: graph.scope,
         limit: graph.limit,
     }
+}
+
+fn run_of(graph: &Graph, repo: &Repo, anchor: &str, to: &RunTo) -> Result<GraphRun, CoreError> {
+    let run = graph::run(repo, &graph.store, anchor, to)?;
+    Ok(GraphRun {
+        generation: graph.generation,
+        commits: run.commits,
+        capped: run.capped,
+    })
 }
 
 fn index_of(graph: &Graph, oid: &str) -> GraphIndex {
@@ -667,6 +711,15 @@ mod tests {
             tauri::async_runtime::block_on(graph_index_of_in(&state, id, "0".repeat(40)))
                 .unwrap_err(),
         );
+        is_missing(
+            tauri::async_runtime::block_on(graph_run_in(
+                &state,
+                id,
+                "0".repeat(40),
+                RunTo::Row("0".repeat(40)),
+            ))
+            .unwrap_err(),
+        );
         is_missing(graph_set_scope_in(&state, id, GraphScope::CurrentBranch).unwrap_err());
         // The same error the repository's other commands give.
         is_missing(state.repo(id).unwrap_err());
@@ -719,6 +772,18 @@ mod tests {
         assert_eq!(index_of(&graph, &"0".repeat(40)).index, None);
         assert_eq!(index_of(&graph, "not an id").index, None);
         assert_eq!(index_of(&graph, &oids[0][..8]).index, None, "full ids only");
+    }
+
+    #[test]
+    fn graph_run_answers_with_the_generation() {
+        let (dir, graph, oids) = graph_of(4, &["one", "two", "three"]);
+        let repo = Repo::open(dir.path()).unwrap();
+        let run = run_of(&graph, &repo, &oids[0], &RunTo::Row(oids[2].clone())).unwrap();
+        assert_eq!(run.generation, 4);
+        let got: Vec<_> = run.commits.iter().map(|c| c.oid.as_str()).collect();
+        assert_eq!(got, [oids[0].as_str(), oids[1].as_str(), oids[2].as_str()]);
+        assert!(!run.capped);
+        assert!(run_of(&graph, &repo, "HEAD", &RunTo::Older(oids[0].clone())).is_err());
     }
 
     #[test]
