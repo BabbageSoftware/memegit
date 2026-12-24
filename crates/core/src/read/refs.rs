@@ -9,7 +9,7 @@ use gix::revwalk::graph::Commit;
 use serde::Serialize;
 
 use super::flow::{self, Flow};
-use super::upstream::{Upstream, validated};
+use super::upstream::{Upstream, validated_with};
 use super::worktrees::{self, WorktreeInfo};
 use super::{lossy, read_error};
 use crate::write::remote_ops::{ACTIVE_REMOTE_KEY, choose_active_remote, is_usable_remote};
@@ -192,9 +192,7 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         let upstream_configured = settings.configured();
         let upstream_remote = carried_remote(&settings, &remote_names);
         let upstream_branch = upstream_branch(&gix, reference.name().shorten());
-        let upstream_kind = std::str::from_utf8(reference.name().shorten())
-            .ok()
-            .and_then(|name| validated(&gix, name));
+        let upstream_kind = validated_with(&settings, upstream_branch.clone(), &remote_names);
         let (upstream, ahead, behind) =
             upstream_counts(&gix, &mut graph, reference.name(), &settings, id);
         locals.push(BranchInfo {
@@ -325,7 +323,10 @@ pub(crate) fn chosen_remote(gix: &gix::Repository) -> Option<String> {
 /// `settings.remote` as [`BranchInfo::upstream_remote`] carries it: when it is, byte for
 /// byte, `.` or one of `remote_names` that may reach Git ([`is_usable_remote`]); `None`
 /// for anything else, a value that is not UTF-8 included.
-fn carried_remote(settings: &UpstreamSettings, remote_names: &[String]) -> Option<String> {
+pub(crate) fn carried_remote(
+    settings: &UpstreamSettings,
+    remote_names: &[String],
+) -> Option<String> {
     let remote = settings.remote.as_ref()?;
     if remote.as_slice() == b"." {
         return Some(".".into());
