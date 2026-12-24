@@ -785,8 +785,9 @@ function remoteLines(
             <button
               aria-label={`Branches of ${oneLine(name)}`}
               aria-expanded={open}
-              // Hung in the line's indent, so the icon and the name stay where they were.
-              className="-ml-7 flex w-5 shrink-0 items-center justify-center self-stretch text-fg-muted hover:text-fg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+              // In the line's indent, from its edge: the glyph in the column of the folders'
+              // arrows, the icon and the name where they were.
+              className="-mr-1 -ml-6 flex w-5 shrink-0 items-center justify-center self-stretch text-fg-muted hover:text-fg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
               onClick={() => fold(key)}
               onDoubleClick={(e) => e.stopPropagation()}
             >

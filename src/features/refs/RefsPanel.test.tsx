@@ -1170,6 +1170,26 @@ describe("remote branches nest under their remote", () => {
     expect(empty.firstElementChild!.tagName.toLowerCase()).toBe("svg");
   });
 
+  test("the arrow's hit target is inside its line, its glyph in the column of LOCAL's folder arrows", async () => {
+    await show();
+    // The line is pl-6 (24 px). The button: -ml-6 (back 24 px, to the line's edge), w-5
+    // (20 px wide), its 12 px glyph centred (4..16 px), then -mr-1 (with the line's gap-2, 4 px
+    // to the icon, which stays at 24 px as before the arrow).
+    const line = screen.getByText("origin", { exact: true }).parentElement!;
+    expect(line.className).toContain("pl-6");
+    expect(line.className).toContain("gap-2");
+    for (const c of ["-ml-6", "-mr-1", "w-5", "justify-center"]) expect(arrow().classList.contains(c), c).toBe(true);
+    expect(arrow().querySelector("svg")!.getAttribute("class")).toContain("size-3");
+    // A LOCAL folder's arrow at depth 0: pl-6, glyph -ml-5 after the line's gap: 4..16 px too.
+    cleanup();
+    commands.refsList.mockResolvedValue({ ...nested, locals: [...refs.locals, { ...refs.locals[0], name: "feat/y" }] });
+    render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);
+    const folder = await screen.findByRole("button", { name: /^feat, folder, / });
+    expect(folder.className).toContain("pl-6");
+    expect(folder.querySelector("svg")!.getAttribute("class")).toContain("-ml-5");
+    expect(folder.querySelector("svg")!.getAttribute("class")).toContain("size-3");
+  });
+
   test("the arrow, and Left / Right on the line, fold and open it; its menu and double-click stay", async () => {
     const onMenu = vi.fn();
     const onSwitch = vi.fn();
