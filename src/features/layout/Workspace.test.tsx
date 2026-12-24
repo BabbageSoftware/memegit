@@ -62,12 +62,17 @@ vi.mock("../../measure/measure", () => ({
   stageIfMeasuring: vi.fn(),
   stagedListPainted: vi.fn(),
 }));
+// The workspace calls `backAction` once a render: its calls count the workspace's renders.
+vi.mock("../actions/appActions", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../actions/appActions")>();
+  return { ...real, backAction: vi.fn(real.backAction) };
+});
 vi.mock("../diff/DiffEditor", () => ({
   default: ({ text }: { text: string }) => <pre data-testid="diff-editor">{text}</pre>,
   TextEditor: () => <div data-testid="text-editor" />,
 }));
 
-import { viewActions } from "../actions/appActions";
+import { backAction, viewActions } from "../actions/appActions";
 import { paletteActions } from "../actions/paletteActions";
 import { workspaceContext } from "../actions/context";
 import { ROW_HEIGHT } from "../graph/draw";
@@ -1871,6 +1876,51 @@ describe("the working row steps aside (spec, Part 4)", () => {
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await act(async () => {});
     expect(rowButton()).toBeNull();
+    fireEvent.pointerDown(document.body);
+  });
+
+  test("a status, a drag target or a step that changes none of the row's facts renders the row, not the workspace", async () => {
+    vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+    commands.forecast.mockResolvedValue({ Adds: { parents: [oidOf(0), oidOf(300)], joins: 2 } });
+    const changed = (n: number) => ({ ...CLEAN, unstaged: Array.from({ length: n }, (_, i) => ({ path: `f${i}.txt`, old_path: null, kind: "Modified" })) });
+    commands.status.mockResolvedValue(changed(3));
+    await open();
+    const renders = () => vi.mocked(backAction).mock.calls.length;
+
+    // 3 files, then 4: the row says so; the workspace does not render.
+    let before = renders();
+    await statusNow(changed(4));
+    expect(rowButton()!.getAttribute("aria-label")).toBe("Working changes: 4 changed");
+    expect(renders()).toBe(before);
+
+    // A step that is not a successful commit or amend.
+    commands.stepsList.mockResolvedValue({
+      steps: [{ number: 1, kind: "Stage", title: "Stage", started_ms: 0, duration_ms: 1, ok: true, main_entry: null, main_command: null, main_exit_code: null, undo: "Ready", waiting: null }],
+      target: { Nothing: { older: false } },
+    } as never);
+    await emit("steps", { id: 7 });
+    await act(async () => {});
+    expect(renders()).toBe(before);
+
+    // A drag that offers the row, moving between targets: once offered, nothing renders here.
+    const line = await screen.findByRole("button", { name: "feat/x" });
+    fireEvent.pointerDown(line, { button: 0, clientX: 10, clientY: 200, pointerId: 1 });
+    fireEvent.pointerMove(line, { clientX: 30, clientY: 200, pointerId: 1, buttons: 1 });
+    await act(async () => {});
+    const row = rowButton()!;
+    expect(row.getAttribute("data-drop")).toBe("ready");
+    row.getBoundingClientRect = () => new DOMRect(200, 50, 600, ROW_HEIGHT);
+    before = renders();
+    for (const at of [{ clientX: 300, clientY: 60 }, { clientX: 30, clientY: 200 }, { clientX: 300, clientY: 60 }]) {
+      fireEvent.pointerMove(line, { ...at, pointerId: 1, buttons: 1 });
+      await act(async () => {});
+    }
+    expect(row.getAttribute("data-drop")).toBe("over");
+    expect(renders()).toBe(before);
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.blur(window);
     fireEvent.pointerDown(document.body);
   });
 

@@ -22,9 +22,9 @@
 import { useEffect, useRef, useState } from "react";
 import { commands, type RepoId, type Refs_Serialize, type Status } from "../../ipc/bindings";
 import { subscribeStatus } from "../changes/statusStore";
-import { useDrag } from "../drag/drag";
+import { useDragOffers } from "../drag/drag";
 import { headOid } from "../refs/actions";
-import { useSteps } from "../steps/store";
+import { followSteps } from "../steps/store";
 import { atRest, leavesForHead, rowShown, type LeaveMoment, type RowFacts } from "./shown";
 
 /** Repositories whose first status has been taken while the app runs (a repository id is never reused). */
@@ -51,21 +51,26 @@ type Options = {
   onError: (e: unknown) => void;
 };
 
+// The status's facts for the row, as one number of bits: read, files (more than none), an operation.
+const READ = 1;
+const FILES = 2;
+const OPERATION = 4;
+const factsOf = (s: Status) => READ | (filesOf(s) > 0 ? FILES : 0) | (s.in_progress !== null ? OPERATION : 0);
+
 /** Whether the working row is in the layout now. */
 export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, select, onError }: Options): boolean {
-  // As `useStatus`, once the view is shown.
-  const [status, setStatus] = useState<Status | null>(null);
-  useEffect(() => {
-    if (!active) return;
-    return subscribeStatus(repoId, { status: setStatus });
-  }, [active, repoId]);
-  const drag = useDrag(repoId);
-  const steps = useSteps(active ? repoId : null);
+  // The status, once the view is shown, kept as the row's three facts: a status that changes
+  // none of them (3 files to 4) renders nothing here. The status itself is in a ref, for
+  // the moments; a drag renders here only when it starts or stops offering the row, and a
+  // step not at all.
+  const [statusFacts, setStatusFacts] = useState(0);
+  const dragOffers = useDragOffers(repoId);
   const facts: RowFacts = {
-    statusRead: status !== null,
-    files: status === null ? 0 : filesOf(status),
-    operation: status !== null && status.in_progress !== null,
-    dragOffers: drag?.offered ?? false,
+    statusRead: (statusFacts & READ) !== 0,
+    // More than none, or none: all the rule asks.
+    files: (statusFacts & FILES) !== 0 ? 1 : 0,
+    operation: (statusFacts & OPERATION) !== 0,
+    dragOffers,
     nothingSelected: selectedOid === null,
   };
   const live = rowShown(facts);
@@ -104,40 +109,54 @@ export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, sel
       },
     );
   };
+  const leaveNow = useRef(leave);
+  leaveNow.current = leave;
 
-  // The first status, and files to none.
+  // The status: its facts set as state (React renders only when they change), the status
+  // itself kept here; the first status, and files to none.
   const lastStatus = useRef<Status | null>(null);
   const firstWaits = useRef(false);
   useEffect(() => {
-    const before = lastStatus.current;
-    lastStatus.current = status;
-    if (status === null) return;
-    if (before === null) {
-      if (!opened.has(repoId)) {
-        opened.add(repoId);
-        firstWaits.current = true;
-      }
-    } else if (filesOf(before) > 0 && filesOf(status) === 0) leave("becameClean");
-  }, [status]);
+    if (!active) return;
+    return subscribeStatus(repoId, {
+      status: (status) => {
+        const before = lastStatus.current;
+        lastStatus.current = status;
+        const next = factsOf(status);
+        setStatusFacts(next);
+        // The moment is decided now, before the render: the facts it reads are the new ones.
+        factsNow.current = { ...factsNow.current, statusRead: true, files: next & FILES ? 1 : 0, operation: (next & OPERATION) !== 0 };
+        if (before === null) {
+          if (!opened.has(repoId)) {
+            opened.add(repoId);
+            firstWaits.current = true;
+          }
+        } else if (filesOf(before) > 0 && filesOf(status) === 0) leaveNow.current("becameClean");
+      },
+    });
+  }, [active, repoId]);
   // The first status waits for the first references read, which says where HEAD is.
+  const statusRead = facts.statusRead;
   useEffect(() => {
-    if (!firstWaits.current || status === null || refs === null) return;
+    if (!firstWaits.current || !statusRead || refs === null) return;
     firstWaits.current = false;
     const oid = headOid(refs);
     if (leavesForHead(factsNow.current, "firstStatus", oid)) selectNow.current(oid!);
-  }, [status, refs]);
+  }, [statusRead, refs]);
 
   // A commit or an amend that succeeded: a newest step newer than the newest seen before.
-  // The first list read is where counting starts (0: no step yet).
+  // The first list read is where counting starts (0: no step yet). Followed, not rendered.
   const newestSeen = useRef<number | null>(null);
   useEffect(() => {
-    if (steps === null) return;
-    const newest = steps.steps[0];
-    const before = newestSeen.current;
-    newestSeen.current = newest?.number ?? 0;
-    if (before === null || newest === undefined || newest.number <= before) return;
-    if ((newest.kind === "Commit" || newest.kind === "Amend") && newest.ok) leave("committed");
-  }, [steps]);
+    if (!active) return;
+    return followSteps(repoId, (steps) => {
+      const newest = steps.steps[0];
+      const before = newestSeen.current;
+      newestSeen.current = newest?.number ?? 0;
+      if (before === null || newest === undefined || newest.number <= before) return;
+      if ((newest.kind === "Commit" || newest.kind === "Amend") && newest.ok) leaveNow.current("committed");
+    });
+  }, [active, repoId]);
 
   return menuOpen ? held : live;
 }

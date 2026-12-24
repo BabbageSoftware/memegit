@@ -20,7 +20,8 @@
  * colour, and the ghost of the pair's first action.
  *
  * It reads the status, the ghost and the drag itself, so a change of any renders this row
- * and nothing around it.
+ * and nothing around it; the workspace renders only when one of the facts that place the
+ * row changes (`useWorkingRow`).
  * It is `ROW_HEIGHT` (28 px) tall whatever it holds: the graph's scroller below it redraws
  * whenever its height changes.
  *

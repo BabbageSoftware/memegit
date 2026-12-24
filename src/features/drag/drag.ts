@@ -191,6 +191,12 @@ export function useDrag(repoId: RepoId): Drag | null {
   return useSyncExternalStore(subscribeDrag, get);
 }
 
+/** Whether a drag in `repoId` offers the working row; renders only when that answer changes, not on a target change. */
+export function useDragOffers(repoId: RepoId): boolean {
+  const get = useCallback(() => drag?.repoId === repoId && drag.offered, [repoId]);
+  return useSyncExternalStore(subscribeDrag, get);
+}
+
 /** The chip, while it is in the document; it is moved by its style. */
 let chip: HTMLElement | null = null;
 let pointer = { x: 0, y: 0 };
