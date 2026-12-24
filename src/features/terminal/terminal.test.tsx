@@ -39,6 +39,9 @@ vi.mock("../../ipc/bindings", () => ({
     repoChanged: { listen: () => Promise.resolve(() => {}) },
     promptRequested: { listen: () => Promise.resolve(() => {}) },
     promptWithdrawn: { listen: () => Promise.resolve(() => {}) },
+    githubSignInNeeded: { listen: () => Promise.resolve(() => {}) },
+    githubSignInBlocked: { listen: () => Promise.resolve(() => {}) },
+    githubSignInPushBlocked: { listen: () => Promise.resolve(() => {}) },
   },
 }));
 

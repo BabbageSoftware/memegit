@@ -112,6 +112,23 @@ impl TestRepo {
         ]
     }
 
+    /// An environment built from nothing: `PATH` (this process's, so `git` is found),
+    /// `HOME` set to an empty folder of the test's own, and [`TestRepo::isolation_env`].
+    /// Nothing else of the developer's (a `GIT_TRACE`, a proxy) reaches a run started with
+    /// it.
+    pub fn clean_env(&self) -> std::collections::HashMap<String, String> {
+        let home = self.path.parent().expect("temp root").join("home");
+        std::fs::create_dir_all(&home).expect("create home");
+        let mut env = std::collections::HashMap::new();
+        env.insert(
+            "PATH".to_string(),
+            std::env::var("PATH").expect("PATH is set"),
+        );
+        env.insert("HOME".to_string(), home.to_string_lossy().into_owned());
+        env.extend(self.isolation_env());
+        env
+    }
+
     /// Installs `script` as the executable hook `name` (for example `pre-commit`).
     pub fn hook(&self, name: &str, script: &str) {
         let file = self.path.join(".git/hooks").join(name);
@@ -404,6 +421,57 @@ pub fn http_401_server_recording() -> (u16, Arc<std::sync::Mutex<Vec<String>>>) 
         }
     });
     (port, headers)
+}
+
+/// A local HTTP server, on 127.0.0.1 only, that serves the files under `root` (a bare
+/// repository after `git update-server-info`, for Git's "dumb" HTTP protocol) and never
+/// asks for credentials, as GitHub serves a public repository. Records one line per
+/// request, in arrival order: `GET <path> auth=<Basic|none>` (the header's scheme only).
+/// Returns its port. Runs until the test process ends.
+pub fn file_http_server(root: &Path) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("local addr").port();
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = requests.clone();
+    let root = root.to_path_buf();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let mut first = String::new();
+            let _ = reader.read_line(&mut first);
+            let mut auth = "none".to_string();
+            let mut line = String::new();
+            while matches!(reader.read_line(&mut line), Ok(1..)) && line != "\r\n" {
+                if let Some(value) = line.strip_prefix("Authorization: ") {
+                    auth = value.split(' ').next().unwrap_or("").to_string();
+                }
+                line.clear();
+            }
+            let path = first.split(' ').nth(1).unwrap_or("/").to_string();
+            seen.lock().unwrap().push(format!("GET {path} auth={auth}"));
+            let rel = path.split('?').next().unwrap_or("").trim_start_matches('/');
+            let body = (!rel.split('/').any(|part| part == ".."))
+                .then(|| std::fs::read(root.join(rel)).ok())
+                .flatten();
+            let stream = reader.get_mut();
+            let _ = match body {
+                Some(bytes) => stream
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            bytes.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .and_then(|()| stream.write_all(&bytes)),
+                None => stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                ),
+            };
+        }
+    });
+    (port, requests)
 }
 
 /// A local HTTP server, on 127.0.0.1 only, that accepts connections and never answers,

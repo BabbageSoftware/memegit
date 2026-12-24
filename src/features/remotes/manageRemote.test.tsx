@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Refs_Serialize, RemoteLook_Serialize } from "../../ipc/bindings";
 
 vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
@@ -11,6 +11,12 @@ import { runWrite, writeInFlight } from "../layout/writeGate";
 import type { Workbench } from "../refs/actions";
 import { RemoteFieldDialog } from "./RemoteFieldDialog";
 import { activeLine, branchesLine, RemoveRemoteDialog, trackingLine } from "./RemoveRemoteDialog";
+
+// The repository picker loads when first opened: loaded here once, so opening it takes no
+// longer than a render.
+beforeAll(async () => {
+  await import("../github/RepoPicker");
+});
 
 const REPO = 7;
 const refs = {

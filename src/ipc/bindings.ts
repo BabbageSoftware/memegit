@@ -590,7 +590,9 @@ export const commands = {
 	/**
 	 * Creates the repository `input` describes on GitHub (operation `op_id`, which
 	 * `op_cancel` stops before the request or during the push). The error's message is the
-	 * sentence to show; once something was made, the outcome carries it instead.
+	 * sentence to show; once something was made, the outcome carries it instead, except a
+	 * publish's push the GitHub sign-in could not answer: an error of the kind `SignInFailed`
+	 * whose message says what exists, so the interface can offer `Connect…`.
 	 */
 	githubCreate: (input: NewRepo_Deserialize, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<GithubCreated_Serialize>("github_create", { input, opId }, options),
 	/**
@@ -672,6 +674,9 @@ export const events = {
 	autoFetchFailed: makeEvent<AutoFetchFailed_Serialize, AutoFetchFailed_Deserialize>("auto-fetch-failed"),
 	clonePasswordIgnored: makeEvent<ClonePasswordIgnored, ClonePasswordIgnored>("clone-password-ignored"),
 	fetchStatusChanged: makeEvent<FetchStatusChanged_Serialize, FetchStatusChanged_Deserialize>("fetch-status-changed"),
+	githubSignInBlocked: makeEvent<GithubSignInBlocked_Serialize, GithubSignInBlocked_Deserialize>("github-sign-in-blocked"),
+	githubSignInNeeded: makeEvent<GithubSignInNeeded_Serialize, GithubSignInNeeded_Deserialize>("github-sign-in-needed"),
+	githubSignInPushBlocked: makeEvent<GithubSignInPushBlocked_Serialize, GithubSignInPushBlocked_Deserialize>("github-sign-in-push-blocked"),
 	graphProgress: makeEvent<GraphProgress_Serialize, GraphProgress_Deserialize>("graph-progress"),
 	opLogAdded: makeEvent<OpLogAdded_Serialize, OpLogAdded_Deserialize>("op-log-added"),
 	opProgress: makeEvent<OpProgress_Serialize, OpProgress_Deserialize>("op-progress"),
@@ -1176,6 +1181,13 @@ export type ErrorKind = "NotARepo" | "BareRepo" | "GitMissing" | "GitTooOld" | "
  */
 "PullRefused" | 
 /**
+ *  A run the GitHub sign-in was to answer failed after one of its questions was refused
+ *  (not Git's one expected question, a second question, or the sign-in gone by the time
+ *  Git asked). The message is the design's sentence; nothing of Git's is carried. The
+ *  interface offers `Connect…`. The sign-in itself is kept.
+ */
+"SignInFailed" | 
+/**
  *  A pull request is no longer as the held list says (GitHub's `409` on a merge, or a
  *  number or head the list does not hold): the interface asks for the list again.
  */
@@ -1593,6 +1605,114 @@ export type GithubForked = {
 export type GithubRepo = {
 	owner: string,
 	repo: string,
+};
+
+/**
+ *  The GitHub sign-in will not answer HTTPS for repository `id` because the repository's
+ *  own Git settings change how it connects (never sent for a clone, which has no settings
+ *  of its own yet, so `id` is set). Sent before a foreground
+ *  fetch, pull or push to an eligible `https://github.com/…` address starts, at most once
+ *  per repository per app run; the run goes on as before. Carries nothing from Git or from
+ *  the address. The interface says: `This repository's own Git settings change how it
+ *  connects. memegit will not use your GitHub sign-in here.`
+ */
+export type GithubSignInBlocked = GithubSignInBlocked_Serialize | GithubSignInBlocked_Deserialize;
+
+/**
+ *  The GitHub sign-in will not answer HTTPS for repository `id` because the repository's
+ *  own Git settings change how it connects (never sent for a clone, which has no settings
+ *  of its own yet, so `id` is set). Sent before a foreground
+ *  fetch, pull or push to an eligible `https://github.com/…` address starts, at most once
+ *  per repository per app run; the run goes on as before. Carries nothing from Git or from
+ *  the address. The interface says: `This repository's own Git settings change how it
+ *  connects. memegit will not use your GitHub sign-in here.`
+ */
+export type GithubSignInBlocked_Deserialize = {
+	id?: RepoId | null,
+	op_id?: string | null,
+};
+
+/**
+ *  The GitHub sign-in will not answer HTTPS for repository `id` because the repository's
+ *  own Git settings change how it connects (never sent for a clone, which has no settings
+ *  of its own yet, so `id` is set). Sent before a foreground
+ *  fetch, pull or push to an eligible `https://github.com/…` address starts, at most once
+ *  per repository per app run; the run goes on as before. Carries nothing from Git or from
+ *  the address. The interface says: `This repository's own Git settings change how it
+ *  connects. memegit will not use your GitHub sign-in here.`
+ */
+export type GithubSignInBlocked_Serialize = {
+	id: RepoId | null,
+	op_id: string | null,
+};
+
+/**
+ *  GitHub is not connected (or the Keychain gave no token) and a foreground fetch, pull,
+ *  push or clone to an `https://github.com/…` address is about to start in repository `id`
+ *  (`None`: a clone): sent at most once per repository per app run (once for clones); the
+ *  run goes on as before. Carries nothing from Git or from the address. The interface says
+ *  `Connect to GitHub to use HTTPS without a password.` with `Connect…`.
+ */
+export type GithubSignInNeeded = GithubSignInNeeded_Serialize | GithubSignInNeeded_Deserialize;
+
+/**
+ *  GitHub is not connected (or the Keychain gave no token) and a foreground fetch, pull,
+ *  push or clone to an `https://github.com/…` address is about to start in repository `id`
+ *  (`None`: a clone): sent at most once per repository per app run (once for clones); the
+ *  run goes on as before. Carries nothing from Git or from the address. The interface says
+ *  `Connect to GitHub to use HTTPS without a password.` with `Connect…`.
+ */
+export type GithubSignInNeeded_Deserialize = {
+	id?: RepoId | null,
+	op_id?: string | null,
+};
+
+/**
+ *  GitHub is not connected (or the Keychain gave no token) and a foreground fetch, pull,
+ *  push or clone to an `https://github.com/…` address is about to start in repository `id`
+ *  (`None`: a clone): sent at most once per repository per app run (once for clones); the
+ *  run goes on as before. Carries nothing from Git or from the address. The interface says
+ *  `Connect to GitHub to use HTTPS without a password.` with `Connect…`.
+ */
+export type GithubSignInNeeded_Serialize = {
+	id: RepoId | null,
+	op_id: string | null,
+};
+
+/**
+ *  The GitHub sign-in will not answer pushes for repository `id` because its hooks folder
+ *  holds a `pre-push` or `reference-transaction` hook, a program that runs inside a push.
+ *  Sent before a foreground push to an eligible `https://github.com/…` address starts, at
+ *  most once per repository per app run; the push goes on as before. Carries nothing from
+ *  Git or from the address. The interface says: `This repository runs its own program when
+ *  you push. memegit will not use your GitHub sign-in for pushes here.`
+ */
+export type GithubSignInPushBlocked = GithubSignInPushBlocked_Serialize | GithubSignInPushBlocked_Deserialize;
+
+/**
+ *  The GitHub sign-in will not answer pushes for repository `id` because its hooks folder
+ *  holds a `pre-push` or `reference-transaction` hook, a program that runs inside a push.
+ *  Sent before a foreground push to an eligible `https://github.com/…` address starts, at
+ *  most once per repository per app run; the push goes on as before. Carries nothing from
+ *  Git or from the address. The interface says: `This repository runs its own program when
+ *  you push. memegit will not use your GitHub sign-in for pushes here.`
+ */
+export type GithubSignInPushBlocked_Deserialize = {
+	id?: RepoId | null,
+	op_id?: string | null,
+};
+
+/**
+ *  The GitHub sign-in will not answer pushes for repository `id` because its hooks folder
+ *  holds a `pre-push` or `reference-transaction` hook, a program that runs inside a push.
+ *  Sent before a foreground push to an eligible `https://github.com/…` address starts, at
+ *  most once per repository per app run; the push goes on as before. Carries nothing from
+ *  Git or from the address. The interface says: `This repository runs its own program when
+ *  you push. memegit will not use your GitHub sign-in for pushes here.`
+ */
+export type GithubSignInPushBlocked_Serialize = {
+	id: RepoId | null,
+	op_id: string | null,
 };
 
 /**  What the interface is told about the sign-in. */
@@ -2517,7 +2637,9 @@ export type PrRefresh_Serialize = {
  *  One variant of a write operation: where the core chooses between commands, each
  *  choice is its own key.
  */
-export type PreviewKey = "Fetch" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "DeleteRemoteBranch" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "UpstreamSet" | "UpstreamConfig" | "UpstreamUnset" | "Merge" | "MergeFastForward" | "MergeFastForwardOnly" | "Rebase" | "RebaseInteractive" | "RebaseInteractiveRoot" | "CherryPick" | "CherryPickRun" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "MergeTool" | "MergeToolNoBackup" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoConfigUnset" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "UndoRemoteConfigAdd" | "UndoRefsCreate" | "UndoSymbolicRef" | "FlowConfig" | "TagCreate" | "PushTag" | "UndoTagDelete" | "PrFetchHead";
+export type PreviewKey = "Fetch" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "DeleteRemoteBranch" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "UpstreamSet" | "UpstreamConfig" | "UpstreamUnset" | "Merge" | "MergeFastForward" | "MergeFastForwardOnly" | "Rebase" | "RebaseInteractive" | "RebaseInteractiveRoot" | "CherryPick" | "CherryPickRun" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "MergeTool" | "MergeToolNoBackup" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoConfigUnset" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "UndoRemoteConfigAdd" | "UndoRefsCreate" | "UndoSymbolicRef" | "FlowConfig" | "TagCreate" | "PushTag" | "UndoTagDelete" | 
+/**  The second run of a clone the GitHub sign-in answers: its files checked out. */
+"CloneCheckout" | "PrFetchHead";
 
 /**  A key and its template, as the interface reads them. */
 export type PreviewTemplate = {

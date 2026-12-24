@@ -1563,6 +1563,12 @@ test("toolbar, the head branch has an upstream", () => {
         "text": "Terminal",
         "title": "Show the terminal",
       },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Sign in",
+        "title": "Connect to GitHub",
+      },
     ]
   `);
 });
@@ -1629,6 +1635,12 @@ test("toolbar, the head branch has no upstream", () => {
         "disabled": false,
         "text": "Terminal",
         "title": "Show the terminal",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Sign in",
+        "title": "Connect to GitHub",
       },
     ]
   `);
@@ -1697,6 +1709,12 @@ test("toolbar, no commit yet", () => {
         "text": "Terminal",
         "title": "Show the terminal",
       },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Sign in",
+        "title": "Connect to GitHub",
+      },
     ]
   `);
 });
@@ -1764,6 +1782,12 @@ test("toolbar, while a write runs", async () => {
         "disabled": false,
         "text": "Terminal",
         "title": "Show the terminal",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Sign in",
+        "title": "Connect to GitHub",
       },
     ]
   `);

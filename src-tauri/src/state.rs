@@ -533,6 +533,26 @@ impl AppState {
         let _ = self.prompts.set((hub, askpass));
     }
 
+    /// Lets the prompt hub answer the one question of a run the GitHub sign-in answers with
+    /// the token `source` gives at that moment (see `memegit_core::prompt`); nothing
+    /// without a hub. Later calls change nothing.
+    pub fn use_sign_in(
+        &self,
+        source: impl Fn() -> Option<memegit_core::github::Secret> + Send + Sync + 'static,
+    ) {
+        if let Some((hub, _)) = self.prompts.get() {
+            hub.use_sign_in(source);
+        }
+    }
+
+    /// The GitHub token for that one answer, and for deciding whether a run is answered:
+    /// `None` when not connected, not set up in this build, or the Keychain gives nothing.
+    /// Makes the sign-in on first use, as [`AppState::github`] does; reads the Keychain
+    /// the first time.
+    pub fn sign_in_token(&self) -> Option<memegit_core::github::Secret> {
+        self.github().git_token()
+    }
+
     /// Why Git cannot ask for a password or passphrase in this run, for a notice at
     /// startup: the prompt service did not start, or the askpass helper was not found
     /// beside memegit. `None` when prompts work.
@@ -3961,5 +3981,29 @@ pub(crate) mod tests {
         for entry in state.oplog_list() {
             assert!(!entry.command.contains(TOKEN) && !entry.output.contains(TOKEN));
         }
+    }
+
+    /// The token the prompt hub answers Git with comes from the sign-in, read when asked:
+    /// there while connected, gone once disconnected (the Keychain here is a store in
+    /// memory with a made-up token).
+    #[test]
+    fn the_sign_in_token_is_the_sign_ins_and_gone_after_disconnect() {
+        use memegit_core::github::{MemoryStore, SecretStore};
+        let f = Fixture::new();
+        let state = f.state();
+        let store = MemoryStore::default();
+        store
+            .save("memegit-github-v1\noctocat\ngho_madeUpStateToken0123456789")
+            .unwrap();
+        state.use_github_store(
+            memegit_core::github::Endpoints::local(
+                &memegit_core::github::test_server::closed_base(),
+            ),
+            "client",
+            Box::new(store),
+        );
+        assert!(state.sign_in_token().is_some());
+        state.github().disconnect().unwrap();
+        assert!(state.sign_in_token().is_none());
     }
 }

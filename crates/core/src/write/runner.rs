@@ -15,7 +15,7 @@ use tokio::sync::Notify;
 
 use crate::oplog::{EntryTag, OpLog};
 use crate::platform::{self, GitLocation};
-use crate::prompt::{PromptAsker, PromptContext, PromptHub};
+use crate::prompt::{PromptAsker, PromptContext, PromptHub, SignInNotice};
 use crate::steps::scope;
 use crate::write::env::EnvSource;
 use crate::{CoreError, ErrorKind, Result};
@@ -46,6 +46,27 @@ pub(crate) const GIT_CHILD_VARS: [&str; 5] = [
 /// Where the askpass helper finds the prompt socket, and the token it presents.
 const ASKPASS_SOCK: &str = "MEMEGIT_ASKPASS_SOCK";
 const ASKPASS_TOKEN: &str = "MEMEGIT_ASKPASS_TOKEN";
+
+/// What a sign-in run that failed after a refused or unexpected question ends with: the
+/// design's sentence, with nothing of Git's.
+pub const SIGN_IN_FAILED: &str = "memegit could not sign in to GitHub for this run. Connect \
+                                  again, or ask the organisation to allow memegit.";
+
+/// The error a sign-in run that failed after a refused or unexpected first question, or
+/// with GitHub refusing its answer, ends with: the design's sentence, nothing of Git's.
+pub(crate) fn sign_in_failure(log_entry: Option<u64>) -> CoreError {
+    CoreError {
+        kind: ErrorKind::SignInFailed,
+        message: SIGN_IN_FAILED.to_string(),
+        detail: None,
+        log_entry,
+    }
+}
+
+/// What Git prints when the server refused the credential it was given: a sign-in run
+/// answered with the token that then fails with either ends as `SignInFailed` (a revoked
+/// token, an organisation that restricts apps). The sign-in itself is kept.
+const SIGN_IN_REJECTED: [&str; 2] = ["Authentication failed", "returned error: 403"];
 
 /// How long output is still read after `git` exits, for a background process
 /// that inherited its pipes and keeps them open.
@@ -111,8 +132,19 @@ pub struct GitCmd {
     /// [`NetPlan`](crate::write::net::NetPlan)): removed from the source environment only,
     /// so a variable the runner or the command sets itself (`GIT_ASKPASS`,
     /// `GIT_TERMINAL_PROMPT`, the SSH command, [`GitCmd::extra_env`]) is always kept.
+    /// Each entry is an exact name, or a prefix when it ends in `*` (`GIT_TRACE*`).
     /// Empty by default.
     pub env_remove: Vec<String>,
+    /// The run is marked "sign-in" (set only by
+    /// [`NetPlan::apply`](crate::write::net::NetPlan::apply)): its prompt token is a
+    /// sign-in token ([`PromptHub::issue_sign_in_token`]), whatever [`GitCmd::prompts`]
+    /// says, so its questions are answered by the hub alone and never shown. False by
+    /// default.
+    pub sign_in: bool,
+    /// A notice about the GitHub sign-in to raise before the run starts, when it is a
+    /// foreground run (its prompts go to the person: [`Prompts::Ask`]); set only by
+    /// [`NetPlan::apply`](crate::write::net::NetPlan::apply). `None` by default.
+    pub sign_in_notice: Option<SignInNotice>,
 }
 
 /// Who answers the credential prompts of one command.
@@ -151,6 +183,8 @@ impl GitCmd {
             remote_addresses: Vec::new(),
             log_output_as: None,
             env_remove: Vec::new(),
+            sign_in: false,
+            sign_in_notice: None,
         }
     }
 }
@@ -171,7 +205,13 @@ pub struct GitOutput {
     pub stderr: String,
     /// True when a credential prompt of this command was cancelled or timed out. Only
     /// of use to a caller that accepts a failing exit code (see [`GitRunner::failure`]).
+    /// Never set for a sign-in run, whose refused questions are not the person's.
     pub prompt_refused: bool,
+    /// True when this sign-in run failed as [`GitRunner::run`] would report as
+    /// `SignInFailed` (see [`sign_in_failure`]); for a caller that accepts a failing exit
+    /// code, whose [`WriteTurn::failure`](crate::write::WriteTurn::failure) then gives
+    /// that error. False for a run that succeeded or is not a sign-in run.
+    pub sign_in_failed: bool,
     /// The operation log entry this command made.
     pub log_entry: u64,
 }
@@ -226,6 +266,9 @@ pub struct GitRunner {
     /// The app's own SSH key (the private key's path), once set; see
     /// [`GitRunner::use_ssh_key`].
     ssh_key: OnceLock<PathBuf>,
+    /// See [`GitRunner::force_sign_in_for_tests`].
+    #[cfg(feature = "test-support")]
+    sign_in_forced: AtomicBool,
 }
 
 impl GitRunner {
@@ -251,6 +294,8 @@ impl GitRunner {
             prompts,
             fallback_logged: AtomicBool::new(false),
             ssh_key: OnceLock::new(),
+            #[cfg(feature = "test-support")]
+            sign_in_forced: AtomicBool::new(false),
         }
     }
 
@@ -271,7 +316,10 @@ impl GitRunner {
     ///
     /// `GitFailed` (stderr in `detail`) when the exit code is not in `ok_codes`;
     /// `PromptRefused` instead when a credential prompt of this command was
-    /// cancelled or timed out; `Cancelled` when `cancel` fires first; `Io` when
+    /// cancelled or timed out; `SignInFailed` instead, with no text of Git's, when the
+    /// command is a sign-in run and one of its questions was refused, or it was answered
+    /// and Git says the server refused the credential (`Authentication failed`, `returned
+    /// error: 403`) (see [`SIGN_IN_FAILED`]); `Cancelled` when `cancel` fires first; `Io` when
     /// `git` cannot start.
     pub async fn run(
         &self,
@@ -303,6 +351,8 @@ impl GitRunner {
             remote_addresses,
             log_output_as,
             env_remove,
+            sign_in,
+            sign_in_notice,
         } = cmd;
         let display = display_command(&args);
         let started_ms = epoch_ms();
@@ -326,21 +376,32 @@ impl GitRunner {
             Some(seq)
         };
 
+        // Before a foreground run starts: once per repository (once for clones) per app run.
+        if let (Some(notice), Prompts::Ask, Some(hub)) = (sign_in_notice, prompts, &self.prompts) {
+            let place = repo.map(|_| cwd.to_path_buf());
+            hub.notice(notice, place, &context);
+        }
         // Valid while this command runs; dropped on every return below, which
         // withdraws any prompt it still has pending. None when nobody may be asked.
-        let token = match prompts {
-            Prompts::Ask => self.prompts.as_ref().map(|hub| hub.issue_token(context)),
-            Prompts::Refuse => None,
+        // A sign-in run's token asks nobody: the hub answers its one question itself.
+        let token = match (sign_in, prompts) {
+            (true, _) => self
+                .prompts
+                .as_ref()
+                .map(|hub| hub.issue_sign_in_token(context)),
+            (false, Prompts::Ask) => self.prompts.as_ref().map(|hub| hub.issue_token(context)),
+            (false, Prompts::Refuse) => None,
         };
+        if prompts == Prompts::Refuse {
+            // Git Credential Manager ignores askpass: told so, it opens no window.
+            extra_env.push(("GCM_INTERACTIVE".to_string(), "never".to_string()));
+        }
         let no_answer;
-        let askpass = match prompts {
-            Prompts::Ask => &self.askpass,
-            Prompts::Refuse => {
-                // Git Credential Manager ignores askpass: told so, it opens no window.
-                extra_env.push(("GCM_INTERACTIVE".to_string(), "never".to_string()));
-                no_answer = platform::no_answer_program();
-                &no_answer
-            }
+        let askpass = if prompts == Prompts::Ask || sign_in {
+            &self.askpass
+        } else {
+            no_answer = platform::no_answer_program();
+            &no_answer
         };
         let prompt_env = match (&self.prompts, &token) {
             (Some(hub), Some(token)) => vec![
@@ -361,11 +422,7 @@ impl GitRunner {
             extra_env.insert(0, ssh);
         }
         // What the child inherits: the source, less what the command removes.
-        let inherited: HashMap<String, String> = env
-            .iter()
-            .filter(|(k, _)| !env_remove.contains(k))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
+        let inherited = without_removed(&env, &env_remove);
         let mut command = tokio::process::Command::new(&self.git.path);
         command
             .args(&args)
@@ -427,17 +484,92 @@ impl GitRunner {
             Some(words) => log(exit_code, words),
             None => log(exit_code, &format!("{stdout_text}{stderr}")),
         };
+        // GitHub refused the token the run was answered with, or the run's first question
+        // was refused or not the expected one (a later question refused after an answer is
+        // a child's, and the run fails for Git's own reason). Only for a failing run.
+        let answered = token.as_ref().is_some_and(|t| t.sign_in_answered());
+        let rejected = answered && SIGN_IN_REJECTED.iter().any(|words| stderr.contains(words));
+        let first_refused = !answered && token.as_ref().is_some_and(|t| t.sign_in_refused());
+        let sign_in_failed = exit_code != Some(0) && (rejected || first_refused);
         if let Some(code) = exit_code.filter(|c| ok_codes.contains(c)) {
             return Ok(GitOutput {
                 code,
                 stdout,
                 stderr,
                 prompt_refused: token.as_ref().is_some_and(|t| t.refused()),
+                sign_in_failed,
                 log_entry: entry.unwrap_or(0),
             });
         }
+        if sign_in_failed {
+            return Err(sign_in_failure(entry));
+        }
         let refused = token.as_ref().is_some_and(|t| t.refused());
         Err(self.failure(&args, exit_code, &stderr, refused, entry))
+    }
+
+    /// The configuration Git reads in `cwd` for a run whose environment loses
+    /// `env_remove` (see [`GitCmd::env_remove`]): `git args` started there with that
+    /// environment, as a run would be, its exit code and standard output. Not logged, no
+    /// prompt possible, no input. `None` when it cannot start or is ended by a signal.
+    pub(crate) async fn probe(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        env_remove: &[String],
+    ) -> Option<(i32, Vec<u8>)> {
+        let env = self.env.get().await;
+        let inherited = without_removed(&env, env_remove);
+        let no_answer = platform::no_answer_program();
+        let out = tokio::process::Command::new(&self.git.path)
+            .args(args)
+            .current_dir(cwd)
+            .env_clear()
+            .envs(child_env(
+                &inherited,
+                &no_answer,
+                Vec::new(),
+                Vec::new(),
+                false,
+                Vec::new(),
+            ))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .output()
+            .await
+            .ok()?;
+        Some((out.status.code()?, out.stdout))
+    }
+
+    /// The prompt hub this runner's commands ask, if any.
+    pub(crate) fn prompt_hub(&self) -> Option<&Arc<PromptHub>> {
+        self.prompts.as_ref()
+    }
+
+    /// The version of the Git this runner starts, as `git version` gave it when the app
+    /// found Git.
+    pub(crate) fn git_version(&self) -> (u32, u32, u32) {
+        self.git.version
+    }
+
+    /// Test seam: from now on every address passes the sign-in's address check (condition
+    /// 2), so a test can decide an eligible plan for a local folder. Not in a build of the
+    /// app (only with the `test-support` feature).
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn force_sign_in_for_tests(&self) {
+        self.sign_in_forced.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether [`GitRunner::force_sign_in_for_tests`] was called; always false in a build
+    /// of the app.
+    pub(crate) fn sign_in_forced(&self) -> bool {
+        #[cfg(feature = "test-support")]
+        return self.sign_in_forced.load(Ordering::SeqCst);
+        #[cfg(not(feature = "test-support"))]
+        false
     }
 
     /// The error a command `git args` that ended with `exit_code` and printed `stderr`
@@ -630,6 +762,23 @@ impl GitRunner {
             EntryTag::default(),
         );
     }
+}
+
+/// `env` less each variable `remove` names (an exact name, or a prefix ending in `*`).
+fn without_removed(env: &HashMap<String, String>, remove: &[String]) -> HashMap<String, String> {
+    env.iter()
+        .filter(|(k, _)| !is_removed(k, remove))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+/// Whether `name` is one of `remove`: equal to an entry, or starting with an entry's text
+/// before its final `*`.
+fn is_removed(name: &str, remove: &[String]) -> bool {
+    remove.iter().any(|r| match r.strip_suffix('*') {
+        Some(prefix) => name.starts_with(prefix),
+        None => name == r,
+    })
 }
 
 /// The child's environment: the source minus redirecting variables and any

@@ -65,6 +65,8 @@ export type NewNotification = {
   detail: string | null;
   logEntry?: number | null;
   action?: NoticeAction | null;
+  /** The repository it is about when no action names one (it is then named as its tab is). */
+  repoId?: RepoId | null;
   /** Default: information leaves, an error stays. */
   leaves?: boolean;
   /** Default: true. */
@@ -105,7 +107,9 @@ export function addNotification(n: NewNotification): number {
   const logEntry = n.logEntry ?? null;
   const action = n.action ?? null;
   const at = Date.now();
-  const same = list.find((o) => o.unread && o.kind === n.kind && o.message === n.message && o.detail === n.detail);
+  const repoId = action?.repoId ?? n.repoId ?? null;
+  // About another repository, it is another notification, even in the same words.
+  const same = list.find((o) => o.unread && o.kind === n.kind && o.message === n.message && o.detail === n.detail && o.repoId === repoId);
   if (same) {
     const raised: Notification = {
       ...same,
@@ -118,7 +122,6 @@ export function addNotification(n: NewNotification): number {
     set([raised, ...list.filter((o) => o !== same)]);
     return same.id;
   }
-  const repoId = action?.repoId ?? null;
   const added: Notification = {
     id: nextId++,
     kind: n.kind,

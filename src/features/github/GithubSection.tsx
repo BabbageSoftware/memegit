@@ -4,7 +4,9 @@
  * - Not set up in this build (no client id): one sentence, nothing offered.
  * - Not connected: `Connect to GitHub`, which opens the connect dialog; a notice when
  *   GitHub stopped accepting the last sign-in.
- * - Connected: `Connected as LOGIN` and `Disconnect`; under them, when the sign-in
+ * - Connected: `Connected as LOGIN` and `Disconnect`, then `HTTPS to github.com uses this
+ *   sign-in.` (design Part 2: a fetch, push or clone to `https://github.com/…` is answered
+ *   by the sign-in); under them, when the sign-in
  *   cannot list repositories (connected before memegit asked for `repo`, or GitHub
  *   refused a listing for want of it), `memegit cannot list your repositories yet.` and
  *   `Connect again`, which runs the same connect: the old sign-in stays until the new one
@@ -19,17 +21,24 @@
  * A status that says connected no more, after one that did (`Disconnect`, or a sign-in
  * GitHub refused, seen in the re-read after a failure), asks for the pull requests again,
  * so their chips go at once: the core answers none with no account.
+ *
+ * Each status shown is told to the account store (`account.ts`), which the profile
+ * button shows. The profile button opens the settings at this section
+ * (`askToShowGithubSection`, in `account.ts`): once its status is shown, the section is scrolled into view
+ * and its first button has the focus.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { commands, type GithubStatus } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
 import { refreshAllPulls } from "../pulls/store";
+import { githubSectionAsked, githubSectionShown, tellAccount } from "./account";
 import { ConnectDialog } from "./ConnectDialog";
 
 export const NOT_SET_UP = "GitHub sign-in is not set up in this build.";
 export const CANNOT_LIST = "memegit cannot list your repositories yet.";
 export const KEY_REMOVED = "The key is still listed on GitHub. Delete it there: github.com/settings/keys.";
+export const HTTPS_LINE = "HTTPS to github.com uses this sign-in.";
 
 type Status = Pick<GithubStatus, "set_up" | "connected" | "login" | "key_fingerprint" | "notice" | "can_list">;
 
@@ -55,12 +64,16 @@ export function GithubSection({ top }: { top: boolean }) {
   const [busy, setBusy] = useState(false);
   const [removed, setRemoved] = useState(false);
   const wasConnected = useRef(false);
+  const box = useRef<HTMLElement>(null);
+  // Read when mounted (no side effect in render): this section is the one asked to be shown.
+  const [reveal, setReveal] = useState(githubSectionAsked);
 
   /** Shows `s`; a sign-in gone since the last status shown clears the chips. */
   const take = (s: GithubStatus) => {
     const now = pick(s);
     if (wasConnected.current && !now.connected) refreshAllPulls();
     wasConnected.current = now.connected;
+    tellAccount(s);
     setStatus(now);
   };
 
@@ -70,6 +83,15 @@ export function GithubSection({ top }: { top: boolean }) {
   useEffect(() => {
     read();
   }, []);
+
+  // Shown once its status is: scrolled to, and its first button focused.
+  useEffect(() => {
+    if (!reveal || status === null) return;
+    githubSectionShown();
+    setReveal(false);
+    box.current?.scrollIntoView?.({ block: "nearest" });
+    box.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+  }, [reveal, status]);
 
   /** Runs one action that answers with the new status. */
   const act = (run: () => Promise<GithubStatus>, after?: () => void) => {
@@ -91,7 +113,7 @@ export function GithubSection({ top }: { top: boolean }) {
   };
 
   return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-1">
+    <section ref={box} aria-labelledby={headingId} className="flex flex-col gap-1">
       <h3 id={headingId} className="text-xs text-fg-muted">
         GitHub
       </h3>
@@ -120,6 +142,7 @@ export function GithubSection({ top }: { top: boolean }) {
               </button>
             </div>
           )}
+          {status.connected && <p className="text-xs text-fg-muted">{HTTPS_LINE}</p>}
           {status.connected && !status.can_list && (
             <div className="flex items-center gap-2">
               <span className="flex-1 text-xs text-fg-muted">{CANNOT_LIST}</span>

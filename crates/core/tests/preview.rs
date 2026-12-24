@@ -33,6 +33,8 @@ const TESTED: &[PreviewKey] = &[
     PreviewKey::PushForce,
     PreviewKey::PushForceSetUpstream,
     PreviewKey::Clone,
+    // check_out_cloned_runs_its_template
+    PreviewKey::CloneCheckout,
     // upstream_operations_run_their_templates
     PreviewKey::MergeFastForwardOnly,
     PreviewKey::UpstreamSet,
@@ -345,6 +347,33 @@ async fn remote_operations_run_their_templates() {
         .await
         .unwrap();
     assert_logged(&clone_log, PreviewKey::Clone);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn check_out_cloned_runs_its_template() {
+    let remote = remote_with_commit();
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().canonicalize().unwrap().join("copy");
+    let status = std::process::Command::new("git")
+        .args(["clone", "-q", "--no-checkout", "--", &remote.url()])
+        .arg(&dest)
+        .envs(remote.isolation_env())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let (runner, log) = remote.runner();
+    let context = memegit_core::prompt::PromptContext {
+        op_id: None,
+        operation: memegit_core::prompt::PromptOperation::Clone,
+        asker: memegit_core::prompt::PromptAsker::Clone {
+            folder: "copy".into(),
+            address: remote.url(),
+        },
+    };
+    memegit_core::write::net::check_out_cloned(&runner, &dest, context, &CancelToken::new())
+        .await
+        .unwrap();
+    assert_logged(&log, PreviewKey::CloneCheckout);
 }
 
 #[tokio::test(flavor = "current_thread")]

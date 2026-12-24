@@ -12,7 +12,8 @@
  *   REPOSITORY`, with Git's output and its operation log line. Each later failure of the
  *   streak replaces that line, and the status names the new one, so the notification's
  *   link follows it. It stays out of the status bar, so the receipt of the person's last
- *   action stays there;
+ *   action stays there. When the streak's error is `SignInFailed` (the GitHub sign-in
+ *   could not answer), that one notification offers `Connect…`;
  * - whether the window is visible: once at the start (the timer fetches nothing before),
  *   then on each `visibilitychange`; the timer pauses while it is hidden.
  *
@@ -22,6 +23,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { commands, events, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
+import { connectAction } from "../github/connect";
 import { addNotification, setLogEntry } from "../notify/store";
 
 export type FetchState = {
@@ -105,6 +107,8 @@ export function notifyAutoFetchFailed(id: RepoId, error: unknown): void {
     message: err.message,
     detail: err.detail ?? null,
     logEntry: typeof err.log_entry === "number" ? err.log_entry : null,
+    // A streak because the sign-in could not answer: the same one notice offers Connect….
+    action: err.kind === "SignInFailed" ? connectAction() : null,
     inStatusBar: false,
   });
   streakNotice.set(id, notice);

@@ -11,7 +11,7 @@ pub mod state;
 use std::sync::Arc;
 
 use memegit_core::graph::GraphLen;
-use memegit_core::prompt::PromptEvent;
+use memegit_core::prompt::{PromptEvent, SignInNotice};
 use tauri::Manager;
 use tauri_specta::{Builder, Event, collect_commands};
 
@@ -226,6 +226,24 @@ pub fn run() {
                     PromptEvent::Withdrawn { prompt_id } => {
                         events::PromptWithdrawn { prompt_id }.emit(&handle)
                     }
+                    PromptEvent::SignIn {
+                        notice,
+                        repo,
+                        op_id,
+                    } => {
+                        let id = repo.map(state::RepoId);
+                        match notice {
+                            SignInNotice::RepoSettings => {
+                                events::GithubSignInBlocked { id, op_id }.emit(&handle)
+                            }
+                            SignInNotice::NotConnected => {
+                                events::GithubSignInNeeded { id, op_id }.emit(&handle)
+                            }
+                            SignInNotice::PushHooks => {
+                                events::GithubSignInPushBlocked { id, op_id }.emit(&handle)
+                            }
+                        }
+                    }
                 };
             });
             match &prompts {
@@ -268,6 +286,10 @@ pub fn run() {
             // Managed before any repository opens, so a graph's progress can reach it.
             app.manage(state);
             let state = app.state::<state::AppState>();
+            // The sign-in answers Git's HTTPS question for github.com: the token is read
+            // from the sign-in when Git asks, never kept by the hub.
+            let handle = app.handle().clone();
+            state.use_sign_in(move || handle.try_state::<state::AppState>()?.sign_in_token());
             if let Some(m) = &measurement {
                 if let Some(repo) = &m.args().repo
                     && let Err(e) = state.open(repo)

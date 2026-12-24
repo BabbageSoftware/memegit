@@ -1,6 +1,8 @@
 //! The command line of every run that talks to a server, pinned byte for byte as the
 //! operation log records it: building these runs through `net_plan(…).apply(cmd)` (a plain
-//! plan) changes none of them. Against local bare repositories over `file://` only.
+//! plan: these runners have no prompt hub, and the remotes are local folders) changes none
+//! of them. Against local bare repositories over `file://` only. A run the GitHub sign-in
+//! answers carries its settings too; `tests/sign_in_plan.rs` pins them.
 
 mod common;
 
@@ -223,7 +225,7 @@ async fn pull_of_a_branch_not_checked_out_fetches_it() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn every_plan_is_plain_for_now() {
+async fn every_plan_is_plain_without_a_prompt_hub() {
     let remote = remote_with_commit();
     let local = TestRepo::clone_from(&remote);
     let (runner, _) = local.runner();

@@ -48,6 +48,11 @@ pub enum ErrorKind {
     /// GitHub refused a pull request for a reason memegit does not tell apart (Part 4's
     /// "any other 422"): the interface asks for the branch's open pull requests again.
     PullRefused,
+    /// A run the GitHub sign-in was to answer failed after one of its questions was refused
+    /// (not Git's one expected question, a second question, or the sign-in gone by the time
+    /// Git asked). The message is the design's sentence; nothing of Git's is carried. The
+    /// interface offers `Connect…`. The sign-in itself is kept.
+    SignInFailed,
     /// A pull request is no longer as the held list says (GitHub's `409` on a merge, or a
     /// number or head the list does not hold): the interface asks for the list again.
     PullChanged,

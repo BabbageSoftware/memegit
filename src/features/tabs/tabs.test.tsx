@@ -35,6 +35,9 @@ vi.mock("../../ipc/bindings", () => ({
     // The credential prompt layer is always listening.
     promptRequested: { listen: () => Promise.resolve(() => {}) },
     promptWithdrawn: { listen: () => Promise.resolve(() => {}) },
+    githubSignInNeeded: { listen: () => Promise.resolve(() => {}) },
+    githubSignInBlocked: { listen: () => Promise.resolve(() => {}) },
+    githubSignInPushBlocked: { listen: () => Promise.resolve(() => {}) },
   },
 }));
 // The repository's panes have their own tests; these are about tabs. The stand-in shows

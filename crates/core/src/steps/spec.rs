@@ -419,9 +419,11 @@ pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
 /// fetch (which must never reach the timeline or the receipt).
 pub(crate) const NOT_A_STEP: &[&str] = &["push_target", "file_write", "background_fetch"];
 
-/// Public functions in `src/write/` with no repository (a clone), or that write nothing
-/// (the plan of a run that talks to a server): never steps.
-pub(crate) const FREE_FUNCTIONS: &[&str] = &["clone", "clone_with_start", "net_plan"];
+/// Public functions in `src/write/` with no repository (a clone, and the checkout that
+/// follows a clone the sign-in answered), or that write nothing (the plan of a run that
+/// talks to a server): never steps.
+pub(crate) const FREE_FUNCTIONS: &[&str] =
+    &["clone", "clone_with_start", "net_plan", "check_out_cloned"];
 
 /// The names in [`STEPS`], [`NOT_A_STEP`] and [`FREE_FUNCTIONS`], for the test that
 /// every public write method is one of them.

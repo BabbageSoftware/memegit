@@ -45,6 +45,9 @@ vi.mock("./ipc/bindings", () => ({
     opLogAdded: { listen: () => Promise.resolve(() => {}) },
     promptRequested: { listen: () => Promise.resolve(() => {}) },
     promptWithdrawn: { listen: () => Promise.resolve(() => {}) },
+    githubSignInNeeded: { listen: () => Promise.resolve(() => {}) },
+    githubSignInBlocked: { listen: () => Promise.resolve(() => {}) },
+    githubSignInPushBlocked: { listen: () => Promise.resolve(() => {}) },
     graphProgress: { listen: () => Promise.resolve(() => {}) },
     repoChanged: {
       listen: (cb: (e: { payload: unknown }) => void) => {

@@ -33,6 +33,7 @@ const NAMES = [
   "ServerIcon",
   "PullRequestIcon",
   "HomeIcon",
+  "AccountIcon",
   "PullReadyIcon",
   "PullWaitingIcon",
   "PullBlockedIcon",

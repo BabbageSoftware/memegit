@@ -5,7 +5,9 @@
 //! - It is not a step: it takes the write turn directly, so nothing reaches the timeline
 //!   and the receipt of the person's last action stays.
 //! - It never asks: every prompt is refused at once ([`Prompts::Refuse`]), so a remote
-//!   that needs a password, a passphrase or a host-key answer fails.
+//!   that needs a password, a passphrase or a host-key answer fails. A fetch the GitHub
+//!   sign-in answers (its plan from [`net_plan`] is marked "sign-in") is answered by the
+//!   prompt hub alone, silently, and still never raises a dialog or a notice.
 //! - It never makes anyone wait: it starts only when no write holds or waits for the
 //!   turn, and a write that asks for the turn while it runs stops it
 //!   ([`RepoWriter::try_background_turn`]).
@@ -115,7 +117,15 @@ async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetc
             // Only the first line logged replaces the line before it.
             BackgroundFetch::Failed(e) => {
                 replaces = None;
-                failure.get_or_insert(e);
+                // One failure for the whole fetch (one step of the streak): the first, or
+                // the first sign-in failure, so its notice can offer `Connect…`.
+                let first_sign_in = e.kind == ErrorKind::SignInFailed
+                    && failure
+                        .as_ref()
+                        .is_some_and(|f: &CoreError| f.kind != ErrorKind::SignInFailed);
+                if failure.is_none() || first_sign_in {
+                    failure = Some(e);
+                }
             }
             BackgroundFetch::Changed { log_entry } => {
                 replaces = None;
@@ -215,6 +225,7 @@ async fn fetch_one_in(
     .apply(GitCmd::new(args));
     // What Git runs, as its log line says.
     let args = cmd.args.clone();
+    // Refused, never asked; a sign-in mark the plan set is kept and answers silently.
     cmd.prompts = Prompts::Refuse;
     cmd.remote_addresses = addresses;
     cmd.unlogged = true;

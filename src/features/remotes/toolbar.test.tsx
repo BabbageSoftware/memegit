@@ -117,7 +117,7 @@ test("its buttons, in order", () => {
   const { toolbar } = show(REFS);
   const buttons = [...toolbar.querySelectorAll("button")];
   // The arrow beside Pull has no caption: its name is spoken.
-  expect(buttons.map((b) => b.textContent || b.getAttribute("aria-label"))).toEqual(["Undo", "Fetch", "Pull", "Pull options", "Push", "Branch", "Git flow", "Stash", "Pop", "Terminal"]);
+  expect(buttons.map((b) => b.textContent || b.getAttribute("aria-label"))).toEqual(["Undo", "Fetch", "Pull", "Pull options", "Push", "Branch", "Git flow", "Stash", "Pop", "Terminal", "Sign in"]);
   for (const b of buttons) expect(b.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(1);
 });
 
@@ -204,12 +204,12 @@ test("Terminal shows the terminal in the bottom panel, opening a collapsed panel
   expect(memberOf(s, 1)).toBe("terminal");
 });
 
-test("every button but Terminal waits while a write runs", async () => {
+test("every button but Terminal and the profile button waits while a write runs", async () => {
   await hold();
   const { toolbar } = show(STASHED);
-  expect(toolbar.querySelectorAll("button")).toHaveLength(10);
+  expect(toolbar.querySelectorAll("button")).toHaveLength(11);
   for (const b of toolbar.querySelectorAll("button")) {
-    if (b.textContent === "Terminal") continue;
+    if (b.textContent === "Terminal" || b.textContent === "Sign in") continue;
     expect([b.textContent, b.disabled, b.title]).toEqual([b.textContent, true, "Wait for “Pushing memegit” to finish"]);
   }
 });
@@ -242,4 +242,13 @@ test("the Fetch button's tip gains Last fetched HH:MM, by hand or automatically"
   expect(fetch.title).toBe("Fetch every remote and remove remote branches that are gone from it\nLast fetched 14:08");
   // Auto fetch never disables a button.
   expect(["Fetch", "Pull", "Push"].map((t) => button(toolbar, t).disabled)).toEqual([false, false, false]);
+});
+
+test("the profile button is at the far right end, after the space", () => {
+  const { toolbar } = show(REFS);
+  const end = toolbar.lastElementChild!;
+  expect(end.getAttribute("role")).toBe("group");
+  expect(end.getAttribute("aria-label")).toBe("GitHub account");
+  expect(end.previousElementSibling!.className.split(" ")).toContain("flex-1");
+  expect(within(end as HTMLElement).getByRole("button").textContent).toBe("Sign in");
 });

@@ -37,6 +37,7 @@ import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
 import { subscribeFetched } from "../remotes/autoFetch";
 import { remoteOps, subscribeOps } from "../remotes/ops";
+import { accountSignedOut } from "../github/account";
 import { subscribeAccountChanged, subscribeDropped } from "./store";
 
 export type ListShown = { kind: "unknown" } | { kind: "hidden" } | { kind: "connect" } | { kind: "listed"; list: PullList };
@@ -84,6 +85,9 @@ function ask(repoId: RepoId, e: Entry) {
     .then(() => commands.prList(repoId, filter))
     .then(
       (answer) => {
+        // No account signed in: the profile button no longer shows one (told even when
+        // this answer is no longer the latest: it is still how the account stands).
+        if (answer === "SignIn") accountSignedOut();
         if (!ours() || answer === "Dropped") return;
         const shown: ListShown =
           answer === "NotGithub" ? { kind: "hidden" }

@@ -8,11 +8,14 @@
  * beneath; after Cancel or Escape, back to the button. With `related` (the open repository,
  * given when it has a GitHub remote), the picker shows its `Related` group first.
  */
-import { useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { commands, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
-import { RepoPicker } from "./RepoPicker";
+import { tellAccount } from "./account";
+
+// The picker is a dialog of its own: loaded when first opened, never in the first load.
+const RepoPicker = lazy(() => import("./RepoPicker").then((m) => ({ default: m.RepoPicker })));
 
 type Props = {
   /** The picked repository's address. */
@@ -32,7 +35,11 @@ export function ChooseFromGithub({ onPick, field, related }: Props) {
 
   const read = () =>
     commands.githubStatus().then(
-      (s) => alive.current && setCanList(s?.connected === true && s?.can_list === true),
+      (s) => {
+        // What the dialog learned, the profile button shows too.
+        if (s) tellAccount(s);
+        if (alive.current) setCanList(s?.connected === true && s?.can_list === true);
+      },
       (e) => notifyError(toCoreError(e)),
     );
 
@@ -66,16 +73,20 @@ export function ChooseFromGithub({ onPick, field, related }: Props) {
         </button>
       )}
       {open && (
-        <RepoPicker
-          related={related}
-          onPick={(address) => {
-            picked.current = true;
-            close();
-            onPick(address);
-          }}
-          onClose={close}
-          returnFocus={() => (picked.current ? (field?.() ?? button.current) : button.current)}
-        />
+        <Suspense fallback={null}>
+          <RepoPicker
+            related={related}
+            onPick={(address) => {
+              picked.current = true;
+              close();
+              onPick(address);
+            }}
+            onClose={close}
+            returnFocus={() =>
+              picked.current ? (field?.() ?? button.current) : button.current
+            }
+          />
+        </Suspense>
       )}
     </>
   );
