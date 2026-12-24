@@ -95,14 +95,14 @@ Everything else below is my call, marked "(call)" where it is a choice the owner
 ## Part 3. Folders
 
 ```
-▾ LOCAL                          8
+▾ LOCAL                          7
   1  main                    ✓        priority branches: first, flat, numbered, full name
   ▾ features                 2        a folder: arrow, name, how many branches it holds
        login               ↑2
        search
   ▾ release                  2
        2026/q1                        a level that only one branch continues stays joined
-       2026/q2
+       hotfix
      hotfix-1
      sdd/mem-probe                    one branch alone under a prefix: no folder
 ```
@@ -110,7 +110,7 @@ Everything else below is my call, marked "(call)" where it is a choice the owner
 Rules, the same under LOCAL and under each remote:
 
 1. **When a folder exists.** Take the branches of the list (under LOCAL: those that are not priority branches; under a remote: its branches, by their name without the remote's). A folder exists for a prefix (the text before a `/`) when two or more of them start with it followed by `/`. A branch that is alone under its prefix is a plain line with its full name.
-2. **Deeper levels.** Inside a folder the rule applies again to what follows the folder's prefix. So `release/2026/q1` and `release/2026/q2` give `release` ▸ `2026` ▸ `q1`, `q2`; `release/2026/q1` and `release/hotfix` give `release` ▸ `2026/q1`, `hotfix`.
+2. **Deeper levels.** Inside a folder the rule applies again to what follows the folder's prefix. So `release/2026/q1` and `release/2026/q2` give `release` ▸ `2026` ▸ `q1`, `q2`; `release/2026/q1` and `release/hotfix` give `release` ▸ `2026/q1`, `hotfix`. (The sketch above first showed `2026/q1` and `2026/q2` joined under `release`, against this rule; corrected on 2026-12-24 while building: the rule stands, two branches under `release/2026` make a `2026` folder.)
 3. **Order.** By name, as today, a folder standing where its name sorts among the lines beside it. (call)
 4. **A branch's line inside a folder** shows the part of its name after the folder's prefix. Its tip starts with the full name (then what the tip says today). Its menu's label, drag, drop and every action use the full name.
 5. **A folder's line:** a fold arrow, the folder's name, and at the end how many branches it holds at any depth. It is a button named `NAME, folder, N branches`, with `aria-expanded`. Click, Enter, Space, Left and Right fold and open it. It has no menu and no double-click, is not dragged, and takes no drop.
