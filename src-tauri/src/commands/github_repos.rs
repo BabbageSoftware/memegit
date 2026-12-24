@@ -20,7 +20,6 @@ use memegit_core::github::{Endpoints, GithubAccount, Secret, key, web};
 use memegit_core::watch::ChangeScope;
 use memegit_core::write::CancelToken;
 use memegit_core::write::progress::Progress;
-use memegit_core::write::remote_ops::PushTo;
 use memegit_core::{CoreError, ErrorKind, Repo, Result};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -193,8 +192,8 @@ pub async fn github_open(app: AppHandle, id: RepoId, what: Open) -> Result<()> {
 }
 
 /// The body of [`github_create`]. `before_push` is told the repository and the new
-/// remote just before a publish's push (tests point the remote's push address at a local
-/// stand-in there; the app does nothing); `after_push` hears whether a push it made
+/// remote just before a publish sets the branch's upstream and pushes (tests point the
+/// remote's push address at a local stand-in there; the app does nothing); `after_push` hears whether a push it made
 /// succeeded.
 pub(crate) async fn create(
     state: &AppState,
@@ -324,13 +323,23 @@ pub(crate) async fn create(
     };
     outcome.remote = Some(remote.clone());
 
-    // 5. A publish pushes the current branch, when it has a commit, through the existing
-    // push: to the new remote, under the branch's own name, making it the branch's
-    // upstream (one it had before is replaced: the person asked to publish this branch),
-    // whichever remote is the active one.
+    // 5. A publish makes the new remote's branch of the same name the current branch's
+    // upstream (one it had before is replaced: the person asked to publish this branch
+    // there; a branch the remote does not have yet is one the next push makes), then pushes
+    // it, when it has a commit, through the existing push, which follows that upstream.
+    // Whichever remote is the active one. If the push fails, the toolbar's Push goes to the
+    // new remote all the same.
     if outcome.repo.is_some() {
         return Ok(outcome);
     }
+    let not_followed = |branch: &str| {
+        format!(
+            "{}/{} was created on GitHub and added as the remote {remote}, but {branch} could \
+             not be set to follow it, so nothing was pushed. Set its upstream from the \
+             branch's menu, then push.",
+            gh.owner, gh.name
+        )
+    };
     let read = state
         .repo(id)
         .and_then(|repo| Ok((repos_write::publish_branch(&repo)?, repo)));
@@ -338,21 +347,24 @@ pub(crate) async fn create(
         Ok((None, _)) => return Ok(outcome),
         Ok((Some(branch), repo)) => (repo, branch),
         Err(_) => {
-            outcome.notice = Some(repos_write::push_failed(&gh));
+            outcome.notice = Some(not_followed("the current branch"));
             return Ok(outcome);
         }
     };
     before_push(&repo, &remote);
-    let to = PushTo {
-        remote: remote.clone(),
-        name: branch.clone(),
-        set_upstream: true,
-    };
+    if writer
+        .set_upstream(&branch, &remote, &branch)
+        .await
+        .is_err()
+    {
+        outcome.notice = Some(not_followed(&branch));
+        return Ok(outcome);
+    }
     let pushed = writer
         .push(
             Some(op.id()),
             Some(&branch),
-            Some(&to),
+            None,
             None,
             on_progress,
             op.cancel_token(),
@@ -599,6 +611,7 @@ mod tests {
     use super::*;
     use memegit_core::github::test_server::{Reply, Seen, TestServer};
     use memegit_core::github::{MemoryStore, SecretStore};
+    use memegit_core::read::upstream::{Upstream, upstream_of};
     use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::path::Path;
@@ -784,27 +797,77 @@ mod tests {
         input: NewRepo,
         push_to: Option<(&Repos, PathBuf)>,
     ) -> (Result<GithubCreated>, Option<bool>) {
+        create_with(a, input, |repo, remote| {
+            if let Some((repos, to)) = push_to {
+                point_push(repos, repo.workdir(), remote, &to);
+            }
+        })
+    }
+
+    /// [`create`] of `input` in `a`, with `seam` run just before a publish sets the upstream
+    /// and pushes.
+    fn create_with(
+        a: &App,
+        input: NewRepo,
+        seam: impl FnOnce(&Repo, &str),
+    ) -> (Result<GithubCreated>, Option<bool>) {
         let mut pushed = None;
         let result = rt().block_on(create(
             &a.state,
             input,
             OP,
             |_| {},
-            |repo, remote| {
-                if let Some((repos, to)) = push_to {
-                    repos.git(
-                        repo.workdir(),
-                        &[
-                            "config",
-                            &format!("remote.{remote}.pushurl"),
-                            to.to_str().unwrap(),
-                        ],
-                    );
-                }
-            },
+            seam,
             |_, ok| pushed = Some(ok),
         ));
         (result, pushed)
+    }
+
+    /// Remote `remote` of the repository in `dir` pushes to the local folder `to`.
+    fn point_push(repos: &Repos, dir: &Path, remote: &str, to: &Path) {
+        repos.git(
+            dir,
+            &[
+                "config",
+                &format!("remote.{remote}.pushurl"),
+                to.to_str().unwrap(),
+            ],
+        );
+    }
+
+    /// What the toolbar's Push runs for `branch` (`push_branch` with no target): the
+    /// existing push, following the branch's upstream.
+    fn toolbar_push(a: &App, branch: &str) -> Result<()> {
+        let writer = a.state.writer(a.id).unwrap();
+        rt().block_on(writer.push(
+            None,
+            Some(branch),
+            None,
+            None,
+            |_| {},
+            &CancelToken::default(),
+        ))
+    }
+
+    /// The validated upstream of `branch`, as the references read gives the interface.
+    fn upstream(a: &App, branch: &str) -> Option<Upstream> {
+        upstream_of(&a.state.repo(a.id).unwrap(), branch).unwrap()
+    }
+
+    fn on_remote(remote: &str, branch: &str) -> Option<Upstream> {
+        Some(Upstream::Remote {
+            remote: remote.into(),
+            branch: branch.into(),
+        })
+    }
+
+    /// How many `git push` commands the operations log holds.
+    fn pushes(a: &App) -> usize {
+        a.state
+            .oplog_list()
+            .iter()
+            .filter(|e| e.command.starts_with("git ") && e.command.contains(" push "))
+            .count()
     }
 
     fn requests(server: &TestServer) -> Vec<(String, String)> {
@@ -1147,15 +1210,79 @@ mod tests {
             repos.at(&["remote", "get-url", "origin"]),
             "https://github.com/octo-me/app.git"
         );
-        // "Push again from the toolbar": the branch has no upstream yet, so the toolbar's
-        // Push asks where first (the first-push dialog, the active remote chosen: here
-        // the new `origin`, the only remote).
-        let repo = a.state.repo(a.id).unwrap();
+        // "Push again from the toolbar": the branch already follows the new remote's `main`,
+        // which it does not have yet, so the toolbar's Push goes there at once with no dialog
+        // (the interface asks only when there is no upstream on a remote: `sync.test.tsx`,
+        // "with an upstream on a remote it pushes at once, and its tip names the target"),
+        // and makes the branch there.
+        assert_eq!(upstream(&a, "main"), on_remote("origin", "main"));
+        point_push(&repos, &repos.work, "origin", &repos.bare);
+        toolbar_push(&a, "main").unwrap();
         assert_eq!(
-            memegit_core::read::upstream::upstream_of(&repo, "main").unwrap(),
-            None
+            repos.git(&repos.bare, &["rev-parse", "main"]),
+            repos.at(&["rev-parse", "main"])
         );
-        assert!(repos_write::is_active_remote(&repo, "origin").unwrap());
+    }
+
+    #[test]
+    fn a_failed_publish_push_leaves_the_branch_following_the_new_remote_not_its_old_upstream() {
+        let server = TestServer::start(vec![created()]);
+        let repos = Repos::new();
+        let old = repos.base.join("old.git");
+        repos.git(
+            &repos.base,
+            &["init", "-q", "--bare", "-b", "main", "old.git"],
+        );
+        repos.at(&["remote", "add", "origin", old.to_str().unwrap()]);
+        repos.at(&["push", "-q", "-u", "origin", "main"]);
+        repos.at(&["commit", "-q", "--allow-empty", "-m", "second"]);
+        let old_main = repos.git(&old, &["rev-parse", "main"]);
+        let a = app(&repos, Account::Signed, &server.base);
+        let missing = repos.base.join("missing.git");
+        let (result, pushed) = create_in(&a, publish(&a, "github"), Some((&repos, missing)));
+        assert_eq!(pushed, Some(false));
+        assert_eq!(
+            result.unwrap().notice.as_deref(),
+            Some(
+                "octo-me/app was created on GitHub, but the push failed. Push again from the toolbar."
+            )
+        );
+        assert_eq!(upstream(&a, "main"), on_remote("github", "main"));
+        // The toolbar's Push goes to the new remote, not to the old upstream.
+        point_push(&repos, &repos.work, "github", &repos.bare);
+        toolbar_push(&a, "main").unwrap();
+        assert_eq!(
+            repos.git(&repos.bare, &["rev-parse", "main"]),
+            repos.at(&["rev-parse", "main"])
+        );
+        assert_eq!(repos.git(&old, &["rev-parse", "main"]), old_main);
+    }
+
+    #[test]
+    fn when_the_upstream_cannot_be_set_nothing_is_pushed_and_the_sentence_says_what_exists() {
+        let server = TestServer::start(vec![created()]);
+        let repos = Repos::new();
+        let a = app(&repos, Account::Signed, &server.base);
+        // The repository's configuration is locked once the remote is added, so the upstream
+        // cannot be written.
+        let lock = repos.work.join(".git/config.lock");
+        let (result, pushed) = create_with(&a, publish(&a, "origin"), |_, _| {
+            std::fs::write(&lock, "").unwrap();
+        });
+        std::fs::remove_file(&lock).unwrap();
+        let out = result.unwrap();
+        assert_eq!(pushed, None);
+        assert!(out.on_github && !out.pushed);
+        assert_eq!(out.remote.as_deref(), Some("origin"));
+        assert_eq!(
+            out.notice.as_deref(),
+            Some(
+                "octo-me/app was created on GitHub and added as the remote origin, but main could not be set to follow it, so nothing was pushed. Set its upstream from the branch's menu, then push."
+            )
+        );
+        assert_eq!(upstream(&a, "main"), None);
+        assert_eq!(pushes(&a), 0);
+        assert_eq!(repos.git(&repos.bare, &["branch", "--list"]), "");
     }
 
     #[test]
@@ -1171,6 +1298,8 @@ mod tests {
         );
         repos.at(&["remote", "add", "origin", old.to_str().unwrap()]);
         repos.at(&["push", "-q", "-u", "origin", "main"]);
+        repos.at(&["commit", "-q", "--allow-empty", "-m", "second"]);
+        let old_main = repos.git(&old, &["rev-parse", "main"]);
         let a = app(&repos, Account::Signed, &server.base);
         let (result, pushed) = create_in(
             &a,
@@ -1201,6 +1330,9 @@ mod tests {
         // The active remote stays `origin`.
         let repo = a.state.repo(a.id).unwrap();
         assert!(repos_write::is_active_remote(&repo, "origin").unwrap());
+        // Nothing else changed: one push was made, and the old remote's branch is where it was.
+        assert_eq!(pushes(&a), 1);
+        assert_eq!(repos.git(&old, &["rev-parse", "main"]), old_main);
     }
 
     #[test]
