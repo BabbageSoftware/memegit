@@ -384,6 +384,7 @@ mod tests {
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ALLOW_PROTOCOL", "file")
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "Test")
@@ -408,6 +409,7 @@ mod tests {
         let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
         env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
         env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
+        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
         env.insert("GIT_AUTHOR_NAME".into(), "Test".into());
         env.insert("GIT_AUTHOR_EMAIL".into(), "test@example.com".into());
         env.insert("GIT_COMMITTER_NAME".into(), "Test".into());

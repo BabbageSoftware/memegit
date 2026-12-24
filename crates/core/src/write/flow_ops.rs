@@ -340,6 +340,7 @@ mod tests {
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ALLOW_PROTOCOL", "file")
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}");
@@ -389,6 +390,7 @@ mod tests {
         let mut env: HashMap<String, String> = std::env::vars().collect();
         env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
         env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
+        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
         let mut location = platform::locate_git().unwrap();
         if let Some(path) = git {
             location.path = path;

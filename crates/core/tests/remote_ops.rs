@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{TestRepo, http_401_server, silent_http_server};
+use common::{ALLOW_LOCAL_HTTP, ALLOW_STAND_IN_SSH, TestRepo, http_401_server, silent_http_server};
 use memegit_core::oplog::OpLog;
 use memegit_core::write::progress::Progress;
 use memegit_core::write::remote_ops::{
@@ -82,6 +82,19 @@ async fn clone_with(
     cancel: &CancelToken,
 ) -> Result<Repo, CoreError> {
     let (runner, _) = remote.runner();
+    remote_ops::clone(&runner, url, dest, seen.sink(), cancel).await
+}
+
+/// [`clone_with`] for an address on a local HTTP listener: `http` allowed too
+/// ([`ALLOW_LOCAL_HTTP`]).
+async fn clone_over_local_http(
+    remote: &TestRepo,
+    url: &str,
+    dest: &Path,
+    seen: Seen,
+    cancel: &CancelToken,
+) -> Result<Repo, CoreError> {
+    let (runner, _) = remote.runner_with_env(&[ALLOW_LOCAL_HTTP]);
     remote_ops::clone(&runner, url, dest, seen.sink(), cancel).await
 }
 
@@ -260,7 +273,7 @@ async fn cancelled_clone_leaves_no_partial_folder() {
     let cancel = CancelToken::new();
     let watched = dest.clone();
     let (result, ()) = tokio::join!(
-        clone_with(&remote, &url, &dest, Seen::default(), &cancel),
+        clone_over_local_http(&remote, &url, &dest, Seen::default(), &cancel),
         // Git has started: it made the repository before connecting.
         cancel_when(cancel.clone(), move || watched.join(".git").exists()),
     );
@@ -280,7 +293,7 @@ async fn cancelled_clone_into_an_empty_folder_keeps_the_folder_and_empties_it() 
     let cancel = CancelToken::new();
     let watched = dest.clone();
     let (result, ()) = tokio::join!(
-        clone_with(&remote, &url, &dest, Seen::default(), &cancel),
+        clone_over_local_http(&remote, &url, &dest, Seen::default(), &cancel),
         cancel_when(cancel.clone(), move || watched.join(".git").exists()),
     );
     assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
@@ -662,7 +675,7 @@ async fn a_password_in_the_url_stays_out_of_the_log_errors_and_progress() {
     let url = format!("http://alice:{SECRET}@127.0.0.1:{port}/team/repo.git");
     let (_dir, parent) = parent_dir();
     let dest = parent.join("repo");
-    let (runner, oplog) = remote.runner();
+    let (runner, oplog) = remote.runner_with_env(&[ALLOW_LOCAL_HTTP]);
     let seen = Seen::default();
     let err = remote_ops::clone(&runner, &url, &dest, seen.sink(), &CancelToken::new())
         .await
@@ -735,7 +748,7 @@ async fn cancelled_fetch_leaves_the_queue_usable() {
     // Fetch fetches the active remote only (active remote design), so the silent one is
     // made active; once it is removed, `origin` is active again.
     local.git(&["config", "memegit.activeRemote", "silent"]);
-    let (writer, _) = local.writer();
+    let (writer, _) = local.writer_with_env(&[ALLOW_LOCAL_HTTP]);
     let cancel = CancelToken::new();
     let (result, ()) = tokio::join!(writer.fetch(None, ignore(), &cancel), async {
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1168,7 +1181,8 @@ async fn a_forged_rejection_on_the_ssh_error_channel_is_not_push_rejected() {
     let ssh_url = format!("ssh://fakehost{}", remote.path().display());
     local.git(&["remote", "set-url", "origin", &ssh_url]);
     let ssh = fake_ssh.to_string_lossy().into_owned();
-    let (runner, oplog) = local.runner_with_env(&[("GIT_SSH_COMMAND", ssh.as_str())]);
+    let (runner, oplog) =
+        local.runner_with_env(&[("GIT_SSH_COMMAND", ssh.as_str()), ALLOW_STAND_IN_SSH]);
     let writer = memegit_core::write::RepoWriter::new(local.repo(), runner, 1);
     let err = writer
         .push(None, None, None, ignore(), &CancelToken::new())
@@ -1505,6 +1519,7 @@ async fn a_password_in_the_url_never_reaches_git_or_the_stored_address() {
         ("GIT_TRACE", &trace.to_string_lossy()),
         ("GIT_SSH_COMMAND", &fake_ssh.to_string_lossy()),
         ("GIT_SSH_VARIANT", "simple"),
+        ALLOW_STAND_IN_SSH,
     ]);
     let url = format!(
         "ssh://alice:{SECRET}%40x@y:z@localhost{}",
@@ -1551,7 +1566,7 @@ async fn two_clones_into_one_folder_run_one_at_a_time() {
     let cancel = CancelToken::new();
     let watched = dest.clone();
     let (first, second) = tokio::join!(
-        clone_with(&remote, &slow, &dest, Seen::default(), &cancel),
+        clone_over_local_http(&remote, &slow, &dest, Seen::default(), &cancel),
         async {
             // Issued while the first is running, once Git has started writing.
             while !watched.join(".git").exists() {

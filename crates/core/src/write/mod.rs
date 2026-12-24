@@ -12,6 +12,7 @@ pub mod github_remote;
 pub mod history_ops;
 mod index_ops;
 pub mod merge_tool_ops;
+pub mod net;
 pub mod patch;
 pub mod preview;
 pub mod progress;

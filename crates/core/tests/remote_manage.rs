@@ -950,7 +950,7 @@ async fn a_running_background_fetch_gives_way_to_each_of_the_three() {
         "origin",
         &format!("http://127.0.0.1:{port}/x.git"),
     ]);
-    let (writer, _) = local.writer();
+    let (writer, _) = local.writer_with_env(&[common::ALLOW_LOCAL_HTTP]);
     let never = CancelToken::new();
     let (outcome, renamed) = tokio::join!(
         writer.background_fetch(None, &never),

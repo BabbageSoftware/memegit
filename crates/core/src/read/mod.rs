@@ -20,6 +20,7 @@ pub mod rebase_list;
 pub mod refs;
 pub mod renames;
 pub mod status;
+pub mod upstream;
 pub mod worktrees;
 
 pub use conflict_sides::{ConflictSides, SideText, conflict_sides};

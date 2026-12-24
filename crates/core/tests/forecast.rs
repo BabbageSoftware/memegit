@@ -500,6 +500,7 @@ fn git_in(t: &TestRepo, dir: &Path, args: &[&str]) {
     for (key, value) in t.isolation_env() {
         command.env(key, value);
     }
+    command.env("GIT_ALLOW_PROTOCOL", "file");
     let out = command.output().expect("run git");
     assert!(
         out.status.success(),
