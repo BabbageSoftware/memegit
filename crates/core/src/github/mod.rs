@@ -9,6 +9,8 @@
 //! - [`web`]: the addresses opened on GitHub, and those a remote is added with.
 //! - [`pulls`]: a repository's pull requests: the open ones from a branch, creating one,
 //!   its assignees, labels and reviewers, and the people and labels to pick from.
+//! - [`pull_list`]: a repository's open pull requests with their state, in one request.
+//! - [`pull_merge`]: merging one on GitHub.
 //! - [`account`]: the sign-in's state, what the interface is told, and the order of
 //!   the steps; the token lives in a [`SecretStore`] (the Keychain) and nowhere else.
 //!
@@ -25,6 +27,8 @@ pub mod api;
 pub mod device_flow;
 mod http;
 pub mod key;
+pub mod pull_list;
+pub mod pull_merge;
 pub mod pulls;
 pub mod repos;
 pub mod repos_write;

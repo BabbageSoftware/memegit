@@ -20,6 +20,8 @@ const commands = vi.hoisted(() => ({
   prCreate: vi.fn((_id: number, _input: unknown, _op: string) => new Promise<PrOutcome>((resolve, reject) => pending.creates.push({ resolve, reject }))),
   prOpen: vi.fn((_id: number, _n: number) => Promise.resolve(null)),
   prRefresh: vi.fn((_id: number): Promise<unknown> => Promise.resolve({ account: "Ready", branch: "main", remote: "origin", open: [] })),
+  // The pull requests' list, asked for when the dialog opens with none held: no fork by default.
+  prList: vi.fn((_id: number, _filter: string): Promise<unknown> => Promise.resolve("NotGithub")),
   githubStatus: vi.fn(() =>
     Promise.resolve({ set_up: true, connected: true, login: "me", key_fingerprint: null, notice: null, can_list: true }),
   ),
@@ -68,6 +70,8 @@ import type { RefTarget } from "../refs/RefMenu";
 import { CreatePullDialog } from "./CreatePullDialog";
 import * as text from "./pullText";
 import { dropPulls, followPulls, heldPulls, pullsKey, refreshAllPulls, resetPullsForTests } from "./store";
+import { INTO_REPOSITORY } from "./CreatePullDialog";
+import { heldList, resetListsForTests } from "./listStore";
 
 const oid = (c: string) => c.repeat(40);
 
@@ -162,6 +166,7 @@ beforeEach(() => {
   sendings.list = [];
   refsNow = refsOf();
   resetPullsForTests();
+  resetListsForTests();
   commands.prRefresh.mockImplementation(() => Promise.resolve({ account: "Ready", branch: "main", remote: "origin", open: [] }));
 });
 afterEach(async () => {
@@ -188,7 +193,7 @@ test("the current branch's menu offers Create pull request…, and building it a
   expect(commands.githubStatus).not.toHaveBeenCalled();
 });
 
-test("another branch's menu names CURRENT into THIS, THIS being its name on the active remote", () => {
+test("another branch's menu names CURRENT into THIS, THIS being its name on the current branch's remote (here also the active one)", () => {
   expect(prOf(refMenuEntries(bench, local("develop"), null))[0].label).toBe(text.createFromInto("main", "develop"));
   // Its upstream on the active remote is origin/trunk.
   expect(prOf(refMenuEntries(bench, local("feat"), null))[0].label).toBe(text.createFromInto("main", "trunk"));
@@ -202,6 +207,46 @@ test("another branch's menu names CURRENT into THIS, THIS being its name on the 
   expect(commands.prEntry).not.toHaveBeenCalled();
 });
 
+/** `main`'s upstream on `fork` (GitHub `me/r`), the active remote `origin`: the two differ. */
+function refsUpstreamOnFork(): Refs_Serialize {
+  const r = refsOf();
+  return {
+    ...r,
+    locals: r.locals.map((b) => (b.name === "main" ? { ...b, upstream: "fork/main", upstream_remote: "fork", upstream_branch: "main" } : b)),
+    remotes: [...r.remotes, { name: "fork/main", oid: oid("a") }, { name: "fork/topic", oid: oid("b") }],
+  };
+}
+
+test("CURRENT into THIS: THIS is a branch of the current branch's upstream's remote, not the active remote's, when they differ", () => {
+  refsNow = refsUpstreamOnFork();
+  // A branch of the upstream's remote (fork): offered.
+  expect(prOf(refMenuEntries(bench, remote("fork/topic"), null))[0].label).toBe(text.createFromInto("main", "topic"));
+  expect(prOf(refMenuEntries(bench, remote("fork/develop"), null))[0].label).toBe(text.createFromInto("main", "develop"));
+  // A local branch whose counterpart is on fork: offered, named as on fork.
+  expect(prOf(refMenuEntries(bench, local("develop"), null))[0].label).toBe(text.createFromInto("main", "develop"));
+  // The active remote's branches, and a local whose counterpart is only there: not offered.
+  expect(prOf(refMenuEntries(bench, remote("origin/develop"), null))).toEqual([]);
+  expect(prOf(refMenuEntries(bench, remote("origin/trunk"), null))).toEqual([]);
+  expect(prOf(refMenuEntries(bench, local("feat"), null))).toEqual([]);
+  // The branch main pushes to on fork: not offered.
+  expect(prOf(refMenuEntries(bench, remote("fork/main"), null))).toEqual([]);
+});
+
+test("from that entry the dialog's Into opens with THIS chosen, never empty", async () => {
+  refsNow = refsUpstreamOnFork();
+  // The core reads the same remote: fork's branches are the targets.
+  const prepare = prepareOf({ remote: "fork", remote_branch: "main", targets: ["develop", "topic"], preset: "develop" });
+  commands.prEntry.mockResolvedValue({ Ready: prepare });
+  prOf(refMenuEntries(bench, remote("fork/topic"), null))[0].run();
+  await settle();
+  expect(openDialog).toHaveBeenCalledWith({ kind: "CreatePull", prepare, target: "topic" });
+  const { target } = openDialog.mock.calls.at(-1)![0];
+  expect(prepare.targets).toContain(target);
+  render(<CreatePullDialog bench={bench} prepare={prepare} target={target} onClose={() => {}} />);
+  await settle();
+  expect(chips(text.INTO)).toEqual(["topic"]);
+});
+
 test("disabled with the design's reasons: no branch, no GitHub remote, a write running", async () => {
   refsNow = refsOf({ head: { Detached: oid("a") } });
   expect(prOf(paletteActions(null, workspace()))[0].disabled).toBe(text.CHECK_OUT_FIRST);
@@ -209,7 +254,19 @@ test("disabled with the design's reasons: no branch, no GitHub remote, a write r
   expect(prOf(paletteActions(null, workspace()))[0].disabled).toBe(text.CHECK_OUT_FIRST);
   refsNow = refsOf({ remote_addresses: [{ name: "origin", address: "git@gitlab.com:o/r.git", separate_push: false, holds_secret: false }] });
   expect(prOf(refMenuEntries(bench, local("main", true), null))[0].disabled).toBe(text.NOT_GITHUB);
+  // The branch's remote is its upstream's, the active remote only without one.
   refsNow = refsOf({ active_remote: null });
+  expect(prOf(refMenuEntries(bench, local("main", true), null))[0].disabled).toBeNull();
+  refsNow = refsOf({ head: { Branch: "develop" }, active_remote: null });
+  expect(prOf(refMenuEntries(bench, local("develop", true), null))[0].disabled).toBe(text.NOT_GITHUB);
+  refsNow = refsOf({
+    remote_addresses: [
+      { name: "fork", address: "git@github.com:me/r.git", separate_push: false, holds_secret: false },
+      { name: "origin", address: "git@gitlab.com:o/r.git", separate_push: false, holds_secret: false },
+    ],
+    active_remote: "fork",
+  });
+  // main's upstream is on origin, not on GitHub, though the active remote is.
   expect(prOf(refMenuEntries(bench, local("main", true), null))[0].disabled).toBe(text.NOT_GITHUB);
   refsNow = refsOf();
   let release = () => {};
@@ -1009,4 +1066,73 @@ test("the kept lists go when the repository's tab closes and when the account ch
     await answerLists();
     cleanup();
   }
+});
+
+// ---- Into repository (design Part 4) ----
+
+/** The pull requests' list of a fork `me/r` whose parent is `o/r` (default branch `main`), or of no fork. */
+function forkList(parent: { owner: string; name: string; base: string | null } | null) {
+  return { Listed: { repo_key: "me/r", items: [], more: false, methods: ["Merge", "Squash", "Rebase"], parent } };
+}
+
+test("not a fork: no Into repository, and the list was asked once when the dialog opened", async () => {
+  commands.prList.mockResolvedValue(forkList(null));
+  renderDialog();
+  await settle();
+  expect(commands.prList).toHaveBeenCalledTimes(1);
+  expect(commands.prList).toHaveBeenCalledWith(1, "Mine");
+  expect(screen.queryByLabelText(INTO_REPOSITORY)).toBeNull();
+  expect(chips(text.INTO)).toEqual(["develop"]);
+});
+
+test("a fork: Into repository offers the parent (the default, Into its default branch) and the fork itself", async () => {
+  commands.prList.mockResolvedValue(forkList({ owner: "o", name: "r", base: "main" }));
+  renderDialog();
+  await settle();
+  const choice = screen.getByLabelText(INTO_REPOSITORY) as HTMLSelectElement;
+  expect([...choice.options].map((o) => o.textContent)).toEqual(["o/r", "me/r"]);
+  expect(choice.value).toBe("parent");
+  expect(chips(text.INTO)).toEqual(["main"]);
+  fireEvent.click(mainButton());
+  await settle();
+  expect(commands.prCreate).toHaveBeenCalledTimes(1);
+  expect(commands.prCreate.mock.calls[0][1]).toMatchObject({ target: "main", into_parent: true });
+  // Created: the pull requests' list is asked again.
+  commands.prList.mockClear();
+  await act(async () => pending.creates[0].resolve({ Created: { number: 5, follow_up: "Done" } }));
+  await settle();
+  expect(commands.prList).toHaveBeenCalledTimes(1);
+});
+
+test("a fork, the fork chosen: Into is the fork's branches and nothing says into the parent", async () => {
+  commands.prList.mockResolvedValue(forkList({ owner: "o", name: "r", base: "main" }));
+  renderDialog();
+  await settle();
+  fireEvent.change(screen.getByLabelText(INTO_REPOSITORY), { target: { value: "fork" } });
+  expect(chips(text.INTO)).toEqual(["develop"]);
+  fireEvent.click(mainButton());
+  await settle();
+  const input = commands.prCreate.mock.calls[0][1] as Record<string, unknown>;
+  expect(input.target).toBe("develop");
+  expect("into_parent" in input).toBe(false);
+});
+
+test("a parent whose default branch is not known: nothing can be created into it", async () => {
+  commands.prList.mockResolvedValue(forkList({ owner: "o", name: "r", base: null }));
+  renderDialog();
+  await settle();
+  expect(mainButton()).toHaveProperty("disabled", true);
+});
+
+test("a list already held is used as it is: no request when the dialog opens", async () => {
+  commands.prList.mockResolvedValue(forkList({ owner: "o", name: "r", base: "main" }));
+  renderDialog();
+  await settle();
+  cleanup();
+  commands.prList.mockClear();
+  expect(heldList(1).shown.kind).toBe("listed");
+  renderDialog();
+  await settle();
+  expect(commands.prList).not.toHaveBeenCalled();
+  expect(screen.getByLabelText(INTO_REPOSITORY)).toBeTruthy();
 });

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use memegit_core::github::GithubAccount;
+use memegit_core::github::pull_list::PullAnswer;
 use memegit_core::github::pulls::{GithubRepo, OpenPull};
 use memegit_core::graph::{GraphLen, GraphOptions, GraphScope, GraphStore};
 use memegit_core::oplog::{OpLog, OpLogEntry};
@@ -257,6 +258,9 @@ pub struct AppState {
     /// What the pull request commands keep per open repository besides [`Pulls`], in
     /// memory only. Lock order: as `pulls`, and never taken while `pulls` is held.
     pr_kept: Mutex<HashMap<RepoId, PrKept>>,
+    /// The pull request list per open repository (`pr_list`), in memory only. Lock order:
+    /// as `pulls`, and never taken while `pulls` or `pr_kept` is held.
+    pull_lists: Mutex<HashMap<RepoId, PullListHeld>>,
     /// Opens a page on GitHub in the browser: [`open_github_page`] in the app; in tests,
     /// one that opens nothing unless a test puts its own in place.
     ///
@@ -284,6 +288,30 @@ pub struct Pulls {
     pub open: Vec<OpenPull>,
     /// A refresh for these three is in flight: another is not started.
     pub asking: bool,
+}
+
+/// The pull request list of one repository (`pr_list`): what the newest request was for,
+/// and the newest answer taken for it. Replaced only by an answer to the newest request,
+/// for the same repository, remote and account; removed when the repository closes.
+pub struct PullListHeld {
+    /// The newest request's ticket: an answer to an older one is dropped.
+    pub asked: u64,
+    /// What the newest request was for.
+    pub key: PullListKey,
+    /// The answer taken for `key`, once one came. Checkout and merge look numbers up here
+    /// only.
+    pub answer: Option<PullAnswer>,
+    /// A merge was asked of GitHub since `answer`: the list is asked again before another.
+    pub stale: bool,
+}
+
+/// What a pull request list is for: the repository pull requests belong to (its owner and
+/// repository on GitHub, and the remote they came from) and the signed-in login.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullListKey {
+    pub repo: GithubRepo,
+    pub remote: String,
+    pub login: Option<String>,
 }
 
 /// What the pull request commands keep for one open repository besides [`Pulls`], until
@@ -488,6 +516,7 @@ impl AppState {
             github: OnceLock::new(),
             pulls: Mutex::new(HashMap::new()),
             pr_kept: Mutex::new(HashMap::new()),
+            pull_lists: Mutex::new(HashMap::new()),
             opener: Mutex::new(OPENER),
             graphs: Mutex::new(Graphs::default()),
             graph_listener: Arc::new(OnceLock::new()),
@@ -818,6 +847,12 @@ impl AppState {
     /// for the lock's order.
     pub fn pr_kept(&self) -> MutexGuard<'_, HashMap<RepoId, PrKept>> {
         lock(&self.pr_kept)
+    }
+
+    /// The pull request lists per repository; see [`PullListHeld`], and the field for the
+    /// lock's order.
+    pub fn pull_lists(&self) -> MutexGuard<'_, HashMap<RepoId, PullListHeld>> {
+        lock(&self.pull_lists)
     }
 
     /// The function that opens a pull request's page.
@@ -1254,6 +1289,7 @@ impl AppState {
         lock(&self.gone).remove(&id);
         self.pulls().remove(&id);
         self.pr_kept().remove(&id);
+        self.pull_lists().remove(&id);
         self.end_terminals(id);
     }
 

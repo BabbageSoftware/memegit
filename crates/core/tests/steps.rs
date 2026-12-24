@@ -171,6 +171,7 @@ fn every_kind_has_a_planner_or_a_reason() {
         DeleteRemoteBranch,
         Undo,
         FlowSetup,
+        PullRequestMerge,
     ];
     let with = steps::kinds_with_a_planner();
     for kind in undone_by_a_planner {

@@ -36,6 +36,8 @@ export function cannotText(reason: CannotUndo): string {
         return "the remote's name is outside memegit's name rule, so memegit kept nothing to undo it by";
       case "SettingNotText":
         return "a setting of the remote is not text, so memegit could not keep it as it is";
+      case "OnGithub":
+        return "it was done on GitHub";
     }
   }
   const { PartOfFinished, Aborted, EndedBy, MadeDuringOperation, NotStartedHere, TooManyFiles, TooLarge } = reason;

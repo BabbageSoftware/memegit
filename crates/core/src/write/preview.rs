@@ -119,6 +119,7 @@ pub enum PreviewKey {
     TagCreate,
     PushTag,
     UndoTagDelete,
+    PrFetchHead,
 }
 
 impl PreviewKey {
@@ -229,6 +230,7 @@ impl PreviewKey {
         PreviewKey::TagCreate,
         PreviewKey::PushTag,
         PreviewKey::UndoTagDelete,
+        PreviewKey::PrFetchHead,
     ];
 
     /// The logged command with its variable arguments as placeholders (S1).
@@ -397,6 +399,10 @@ impl PreviewKey {
             PreviewKey::UndoTagDelete => {
                 "git update-ref -m <reason> -d refs/tags/<name> <tag-object>"
             }
+            // pull_ops
+            PreviewKey::PrFetchHead => remote!(
+                "fetch --progress -- <remote> refs/pull/<number>/head:refs/heads/pr/<number>"
+            ),
         }
     }
 }
@@ -665,6 +671,8 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
     ("flow_delete", &[PreviewKey::BranchDeleteForce]),
     ("tag_create", &[PreviewKey::TagCreate]),
     ("push_tag", &[PreviewKey::PushTag]),
+    // A pull request's checkout: its remote's branches, or a fork's head as `pr/N`.
+    ("pr_fetch", &[PreviewKey::Fetch, PreviewKey::PrFetchHead]),
     (
         "undo_run",
         &[
@@ -700,7 +708,7 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
 ];
 
 /// Public async methods in `src/write/` that run no working Git command.
-pub const NO_PREVIEW: &[&str] = &["push_target", "file_write", "net_plan"];
+pub const NO_PREVIEW: &[&str] = &["push_target", "file_write", "net_plan", "pr_merge_record"];
 
 #[cfg(test)]
 mod tests {
@@ -762,13 +770,13 @@ mod tests {
     #[test]
     fn templates_hold_every_key_once() {
         let t = templates();
-        assert_eq!(t.len(), 93);
+        assert_eq!(t.len(), 94);
         assert_eq!(
             t.iter()
                 .map(|p| p.key)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            93
+            94
         );
         assert!(t.iter().all(|p| p.template.starts_with("git ")));
     }

@@ -145,8 +145,14 @@ pub fn page_address(repo: &GithubRepo, number: u32) -> String {
     GithubPage::Pull(repo.clone(), number).address()
 }
 
+/// The repository's pull request page on GitHub: `https://github.com/OWNER/REPO/pulls`,
+/// built by the one builder of pages ([`GithubPage`]).
+pub fn list_address(repo: &GithubRepo) -> String {
+    GithubPage::Pulls(repo.clone()).address()
+}
+
 /// `{api}/repos/OWNER/REPO`.
-fn repo_url(e: &Endpoints, repo: &GithubRepo) -> String {
+pub(super) fn repo_url(e: &Endpoints, repo: &GithubRepo) -> String {
     format!(
         "{}/repos/{}/{}",
         e.api,
@@ -156,7 +162,7 @@ fn repo_url(e: &Endpoints, repo: &GithubRepo) -> String {
 }
 
 /// The problem a failed request is.
-fn failure(failure: Failure) -> PullProblem {
+pub(super) fn failure(failure: Failure) -> PullProblem {
     match failure {
         Failure::Moved => PullProblem::Moved,
         _ => PullProblem::Unreachable,
@@ -164,7 +170,7 @@ fn failure(failure: Failure) -> PullProblem {
 }
 
 /// The problem an answer of a status other than success is, without reading its body.
-fn refusal(answer: &Answer) -> PullProblem {
+pub(super) fn refusal(answer: &Answer) -> PullProblem {
     match answer.status {
         401 => PullProblem::SignedOut,
         // A 429 is the limit itself; a 403 is one only with the limit's headers.
@@ -176,7 +182,7 @@ fn refusal(answer: &Answer) -> PullProblem {
 }
 
 /// A number of the shape kept: 1 to [`MAX_NUMBER`], a JSON integer.
-fn number(value: Option<&Value>) -> Option<u32> {
+pub(super) fn number(value: Option<&Value>) -> Option<u32> {
     value
         .and_then(Value::as_u64)
         .filter(|n| (1..=MAX_NUMBER).contains(n))
@@ -196,10 +202,24 @@ pub fn list_open(
     base: Option<&str>,
     listed: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<OpenPull>, PullProblem> {
+    list_open_from(e, t, repo, &repo.owner, head, base, listed)
+}
+
+/// [`list_open`] of a head in another repository: the branch `head` of `head_owner`'s
+/// fork (a pull request from a fork into its parent, `repo`).
+pub fn list_open_from(
+    e: &Endpoints,
+    t: &Secret,
+    repo: &GithubRepo,
+    head_owner: &str,
+    head: &str,
+    base: Option<&str>,
+    listed: &dyn Fn(&str) -> bool,
+) -> Result<Vec<OpenPull>, PullProblem> {
     let mut url = format!(
         "{}/pulls?state=open&head={}&per_page={PER_PAGE}",
         repo_url(e, repo),
-        encode(&format!("{}:{head}", repo.owner))
+        encode(&format!("{head_owner}:{head}"))
     );
     if let Some(base) = base {
         url.push_str(&format!("&base={}", encode(base)));
@@ -1286,6 +1306,17 @@ mod tests {
             page_address(&repo, 999_999_999),
             "https://github.com/octo-cat/my.app_2/pull/999999999"
         );
+        assert_eq!(
+            list_address(&repo),
+            "https://github.com/octo-cat/my.app_2/pulls"
+        );
+        // Both are pages the one opener accepts.
+        for address in [page_address(&repo, 123), list_address(&repo)] {
+            assert!(
+                crate::platform::github::is_github_page(&address),
+                "{address}"
+            );
+        }
     }
 
     #[test]

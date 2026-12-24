@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act } from "@testing-library/react";
 import { vi, type Mock } from "vitest";
-import type { PrRefresh_Serialize } from "../ipc/bindings";
+import type { PrList_Serialize, PrRefresh_Serialize } from "../ipc/bindings";
 
 const source = readFileSync(resolve(__dirname, "../ipc/bindings.ts"), "utf8");
 
@@ -91,6 +91,10 @@ export function resetBindings(): void {
   // core's answer for the repository above (no branch, no active remote): nothing read. A
   // test with a branch and an active remote answers with them itself.
   commands.prRefresh.mockResolvedValue({ account: null, branch: null, remote: null, open: [] } satisfies PrRefresh_Serialize);
+  // Asked for by the pull requests' section once shown for a repository on GitHub: the
+  // core's answer for a repository whose pull requests are not there. A test of the
+  // section answers with a list itself.
+  commands.prList.mockResolvedValue("NotGithub" satisfies PrList_Serialize);
   // Asked for when the new repository, publish or fork dialog opens: no account, no owners.
   commands.githubOwners.mockResolvedValue([]);
   // Asked for when the repository picker opens for a repository with a GitHub remote.

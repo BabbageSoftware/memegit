@@ -18,6 +18,7 @@ use memegit_core::write::flow_ops::FlowSettings;
 use memegit_core::write::patch::LineSelection;
 use memegit_core::write::preview::{NO_PREVIEW, OPERATIONS, PreviewKey, matches};
 use memegit_core::write::progress::Progress;
+use memegit_core::write::pull_ops::PrFetch;
 use memegit_core::write::rebase_interactive::{RebaseAction, RebaseLine, RebasePlan};
 use memegit_core::write::remote_ops::{self, PullMode, PushTo};
 use memegit_core::write::runner::split_display;
@@ -137,6 +138,8 @@ const TESTED: &[PreviewKey] = &[
     PreviewKey::TagCreate,
     PreviewKey::PushTag,
     PreviewKey::UndoTagDelete,
+    // pull_request_fetches_run_their_templates
+    PreviewKey::PrFetchHead,
 ];
 
 thread_local! {
@@ -1059,6 +1062,26 @@ async fn tag_operations_run_their_templates() {
     assert_logged(&oplog, PreviewKey::TagCreate);
     undo_newest(&writer).await.unwrap();
     assert_logged(&oplog, PreviewKey::UndoTagDelete);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pull_request_fetches_run_their_templates() {
+    let never = CancelToken::new();
+    let remote = remote_with_commit();
+    let seed = TestRepo::clone_from(&remote);
+    seed.git(&["push", "-q", "origin", "main:refs/pull/7/head"]);
+    let ours = TestRepo::clone_from(&remote);
+    let (writer, oplog) = ours.writer();
+    writer
+        .pr_fetch(None, "origin", PrFetch::Remote, ignore(), &never)
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::Fetch);
+    writer
+        .pr_fetch(None, "origin", PrFetch::Head(7), ignore(), &never)
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::PrFetchHead);
 }
 
 #[test]

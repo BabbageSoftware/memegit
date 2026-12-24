@@ -161,6 +161,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::pulls::pr_create,
             commands::pulls::pr_refresh,
             commands::pulls::pr_open,
+            commands::pull_panel::pr_list,
+            commands::pull_panel::pr_checkout,
+            commands::pull_panel::pr_merge,
+            commands::pull_panel::pr_open_list,
         ])
         .events(events::all())
         .typ::<memegit_core::CoreError>()

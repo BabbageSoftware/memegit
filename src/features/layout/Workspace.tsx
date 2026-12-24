@@ -574,6 +574,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
             onSwitch={(target) => switchOnDoubleClick(bench, target)}
             priority={priority}
             headings={headings}
+            pulls={{ bench, name }}
           />
         </aside>
         <Resizer label="Resize references" value={left} onChange={setLeft} />

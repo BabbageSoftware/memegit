@@ -13,7 +13,7 @@ use gix::revwalk::graph::Commit;
 use serde::Serialize;
 
 use super::refs::{self, WalkLimits};
-use super::upstream::home_remote_in;
+use super::upstream::{home_remote, home_remote_in};
 use super::{lossy, read_error};
 use crate::github::pulls::GithubRepo;
 use crate::write::github_remote::github_repo_of;
@@ -105,6 +105,35 @@ pub struct PrHead {
 /// is no pull request to create from here. `Err` only when the repository cannot be read.
 pub fn pr_context(repo: &Repo) -> Result<std::result::Result<PrContext, NoPull>> {
     context_of(&repo.gix_for_read()?)
+}
+
+/// The repository pull requests belong to (design, Part 1): the home remote of the
+/// current branch ([`home_remote`]: its upstream's remote, else the active remote), when
+/// that remote's address is a GitHub repository's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullHome {
+    /// The owner and repository on GitHub, from the remote's address.
+    pub repo: GithubRepo,
+    /// The remote, a listed name.
+    pub remote: String,
+}
+
+/// [`PullHome`] of `repo` now; `None` when there is no remote, or its address is not a
+/// GitHub repository's.
+pub fn pull_home(repo: &Repo) -> Result<Option<PullHome>> {
+    let gix = repo.gix_for_read()?;
+    let branch = match crate::repo::head_state(&gix)? {
+        HeadState::Branch(branch) => Some(branch),
+        _ => None,
+    };
+    let Some(remote) = home_remote(repo, branch.as_deref())? else {
+        return Ok(None);
+    };
+    let address = refs::stored_address(gix.config_snapshot().plumbing(), &remote);
+    Ok(address
+        .as_deref()
+        .and_then(github_repo_of)
+        .map(|repo| PullHome { repo, remote }))
 }
 
 /// The small read of `repo` now ([`PrHead`]); refuses as [`pr_context`] does.
@@ -816,6 +845,53 @@ mod tests {
         let long = "é".repeat(300);
         commit(&dir, &long);
         assert_eq!(prepare(&dir).title, "é".repeat(256));
+    }
+
+    #[test]
+    fn pull_requests_belong_to_the_upstreams_remote_else_the_active_one() {
+        let (_root, dir, bare) = fixture();
+        let home = |dir: &Path| pull_home(&Repo::open(dir).unwrap()).unwrap();
+        // No upstream: the active remote (the only one).
+        assert_eq!(
+            home(&dir),
+            Some(PullHome {
+                repo: GithubRepo {
+                    owner: "o".into(),
+                    name: "r".into()
+                },
+                remote: "origin".into()
+            })
+        );
+        // An upstream on another remote: that remote's repository.
+        git(&dir, &["remote", "add", "fork", bare.to_str().unwrap()]);
+        git(&dir, &["fetch", "-q", "fork"]);
+        git(
+            &dir,
+            &["remote", "set-url", "fork", "git@github.com:me/r.git"],
+        );
+        git(&dir, &["branch", "-q", "-u", "fork/main"]);
+        let found = home(&dir).unwrap();
+        assert_eq!(
+            (found.repo.owner.as_str(), found.remote.as_str()),
+            ("me", "fork")
+        );
+        // Its address not GitHub's: none, not the active remote's.
+        git(
+            &dir,
+            &["remote", "set-url", "fork", "https://example.com/me/r"],
+        );
+        assert_eq!(home(&dir), None);
+        // A detached HEAD: the active remote.
+        git(&dir, &["switch", "-q", "--detach"]);
+        assert_eq!(home(&dir).unwrap().remote, "origin");
+        // An upstream whose remote is gone counts as none: the active remote.
+        git(&dir, &["switch", "-q", "main"]);
+        git(&dir, &["config", "branch.main.remote", "gone"]);
+        assert_eq!(home(&dir).unwrap().remote, "origin");
+        // No remote at all.
+        git(&dir, &["remote", "remove", "origin"]);
+        git(&dir, &["remote", "remove", "fork"]);
+        assert_eq!(home(&dir), None);
     }
 
     #[test]

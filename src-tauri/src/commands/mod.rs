@@ -8,6 +8,7 @@ pub mod history;
 pub mod index;
 pub mod misc;
 pub mod priority;
+pub mod pull_panel;
 pub mod pulls;
 pub mod read;
 pub mod remote;

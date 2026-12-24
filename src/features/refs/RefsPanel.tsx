@@ -83,10 +83,30 @@ import { commands, type RepoId, type Refs_Serialize } from "../../ipc/bindings";
 import { addDropSurface, useDrag, watchPress, type DropAt } from "../drag/drag";
 import { BAR_FIELD, BAR_FIELD_CLASS, FIRST_BAR } from "../layout/bars";
 import { HostIcon } from "../icons/HostIcon";
-import { ChevronDownIcon, ChevronRightIcon, HomeIcon, LocalIcon, PlusIcon, RemoteIcon, StashesIcon, TagIcon, WorktreeIcon } from "../icons/icons";
+import { ChevronDownIcon, ChevronRightIcon, HomeIcon, LocalIcon, PlusIcon, PullRequestIcon, RemoteIcon, StashesIcon, TagIcon, WorktreeIcon } from "../icons/icons";
 import { oneLine, visibleText } from "../oplog/text";
 import { hostOf, serverName } from "../remotes/host";
 import { byPriority, ranked } from "../priority/priority";
+import { openCreatePull } from "../pulls/entry";
+import { followHome, startList, useHeldList, type ListShown } from "../pulls/listStore";
+import {
+  checkOut,
+  CONNECT_LINE,
+  DRAFT_CHIP,
+  FilterControl,
+  MORE_LINE,
+  numberOf,
+  openList,
+  pullKept,
+  pullsCount,
+  pullsHome,
+  PullsLayer,
+  pullTip,
+  StateMark,
+  type PullsHost,
+  type PullsOverlay,
+} from "../pulls/PullsSection";
+import { CREATE_ENTRY } from "../pulls/pullText";
 import { checkedOutAt, worktreeTarget } from "../worktrees/worktrees";
 import { forgetFolds, foldsOf, toggleFold, useFolds } from "./folds";
 import type { RefTarget } from "./RefMenu";
@@ -100,7 +120,9 @@ const OVERSCAN = 12;
 /** Assumed view height until the panel has been measured. */
 const DEFAULT_VIEW = 800;
 
-const SECTIONS = ["Local", "Remote", "Tags", "Stashes", "Worktrees"] as const;
+/** The pull requests' section (`PULL REQUESTS`): shown only for a repository on GitHub. */
+const PULLS = "Pull requests";
+const SECTIONS = ["Local", "Remote", PULLS, "Tags", "Stashes", "Worktrees"] as const;
 export type SectionName = (typeof SECTIONS)[number];
 
 /**
@@ -115,6 +137,7 @@ export type SectionHeading = {
 const ICONS: Record<SectionName, (props: { className?: string }) => ReactNode> = {
   Local: LocalIcon,
   Remote: RemoteIcon,
+  [PULLS]: PullRequestIcon,
   Tags: TagIcon,
   Stashes: StashesIcon,
   Worktrees: WorktreeIcon,
@@ -166,11 +189,15 @@ const slotClass = (current: boolean) => `w-4 shrink-0 text-right text-xs tabular
 /** A section as laid out: its heading's line, whether it is open, and how many lines it has. */
 type Placed = { name: SectionName; top: number; open: boolean; count: number };
 
-/** Where each section is, in order, and the lines in all: each heading takes a line, an open section its lines too. */
-function layout(sections: Record<SectionName, Line[]> | null, folded: ReadonlySet<SectionName>): { placed: Placed[]; total: number } {
+/**
+ * Where each section is, in order, and the lines in all: each heading takes a line, an open
+ * section its lines too; a section in `absent` takes none (not even its heading).
+ */
+function layout(sections: Record<SectionName, Line[]> | null, folded: ReadonlySet<SectionName>, absent: ReadonlySet<SectionName>): { placed: Placed[]; total: number } {
   let at = 0;
   const placed: Placed[] = [];
   for (const name of SECTIONS) {
+    if (absent.has(name)) continue;
     const count = sections?.[name].length ?? 0;
     const open = !folded.has(name);
     placed.push({ name, top: at, open, count });
@@ -225,10 +252,12 @@ type Props = {
   priority?: readonly string[];
   /** A section's heading's control and menu; a section not named has neither. */
   headings?: Partial<Record<SectionName, SectionHeading>>;
+  /** What the pull requests' section acts with; without it the section is never shown. */
+  pulls?: PullsHost;
   ref?: Ref<RefsHandle>;
 };
 
-export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote, onAddWorktree, onSwitch, priority = NO_PRIORITY, headings, ref }: Props) {
+export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote, onAddWorktree, onSwitch, priority = NO_PRIORITY, headings, pulls, ref }: Props) {
   const [refs, setRefs] = useState<Refs_Serialize | null>(null);
   const latest = useRef(0);
   const report = useRef(onError);
@@ -329,8 +358,39 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
     () => (kept ? lines(kept, numbers, filtered ? foldsFiltered : folds, filtered, acts, hasMenu, hasSwitch) : null),
     [kept, numbers, filtered, foldsFiltered, folds, hasMenu, hasSwitch],
   );
-  const sections = built?.sections ?? null;
-  const { placed, total } = layout(sections, folded);
+  // The pull requests' section: where its list lives, and whether it is shown at all.
+  const held = useHeldList(repoId);
+  const home = pulls ? pullsHome(refs) : null;
+  const pullsShown = home !== null && held.shown.kind !== "hidden";
+  const [overlay, setOverlay] = useState<PullsOverlay | null>(null);
+  const pullActs = useRef<PullActs>(null!);
+  pullActs.current = {
+    onJump,
+    open: (o) => setOverlay(o),
+    checkOut: (n) => pulls && checkOut(pulls.bench, n),
+    connect: () => pulls?.bench.openDialog({ kind: "GithubConnect" }),
+    more: () => openList(repoId),
+  };
+  const pullItems = useMemo(() => pullLines(held.shown, text, pullActs), [held.shown, text]);
+  const sections = useMemo(() => (built ? { ...built.sections, [PULLS]: pullItems } : null), [built, pullItems]);
+  const absent = pullsShown ? NO_SECTIONS : WITHOUT_PULLS;
+  const { placed, total } = layout(sections, folded, absent);
+  const pullsOpen = pullsShown && !folded.has(PULLS);
+  // The section's home is told before it asks: a new home asks again, the first does not.
+  const hasPulls = pulls !== undefined;
+  const known = refs !== null;
+  useEffect(() => {
+    if (hasPulls && known) followHome(repoId, home);
+  }, [repoId, home, hasPulls, known]);
+  // Shown for the first time, unfolded, in a repository on GitHub: the list is asked for.
+  useEffect(() => {
+    if (pullsOpen) startList(repoId);
+  }, [repoId, pullsOpen]);
+  // A menu or the merge dialog of the section goes with the repository, and with the section.
+  useEffect(() => () => setOverlay(null), [repoId]);
+  useEffect(() => {
+    if (!pullsShown) setOverlay(null);
+  }, [pullsShown]);
   // A remembered fold whose folder (or remote) is gone is forgotten, once per references read.
   useEffect(() => {
     if (ordered && foldsOf(repoId).size > 0) forgetFolds(repoId, stillThere(ordered, numbers, foldsOf(repoId)));
@@ -372,14 +432,24 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
     // A remote's own line is a line of the section (`layout` places it), but not a remote
     // branch: the heading's count stays the branches'. Under LOCAL a folder's line is not a
     // branch either: the count stays HEAD's own line and the branches.
-    const count = name === "Remote" ? (kept?.remotes.length ?? 0) : name === "Local" && built ? built.heads + kept!.locals.length : items.length;
+    const count =
+      name === "Remote" ? (kept?.remotes.length ?? 0)
+      : name === "Local" && built ? built.heads + kept!.locals.length
+      : name === PULLS ? pullsCount(held.shown)
+      : items.length;
     const end = top + 1 + (open ? items.length : 0);
     if (!sections || end <= first || top >= last) continue;
     const shown: ReactNode[] = [];
     if (top >= first) {
       const Icon = ICONS[name];
       const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
-      const heading = headings?.[name];
+      const heading: SectionHeading | undefined =
+        name === PULLS ?
+          {
+            control: <FilterControl filter={held.filter} onOpen={(x, y) => setOverlay({ kind: "Filter", x, y })} />,
+            onMenu: (x, y) => setOverlay({ kind: "Heading", x, y }),
+          }
+        : headings?.[name];
       const headingMenu = heading?.onMenu;
       // The fold button spans the row; the plus sits over the column before the count (a
       // heading's control, when it has one, over a column of its own between them), as a
@@ -430,6 +500,16 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
               <PlusIcon className="size-3.5" />
             </button>
           )}
+          {name === PULLS && pulls && (
+            <button
+              aria-label={CREATE_ENTRY}
+              title={CREATE_ENTRY}
+              className="col-start-2 row-start-1 flex items-center px-1.5 text-fg-muted hover:text-fg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+              onClick={() => openCreatePull(pulls.bench)}
+            >
+              <PlusIcon className="size-3.5" />
+            </button>
+          )}
           {name === "Worktrees" && onAddWorktree && (
             <button
               aria-label="New worktree…"
@@ -471,7 +551,7 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
     );
   }
 
-  const nothing = text !== "" && !!sections && SECTIONS.every((name) => sections[name].length === 0);
+  const nothing = text !== "" && !!sections && SECTIONS.every((name) => sections[name].length === 0 || absent.has(name));
   return (
     <div className="flex h-full flex-col">
       <div style={{ height: FIRST_BAR }} className="flex shrink-0 items-center border-b border-line bg-surface px-2">
@@ -503,6 +583,14 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
         </div>
         {nothing && <p className="px-3 py-2 text-fg-muted">No reference matches.</p>}
       </nav>
+      {pulls && pullsShown && (
+        <PullsLayer
+          host={pulls}
+          overlay={overlay}
+          onClose={(o) => setOverlay((now) => (now === o ? null : now))}
+          onMerge={(o) => setOverlay(o)}
+        />
+      )}
       {/* Always in the document, so a change of its text is said; empty while something is kept. */}
       <span aria-live="polite" className="sr-only">
         {nothing ? "No reference matches." : ""}
@@ -696,6 +784,8 @@ function lines(
     sections: {
       Local: local,
       Remote: remoteLines(refs, folded, flat, onJump, press, menu, switchTo, fold),
+      // Drawn from the pull requests' own list, not from the references (`pullLines`).
+      [PULLS]: [],
       Tags: refs.tags.map((t) => ({
         draw: () => (
           <Item
@@ -850,6 +940,70 @@ function remoteLines(
     }
   }
   for (const r of stray) out.push(branchLine(r, false, 0, r.name));
+  return out;
+}
+
+/** What the pull requests' lines hand on, read when they are used: the newest handlers. */
+type PullActs = {
+  onJump: (oid: string) => void;
+  open: (o: PullsOverlay) => void;
+  checkOut: (n: number) => void;
+  connect: () => void;
+  more: () => void;
+};
+
+const NO_SECTIONS: ReadonlySet<SectionName> = new Set();
+const WITHOUT_PULLS: ReadonlySet<SectionName> = new Set([PULLS]);
+
+/**
+ * The pull requests' lines, each drawn on demand: the one `Connect to GitHub to see pull
+ * requests` line when not connected; else a line per pull request (kept by the filter's
+ * `text`, when it has any), and `More on GitHub…` last when GitHub has more. A line's click
+ * selects its head commit (the panel's jump, which does nothing for a commit the graph does
+ * not have), its double-click checks it out; its menu is the section's. Nothing here calls
+ * the core.
+ */
+function pullLines(shown: ListShown, text: string, acts: { current: PullActs }): Line[] {
+  if (shown.kind === "connect") {
+    return [
+      {
+        draw: () => (
+          <Item onClick={() => acts.current.connect()}>
+            <span className="truncate text-accent">{CONNECT_LINE}</span>
+          </Item>
+        ),
+      },
+    ];
+  }
+  if (shown.kind !== "listed") return [];
+  const { items, more, methods } = shown.list;
+  const out: Line[] = (text === "" ? items : items.filter((i) => pullKept(i, text))).map((item) => ({
+    draw: () => (
+      <Item
+        onClick={() => acts.current.onJump(item.head_oid)}
+        onDoubleClick={() => acts.current.checkOut(item.number)}
+        onMenu={(x, y) => acts.current.open({ kind: "Line", item, methods, x, y })}
+        menuLabel={`Actions for ${numberOf(item.number)}`}
+        title={pullTip(item)}
+      >
+        {/* The spaces between the parts are not drawn (a flex line drops them) but keep the spoken name's words apart. */}
+        <StateMark state={item.state} />{" "}
+        <span className="shrink-0 text-fg-muted tabular-nums">{numberOf(item.number)}</span>{" "}
+        <span className="min-w-0 flex-1 truncate">{oneLine(item.title)}</span>
+        {item.author !== null && <> <span className="max-w-[40%] shrink-0 truncate text-xs text-fg-muted">{oneLine(item.author)}</span></>}
+        {item.draft && <> <Chip text={DRAFT_CHIP} current={false} /></>}
+      </Item>
+    ),
+  }));
+  if (more) {
+    out.push({
+      draw: () => (
+        <Item onClick={() => acts.current.more()}>
+          <span className="truncate text-accent">{MORE_LINE}</span>
+        </Item>
+      ),
+    });
+  }
   return out;
 }
 
