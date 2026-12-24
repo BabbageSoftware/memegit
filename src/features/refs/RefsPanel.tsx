@@ -533,8 +533,9 @@ function lines(
 }
 
 /**
- * Each configured remote's line, its server's icon first (`HostIcon`, from its address), in the order given, followed by its branches (a branch
- * belongs to the longest remote name it starts with, followed by `/`), in name order; then
+ * Each configured remote's line, its server's icon first (`HostIcon`, from its address), in
+ * the order given, followed by its branches (a branch belongs to the longest remote name it
+ * starts with, followed by `/`), in name order; then
  * the branches of no configured remote. A remote's line says `active` on the active remote
  * and `no branches yet` when none of its branches is listed (with a filter too: a remote
  * kept by its name keeps all its branches).
