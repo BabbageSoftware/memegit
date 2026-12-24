@@ -1310,6 +1310,13 @@ mod tests {
             list_address(&repo),
             "https://github.com/octo-cat/my.app_2/pulls"
         );
+        // Both are pages the one opener accepts.
+        for address in [page_address(&repo, 123), list_address(&repo)] {
+            assert!(
+                crate::platform::github::is_github_page(&address),
+                "{address}"
+            );
+        }
     }
 
     #[test]
