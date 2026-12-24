@@ -48,6 +48,11 @@ You need:
 - [ ] `Save and mark resolved` looks like a plain button while blocks are left.
 - [ ] Press `↓`. The cursor goes to the first block's `<<<<<<<` line. Press F7: the second
       block. Press Shift+F7: the first again. Press `↑` on the first: the third (it wraps).
+- [ ] Below the third block's `>>>>>>> feature/login` line, type a new line `>>>>>>> quoted`.
+      The third block loses its line of actions (it now reads two ways), the bar reads
+      `2 of 3 conflicts left` and then `Some conflict markers cannot be read as blocks.
+      Resolve them by hand.` Press Cmd+Z until the line is gone: the block and its actions
+      are back and the sentence goes.
 - [ ] On the first block press `Take current branch`. Only that block becomes `TWO-current`;
       the lines around it are unchanged. The bar reads `2 of 3 conflicts left` and
       `unsaved edits`.

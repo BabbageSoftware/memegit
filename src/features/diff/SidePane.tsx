@@ -13,11 +13,11 @@
  * side's text stays as it is. A part edited by hand in the result is not found, so it
  * has no mark here.
  */
-import { EditorState, RangeSetBuilder, StateEffect, StateField, Text } from "@codemirror/state";
+import { EditorState, RangeSetBuilder, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, highlightSpecialChars, lineNumbers, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import { useEffect, useMemo, useRef } from "react";
 import type { ConflictSides } from "../../ipc/bindings";
-import { actionLabel, type Block, type Located, locateBlocks, splitText } from "../conflicts/blocks";
+import { actionLabel, type Block, type Located, locateBlocks } from "../conflicts/blocks";
 
 export type SidePaneProps = {
   /** The side's text. */
@@ -28,6 +28,8 @@ export type SidePaneProps = {
   /** The result's blocks, and its lines they were found in. */
   blocks: readonly Block[];
   lines: () => readonly string[];
+  /** Changes when the result's text changed since: the marks are worked out again. */
+  revision: number;
   /** The button beside a block: `Take ▸` on the left, `◂ Take` on the right. */
   take: string;
   onTake: (index: number) => void;
@@ -42,13 +44,14 @@ export type SidePanesProps = {
   labels: { ours: string; theirs: string };
   blocks: readonly Block[];
   lines: () => readonly string[];
+  revision: number;
   onTake: (index: number, side: "ours" | "theirs") => void;
   onChoose: (index: number, side: "ours" | "theirs") => void;
   chosen: SidePaneProps["chosen"];
 };
 
 /** Both upper panes, side by side, each under its side's name. */
-export function SidePanes({ sides, labels, blocks, lines, onTake, onChoose, chosen }: SidePanesProps) {
+export function SidePanes({ sides, labels, blocks, lines, revision, onTake, onChoose, chosen }: SidePanesProps) {
   const pane = (side: "ours" | "theirs") => {
     const note = (text: string) => <p className="px-3 py-1 text-xs text-fg-muted">{text}</p>;
     if (sides === null) return note(`Reading ${labels[side]}…`);
@@ -63,6 +66,7 @@ export function SidePanes({ sides, labels, blocks, lines, onTake, onChoose, chos
         labels={labels}
         blocks={blocks}
         lines={lines}
+        revision={revision}
         take={side === "ours" ? "Take ▸" : "◂ Take"}
         onTake={(index) => onTake(index, side)}
         onChoose={(index) => onChoose(index, side)}
@@ -73,7 +77,7 @@ export function SidePanes({ sides, labels, blocks, lines, onTake, onChoose, chos
   return (
     <div className="flex h-full min-h-0">
       {(["ours", "theirs"] as const).map((side) => (
-        <section key={side} aria-label={labels[side]} className={`flex min-w-0 flex-1 flex-col ${side === "theirs" ? "border-l border-line" : ""}`}>
+        <section key={side} aria-label={labels[side]} className={`flex min-w-0 flex-1 flex-col ${side === "ours" ? "border-r border-line" : ""}`}>
           <h3 className="shrink-0 border-b border-line px-3 py-px text-xs font-medium text-fg-muted">{labels[side]}</h3>
           <div className="min-h-0 flex-1">{pane(side)}</div>
         </section>
@@ -91,7 +95,7 @@ const marksField = StateField.define<Marks>({
   update: (marks, tr) => tr.effects.reduce((m, e) => (e.is(setMarks) ? e.value : m), marks),
 });
 
-export default function SidePane({ text, side, labels, blocks, lines, take, onTake, onChoose, chosen }: SidePaneProps) {
+export default function SidePane({ text, side, labels, blocks, lines, revision, take, onTake, onChoose, chosen }: SidePaneProps) {
   const label = labels[side];
   // What the button does, for its accessible name: `Take current branch`.
   const takeName = actionLabel(side, labels);
@@ -99,9 +103,10 @@ export default function SidePane({ text, side, labels, blocks, lines, take, onTa
   const view = useRef<EditorView | null>(null);
   const actions = useRef({ onTake, onChoose });
   actions.current = { onTake, onChoose };
-  const sideLines = useMemo(() => splitText(text).lines, [text]);
-  // `lines` reads the result as it is now; the blocks are what changed.
-  const located = useMemo(() => locateBlocks(sideLines, lines(), blocks, side), [sideLines, blocks, side]);
+  // Split as CodeMirror splits it, so no line handed to the view holds a line break.
+  const sideLines = useMemo(() => text.split(/\r\n?|\n/), [text]);
+  // `lines` reads the result as it is now; the blocks or the revision say it changed.
+  const located = useMemo(() => locateBlocks(sideLines, lines(), blocks, side), [sideLines, blocks, side, revision]);
   const locatedNow = useRef(located);
   locatedNow.current = located;
 
@@ -109,7 +114,7 @@ export default function SidePane({ text, side, labels, blocks, lines, take, onTa
     const v = new EditorView({
       parent: host.current!,
       state: EditorState.create({
-        doc: Text.of(sideLines),
+        doc: text,
         extensions: [
           EditorState.readOnly.of(true),
           // Editable only so the cursor can move by keyboard; read-only keeps the text.
@@ -135,7 +140,7 @@ export default function SidePane({ text, side, labels, blocks, lines, take, onTa
       view.current = null;
       v.destroy();
     };
-  }, [sideLines, label]);
+  }, [text, label]);
 
   useEffect(() => {
     view.current?.dispatch({ effects: setMarks.of({ located, take, takeName }) });

@@ -21,6 +21,7 @@ function show(result = RESULT) {
       labels={sideLabels("Merge")}
       blocks={parseBlocks(lines)}
       lines={() => lines}
+      revision={0}
       take="Take ▸"
       onTake={onTake}
       onChoose={onChoose}
@@ -61,4 +62,15 @@ test("a block resolved in the result leaves the pane; one edited by hand is not 
   const edited = "one\n<<<<<<< HEAD\nmine, edited\n=======\nyours\n>>>>>>> b\nend\n";
   const { queryAllByRole } = show(edited);
   expect(queryAllByRole("button", { name: /Take current branch/ })).toHaveLength(0);
+});
+
+test("a side with mixed line endings is handed to the view with no line break inside a line", () => {
+  const lines = ["x"];
+  const { container } = render(
+    <SidePane text={"a\r\nb\nc\rd\n"} side="ours" labels={sideLabels("Merge")} blocks={[]} lines={() => lines} revision={0} take="Take ▸" onTake={() => {}} onChoose={() => {}} chosen={null} />,
+  );
+  const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+  const shown = view.state.doc.toJSON();
+  expect(shown).toEqual(["a", "b", "c", "d", ""]);
+  for (const line of shown) expect(line).not.toMatch(/[\r\n]/);
 });

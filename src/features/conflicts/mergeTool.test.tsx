@@ -2,7 +2,7 @@
 // the question over unsaved edits, `Waiting for TOOL…` with `Stop`, and the re-read after.
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, expect, test, vi } from "vitest";
 
 const commands = vi.hoisted(() => ({
   stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
@@ -76,6 +76,10 @@ import { clearNotices, Notices } from "../oplog/Notice";
 import { ConflictEditor } from "./ConflictEditor";
 import { resetConflictView } from "./conflictView";
 import { clearDrafts } from "./drafts";
+import { loadEditor } from "../diff/editorChunk";
+
+// The editor's code (its chunk) is loaded once, before the first editor opens.
+beforeAll(() => loadEditor());
 
 const TEXT = "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> feat\n";
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));

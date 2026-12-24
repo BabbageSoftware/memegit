@@ -16,6 +16,9 @@ vi.mock("./DiffEditor", () => ({
   ),
 }));
 
+// The editor's chunk holds the conflict editor's workbench too; it plays no part here.
+vi.mock("../conflicts/ConflictWorkbench", () => ({ ConflictWorkbench: () => null, ViewSwitch: () => null }));
+
 import { fireEvent } from "@testing-library/react";
 import { DiffView } from "./DiffView";
 
