@@ -527,3 +527,25 @@ test("an answer for another repository never shows in this one's section", async
   expect(within(section()).queryByRole("button", { name: /^ready #2 / })).toBeNull();
   expect(heldList(ID).shown.kind).toBe("listed");
 });
+
+test("Fetch (every remote) asks once when it ends, however many remotes it fetched", async () => {
+  const { fetchRepo } = await import("../remotes/ops");
+  startAutoFetch(() => {});
+  renderPanel();
+  await settle();
+  let finish = () => {};
+  commands.fetchAll.mockImplementation(() => new Promise((r) => (finish = () => r(null))));
+  let ran: Promise<unknown> = Promise.resolve();
+  act(() => void (ran = fetchRepo(ID, "repo")));
+  await settle();
+  // The core's status of the run, told before it ends: not a second refresh.
+  await emit("fetchStatusChanged", { id: ID, status: { failing: false, last_fetched_ms: 1 } });
+  await settle();
+  expect(commands.prList).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    finish();
+    await ran;
+  });
+  await settle();
+  expect(commands.prList).toHaveBeenCalledTimes(2);
+});

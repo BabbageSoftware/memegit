@@ -214,7 +214,19 @@ test("disabled with the design's reasons: no branch, no GitHub remote, a write r
   expect(prOf(paletteActions(null, workspace()))[0].disabled).toBe(text.CHECK_OUT_FIRST);
   refsNow = refsOf({ remote_addresses: [{ name: "origin", address: "git@gitlab.com:o/r.git", separate_push: false, holds_secret: false }] });
   expect(prOf(refMenuEntries(bench, local("main", true), null))[0].disabled).toBe(text.NOT_GITHUB);
+  // The branch's remote is its upstream's, the active remote only without one.
   refsNow = refsOf({ active_remote: null });
+  expect(prOf(refMenuEntries(bench, local("main", true), null))[0].disabled).toBeNull();
+  refsNow = refsOf({ head: { Branch: "develop" }, active_remote: null });
+  expect(prOf(refMenuEntries(bench, local("develop", true), null))[0].disabled).toBe(text.NOT_GITHUB);
+  refsNow = refsOf({
+    remote_addresses: [
+      { name: "fork", address: "git@github.com:me/r.git", separate_push: false, holds_secret: false },
+      { name: "origin", address: "git@gitlab.com:o/r.git", separate_push: false, holds_secret: false },
+    ],
+    active_remote: "fork",
+  });
+  // main's upstream is on origin, not on GitHub, though the active remote is.
   expect(prOf(refMenuEntries(bench, local("main", true), null))[0].disabled).toBe(text.NOT_GITHUB);
   refsNow = refsOf();
   let release = () => {};

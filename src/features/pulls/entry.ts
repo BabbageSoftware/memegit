@@ -6,8 +6,9 @@
  *
  * Building an entry costs nothing: no command, no request. Its disabled reasons come from
  * what the interface already holds: the references (`Check out a branch first.` when HEAD
- * is on no branch with commits; `The active remote is not a GitHub repository.` when there
- * is no active remote or its address is not on `github.com`) and the write gate. How the
+ * is on no branch with commits; `This branch's remote is not a GitHub repository.` when there
+ * is no such remote (its upstream's, else the active remote) or its address is not on
+ * `github.com`) and the write gate. How the
  * account stands is what the pull requests store last heard from the core (`accountStanding`,
  * told with each chip refresh): `Sign in to GitHub to create pull requests…` with no
  * account, `Connect GitHub again to create pull requests…` with one that lacks the
@@ -28,6 +29,7 @@ import { headName, type Workbench } from "../refs/actions";
 import type { RefTarget } from "../refs/RefMenu";
 import { remoteOf } from "../refs/remoteOf";
 import { hostOf } from "../remotes/host";
+import { homeRemote, tracked } from "../remotes/upstream";
 import { CHECK_OUT_FIRST, CONNECT_AGAIN_ENTRY, CREATE_ENTRY, createFromInto, NOT_GITHUB, SIGN_IN_ENTRY } from "./pullText";
 import { accountSaid, accountStanding } from "./store";
 
@@ -68,8 +70,9 @@ export function counterpart(refs: Refs_Serialize, branch: string): string | null
 function refsReason(refs: Refs_Serialize | null): string | null {
   if (refs === null) return null;
   if (currentBranch(refs) === null) return CHECK_OUT_FIRST;
-  const active = refs.active_remote ?? null;
-  const address = active === null ? null : refs.remote_addresses?.find((a) => a.name === active)?.address;
+  // The branch's remote: its upstream's, else the active remote (as the core and the chips read it).
+  const home = homeRemote(refs, tracked(refs)?.upstream ?? null);
+  const address = home === null ? null : refs.remote_addresses?.find((a) => a.name === home)?.address;
   return hostOf(address).kind === "github" ? null : NOT_GITHUB;
 }
 

@@ -213,7 +213,7 @@ test("reference menus, idle", () => {
           "danger": false,
           "disabled": true,
           "text": "Create pull request…",
-          "title": "The active remote is not a GitHub repository.",
+          "title": "This branch's remote is not a GitHub repository.",
         },
         {
           "danger": false,
@@ -417,7 +417,7 @@ test("reference menus, idle", () => {
           "danger": false,
           "disabled": true,
           "text": "Create pull request from main into topic…",
-          "title": "The active remote is not a GitHub repository.",
+          "title": "This branch's remote is not a GitHub repository.",
         },
         {
           "danger": true,
@@ -553,7 +553,7 @@ test("reference menus, while a write runs", async () => {
           "danger": false,
           "disabled": true,
           "text": "Create pull request…",
-          "title": "The active remote is not a GitHub repository.",
+          "title": "This branch's remote is not a GitHub repository.",
         },
         {
           "danger": false,
@@ -757,7 +757,7 @@ test("reference menus, while a write runs", async () => {
           "danger": false,
           "disabled": true,
           "text": "Create pull request from main into topic…",
-          "title": "The active remote is not a GitHub repository.",
+          "title": "This branch's remote is not a GitHub repository.",
         },
         {
           "danger": true,
