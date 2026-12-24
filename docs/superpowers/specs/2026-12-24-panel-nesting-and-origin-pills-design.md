@@ -1,6 +1,6 @@
 # The left panel nests, the working row steps aside, and the graph shows where the remote is
 
-Date: 2026-12-24. Status: for the owner's review; nothing is built.
+Date: 2026-12-24. Status: approved by the owner on 2026-12-24; plan: `docs/superpowers/plans/2026-12-24-panel-nesting-and-origin-pills.md`.
 
 ## Why
 
