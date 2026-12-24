@@ -45,6 +45,8 @@ import { write, type Workbench } from "../refs/actions";
 import { ACTIONS, actionBlock, blocker, initialLines, lineInfo, messageOf, move, moveTo, NOT_ALL_ON_BRANCH, presetFits, presetLines, reducePlan, resultText, setAction, setMessage, toPlan, typed, utf8Note, warningText, type Line, type RebasePreset } from "./plan";
 
 export const UNCOMMITTED = "Commit or stash your changes first.";
+/** Escape's question with a typed message, when an error left the rebase Git began in progress. */
+const LEFT_IN_PROGRESS = "The rebase Git began stays in progress: continue or abort it in the conflict banner. The messages you typed here are lost.";
 /** Shown when the rebase was cancelled while it ran. */
 export const CANCELLED = "The rebase was cancelled. If Git had begun it, the conflict banner shows it in progress: continue or abort it there.";
 export const SAVED_AS_UTF8 = "Git saves this message as UTF-8 when it rewrites the commit.";
@@ -142,7 +144,8 @@ export function RebaseDialog({ bench, from, ontoName, preset, onClose }: Props) 
     if (!typed(lines)) return onClose();
     void confirm({
       title: "Discard the messages you typed?",
-      body: "The rebase is cancelled and the messages you typed are lost.",
+      // An error can leave the rebase Git began in progress: it is not cancelled then.
+      body: status?.in_progress === "Rebase" ? LEFT_IN_PROGRESS : "The rebase is cancelled and the messages you typed are lost.",
       action: "Discard",
       danger: true,
     }).then((yes) => yes && onClose());

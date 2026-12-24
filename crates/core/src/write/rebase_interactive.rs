@@ -233,8 +233,9 @@ impl RepoWriter {
                 ),
             ];
             let outcome = run_may_stop(turn, cmd).await;
-            // Kept before the failure is told: what stopped is read from the kept folder.
+            // Kept, and the stop recorded, before the failure is told from that record.
             keep_or_remove(&git_dir);
+            record_stop(turn).await;
             told(turn, outcome).await
         })
         .await
@@ -567,6 +568,7 @@ pub(crate) fn finishing(repo: &Repo, kind: OpKind, goes: bool, cmd: &mut GitCmd)
     cmd.config = steering_config();
     cmd.hide_subjects = true;
     finish.steered = true;
+    finish.done_before = std::fs::read(&done).ok();
     cmd.extra_env = vec![
         ("GIT_EDITOR".into(), message_editor()),
         (MESSAGES_VAR.into(), kept_text),
@@ -677,6 +679,9 @@ pub(crate) struct Finishing {
     todo: Option<TodoBefore>,
     /// The run is steered by the app: its failure is told in the app's words.
     steered: bool,
+    /// Git's list of done lines before the run: a run that left it as it was made no new
+    /// stop, and the stop's record stays.
+    done_before: Option<Vec<u8>>,
 }
 
 /// Git's todo list (`path`) as it was (`before`) and as written (`written`).
@@ -698,15 +703,22 @@ impl Finishing {
 
     /// After the command run in `turn`, with its `outcome`: when Git carried it out (done,
     /// or stopped again) the dropped lines stay; otherwise the todo list goes back to how
-    /// it was, unless Git has changed it since. A failure of a run the app steers is told
-    /// in the app's words ([`told`]).
+    /// it was, unless Git has changed it since. A run the app steers that stopped anew (Git's
+    /// list of done lines changed) has its stop recorded ([`record_stop`]); its failure is
+    /// told in the app's words ([`told`]).
     pub(crate) async fn ended(
         mut self,
         turn: &WriteTurn<'_>,
         outcome: Result<OpOutcome>,
     ) -> Result<OpOutcome> {
         self.settle(outcome.is_ok());
+        // The message written for this run only is not the stopped line's own.
+        drop(self.message.take());
         if self.steered {
+            let done = turn.repo().git_dir().join("rebase-merge/done");
+            if std::fs::read(done).ok() != self.done_before {
+                record_stop(turn).await;
+            }
             told(turn, outcome).await
         } else {
             outcome
@@ -746,7 +758,7 @@ async fn told(turn: &WriteTurn<'_>, outcome: Result<OpOutcome>) -> Result<OpOutc
     }
     let after = match read_status(turn).await {
         Ok(s) if s.in_progress.is_some() && !s.conflicted.is_empty() => After::Conflicted,
-        Ok(s) if s.in_progress.is_some() && stop(turn.repo().git_dir()) == Stop::MessageRefused => {
+        Ok(s) if s.in_progress.is_some() && stop(turn.repo()) == Stop::MessageRefused => {
             After::MessageRefused
         }
         Ok(s) if s.in_progress.is_some() => After::Stopped,
@@ -790,44 +802,130 @@ impl TodoBefore {
     }
 }
 
-/// What the commit a rebase the app started stopped at is, read from Git's own files.
+/// What the commit a rebase the app started stopped at is, as the app recorded it when the
+/// stop happened ([`record_stop`]) and HEAD still is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stop {
-    /// Git stopped before making the commit (a conflict): `MERGE_MSG` is there, which a
-    /// commit (Git's or one made by hand) removes, and no commit waits to be amended. At
-    /// Continue, Git makes it only from what is staged; with nothing staged it goes.
+    /// A conflict stop, and HEAD is where the stop left it: Git has not made the stopped
+    /// commit (a reset or a stash at the stop changes nothing of this). At Continue, Git
+    /// makes it only from what is staged; with nothing staged it goes.
     Unmade,
-    /// Git made the commit, but a hook or signing refused the amend that gives it the
-    /// typed message: the line is a `reword`, `rebase-merge/amend` names HEAD, and the
-    /// app's message for it is there. Git's own Continue would go on without it.
+    /// Git made the stopped commit, but a hook or signing refused the amend that gives it
+    /// its typed or joined message, and HEAD is still that commit. Git's own Continue
+    /// would go on without the message.
     MessageRefused,
-    /// Anything else: the commit was made since (by hand, say), the stop is of another
-    /// kind, or the rebase is not one the app started.
+    /// Anything else: HEAD moved since the stop (a commit by hand, say), a stop of another
+    /// kind, no record (the app was killed during the run), a record of another line, or a
+    /// rebase the app did not start.
     Other,
 }
 
-/// The [`Stop`] of the rebase in `git_dir`.
-pub(crate) fn stop(git_dir: &Path) -> Stop {
-    let rebase = git_dir.join("rebase-merge");
-    if !rebase.join(KEPT).is_dir() {
-        return Stop::Other;
-    }
-    let Some((command, id)) = current_line(&rebase.join("done")) else {
+/// The file in the app's folder that records the stop: `<kind> <line id> <HEAD id>`.
+const STOP_RECORD: &str = "stop";
+
+/// The [`Stop`] of the rebase in progress in `repo`.
+pub(crate) fn stop(repo: &Repo) -> Stop {
+    let rebase = repo.git_dir().join("rebase-merge");
+    let Ok(text) = std::fs::read_to_string(rebase.join(KEPT).join(STOP_RECORD)) else {
         return Stop::Other;
     };
-    let amend = std::fs::read_to_string(rebase.join("amend")).ok();
-    if amend.is_none() && git_dir.join("MERGE_MSG").exists() {
-        return Stop::Unmade;
+    let mut words = text.split_whitespace();
+    let (Some(kind), Some(line), Some(head)) = (words.next(), words.next(), words.next()) else {
+        return Stop::Other;
+    };
+    let now_line = current_line(&rebase.join("done")).map(|(_, id)| id.to_string());
+    let now_head = head_id(repo).map(|id| id.to_string());
+    if now_line.as_deref() != Some(line) || now_head.as_deref() != Some(head) {
+        return Stop::Other;
     }
-    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok();
-    let names_head = matches!((&amend, &head), (Some(a), Some(h)) if a.trim() == h.trim());
-    if matches!(command.as_str(), "reword" | "r")
-        && names_head
-        && rebase.join(KEPT).join(id.to_string()).is_file()
-    {
-        return Stop::MessageRefused;
+    match kind {
+        "conflict" => Stop::Unmade,
+        "refused" => Stop::MessageRefused,
+        _ => Stop::Other,
     }
-    Stop::Other
+}
+
+/// HEAD's commit id, through the repository library (a reftable repository's `HEAD` file
+/// is a stub).
+fn head_id(repo: &Repo) -> Option<ObjectId> {
+    Some(repo.gix_for_read().ok()?.head_id().ok()?.detach())
+}
+
+/// After a run the app steers in `turn` stops: records, in the app's folder, which line
+/// stopped, the kind of stop seen now and HEAD's id, for [`stop`] to decide from later.
+/// The kind says whether Git made the stopped line's commit: conflicted files, a conflict
+/// stop (not made); none, and the stopped line carries a typed or joined message that Git
+/// made the commit for (HEAD is a commit of that line's, and Git did not put the line back
+/// to run again), the message was refused; none, not refused, and Git's `MERGE_MSG` there
+/// for the pending commit (rerere staged a resolution, or the commit failed without a
+/// conflict), a conflict stop too; anything else, other.
+/// Nothing is recorded when no rebase the app started is in progress; a record that
+/// cannot be made is removed, so the stop reads as other.
+pub(crate) async fn record_stop(turn: &WriteTurn<'_>) {
+    let repo = turn.repo();
+    let rebase = repo.git_dir().join("rebase-merge");
+    let kept = rebase.join(KEPT);
+    if !kept.is_dir() {
+        return;
+    }
+    let file = kept.join(STOP_RECORD);
+    let _ = std::fs::remove_file(&file);
+    let Ok(status) = read_status(turn).await else {
+        return;
+    };
+    if status.in_progress != Some(OpKind::Rebase) {
+        return;
+    }
+    let (Some((_, line)), Some(head)) = (current_line(&rebase.join("done")), head_id(repo)) else {
+        return;
+    };
+    // `MERGE_MSG` is read here only, at the moment of the stop: a later reset or stash
+    // removes it, but cannot have happened yet.
+    let kind = if !status.conflicted.is_empty() {
+        "conflict"
+    } else if refused_now(repo, &rebase, line, head) {
+        "refused"
+    } else if repo.git_dir().join("MERGE_MSG").exists() {
+        // Git left the pending commit's message and made no commit: rerere resolved the
+        // conflict and staged it, or the commit failed without a conflict.
+        "conflict"
+    } else {
+        "other"
+    };
+    let _ = platform::write_private_file(&file, format!("{kind} {line} {head}\n").as_bytes());
+}
+
+/// Whether the stop of `line`, with nothing conflicted, is a refused message: the line
+/// carries a typed or joined message (the app's file for it), Git did not put the line back
+/// to run again (an untracked file in the way, say), and HEAD (`head`) is the commit Git
+/// made for it before the amend: the line's own commit, or one with its message and author.
+fn refused_now(repo: &Repo, rebase: &Path, line: ObjectId, head: ObjectId) -> bool {
+    if !rebase.join(KEPT).join(line.to_string()).is_file() || rescheduled(rebase, line) {
+        return false;
+    }
+    if head == line {
+        return true;
+    }
+    let Ok(gix) = repo.gix_for_read() else {
+        return false;
+    };
+    let (Ok(made), Ok(own)) = (gix.find_commit(head), gix.find_commit(line)) else {
+        return false;
+    };
+    made.message_raw_sloppy() == own.message_raw_sloppy()
+        && matches!((made.author(), own.author()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Whether Git put `line` back at the top of its todo list to run it again.
+fn rescheduled(rebase: &Path, line: ObjectId) -> bool {
+    let Ok(todo) = std::fs::read_to_string(rebase.join("git-rebase-todo")) else {
+        return false;
+    };
+    let first = todo
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'));
+    first.and_then(|l| l.split_whitespace().nth(1)) == Some(line.to_string().as_str())
 }
 
 /// Whether a skip of the stopped commit of a rebase the app started drops commits joined
@@ -835,9 +933,14 @@ pub(crate) fn stop(git_dir: &Path) -> Stop {
 /// stays, and Git folds the joined ones into it) and Git's todo list goes on with `fixup`
 /// lines (and `drop` lines between them) right after a stop at a `pick` or `reword`. A
 /// continue drops them too when nothing is staged.
-pub(crate) fn joined_after_stop(git_dir: &Path) -> bool {
-    stop(git_dir) == Stop::Unmade
-        && !joined_lines(&git_dir.join("rebase-merge"))
+pub(crate) fn joined_after_stop(repo: &Repo) -> bool {
+    joined_after(repo, stop(repo))
+}
+
+/// [`joined_after_stop`], given the [`Stop`] already read.
+pub(crate) fn joined_after(repo: &Repo, stop: Stop) -> bool {
+    stop == Stop::Unmade
+        && !joined_lines(&repo.git_dir().join("rebase-merge"))
             .unwrap_or_default()
             .is_empty()
 }
@@ -845,19 +948,22 @@ pub(crate) fn joined_after_stop(git_dir: &Path) -> bool {
 /// The command that gives the commit a rebase the app started stopped at its typed
 /// message, when a hook or signing refused it ([`Stop::MessageRefused`]): `git commit
 /// --amend` with the app's message file, hooks and signing running as at the stop, the
-/// message's bytes kept as they are; `None` at any other stop.
-pub(crate) fn amend_refused_message(git_dir: &Path) -> Option<GitCmd> {
-    if stop(git_dir) != Stop::MessageRefused {
+/// message's bytes kept as they are; `None` at any other stop. Exit code 1 (a hook's
+/// refusal) is accepted, for the caller to tell.
+pub(crate) fn amend_refused_message(repo: &Repo) -> Option<GitCmd> {
+    if stop(repo) != Stop::MessageRefused {
         return None;
     }
-    let rebase = git_dir.join("rebase-merge");
+    let rebase = repo.git_dir().join("rebase-merge");
     let (_, id) = current_line(&rebase.join("done"))?;
     let file = rebase.join(KEPT).join(id.to_string());
     let file = file.to_str()?.to_string();
-    let mut cmd = GitCmd::new(["commit", "--amend", "--allow-empty", "-F"]);
+    // `--only` with no path: the message only; what the person staged stays staged.
+    let mut cmd = GitCmd::new(["commit", "--amend", "--only", "--allow-empty", "-F"]);
     cmd.args.push(file);
     cmd.config = steering_config();
     cmd.hide_subjects = true;
+    cmd.ok_codes = vec![0, 1];
     Some(cmd)
 }
 
@@ -974,6 +1080,7 @@ mod tests {
             message: None,
             todo: drop_joined_after_stop(&git),
             steered: false,
+            done_before: None,
         };
         assert_eq!(read(&git), dropped);
         finish.settle(false);
@@ -984,6 +1091,7 @@ mod tests {
             message: None,
             todo: drop_joined_after_stop(&git),
             steered: false,
+            done_before: None,
         };
         finish.settle(true);
         assert_eq!(read(&git), dropped);
@@ -993,6 +1101,7 @@ mod tests {
             message: None,
             todo: drop_joined_after_stop(&git),
             steered: false,
+            done_before: None,
         };
         std::fs::write(git.join("rebase-merge/git-rebase-todo"), "pick x\n").unwrap();
         finish.settle(false);
