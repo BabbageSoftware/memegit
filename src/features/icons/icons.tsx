@@ -4,6 +4,7 @@
  * assistive technology: the button or heading it sits in carries the words.
  */
 import type { ReactNode } from "react";
+import { SERVER_GLYPH } from "./hostPaths";
 
 type IconProps = { className?: string };
 
@@ -143,6 +144,15 @@ export function RemoteIcon({ className }: IconProps) {
       <circle cx="8" cy="8" r="5.5" />
       <ellipse cx="8" cy="8" rx="2.25" ry="5.5" />
       <path d="M2.5 8h11" />
+    </Svg>
+  );
+}
+
+/** Two stacked units of a rack, each with a light: a remote on a server the app does not know by name. */
+export function ServerIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d={SERVER_GLYPH} />
     </Svg>
   );
 }

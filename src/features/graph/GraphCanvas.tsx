@@ -53,22 +53,26 @@
  * there (a name cut, a `+N`), shows a card over the row with every label in full
  * (`HoverCard`). It is the one listener for pointer movement with no button down: it does
  * arithmetic on a box read on resize and scroll, and touches state only when the row or
- * the side of the column under the pointer changes. A press on the card does what a press
- * on the row does; leaving the row and the card, a scroll, a key, a press elsewhere, a drag
- * and new rows hide it. A right click hides it only by opening a menu from the graph.
+ * the side of the column under the pointer changes. A row with a local branch on a remote
+ * shows the card too, whatever fits: that pill carries its servers' marks there as well, and
+ * one line per remote it is on says where (`On origin (github.com)`). A press on the card
+ * does what a press on the row does; leaving the row and the card, a scroll, a key, a press
+ * elsewhere, a drag and new rows hide it. A right click hides it only by opening a menu
+ * from the graph.
  *
  * A double-click on a local or a remote branch's pill, in the row or in the card, hands the
  * owner that branch to switch to (`onSwitch`; the card hides); each click of the pair still
  * selects the row. It is found as a press finds it (`labelAt`), once, on the `dblclick`
  * alone: nothing is added to the frame or to the pointer's other events.
  */
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type Ref } from "react";
+import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type Ref } from "react";
 import { commands, type GraphLength, type GraphRow, type GraphScope, type HeadState, type RefLabel, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onGraphProgress } from "../../ipc/events";
 import { markFirstGraphRows, scrollIfMeasuring } from "../../measure/measure";
 import { addDropSurface, currentDrag, subscribeDrag, useDrag, watchPress, type DragSource, type DropAt } from "../drag/drag";
 import { currentGhost, subscribeGhost, type Ghost } from "../ghost/ghostStore";
 import { ghostMarks, type GhostMarks } from "../ghost/ghostText";
+import { HostIcon } from "../icons/HostIcon";
 import { notifyInfo } from "../oplog/Notice";
 import type { CommitTarget } from "../refs/actions";
 import type { RefTarget } from "../refs/RefMenu";
@@ -96,6 +100,7 @@ import {
   visibleRange,
 } from "./draw";
 import { endLine, NO_EMAIL, noneMine, olderThanLoaded, SHOWING_ALL } from "./limitText";
+import { MARK_GAP, MARK_SIZE, remoteMarks, rowOnRemote, type BranchMarks, type RemoteMarks } from "./remoteMarks";
 import { createRowCache, type RowCache } from "./rowCache";
 
 /**
@@ -266,9 +271,10 @@ export function GraphCanvas({
   }, [refsWidth]);
 
   // On every render: the references may have been read again (the owner renders then).
-  // One compare when the current branch is unchanged.
+  // One compare when the current branch is unchanged, one when the references are.
   useEffect(() => {
     viewRef.current?.setCurrent(headBranch(refs?.(), head));
+    viewRef.current?.setRefs(refs?.() ?? null);
   });
 
   useImperativeHandle(
@@ -368,7 +374,9 @@ function HoverCard({ view, target, repoId }: { view: GraphView; target: HoverTar
   // A name cut by the section's width carries the whole name as its title.
   useLayoutEffect(() => {
     for (const pill of ref.current?.querySelectorAll<HTMLElement>("[data-label-index]") ?? []) {
-      if (pill.scrollWidth > pill.clientWidth) pill.title = pill.dataset.name!;
+      // A pill with marks cuts its name alone.
+      const name = pill.dataset.marked === undefined ? pill : (pill.firstElementChild as HTMLElement);
+      if (name.scrollWidth > name.clientWidth) pill.title = pill.dataset.name!;
     }
   }, [target]);
   if (card === null) return null;
@@ -401,27 +409,60 @@ function HoverCard({ view, target, repoId }: { view: GraphView; target: HoverTar
         const style = PILL_STYLES[ticked ? "Head" : label.kind];
         const fill = style.fill === null ? "transparent" : paintColour(style.fill, theme, lane);
         const name = ticked ? card.tick : view.cardText(label);
+        const marks = card.marksOf(label);
         return (
-          <span
-            key={i}
-            data-label-index={i}
-            data-name={name}
-            style={{
-              height: PILL_HEIGHT,
-              lineHeight: `${PILL_HEIGHT - 2}px`,
-              padding: "0 3px",
-              borderRadius: style.radius,
-              border: `1px solid ${style.stroke === null ? fill : paintColour(style.stroke, theme, lane)}`,
-              background: fill,
-              color: paintColour(style.text, theme, lane),
-            }}
-            className="block max-w-full shrink-0 truncate"
-          >
-            {name}
-          </span>
+          <Fragment key={i}>
+            <span
+              data-label-index={i}
+              data-name={name}
+              data-marked={marks === undefined ? undefined : ""}
+              style={{
+                height: PILL_HEIGHT,
+                lineHeight: `${PILL_HEIGHT - 2}px`,
+                padding: "0 3px",
+                borderRadius: style.radius,
+                border: `1px solid ${style.stroke === null ? fill : paintColour(style.stroke, theme, lane)}`,
+                background: fill,
+                color: paintColour(style.text, theme, lane),
+              }}
+              className={marks === undefined ? "block max-w-full shrink-0 truncate" : "flex max-w-full shrink-0 items-center"}
+            >
+              {marks === undefined ? name : <CardMarks name={name} marks={marks} />}
+            </span>
+            {marks?.where.map((line, n) => (
+              <span
+                key={n}
+                data-where=""
+                style={{ height: PILL_HEIGHT, lineHeight: `${PILL_HEIGHT}px` }}
+                className="block max-w-full shrink-0 truncate pl-1 text-xs text-fg-muted"
+              >
+                {line}
+              </span>
+            ))}
+          </Fragment>
         );
       })}
     </div>
+  );
+}
+
+/** A card pill's name, cut alone when it must be, then its servers' marks as the canvas draws them. */
+function CardMarks({ name, marks }: { name: string; marks: BranchMarks }) {
+  const box = { width: MARK_SIZE, height: MARK_SIZE, marginLeft: MARK_GAP };
+  return (
+    <>
+      <span className="truncate">{name}</span>
+      {marks.kinds.map((kind, k) => (
+        <span key={k} style={box} className="flex shrink-0">
+          <HostIcon kind={kind} className="size-full" />
+        </span>
+      ))}
+      {marks.more !== null && (
+        <span style={{ marginLeft: MARK_GAP }} className="shrink-0">
+          {marks.more}
+        </span>
+      )}
+    </>
   );
 }
 
@@ -491,6 +532,10 @@ class GraphView {
   private current: CurrentBranch | null = null;
   /** The local branch a drag is over, on its commit; null when there is none. */
   private target: { oid: string; name: string } | null = null;
+  /** The references the marks were worked out from; undefined before the first. */
+  private refsSeen: Refs_Serialize | null | undefined = undefined;
+  /** Which local branches are on a remote and what their pills carry; null when none is. */
+  private marks: RemoteMarks | null = null;
   /** The graph column's width as last told to the owner; -1 before the first frame. */
   private graphWidth = -1;
   /** Whether author and date were drawn, as last told to the owner. */
@@ -590,6 +635,19 @@ class GraphView {
     if (name === (this.current?.name ?? null)) return;
     this.current = name === null ? null : currentBranch(name);
     this.endHover();
+    this.schedule();
+  }
+
+  /**
+   * The references as last read: which local branches are on a remote is worked out here,
+   * once per read (one compare otherwise), and a change schedules a frame.
+   */
+  setRefs(refs: Refs_Serialize | null) {
+    if (refs === this.refsSeen) return;
+    this.refsSeen = refs;
+    const marks = remoteMarks(refs);
+    if (marks.size === 0 && this.marks === null) return;
+    this.marks = marks.size === 0 ? null : marks;
     this.schedule();
   }
 
@@ -864,8 +922,19 @@ class GraphView {
     this.landAfterScopeChange(index);
     this.selectedIndex = index;
     this.selectedRow = row;
-    this.hooks.current.onLive(row.summary);
+    this.hooks.current.onLive(this.spoken(row));
     this.schedule();
+  }
+
+  /** What a screen reader hears of a selected row: its summary, then each of its local branches on a remote, `main, on origin`. */
+  private spoken(row: GraphRow): string {
+    if (!rowOnRemote(row, this.marks)) return row.summary;
+    const parts = [row.summary];
+    for (const label of row.refs) {
+      const m = label.kind === "Local" ? this.marks!.get(label.name) : undefined;
+      if (m !== undefined) parts.push(`${oneLine(label.name)}, ${m.spoken}`);
+    }
+    return parts.join("; ");
   }
 
   /** After a scope change, the view goes to the selected commit's row, once found. */
@@ -963,7 +1032,7 @@ class GraphView {
     this.hideCard();
     if (!column || index < 0 || index >= this.known) return;
     const row = this.cache.get(index);
-    if (!row || row.refs.length === 0 || !hiddenLabels(row, this.refsWidth, this.current, this.text)) return;
+    if (!row || row.refs.length === 0 || !(hiddenLabels(row, this.refsWidth, this.current, this.text, this.marks) || rowOnRemote(row, this.marks))) return;
     this.hoverTimer = window.setTimeout(() => this.showCard(index), HOVER_MS);
     // From now on a key or a press anywhere cancels it, as they hide a card shown.
     window.addEventListener("keydown", this.hideCard, true);
@@ -1041,7 +1110,11 @@ class GraphView {
     const row = this.cache.get(target.index);
     if (!row || row.oid !== target.oid) return null;
     const labels = fullLabels(row, this.current);
-    const lines = labels.length;
+    const marks = this.marks;
+    const marksOf = (label: RefLabel): BranchMarks | undefined => (marks !== null && label.kind === "Local" ? marks.get(label.name) : undefined);
+    // A pill with marks is followed by one line per remote it is on.
+    let lines = labels.length;
+    for (const { label } of labels) lines += marksOf(label)?.where.length ?? 0;
     const height = 2 * CARD_EDGE + lines * PILL_HEIGHT + (lines - 1) * CARD_GAP;
     const rowTop = target.index * ROW_HEIGHT - this.boxScroll;
     let top = rowTop;
@@ -1050,6 +1123,7 @@ class GraphView {
     top = Math.max(top, -this.boxAbove);
     return {
       labels,
+      marksOf,
       tick: this.current?.text ?? "",
       theme: this.theme,
       lane: this.theme.lanes[row.color % this.theme.lanes.length],
@@ -1146,7 +1220,7 @@ class GraphView {
   /** The row at a window point and the label drawn there (null: none); null for no loaded row or the scrollbar. */
   private pointAt(clientX: number, clientY: number, box = this.scroller.getBoundingClientRect()): { row: GraphRow; label: RefLabel | null } | null {
     const at = this.rowAt(clientX, clientY, box);
-    return at && { row: at.row, label: labelAt(at.row, at.x, this.refsWidth, this.current, at.ghost, this.text) };
+    return at && { row: at.row, label: labelAt(at.row, at.x, this.refsWidth, this.current, at.ghost, this.text, this.marks) };
   }
 
   /** The loaded row at a window point, the x in it, and the ghost's pill text it carries; null for no loaded row or the scrollbar. */
@@ -1211,7 +1285,7 @@ class GraphView {
   menuAt(clientX: number, clientY: number): boolean {
     const at = this.rowAt(clientX, clientY);
     if (!at) return false;
-    return this.openMenu(at.row, pillAt(at.row, at.x, this.refsWidth, this.current, at.ghost, this.text), clientX, clientY);
+    return this.openMenu(at.row, pillAt(at.row, at.x, this.refsWidth, this.current, at.ghost, this.text, this.marks), clientX, clientY);
   }
 
   /**
@@ -1407,6 +1481,7 @@ class GraphView {
       refsWidth: this.refsWidth,
       current: this.current,
       target: this.target,
+      marks: this.marks,
     });
     if (result.graphWidth !== this.graphWidth || result.meta !== this.meta || scrollbar !== this.scrollbar) {
       this.graphWidth = result.graphWidth;
