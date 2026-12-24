@@ -14,15 +14,21 @@ You need:
 - The theme is switched in Settings (press Cmd+K, type `Settings`, press Enter): under
   `Theme` choose `Light` or `Dark`. The steps that check contrast say which.
 - A window tall enough that the whole of `LOCAL` is in view (part 3's Tab step needs it).
+- Tab on buttons: macOS moves the focus with Tab only between text fields unless Keyboard
+  navigation is on (System Settings → Keyboard → `Keyboard navigation`); turn it on for the
+  Tab steps. A click does not put the focus on a button in the window: to put the focus in
+  the panel, click in its `Filter` field and press Tab (the focus goes to the `LOCAL`
+  heading).
 - Two bare repositories to act as remotes, a clone with branches in folders, and a second
   worktree, made in a terminal:
 
   ```sh
-  mkdir -p ~/pn-smoke && cd ~/pn-smoke
+  rm -rf ~/pn-smoke && mkdir ~/pn-smoke && cd ~/pn-smoke
   git init -q --bare -b main remote.git
   git init -q --bare -b main fork.git
   git clone -q remote.git work
   cd work
+  git config user.name "Smoke Test" && git config user.email "smoke@example.com"
   git commit -q --allow-empty -m base
   for b in features/login features/search release/2026/q1 release/hotfix hotfix-1 \
            sdd/mem-probe fix-1 fix/a team/api team/ui/menu team/ui/panel; do
@@ -36,6 +42,7 @@ You need:
   cd ..
   ```
 
+  The name and e-mail are set in `work` only, not in your global Git settings.
   `work` is opened in memegit, with `main` checked out. It has two remotes, `origin` (six
   branches) and `fork` (one), a remote branch of no configured remote (`upstream-old/main`),
   and a second worktree, `work-a-much-longer-worktree-name`.
@@ -52,10 +59,14 @@ You need:
 - [ ] Under `origin` its branches are indented one step and read without `origin/` in front,
   in this order: the folder `features`, `hotfix-1`, `main`, the folder `release` (part 3).
 - [ ] Point at `main` under `origin`: its tip starts with `origin/main`. Open its menu (`⋯`):
-  the menu is about `origin/main`. Double-click it: the switch is about `origin/main`.
+  the menu is about `origin/main`; press Escape. Double-click `hotfix-1` under `origin`:
+  memegit switches to the local `hotfix-1` (the branch for `origin/hotfix-1`), and the
+  current-branch mark moves to `hotfix-1` under `LOCAL`. Double-click `main` under `LOCAL` to
+  switch back.
 - [ ] Click the arrow of `origin`: its branches fold away and the arrow points right; the
   count `6` stays. Click it again: they come back.
-- [ ] Press Tab until the focus is on the arrow of `origin`. Press Left: it folds. Press
+- [ ] Click in the panel's `Filter` field, then press Tab until the focus is on the arrow of
+  `origin`. Press Left: it folds. Press
   Right: it opens. Right-click the `origin` line: its menu is as before. Double-click its
   name: as before.
 - [ ] In a terminal: `git -C ~/pn-smoke/work remote add empty ../remote.git`. Back in
@@ -89,13 +100,14 @@ You need:
   `Light`. On that line the name, the branch name, the chip `locked` and the `⋯` button are
   all dark text, as dark as the names on lines without the tint; none is faint grey. Choose
   `Dark`: the same, in light text. (To measure: macOS Digital Color Meter gives the text's
-  and the tint's colours; any contrast checker must give at least 4.5:1.) Choose `System`
-  again. Unlock it: `git -C ~/pn-smoke/work worktree unlock
+  and the tint's colours; any contrast checker must give at least 4.5:1.) Choose the theme
+  you had again. Unlock it: `git -C ~/pn-smoke/work worktree unlock
   ../work-a-much-longer-worktree-name`.
-- [ ] Turn on VoiceOver. In the first tab move to the line `work`: it is read as `work, main
-  worktree, shown in this window`, then `main`. Move to the other line: its name is read with
-  no ending. In the second tab, the other line is read `work-a-much-longer-worktree-name,
-  shown in this window` and `work` is read `work, main worktree`. Turn VoiceOver off.
+- [ ] Turn on VoiceOver. In the first tab move to the line `work`: what VoiceOver says contains
+  `work, main worktree, shown in this window`, then `main`. Move to the other line: what it
+  says contains its name with no ending. In the second tab, what it says for the other line
+  contains `work-a-much-longer-worktree-name, shown in this window`, and for `work` it
+  contains `work, main worktree`. Turn VoiceOver off.
 
 ## 3. Folders
 
@@ -116,29 +128,27 @@ You need:
 - [ ] Click the folder `features`: `login` and `search` fold away, the arrow points right,
   and the `2` stays. Click it again: they are back. Press Tab to it and press Enter, then
   Space, then Left, then Right: it folds, opens, folds, opens.
-- [ ] Tab order follows the drawing. Fold `release` and `ui` (under `team`); leave
-  `features`, `sdd` and `team` open. Click the `LOCAL` heading twice (it folds and opens), so
-  the focus is on it. Press Tab again and again. The focus goes, in this order: `features`;
+- [ ] Tab order follows the drawing. Fold `release` under `LOCAL` and `ui` (under `team`);
+  leave `features`, `sdd` and `team` open. Click in the panel's `Filter` field and press Tab:
+  the focus is on the `LOCAL` heading. Press Tab again and again. The focus goes, in this order: `features`;
   `login`, its `⋯`; `search`, its `⋯`; `fix-1`, its `⋯`; `fix/a`, its `⋯`; `hotfix-1`, its `⋯`;
   `main`, its `⋯`; `old-stray`, its `⋯`; `release` (folded: nothing inside it is reached);
   `sdd`; `a-branch-with-a-very-long-name-indeed`, its `⋯`; `mem-probe`, its `⋯`; `team`;
   `api`, its `⋯`; `ui` (folded: `menu` and `panel` are not reached); then the `REMOTE`
-  heading. Press Shift+Tab: the same order backwards. Open `release` and `ui` again.
+  heading. Press Shift+Tab: the same order backwards. Open `release` (under `LOCAL`) and `ui` again.
 - [ ] Right-click the folder `features`: no menu opens. Double-click it: nothing is switched.
   Press on it and drag: nothing is dragged. Drag `main` over the folder: it is not marked as
   a drop target.
 - [ ] Fold `features`. Drag `hotfix-1` slowly down the list, over the lines below the folder:
-  the line marked is always the one under the pointer. While still dragging, press Tab to the
-  folder and press Right so it opens; move the pointer a little: the mark is on the line now
-  under the pointer. Press Escape.
+  the line marked is always the one under the pointer. Press Escape. Open `features`.
 - [ ] Switch to `features/login` (double-click `login`). Fold `features`: the folder line now
-  has the tint and the bar and its name is in bold. With VoiceOver, the folded folder is
-  read `features, folder, 2 branches, holds the current branch`.
+  has the tint and the bar and its name is in bold. With VoiceOver, what it says for the folded
+  folder contains `features, folder, 2 branches, holds the current branch`.
 - [ ] Contrast on the tint, in both themes. With `features` still folded, in Settings choose
   `Light`. On the folder's line the arrow, the name `features` and the count `2` are all
   dark text, as dark as the names on lines without the tint; the count is not faint grey.
   Choose `Dark`: the same, in light text. (To measure: Digital Color Meter and a contrast
-  checker, at least 4.5:1.) Choose `System` again.
+  checker, at least 4.5:1.) Choose the theme you had again.
 - [ ] Open `features`: the tint and the bar move to `login`. Switch back to `main`.
 - [ ] Under `origin`, the folder `release` folds on its own: folding it does not fold
   `release` under `LOCAL`.
@@ -152,3 +162,5 @@ You need:
   `git -C ~/pn-smoke/work branch features/search`. The folder is back, open.
 - [ ] Type `log` in the filter field: `features/login` is a flat line with its full name, with
   no folder. Empty the field: the folders and their folds come back.
+
+When done: `rm -rf ~/pn-smoke`.
