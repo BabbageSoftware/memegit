@@ -3545,6 +3545,100 @@ describe("a run of commits", () => {
     expect(held.run!.commits.map((c) => c.row)).toEqual([3, 4, 5]);
   });
 
+  test("an older ask answered empty by a walk not yet complete while a newer one waits is not asked again: the newer one's run stays", async () => {
+    await show();
+    core.generation = 1;
+    core.complete = false;
+    await replaceGraph(1, 50, false);
+    await settle();
+    const answers = holdAnswers();
+    onRun.mockClear();
+    await shiftClick(9);
+    await shiftClick(11);
+    core.runFor = () => ({ commits: [], capped: false });
+    await act(async () => answers.shift()!());
+    core.runFor = undefined;
+    await act(async () => answers.shift()!());
+    await frame();
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4, 5, 6, 7, 8, 9, 10, 11));
+    await replaceGraph(1, 60, false);
+    await settle();
+    const toNine = commands.graphRun.mock.calls.filter(([, , to]) => JSON.stringify(to) === JSON.stringify({ Row: row(9).oid }));
+    expect(toNine).toHaveLength(1);
+    expect(answers).toHaveLength(0);
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4, 5, 6, 7, 8, 9, 10, 11));
+    expect(onRun).toHaveBeenCalledTimes(1);
+  });
+
+  test("a renew answered empty by a walk not yet complete while a Shift+click waits is replaced for good by the Shift+click", async () => {
+    await show();
+    await shiftClick(4);
+    const answers = holdAnswers();
+    core.generation = 1;
+    core.complete = false;
+    await replaceGraph(1, 50, false);
+    expect(commands.graphRun).toHaveBeenLastCalledWith(3, row(2).oid, { Row: row(4).oid });
+    onRun.mockClear();
+    await shiftClick(7);
+    core.runFor = () => ({ commits: [], capped: false });
+    await act(async () => answers.shift()!());
+    core.runFor = undefined;
+    await act(async () => answers.shift()!());
+    await frame();
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4, 5, 6, 7));
+    const asked = commands.graphRun.mock.calls.length;
+    await replaceGraph(1, 60, false);
+    await settle();
+    core.complete = true;
+    await replaceGraph(1, 100_000, true);
+    await settle();
+    expect(commands.graphRun).toHaveBeenCalledTimes(asked);
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4, 5, 6, 7));
+    expect(onRun).not.toHaveBeenCalledWith(null);
+  });
+
+  test("a shorten step with an ask undecided: the undecided ask is not sent on the next progress event", async () => {
+    await show();
+    core.generation = 1;
+    core.complete = false;
+    await replaceGraph(1, 50, false);
+    await settle();
+    await shiftClick(5);
+    core.runFor = () => ({ commits: [], capped: false });
+    await shiftClick(7);
+    core.runFor = undefined;
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4, 5));
+    fireEvent.keyDown(scroller(), { key: "ArrowUp", shiftKey: true });
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4));
+    const asked = commands.graphRun.mock.calls.length;
+    await replaceGraph(1, 60, false);
+    await settle();
+    expect(commands.graphRun).toHaveBeenCalledTimes(asked);
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4));
+  });
+
+  test("a person's extend that fails on a complete graph while the run is being renewed asks for the renew again, once", async () => {
+    await show();
+    await shiftClick(4);
+    const answers = holdAnswers();
+    core.generation = 1;
+    core.rowAt = (i) => row(i - 1);
+    core.indexOf = (oid) => (plainIndex(oid) === null ? null : plainIndex(oid)! + 1);
+    await replaceGraph(1);
+    await shiftClick(6);
+    // The renew is replaced by the Shift+click, which fails.
+    commands.graphRun.mockRejectedValueOnce(new Error("busy"));
+    await act(async () => answers.shift()!());
+    await settle();
+    expect(commands.graphRun).toHaveBeenLastCalledWith(3, row(2).oid, { Row: row(4).oid });
+    const asked = commands.graphRun.mock.calls.length;
+    await act(async () => answers.shift()!());
+    await settle();
+    expect(commands.graphRun).toHaveBeenCalledTimes(asked);
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4));
+    expect(held.run!.commits.map((c) => c.row)).toEqual([3, 4, 5]);
+  });
+
   test("an answer of an old generation is dropped, and asked again in the new one", async () => {
     const answers = holdAnswers();
     await show();

@@ -560,8 +560,26 @@ class GraphView {
   private run: Run | null = null;
   /** The run's ids, built when the run changes: what a frame tests its rows against. */
   private runSet: Set<string> | null = null;
+  /*
+   * Which ask counts. `ask`, `sendNext`, `answered`, `apply`, `extendByKey` and `forgetAsks`
+   * keep these four true:
+   * 1. At most one ask is on its way (`asking`), at most one waits (`nextAsk`) and at most one is
+   *    undecided (`undecided`); an undecided ask and a waiting one never both exist (the waiting
+   *    one is newer and replaces it).
+   * 2. The newest ask made (`newest`) always wins. An answer to any other ask may show progress
+   *    (a final run from an older move of a sweep is painted) but is never recorded as
+   *    undecided, never sent again, and never replaces what a newer ask's answer gave.
+   * 3. A renew is not the person's ask: one made by the person while a renew waits, is on its
+   *    way or is undecided replaces it for good (an answer to a renew not newest is not taken),
+   *    and `renewing` ends when the person's ask is final.
+   * 4. Nothing ends with an ask undecided or a renew pending and nothing on its way, nothing
+   *    waiting and no progress event to come: every exit (an answer, a discarded answer, a
+   *    failure, a shorter run by key, `forgetAsks`) leaves something that will ask, or nothing.
+   */
   /** A `graph_run` is on its way. */
   private asking = false;
+  /** The newest ask made since asks were last forgotten; null when none. */
+  private newest: Ask | null = null;
   /** The ask sent when the one on its way has answered; a newer ask replaces it. */
   private nextAsk: Ask | null = null;
   /** An answer came from this newer graph: nothing is asked until the view has it (-1: none). */
@@ -1272,6 +1290,7 @@ class GraphView {
   private forgetAsks() {
     this.askEpoch++;
     this.nextAsk = null;
+    this.newest = null;
     this.undecided = null;
     this.renewing = false;
     this.keyAsk = null;
@@ -1309,6 +1328,7 @@ class GraphView {
     this.undecided = null;
     const q: Ask = { anchor, to, why, epoch: this.askEpoch };
     this.nextAsk = q;
+    this.newest = q;
     this.sendNext();
     return q;
   }
@@ -1330,10 +1350,11 @@ class GraphView {
         this.asking = false;
         this.endKeyAsk(q);
         this.report(e);
-        // A failed renew is asked again once: with the walk complete no progress comes to ask
-        // it, and the run would keep rows of another graph. A second failure leaves it to the
-        // next graph or progress event.
-        if (q.why === "renew" && this.complete && !this.renewRetried && !this.disposed) {
+        // A renew still pending (its own ask failed, or the person's that replaced it did) is
+        // asked again once: with the walk complete no progress comes to ask it, and the run
+        // would keep rows of another graph. A second failure leaves it to the next graph or
+        // progress event.
+        if (this.complete && !this.renewRetried && !this.disposed) {
           this.renewRetried = true;
           this.renewIfIdle();
         }
@@ -1351,8 +1372,13 @@ class GraphView {
 
   private answered(q: Ask, answer: GraphRun) {
     if (answer.generation !== this.generation) {
-      // Rows of another graph: asked again in the view's, unless a newer extension waits.
-      if (q.epoch === this.askEpoch && (this.nextAsk === null || this.nextAsk.why === "renew")) this.nextAsk = q;
+      // Rows of another graph: asked again in the view's, if nothing newer was asked.
+      if (q.epoch === this.askEpoch && q === this.newest) this.nextAsk = q;
+      else {
+        this.endKeyAsk(q);
+        // Overtaken by a shorter run: a renew pending is asked from the run now held.
+        this.renewIfIdle();
+      }
       if (answer.generation > this.generation) {
         // The view follows the newer graph first.
         this.askAfter = answer.generation;
@@ -1366,15 +1392,17 @@ class GraphView {
       this.renewIfIdle();
       return;
     }
+    const newest = q === this.newest;
+    // A renew overtaken by the person's ask: that ask decides the run.
+    if (q.why === "renew" && !newest) return;
     const run = runOf(q.anchor, answer);
     if (run === null && !answer.complete) {
-      // Fewer than two commits from a walk not yet complete decides nothing: what is held stays,
-      // and the same ask goes again as the walk goes on (now, if the view already has it ended).
-      if (this.complete) {
-        if (this.nextAsk === null) this.nextAsk = q;
-      } else {
-        this.undecided = { q, generation: this.generation, known: this.known };
-      }
+      // Fewer than two commits from a walk not yet complete decides nothing: what is held stays.
+      // The newest ask goes again as the walk goes on (now, if the view already has it ended);
+      // an older one is dropped, the newer one waiting replaces it.
+      if (!newest) return this.endKeyAsk(q);
+      if (this.complete) this.nextAsk = q;
+      else this.undecided = { q, generation: this.generation, known: this.known };
       return;
     }
     // Final: a run found, whatever the walk (the rows it has are final), or less once it ended.
@@ -1419,11 +1447,14 @@ class GraphView {
       const next = shorter(run);
       this.askEpoch++;
       this.nextAsk = null;
+      this.undecided = null;
       // Its rows are the run's: of the same graph, or of none known.
       this.takeRun(next, this.runGeneration);
       this.speakRun();
       const index = next ? this.farRow(next) : this.selectedIndex;
       if (index >= 0) this.scrollIntoView(index);
+      // A renew pending, with nothing on its way to ask it again, is asked from the run now held.
+      this.renewIfIdle();
       return;
     }
     const end = run ? far(run).oid : this.selectedOid!;
