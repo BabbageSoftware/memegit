@@ -546,6 +546,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
             onAddWorktree={() => setDialog({ kind: "NewWorktree" })}
             onSwitch={(target) => switchOnDoubleClick(bench, target)}
             priority={priority}
+            pulls={{ bench, name }}
           />
         </aside>
         <Resizer label="Resize references" value={left} onChange={setLeft} />

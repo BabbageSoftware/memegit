@@ -30,6 +30,11 @@
  *
  * Title and description are only ever sent with `prCreate`: they are kept in this
  * dialog's state and nowhere else.
+ *
+ * When the repository on GitHub is a fork (as the pull requests' list says: asked for when
+ * the dialog opens with none held), `Into repository` offers the fork itself or the one it
+ * was forked from, the default. Into the parent, Into is its default branch, the only one
+ * the core takes. A pull request created asks the pull requests' list again.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { commands, type Label_Serialize as Label, type PrPrepare_Serialize as PrPrepare, type RepoId } from "../../ipc/bindings";
@@ -44,7 +49,10 @@ import { createPull, type Phase } from "./create";
 import { keepList, keptList, listsAge, type KeptList, type ListKind } from "./lists";
 import { Picker, type PickState } from "./Picker";
 import * as t from "./pullText";
+import { refreshList, startList, useHeldList } from "./listStore";
 import { pullsKey, refreshPulls } from "./store";
+
+export const INTO_REPOSITORY = "Into repository";
 
 /** The most characters of a title and of a description. */
 export const MAX_TITLE = 256;
@@ -140,6 +148,15 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
   const alive = useRef(true);
   const running = useRunningWrite(repoId);
   const busy = busyText(useWriteInFlight(repoId));
+  // A fork's parent, as the pull requests' list holds it; the list is asked for when none is held.
+  const held = useHeldList(repoId);
+  const listed = held.shown.kind === "listed" ? held.shown.list : null;
+  const parent = listed?.parent ?? null;
+  const [toFork, setToFork] = useState(false);
+  const intoParent = parent !== null && !toFork;
+  useEffect(() => {
+    if (held.shown.kind === "unknown") startList(repoId);
+  }, [repoId]);
 
   useEffect(() => {
     alive.current = true;
@@ -169,15 +186,17 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
     : null;
 
   const locked = phase !== null;
-  const blocked = locked || diverged || title.trim() === "" || into.length === 0 || busy !== null;
+  const base = intoParent ? (parent.base ?? null) : (into[0] ?? null);
+  const blocked = locked || diverged || title.trim() === "" || base === null || busy !== null;
 
   function send() {
     if (sending.current || blocked) return;
     sending.current = true;
     setError(null);
-    const input = { branch, remote, remote_branch: remoteBranch, target: into[0], title, body, draft, reviewers, assignees, labels, push };
+    const input = { branch, remote, remote_branch: remoteBranch, target: base!, title, body, draft, reviewers, assignees, labels, push, ...(intoParent ? { into_parent: true } : {}) };
     createPull(repoId, input, key, (p) => alive.current && setPhase(p)).then((end) => {
       sending.current = false;
+      if (end.kind === "done") refreshList(repoId);
       if (!alive.current) return;
       if (end.kind === "done") {
         onClose();
@@ -229,16 +248,39 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
             <span className="truncate font-mono text-xs">{oneLine(branch)}</span>
             {remoteBranch !== branch && <span className="text-xs text-fg-muted">{t.asOn(remoteBranch, remote)}</span>}
           </div>
-          <Picker
-            label={t.INTO}
-            state={{ kind: "ready", entries: prepare.targets, capped: false }}
-            nameOf={self}
-            chosen={into}
-            onChange={setInto}
-            limit={1}
-            single
-            disabled={locked}
-          />
+          {parent !== null && listed !== null && (
+            <label className="flex flex-col gap-1">
+              <span className="text-xs text-fg-muted">{INTO_REPOSITORY}</span>
+              <select value={toFork ? "fork" : "parent"} disabled={locked} onChange={(e) => setToFork(e.target.value === "fork")} className={field}>
+                <option value="parent">{`${oneLine(parent.owner)}/${oneLine(parent.name)}`}</option>
+                <option value="fork">{oneLine(listed.repo_key)}</option>
+              </select>
+            </label>
+          )}
+          {intoParent ?
+            <Picker
+              key="parent"
+              label={t.INTO}
+              state={{ kind: "ready", entries: parent.base === null ? [] : [parent.base], capped: false }}
+              nameOf={self}
+              chosen={parent.base === null ? [] : [parent.base]}
+              onChange={() => {}}
+              limit={1}
+              single
+              disabled
+            />
+          : <Picker
+              key="fork"
+              label={t.INTO}
+              state={{ kind: "ready", entries: prepare.targets, capped: false }}
+              nameOf={self}
+              chosen={into}
+              onChange={setInto}
+              limit={1}
+              single
+              disabled={locked}
+            />
+          }
           <label className="flex flex-col gap-1">
             <span className="text-xs text-fg-muted">{t.TITLE}</span>
             <input

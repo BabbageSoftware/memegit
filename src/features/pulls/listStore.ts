@@ -1,0 +1,201 @@
+/**
+ * The open pull requests of each repository, for the `PULL REQUESTS` section of the left
+ * panel (design Part 4). The core asks GitHub (`prList`, off the main thread, one request);
+ * this store only says when to ask, and keeps the last answer in memory for the app's run.
+ *
+ * What is shown for a repository (`ListShown`): nothing known yet; `hidden` (the core
+ * says the repository pull requests belong to is not on GitHub: no section); `connect`
+ * (no account, or one that lacks the permission: the one line `Connect to GitHub to see
+ * pull requests`); or the list. The core's `Dropped` (an answer to a request it no longer
+ * takes) keeps what is shown. A failed request keeps what is shown too, and is reported
+ * through the notifications as other reads are, with the core's sentence (never GitHub's
+ * text).
+ *
+ * The filter (`Mine`, the default, or `All`) is kept per repository for the app's run.
+ *
+ * Asked, and at no other moment, never on a timer:
+ * - when the section is first shown, unfolded, in a repository on GitHub (`startList`);
+ *   nothing is asked before, however the panel is drawn;
+ * - when the filter changes, and from `Refresh` (`refreshList`);
+ * - once started: when a fetch, pull or push run by the person ends (the remote
+ *   operations' store), when a fetch ends that the person did not run (the automatic
+ *   fetch), when the account changes (a sign-in, or a sign-out seen), and after a pull
+ *   request is created or merged (`refreshList`, from the dialogs);
+ * - when the remote pull requests belong to, or its address, changes (`followHome`):
+ *   what was shown goes at once.
+ *
+ * Each request has a number, per repository: an answer is taken only when it answers the
+ * latest request of the same repository, made with the filter in force now, so an older
+ * answer never replaces a newer one, and one for another filter or remote is dropped.
+ */
+import { useCallback, useSyncExternalStore } from "react";
+import { commands, type PrFilter, type PullList_Serialize as PullList, type RepoId } from "../../ipc/bindings";
+import { toCoreError } from "../../ipc/errors";
+import { notifyError } from "../oplog/Notice";
+import { subscribeFetched } from "../remotes/autoFetch";
+import { remoteOps, subscribeOps } from "../remotes/ops";
+import { subscribeAccountChanged } from "./store";
+
+export type ListShown = { kind: "unknown" } | { kind: "hidden" } | { kind: "connect" } | { kind: "listed"; list: PullList };
+
+/** What the section reads for a repository. */
+export type HeldList = { readonly filter: PrFilter; readonly shown: ListShown };
+
+const UNKNOWN: ListShown = { kind: "unknown" };
+const NONE: HeldList = { filter: "Mine", shown: UNKNOWN };
+
+type Entry = {
+  held: HeldList;
+  /** Whether the section was shown: only then is anything asked. */
+  started: boolean;
+  /** The number of the latest request. */
+  latest: number;
+  /** The remote pull requests belong to and its address, as the references say; undefined until told. */
+  home: string | null | undefined;
+};
+
+const entries = new Map<RepoId, Entry>();
+const listeners = new Map<RepoId, Set<() => void>>();
+
+function entry(repoId: RepoId): Entry {
+  let e = entries.get(repoId);
+  if (!e) entries.set(repoId, (e = { held: NONE, started: false, latest: 0, home: undefined }));
+  return e;
+}
+
+function tell(repoId: RepoId) {
+  for (const l of [...(listeners.get(repoId) ?? [])]) l();
+}
+
+function set(repoId: RepoId, e: Entry, held: HeldList) {
+  e.held = held;
+  tell(repoId);
+}
+
+function ask(repoId: RepoId, e: Entry) {
+  const asked = ++e.latest;
+  const filter = e.held.filter;
+  const ours = () => entries.get(repoId) === e && e.latest === asked && e.held.filter === filter;
+  // A microtask later: never inside a render or an event's handler.
+  Promise.resolve()
+    .then(() => commands.prList(repoId, filter))
+    .then(
+      (answer) => {
+        if (!ours() || answer === "Dropped") return;
+        const shown: ListShown =
+          answer === "NotGithub" ? { kind: "hidden" }
+          : answer === "SignIn" || answer === "ConnectAgain" ? { kind: "connect" }
+          : { kind: "listed", list: answer.Listed };
+        set(repoId, e, { filter, shown });
+      },
+      (err) => {
+        // What is shown stays; an answer for a request no longer the latest says nothing.
+        if (ours()) notifyError(toCoreError(err));
+      },
+    );
+}
+
+/** The section was shown: the first time, the list is asked for. */
+export function startList(repoId: RepoId): void {
+  listen();
+  const e = entry(repoId);
+  if (e.started) return;
+  e.started = true;
+  ask(repoId, e);
+}
+
+/** Asks again for `repoId`'s list, if its section was ever shown. */
+export function refreshList(repoId: RepoId): void {
+  const e = entries.get(repoId);
+  if (e?.started) ask(repoId, e);
+}
+
+/** Shows `filter`'s pull requests for `repoId` from now on, and asks for them. */
+export function chooseFilter(repoId: RepoId, filter: PrFilter): void {
+  const e = entry(repoId);
+  if (e.held.filter === filter) return;
+  // What was shown was for the other filter: it goes until the answer comes.
+  set(repoId, e, { filter, shown: e.held.shown.kind === "listed" ? UNKNOWN : e.held.shown });
+  refreshList(repoId);
+}
+
+/**
+ * The references say the remote pull requests belong to (its name and address) is `home`
+ * (null: none on GitHub). A change after the first clears what is shown and asks again.
+ */
+export function followHome(repoId: RepoId, home: string | null): void {
+  const e = entry(repoId);
+  if (e.home === home) return;
+  const first = e.home === undefined;
+  e.home = home;
+  if (first) return;
+  // Requests made for the old home are not taken.
+  e.latest++;
+  set(repoId, e, { filter: e.held.filter, shown: UNKNOWN });
+  if (home !== null) refreshList(repoId);
+}
+
+/** What is held for `repoId` now. */
+export function heldList(repoId: RepoId): HeldList {
+  return entries.get(repoId)?.held ?? NONE;
+}
+
+function subscribe(repoId: RepoId, cb: () => void): () => void {
+  let s = listeners.get(repoId);
+  if (!s) listeners.set(repoId, (s = new Set()));
+  s.add(cb);
+  return () => {
+    s.delete(cb);
+    if (s.size === 0 && listeners.get(repoId) === s) listeners.delete(repoId);
+  };
+}
+
+/** What is held for `repoId`, rendering on each change. */
+export function useHeldList(repoId: RepoId): HeldList {
+  const sub = useCallback((cb: () => void) => subscribe(repoId, cb), [repoId]);
+  return useSyncExternalStore(sub, () => heldList(repoId));
+}
+
+// ---- The ends of fetches, pulls and pushes; the account ----
+
+/** The fetches, pulls and pushes running, by operation id. */
+const running = new Map<string, RepoId>();
+let stops: (() => void)[] | null = null;
+
+function opsChanged() {
+  const now = new Set<string>();
+  for (const o of remoteOps()) {
+    if (o.repoId === null || o.ended !== null || o.kind === "Clone") continue;
+    now.add(o.opId);
+    running.set(o.opId, o.repoId);
+  }
+  for (const [opId, repoId] of [...running]) {
+    if (now.has(opId)) continue;
+    running.delete(opId);
+    refreshList(repoId);
+  }
+}
+
+function listen() {
+  if (stops) return;
+  opsChanged();
+  stops = [
+    subscribeOps(opsChanged),
+    subscribeFetched((repoId) => {
+      // A run of the person's tells its own end.
+      if (![...running.values()].includes(repoId)) refreshList(repoId);
+    }),
+    subscribeAccountChanged(() => {
+      for (const repoId of [...entries.keys()]) refreshList(repoId);
+    }),
+  ];
+}
+
+/** Tests only: forgets everything and stops listening. */
+export function resetListsForTests(): void {
+  stops?.forEach((s) => s());
+  stops = null;
+  running.clear();
+  entries.clear();
+  listeners.clear();
+}

@@ -195,6 +195,15 @@ export function refreshAllPulls(next: PrAccount | null = null): void {
   changeAge++;
   forgetLists();
   for (const repoId of [...entries.keys()]) refreshPulls(repoId);
+  for (const l of [...accountListeners]) l();
+}
+
+const accountListeners = new Set<() => void>();
+
+/** Tells `listener` each time the account changes (`refreshAllPulls`: a sign-in or a sign-out seen). */
+export function subscribeAccountChanged(listener: () => void): () => void {
+  accountListeners.add(listener);
+  return () => void accountListeners.delete(listener);
 }
 
 /**

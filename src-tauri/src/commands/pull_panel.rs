@@ -246,7 +246,7 @@ fn view(key: &PullListKey, answer: &PullAnswer, filter: PrFilter) -> PullList {
 /// Pull request `number` as held for repository `id`, with the key it was listed for and
 /// the methods the repository allows; refused unless the held list is for the repository,
 /// remote and account as they are now.
-fn held(
+pub(super) fn held(
     state: &AppState,
     id: RepoId,
     number: u32,
@@ -427,7 +427,7 @@ pub(crate) fn held_parent(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::pulls::{PrInput, PrOutcome, create, entry};
+    use crate::commands::pulls::{PrInput, PrOutcome, create, entry, open};
     use memegit_core::github::pull_list::{LIST_QUERY, PullState};
     use memegit_core::github::test_server::{Reply, TestServer};
     use memegit_core::github::{Endpoints, MemoryStore, SecretStore};
@@ -1241,6 +1241,47 @@ mod tests {
             *CREATED.lock().unwrap(),
             ["https://github.com/team/app/pull/42"]
         );
+    }
+
+    static LISTED_OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    fn record_listed(address: &str) -> Result<()> {
+        LISTED_OPENED.lock().unwrap().push(address.to_string());
+        Ok(())
+    }
+
+    #[test]
+    fn a_listed_pull_request_opens_and_one_in_no_list_is_refused() {
+        let server = TestServer::start(vec![usual()]);
+        let repos = Repos::new();
+        let a = app(&repos, true, &server.base);
+        a.state.use_opener(record_listed);
+        // Before the list is held, nothing is known: refused, nothing opened.
+        assert!(open(&a.state, a.id, 131).is_err());
+        assert!(LISTED_OPENED.lock().unwrap().is_empty());
+        listed(&a, PrFilter::All);
+        // 131's head is `nest`, not the current branch: known only to the panel's list.
+        open(&a.state, a.id, 131).unwrap();
+        assert_eq!(
+            *LISTED_OPENED.lock().unwrap(),
+            ["https://github.com/o/r/pull/131"]
+        );
+        let err = open(&a.state, a.id, 999).unwrap_err();
+        assert_eq!(
+            err.message,
+            "This pull request is not one memegit knows for this branch."
+        );
+        assert_eq!(LISTED_OPENED.lock().unwrap().len(), 1);
+        // The list held is for the remote as it was: once it changes, nothing opens.
+        repos.at(&[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/o/other.git",
+        ]);
+        assert!(open(&a.state, a.id, 131).is_err());
+        assert_eq!(LISTED_OPENED.lock().unwrap().len(), 1);
+        assert_eq!(server.seen().len(), 1);
     }
 
     static CREATED: Mutex<Vec<String>> = Mutex::new(Vec::new());

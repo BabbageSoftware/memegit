@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
 
-use super::pull_panel::held_parent;
+use super::pull_panel::{held, held_parent};
 use super::remote::after_push;
 use super::repo::off_main;
 use crate::events::{PrCreateSending, op_progress};
@@ -402,11 +402,16 @@ fn refresh(state: &AppState, id: RepoId, now: &PrHead) -> Result<Vec<OpenPull>> 
     }
 }
 
-/// The body of [`pr_open`]: a number held for the current branch, or one created here in
-/// this session, either in the owner and repository behind the active remote now; else
-/// one created here into the repository that one was forked from (as the held list
-/// names it).
+/// The body of [`pr_open`]: a number the pull request panel's list holds for the
+/// repository, remote and account as they are now; or a number held for the current
+/// branch, or one created here in this session, either in the owner and repository behind
+/// the active remote now; else one created here into the repository that one was forked
+/// from (as the held list names it).
 pub(super) fn open(state: &AppState, id: RepoId, number: u32) -> Result<()> {
+    // One the panel's list holds for the repository, remote and account as they are now.
+    if let Ok((key, ..)) = held(state, id, number) {
+        return (state.opener())(&pulls::page_address(&key.repo, number));
+    }
     let unknown = || refusal("This pull request is not one memegit knows for this branch.");
     let now = head(state, id)?.map_err(|_| unknown())?;
     let held = state.pulls().get(&id).is_some_and(|p| {
