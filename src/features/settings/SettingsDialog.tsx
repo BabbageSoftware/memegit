@@ -1,62 +1,55 @@
 /**
- * The settings dialog: the theme (Light, Dark or System), how many commits each
- * repository's graph loads, whether a merge fast-forwards, the pull the Pull button runs
- * (`Default pull`: the three pulls of its menu), how often the core fetches in
- * the background, and the GitHub sign-in (see `github/GithubSection`). Mounted only while
- * open; a choice takes effect once the core has saved it.
+ * The settings screen: a layer that fills the window, a navigation column on the left and
+ * the chosen section on the right, its name as the heading. Mounted only while open; a
+ * choice takes effect once the core has saved it.
  *
- * The commit limit is typed in a field and applied with Enter or Apply. A value that is
- * not a whole number from 100 to 100,000 is refused with a message and left as typed;
- * the core saves a valid one and restarts every open tab's graph with it.
+ * The navigation: `Close` (also Escape); the group `Preferences`, with `General` (auto
+ * fetch, the commit limit, merging and the default pull: `GeneralSection`), `Appearance`
+ * (the theme: `AppearanceSection`) and `GitHub` (the account and the app's SSH key:
+ * `github/GithubSection`); then, only while a repository tab is the active one (its
+ * workspace shown), the group `This repository`, with the tab's name under it and `Git flow`
+ * (`GitFlowSection`). The chosen entry is marked (`aria-current="page"`); Up and Down move
+ * between entries, choosing each. When the repository group goes (its tab closed or no
+ * longer active) while `Git flow` is chosen, `General` is shown; with another tab active,
+ * its group and its `Git flow` are shown.
  *
- * The auto fetch interval reads `Fetch automatically every [60] seconds` and is applied
- * with Enter or when the field is left. A whole number is sent (at most 3600) and the
- * field then shows what the core kept: 0 is off, anything else is kept from 10 to 3600.
- * Anything else is refused with a message and left as typed.
+ * It opens at `General`, or at the section asked for (`askSettingsAt` in
+ * `github/account.ts`: the profile button asks for `GitHub`). Focus starts on the chosen
+ * entry. Every section stays mounted while the screen is open, only the chosen one shown, so
+ * what was typed and not applied in one stays in its field when it is shown again.
  *
- * Focus starts on the checked theme; Tab and Shift+Tab stay inside the dialog; Escape
- * closes it, and focus goes back to the control that had it before.
- *
- * Layers: it is a dialog of the layer stack (`layout/Modal`). A credential prompt and a
- * confirmation are drawn above it; while either is shown this dialog is inert, so a key
- * meant for them never acts here. When they close, focus comes back to the checked theme.
+ * Layers: it is a dialog of the layer stack (`layout/Modal`): Tab and Shift+Tab stay inside,
+ * Escape closes it, and focus goes back to the control that had it before. A credential
+ * prompt and a confirmation are drawn above it; while either is shown this screen is inert,
+ * so a key meant for them never acts here, and when they close focus comes back to the
+ * control that had it.
  */
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { commands, type Theme } from "../../ipc/bindings";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ComponentType, type KeyboardEvent } from "react";
 import { toCoreError } from "../../ipc/errors";
+import { subscribeContext, workspaceContext } from "../actions/context";
+import { settingsSectionAsked, settingsSectionOpened, type SettingsSection } from "../github/account";
+import { GithubSection } from "../github/GithubSection";
+import { AppearanceIcon, CloudIcon, ExitIcon, FlowIcon, SlidersIcon } from "../icons/icons";
 import { Modal } from "../layout/Modal";
 import { notifyError } from "../oplog/Notice";
-import { GithubSection } from "../github/GithubSection";
-import { chooseFastForward, fastForwardChoices, readFastForward, useFastForward } from "./fastForward";
-import { choosePullMode, PULL_MODES, pullModeChoices, readPullMode, usePullMode } from "./pullMode";
-import { chooseTheme, useThemeChoice } from "./theme";
+import { oneLine } from "../oplog/text";
+import { AppearanceSection } from "./AppearanceSection";
+import { GeneralSection } from "./GeneralSection";
+import { GitFlowSection } from "./GitFlowSection";
+import { Section } from "./Row";
 
-/** The commit limits the core accepts. */
-const MIN_COMMITS = 100;
-const MAX_COMMITS = 100_000;
-const RANGE = `${MIN_COMMITS.toLocaleString()} to ${MAX_COMMITS.toLocaleString()}`;
+type Entry = { id: SettingsSection; label: string; Icon: ComponentType<{ className?: string }> };
 
-/** The longest auto fetch interval the core keeps, in seconds. */
-const MAX_AUTO_FETCH = 3600;
-
-/** The interval typed, if it is a whole number, brought down to {@link MAX_AUTO_FETCH}. */
-function parseSeconds(text: string): number | null {
-  if (!/^\d+$/.test(text.trim())) return null;
-  return Math.min(Number(text.trim()), MAX_AUTO_FETCH);
-}
-
-/** The limit typed, if it is a whole number in range. */
-function parseLimit(text: string): number | null {
-  if (!/^\d+$/.test(text.trim())) return null;
-  const n = Number(text.trim());
-  return n >= MIN_COMMITS && n <= MAX_COMMITS ? n : null;
-}
-
-const THEMES: { value: Theme; label: string }[] = [
-  { value: "Light", label: "Light" },
-  { value: "Dark", label: "Dark" },
-  { value: "System", label: "System" },
+const PREFERENCES: Entry[] = [
+  { id: "General", label: "General", Icon: SlidersIcon },
+  { id: "Appearance", label: "Appearance", Icon: AppearanceIcon },
+  { id: "GitHub", label: "GitHub", Icon: CloudIcon },
 ];
+const GIT_FLOW: Entry = { id: "GitFlow", label: "Git flow", Icon: FlowIcon };
+
+const ENTRY =
+  "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent";
+const GROUP = "px-2 pb-1 text-xs font-semibold text-fg-muted";
 
 type Props = {
   onClose: () => void;
@@ -65,207 +58,92 @@ type Props = {
 };
 
 export function SettingsDialog({ onClose, onError }: Props) {
-  const theme = useThemeChoice();
-  const box = useRef<HTMLDivElement>(null);
-  const titleId = useId();
-  const name = useId();
-  const limitId = useId();
-  const fastForwardHelp = useId();
-  const autoFetchId = useId();
-  const fastForward = useFastForward();
-  const pullModeName = useId();
-  const pull = usePullMode();
-  const [limit, setLimit] = useState<string | null>(null);
-  const [limitError, setLimitError] = useState(false);
-  const [seconds, setSeconds] = useState<string | null>(null);
-  const [secondsError, setSecondsError] = useState(false);
-  // The interval last saved or read, so leaving an unchanged field saves nothing.
-  const savedSeconds = useRef<string | null>(null);
   const fail = onError ?? report;
+  const box = useRef<HTMLDivElement>(null);
+  const preferencesId = useId();
+  const repositoryId = useId();
+  // The active tab's workspace, while its repository's own view is shown.
+  const workspace = useSyncExternalStore(subscribeContext, workspaceContext);
+  // Read when mounted (no side effect in render); the ask is spent once opened.
+  const [chosen, setChosen] = useState<SettingsSection>(() => settingsSectionAsked() ?? "General");
+  useEffect(() => settingsSectionOpened(), []);
+  const shown: SettingsSection = chosen === "GitFlow" && workspace === null ? "General" : chosen;
 
-  useEffect(() => {
-    let alive = true;
-    const since = fastForwardChoices();
-    const pullSince = pullModeChoices();
-    commands.settingsGet().then(
-      (s) => {
-        readFastForward(s.merge_fast_forward, since);
-        readPullMode(s.pull_mode, pullSince);
-        // Not over what the person has started typing.
-        if (alive) setLimit((typed) => typed ?? String(s.graph_commit_limit));
-        if (alive && typeof s.auto_fetch_seconds === "number") {
-          savedSeconds.current = String(s.auto_fetch_seconds);
-          setSeconds((typed) => typed ?? String(s.auto_fetch_seconds));
-        }
-      },
-      (e) => alive && fail(toCoreError(e)),
-    );
-    return () => void (alive = false);
-  }, []);
+  const current = () => box.current?.querySelector<HTMLElement>('nav [aria-current="page"]') ?? null;
 
-  function applyLimit(e: FormEvent) {
+  /** Up and Down: the entry above or below, chosen. */
+  function onNavKey(e: KeyboardEvent<HTMLElement>) {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const entries = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-entry]")];
+    const at = entries.indexOf(document.activeElement as HTMLButtonElement);
+    if (at < 0) return;
     e.preventDefault();
-    const n = parseLimit(limit ?? "");
-    setLimitError(n === null);
-    if (n === null) return;
-    commands.settingsSetGraphCommitLimit(n).then(
-      () => {},
-      (err) => fail(toCoreError(err)),
-    );
+    const next = entries[Math.min(Math.max(at + (e.key === "ArrowDown" ? 1 : -1), 0), entries.length - 1)];
+    next.focus();
+    setChosen(next.dataset.entry as SettingsSection);
   }
 
-  function applySeconds() {
-    if (seconds === null || seconds === savedSeconds.current) return;
-    const n = parseSeconds(seconds);
-    setSecondsError(n === null);
-    if (n === null) return;
-    commands.settingsSetAutoFetchSeconds(n).then(
-      (kept) => {
-        savedSeconds.current = String(kept);
-        setSeconds(String(kept));
-      },
-      (err) => fail(toCoreError(err)),
-    );
-  }
-
-  const checked = () => box.current?.querySelector<HTMLInputElement>("input[type=radio]:checked") ?? null;
+  const entry = (en: Entry) => (
+    <li key={en.id}>
+      <button
+        type="button"
+        data-entry={en.id}
+        aria-current={shown === en.id ? "page" : undefined}
+        className={`${ENTRY} ${shown === en.id ? "bg-(--mg-selection) font-medium text-fg" : "text-fg-muted"}`}
+        onClick={() => setChosen(en.id)}
+      >
+        <en.Icon className="size-4 shrink-0" />
+        {en.label}
+      </button>
+    </li>
+  );
 
   return (
-    <Modal rank="dialog" initialFocus={checked} onEscape={onClose}>
+    <Modal rank="dialog" initialFocus={current} onEscape={onClose}>
       {({ top }) => (
-      <div
-        ref={box}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        className="flex max-h-full w-full overflow-y-auto max-w-sm flex-col gap-3 rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
-      >
-        <h2 id={titleId} className="font-semibold">
-          Settings
-        </h2>
-        <fieldset className="flex flex-col gap-1">
-          <legend className="mb-1 text-xs text-fg-muted">Theme (System follows the system’s appearance)</legend>
-          {THEMES.map((t) => (
-            <label key={t.value} className="flex items-center gap-2">
-              <input
-                type="radio"
-                name={name}
-                value={t.value}
-                checked={theme === t.value}
-                onChange={() => top && chooseTheme(t.value, onError ?? report)}
-                className="accent-accent"
-              />
-              {t.label}
-            </label>
-          ))}
-        </fieldset>
-        <form className="flex flex-col gap-1" onSubmit={(e) => (top ? applyLimit(e) : e.preventDefault())}>
-          <label htmlFor={limitId} className="text-xs text-fg-muted">
-            Commits loaded per repository
-          </label>
-          <div className="flex gap-2">
-            <input
-              id={limitId}
-              type="text"
-              inputMode="numeric"
-              value={limit ?? ""}
-              onChange={(e) => setLimit(e.target.value)}
-              aria-describedby={`${limitId}-range${limitError ? ` ${limitId}-error` : ""}`}
-              aria-invalid={limitError}
-              className="w-28 rounded border border-border bg-bg px-2 py-0.5 outline-none focus:border-accent"
-            />
-            <button
-              type="submit"
-              className="rounded border border-border px-3 py-0.5 hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent"
-            >
-              Apply
+        <div ref={box} role="dialog" aria-modal="true" aria-label="Settings" className="fixed inset-0 flex bg-bg text-sm text-fg">
+          <nav aria-label="Settings" onKeyDown={onNavKey} className="flex w-60 shrink-0 flex-col gap-5 overflow-y-auto border-r border-line bg-surface p-3">
+            <button type="button" className={`${ENTRY} text-fg-muted`} onClick={onClose}>
+              <ExitIcon className="size-4 shrink-0" />
+              Close
             </button>
+            <div>
+              <p id={preferencesId} className={GROUP}>
+                Preferences
+              </p>
+              <ul aria-labelledby={preferencesId} className="flex flex-col gap-0.5">
+                {PREFERENCES.map(entry)}
+              </ul>
+            </div>
+            {workspace && (
+              <div>
+                <p id={repositoryId} className={GROUP}>
+                  This repository
+                </p>
+                <p className="truncate px-2 pb-1 font-medium">{oneLine(workspace.name)}</p>
+                <ul aria-labelledby={repositoryId} className="flex flex-col gap-0.5">
+                  {entry(GIT_FLOW)}
+                </ul>
+              </div>
+            )}
+          </nav>
+          <div className="min-w-0 flex-1 overflow-y-auto px-10 py-8">
+            <Section title="General" shown={shown === "General"}>
+              <GeneralSection top={top} fail={fail} />
+            </Section>
+            <Section title="Appearance" shown={shown === "Appearance"}>
+              <AppearanceSection top={top} fail={fail} />
+            </Section>
+            <Section title="GitHub" shown={shown === "GitHub"}>
+              <GithubSection top={top} />
+            </Section>
+            {workspace && (
+              <Section title="Git flow" shown={shown === "GitFlow"}>
+                <GitFlowSection key={workspace.bench.repoId} workspace={workspace} />
+              </Section>
+            )}
           </div>
-          <p id={`${limitId}-range`} className="text-xs text-fg-muted">
-            From {RANGE}, newest first. Open repositories reload.
-          </p>
-          {limitError && (
-            <p id={`${limitId}-error`} role="alert" className="select-text text-xs text-danger">
-              Enter a whole number from {RANGE}.
-            </p>
-          )}
-        </form>
-        <form
-          className="flex flex-col gap-1"
-          onSubmit={(e) => {
-            e.preventDefault();
-            // Enter applies even what equals the saved value, so a refusal is said again.
-            if (top) savedSeconds.current = null;
-            if (top) applySeconds();
-          }}
-        >
-          <div className="flex items-center gap-2">
-            <span id={`${autoFetchId}-before`}>Fetch automatically every</span>
-            <input
-              type="text"
-              inputMode="numeric"
-              value={seconds ?? ""}
-              onChange={(e) => setSeconds(e.target.value)}
-              onBlur={() => top && applySeconds()}
-              aria-labelledby={`${autoFetchId}-before ${autoFetchId}-after`}
-              aria-describedby={`${autoFetchId}-help${secondsError ? ` ${autoFetchId}-error` : ""}`}
-              aria-invalid={secondsError}
-              className="w-16 rounded border border-border bg-bg px-2 py-0.5 outline-none focus:border-accent"
-            />
-            <span id={`${autoFetchId}-after`}>seconds</span>
-          </div>
-          <p id={`${autoFetchId}-help`} className="text-xs text-fg-muted">
-            0 turns it off. A background fetch never asks for a password and never interrupts what you are doing.
-          </p>
-          {secondsError && (
-            <p id={`${autoFetchId}-error`} role="alert" className="select-text text-xs text-danger">
-              Enter a whole number of seconds: 0, or from 10 to 3600.
-            </p>
-          )}
-        </form>
-        <div className="flex flex-col gap-1">
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={fastForward}
-              onChange={(e) => top && chooseFastForward(e.target.checked, fail)}
-              aria-describedby={fastForwardHelp}
-              className="accent-accent"
-            />
-            Fast-forward merges when possible
-          </label>
-          <p id={fastForwardHelp} className="text-xs text-fg-muted">
-            Off: a merge always makes a merge commit, so the merged branch stays visible in the history. On: when the current
-            branch has nothing of its own, it just moves forward.
-          </p>
         </div>
-        <fieldset className="flex flex-col gap-1">
-          <legend className="mb-1 text-xs text-fg-muted">Default pull</legend>
-          {PULL_MODES.map((m) => (
-            <label key={m.mode} className="flex items-center gap-2">
-              <input
-                type="radio"
-                name={pullModeName}
-                value={m.mode}
-                checked={pull === m.mode}
-                onChange={() => top && choosePullMode(m.mode, fail)}
-                className="accent-accent"
-              />
-              {m.label}
-            </label>
-          ))}
-        </fieldset>
-        <GithubSection top={top} />
-        <div className="flex justify-end">
-          <button
-            type="button"
-            className="rounded border border-border px-3 py-1 hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent"
-            onClick={onClose}
-          >
-            Close
-          </button>
-        </div>
-      </div>
       )}
     </Modal>
   );

@@ -362,6 +362,7 @@ test("choosing a theme in the settings re-themes an open terminal, and so does S
   expect(black()).toBe("#eeeeee");
 
   const { unmount } = render(<SettingsDialog onClose={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "Appearance" }));
   fireEvent.click(screen.getByRole("radio", { name: "Dark" }));
   await settle();
   expect(commands.settingsSetTheme).toHaveBeenCalledWith("Dark");

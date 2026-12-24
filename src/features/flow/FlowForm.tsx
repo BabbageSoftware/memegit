@@ -1,0 +1,276 @@
+/**
+ * The git flow form, one for both of its surfaces: the `Set up git flow` dialog
+ * (`FlowSetupDialog`) and the settings' `Git flow` section. The production branch among the
+ * local branches, the development branch by name, and the prefixes; then `Set up git flow`,
+ * or `Save` once set up (or naming a branch that does not exist).
+ *
+ * It starts from the repository's own settings, else from `main` (or `master`, or the current
+ * branch), `develop` and the usual prefixes. A development branch that does not exist is said
+ * beside its field. Before it is created the core checks the settings as set up would,
+ * that branch aside (`flowSetupCheck`); a refusal is said under the form and nothing is
+ * created. Then it is created, without switching to it, from the active remote's branch of
+ * that name when there is one, else from the production branch: the usual `Create branch`
+ * step. When that does not succeed nothing is set up and the form stays. Then the settings
+ * are written: one step, `Set up git flow`. What the form shows already (the same branch
+ * twice, an empty prefix) is said under its field before anything is sent; the core's own
+ * refusals are said under the form while the fields stay as sent. Once what holds the form
+ * is gone (`gone`: the dialog cancelled or withdrawn, the section's repository no longer the
+ * active tab, or the form unmounted) it starts no further write, and what a write already
+ * sent answers is shown as the usual notice.
+ *
+ * Laid out as the dialog's fields (`dialog`), or as the section's rows under `Branches` and
+ * `Prefixes` (`section`).
+ */
+import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type ReactNode, type Ref, type RefObject } from "react";
+import { commands, type CoreError, type FlowSettings, type Refs_Serialize } from "../../ipc/bindings";
+import { toCoreError } from "../../ipc/errors";
+import { busyText } from "../actions/types";
+import { useWriteInFlight } from "../layout/writeGate";
+import { notifyError } from "../oplog/Notice";
+import { oneLine, visibleText } from "../oplog/text";
+import { write, type Workbench } from "../refs/actions";
+import { Row, RowGroup } from "../settings/Row";
+import { EMPTY_PREFIX, SAME_BRANCH, defaultProduction, developmentStart, flowOf, missingBranch, ready } from "./flow";
+
+/** A refusal made before any Git command ran: `GitFailed` with no log entry. */
+const isRefusal = (e: CoreError) => e.kind === "GitFailed" && e.log_entry == null;
+
+const PREFIXES = [
+  { key: "feature", label: "Feature" },
+  { key: "release", label: "Release" },
+  { key: "hotfix", label: "Hotfix" },
+  { key: "version_tag", label: "Version tag" },
+] as const;
+
+/** Whether the repository has git flow settings to change (`Save`) rather than to set up. */
+export function flowSettingsMode(refs: Refs_Serialize | null): boolean {
+  const flow = flowOf(refs);
+  return ready(flow) || missingBranch(flow) !== null;
+}
+
+type Props = {
+  bench: Workbench;
+  layout: "dialog" | "section";
+  /** Called once a write has set git flow up, while the form is not gone. */
+  onSaved: () => void;
+  /** Called on every change the person makes to a field. */
+  onEdit?: () => void;
+  /** Set by what holds the form when it goes; the form also sets it when it unmounts. */
+  gone?: RefObject<boolean>;
+  /** The production branch's field (where the dialog's focus starts). */
+  productionRef?: Ref<HTMLSelectElement>;
+  /** Drawn first inside the form: the dialog's title. */
+  header?: ReactNode;
+  /** The dialog's `Cancel`, left of the button. */
+  onCancel?: () => void;
+  /** The form element's own attributes (the dialog's role and name). */
+  formProps?: ComponentProps<"form">;
+};
+
+export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, productionRef, header, onCancel, formProps }: Props) {
+  const refs = bench.refs();
+  const flow = flowOf(refs);
+  const settingsMode = flowSettingsMode(refs);
+  const [form, setForm] = useState<FlowSettings>(() => ({
+    production: flow?.production || defaultProduction(refs),
+    development: flow?.development || "develop",
+    feature: flow?.feature || "feature/",
+    release: flow?.release || "release/",
+    hotfix: flow?.hotfix || "hotfix/",
+    version_tag: flow?.version_tag ?? "",
+  }));
+  const [refusal, setRefusal] = useState<{ sent: string; text: string } | null>(null);
+  const [sending, setSending] = useState(false);
+  const noteId = useId();
+  const fieldId = useId();
+  const busy = busyText(useWriteInFlight(bench.repoId));
+  // Set once what holds the form is gone: no further write starts, and a refusal is a notice.
+  const own = useRef(false);
+  const gone = given ?? own;
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
+
+  const settings: FlowSettings = {
+    production: form.production,
+    development: form.development.trim(),
+    feature: form.feature.trim(),
+    release: form.release.trim(),
+    hotfix: form.hotfix.trim(),
+    version_tag: form.version_tag.trim(),
+  };
+  const branches = (refs?.locals ?? []).map((b) => b.name);
+  if (form.production !== "" && !branches.includes(form.production)) branches.push(form.production);
+  const created = settings.development === "" ? null : developmentStart(refs, settings.development, settings.production);
+  const sameBranch = settings.development !== "" && settings.development === settings.production ? SAME_BRANCH : null;
+  const empty = (key: (typeof PREFIXES)[number]["key"]) => (key !== "version_tag" && settings[key] === "" ? EMPTY_PREFIX : null);
+  const said = refusal !== null && refusal.sent === JSON.stringify(settings) ? refusal.text : null;
+  const blocked =
+    busy !== null || sending || settings.production === "" || settings.development === "" || sameBranch !== null || PREFIXES.some((p) => empty(p.key) !== null);
+
+  const set = (key: keyof FlowSettings) => (value: string) => {
+    onEdit?.();
+    setForm((f) => ({ ...f, [key]: value }));
+  };
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (blocked) return;
+    setSending(true);
+    setRefusal(null);
+    const sent = settings;
+    if (created !== null) {
+      // Nothing is created for settings the core would refuse.
+      const refused = await commands.flowSetupCheck(bench.repoId, sent).then(
+        () => false,
+        (e) => {
+          const err = toCoreError(e);
+          if (gone.current) return true;
+          if (isRefusal(err)) setRefusal({ sent: JSON.stringify(sent), text: err.message });
+          else notifyError(err);
+          return true;
+        },
+      );
+      if (refused || gone.current) {
+        if (!gone.current) setSending(false);
+        return;
+      }
+      const made = await write(bench, `Creating ${sent.development}`, (opId) => commands.branchCreate(bench.repoId, sent.development, created.start, false, opId));
+      if (!made?.ok) {
+        setSending(false);
+        return;
+      }
+      if (gone.current) return;
+    }
+    const r = await write(
+      bench,
+      "Setting up git flow",
+      (opId) => commands.flowSetup(bench.repoId, sent, opId),
+      (err) => {
+        if (!isRefusal(err) || gone.current) return false;
+        setRefusal({ sent: JSON.stringify(sent), text: err.message });
+        return true;
+      },
+    );
+    setSending(false);
+    if (r?.ok && !gone.current) onSaved();
+  }
+
+  const field = "rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent";
+  const reason = (text: string | null) =>
+    text !== null && (
+      <span role="alert" className="select-text text-xs break-words text-danger">
+        {visibleText(text)}
+      </span>
+    );
+  const textInput = (key: keyof FlowSettings, describedBy?: string, id?: string) => (
+    <input
+      id={id}
+      aria-describedby={describedBy}
+      value={form[key]}
+      spellCheck={false}
+      autoCapitalize="off"
+      autoCorrect="off"
+      onChange={(e) => set(key)(e.target.value)}
+      className={field}
+    />
+  );
+  const productionSelect = (id?: string) => (
+    <select id={id} ref={productionRef} value={form.production} onChange={(e) => set("production")(e.target.value)} className={field}>
+      {branches.map((b) => (
+        <option key={b} value={b}>
+          {oneLine(b)}
+        </option>
+      ))}
+    </select>
+  );
+  const note =
+    created !== null ? (
+      <span id={noteId} className="text-xs break-words text-fg-muted">
+        {visibleText(`${settings.development} does not exist yet: it is created from ${created.label}.`)}
+      </span>
+    ) : null;
+  const button = (
+    <button
+      type="submit"
+      disabled={blocked}
+      className="rounded border border-accent px-3 py-1 font-medium text-accent hover:bg-surface disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent"
+    >
+      {settingsMode ? "Save" : "Set up git flow"}
+    </button>
+  );
+  const busyLine = busy && <p className="text-xs text-fg-muted">{busy}.</p>;
+  const described = created !== null ? noteId : undefined;
+
+  if (layout === "section") {
+    const id = (key: string) => `${fieldId}-${key}`;
+    return (
+      <form {...formProps} onSubmit={submit} className="flex flex-col gap-6">
+        {header}
+        <RowGroup title="Branches">
+          <Row label="Production" htmlFor={id("production")}>
+            {productionSelect(id("production"))}
+          </Row>
+          <Row label="Development" htmlFor={id("development")}>
+            {textInput("development", described, id("development"))}
+            {note}
+            {reason(sameBranch)}
+          </Row>
+        </RowGroup>
+        <RowGroup title="Prefixes">
+          {PREFIXES.map((p) => (
+            <Row key={p.key} label={p.label} htmlFor={id(p.key)}>
+              {textInput(p.key, undefined, id(p.key))}
+              {reason(empty(p.key))}
+            </Row>
+          ))}
+        </RowGroup>
+        <Row label="">
+          {reason(said)}
+          {busyLine}
+          {button}
+        </Row>
+      </form>
+    );
+  }
+
+  const labelled = (label: string, control: ReactNode) => (
+    <label className="flex flex-col gap-1">
+      <span className="text-xs text-fg-muted">{label}</span>
+      {control}
+    </label>
+  );
+  return (
+    <form {...formProps} onSubmit={submit}>
+      {header}
+      {labelled("Production branch", productionSelect())}
+      <div className="flex flex-col gap-1">
+        {labelled("Development branch", textInput("development", described))}
+        {note}
+        {reason(sameBranch)}
+      </div>
+      <fieldset className="flex flex-col gap-2">
+        <legend className="mb-1 text-xs text-fg-muted">Prefixes</legend>
+        {PREFIXES.map((p) => (
+          <div key={p.key} className="flex flex-col gap-1">
+            {labelled(p.label, textInput(p.key))}
+            {reason(empty(p.key))}
+          </div>
+        ))}
+      </fieldset>
+      {reason(said)}
+      {busyLine}
+      <div className="flex justify-end gap-2">
+        {onCancel && (
+          <button type="button" className="rounded border border-border px-3 py-1 hover:bg-surface" onClick={onCancel}>
+            Cancel
+          </button>
+        )}
+        {button}
+      </div>
+    </form>
+  );
+}

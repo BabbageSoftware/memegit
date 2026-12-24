@@ -1,5 +1,6 @@
 /**
- * The `GitHub` section of the settings: connecting to GitHub, and the app's own SSH key.
+ * The rows of the `GitHub` section of the settings: `Account`, a card for connecting to
+ * GitHub, and `SSH key`, the app's own key (shown once there is something to say about it).
  *
  * - Not set up in this build (no client id): one sentence, nothing offered.
  * - Not connected: `Connect to GitHub`, which opens the connect dialog; a notice when
@@ -23,16 +24,16 @@
  * so their chips go at once: the core answers none with no account.
  *
  * Each status shown is told to the account store (`account.ts`), which the profile
- * button shows. The profile button opens the settings at this section
- * (`askToShowGithubSection`, in `account.ts`): once its status is shown, the section is scrolled into view
- * and its first button has the focus.
+ * button shows. The profile button opens the settings at this section (`askSettingsAt`,
+ * in `account.ts`); the settings screen chooses it.
  */
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { commands, type GithubStatus } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
 import { refreshAllPulls } from "../pulls/store";
-import { githubSectionAsked, githubSectionShown, tellAccount } from "./account";
+import { Row } from "../settings/Row";
+import { tellAccount } from "./account";
 import { ConnectDialog } from "./ConnectDialog";
 
 export const NOT_SET_UP = "GitHub sign-in is not set up in this build.";
@@ -58,15 +59,11 @@ const button =
   "rounded border border-border px-3 py-0.5 hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50";
 
 export function GithubSection({ top }: { top: boolean }) {
-  const headingId = useId();
   const [status, setStatus] = useState<Status | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [removed, setRemoved] = useState(false);
   const wasConnected = useRef(false);
-  const box = useRef<HTMLElement>(null);
-  // Read when mounted (no side effect in render): this section is the one asked to be shown.
-  const [reveal, setReveal] = useState(githubSectionAsked);
 
   /** Shows `s`; a sign-in gone since the last status shown clears the chips. */
   const take = (s: GithubStatus) => {
@@ -83,15 +80,6 @@ export function GithubSection({ top }: { top: boolean }) {
   useEffect(() => {
     read();
   }, []);
-
-  // Shown once its status is: scrolled to, and its first button focused.
-  useEffect(() => {
-    if (!reveal || status === null) return;
-    githubSectionShown();
-    setReveal(false);
-    box.current?.scrollIntoView?.({ block: "nearest" });
-    box.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
-  }, [reveal, status]);
 
   /** Runs one action that answers with the new status. */
   const act = (run: () => Promise<GithubStatus>, after?: () => void) => {
@@ -112,47 +100,54 @@ export function GithubSection({ top }: { top: boolean }) {
     );
   };
 
+  // The SSH key row, once there is something to say: a key, a key to make, or one removed.
+  const keyRow = status !== null && status.set_up && (status.key_fingerprint !== null || status.connected || removed);
   return (
-    <section ref={box} aria-labelledby={headingId} className="flex flex-col gap-1">
-      <h3 id={headingId} className="text-xs text-fg-muted">
-        GitHub
-      </h3>
-      {status === null ? null : !status.set_up ? (
-        <p className="text-xs text-fg-muted">{NOT_SET_UP}</p>
-      ) : (
-        <>
-          {status.notice && (
-            <p role="alert" className="select-text text-xs text-danger">
-              {status.notice}
-            </p>
-          )}
-          {status.connected ? (
-            <div className="flex items-center gap-2">
-              <span className="flex-1 truncate">
-                {status.login ? `Connected as ${status.login}` : "Connected to GitHub"}
-              </span>
-              <button type="button" className={button} disabled={busy} onClick={() => act(() => commands.githubDisconnect())}>
-                Disconnect
-              </button>
-            </div>
-          ) : (
-            <div>
-              <button type="button" className={button} onClick={() => top && setConnecting(true)}>
-                Connect to GitHub
-              </button>
-            </div>
-          )}
-          {status.connected && <p className="text-xs text-fg-muted">{HTTPS_LINE}</p>}
-          {status.connected && !status.can_list && (
-            <div className="flex items-center gap-2">
-              <span className="flex-1 text-xs text-fg-muted">{CANNOT_LIST}</span>
-              <button type="button" className={button} disabled={busy} onClick={() => top && setConnecting(true)}>
-                Connect again
-              </button>
-            </div>
-          )}
+    <>
+      {status !== null && (
+        <Row label="Account">
+          <div className="flex flex-col gap-2 rounded-md border border-border bg-surface p-3">
+            {!status.set_up ? (
+              <p className="text-xs text-fg-muted">{NOT_SET_UP}</p>
+            ) : (
+              <>
+                {status.notice && (
+                  <p role="alert" className="select-text text-xs text-danger">
+                    {status.notice}
+                  </p>
+                )}
+                {status.connected ? (
+                  <div className="flex items-center gap-2">
+                    <span className="flex-1 truncate">{status.login ? `Connected as ${status.login}` : "Connected to GitHub"}</span>
+                    <button type="button" className={button} disabled={busy} onClick={() => act(() => commands.githubDisconnect())}>
+                      Disconnect
+                    </button>
+                  </div>
+                ) : (
+                  <div>
+                    <button type="button" className={button} onClick={() => top && setConnecting(true)}>
+                      Connect to GitHub
+                    </button>
+                  </div>
+                )}
+                {status.connected && <p className="text-xs text-fg-muted">{HTTPS_LINE}</p>}
+                {status.connected && !status.can_list && (
+                  <div className="flex items-center gap-2">
+                    <span className="flex-1 text-xs text-fg-muted">{CANNOT_LIST}</span>
+                    <button type="button" className={button} disabled={busy} onClick={() => top && setConnecting(true)}>
+                      Connect again
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </Row>
+      )}
+      {keyRow && (
+        <Row label="SSH key">
           {status.key_fingerprint ? (
-            <div className="flex flex-col gap-1">
+            <>
               <div className="flex items-center gap-2">
                 <span className="flex-1">SSH key added to GitHub</span>
                 <button
@@ -165,7 +160,7 @@ export function GithubSection({ top }: { top: boolean }) {
                 </button>
               </div>
               <code className="select-text break-all font-mono text-xs text-fg-muted">{status.key_fingerprint}</code>
-            </div>
+            </>
           ) : (
             status.connected && (
               <div>
@@ -181,7 +176,7 @@ export function GithubSection({ top }: { top: boolean }) {
             )
           )}
           {removed && !status.key_fingerprint && <p className="text-xs text-fg-muted">{KEY_REMOVED}</p>}
-        </>
+        </Row>
       )}
       {connecting && (
         <ConnectDialog
@@ -192,6 +187,6 @@ export function GithubSection({ top }: { top: boolean }) {
           onClose={() => setConnecting(false)}
         />
       )}
-    </section>
+    </>
   );
 }

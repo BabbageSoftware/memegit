@@ -12,9 +12,9 @@
  * until one of them has: at launch nothing reads it (the first read may open the
  * Keychain), so the profile button says `Sign in` until then.
  *
- * It also holds the profile button's ask that the settings, opened next, show the GitHub
- * section (`askToShowGithubSection`). It lives here, not in the section, so the toolbar
- * does not load the section (which the settings load lazily) to ask.
+ * It also holds the ask that the settings, opened next, open at a section (`askSettingsAt`):
+ * the profile button asks for `GitHub`. It lives here, not in the settings, so the toolbar
+ * does not load the settings screen (loaded lazily) to ask.
  */
 import { useSyncExternalStore } from "react";
 import type { GithubStatus } from "../../ipc/bindings";
@@ -68,26 +68,29 @@ export function accountSignedOut(): void {
   if (known?.connected) set(null);
 }
 
-/** Tests only: nothing known. */
+/** Tests only: nothing known, no section asked for. */
 export function resetAccountForTests(): void {
-  showAsked = false;
+  sectionAsked = null;
   set(null);
 }
 
-/** The next settings opened show the GitHub section (the profile button asked). */
-let showAsked = false;
+/** A section of the settings screen. */
+export type SettingsSection = "General" | "Appearance" | "GitHub" | "GitFlow";
 
-/** Asks that the settings, opened next, show the GitHub section. */
-export function askToShowGithubSection(): void {
-  showAsked = true;
+/** The section the next settings opened open at; null: their first. */
+let sectionAsked: SettingsSection | null = null;
+
+/** Asks that the settings, opened next, open at `section`. */
+export function askSettingsAt(section: SettingsSection): void {
+  sectionAsked = section;
 }
 
-/** Whether showing the section is asked for and not done yet. */
-export function githubSectionAsked(): boolean {
-  return showAsked;
+/** The section asked for and not opened at yet; null when none. */
+export function settingsSectionAsked(): SettingsSection | null {
+  return sectionAsked;
 }
 
-/** The section was shown as asked. */
-export function githubSectionShown(): void {
-  showAsked = false;
+/** The settings opened at the section asked for. */
+export function settingsSectionOpened(): void {
+  sectionAsked = null;
 }
