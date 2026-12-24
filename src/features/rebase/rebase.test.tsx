@@ -413,6 +413,21 @@ test("a drag in progress when Rebase is pressed moves nothing on release, and a 
   expect(document.activeElement).toBe(rebaseButton());
 });
 
+test("a refusal that leaves Rebase disabled gives the focus to Cancel", async () => {
+  let answer: (v: unknown) => void = () => {};
+  commands.rebaseInteractive.mockImplementation(() => new Promise((_, reject) => (answer = reject)));
+  await open(LIST, "main");
+  fireEvent.click(rebaseButton());
+  await settle();
+  // While the core worked, the status came to show uncommitted changes.
+  commands.status.mockResolvedValue({ staged: [], unstaged: [{ path: "a.txt", old_path: null, kind: "Modified" }], conflicted: [], in_progress: null });
+  refreshStatus(1);
+  await act(async () => answer({ kind: "Busy", message: "Refused.", detail: null }));
+  await settle();
+  expect((rebaseButton() as HTMLButtonElement).disabled).toBe(true);
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" }));
+});
+
 test("Escape asks about discarding only when a message was typed", async () => {
   const blank = { ...LIST, commits: LIST.commits.map((c, i) => (i === 2 ? { ...c, message: "\n\nAdd login form\n" } : c)) };
   await open(blank);

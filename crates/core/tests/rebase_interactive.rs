@@ -1052,7 +1052,7 @@ async fn a_stop_names_no_subject_on_stderr() {
         for line in entry.output.lines() {
             if let Some(at) = line.find("could not apply ") {
                 stops += 1;
-                assert!(line[at..].ends_with("..."), "{line}");
+                assert!(line[at..].ends_with("... (message not shown)"), "{line}");
             }
         }
         assert!(
@@ -1209,4 +1209,93 @@ async fn continue_with_unstaged_changes_says_git_stopped_the_rebase() {
     );
     repo.git(&["checkout", "--", "base.txt"]);
     writer.op_abort().await.unwrap();
+}
+
+// ----- fix round 4 -----
+
+/// Every run of 4 characters of `secret` that `text` holds.
+fn runs_of(secret: &str, text: &str) -> Vec<String> {
+    let chars: Vec<char> = secret.chars().collect();
+    chars
+        .windows(4)
+        .map(|w| w.iter().collect::<String>())
+        .filter(|run| text.contains(run.as_str()))
+        .collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn modify_delete_and_rename_delete_stops_name_no_subject() {
+    // Words of the subjects no line of Git's own holds, and the subjects shaped exactly
+    // like the lines the filter lets through.
+    const SECRETS: [&str; 4] = ["Secret subject", "Quizzy jukebox", "zqjvx", "qzwkv"];
+    let repo = TestRepo::new();
+    let text = "a line of text long enough to be found as a rename\n".repeat(8);
+    repo.write("f.txt", b"f\n");
+    repo.write("g.txt", text.as_bytes());
+    repo.write("k.txt", b"k\n");
+    repo.write("c.txt", b"c\n");
+    let base = repo.commit("base");
+    // The new base deletes f, g and k and changes c.
+    repo.git(&["switch", "-q", "-c", "other", &base]);
+    repo.git(&["rm", "-q", "f.txt", "g.txt", "k.txt"]);
+    repo.write("c.txt", b"other c\n");
+    repo.commit("other");
+    repo.git(&["switch", "-q", "main"]);
+    // Oldest first: modify/delete, rename/delete, modify/delete, content.
+    repo.write("f.txt", b"f changed\n");
+    repo.commit("Secret subject");
+    repo.git(&["mv", "g.txt", "h.txt"]);
+    repo.commit("Quizzy jukebox");
+    repo.write("k.txt", b"k changed\n");
+    repo.commit("Auto-merging zqjvx");
+    repo.write("c.txt", b"main c\n");
+    repo.commit("CONFLICT (content): Merge conflict in qzwkv");
+
+    let from = RebaseFrom::Onto("refs/heads/other".into());
+    let l = list(&repo, from.clone());
+    let p = plan(&l, from, &[Pick, Pick, Pick, Pick]);
+    let (writer, oplog) = repo.writer();
+    let shown = |text: &str| {
+        for secret in SECRETS {
+            assert_eq!(runs_of(secret, text), Vec::<String>::new(), "{text}");
+        }
+        assert!(!text.contains("Auto-merging zq"), "{text}");
+        assert!(!text.contains("Merge conflict in qz"), "{text}");
+    };
+    // Each stop is a conflict: nothing is shown but the banner. Continue before it is
+    // resolved is refused; its error is checked too.
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
+    for keep in ["f.txt", "h.txt", "k.txt", "c.txt"] {
+        let refused = writer.op_continue().await.unwrap_err();
+        shown(&refused.message);
+        shown(refused.detail.as_deref().unwrap_or_default());
+        repo.write(keep, b"resolved\n");
+        writer.conflict_mark_resolved(keep).await.unwrap();
+        let outcome = writer.op_continue().await;
+        if keep == "c.txt" {
+            assert_eq!(outcome.unwrap(), OpOutcome::Done);
+        } else {
+            assert_eq!(outcome.unwrap(), OpOutcome::Conflicts, "{keep}");
+        }
+    }
+    let mut kinds = String::new();
+    for entry in oplog.list() {
+        shown(&entry.output);
+        kinds.push_str(&entry.output);
+    }
+    // The stops were the kinds this test is about, each said without its subject.
+    assert!(kinds.contains("CONFLICT (modify/delete)"), "{kinds}");
+    assert!(kinds.contains("CONFLICT (rename/delete)"), "{kinds}");
+    assert!(
+        kinds.contains("CONFLICT (content): Merge conflict in c.txt"),
+        "{kinds}"
+    );
+    // The run that finished says so in the app's words.
+    let last = oplog
+        .list()
+        .into_iter()
+        .rfind(|e| e.command == "git rebase --continue")
+        .unwrap()
+        .output;
+    assert!(last.ends_with("Git finished the rebase.\n"), "{last}");
 }

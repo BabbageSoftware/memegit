@@ -113,11 +113,11 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
     listRef.current?.querySelectorAll<HTMLElement>("[data-row]")[at]?.focus();
   });
 
-  // After a refusal unlocks the dialog, the focus goes back to `Rebase`.
+  // After a refusal unlocks the dialog, the focus goes back to `Rebase`, or to `Cancel` when `Rebase` is disabled.
   useEffect(() => {
     if (!focusRebase.current || sending) return;
     focusRebase.current = false;
-    rebaseRef.current?.focus();
+    (why === null ? rebaseRef : cancelRef).current?.focus();
   });
 
   const onto = ontoName !== null;
