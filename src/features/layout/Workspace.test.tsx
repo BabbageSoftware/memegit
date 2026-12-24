@@ -25,6 +25,7 @@ const commands = vi.hoisted(() => ({
   opCancel: vi.fn(),
   forecast: vi.fn(),
   fileRead: vi.fn(),
+  mergeToolName: vi.fn(() => Promise.resolve(null)),
   githubRemoteCheck: vi.fn(),
   // Not connected to GitHub: no `Choose from GitHub…` in the address dialogs.
   githubStatus: vi.fn(() => Promise.resolve(null)),

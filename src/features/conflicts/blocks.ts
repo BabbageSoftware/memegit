@@ -1,19 +1,23 @@
 /**
  * Conflict blocks in a file's text, found line by line: pure, so the editor, the
- * side-by-side panes and the tests share one reading.
+ * side-by-side panes and the tests share one reading, and one way of replacing a block.
  *
- * A block is the marker lines Git writes, in order: an opening `<<<<<<<` line, an
- * optional `|||||||` line (the common ancestor's part, the three-part style), a
- * `=======` line and a closing `>>>>>>>` line. A marker is a run of seven or more of
- * its character (Git's `conflict-marker-size`) alone on its line or followed by a space
- * or a tab; the opening line's run sets the block's size, and inside the block a marker
- * line of another size is text (a `=======` heading inside a block of ten, say).
+ * A marker line is a run of seven or more of one of `<`, `|`, `=`, `>` (Git's
+ * `conflict-marker-size`) alone on its line or followed by a space or a tab; it never
+ * holds a line break (a lone `\n` or `\r` inside it, possible in a file with mixed line
+ * endings, makes it text; a single `\r` closing the file's last line is allowed).
  *
- * Nothing is guessed: markers that do not form one whole block are left as text and
- * not counted. That covers nested blocks of the same size (both are text), a second
- * `=======` or `|||||||`, an ancestor part after the separator, and an opening line
- * that is never closed; stray markers outside a block do not stop the blocks around
- * them from counting.
+ * Nothing is guessed. Marker lines are a block only when they read one way: one start
+ * line (`<<<<<<<`), at most one ancestor line (`|||||||`, the three-part style), exactly
+ * one separator (`=======`) and exactly one end line (`>>>>>>>`), in that order, all of
+ * the same length, with no other marker line of that length between the start line and
+ * the next start line of that length (or the end of the file), and not after a start line
+ * of that length that was never ended. A block inside another block is not a block
+ * either. Everything else (a second start before the end, a second end, a second
+ * separator such as a Markdown heading rule inside a side) is text: it gets no actions and
+ * is not counted, and the marker lines in no block are counted apart (`unread`), so the
+ * editor can say some cannot be read as blocks. Inside a block, a marker line of another
+ * length is plain text.
  *
  * Lines are the text split on its own line ending, as the editor splits it (`\r\n`
  * when the file has any, otherwise `\n`), so the line endings of what is kept are the
@@ -28,6 +32,9 @@ export type Block = {
   separator: number;
   end: number;
 };
+
+/** The blocks of a text, and how many marker lines are in no block. */
+export type Conflicts = { blocks: Block[]; unread: number };
 
 /** What a block becomes: one side, or both in either order. The ancestor's part is never taken. */
 export type BlockAction = "ours" | "theirs" | "both" | "bothTheirsFirst";
@@ -66,6 +73,8 @@ const LT = 60; // <
 const EQ = 61; // =
 const GT = 62; // >
 const BAR = 124; // |
+const LF = 10;
+const CR = 13;
 
 type Marker = { line: number; char: number; size: number };
 
@@ -77,66 +86,72 @@ function markerOf(text: string, line: number): Marker | null {
   while (text.charCodeAt(size) === char) size++;
   if (size < 7) return null;
   const after = text.charCodeAt(size);
-  const ok = Number.isNaN(after) || after === 32 || after === 9 || (after === 13 && size === text.length - 1);
-  return ok ? { line, char, size } : null;
+  if (!(Number.isNaN(after) || after === 32 || after === 9 || (after === CR && size === text.length - 1))) return null;
+  // A line break inside it: not one line Git wrote.
+  for (let i = size + 1; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === LF || (c === CR && i !== text.length - 1)) return null;
+  }
+  return { line, char, size };
 }
 
-/** The blocks of `lines`, in order. Each line is read once; only marker lines are kept. */
-export function parseBlocks(lines: Iterable<string>): Block[] {
+/** The blocks of `lines`, in order, and the marker lines in none. Each line is read once. */
+export function parseConflicts(lines: Iterable<string>): Conflicts {
+  const bySize = new Map<number, Marker[]>();
   const markers: Marker[] = [];
   let n = 0;
   for (const text of lines) {
     const m = markerOf(text, n++);
-    if (m) markers.push(m);
+    if (!m) continue;
+    markers.push(m);
+    let list = bySize.get(m.size);
+    if (!list) bySize.set(m.size, (list = []));
+    list.push(m);
   }
-  // An opening line that is never closed is text; reading again without it can only
-  // close blocks it held open. Each round drops at least one marker.
-  let skip = new Set<number>();
-  for (;;) {
-    const { blocks, unclosed } = pair(markers, skip);
-    if (unclosed.length === 0) return blocks;
-    skip = new Set([...skip, ...unclosed]);
+  let found: Block[] = [];
+  for (const list of bySize.values()) found.push(...blocksOfOneLength(list));
+  found.sort((a, b) => a.start - b.start);
+  // A block inside another (of another length): neither is read as a block.
+  const inside = new Set<Block>();
+  for (let i = 0; i + 1 < found.length; i++) {
+    for (let j = i + 1; j < found.length && found[j].start <= found[i].end; j++) inside.add(found[i]).add(found[j]);
   }
+  if (inside.size > 0) found = found.filter((b) => !inside.has(b));
+  let unread = 0;
+  let k = 0;
+  for (const m of markers) {
+    while (k < found.length && found[k].end < m.line) k++;
+    if (!(k < found.length && found[k].start <= m.line)) unread++;
+  }
+  return { blocks: found, unread };
 }
 
-type Open = { line: number; size: number; base: number | null; separator: number | null; bad: boolean };
+/** The blocks of `lines`, in order. */
+export function parseBlocks(lines: Iterable<string>): Block[] {
+  return parseConflicts(lines).blocks;
+}
 
-/** Pairs opening and closing lines; returns the whole blocks and the openings left open. */
-function pair(markers: Marker[], skip: Set<number>): { blocks: Block[]; unclosed: number[] } {
+/** The blocks made of marker lines of one length (`list`, in line order). */
+function blocksOfOneLength(list: Marker[]): Block[] {
   const blocks: Block[] = [];
-  const stack: Open[] = [];
-  for (const m of markers) {
-    if (skip.has(m.line)) continue;
-    const top = stack[stack.length - 1];
-    if (top && m.size !== top.size) continue; // text inside a block of another size
-    switch (m.char) {
-      case LT:
-        stack.push({ line: m.line, size: m.size, base: null, separator: null, bad: false });
-        break;
-      case BAR:
-        if (!top) break;
-        if (top.base !== null || top.separator !== null) top.bad = true;
-        else top.base = m.line;
-        break;
-      case EQ:
-        if (!top) break;
-        if (top.separator !== null) top.bad = true;
-        else top.separator = m.line;
-        break;
-      case GT: {
-        if (!top) break;
-        stack.pop();
-        const outer = stack[stack.length - 1];
-        // Nested: neither the inner block nor the one around it counts.
-        if (outer) outer.bad = true;
-        else if (!top.bad && top.separator !== null) {
-          blocks.push({ start: top.line, base: top.base, separator: top.separator, end: m.line });
-        }
-        break;
-      }
+  // Whether the start line before this one was ended before this one.
+  let previousEnded = true;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].char !== LT) continue;
+    let j = i + 1;
+    while (j < list.length && list[j].char !== LT) j++;
+    const part = list.slice(i + 1, j);
+    const ended = part.some((m) => m.char === GT);
+    const shape = part.map((m) => m.char);
+    const whole = shape.length === 2 ? shape[0] === EQ && shape[1] === GT : shape.length === 3 && shape[0] === BAR && shape[1] === EQ && shape[2] === GT;
+    if (whole && previousEnded) {
+      const base = shape.length === 3 ? part[0].line : null;
+      blocks.push({ start: list[i].line, base, separator: part[part.length - 2].line, end: part[part.length - 1].line });
     }
+    previousEnded = ended;
+    i = j - 1;
   }
-  return { blocks, unclosed: stack.map((o) => o.line) };
+  return blocks;
 }
 
 /** Each side's lines in `block`. */
@@ -147,41 +162,61 @@ export function sections(lines: readonly string[], block: Block): { ours: string
   };
 }
 
-/** The lines `block` becomes under `action`. */
-export function resolution(lines: readonly string[], block: Block, action: BlockAction): string[] {
-  const { ours, theirs } = sections(lines, block);
-  switch (action) {
-    case "ours":
-      return ours;
-    case "theirs":
-      return theirs;
-    case "both":
-      return [...ours, ...theirs];
-    case "bothTheirsFirst":
-      return [...theirs, ...ours];
-  }
-}
+/**
+ * A text as lines, as the one replacement below sees it: how many there are, each
+ * line's text, and where each starts and ends (as the caller counts positions: the
+ * editor counts a line break as one, a string as its length).
+ */
+export type LineDoc = {
+  lines: number;
+  line(n: number): string;
+  start(n: number): number;
+  end(n: number): number;
+  length: number;
+};
+
+/** The one change that resolves `block` by `action`: replace `[from, to)` with `insert`'s lines. */
+export type BlockEdit = { from: number; to: number; insert: string[] };
 
 /**
- * The characters `block` covers in the joined text, `[from, to)`: its lines and the
- * line ending after its last line; at the end of a file without a final newline, the
- * line ending before its first line instead. An action changes nothing outside it.
+ * Replacing block `block` with a choice: the chosen sides' lines (the ancestor's part
+ * never) in place of the block's lines. With nothing chosen, the block's lines go with
+ * the line ending after them, or, at the end of a file without a final newline, the one
+ * before them. Nothing outside the block changes. Used by the editor and by `applyToText`.
  */
-export function blockRange(lines: readonly string[], separator: string, block: Block): [number, number] {
-  let from = 0;
-  for (let i = 0; i < block.start; i++) from += lines[i].length + separator.length;
-  let to = from;
-  for (let i = block.start; i <= block.end; i++) to += lines[i].length + separator.length;
-  if (block.end < lines.length - 1) return [from, to];
-  to -= separator.length;
-  return [block.start > 0 ? from - separator.length : from, to];
+export function blockEdit(doc: LineDoc, block: Block, action: BlockAction): BlockEdit {
+  const part = (from: number, to: number) => {
+    const out: string[] = [];
+    for (let n = from; n < to; n++) out.push(doc.line(n));
+    return out;
+  };
+  const ours = part(block.start + 1, block.base ?? block.separator);
+  const theirs = part(block.separator + 1, block.end);
+  const insert = action === "ours" ? ours : action === "theirs" ? theirs : action === "both" ? [...ours, ...theirs] : [...theirs, ...ours];
+  if (insert.length > 0) return { from: doc.start(block.start), to: doc.end(block.end), insert };
+  if (block.end + 1 < doc.lines) return { from: doc.start(block.start), to: doc.start(block.end + 1), insert };
+  if (block.start > 0) return { from: doc.end(block.start - 1), to: doc.end(block.end), insert };
+  return { from: 0, to: doc.length, insert };
 }
 
-/** `text` with `block` resolved by `action`, as the editor's transaction makes it. */
+/** `text` with `block` resolved by `action`, through `blockEdit`. */
 export function applyToText(text: string, block: Block, action: BlockAction): string {
   const { separator, lines } = splitText(text);
-  const replaced = resolution(lines, block, action);
-  return [...lines.slice(0, block.start), ...replaced, ...lines.slice(block.end + 1)].join(separator);
+  const starts: number[] = [];
+  let at = 0;
+  for (const line of lines) {
+    starts.push(at);
+    at += line.length + separator.length;
+  }
+  const doc: LineDoc = {
+    lines: lines.length,
+    line: (n) => lines[n],
+    start: (n) => starts[n],
+    end: (n) => starts[n] + lines[n].length,
+    length: text.length,
+  };
+  const edit = blockEdit(doc, block, action);
+  return text.slice(0, edit.from) + edit.insert.join(separator) + text.slice(edit.to);
 }
 
 /** Lines `[from, to)` of one side's text; `from === to` marks a place between two lines. */
@@ -190,40 +225,63 @@ export type Located = { from: number; to: number };
 const bare = (line: string) => (line.endsWith("\r") ? line.slice(0, -1) : line);
 
 /**
- * Where each block's part for `side` is in that side's text, found by its lines and
- * in order, with no Git process: each block's lines are looked for after the previous
- * block's. An empty part is placed after the line just before its block, looked for
- * the same way (or right after the previous block). A part not found, because it was
- * edited by hand since, is `null`. A `\r` at a line's end is ignored, since the index
- * holds a side as stored and the working tree may have other line endings.
+ * Where each block's part for `side` is in that side's text, with no Git process.
+ *
+ * Each block's expected place is worked out from the result first: the text between
+ * blocks is taken to be the side's own, so the place is just after the previous block's
+ * part in the side plus the lines between the two blocks in the result. The part fits a
+ * place when its lines are there and so are the result's lines just around the block
+ * (where the block has them; a neighbouring block's marker is not one). If it does not
+ * fit at the expected place (lines merged in from the other side, or edited), places
+ * nearer the expected one are tried first, outward; two that fit at the same distance
+ * are not chosen between. A part that fits nowhere, or an empty part with no line
+ * around it to place it by, is `null`: its place cannot be determined. A `\r` at a
+ * line's end is ignored, since the index holds a side as stored.
  */
 export function locateBlocks(sideLines: readonly string[], lines: readonly string[], blocks: readonly Block[], side: "ours" | "theirs"): (Located | null)[] {
   const plain = sideLines.map(bare);
-  let cursor = 0;
-  return blocks.map((block) => {
+  // Where the previous located block's part ends in the side; the search never goes before it.
+  let floor = 0;
+  // The previous block's end in the result and its part's end in the side (found or expected).
+  let previousEnd = -1;
+  let previousSideEnd = 0;
+  return blocks.map((block, k) => {
     const part = sections(lines, block)[side].map(bare);
-    if (part.length > 0) {
-      const at = find(plain, part, cursor);
-      if (at < 0) return null;
-      cursor = at + part.length;
-      return { from: at, to: cursor };
+    const gap = block.start - previousEnd - 1;
+    const expected = previousSideEnd + gap;
+    const before = gap > 0 ? bare(lines[block.start - 1]) : null;
+    const next = blocks[k + 1];
+    const after = block.end + 1 < lines.length && (!next || next.start > block.end + 1) ? bare(lines[block.end + 1]) : null;
+    const fits = (p: number) => {
+      if (p < floor || p + part.length > plain.length) return false;
+      for (let i = 0; i < part.length; i++) if (plain[p + i] !== part[i]) return false;
+      if (before !== null && (p === 0 || plain[p - 1] !== before)) return false;
+      if (after !== null && plain[p + part.length] !== after) return false;
+      return true;
+    };
+    let at = -1;
+    // An empty part with no line around it has nothing to place it by.
+    const placeable = part.length > 0 || before !== null || after !== null;
+    if (placeable && fits(expected)) at = expected;
+    else if (placeable) {
+      for (let d = 1; expected - d >= floor || expected + d <= plain.length; d++) {
+        const down = fits(expected - d);
+        const up = fits(expected + d);
+        if (down && up) break; // two equally near: not guessed
+        if (down || up) {
+          at = down ? expected - d : expected + d;
+          break;
+        }
+      }
     }
-    const before = block.start > 0 ? find(plain, [bare(lines[block.start - 1])], cursor) : -1;
-    if (before >= 0) cursor = before + 1;
-    return { from: cursor, to: cursor };
+    previousEnd = block.end;
+    if (at < 0) {
+      previousSideEnd = Math.min(plain.length, Math.max(floor, expected) + part.length);
+      return null;
+    }
+    floor = previousSideEnd = at + part.length;
+    return { from: at, to: at + part.length };
   });
-}
-
-/** The first index from `from` where `part` occurs in `lines`, or -1. */
-function find(lines: readonly string[], part: readonly string[], from: number): number {
-  const first = part[0];
-  for (let i = from; i + part.length <= lines.length; i++) {
-    if (lines[i] !== first) continue;
-    let j = 1;
-    while (j < part.length && lines[i + j] === part[j]) j++;
-    if (j === part.length) return i;
-  }
-  return -1;
 }
 
 /** The block whose lines hold `line` (0-based), if any, by a binary search. */

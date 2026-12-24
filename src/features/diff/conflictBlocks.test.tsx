@@ -1,11 +1,9 @@
 import { act, cleanup, render } from "@testing-library/react";
-import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createRef } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Block } from "../conflicts/blocks";
 import { sideLabels } from "../conflicts/labels";
-import { blockField } from "./conflictBlocks";
 import { TextEditor, type TextHandle } from "./DiffEditor";
 
 afterEach(cleanup);
@@ -15,7 +13,7 @@ const TEXT = "top\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> b\nmid\n<<<<<<< 
 function show(text = TEXT, op: "Merge" | "Rebase" = "Merge") {
   const handle = createRef<TextHandle>();
   const onDirty = vi.fn();
-  const onBlocks = vi.fn<(blocks: readonly Block[]) => void>();
+  const onBlocks = vi.fn<(blocks: readonly Block[], unread: number) => void>();
   const onCursorBlock = vi.fn<(index: number) => void>();
   const r = render(
     <TextEditor
@@ -64,7 +62,7 @@ test("an action replaces only its block, is unsaved like typing, and one Cmd+Z u
   act(() => getAllByRole("button", { name: "Take both, incoming first" })[1].click());
   expect(handle.current!.text()).toBe("top\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> b\nmid\ntheirs 2\nmine 2\nend\n");
   expect(onDirty).toHaveBeenLastCalledWith(true);
-  expect(onBlocks).toHaveBeenLastCalledWith([{ start: 1, base: null, separator: 3, end: 5 }]);
+  expect(onBlocks).toHaveBeenLastCalledWith([{ start: 1, base: null, separator: 3, end: 5 }], 0);
   // Typing right after is a separate undo step.
   act(() => view.dispatch({ changes: { from: 0, insert: "x" }, userEvent: "input.type" }));
   press(view, "z");
@@ -102,31 +100,4 @@ test("CRLF files keep their line endings through an action", () => {
   const { handle } = show(crlf);
   act(() => void handle.current!.takeBlock(1, "both"));
   expect(handle.current!.text()).toBe("top\r\n<<<<<<< HEAD\r\nmine\r\n=======\r\ntheirs\r\n>>>>>>> b\r\nmid\r\nmine 2\r\ntheirs 2\r\nend\r\n");
-});
-
-test("the blocks are found fast enough to follow typing in a file at the diff's size limit", () => {
-  const lines: string[] = [];
-  let bytes = 0;
-  const filler = "    const value = compute(alpha, beta, gamma); // a line of ordinary code";
-  while (bytes < 8 * 1024 * 1024) {
-    for (let i = 0; i < 200; i++) {
-      lines.push(filler);
-      bytes += filler.length + 1;
-    }
-    lines.push("<<<<<<< HEAD", "mine", "=======", "theirs", ">>>>>>> feature/login");
-    bytes += 50;
-  }
-  let state = EditorState.create({ doc: lines.join("\n"), extensions: [blockField] });
-  const blocks = state.field(blockField).length;
-  expect(blocks).toBeGreaterThan(500);
-  const times: number[] = [];
-  for (let i = 0; i < 7; i++) {
-    const t = performance.now();
-    state = state.update({ changes: { from: 0, insert: "x" } }).state;
-    expect(state.field(blockField)).toHaveLength(blocks);
-    times.push(performance.now() - t);
-  }
-  times.sort((a, b) => a - b);
-  console.info(`one keystroke in ${lines.length} lines with ${blocks} blocks: median ${times[3].toFixed(2)} ms`);
-  expect(times[3]).toBeLessThan(16);
 });

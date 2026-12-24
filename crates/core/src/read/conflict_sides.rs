@@ -6,7 +6,8 @@ use serde::Serialize;
 
 use super::diff::{self, MAX_DIFF_BYTES};
 use super::read_error;
-use crate::{CoreError, ErrorKind, Repo, Result};
+use crate::write::history_ops::refused;
+use crate::{Repo, Result};
 
 /// One side of a conflicted file, as the side-by-side view shows it.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Eq, Debug)]
@@ -40,12 +41,8 @@ pub struct ConflictSides {
 pub fn conflict_sides(repo: &Repo, path: &str) -> Result<ConflictSides> {
     repo.check_relative(path)?;
     let gix = repo.gix_for_read()?;
-    let not_conflicted = || {
-        CoreError::new(
-            ErrorKind::GitFailed,
-            format!("{path:?} has no conflict to resolve."),
-        )
-    };
+    // A refusal, made as the core makes every refusal (the same one `conflict_take` gives).
+    let not_conflicted = || refused(format!("{path:?} has no conflict to resolve."));
     if !gix.index_path().exists() {
         return Err(not_conflicted());
     }

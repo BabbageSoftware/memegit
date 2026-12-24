@@ -8,16 +8,23 @@ const commands = vi.hoisted(() => ({
   stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
   undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   fileRead: vi.fn(),
+  mergeToolName: vi.fn(() => Promise.resolve(null)),
   fileWrite: vi.fn(),
   conflictMarkResolved: vi.fn(),
   conflictTake: vi.fn(),
   conflictSides: vi.fn(),
 }));
+const changed = vi.hoisted(() => ({ listeners: [] as ((e: { payload: unknown }) => void)[] }));
 vi.mock("../../ipc/bindings", () => ({
   commands,
   events: {
     stepsChanged: { listen: () => Promise.resolve(() => {}) },
-    repoChanged: { listen: () => Promise.resolve(() => {}) },
+    repoChanged: {
+      listen: (cb: (e: { payload: unknown }) => void) => {
+        changed.listeners.push(cb);
+        return Promise.resolve(() => (changed.listeners = changed.listeners.filter((l) => l !== cb)));
+      },
+    },
     repoGone: { listen: () => Promise.resolve(() => {}) },
   },
 }));
@@ -39,6 +46,7 @@ const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
 beforeEach(() => {
   vi.clearAllMocks();
+  changed.listeners = [];
   clearNotices();
   clearDrafts();
   resetConflictView();
@@ -79,14 +87,14 @@ test("the bar counts the blocks left; with none left Save and mark resolved is t
   const bar = document.querySelector("header") as HTMLElement;
   expect(within(bar).getByText("2 of 2 conflicts left")).toBeTruthy();
   const saveResolved = screen.getByRole("button", { name: "Save and mark resolved" });
-  expect(saveResolved.dataset.default).toBe("false");
+  expect(saveResolved.className).not.toContain("border-accent");
   fireEvent.click(screen.getAllByRole("button", { name: "Take incoming change" })[0]);
   expect(within(bar).getByText("1 of 2 conflicts left")).toBeTruthy();
   expect(within(bar).getByText("unsaved edits")).toBeTruthy();
   expect(result().state.doc.toString()).toBe("top\ntheirs\nmid\n<<<<<<< HEAD\nmine 2\n=======\ntheirs 2\n>>>>>>> b\nend\n");
   fireEvent.click(screen.getByRole("button", { name: "Take both" }));
   expect(within(bar).getByText("No conflicts left")).toBeTruthy();
-  expect(saveResolved.dataset.default).toBe("true");
+  expect(saveResolved.className).toContain("border-accent");
   expect((screen.getByRole("button", { name: "Next conflict" }) as HTMLButtonElement).disabled).toBe(true);
   // Undone, the block is back and counted.
   act(() => {
@@ -113,19 +121,19 @@ test("side by side: the two sides load when first opened and never before; Take 
   const textSwitch = screen.getByRole("button", { name: "Text" });
   expect(textSwitch.getAttribute("aria-pressed")).toBe("true");
   // An edit made in the Text view is kept across the switch, with its undo.
-  act(() => result().dispatch({ changes: { from: 0, insert: "typed " }, userEvent: "input.type" }));
+  act(() => result().dispatch({ changes: { from: result().state.doc.length, insert: "typed" }, userEvent: "input.type" }));
   fireEvent.click(screen.getByRole("button", { name: "Side by side" }));
   await settle();
   await settle();
   expect(commands.conflictSides).toHaveBeenCalledTimes(1);
   expect(commands.conflictSides).toHaveBeenCalledWith(1, "a.txt");
-  expect(result().state.doc.toString()).toBe("typed " + TEXT);
+  expect(result().state.doc.toString()).toBe(TEXT + "typed");
   const ours = screen.getByRole("region", { name: "Current branch" });
   const theirs = screen.getByRole("region", { name: "Incoming change" });
   expect(screen.getByRole("region", { name: "Result" })).toBeTruthy();
   expect(within(ours).getAllByRole("button", { name: /Take current branch, conflict/ }).map((b) => b.textContent)).toEqual(["Take ▸", "Take ▸"]);
   fireEvent.click(within(theirs).getAllByRole("button", { name: /Take incoming change, conflict/ })[1]);
-  expect(result().state.doc.toString()).toBe("typed top\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> b\nmid\ntheirs 2\nend\n");
+  expect(result().state.doc.toString()).toBe("top\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> b\nmid\ntheirs 2\nend\ntyped");
   expect(screen.getByText("1 of 2 conflicts left")).toBeTruthy();
   // The resolved block leaves the panes.
   expect(within(theirs).getAllByRole("button", { name: /Take incoming change, conflict/ })).toHaveLength(1);
@@ -186,4 +194,43 @@ test("during a rebase the actions and the panes read with the rebase's words", a
   await settle();
   expect(screen.getByRole("region", { name: "Branch being rebased onto" })).toBeTruthy();
   expect(screen.getByRole("region", { name: "Your commit" })).toBeTruthy();
+});
+
+test("marker lines that cannot be read as blocks: the bar says so after the count", async () => {
+  commands.fileRead.mockResolvedValue("<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n>>>>>>> quoted\nmid\n<<<<<<< HEAD\nc\n=======\nd\n>>>>>>> x\n");
+  await open();
+  const bar = document.querySelector("header") as HTMLElement;
+  expect(within(bar).getByText("1 of 1 conflict left")).toBeTruthy();
+  expect(within(bar).getByText("Some conflict markers cannot be read as blocks. Resolve them by hand.")).toBeTruthy();
+  // The block that reads two ways has no actions.
+  expect(screen.getAllByRole("button", { name: "Take both" })).toHaveLength(1);
+});
+
+test("when the file is read again, the two sides are read again and the marks worked out again", async () => {
+  await open();
+  fireEvent.click(screen.getByRole("button", { name: "Side by side" }));
+  await settle();
+  expect(commands.conflictSides).toHaveBeenCalledTimes(1);
+  commands.fileRead.mockResolvedValue("top\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> b\nend\n");
+  commands.conflictSides.mockResolvedValue({ ours: { Text: "top\nmine\nend\n" }, theirs: { Text: "top\ntheirs\nend\n" } });
+  await act(async () => {
+    for (const l of changed.listeners) l({ payload: { id: 1, scopes: ["Worktree"] } });
+  });
+  for (let i = 0; i < 4; i++) await settle();
+  expect(commands.conflictSides).toHaveBeenCalledTimes(2);
+  const ours = screen.getByRole("region", { name: "Current branch" });
+  expect(within(ours).getAllByRole("button", { name: /Take current branch, conflict/ })).toHaveLength(1);
+});
+
+test("a mark follows an edit inside its block", async () => {
+  await open();
+  fireEvent.click(screen.getByRole("button", { name: "Side by side" }));
+  await settle();
+  const ours = screen.getByRole("region", { name: "Current branch" });
+  expect(within(ours).getAllByRole("button", { name: /Take current branch, conflict/ })).toHaveLength(2);
+  // "mine" (line 3) edited by hand: that part is no longer in the side.
+  const v = result();
+  act(() => v.dispatch({ changes: { from: v.state.doc.line(3).to, insert: " edited" }, userEvent: "input.type" }));
+  await vi.waitFor(() => expect(within(ours).getAllByRole("button", { name: /Take current branch, conflict/ })).toHaveLength(1));
+  expect(within(ours).getByRole("button", { name: /Take current branch, conflict 2/ })).toBeTruthy();
 });
