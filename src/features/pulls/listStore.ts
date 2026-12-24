@@ -7,9 +7,12 @@
  * says the repository pull requests belong to is not on GitHub: no section); `connect`
  * (no account, or one that lacks the permission: the one line `Connect to GitHub to see
  * pull requests`); or the list. The core's `Dropped` (an answer to a request it no longer
- * takes) keeps what is shown. A failed request keeps what is shown too, and is reported
- * through the notifications as other reads are, with the core's sentence (never GitHub's
- * text).
+ * takes) keeps what is shown. A failed request keeps what is shown too. It is reported
+ * through the notifications, with the core's sentence (never GitHub's text), only when
+ * the person asked: the first show, `Refresh`, a filter change. A refresh nobody asked
+ * for (after an operation ends, an automatic fetch, an account change, a changed home)
+ * fails quietly, as the chips' store does, so an offline machine is not told at every
+ * fetch.
  *
  * The filter (`Mine`, the default, or `All`) is kept per repository for the app's run.
  *
@@ -76,7 +79,8 @@ function set(repoId: RepoId, e: Entry, held: HeldList) {
   tell(repoId);
 }
 
-function ask(repoId: RepoId, e: Entry) {
+/** Asks for `repoId`'s list; a failure is a notice only when `report` (the person asked). */
+function ask(repoId: RepoId, e: Entry, report: boolean) {
   const asked = ++e.latest;
   const filter = e.held.filter;
   const ours = () => entries.get(repoId) === e && e.latest === asked && e.held.filter === filter;
@@ -97,7 +101,7 @@ function ask(repoId: RepoId, e: Entry) {
       },
       (err) => {
         // What is shown stays; an answer for a request no longer the latest says nothing.
-        if (ours()) notifyError(toCoreError(err));
+        if (report && ours()) notifyError(toCoreError(err));
       },
     );
 }
@@ -108,13 +112,16 @@ export function startList(repoId: RepoId): void {
   const e = entry(repoId);
   if (e.started) return;
   e.started = true;
-  ask(repoId, e);
+  ask(repoId, e, true);
 }
 
-/** Asks again for `repoId`'s list, if its section was ever shown. */
-export function refreshList(repoId: RepoId): void {
+/**
+ * Asks again for `repoId`'s list, if its section was ever shown. `report`: the person
+ * asked (`Refresh`), so a failure is a notice; otherwise it fails quietly.
+ */
+export function refreshList(repoId: RepoId, report = false): void {
   const e = entries.get(repoId);
-  if (e?.started) ask(repoId, e);
+  if (e?.started) ask(repoId, e, report);
 }
 
 /** Shows `filter`'s pull requests for `repoId` from now on, and asks for them. */
@@ -123,7 +130,7 @@ export function chooseFilter(repoId: RepoId, filter: PrFilter): void {
   if (e.held.filter === filter) return;
   // What was shown was for the other filter: it goes until the answer comes.
   set(repoId, e, { filter, shown: e.held.shown.kind === "listed" ? UNKNOWN : e.held.shown });
-  refreshList(repoId);
+  refreshList(repoId, true);
 }
 
 /**

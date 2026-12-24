@@ -326,6 +326,31 @@ test("a failed request keeps the list shown and is reported with the core's sent
   expect(notifications().map((n) => n.message)).toEqual(["Could not reach GitHub. Try again."]);
 });
 
+test("a failure is reported for the first show and a filter change; refreshes nobody asked for fail quietly", async () => {
+  const failing = { kind: "Io", message: "Could not reach GitHub. Try again.", detail: null };
+  const { fetchRepo } = await import("../remotes/ops");
+  startAutoFetch(() => {});
+  commands.prList.mockRejectedValue(failing);
+  renderPanel();
+  await settle();
+  // The first show was asked for by showing the section.
+  expect(notifications().map((n) => n.message)).toEqual([failing.message]);
+  clearNotices();
+  // After the person's fetch (whose own failure is its own notice), an automatic fetch,
+  // a sign-in: no notice of the list's.
+  await act(async () => void (await fetchRepo(ID, "repo")));
+  await emit("fetchStatusChanged", { id: ID, status: { failing: true, last_fetched_ms: 1 } });
+  act(() => refreshAllPulls());
+  await settle();
+  expect(commands.prList.mock.calls.length).toBeGreaterThanOrEqual(4);
+  expect(notifications()).toEqual([]);
+  // A filter change was asked for.
+  fireEvent.click(within(section()).getByRole("button", { name: /Mine/ }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "All" }));
+  await settle();
+  expect(notifications().map((n) => n.message)).toEqual([failing.message]);
+});
+
 test("a click selects the head commit through the panel's jump; a double-click checks it out", async () => {
   const onJump = vi.fn();
   renderPanel({ onJump });

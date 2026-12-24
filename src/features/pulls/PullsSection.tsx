@@ -180,7 +180,7 @@ export function PullsLayer({ host, overlay, onClose, onMerge }: { host: PullsHos
         />
       );
     case "Heading":
-      return <Menu label="Pull requests" x={overlay.x} y={overlay.y} items={[{ label: REFRESH, onSelect: () => refreshList(repoId) }]} onClose={close} />;
+      return <Menu label="Pull requests" x={overlay.x} y={overlay.y} items={[{ label: REFRESH, onSelect: () => refreshList(repoId, true) }]} onClose={close} />;
     case "Filter":
       return (
         <Menu
