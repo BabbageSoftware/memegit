@@ -48,6 +48,15 @@ pub enum ErrorKind {
     /// GitHub refused a pull request for a reason memegit does not tell apart (Part 4's
     /// "any other 422"): the interface asks for the branch's open pull requests again.
     PullRefused,
+    /// GitHub refused creating a repository: the owner already has one of that name. The
+    /// form stays open for another name.
+    GithubNameTaken,
+    /// GitHub refused creating a repository in an organisation that does not allow it.
+    GithubOrgRefused,
+    /// GitHub refused for want of a permission of the sign-in: connect again in Settings.
+    GithubNoPermission,
+    /// GitHub's rate limit refused a request about a repository.
+    GithubRateLimited,
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;

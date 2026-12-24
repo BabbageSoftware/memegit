@@ -298,6 +298,7 @@ test("every action names the preview key of what it runs", () => {
     ["branch.unsetUpstream", "UpstreamUnset"],
     // Runs no Git command until its push, which has its own.
     ["github.createPullRequest", null],
+    ["github.publish", null],
     ["worktree.add", "WorktreeAdd"],
     ["branch.priority", null],
     ["flow.setup", "FlowConfig"],

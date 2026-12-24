@@ -5,10 +5,11 @@
  * hands the address to `onPick`, which fills the field as typing would. When the picker
  * closes the status is read again: a listing GitHub refused may have changed it. After a
  * pick, focus goes to the address field (`field`), so the next Enter confirms the dialog
- * beneath; after Cancel or Escape, back to the button.
+ * beneath; after Cancel or Escape, back to the button. With `related` (the open repository,
+ * given when it has a GitHub remote), the picker shows its `Related` group first.
  */
 import { useEffect, useRef, useState } from "react";
-import { commands } from "../../ipc/bindings";
+import { commands, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
 import { RepoPicker } from "./RepoPicker";
@@ -18,9 +19,11 @@ type Props = {
   onPick: (address: string) => void;
   /** The address field the pick fills: it has the focus after a pick. */
   field?: () => HTMLElement | null;
+  /** The repository whose related repositories the picker shows first; none when absent. */
+  related?: RepoId;
 };
 
-export function ChooseFromGithub({ onPick, field }: Props) {
+export function ChooseFromGithub({ onPick, field, related }: Props) {
   const [canList, setCanList] = useState(false);
   const [open, setOpen] = useState(false);
   const alive = useRef(true);
@@ -64,6 +67,7 @@ export function ChooseFromGithub({ onPick, field }: Props) {
       )}
       {open && (
         <RepoPicker
+          related={related}
           onPick={(address) => {
             picked.current = true;
             close();

@@ -39,6 +39,7 @@ import { setRepoNames } from "./features/notify/store";
 import { Toasts } from "./features/notify/Toasts";
 
 const SettingsDialog = lazy(() => import("./features/settings/SettingsDialog"));
+const NewRepositoryDialog = lazy(() => import("./features/github/NewRepositoryDialog"));
 
 type Startup = { state: "checking" } | { state: "ready" } | { state: "failed"; error: CoreError };
 
@@ -51,6 +52,8 @@ export default function App() {
   // The clone dialog: closed, or open with what it starts from.
   const [cloning, setCloning] = useState<CloneRequest | null>(null);
   const [settings, setSettings] = useState(false);
+  // The `New repository` dialog (`Local only` or `On GitHub`).
+  const [creating, setCreating] = useState(false);
 
   const report = (e: unknown) => notifyError(toCoreError(e));
 
@@ -145,6 +148,11 @@ export default function App() {
   }
 
   function initRepo() {
+    setCreating(true);
+  }
+
+  /** `Local only`: the core's folder dialog and `git init`, as before. */
+  function initLocal() {
     commands.repoInitDialog().then(refreshIfOpened, report);
   }
 
@@ -253,6 +261,11 @@ export default function App() {
       {settings && (
         <Suspense fallback={null}>
           <SettingsDialog onClose={() => setSettings(false)} />
+        </Suspense>
+      )}
+      {creating && (
+        <Suspense fallback={null}>
+          <NewRepositoryDialog onClose={() => setCreating(false)} onLocal={initLocal} onCreated={() => refresh()} />
         </Suspense>
       )}
       {active ? (

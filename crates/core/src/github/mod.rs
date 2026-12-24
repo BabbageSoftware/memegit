@@ -5,6 +5,8 @@
 //! - [`api`]: the two calls the token is used for, `GET /user` and `POST /user/keys`.
 //! - [`key`]: the key pair in the app's folder, made by `/usr/bin/ssh-keygen`.
 //! - [`repos`]: one page of the person's repositories, `GET /user/repos`.
+//! - [`repos_write`]: creating a repository, forking one, and the ones related to it.
+//! - [`web`]: the addresses opened on GitHub, and those a remote is added with.
 //! - [`pulls`]: a repository's pull requests: the open ones from a branch, creating one,
 //!   its assignees, labels and reviewers, and the people and labels to pick from.
 //! - [`account`]: the sign-in's state, what the interface is told, and the order of
@@ -25,8 +27,10 @@ mod http;
 pub mod key;
 pub mod pulls;
 pub mod repos;
+pub mod repos_write;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_server;
+pub mod web;
 
 pub use account::{ConnectStatus, GithubAccount, GithubStatus};
 pub use http::Endpoints;

@@ -84,6 +84,10 @@ import { useWorkingRow, type DropPick } from "../working/useWorkingRow";
 import { headOid, type CommitTarget, type DialogRequest, type Watch, type Workbench } from "../refs/actions";
 import { BranchDialog } from "../refs/BranchDialog";
 import { RefMenu, type RefTarget } from "../refs/RefMenu";
+import { Menu } from "../menu/Menu";
+import { busyText, toMenuItem } from "../actions/types";
+import { publishAction } from "../github/githubActions";
+import type { SectionHeading, SectionName } from "../refs/RefsPanel";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
 import { AddRemoteDialog } from "../remotes/AddRemoteDialog";
 import { RemoteFieldDialog } from "../remotes/RemoteFieldDialog";
@@ -107,12 +111,16 @@ const PushDialog = lazy(() => import("../remotes/PushDialog").then((m) => ({ def
 const UpstreamDialog = lazy(() => import("../remotes/UpstreamDialog").then((m) => ({ default: m.UpstreamDialog })));
 const DeleteRemoteBranchDialog = lazy(() => import("../remotes/DeleteRemoteBranchDialog").then((m) => ({ default: m.DeleteRemoteBranchDialog })));
 const ConnectDialog = lazy(() => import("../github/ConnectDialog").then((m) => ({ default: m.ConnectDialog })));
+const PublishDialog = lazy(() => import("../github/NewRepositoryDialog").then((m) => ({ default: m.PublishDialog })));
+const ForkDialog = lazy(() => import("../github/ForkDialog"));
 
 type OpenMenu =
   | { kind: "Ref"; target: RefTarget; x: number; y: number }
   | { kind: "Commit"; commit: CommitTarget; x: number; y: number }
   | { kind: "Run"; run: Run; x: number; y: number }
-  | { kind: "Drop"; source: DragSource; at: DropAt; x: number; y: number };
+  | { kind: "Drop"; source: DragSource; at: DropAt; x: number; y: number }
+  /** The REMOTE heading's menu: `Publish to GitHub…`. */
+  | { kind: "RemoteHeading"; x: number; y: number };
 
 /** Whether reference `target` is still in `refs` as it was. */
 function stillThere(target: RefTarget, refs: Refs_Serialize): boolean {
@@ -263,6 +271,11 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const [dialog, setDialog] = useState<DialogRequest | null>(null);
   const priority = usePriority(repoId);
+  // The REMOTE heading's menu (right-click, the context-menu key): `Publish to GitHub…`.
+  const headings = useMemo<Partial<Record<SectionName, SectionHeading>>>(
+    () => ({ Remote: { onMenu: (x, y) => setMenu({ kind: "RemoteHeading", x, y }) } }),
+    [],
+  );
   const write = useRunningWrite(repoId);
   const running = write?.label ?? null;
   // A fetch, pull or push is also in the progress toast; Cancel there and here is one.
@@ -560,6 +573,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
             onAddWorktree={() => setDialog({ kind: "NewWorktree" })}
             onSwitch={(target) => switchOnDoubleClick(bench, target)}
             priority={priority}
+            headings={headings}
           />
         </aside>
         <Resizer label="Resize references" value={left} onChange={setLeft} />
@@ -678,6 +692,9 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       {menu?.kind === "Drop" && (
         <DropMenu bench={bench} source={menu.source} at={menu.at} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />
       )}
+      {menu?.kind === "RemoteHeading" && (
+        <Menu label="Remote" x={menu.x} y={menu.y} items={[toMenuItem(publishAction(bench, busyText(running)))]} onClose={() => setMenu(null)} />
+      )}
       <DragChip repoId={repoId} />
       {(dialog?.kind === "CreateBranch" || dialog?.kind === "RenameBranch") && (
         <BranchDialog bench={bench} request={dialog} onClose={() => setDialog(null)} />
@@ -713,6 +730,16 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       {dialog?.kind === "CreatePull" && (
         <Suspense fallback={null}>
           <CreatePullDialog bench={bench} prepare={dialog.prepare} target={dialog.target} onClose={() => setDialog(null)} />
+        </Suspense>
+      )}
+      {dialog?.kind === "PublishGithub" && (
+        <Suspense fallback={null}>
+          <PublishDialog bench={bench} name={name} onClose={() => setDialog(null)} />
+        </Suspense>
+      )}
+      {dialog?.kind === "ForkGithub" && (
+        <Suspense fallback={null}>
+          <ForkDialog key={dialog.remote} bench={bench} remote={dialog.remote} onClose={() => setDialog(null)} />
         </Suspense>
       )}
       {dialog?.kind === "GithubConnect" && (

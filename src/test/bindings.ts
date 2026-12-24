@@ -91,4 +91,8 @@ export function resetBindings(): void {
   // core's answer for the repository above (no branch, no active remote): nothing read. A
   // test with a branch and an active remote answers with them itself.
   commands.prRefresh.mockResolvedValue({ account: null, branch: null, remote: null, open: [] } satisfies PrRefresh_Serialize);
+  // Asked for when the new repository, publish or fork dialog opens: no account, no owners.
+  commands.githubOwners.mockResolvedValue([]);
+  // Asked for when the repository picker opens for a repository with a GitHub remote.
+  commands.githubRelated.mockResolvedValue({ parent: null, forks: [] });
 }
