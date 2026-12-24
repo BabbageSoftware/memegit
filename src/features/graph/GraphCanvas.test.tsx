@@ -69,6 +69,8 @@ let core: {
   outsideScope?: (oid: string) => boolean;
   /** What `graph_run` answers; every row between the two ends (one line) when not given. */
   runFor?: (anchor: string, to: RunTo) => { commits: RunCommit[]; capped: boolean };
+  /** Whether the core's walk has ended, as `graph_run` says at the time it answers (true when not given). */
+  complete?: boolean;
 };
 const plainIndex = (oid: string) => (/^\d{40}$/.test(oid) ? Number(oid) : null);
 
@@ -131,7 +133,7 @@ beforeEach(() => {
     }),
   );
   commands.graphRun.mockImplementation((_id: number, anchor: string, to: RunTo) =>
-    Promise.resolve({ generation: core.generation, ...(core.runFor ?? lineRun)(anchor, to) }),
+    Promise.resolve({ generation: core.generation, ...(core.runFor ?? lineRun)(anchor, to), complete: core.complete ?? true }),
   );
 });
 
@@ -3060,7 +3062,7 @@ describe("a run of commits", () => {
     const answers: ((generation?: number) => void)[] = [];
     commands.graphRun.mockImplementation(
       (_id: number, anchor: string, to: RunTo) =>
-        new Promise((resolve) => answers.push((generation = core.generation) => resolve({ generation, ...lineRun(anchor, to) }))),
+        new Promise((resolve) => answers.push((generation = core.generation) => resolve({ generation, ...(core.runFor ?? lineRun)(anchor, to), complete: core.complete ?? true }))),
     );
     return answers;
   }
@@ -3309,8 +3311,9 @@ describe("a run of commits", () => {
    * lower; `graph_run` answers as the core does: no commits when the anchor has no row yet, the
    * anchor alone when the target has none.
    */
-  async function replaceWalking(walked: { rows: number }, known: number, complete: boolean) {
-    core.generation = 1;
+  async function replaceWalking(walked: { rows: number }, known: number, complete: boolean, generation = 1) {
+    core.generation = generation;
+    core.complete = complete;
     core.rowAt = (i) => row(i - 1);
     core.indexOf = (oid) => (plainIndex(oid) === null ? null : plainIndex(oid)! + 1);
     core.runFor = (anchor, to) => {
@@ -3320,7 +3323,7 @@ describe("a run of commits", () => {
       if (t === null || t >= walked.rows) return { commits: [runCommit(a)], capped: false };
       return lineRun(anchor, to);
     };
-    await replaceGraph(1, known, complete);
+    await replaceGraph(generation, known, complete);
     await settle();
     await frame();
   }
@@ -3337,6 +3340,7 @@ describe("a run of commits", () => {
     // The new graph's rows walked so far are drawn: the run's two among them stay filled.
     expect(filled()).toEqual([3, 4]);
     walked.rows = 100_000;
+    core.complete = true;
     await replaceGraph(1, 100_000, true);
     await settle();
     await frame();
@@ -3354,6 +3358,7 @@ describe("a run of commits", () => {
     await replaceWalking(walked, 5, false);
     expect(held.run).not.toBeNull();
     // Complete at the same length: the far end is not in this graph.
+    core.complete = true;
     await replaceGraph(1, 5, true);
     await settle();
     await frame();
@@ -3417,6 +3422,127 @@ describe("a run of commits", () => {
     expect(frames).toHaveLength(1);
     expect(commands.graphRun).toHaveBeenCalledTimes(asked);
     release(-20);
+  });
+
+  test("a renew sent on a complete graph, answered empty by a newer graph still walking that the view already has, keeps the run; complete, the same commits renew it", async () => {
+    await show();
+    await shiftClick(4);
+    const answers = holdAnswers();
+    onRun.mockClear();
+    // Generation 1, complete, the same rows: the renew goes out and is held by the core.
+    core.generation = 1;
+    await replaceGraph(1);
+    expect(commands.graphRun).toHaveBeenLastCalledWith(3, row(2).oid, { Row: row(4).oid });
+    // The core moves to generation 2 before answering; the view has it first.
+    const walked = { rows: 2 };
+    await replaceWalking(walked, 2, false, 2);
+    // The answer: generation 2, empty (the anchor not walked yet), not complete.
+    await act(async () => answers.shift()!());
+    await frame();
+    expect(onRun).not.toHaveBeenCalled();
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4));
+    // The walk ends: asked again, the same commits keep the run with this graph's rows.
+    walked.rows = 100_000;
+    core.complete = true;
+    await replaceGraph(2, 100_000, true);
+    await act(async () => answers.shift()!());
+    await frame();
+    expect(onRun).toHaveBeenCalledTimes(1);
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4));
+    expect(held.run!.commits.map((c) => c.row)).toEqual([3, 4, 5]);
+  });
+
+  test("a Shift+click answered by a walk not yet complete with one commit keeps the run held; asked again as the walk goes on, the run then answered is taken", async () => {
+    await show();
+    // A graph still being walked, every row of interest already walked.
+    core.generation = 1;
+    core.complete = false;
+    await replaceGraph(1, 50, false);
+    await settle();
+    await shiftClick(4);
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4));
+    onRun.mockClear();
+    core.runFor = (anchor) => ({ commits: [runCommit(core.indexOf(anchor)!)], capped: false });
+    await shiftClick(7);
+    expect(onRun).not.toHaveBeenCalled();
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4));
+    const asked = commands.graphRun.mock.calls.length;
+    core.runFor = undefined;
+    core.complete = true;
+    await replaceGraph(1, 100_000, true);
+    await settle();
+    expect(commands.graphRun).toHaveBeenCalledTimes(asked + 1);
+    expect(commands.graphRun).toHaveBeenLastCalledWith(3, row(2).oid, { Row: row(7).oid });
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4, 5, 6, 7));
+  });
+
+  test("a sweep's move answered empty by a walk not yet complete drops nothing, and is asked again as the walk goes on", async () => {
+    await show();
+    core.generation = 1;
+    core.complete = false;
+    await replaceGraph(1, 50, false);
+    await settle();
+    pressAt(6);
+    moveTo(at(6));
+    moveTo(at(8));
+    await settle();
+    expect(idsOf(held.run!)).toEqual(oids(6, 7, 8));
+    core.runFor = () => ({ commits: [], capped: false });
+    moveTo(at(9));
+    await settle();
+    expect(idsOf(held.run!)).toEqual(oids(6, 7, 8));
+    core.runFor = undefined;
+    await replaceGraph(1, 60, false);
+    await settle();
+    expect(commands.graphRun).toHaveBeenLastCalledWith(3, row(6).oid, { Row: row(9).oid });
+    expect(idsOf(held.run!)).toEqual(oids(6, 7, 8, 9));
+    release(at(9));
+  });
+
+  test("a shorten step while a renew is on its way, on a complete graph: the renew is asked again from the new far end and the rows are renewed", async () => {
+    await show();
+    await shiftClick(5);
+    const answers = holdAnswers();
+    core.generation = 1;
+    core.rowAt = (i) => row(i - 1);
+    core.indexOf = (oid) => (plainIndex(oid) === null ? null : plainIndex(oid)! + 1);
+    await replaceGraph(1);
+    fireEvent.keyDown(scroller(), { key: "ArrowUp", shiftKey: true });
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4));
+    // The renew from before the step is not taken; the one after it is sent and taken.
+    await act(async () => answers.shift()!());
+    expect(commands.graphRun.mock.calls.slice(-2).map(([, , to]) => to)).toEqual([{ Row: row(5).oid }, { Row: row(4).oid }]);
+    await act(async () => answers.shift()!());
+    await frame();
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4));
+    expect(held.run!.commits.map((c) => c.row)).toEqual([3, 4, 5]);
+  });
+
+  test("a failed renew on a complete graph is asked again once; a second failure asks nothing more", async () => {
+    await show();
+    await shiftClick(4);
+    const before = commands.graphRun.mock.calls.length;
+    commands.graphRun.mockRejectedValue(new Error("busy"));
+    core.generation = 1;
+    await replaceGraph(1);
+    await settle();
+    await settle();
+    await settle();
+    expect(commands.graphRun).toHaveBeenCalledTimes(before + 2);
+    expect(held.run).not.toBeNull();
+  });
+
+  test("a failed renew asked again once is taken when that one answers", async () => {
+    await show();
+    await shiftClick(4);
+    commands.graphRun.mockRejectedValueOnce(new Error("busy"));
+    core.generation = 1;
+    core.rowAt = (i) => row(i - 1);
+    core.indexOf = (oid) => (plainIndex(oid) === null ? null : plainIndex(oid)! + 1);
+    await replaceGraph(1);
+    await settle();
+    await settle();
+    expect(held.run!.commits.map((c) => c.row)).toEqual([3, 4, 5]);
   });
 
   test("an answer of an old generation is dropped, and asked again in the new one", async () => {

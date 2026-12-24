@@ -133,7 +133,7 @@ beforeEach(() => {
     const t = to.Row !== undefined ? Number(to.Row) : to.Older !== undefined ? Number(to.Older) + 1 : Number(to.Newer) - 1;
     const [lo, hi] = a <= t ? [a, t] : [t, a];
     const commits = Array.from({ length: hi - lo + 1 }, (_, i) => ({ oid: oidOf(lo + i), row: lo + i, summary: `summary ${lo + i}`, author: "a", time: 0, is_merge: false }));
-    return Promise.resolve({ generation: 0, commits, capped: false });
+    return Promise.resolve({ generation: 0, commits, capped: false, complete: true });
   });
   commands.repoGone.mockResolvedValue(false);
   commands.priorityBranches.mockResolvedValue([]);
@@ -208,6 +208,7 @@ describe("a run of commits", () => {
         generation: 0,
         commits: [anchor, "3".repeat(40), "4".repeat(40)].map((oid, i) => ({ oid, row: 2 + i, summary: `summary ${2 + i}`, author: "a", time: 0, is_merge: false })),
         capped: false,
+        complete: true,
       }),
     );
     await selectRun();

@@ -528,8 +528,6 @@ type Ask = {
   to: RunTo;
   why: "extend" | "key" | "renew";
   epoch: number;
-  /** The view's graph when the ask was last sent: how far its walk had gone. */
-  sentAt?: { known: number; complete: boolean };
 };
 
 /** Everything that changes per frame lives here, outside React. */
@@ -568,14 +566,23 @@ class GraphView {
   private nextAsk: Ask | null = null;
   /** An answer came from this newer graph: nothing is asked until the view has it (-1: none). */
   private askAfter = -1;
+  /**
+   * The ask last answered by a walk not yet complete with fewer than two commits, which decides
+   * nothing (its commits may not have rows yet), and the view's graph when it answered: asked
+   * again once that graph's walk has gone further or another graph is in place. A newer ask
+   * replaces it. Null when none.
+   */
+  private undecided: { q: Ask; generation: number; known: number } | null = null;
+  /** The renew failed and was asked again once: a second failure does not ask again. */
+  private renewRetried = false;
   /** Moves on whenever the run is dropped: answers to asks made before are not taken. */
   private askEpoch = 0;
   /** The generation the run's rows are of; -1 when not known. A row number is used only in it. */
   private runGeneration = -1;
   /**
-   * The graph was read again with the run held, and is not yet known to keep it: asked again
-   * as its walk goes on, and decided once an answer has every commit or the walk is complete.
-   * Until then the run stays held and drawn by its ids, and the owner is told nothing.
+   * The graph was read again with the run held, and no answer in it is taken yet: the run is
+   * asked for in it, and asked again while the answer decides nothing (see `undecided`). Until
+   * then the run stays held and drawn by its ids, and the owner is told nothing.
    */
   private renewing = false;
   /** The Shift+arrow ask on its way or waiting; null when none. */
@@ -834,7 +841,14 @@ class GraphView {
     // A run held is asked for again in this graph (an extension waiting is asked anyway).
     if (this.askAfter >= 0 && this.generation >= this.askAfter) this.askAfter = -1;
     if (replaced && this.run) this.renewing = true;
-    if (this.renewing && this.run && this.nextAsk === null && !this.asking) this.ask({ Row: far(this.run).oid }, "renew");
+    if (replaced) this.renewRetried = false;
+    // An answer that decided nothing is asked again once this graph's walk has gone further.
+    const u = this.undecided;
+    if (u !== null && this.nextAsk === null && !this.asking && (u.generation !== this.generation || u.known !== this.known || this.complete)) {
+      this.undecided = null;
+      this.nextAsk = u.q;
+    }
+    this.renewIfIdle();
     this.sendNext();
     this.setShownRows();
     this.schedule();
@@ -1258,6 +1272,7 @@ class GraphView {
   private forgetAsks() {
     this.askEpoch++;
     this.nextAsk = null;
+    this.undecided = null;
     this.renewing = false;
     this.keyAsk = null;
     this.keySteps.length = 0;
@@ -1285,11 +1300,13 @@ class GraphView {
   private ask(to: RunTo, why: Ask["why"]): Ask | null {
     const anchor = this.selectedOid;
     if (anchor === null || this.disposed) return null;
-    // A Shift+arrow ask still waiting is replaced: the steps pressed after it go with it.
-    if (this.nextAsk !== null && this.nextAsk === this.keyAsk) {
+    // A Shift+arrow ask still waiting, or undecided, is replaced: the steps pressed after it go with it.
+    const waiting = this.nextAsk ?? this.undecided?.q;
+    if (waiting !== undefined && waiting === this.keyAsk) {
       this.keyAsk = null;
       this.keySteps.length = 0;
     }
+    this.undecided = null;
     const q: Ask = { anchor, to, why, epoch: this.askEpoch };
     this.nextAsk = q;
     this.sendNext();
@@ -1301,11 +1318,11 @@ class GraphView {
     if (q === null || this.asking || this.askAfter >= 0 || this.disposed) return;
     this.nextAsk = null;
     this.asking = true;
-    q.sentAt = { known: this.known, complete: this.complete };
     commands.graphRun(this.id, q.anchor, q.to).then(
       (answer) => {
         this.asking = false;
         if (this.disposed) return;
+        this.renewRetried = false;
         this.answered(q, answer);
         this.sendNext();
       },
@@ -1313,9 +1330,23 @@ class GraphView {
         this.asking = false;
         this.endKeyAsk(q);
         this.report(e);
+        // A failed renew is asked again once: with the walk complete no progress comes to ask
+        // it, and the run would keep rows of another graph. A second failure leaves it to the
+        // next graph or progress event.
+        if (q.why === "renew" && this.complete && !this.renewRetried && !this.disposed) {
+          this.renewRetried = true;
+          this.renewIfIdle();
+        }
         this.sendNext();
       },
     );
+  }
+
+  /** Asks for the run held in the graph in place, while one is still to be renewed and nothing else is asked. */
+  private renewIfIdle() {
+    if (this.renewing && this.run && this.nextAsk === null && this.undecided === null && !this.asking) {
+      this.ask({ Row: far(this.run).oid }, "renew");
+    }
   }
 
   private answered(q: Ask, answer: GraphRun) {
@@ -1329,10 +1360,32 @@ class GraphView {
       }
       return;
     }
-    if (q.epoch !== this.askEpoch || q.anchor !== this.selectedOid) return this.endKeyAsk(q);
+    if (q.epoch !== this.askEpoch || q.anchor !== this.selectedOid) {
+      this.endKeyAsk(q);
+      // A renew overtaken (by a shorter run) is asked again from the run now held.
+      this.renewIfIdle();
+      return;
+    }
     const run = runOf(q.anchor, answer);
-    if (q.why === "renew") return this.renewed(q, run);
+    if (run === null && !answer.complete) {
+      // Fewer than two commits from a walk not yet complete decides nothing: what is held stays,
+      // and the same ask goes again as the walk goes on (now, if the view already has it ended).
+      if (this.complete) {
+        if (this.nextAsk === null) this.nextAsk = q;
+      } else {
+        this.undecided = { q, generation: this.generation, known: this.known };
+      }
+      return;
+    }
+    // Final: a run found, whatever the walk (the rows it has are final), or less once it ended.
     this.renewing = false;
+    if (q.why === "renew") {
+      // The same commits keep the run (its rows renewed); anything else leaves the anchor alone.
+      if (run !== null && this.run !== null && sameRun(run, this.run)) return this.takeRun(run);
+      this.takeRun(null);
+      this.speakRun();
+      return;
+    }
     this.takeRun(run);
     this.speakRun();
     const end = run ? far(run).row : this.selectedIndex;
@@ -1349,28 +1402,6 @@ class GraphView {
     if (q !== this.keyAsk) return;
     this.keyAsk = null;
     this.keySteps.length = 0;
-  }
-
-  /**
-   * The answer to a renew, `run` in the graph in place: the same commits keep the run (its rows
-   * renewed). Anything else leaves the anchor alone, but only when the walk was complete when
-   * asked; before that a commit may not have its row yet, and the run is asked for again once
-   * the walk has gone further (now, if it already has).
-   */
-  private renewed(q: Ask, run: Run | null) {
-    if (!this.renewing || !this.run) return;
-    if (run !== null && sameRun(run, this.run)) {
-      this.renewing = false;
-      this.takeRun(run);
-      return;
-    }
-    if (q.sentAt?.complete) {
-      this.renewing = false;
-      this.takeRun(null);
-      this.speakRun();
-      return;
-    }
-    if (this.nextAsk === null && (this.complete || this.known !== q.sentAt?.known)) this.ask({ Row: far(this.run).oid }, "renew");
   }
 
   /** Shift+Down (1) or Shift+Up (-1): the far end one commit along the run's line, away from or toward the anchor. */

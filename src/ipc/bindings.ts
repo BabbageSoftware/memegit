@@ -1588,6 +1588,11 @@ export type GraphRun = {
 	commits: RunCommit[],
 	/**  Whether it stopped at `MAX_RUN` commits (a target past `REACH` rows does not set it). */
 	capped: boolean,
+	/**
+	 *  Whether the graph's walk had ended when this was read. While it has not, commits not
+	 *  yet walked have no row, so an answer of fewer than two commits is not final.
+	 */
+	complete: boolean,
 };
 
 /**  Which commits a graph shows. */

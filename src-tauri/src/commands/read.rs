@@ -69,6 +69,9 @@ pub struct GraphRun {
     pub commits: Vec<RunCommit>,
     /// Whether it stopped at `MAX_RUN` commits (a target past `REACH` rows does not set it).
     pub capped: bool,
+    /// Whether the graph's walk had ended when this was read. While it has not, commits not
+    /// yet walked have no row, so an answer of fewer than two commits is not final.
+    pub complete: bool,
 }
 
 /// The rows of one generation of a repository's commit graph that match a search.
@@ -264,11 +267,17 @@ fn matches(graph: &Graph, query: &str) -> GraphMatches {
 }
 
 fn run_of(graph: &Graph, repo: &Repo, anchor: &str, to: &RunTo) -> Result<GraphRun, CoreError> {
+    // Read before the run, as `matches` reads before searching: a walk that ends while the
+    // run is read is reported as not complete (the interface asks again), never the other
+    // way round. Read after, a walk ending in between would call an answer final that was
+    // read from rows the walk had not finished.
+    let complete = graph.store.len().complete;
     let run = graph::run(repo, &graph.store, anchor, to)?;
     Ok(GraphRun {
         generation: graph.generation,
         commits: run.commits,
         capped: run.capped,
+        complete,
     })
 }
 
@@ -783,6 +792,9 @@ mod tests {
         let got: Vec<_> = run.commits.iter().map(|c| c.oid.as_str()).collect();
         assert_eq!(got, [oids[0].as_str(), oids[1].as_str(), oids[2].as_str()]);
         assert!(!run.capped);
+        // The graph's walk had ended: the answer is final. (A walk cannot be held open in
+        // a test here, so only a finished one is asserted.)
+        assert!(run.complete);
         assert!(run_of(&graph, &repo, "HEAD", &RunTo::Older(oids[0].clone())).is_err());
     }
 
