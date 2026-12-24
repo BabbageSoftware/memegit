@@ -232,9 +232,10 @@ impl RepoWriter {
                     path_text(&git_dir.join("rebase-merge/done"))?,
                 ),
             ];
-            let outcome = told(turn, run_may_stop(turn, cmd).await).await;
+            let outcome = run_may_stop(turn, cmd).await;
+            // Kept before the failure is told: what stopped is read from the kept folder.
             keep_or_remove(&git_dir);
-            outcome
+            told(turn, outcome).await
         })
         .await
     }
@@ -543,9 +544,9 @@ pub(crate) fn forget_leftover(git_dir: &Path) {
 /// stopped commit must keep; the returned [`Finishing`] removes that file once the command
 /// ends.
 ///
-/// When the stopped commit goes (`goes`: a skip, or a continue with nothing staged, where
-/// Git makes no commit), the `fixup` lines joined into it in Git's todo list become `drop`
-/// lines first ([`joined_after_stop`]); [`Finishing::ended`] keeps them only when the
+/// When the stopped commit goes and the person agreed (`goes`: a skip, or a continue with
+/// nothing staged, of a commit Git has not made: see [`joined_after_stop`]), the `fixup`
+/// lines joined into it in Git's todo list become `drop` lines first; [`Finishing::ended`] keeps them only when the
 /// command ran, and puts the list back otherwise.
 pub(crate) fn finishing(repo: &Repo, kind: OpKind, goes: bool, cmd: &mut GitCmd) -> Finishing {
     let mut finish = Finishing::default();
@@ -721,6 +722,9 @@ pub const NOT_APPLIED: &str =
 /// conflicted file (unstaged changes at Continue, an untracked file in the way, a failing
 /// hook, a signing failure).
 pub const STOPPED: &str = "Git stopped the rebase. It is still in progress: continue or abort it.";
+/// Shown when Continue at a stop where a hook or signing refused a typed message could
+/// not commit it again.
+pub const MESSAGE_REFUSED: &str = "Git could not commit the message you typed: a hook or signing refused it. The rebase is still in progress: continue to try again, or abort it.";
 /// Shown when a run the app steers fails and no rebase is in progress.
 pub const FAILED: &str = "Git could not carry out the rebase.";
 
@@ -730,6 +734,7 @@ pub const FAILED: &str = "Git could not carry out the rebase.";
 enum After {
     Conflicted,
     Stopped,
+    MessageRefused,
     Ended,
 }
 
@@ -741,6 +746,9 @@ async fn told(turn: &WriteTurn<'_>, outcome: Result<OpOutcome>) -> Result<OpOutc
     }
     let after = match read_status(turn).await {
         Ok(s) if s.in_progress.is_some() && !s.conflicted.is_empty() => After::Conflicted,
+        Ok(s) if s.in_progress.is_some() && stop(turn.repo().git_dir()) == Stop::MessageRefused => {
+            After::MessageRefused
+        }
         Ok(s) if s.in_progress.is_some() => After::Stopped,
         _ => After::Ended,
     };
@@ -757,6 +765,7 @@ fn in_own_words(outcome: Result<OpOutcome>, after: After) -> Result<OpOutcome> {
             e.message = match after {
                 After::Conflicted => NOT_APPLIED,
                 After::Stopped => STOPPED,
+                After::MessageRefused => MESSAGE_REFUSED,
                 After::Ended => FAILED,
             }
             .into();
@@ -781,15 +790,75 @@ impl TodoBefore {
     }
 }
 
-/// Whether the stopped commit of a rebase the app started has commits joined into it,
-/// which a skip drops with it: Git's todo list goes on with `fixup` lines (and `drop`
-/// lines between them) right after a stop at a `pick` or `reword`.
-pub(crate) fn joined_after_stop(git_dir: &Path) -> bool {
+/// What the commit a rebase the app started stopped at is, read from Git's own files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stop {
+    /// Git stopped before making the commit (a conflict): `MERGE_MSG` is there, which a
+    /// commit (Git's or one made by hand) removes, and no commit waits to be amended. At
+    /// Continue, Git makes it only from what is staged; with nothing staged it goes.
+    Unmade,
+    /// Git made the commit, but a hook or signing refused the amend that gives it the
+    /// typed message: the line is a `reword`, `rebase-merge/amend` names HEAD, and the
+    /// app's message for it is there. Git's own Continue would go on without it.
+    MessageRefused,
+    /// Anything else: the commit was made since (by hand, say), the stop is of another
+    /// kind, or the rebase is not one the app started.
+    Other,
+}
+
+/// The [`Stop`] of the rebase in `git_dir`.
+pub(crate) fn stop(git_dir: &Path) -> Stop {
     let rebase = git_dir.join("rebase-merge");
     if !rebase.join(KEPT).is_dir() {
-        return false;
+        return Stop::Other;
     }
-    !joined_lines(&rebase).unwrap_or_default().is_empty()
+    let Some((command, id)) = current_line(&rebase.join("done")) else {
+        return Stop::Other;
+    };
+    let amend = std::fs::read_to_string(rebase.join("amend")).ok();
+    if amend.is_none() && git_dir.join("MERGE_MSG").exists() {
+        return Stop::Unmade;
+    }
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok();
+    let names_head = matches!((&amend, &head), (Some(a), Some(h)) if a.trim() == h.trim());
+    if matches!(command.as_str(), "reword" | "r")
+        && names_head
+        && rebase.join(KEPT).join(id.to_string()).is_file()
+    {
+        return Stop::MessageRefused;
+    }
+    Stop::Other
+}
+
+/// Whether a skip of the stopped commit of a rebase the app started drops commits joined
+/// into it with it: Git has not made the commit ([`Stop::Unmade`]; a commit made already
+/// stays, and Git folds the joined ones into it) and Git's todo list goes on with `fixup`
+/// lines (and `drop` lines between them) right after a stop at a `pick` or `reword`. A
+/// continue drops them too when nothing is staged.
+pub(crate) fn joined_after_stop(git_dir: &Path) -> bool {
+    stop(git_dir) == Stop::Unmade
+        && !joined_lines(&git_dir.join("rebase-merge"))
+            .unwrap_or_default()
+            .is_empty()
+}
+
+/// The command that gives the commit a rebase the app started stopped at its typed
+/// message, when a hook or signing refused it ([`Stop::MessageRefused`]): `git commit
+/// --amend` with the app's message file, hooks and signing running as at the stop, the
+/// message's bytes kept as they are; `None` at any other stop.
+pub(crate) fn amend_refused_message(git_dir: &Path) -> Option<GitCmd> {
+    if stop(git_dir) != Stop::MessageRefused {
+        return None;
+    }
+    let rebase = git_dir.join("rebase-merge");
+    let (_, id) = current_line(&rebase.join("done"))?;
+    let file = rebase.join(KEPT).join(id.to_string());
+    let file = file.to_str()?.to_string();
+    let mut cmd = GitCmd::new(["commit", "--amend", "--allow-empty", "-F"]);
+    cmd.args.push(file);
+    cmd.config = steering_config();
+    cmd.hide_subjects = true;
+    Some(cmd)
 }
 
 /// The indexes, in Git's todo list, of the `fixup` lines joined into the stopped commit.

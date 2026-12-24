@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { GraphRow } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
@@ -76,6 +76,11 @@ import { resetViews, saveView, viewOf } from "./viewState";
 import { writeInFlight } from "./writeGate";
 import { forgetPriority } from "../priority/priority";
 import { Workspace } from "./Workspace";
+import { loadEditor } from "../diff/editorChunk";
+
+// The editor chunk loads once before the tests: a test's first `diff-editor` then does not
+// wait on its import within the default second.
+beforeAll(() => loadEditor());
 
 const VIEWPORT = 600;
 const oidOf = (i: number) => String(i).padStart(40, "0");

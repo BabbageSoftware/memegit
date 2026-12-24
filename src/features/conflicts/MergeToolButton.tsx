@@ -6,7 +6,8 @@
  * for TOOL…` with `Stop` (which ends the tool, `op_cancel`) and every other write waits.
  * With unsaved edits it asks first, since the tool writes the file. When the tool closes
  * the status and the file are read again (the write gate's refresh, and the editor's
- * re-read on the change); the note says what came of it. The interface never sends a
+ * re-read on the change); the note says what came of it, or, when the tool resolved the
+ * file (the editor then closes), the app's ordinary notice. The interface never sends a
  * command; it sends the name the button shows, and the core runs nothing when the
  * settings name another tool now.
  */
@@ -15,7 +16,7 @@ import { commands, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { gatedWrite } from "../layout/gatedWrite";
 import { cancelWrite, useRunningWrite } from "../layout/writeGate";
-import { notifyError } from "../oplog/Notice";
+import { notifyError, notifyInfo } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 
 type Props = {
@@ -80,9 +81,7 @@ export function MergeToolButton({ repoId, path, edited, ask, onNote, className }
     const go = edited()
       ? ask({
           title: `Open ${file} in ${name} without your unsaved edits?`,
-          body:
-            `${name} opens ${file} as it is on disk and writes it; the edits you made here are not in that file. ` +
-            `They stay in this editor, and saving them afterwards replaces what ${name} wrote. To give ${name} your edits, cancel and save first.`,
+          body: `The tool does not see your unsaved edits. If it resolves the file, they are lost. To give ${name} your edits, cancel and save first.`,
           action: `Open in ${name}`,
         })
       : Promise.resolve(true);
@@ -91,8 +90,11 @@ export function MergeToolButton({ repoId, path, edited, ask, onNote, className }
       gatedWrite(repoId, label, (opId) => commands.conflictMergeTool(repoId, path, named, opId)).then((r) => {
         if (r === null) return;
         setReads((n) => n + 1);
-        if (r.ok) {
-          onNote(r.value === "Resolved" ? `${name} closed. Git marked ${file} resolved.` : `${name} closed without resolving ${file}; it still has conflicts.`);
+        if (r.ok && r.value === "Resolved") {
+          // The editor closes once the file is no longer conflicted: said where it can be read.
+          notifyInfo(`${name} closed. Git marked ${file} resolved.`);
+        } else if (r.ok) {
+          onNote(`${name} closed without resolving ${file}; it still has conflicts.`);
         } else if (r.error.kind === "Cancelled") {
           onNote(`${name} was stopped. ${file} is as ${name} left it, still conflicted.`);
         }

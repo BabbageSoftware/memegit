@@ -125,7 +125,7 @@ macro_rules! for_each_operation {
                 let (writer, _) = s.repo.writer();
                 s.repo.write("a.txt", b"resolved\n");
                 writer.conflict_mark_resolved("a.txt").await.unwrap();
-                assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+                assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
                 assert_eq!(status_of(&s.repo), Status::default());
                 assert_eq!(s.repo.repo().head().unwrap(), HeadState::Branch("main".into()));
                 assert_eq!(s.repo.git(&["show", "HEAD:a.txt"]), "resolved");
@@ -152,7 +152,7 @@ for_each_operation! {
 async fn continue_with_unresolved_files_fails_and_stays_in_progress() {
     let s = stopped(OpKind::Merge).await;
     let (writer, oplog) = s.repo.writer();
-    let err = writer.op_continue().await.unwrap_err();
+    let err = writer.op_continue(false).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::GitFailed);
     assert!(err.message.contains("conflicts"), "{}", err.message);
     assert!(oplog.list().is_empty(), "nothing ran");
@@ -163,7 +163,7 @@ async fn continue_with_unresolved_files_fails_and_stays_in_progress() {
     // The queue is still usable: resolving and continuing now succeed.
     s.repo.write("a.txt", b"resolved\n");
     writer.conflict_mark_resolved("a.txt").await.unwrap();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -173,7 +173,7 @@ async fn rebase_skip_drops_the_conflicting_commit() {
     repo.commit("add b");
     let (writer, _) = repo.writer();
     assert_eq!(writer.rebase("other").await.unwrap(), OpOutcome::Conflicts);
-    assert_eq!(writer.op_skip().await.unwrap(), OpOutcome::Done);
+    assert_eq!(writer.op_skip(false).await.unwrap(), OpOutcome::Done);
     assert_eq!(status_of(&repo), Status::default());
     assert_eq!(
         repo.git(&["log", "--format=%s", "other..HEAD"]),
@@ -193,7 +193,7 @@ async fn skip_during_merge_is_refused() {
     let s = stopped(OpKind::Merge).await;
     let (writer, oplog) = s.repo.writer();
     let content = read_file(&s.repo, "a.txt");
-    let err = writer.op_skip().await.unwrap_err();
+    let err = writer.op_skip(false).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::GitFailed);
     assert!(err.message.contains("merge"), "{}", err.message);
     assert!(oplog.list().is_empty(), "nothing ran");
@@ -209,8 +209,8 @@ async fn nothing_in_progress_is_refused_for_continue_skip_and_abort() {
     let (writer, oplog) = repo.writer();
     let before = head(&repo);
     for err in [
-        writer.op_continue().await.unwrap_err(),
-        writer.op_skip().await.unwrap_err(),
+        writer.op_continue(false).await.unwrap_err(),
+        writer.op_skip(false).await.unwrap_err(),
         writer.op_abort().await.unwrap_err(),
     ] {
         assert_eq!(err.kind, ErrorKind::GitFailed);
@@ -256,13 +256,16 @@ async fn multi_step_rebase_stops_again_at_the_next_conflict() {
     assert_eq!(writer.rebase("other").await.unwrap(), OpOutcome::Conflicts);
     repo.write("a.txt", b"first resolved\n");
     writer.conflict_mark_resolved("a.txt").await.unwrap();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(
+        writer.op_continue(false).await.unwrap(),
+        OpOutcome::Conflicts
+    );
     let status = status_of(&repo);
     assert_eq!(status.in_progress, Some(OpKind::Rebase));
     assert_eq!(status.conflicted, ["a.txt"]);
     repo.write("a.txt", b"second resolved\n");
     writer.conflict_mark_resolved("a.txt").await.unwrap();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
     assert_eq!(status_of(&repo), Status::default());
     assert_eq!(
         repo.git(&["log", "--format=%s", "other..HEAD"]),
@@ -295,7 +298,7 @@ fn pick_stopped_between_commits() -> (TestRepo, String) {
 async fn continue_finishes_a_cherry_pick_stopped_between_commits() {
     let (repo, before) = pick_stopped_between_commits();
     let (writer, _) = repo.writer();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
     assert_eq!(status_of(&repo), Status::default());
     assert_eq!(repo.git(&["rev-parse", "HEAD~2"]), before);
     assert_eq!(read_file(&repo, "k.txt"), b"second\n");
@@ -711,7 +714,7 @@ async fn conflicts_from_a_stash_apply_resolve_without_an_operation() {
     assert_eq!(status.in_progress, None);
     assert_eq!(status.conflicted, ["a.txt", "b.txt"]);
 
-    let err = writer.op_continue().await.unwrap_err();
+    let err = writer.op_continue(false).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::GitFailed);
     assert!(
         err.message.contains("nothing to continue"),

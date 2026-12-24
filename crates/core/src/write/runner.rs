@@ -85,9 +85,12 @@ pub struct GitCmd {
     /// (`GIT_CONFIG_COUNT`, after the source's own and `hold_gc`'s) so the command as logged
     /// does not change. They override every configuration file.
     pub config: Vec<(String, String)>,
-    /// The summary lines Git prints for the commits it makes (`[branch 1a2b3c4] subject`)
-    /// are logged without their subject: for commands whose new messages must reach no log
-    /// line. What the command returns is not changed.
+    /// Git's output passes the subject filter (`without_subjects`: only whole lines of its
+    /// message-free forms pass, every other line becomes fixed words) before it is logged
+    /// or shown: for commands whose new messages must reach no log line or error. Both
+    /// streams are logged filtered; of what the command returns, standard error (in
+    /// [`GitOutput::stderr`] and in the error's message and detail) is filtered and
+    /// standard output ([`GitOutput::stdout`]) is returned as Git printed it.
     pub hide_subjects: bool,
     /// Who answers a credential prompt the command raises: the person, by default.
     pub prompts: Prompts,

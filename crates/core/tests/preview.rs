@@ -670,13 +670,13 @@ async fn finishing_operations_run_their_templates_for_each_kind() {
         let (writer, oplog) = repo.writer();
         repo.write("a.txt", b"resolved\n");
         repo.git(&["add", "a.txt"]);
-        assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+        assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
         assert_logged(&oplog, continue_key);
 
         if let Some(skip_key) = skip_key {
             let repo = stopped(kind).await;
             let (writer, oplog) = repo.writer();
-            assert_eq!(writer.op_skip().await.unwrap(), OpOutcome::Done);
+            assert_eq!(writer.op_skip(false).await.unwrap(), OpOutcome::Done);
             assert_logged(&oplog, skip_key);
         }
 

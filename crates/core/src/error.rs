@@ -38,6 +38,10 @@ pub enum ErrorKind {
     /// A file save refused because the file on disk is no longer what was read (the
     /// conflict editor's `expected` text): nothing was written.
     FileChanged,
+    /// A continue or skip of a stopped rebase that would drop the commits squashed into the
+    /// commit it stopped at, sent without the person's agreement: nothing was run. Asked,
+    /// the interface sends it again with the agreement.
+    ConfirmDrop,
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;

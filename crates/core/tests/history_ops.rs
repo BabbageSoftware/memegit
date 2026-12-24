@@ -697,7 +697,7 @@ async fn cherry_pick_run_that_conflicts_stops_and_continue_finishes_the_rest() {
 
     repo.write("f2.txt", b"resolved\n");
     writer.conflict_mark_resolved("f2.txt").await.unwrap();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
     assert_eq!(repo.git(&["log", "--format=%s", "-3"]), "t3\nt2\nt1");
     assert_eq!(repo.git(&["rev-parse", "HEAD~3"]), main);
     let status = common::status(&repo.repo()).unwrap();
@@ -720,7 +720,7 @@ async fn a_commit_already_on_the_branch_stops_the_run_and_skip_goes_on() {
     let status = common::status(&repo.repo()).unwrap();
     assert_eq!(status.in_progress, Some(OpKind::CherryPick));
 
-    assert_eq!(writer.op_skip().await.unwrap(), OpOutcome::Done);
+    assert_eq!(writer.op_skip(false).await.unwrap(), OpOutcome::Done);
     assert_eq!(
         repo.git(&["log", "--format=%s", &format!("{main}..main")]),
         "t3\nt1"

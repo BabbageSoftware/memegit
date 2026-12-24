@@ -562,7 +562,7 @@ async fn a_rebase_that_stopped_and_was_continued_holds_gc_off() {
         .unwrap();
     repo.write("b.txt", b"resolved\n");
     writer.conflict_mark_resolved("b.txt").await.unwrap();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
     let rebase = writer
         .steps()
         .steps
@@ -726,7 +726,7 @@ async fn undo_of_a_cherry_pick_run_puts_the_branch_back() {
     );
     repo.write("f2.txt", b"resolved\n");
     writer.conflict_mark_resolved("f2.txt").await.unwrap();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
     let step = writer
         .steps()
         .steps
@@ -758,7 +758,7 @@ async fn undo_of_a_rebase_that_stopped_and_was_continued_puts_the_branch_back() 
         .unwrap();
     repo.write("b.txt", b"resolved\n");
     writer.conflict_mark_resolved("b.txt").await.unwrap();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
     assert!(matches!(
         writer.steps().target,
         UndoTarget::Step { number: 1, .. }

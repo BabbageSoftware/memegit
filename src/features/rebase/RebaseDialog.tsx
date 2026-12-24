@@ -44,6 +44,8 @@ import { write, type Workbench } from "../refs/actions";
 import { ACTIONS, actionBlock, blocker, initialLines, lineInfo, messageOf, move, moveTo, presetLines, reducePlan, resultText, setAction, setMessage, toPlan, typed, utf8Note, warningText, type Line, type RebasePreset } from "./plan";
 
 export const UNCOMMITTED = "Commit or stash your changes first.";
+/** Shown when the rebase was cancelled while it ran. */
+export const CANCELLED = "The rebase was cancelled. If Git had begun it, the conflict banner shows it in progress: continue or abort it there.";
 export const SAVED_AS_UTF8 = "Git saves this message as UTF-8 when it rewrites the commit.";
 
 type Props = {
@@ -158,6 +160,9 @@ export function RebaseDialog({ bench, from, ontoName, preset, onClose }: Props) 
     void write(bench, `Rebasing ${list.branch} interactively`, (opId) => commands.rebaseInteractive(repoId, sent, opId), here).then((r) => {
       if (!alive.current) return;
       if (r?.ok) return onClose();
+      // A cancel from the palette or the band is the core's answer too: said here, since
+      // Git may have begun.
+      if (r && !r.ok && r.error.kind === "Cancelled") setRefusal(CANCELLED);
       focusRebase.current = true;
       change({ kind: "unlock" });
     });

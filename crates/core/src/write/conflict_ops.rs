@@ -18,7 +18,9 @@ use serde::Deserialize;
 
 use crate::read::diff::{self, MAX_DIFF_BYTES, TreeEntry};
 use crate::read::status::{OpKind, Status};
-use crate::write::history_ops::{OpOutcome, op_name, read_status, refused, run_may_stop};
+use crate::write::history_ops::{
+    OpOutcome, after_failure, op_name, read_status, refused, run_may_stop,
+};
 use crate::write::rebase_interactive;
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, Repo, Result, platform};
@@ -33,6 +35,53 @@ pub enum ConflictSide {
     Theirs,
 }
 
+/// Why Continue of a rebase did not go on: Git refused over changes to tracked files it was
+/// not given (`error: cannot rebase: You have unstaged changes.`).
+pub const UNSTAGED: &str = "Stage your changes or discard them, then continue.";
+
+/// What Git prints on standard output when it refuses to continue a rebase over changes to
+/// tracked files it was not given (`git rebase --continue`, before anything else; changes
+/// inside submodules do not count), each a whole line.
+const GIT_UNSTAGED: [&str; 2] = [
+    "You must edit all merge conflicts and then",
+    "mark them as resolved using git add",
+];
+
+/// The question a continue that drops squashed commits needs answered.
+const CONTINUE_DROPS: &str =
+    "Nothing is left of this commit. Continuing drops it and the commits squashed into it.";
+/// The question a skip that drops squashed commits needs answered.
+const SKIP_DROPS: &str = "Skipping this commit also drops the commits squashed into it.";
+
+/// The answer to a continue or skip that would drop squashed commits without the person's
+/// agreement: nothing was run.
+fn confirm_drop(question: &str) -> CoreError {
+    CoreError::new(ErrorKind::ConfirmDrop, question)
+}
+
+/// `git rebase --continue` (`cmd`) in `turn`, as [`run_may_stop`] runs it, except that
+/// Git's refusal over unstaged changes is told as [`UNSTAGED`].
+async fn continue_rebase(turn: &WriteTurn<'_>, mut cmd: GitCmd) -> Result<OpOutcome> {
+    cmd.ok_codes = vec![0, 1];
+    let args = cmd.args.clone();
+    let out = match turn.run(cmd).await {
+        Ok(out) => out,
+        Err(e) if e.kind == ErrorKind::GitFailed => return after_failure(turn, e).await,
+        Err(e) => return Err(e),
+    };
+    if out.code == 0 {
+        return Ok(OpOutcome::Done);
+    }
+    let mut err = turn.failure(&out, &args);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    if lines.windows(2).any(|w| w == GIT_UNSTAGED) {
+        err.message = UNSTAGED.into();
+        return Err(err);
+    }
+    after_failure(turn, err).await
+}
+
 impl RepoWriter {
     /// Continues the operation in progress (`git merge|rebase|cherry-pick|revert
     /// --continue`), keeping the message Git prepared. Refused, with nothing run, when
@@ -40,7 +89,17 @@ impl RepoWriter {
     /// commit of a rebase, cherry-pick or revert stops again; a stop with no conflicted
     /// path (a failing hook, an empty commit) is a `GitFailed` error and the operation
     /// stays in progress.
-    pub async fn op_continue(&self) -> Result<OpOutcome> {
+    ///
+    /// At a stopped rebase the app started (see [`rebase_interactive::stop`]):
+    /// - when Git has not made the stopped commit and nothing is staged, the commits
+    ///   squashed into it go with it; without `drop_squashed` (the person agreed) nothing
+    ///   is run and the answer is `ConfirmDrop`;
+    /// - when a hook or signing refused the typed message of a commit Git made, that
+    ///   message is committed again first; refused again, [`rebase_interactive::MESSAGE_REFUSED`].
+    ///
+    /// When Git refuses over unstaged changes, the error says [`UNSTAGED`] and the todo
+    /// list is as it was.
+    pub async fn op_continue(&self, drop_squashed: bool) -> Result<OpOutcome> {
         let spec = StepSpec {
             kind: StepKind::Continue,
             args: StepArgs::None,
@@ -60,11 +119,34 @@ impl RepoWriter {
                     op_name(kind)
                 )));
             }
+            let git_dir = turn.repo().git_dir();
+            // Git has not made the stopped commit and nothing is staged: Git makes none,
+            // and the commits squashed into it go with it, once the person agreed.
+            let drops = kind == OpKind::Rebase
+                && status.staged.is_empty()
+                && rebase_interactive::joined_after_stop(git_dir);
+            if drops && !drop_squashed {
+                return Err(confirm_drop(CONTINUE_DROPS));
+            }
+            // A hook or signing refused the typed message of a commit Git made: it is
+            // committed again before Git goes on, which would go on without it.
+            if kind == OpKind::Rebase
+                && let Some(amend) = rebase_interactive::amend_refused_message(git_dir)
+            {
+                turn.run(amend).await.map_err(|mut e| {
+                    if e.kind == ErrorKind::GitFailed {
+                        e.message = rebase_interactive::MESSAGE_REFUSED.into();
+                    }
+                    e
+                })?;
+            }
             let mut cmd = GitCmd::new([command(kind), "--continue"]);
-            // Nothing staged: Git makes no commit for the stopped one, which then goes.
-            let goes = status.staged.is_empty();
-            let finish = rebase_interactive::finishing(turn.repo(), kind, goes, &mut cmd);
-            let outcome = run_may_stop(turn, cmd).await;
+            let finish = rebase_interactive::finishing(turn.repo(), kind, drops, &mut cmd);
+            let outcome = if kind == OpKind::Rebase {
+                continue_rebase(turn, cmd).await
+            } else {
+                run_may_stop(turn, cmd).await
+            };
             finish.ended(turn, outcome).await
         })
         .await
@@ -74,8 +156,10 @@ impl RepoWriter {
     /// cherry-pick|revert --skip`), dropping its changes, the conflicted files' content
     /// included, and goes on with the next. A merge has no commit to skip and is refused,
     /// as is a repository with nothing in progress. The outcome as for
-    /// [`RepoWriter::op_continue`].
-    pub async fn op_skip(&self) -> Result<OpOutcome> {
+    /// [`RepoWriter::op_continue`]. At a stop of a rebase the app started where Git has not
+    /// made the commit, the commits squashed into it go with it; without `drop_squashed`
+    /// nothing is run and the answer is `ConfirmDrop`.
+    pub async fn op_skip(&self, drop_squashed: bool) -> Result<OpOutcome> {
         let spec = StepSpec {
             kind: StepKind::Skip,
             args: StepArgs::None,
@@ -88,8 +172,15 @@ impl RepoWriter {
                     "A merge has no commit to skip. Continue it or abort it.",
                 ));
             }
+            // Git has not made the stopped commit: the commits squashed into it go with
+            // it, once the person agreed. A commit made already stays, and they fold in.
+            let drops = kind == OpKind::Rebase
+                && rebase_interactive::joined_after_stop(turn.repo().git_dir());
+            if drops && !drop_squashed {
+                return Err(confirm_drop(SKIP_DROPS));
+            }
             let mut cmd = GitCmd::new([command(kind), "--skip"]);
-            let finish = rebase_interactive::finishing(turn.repo(), kind, true, &mut cmd);
+            let finish = rebase_interactive::finishing(turn.repo(), kind, drops, &mut cmd);
             let outcome = run_may_stop(turn, cmd).await;
             finish.ended(turn, outcome).await
         })
