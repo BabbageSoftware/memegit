@@ -6,6 +6,8 @@
  * again on every `StepsChanged` for that repository; the core decides everything, the
  * store only holds its newest answer. Reads may overlap: an answer to an older read that
  * arrives after a newer one is dropped. A repository nobody has asked about is never read.
+ * The first read waits until `StepsChanged` is listened for, so a change announced in
+ * between is not missed; a failed read is said and tried again once, after a moment.
  *
  * `requestUndo` is how Cmd+Z, the panel's Undo button and the palette ask the undo
  * dialog to open, in the repository they act on.
@@ -44,15 +46,23 @@ type Entry = {
   running: number;
 };
 
+/** How long after a failed read it is tried again (once). */
+export const STEPS_RETRY_MS = 1000;
+
 const entries = new Map<RepoId, Entry>();
 const listeners = new Set<() => void>();
 let listening = false;
+/** Whether `StepsChanged` is listened for (or could not be): reads no longer wait. */
+let placed = false;
+/** Repositories asked about before that: read once it is. */
+const waiting = new Set<RepoId>();
 
 function tell() {
   for (const l of [...listeners]) l();
 }
 
-function read(repoId: RepoId, e: Entry) {
+/** Reads `repoId`'s steps; a failure is said and, unless this was the retry, tried again. */
+function read(repoId: RepoId, e: Entry, retry = false) {
   const n = ++e.asked;
   e.running++;
   commands.stepsList(repoId).then(
@@ -68,7 +78,13 @@ function read(repoId: RepoId, e: Entry) {
       e.running--;
       // A read for a tab that has closed since (its entry dropped) fails quietly.
       if (entries.get(repoId) !== e) return;
+      // The retry's failure was said already, by the read it retries.
+      if (retry) return;
       notifyError(toCoreError(err));
+      setTimeout(() => {
+        // Not when the tab closed, or a newer read was asked meanwhile.
+        if (entries.get(repoId) === e && n === e.asked) read(repoId, e, true);
+      }, STEPS_RETRY_MS);
     },
   );
 }
@@ -77,14 +93,23 @@ function read(repoId: RepoId, e: Entry) {
 function listen() {
   if (listening) return;
   listening = true;
+  const start = () => {
+    placed = true;
+    for (const id of waiting) {
+      const e = entries.get(id);
+      if (e && e.list === null && e.running === 0) read(id, e);
+    }
+    waiting.clear();
+  };
   events.stepsChanged
     .listen(({ payload }) => {
       const e = entries.get(payload.id);
       if (e) read(payload.id, e);
     })
-    .catch((err: unknown) => {
+    .then(start, (err: unknown) => {
       listening = false;
       console.error("could not listen to a core event", err);
+      start();
     });
 }
 
@@ -93,7 +118,8 @@ function want(repoId: RepoId) {
   listen();
   let e = entries.get(repoId);
   if (!e) entries.set(repoId, (e = { list: null, asked: 0, applied: 0, running: 0 }));
-  if (e.list === null && e.running === 0) read(repoId, e);
+  if (!placed) waiting.add(repoId);
+  else if (e.list === null && e.running === 0) read(repoId, e);
 }
 
 /** Repository `repoId`'s steps, read when not held and again whenever they change; null before the first answer. */
