@@ -783,6 +783,44 @@ test("the Commits section is searched again when the graph completes or is repla
   expect(screen.queryByText("commit 40")).toBeNull();
 });
 
+test("a walk that completes while the search is on its way is searched again once its incomplete answer lands (B110)", async () => {
+  vi.useFakeTimers();
+  const answers: { query: string; resolve: (m: unknown) => void }[] = [];
+  commands.graphSearch.mockImplementation((_id: number, query: string) => new Promise((resolve) => answers.push({ query, resolve })));
+  commands.graphRows.mockImplementation((_id: number, start: number) =>
+    Promise.resolve({
+      generation: 4,
+      rows: [{ oid: oid("e"), lane: 0, color: 0, edges: [], is_merge: false, summary: `commit ${start}`, author: "a", time: 0, refs: [] }],
+    }),
+  );
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10);
+  });
+  pressK();
+  await act(async () => {
+    await emit("graphProgress", { id: 1, generation: 4, known: 10, complete: false, truncated: false });
+  });
+  type("abc");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  expect(answers).toHaveLength(1);
+  // The walk completes before the answer, given while it still ran, lands.
+  await act(async () => {
+    await emit("graphProgress", { id: 1, generation: 4, known: 50, complete: true, truncated: false });
+  });
+  await act(async () => {
+    answers[0].resolve({ generation: 4, complete: false, truncated: false, searched: 10, rows: [1] });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  expect(answers).toHaveLength(2);
+  expect(answers[1].query).toBe("abc");
+});
+
 test("the commit heading names the scope when it is not All, and where a cut history stopped in every scope", async () => {
   commands.graphRows.mockResolvedValue({
     generation: 0,

@@ -47,11 +47,17 @@ export function useCommitSearch(ws: WorkspaceContext | null, query: string): Com
   const [again, setAgain] = useState(0);
   const foundNow = useRef(found);
   foundNow.current = found;
+  // The newest generation whose walk was reported complete: an incomplete answer of it that
+  // lands later (asked while the walk ran) is searched again.
+  const completed = useRef(-1);
+  const retried = useRef(-1);
 
   useEffect(() => {
     if (repoId === null) return;
     newest.current = -1;
+    completed.current = -1;
     return onGraphProgress(repoId, (p) => {
+      if (p.complete && p.generation > completed.current) completed.current = p.generation;
       if (p.generation <= newest.current) {
         const f = foundNow.current;
         if (p.complete && f && f.generation === p.generation && !f.complete) setAgain((n) => n + 1);
@@ -81,6 +87,11 @@ export function useCommitSearch(ws: WorkspaceContext | null, query: string): Com
           const rows = answers.flatMap((p) => (p.generation === m.generation && p.rows[0] ? [{ oid: p.rows[0].oid, summary: p.rows[0].summary }] : []));
           const heading = commitsHeading(m);
           setFound({ repoId, query, generation: m.generation, complete: m.complete, result: { heading, rows } });
+          // Once per generation, so an answer that stays incomplete is not asked for forever.
+          if (!m.complete && completed.current >= m.generation && retried.current !== m.generation) {
+            retried.current = m.generation;
+            setAgain((k) => k + 1);
+          }
         }, report);
       }, report);
     }, SEARCH_PAUSE_MS);
