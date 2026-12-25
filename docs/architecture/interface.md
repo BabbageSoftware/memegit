@@ -327,9 +327,11 @@ How to run the whole check is in [../develop/index.md](../develop/index.md).
   busy notice, the notices of the drop menu's two-step entries, the dropped-tab notice and the
   recent list, the tab bar, the working changes, the diff, the conflict banner and editor, the
   commit details and a selected run's details, the graph's rows, pills, hover card and spoken
-  summary, and the git flow form's note); not every place in the interface has been traced. The
-  graph cleans where a row's text is remembered (`labelText`, `TextFitter.fit` in `graph/draw.ts`),
-  not per frame. No repository text is rendered as markup.
+  summary, the worktrees' tips, the git flow form's note, the start and finish dialogs' sentences,
+  and the push notices); not every place in the interface has been traced. The graph cleans where
+  a text is made or remembered, not per frame: among them `labelText`, `TextFitter.fit` and
+  `currentBranch` in `graph/draw.ts`, and the ghost's pill text in `ghost/ghostText.ts`. No
+  repository text is rendered as markup.
 - A rarely used dialog is a lazy dialog. CodeMirror and xterm.js are imported only behind their
   chunk modules. The initial bundle stays under the limit `scripts/check-bundle.sh` checks.
 - Every colour comes from a theme variable.

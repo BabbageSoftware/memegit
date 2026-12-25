@@ -4,8 +4,9 @@
  * colour), the graph column (lanes, a band per row from its dot to the column's edge,
  * commit dots), then a bar in the lane's colour where the message starts, the summary, the
  * author and the date. Every colour comes from the theme's CSS variables; every piece of
- * repository text is drawn with `fillText` through `oneLine` (in `labelText` and
- * `TextFitter.fit`, remembered, not per frame) and cut to fit by measuring, never by markup.
+ * repository text is drawn with `fillText` through `oneLine`, applied where the text is made
+ * or remembered, not per frame (among them `labelText`, `TextFitter.fit`, `currentBranch`, and
+ * the ghost's pill text in `ghost/ghostText.ts`), and cut to fit by measuring, never by markup.
  *
  * A ghost (what an action about to be chosen would do) adds dashed marks in the accent
  * colour on rows in view: a pill before one row's own labels, and a ring around each
