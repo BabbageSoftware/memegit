@@ -622,8 +622,8 @@ type Outcome = std::result::Result<(), Refusal>;
 pub(super) type Shared = Arc<dyn Fn(&Repo) -> Outcome + Send + Sync>;
 
 /// The action that does `run` once `check` passes. The same check is its up-front check, the
-/// check its guard hands back at a stop, and its late check (`Reads::Nothing`): it compares
-/// with what the step recorded, so it stays the right check whenever it runs.
+/// check its guard hands back at a stop, and its late check (`Reads::Nothing`), as `Shared`
+/// allows.
 pub(super) fn action(run: ActionRun, check: Shared) -> Action {
     let (again, late) = (check.clone(), check.clone());
     Action {
@@ -817,7 +817,7 @@ pub(super) fn nothing_to_check() -> Shared {
     Arc::new(|_: &Repo| Ok(()))
 }
 
-/// A check that could not read what it compares: the core's error, as the refusal.
+/// A check whose read failed: the core's error, as the refusal.
 pub(super) fn failed(e: crate::CoreError) -> Refusal {
     Refusal::Failed(e)
 }
@@ -2220,7 +2220,7 @@ mod tests {
         assert_eq!(check, panel);
     }
 
-    /// Security: a branch's saved settings are written back only under keys
+    /// A branch's saved settings are written back only under keys
     /// `branch.<name>.<var>` of exactly that branch, with a variable name Git reads; each
     /// runs as `git config --local --add -- <key> <value>` and is shown with `<value>`.
     #[test]

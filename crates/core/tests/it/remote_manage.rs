@@ -1407,7 +1407,7 @@ async fn a_removal_checks_through_one_handle() {
     assert_eq!(repo.git(&["remote"]), "");
 }
 
-/// Security: a refspec naming a branch with an `@` is a ref, not an address with
+/// A refspec naming a branch with an `@` is a ref, not an address with
 /// a user part: the remote is removed and put back by undo with the refspec restored.
 #[tokio::test(flavor = "current_thread")]
 async fn a_refspec_naming_a_branch_with_an_at_is_kept_by_the_removal_and_put_back() {
@@ -1442,7 +1442,7 @@ async fn a_refspec_naming_a_branch_with_an_at_is_kept_by_the_removal_and_put_bac
     assert_eq!(sorted(local_config(&repo)), sorted(before_config));
 }
 
-/// Security: with Git's tracing on in the environment the app hands on, a
+/// With Git's tracing on in the environment the app hands on, a
 /// removed remote's setting the undo puts back (`put_back`) is in none of the log entries'
 /// commands and outputs, nor the error's message and detail when the write-back fails.
 #[tokio::test(flavor = "current_thread")]

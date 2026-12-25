@@ -409,7 +409,7 @@ async fn remove_undo_does_not_put_back_an_upstream_outside_the_rule() {
     }
 }
 
-/// Security: the branch removed with its worktree had a setting whose value begins with `-`
+/// The branch removed with its worktree had a setting whose value begins with `-`
 /// and reads as an option to Git (`--file=<another file>`): the undo writes it back with
 /// `--local` and `--` before the key, as a value, byte for byte, and no other file is
 /// written.
@@ -447,7 +447,7 @@ async fn remove_undo_writes_a_value_that_looks_like_an_option_back_as_a_value() 
     assert_eq!(linked(&t), [text(&folder)]);
 }
 
-/// Security: the branch removed with its worktree had settings holding a bare token and an
+/// The branch removed with its worktree had settings holding a bare token and an
 /// scp-form address with a password: they come back byte for byte, and neither value is in
 /// the plan, the operation log (its entries and the event each one sends), the steps, or
 /// the error and the finishing plan when the undo stops half-way at a write-back.
@@ -1060,7 +1060,7 @@ async fn the_removal_reads_the_worktree_list_off_the_async_thread() {
     assert!(linked(&t).is_empty());
 }
 
-/// Security: with Git's tracing on in the environment the app hands on,
+/// With Git's tracing on in the environment the app hands on,
 /// the value of a setting of the branch a worktree removal deleted is in none of the log
 /// entries' commands and outputs, the plan, or the half-way error's message and detail.
 #[tokio::test]

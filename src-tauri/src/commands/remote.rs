@@ -490,8 +490,8 @@ pub async fn delete_remote_branch(
 /// local `x`, made tracking it when there is none. A local branch literally named `name` is
 /// never taken for it.
 ///
-/// Checks the tab id; inside the write turn, `name` must pass `git check-ref-format
-/// --branch` and `refs/remotes/<name>` must exist. One step, which undo can take back. Runs
+/// Checks the tab id; inside the write turn, `name` must not start with `-`, must pass `git
+/// check-ref-format --branch`, and `refs/remotes/<name>` must exist. One step, which undo can take back. Runs
 /// as an operation, and can be cancelled, only when `op_id` is given (`AppState::run_as_op`,
 /// which checks it). Sends `RepoChanged` with `Worktree`, `Index` and `Refs` whatever the
 /// outcome.
@@ -616,8 +616,8 @@ pub async fn remote_set_address(
 /// What removing remote `name` of repository `id` takes away, looked at now. Takes no
 /// write turn and runs no Git process.
 ///
-/// Checks the tab id (`AppState::repo`) and nothing else: a name that is not a remote gets
-/// an empty look. No operation id, and no `RepoChanged`.
+/// Checks the tab id (`AppState::repo`) and nothing else: `name` is not checked against the
+/// configured remotes. No operation id, and no `RepoChanged`.
 #[tauri::command]
 pub async fn remote_look(
     state: State<'_, AppState>,

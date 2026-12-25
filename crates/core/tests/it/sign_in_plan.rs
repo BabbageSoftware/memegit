@@ -547,7 +547,7 @@ async fn each_listed_family_in_the_repositorys_own_file_blocks_the_sign_in() {
     }
 }
 
-/// Security: `GIT_CONFIG` naming an empty file in the environment the app
+/// `GIT_CONFIG` naming an empty file in the environment the app
 /// hands on does not hide the repository's own settings from the sign-in's configuration
 /// read (the runner removes it, as the fetch or push that follows ignores it): a blocking
 /// `url.*.insteadOf` in the repository's own file still blocks.
