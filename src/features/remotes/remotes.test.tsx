@@ -67,6 +67,7 @@ import { confirm } from "../confirm/confirm";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { ConflictBanner } from "../conflicts/ConflictBanner";
 import { clearNotices, Notices } from "../oplog/Notice";
+import { notifications } from "../notify/store";
 import type { Workbench } from "../refs/actions";
 import { fetchRepo, pushRepo, resetOpsForTests } from "./ops";
 import { ProgressToast } from "./ProgressToast";
@@ -810,6 +811,8 @@ test("a force offer that no longer holds says so in words, in each of its three 
   await refsChange({ ...REFS, remotes: [{ name: "origin/main", oid: "c".repeat(40) }] });
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(said(MOVED)).toBe(true);
+  // Under its repository, as every notice about one.
+  expect(notifications().find((n) => n.message === MOVED)?.repoId).toBe(1);
   expect(screen.queryByRole("button", { name: "Force push…" })).toBeNull();
   clearNotices();
 

@@ -59,6 +59,7 @@ vi.mock("../../ipc/bindings", () => {
   };
 });
 
+import { useProvideApp } from "../actions/context";
 import { paletteActions } from "../actions/paletteActions";
 import { refMenuEntries } from "../actions/refActions";
 import type { Action, Entry, PaletteEntry } from "../actions/types";
@@ -809,15 +810,32 @@ test("a failure keeps the dialog open with its sentence and every field as it wa
   expect(notifications()).toEqual([]);
 });
 
-test("a refusal that comes after the dialog closed (its tab closed) is told in a notice, once (B165)", async () => {
-  renderDialog();
+test("a refusal that comes after the dialog closed (its tab closed) is told in a notice, once, under its repository (B165)", async () => {
+  // The tab's name, read when Send is pressed: the tab and its name are gone by the answer.
+  const app = { tabs: [{ id: 1, name: "my\u202Eapp", path: "/work/app", head: null }], activeId: 1, recent: [], openRepo() {}, initRepo() {}, cloneRepo() {}, openSettings() {}, activateTab() {}, closeTab() {}, openRecent() {} };
+  function WithApp() {
+    useProvideApp(app);
+    return <CreatePullDialog bench={bench} prepare={prepareOf()} target={null} onClose={() => {}} />;
+  }
+  render(<WithApp />);
   await settle();
   fireEvent.click(mainButton());
   await settle();
   cleanup();
   await act(async () => pending.creates[0].reject({ kind: "Io", message: text.noCommits("main", "develop"), detail: null }));
   await settle();
-  expect(notifications().map((n) => n.message)).toEqual([text.noCommits("main", "develop")]);
+  expect(notifications().map((n) => n.message)).toEqual([`Creating the pull request in my[U+202E]app was refused. ${text.noCommits("main", "develop")}`]);
+  expect(notifications()[0].repoId).toBe(1);
+  // With no tab name known: the core's sentence alone, still under the repository.
+  clearNotices();
+  renderDialog();
+  await settle();
+  fireEvent.click(mainButton());
+  await settle();
+  cleanup();
+  await act(async () => pending.creates[1].reject({ kind: "Io", message: text.noCommits("main", "develop"), detail: null }));
+  await settle();
+  expect(notifications().map((n) => [n.message, n.repoId])).toEqual([[text.noCommits("main", "develop"), 1]]);
   // A cancelled create says nothing; a sign-in failure is told once, by the run's own notice.
   clearNotices();
   renderDialog();
@@ -825,7 +843,7 @@ test("a refusal that comes after the dialog closed (its tab closed) is told in a
   fireEvent.click(mainButton());
   await settle();
   cleanup();
-  await act(async () => pending.creates[1].reject({ kind: "SignInFailed", message: "Sign in to GitHub again.", detail: null }));
+  await act(async () => pending.creates[2].reject({ kind: "SignInFailed", message: "Sign in to GitHub again.", detail: null }));
   await settle();
   expect(notifications().map((n) => n.message)).toEqual(["Sign in to GitHub again."]);
 });

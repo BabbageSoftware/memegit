@@ -91,3 +91,8 @@ export const into = (target: string) => `into ${oneLine(target)}`;
 // The operation log (written by the core; here so the words have one home).
 export const logLine = (branch: string, target: string) => `Create pull request ${oneLine(branch)} into ${oneLine(target)}`;
 export const logOutput = (n: number) => `#${n}`;
+
+/** A create refused after its dialog closed (its tab closed): the core's sentence, under the repository's name. */
+export function refusedIn(repository: string, message: string): string {
+  return `Creating the pull request in ${oneLine(repository)} was refused. ${message}`;
+}

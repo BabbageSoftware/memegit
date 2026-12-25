@@ -42,7 +42,9 @@ import { toCoreError } from "../../ipc/errors";
 import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
 import { cancelWrite, useRunningWrite, useWriteInFlight } from "../layout/writeGate";
+import { appContext } from "../actions/context";
 import { notifyError } from "../oplog/Notice";
+import { addNotification } from "../notify/store";
 import { oneLine, visibleText } from "../oplog/text";
 import type { Workbench } from "../refs/actions";
 import { createPull, type Phase } from "./create";
@@ -221,13 +223,24 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
     sending.current = true;
     setError(null);
     const input = { branch, remote, remote_branch: remoteBranch, target: base!, title, body, draft, reviewers, assignees, labels, push, ...(intoParent ? { into_parent: true } : {}) };
+    // Named now: the tab may be gone, with its name, by the time the core answers.
+    const repository = appContext()?.tabs.find((tab) => tab.id === repoId)?.name ?? null;
     createPull(repoId, input, key, (p) => alive.current && setPhase(p)).then((end) => {
       sending.current = false;
       if (end.kind === "done") refreshList(repoId);
       if (!alive.current) {
         // Closed while it ran (its tab closed): the refusal is told in a notice, unless a
         // sign-in failure, which the run told already.
-        if (end.kind === "refused" && end.error.kind !== "SignInFailed") notifyError(end.error);
+        if (end.kind === "refused" && end.error.kind !== "SignInFailed") {
+          const e = end.error;
+          addNotification({
+            kind: "error",
+            message: repository === null ? e.message : t.refusedIn(repository, e.message),
+            detail: e.detail ?? null,
+            logEntry: typeof e.log_entry === "number" ? e.log_entry : null,
+            repoId,
+          });
+        }
         return;
       }
       if (end.kind === "done") {
