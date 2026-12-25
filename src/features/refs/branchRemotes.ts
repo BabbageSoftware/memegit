@@ -47,14 +47,15 @@ export function counterpartOn(refs: Refs_Serialize, name: string, up: UpstreamOf
  * For each local branch with at least one counterpart, its counterparts, one per remote:
  * the active remote first, then in the left panel's order (`remote_names`). A branch with
  * none is not in the map. Only branches the references read has are counterparts.
+ * `servers`: `serversOf(refs)` when the caller has worked it out already.
  */
-export function counterparts(refs: Refs_Serialize | null): ReadonlyMap<string, readonly Counterpart[]> {
+export function counterparts(refs: Refs_Serialize | null, servers?: ReadonlyMap<string, Server>): ReadonlyMap<string, readonly Counterpart[]> {
   const out = new Map<string, readonly Counterpart[]>();
   if (refs === null) return out;
   const names = refs.remote_names;
   const active = refs.active_remote ?? null;
   const order = active !== null && names.includes(active) ? [active, ...names.filter((n) => n !== active)] : names;
-  const servers = serversOf(refs);
+  const serverOf = servers ?? serversOf(refs);
   const fetched = new Map<string, string | null>();
   for (const r of refs.remotes) fetched.set(r.name, r.oid);
   const has = (full: string) => fetched.has(full);
@@ -64,7 +65,7 @@ export function counterparts(refs: Refs_Serialize | null): ReadonlyMap<string, r
     const found: Counterpart[] = [];
     for (const name of order) {
       const branch = counterpartOn(refs, b.name, up, name, has);
-      if (branch !== null) found.push({ remote: name, branch, oid: fetched.get(branch) ?? null, server: servers.get(name)! });
+      if (branch !== null) found.push({ remote: name, branch, oid: fetched.get(branch) ?? null, server: serverOf.get(name)! });
     }
     if (found.length > 0) out.set(b.name, found);
   }
