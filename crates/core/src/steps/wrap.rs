@@ -170,8 +170,7 @@ impl RepoWriter {
         // What a confirmation was promised holds for the write it was given for only.
         let promised = self.steps.store.redeem(&spec);
         let (store, kept, at) = (self.steps.store.clone(), spec.clone(), repo.clone());
-        let before =
-            blocking(move || record::before(&kept, number, &at, &store, promised)).await?;
+        let before = blocking(move || record::before(&kept, number, &at, &store, promised)).await?;
         let mut record_cost = record_clock.elapsed();
         if let Some(refusal) = refusal(spec.kind, promised, &before) {
             if closed_outside {

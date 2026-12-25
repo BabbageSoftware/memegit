@@ -193,9 +193,7 @@ pub(crate) fn record_before(
                 record.new_folders = new_folders(repo.workdir(), &saved);
                 record.content = saved;
             }
-            outgrew @ (Content::TooLarge(_) | Content::TooManyFiles(_))
-                if promised =>
-            {
+            outgrew @ (Content::TooLarge(_) | Content::TooManyFiles(_)) if promised => {
                 let message = match outgrew {
                     Content::TooManyFiles(files) => format!(
                         "What undo needs is {files} files, more than the {} it keeps a copy of.",
@@ -673,9 +671,7 @@ pub(crate) fn put_index_back(ctx: &PlanCtx<'_>) -> std::result::Result<Action, R
 /// [`put_index_back`] after an action that rewrites the index itself (`reset --keep`):
 /// the entries its check saw are not those the work then finds, so the work does not
 /// compare them again.
-pub(crate) fn put_index_back_after_git(
-    ctx: &PlanCtx<'_>,
-) -> std::result::Result<Action, Refusal> {
+pub(crate) fn put_index_back_after_git(ctx: &PlanCtx<'_>) -> std::result::Result<Action, Refusal> {
     put_index_back_checked(ctx, false)
 }
 
@@ -1861,16 +1857,12 @@ fn target_commit(gix: &gix::Repository, oid: &str) -> Option<ObjectId> {
 /// subset of the paths asked about, or a hard reset to the commit asked about.
 pub(crate) fn promise_covers(promised: &CoverRequest, spec: &StepSpec) -> bool {
     match (promised, spec.kind, &spec.args) {
-        (
-            CoverRequest::Discard { paths: asked },
-            StepKind::Discard,
-            StepArgs::Paths(paths),
-        ) => paths.iter().all(|path| asked.contains(path)),
-        (
-            CoverRequest::ResetHard { oid: asked },
-            StepKind::ResetHard,
-            StepArgs::Reset { oid },
-        ) => asked == oid,
+        (CoverRequest::Discard { paths: asked }, StepKind::Discard, StepArgs::Paths(paths)) => {
+            paths.iter().all(|path| asked.contains(path))
+        }
+        (CoverRequest::ResetHard { oid: asked }, StepKind::ResetHard, StepArgs::Reset { oid }) => {
+            asked == oid
+        }
         _ => false,
     }
 }
@@ -2293,7 +2285,7 @@ mod tests {
         write(&dir, "b.txt", b"b, changed\n");
         writer.stage(&["a.txt".into()]).await.unwrap();
 
-        let action = with_ctx(&writer, 1, |ctx| put_index_back(ctx)).ok().unwrap();
+        let action = with_ctx(&writer, 1, put_index_back).ok().unwrap();
         assert!((action.check)(writer.repo()).is_ok());
         git(&dir, &["add", "b.txt"]);
         let ActionRun::InProcess { work, .. } = &action.run else {
@@ -2304,7 +2296,10 @@ mod tests {
         };
         assert!(!failed.changed);
         assert_eq!(failed.error.message, STAGING_CHANGED);
-        assert_eq!(git(&dir, &["diff", "--cached", "--name-only"]), "a.txt\nb.txt");
+        assert_eq!(
+            git(&dir, &["diff", "--cached", "--name-only"]),
+            "a.txt\nb.txt"
+        );
         assert!(!dir.join(".git/index.lock").exists());
     }
 
