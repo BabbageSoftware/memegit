@@ -13,18 +13,25 @@
  */
 import type { RepoId } from "../../ipc/bindings";
 
+/**
+ * One request: show `path`'s diff on `side`, focus the commit summary, turn Amend on, or put
+ * an undone commit's `message` in the commit box (taken only when both fields are blank).
+ */
 export type ChangesRequest =
   | { kind: "showFile"; side: "Unstaged" | "Staged"; path: string }
   | { kind: "focusMessage" }
   | { kind: "amend" }
   | { kind: "undoneMessage"; message: string };
 
+/** A mounted taker of the requests of `kinds`. */
 type Subscriber = { kinds: ChangesRequest["kind"][]; handle: (r: ChangesRequest) => void };
 
 /** Per repository, the latest request of each kind no subscriber has taken. */
 const held = new Map<RepoId, ChangesRequest[]>();
+/** Per repository, the mounted takers; the first of a request's kind takes it. */
 const subscribers = new Map<RepoId, Set<Subscriber>>();
 
+/** Hands `request` to a mounted taker of its kind now, or holds it in place of an older one of that kind. */
 export function askChanges(repoId: RepoId, request: ChangesRequest): void {
   const taker = [...(subscribers.get(repoId) ?? [])].find((s) => s.kinds.includes(request.kind));
   if (taker) return taker.handle(request);

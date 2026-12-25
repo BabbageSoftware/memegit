@@ -5,14 +5,20 @@
  * summary, and a blank line and the description when it is not blank (`joinMessage`).
  * Turning Amend on fills an empty box with the last commit's message, split into the
  * two fields (`splitMessage`), and so is a text of several lines pasted into the summary
- * while the description is empty. A failed commit keeps both fields and shows Git's output
- * as a notice. A counter shows what is left of 72 characters in the summary; nothing is
+ * while the description is empty. A failed commit keeps both fields and shows the core's
+ * error as a notice (the write gate's reporting; a refusing hook's output, redacted, is in its
+ * detail). A counter shows what is left of 72 characters in the summary; nothing is
  * refused.
  *
  * The draft is kept per repository, as its two fields, while its tab is open, so it
  * survives choosing a commit in the graph or switching tabs. When a commit is undone, its
  * message comes back here, split, if both fields are blank; anything already written
  * stays.
+ *
+ * Keys: Return in the summary (outside an input method's composition) moves to the
+ * description; no shortcut commits. The commit is sent only by the Commit button (a click, or
+ * Space or Return while the button has focus), through the panel's write (the repository's
+ * write gate).
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { commands, type RepoId } from "../../ipc/bindings";
@@ -32,8 +38,10 @@ const SUMMARY_LIMIT = 72;
  * message is sent as it was, so an amend that changes nothing changes nothing.
  */
 type Draft = { summary: string; description: string; original?: { message: string; summary: string; description: string } };
+/** A box with nothing written. */
 const EMPTY: Draft = { summary: "", description: "" };
 
+/** Each open tab's draft, kept outside React so it survives the box unmounting. */
 const drafts = new Map<RepoId, Draft>();
 
 /** Forgets repository `id`'s draft message: its tab has closed. */
@@ -44,7 +52,9 @@ export function forgetCommitDraft(id: RepoId): void {
 /** Nothing is written in either field. */
 const isEmpty = (d: Draft) => d.summary.trim() === "" && d.description.trim() === "";
 
+/** The commit box's props. */
 type Props = {
+  /** The repository committed to; its draft is the one shown. */
   repoId: RepoId;
   /** Something is staged. */
   hasStaged: boolean;
@@ -54,6 +64,11 @@ type Props = {
   write: (op: (opId: string) => Promise<unknown>) => Promise<boolean>;
 };
 
+/**
+ * The commit box of `repoId`'s working changes: Amend, the summary with its counter, the
+ * description and the Commit (or Amend) button, disabled while `busy`, with a blank summary,
+ * or with nothing staged and Amend off.
+ */
 export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
   const [draft, setDraftState] = useState<Draft>(() => drafts.get(repoId) ?? EMPTY);
   const [amend, setAmend] = useState(false);
@@ -188,7 +203,7 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
             setDraft({ ...draftNow.current, ...split });
           }}
           onKeyDown={(e) => {
-            // Enter moves on to the description; nothing commits from the keyboard.
+            // Enter moves on to the description; no key in this field commits.
             if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
             e.preventDefault();
             descriptionBox.current?.focus();

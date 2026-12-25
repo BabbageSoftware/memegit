@@ -1,3 +1,7 @@
+/**
+ * `splitMessage` and `joinMessage`: how a whole message becomes the commit box's summary and
+ * description, and that joining them again gives what Git would record.
+ */
 import { expect, test } from "vitest";
 import { joinMessage, splitMessage } from "./message";
 
