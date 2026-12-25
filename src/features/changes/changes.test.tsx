@@ -212,9 +212,14 @@ test("refetches status on every RepoChanged of its repository, Refs included", a
 test("while the chosen diff is read, a status says so, for a screen reader too (B200)", async () => {
   commands.diffWorktreeFile.mockReturnValue(new Promise(() => {}));
   await show();
+  // The region is there, empty, before any diff is read: a change inside it is announced.
+  const region = document.querySelector<HTMLElement>("[data-diff-loading]")!;
+  expect(region.getAttribute("aria-live")).toBe("polite");
+  expect(region.textContent).toBe("");
   fireEvent.click(screen.getByText("b.txt"));
   await settle();
-  expect(screen.getByRole("status").textContent).toBe("Loading diff…");
+  expect(document.querySelector("[data-diff-loading]")).toBe(region);
+  expect(region.textContent).toBe("Loading diff…");
 });
 
 test("a Refs-only change does not read the chosen diff again", async () => {

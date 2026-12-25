@@ -397,7 +397,8 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
           </p>
         )}
         {!current.diff && !current.failed && !isFolder(current.path) && (
-          <p role="status" className="px-3 py-1 text-xs text-fg-muted">
+          // Said by the panel's status region (below), which is there before the text.
+          <p aria-hidden="true" className="px-3 py-1 text-xs text-fg-muted">
             Loading diff…
           </p>
         )}
@@ -419,10 +420,15 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
       diffPanel
     );
 
+  const loadingDiff = conflict === null && current !== null && !current.diff && !current.failed && !isFolder(current.path);
   const stageAll = stageAllAction(repoId, status, busyText(running), panel);
   const unstageAll = unstageAllAction(repoId, status, busyText(running), { panel });
   return (
     <div className="flex h-full min-h-0 flex-col text-sm">
+      {/* A live region there before its text, so a screen reader says the diff is loading. */}
+      <p aria-live="polite" data-diff-loading="" className="sr-only">
+        {loadingDiff ? "Loading diff…" : null}
+      </p>
       <TopLine changed={changed} head={head} />
       {/* Scroll padding of a heading's height: a row brought into view (by focus) is never left under a sticky heading. */}
       <div ref={scroller} data-file-scroller="" style={{ scrollPaddingTop: SECOND_BAR }} className="min-h-0 flex-1 overflow-y-auto pb-2">
