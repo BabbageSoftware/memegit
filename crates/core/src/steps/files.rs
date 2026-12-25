@@ -14,7 +14,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use gix::ObjectId;
 use gix::bstr::{BStr, ByteSlice};
@@ -664,34 +664,67 @@ fn read_copy(
 
 /// Checks the index entries (path, stage, mode, id) equal `after`'s copy, then puts
 /// `before`'s copy in place through `index.lock` and a rename; words `memegit puts the
-/// saved staging area in place`.
+/// saved staging area in place`. The work compares the entries again once it holds the
+/// lock, so a `git add` made after the check is never overwritten.
 pub(crate) fn put_index_back(ctx: &PlanCtx<'_>) -> std::result::Result<Action, Refusal> {
+    put_index_back_checked(ctx, true)
+}
+
+/// [`put_index_back`] after an action that rewrites the index itself (`reset --keep`):
+/// the entries its check saw are not those the work then finds, so the work does not
+/// compare them again.
+pub(crate) fn put_index_back_after_git(
+    ctx: &PlanCtx<'_>,
+) -> std::result::Result<Action, Refusal> {
+    put_index_back_checked(ctx, false)
+}
+
+/// The entries the latest check of a put-back passed on, which the work expects to find.
+type Passed = Arc<Mutex<Option<Arc<Option<gix::index::File>>>>>;
+
+fn put_index_back_checked(
+    ctx: &PlanCtx<'_>,
+    recheck: bool,
+) -> std::result::Result<Action, Refusal> {
     let before = copy_of(&ctx.before.files.index)?;
     let after = copy_of(&ctx.after.files.index)?;
+    let passed: Passed = Arc::new(Mutex::new(None));
+    let pass = move |passed: &Passed, seen: Arc<Option<gix::index::File>>| {
+        if recheck {
+            *passed.lock().unwrap_or_else(|e| e.into_inner()) = Some(seen);
+        }
+    };
 
-    let (b, a) = (before.clone(), after);
+    let (b, a, p) = (before.clone(), after, passed.clone());
     let check: Check = Box::new(move |repo: &Repo| {
         let left = read_copy(repo, a.as_deref())?;
         let now = index_now(repo).map_err(Refusal::Failed)?;
         if !same_entries(now.as_deref(), left.as_deref()) {
             return Err(Refusal::Moved(STAGING_CHANGED.into()));
         }
-        saved_data_exists(repo, b.as_deref(), left.as_deref())
+        saved_data_exists(repo, b.as_deref(), left.as_deref())?;
+        pass(&p, Arc::new(now));
+        Ok(())
     });
-    let b = before.clone();
+    let (b, p) = (before.clone(), passed.clone());
     let guard: Guard = Arc::new(move |repo: &Repo| {
         let captured = Arc::new(index_now(repo)?);
-        let b = b.clone();
+        let (b, p) = (b.clone(), p.clone());
         let check: Check = Box::new(move |repo: &Repo| {
             let now = index_now(repo).map_err(Refusal::Failed)?;
             if !same_entries(now.as_deref(), captured.as_deref()) {
                 return Err(Refusal::Moved(STAGING_CHANGED.into()));
             }
-            saved_data_exists(repo, b.as_deref(), captured.as_deref())
+            saved_data_exists(repo, b.as_deref(), captured.as_deref())?;
+            pass(&p, captured.clone());
+            Ok(())
         });
         Ok(check)
     });
-    let work = Arc::new(move |repo: &Repo| put_index(repo, before.as_deref()));
+    let work = Arc::new(move |repo: &Repo| {
+        let expected = passed.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        put_index(repo, before.as_deref(), expected.as_deref())
+    });
     Ok(Action {
         run: ActionRun::InProcess {
             words: PUT_INDEX.into(),
@@ -717,8 +750,13 @@ fn saved_data_exists(
 /// Puts the index copy at `before` in place (no copy: removes the index), holding
 /// `index.lock` as Git does. The index gets the copy's modification time, the time Git
 /// gave it; when that cannot be set, nothing is put in place. When `index.lock` cannot be
-/// taken, nothing was changed.
-fn put_index(repo: &Repo, before: Option<&Path>) -> std::result::Result<String, WorkFailed> {
+/// taken, or, with the lock held, the entries are not `expected`'s (the entries the check
+/// passed on), nothing was changed.
+fn put_index(
+    repo: &Repo,
+    before: Option<&Path>,
+    expected: Option<&Option<gix::index::File>>,
+) -> std::result::Result<String, WorkFailed> {
     let gix = repo.gix_for_read().map_err(WorkFailed::unchanged)?;
     let index = gix.index_path();
     let mut name = index.clone().into_os_string();
@@ -737,6 +775,18 @@ fn put_index(repo: &Repo, before: Option<&Path>) -> std::result::Result<String, 
                 e,
             ))
         })?;
+    if let Some(expected) = expected {
+        let moved = match index_now(repo) {
+            Ok(now) => (!same_entries(now.as_deref(), expected.as_deref()))
+                .then(|| CoreError::new(ErrorKind::GitFailed, STAGING_CHANGED)),
+            Err(e) => Some(e),
+        };
+        if let Some(e) = moved {
+            drop(held);
+            let _ = std::fs::remove_file(&lock);
+            return Err(WorkFailed::unchanged(e));
+        }
+    }
     let done = match before {
         Some(copy) => std::fs::File::open(copy)
             .and_then(|mut saved| std::io::copy(&mut saved, &mut held))
@@ -2227,6 +2277,35 @@ mod tests {
             check(writer.repo()),
             Err(Refusal::Moved(m)) if m.starts_with("Files Git does not track are where")
         ));
+    }
+
+    /// B9: a `git add` in a terminal between the check and the work taking `index.lock` is
+    /// not overwritten: the work compares the entries again once it holds the lock.
+    #[tokio::test]
+    async fn putting_the_index_back_refuses_a_staging_area_changed_after_the_check() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, writer) = repo_and_writer(&root);
+        write(&dir, "a.txt", b"a\n");
+        write(&dir, "b.txt", b"b\n");
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "base"]);
+        write(&dir, "a.txt", b"a, changed\n");
+        write(&dir, "b.txt", b"b, changed\n");
+        writer.stage(&["a.txt".into()]).await.unwrap();
+
+        let action = with_ctx(&writer, 1, |ctx| put_index_back(ctx)).ok().unwrap();
+        assert!((action.check)(writer.repo()).is_ok());
+        git(&dir, &["add", "b.txt"]);
+        let ActionRun::InProcess { work, .. } = &action.run else {
+            panic!("in-process");
+        };
+        let Err(failed) = work(writer.repo()) else {
+            panic!("the work put the index back over the terminal's staging");
+        };
+        assert!(!failed.changed);
+        assert_eq!(failed.error.message, STAGING_CHANGED);
+        assert_eq!(git(&dir, &["diff", "--cached", "--name-only"]), "a.txt\nb.txt");
+        assert!(!dir.join(".git/index.lock").exists());
     }
 
     #[tokio::test]

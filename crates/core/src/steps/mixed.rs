@@ -47,7 +47,10 @@ fn undo_reset_mixed(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> 
 /// file `reset --keep` checks out again, a file where the person's folder was), then the
 /// saved content, then removal of what the reset brought back where nothing was.
 fn undo_reset_hard(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
-    let mut actions = vec![refs::reset_keep_back(ctx)?, files::put_index_back(ctx)?];
+    let mut actions = vec![
+        refs::reset_keep_back(ctx)?,
+        files::put_index_back_after_git(ctx)?,
+    ];
     actions.extend(files::remove_left_by_git(ctx)?);
     actions.extend(files::write_content_back(ctx)?);
     actions.extend(files::remove_created(ctx)?);
