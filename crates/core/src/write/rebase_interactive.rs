@@ -884,29 +884,13 @@ const STOP_RECORD: &str = "stop";
 
 /// The [`Stop`] of the rebase in progress in `repo`.
 pub(crate) fn stop(repo: &Repo) -> Stop {
-    let rebase = repo.git_dir().join("rebase-merge");
-    let Ok(text) = std::fs::read_to_string(rebase.join(KEPT).join(STOP_RECORD)) else {
-        return Stop::Other;
-    };
-    let mut words = text.split_whitespace();
-    let (Some(kind), Some(line), Some(head)) = (words.next(), words.next(), words.next()) else {
-        return Stop::Other;
-    };
-    let now_line = current_line(&rebase.join("done")).map(|(_, id)| id.to_string());
-    let now_head = head_id(repo).map(|id| id.to_string());
-    if now_line.as_deref() != Some(line) || now_head.as_deref() != Some(head) {
-        return Stop::Other;
-    }
-    match kind {
-        "conflict" => Stop::Unmade,
-        "refused" => Stop::MessageRefused,
-        _ => Stop::Other,
-    }
+    stop_and_head_moved(repo).0
 }
 
 /// [`stop`], and whether HEAD moved since the stop was recorded: the same line stopped,
 /// but HEAD is another commit (a commit made by hand at the stop, say). One read of the
-/// record and of HEAD; false when there is no record.
+/// record and of HEAD; false when there is no record. The one reader of the record: the
+/// stop is other unless the record's line is the line stopped now and its HEAD is HEAD.
 pub(crate) fn stop_and_head_moved(repo: &Repo) -> (Stop, bool) {
     let rebase = repo.git_dir().join("rebase-merge");
     let Ok(text) = std::fs::read_to_string(rebase.join(KEPT).join(STOP_RECORD)) else {
