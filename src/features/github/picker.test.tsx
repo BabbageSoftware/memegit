@@ -247,13 +247,24 @@ test("the button follows the account already known, with no read when it is draw
   resetAccountForTests();
   tellAccount(status(true, false));
   commands.githubStatus.mockResolvedValue(status(true, false));
-  render(<ChooseFromGithub onPick={() => {}} />);
+  function Beside() {
+    const field = useRef<HTMLInputElement>(null);
+    return (
+      <div>
+        <input ref={field} aria-label="Address" />
+        <ChooseFromGithub field={() => field.current} onPick={() => {}} />
+      </div>
+    );
+  }
+  render(<Beside />);
   await settle();
   fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
   await settle();
   fireEvent.keyDown(filter(), { key: "Escape" });
   await settle();
   expect(screen.queryByRole("button", { name: "Choose from GitHub…" })).toBeNull();
+  // Focus went back to the button, which then went: it is on the address field, not the page.
+  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Address" }));
 });
 
 test("the account not known: the button shows with no read; a press reads once, busy meanwhile, and opens the picker only when it can list", async () => {
@@ -265,12 +276,19 @@ test("the account not known: the button shows with no read; a press reads once, 
   await settle();
   expect(commands.githubStatus).not.toHaveBeenCalled();
   const button = screen.getByRole("button", { name: "Choose from GitHub…" }) as HTMLButtonElement;
+  button.focus();
   fireEvent.click(button);
-  expect(button.disabled).toBe(true);
+  // Busy, not disabled: the button keeps the focus.
+  expect(button.disabled).toBe(false);
+  expect(button.getAttribute("aria-disabled")).toBe("true");
   expect(button.getAttribute("aria-busy")).toBe("true");
-  // Presses while it reads add nothing.
+  expect(document.activeElement).toBe(button);
+  // Presses (a click, Enter, Space) while it reads add nothing.
   fireEvent.click(button);
+  fireEvent.keyDown(button, { key: "Enter" });
+  fireEvent.keyDown(button, { key: " " });
   expect(commands.githubStatus).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(button);
   await act(async () => answer(status(true, true)));
   await settle();
   await settle();
@@ -278,19 +296,33 @@ test("the account not known: the button shows with no read; a press reads once, 
   expect(commands.githubStatus).toHaveBeenCalledTimes(1);
   cleanup();
 
-  // Not connected, or connected and unable to list: no picker, and the button goes.
+  // Not connected, or connected and unable to list: no picker, and the button goes; the
+  // focus it held moves to the address field beside it, not to the page.
+  function Beside() {
+    const field = useRef<HTMLInputElement>(null);
+    return (
+      <div>
+        <input ref={field} aria-label="Address" />
+        <ChooseFromGithub field={() => field.current} onPick={() => {}} />
+      </div>
+    );
+  }
   for (const s of [status(false, false), status(true, false), null]) {
     vi.clearAllMocks();
     resetAccountForTests();
     commands.githubStatus.mockResolvedValue(s);
-    render(<ChooseFromGithub onPick={() => {}} />);
+    render(<Beside />);
     await settle();
-    fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
+    const pressed = screen.getByRole("button", { name: "Choose from GitHub…" });
+    pressed.focus();
+    fireEvent.click(pressed);
     await settle();
     await settle();
     expect(commands.githubStatus).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("dialog", { name: "Choose a repository" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Choose from GitHub…" })).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Address" }));
     cleanup();
   }
 
