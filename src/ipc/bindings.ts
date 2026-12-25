@@ -540,10 +540,12 @@ export const commands = {
 	 * Checks the tab id; the remote list is the one `git remote` gives inside the write turn.
 	 * An operation, which can be cancelled, only when `op_id` is given
 	 * (`AppState::run_as_op`, which checks it): a cancel stops the wait for the write turn,
-	 * `git remote`, the name check, and `git branch --set-upstream-to` (one command, which
-	 * writes both settings at once). The two `git config` writes used when the remote branch
-	 * is not fetched here are never split: a cancel before the first writes nothing; once it
-	 * has started, both run. Sends `RepoChanged` with `Refs` whatever the outcome.
+	 * `git remote` and the name check (`git check-ref-format --branch`), and a cancel before
+	 * the write writes nothing. Once the write starts it finishes, whether it is `git branch
+	 * --set-upstream-to` or the two `git config` writes used when the remote branch is not
+	 * fetched here: either way Git writes the two settings one after the other, and a cancel
+	 * never leaves one without the other. Sends `RepoChanged` with `Refs` whatever the
+	 * outcome.
 	 */
 	setUpstream: (id: RepoId, branch: string, remote: string, name: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_upstream", { id, branch, remote, name, opId }, options),
 	/**
@@ -553,9 +555,11 @@ export const commands = {
 	 * Checks the tab id. Among the refusals `RepoWriter::unset_upstream` lists, inside the
 	 * write turn: `branch` must be a local branch (not a symbolic reference, not starting
 	 * with `-`). An operation, which can be cancelled, only when `op_id` is given
-	 * (`AppState::run_as_op`, which checks it): a cancel stops the wait for the write turn and
-	 * `git branch --unset-upstream` while it runs. Sends `RepoChanged` with `Refs` whatever
-	 * the outcome.
+	 * (`AppState::run_as_op`, which checks it): a cancel stops the wait for the write turn
+	 * (no Git runs before the write; the checks are reads), and a cancel before the write
+	 * removes nothing. Once `git branch --unset-upstream` starts it finishes: Git removes the
+	 * two settings one after the other, and a cancel never leaves one without the other.
+	 * Sends `RepoChanged` with `Refs` whatever the outcome.
 	 */
 	unsetUpstream: (id: RepoId, branch: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("unset_upstream", { id, branch, opId }, options),
 	/**

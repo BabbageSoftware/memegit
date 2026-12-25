@@ -852,14 +852,15 @@ fn writer_watching(
 
 /// Sets the upstream of `feat` (no upstream yet) to `origin/later`, a branch not fetched
 /// here, so by the two `git config` writes, inside a cancellable write whose token is
-/// cancelled once a logged command contains `cancel_after`. The write's result.
+/// cancelled once a logged command contains `cancel_after`. The write's result and the
+/// commands it logged.
 async fn set_by_config_cancelled_after(
     local: &TestRepo,
     cancel_after: &'static str,
-) -> Result<(), CoreError> {
+) -> (Result<(), CoreError>, Vec<String>) {
     let token = CancelToken::new();
     let fire = token.clone();
-    let (writer, _) = writer_watching(local, move |command| {
+    let (writer, oplog) = writer_watching(local, move |command| {
         if command.contains(cancel_after) {
             fire.cancel();
         }
@@ -870,7 +871,7 @@ async fn set_by_config_cancelled_after(
     )
     .await;
     assert!(token.is_cancelled(), "the cancel fired");
-    result
+    (result, commands(&oplog))
 }
 
 /// A cancel that lands after the first of the two `git config` writes of the config route
@@ -880,7 +881,7 @@ async fn a_cancel_between_the_two_config_writes_leaves_both_written() {
     let origin = remote_with_commit();
     let local = TestRepo::clone_from(&origin);
     local.git(&["branch", "feat", "main"]);
-    let result = set_by_config_cancelled_after(&local, "-- branch.feat.remote origin").await;
+    let (result, _) = set_by_config_cancelled_after(&local, "-- branch.feat.remote origin").await;
     assert_eq!(
         config(&local, "branch.feat.remote").as_deref(),
         Some("origin")
@@ -896,18 +897,195 @@ async fn a_cancel_between_the_two_config_writes_leaves_both_written() {
 
 /// A cancel that lands before the first `git config` write of the config route (after
 /// the name check, the last command that may be stopped) writes nothing and answers
-/// `Cancelled`.
+/// `Cancelled`: no `git config` write is started. The writes run with a token that never
+/// fires, so only the check before them stops them.
 #[tokio::test(flavor = "current_thread")]
 async fn a_cancel_before_the_config_writes_writes_nothing() {
     let origin = remote_with_commit();
     let local = TestRepo::clone_from(&origin);
     local.git(&["branch", "feat", "main"]);
-    let err = set_by_config_cancelled_after(&local, "check-ref-format")
+    let (err, logged) = set_by_config_cancelled_after(&local, "check-ref-format").await;
+    let err = err.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Cancelled, "{err:?}");
+    assert!(
+        !logged.iter().any(|c| c.contains("config --local")),
+        "{logged:?}"
+    );
+    assert_eq!(config(&local, "branch.feat.remote"), None);
+    assert_eq!(config(&local, "branch.feat.merge"), None);
+}
+
+/// A writer for `repo` whose Git children read their global configuration from a FIFO, fed
+/// by a thread: once a logged command contains `arm_after` (from the start when `None`), the
+/// next Git child that opens the FIFO is held there, unable to write anything, while
+/// `token` is cancelled; after [`HOLD`] it gets the global file's content and goes on
+/// unless it was ended. So the cancel lands while that child is running, before it writes.
+/// The thread stops when the returned flag is set.
+fn writer_holding_a_child(
+    repo: &TestRepo,
+    arm_after: Option<&'static str>,
+    token: CancelToken,
+) -> (
+    memegit_core::write::RepoWriter,
+    std::sync::Arc<OpLog>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let global = repo
+        .isolation_env()
+        .into_iter()
+        .find(|(k, _)| k == "GIT_CONFIG_GLOBAL")
+        .map(|(_, v)| std::path::PathBuf::from(v))
+        .unwrap();
+    let content = std::fs::read(&global).unwrap_or_default();
+    let fifo = global.with_file_name("gitconfig.fifo");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let armed = Arc::new(AtomicBool::new(arm_after.is_none()));
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let (armed, stop, fifo) = (armed.clone(), stop.clone(), fifo.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                // Opens only while a Git child is waiting to read it.
+                let Ok(mut file) = std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&fifo)
+                else {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    continue;
+                };
+                if armed.swap(false, Ordering::SeqCst) {
+                    token.cancel();
+                    std::thread::sleep(HOLD);
+                }
+                let _ = std::io::Write::write_all(&mut file, &content);
+            }
+        });
+    }
+    let on_log = armed.clone();
+    let oplog = Arc::new(OpLog::new(move |e| {
+        if arm_after.is_some_and(|needle| e.command.contains(needle)) {
+            on_log.store(true, Ordering::SeqCst);
+        }
+    }));
+    let fifo = fifo.to_string_lossy().into_owned();
+    let runner = memegit_core::write::GitRunner::new(
+        memegit_core::platform::locate_git().expect("locate git"),
+        memegit_core::write::EnvSource::fixed(
+            repo.clean_env_with(&[("GIT_CONFIG_GLOBAL", fifo.as_str())]),
+        ),
+        oplog.clone(),
+        None,
+        None,
+    );
+    let writer = memegit_core::write::RepoWriter::new(repo.repo(), Arc::new(runner), 1);
+    (writer, oplog, stop)
+}
+
+/// How long [`writer_holding_a_child`] holds the Git child after the cancel: long enough
+/// for a cancel that could stop it to end it first.
+const HOLD: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// A cancel that lands while `git branch --set-upstream-to` runs (the one-command route,
+/// `origin/main` fetched here) does not stop it: both settings are written and the write
+/// answers as finished.
+#[tokio::test(flavor = "current_thread")]
+async fn a_cancel_during_set_upstream_to_leaves_both_written() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["branch", "feat", "main"]);
+    let token = CancelToken::new();
+    let (writer, oplog, stop) =
+        writer_holding_a_child(&local, Some("check-ref-format"), token.clone());
+    let result = memegit_core::write::cancellable(
+        token.clone(),
+        writer.set_upstream("feat", "origin", "main"),
+    )
+    .await;
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(token.is_cancelled(), "the cancel fired");
+    result.unwrap();
+    assert!(ran(&oplog, "branch --set-upstream-to=origin/main -- feat"));
+    assert_eq!(
+        config(&local, "branch.feat.remote").as_deref(),
+        Some("origin")
+    );
+    assert_eq!(
+        config(&local, "branch.feat.merge").as_deref(),
+        Some("refs/heads/main")
+    );
+}
+
+/// A cancel that lands while `git branch --unset-upstream` runs does not stop it: both
+/// settings are removed and the write answers as finished.
+#[tokio::test(flavor = "current_thread")]
+async fn a_cancel_during_unset_upstream_leaves_both_removed() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["branch", "--set-upstream-to=origin/main", "main"]);
+    let token = CancelToken::new();
+    let (writer, oplog, stop) = writer_holding_a_child(&local, None, token.clone());
+    let result =
+        memegit_core::write::cancellable(token.clone(), writer.unset_upstream("main")).await;
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(token.is_cancelled(), "the cancel fired");
+    result.unwrap();
+    assert!(ran(&oplog, "branch --unset-upstream -- main"));
+    assert_eq!(config(&local, "branch.main.remote"), None);
+    assert_eq!(config(&local, "branch.main.merge"), None);
+}
+
+/// A cancel that lands before `git branch --set-upstream-to` (after the name check, the
+/// last command that may be stopped) writes nothing: the write is not started.
+#[tokio::test(flavor = "current_thread")]
+async fn a_cancel_before_set_upstream_to_writes_nothing() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["branch", "feat", "main"]);
+    let token = CancelToken::new();
+    let fire = token.clone();
+    let (writer, oplog) = writer_watching(&local, move |command| {
+        if command.contains("check-ref-format") {
+            fire.cancel();
+        }
+    });
+    let err = memegit_core::write::cancellable(
+        token.clone(),
+        writer.set_upstream("feat", "origin", "main"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Cancelled, "{err:?}");
+    assert!(!ran(&oplog, "--set-upstream-to"), "{:?}", commands(&oplog));
+    assert_eq!(config(&local, "branch.feat.remote"), None);
+}
+
+/// A cancel that lands before `git branch --unset-upstream`, while the write waits for its
+/// turn, removes nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn a_cancel_before_unset_upstream_removes_nothing() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["branch", "--set-upstream-to=origin/main", "main"]);
+    let (writer, oplog) = writer_watching(&local, |_| {});
+    let token = CancelToken::new();
+    token.cancel();
+    let err = memegit_core::write::cancellable(token, writer.unset_upstream("main"))
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Cancelled, "{err:?}");
-    assert_eq!(config(&local, "branch.feat.remote"), None);
-    assert_eq!(config(&local, "branch.feat.merge"), None);
+    assert!(commands(&oplog).is_empty(), "{:?}", commands(&oplog));
+    assert_eq!(
+        config(&local, "branch.main.remote").as_deref(),
+        Some("origin")
+    );
 }
 
 /// The undo of an upstream set by the config route (a branch the remote does not have

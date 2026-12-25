@@ -270,9 +270,16 @@ impl RepoWriter {
             if !configured {
                 return Err(refused(format!("{branch} has no upstream to remove.")));
             }
-            turn.run(GitCmd::new(["branch", "--unset-upstream", "--", branch]))
-                .await
-                .map(|_| ())
+            // Git removes the two settings one after the other: a cancel is seen here, before
+            // the command (then nothing is removed); the command runs with a token that never
+            // fires, so it is never ended between the two.
+            not_cancelled(turn)?;
+            turn.run_cancellable(
+                GitCmd::new(["branch", "--unset-upstream", "--", branch]),
+                &CancelToken::new(),
+            )
+            .await
+            .map(|_| ())
         })
         .await
     }
@@ -324,9 +331,25 @@ async fn check_upstream(
     check_new_branch_name(turn, name).await
 }
 
+/// `Cancelled` when the write's token has fired, before an upstream write starts: from there
+/// the write runs with a token that never fires, so a cancel cannot leave one of the two
+/// settings without the other.
+fn not_cancelled(turn: &WriteTurn<'_>) -> Result<()> {
+    if turn.cancel().is_cancelled() {
+        return Err(CoreError::new(
+            ErrorKind::Cancelled,
+            "The Git command was cancelled.",
+        ));
+    }
+    Ok(())
+}
+
 /// Makes `remote/name` the upstream of `branch`, checked by [`check_upstream`]: `git branch
 /// --set-upstream-to=REMOTE/NAME -- BRANCH` when this repository has that remote branch,
 /// else the two settings written with `git config`. See [`RepoWriter::set_upstream`].
+/// Either way Git writes the two settings one after the other, so a cancel is seen once,
+/// before anything is written (then nothing is); from there the writes, and any putting
+/// back, run with a token that never fires.
 pub(crate) async fn write_upstream(
     turn: &WriteTurn<'_>,
     branch: &str,
@@ -343,10 +366,12 @@ pub(crate) async fn write_upstream(
             && !exists(&format!("refs/heads/{short}"))
             && !exists(&format!("refs/tags/{short}"))
     };
+    not_cancelled(turn)?;
+    let never = CancelToken::new();
     if fetched {
         let to = format!("--set-upstream-to={short}");
         return turn
-            .run(GitCmd::new(["branch", to.as_str(), "--", branch]))
+            .run_cancellable(GitCmd::new(["branch", to.as_str(), "--", branch]), &never)
             .await
             .map(|_| ());
     }
@@ -354,9 +379,7 @@ pub(crate) async fn write_upstream(
     let remote_key = format!("branch.{branch}.remote");
     let merge_key = format!("branch.{branch}.merge");
     // What the first write replaces, put back when the second fails: the branch never keeps
-    // the new remote with its old merge value. A cancel cannot split the pair: it is seen
-    // once, before the first write (then nothing is written); from there both writes and
-    // any putting back run with a token that never fires.
+    // the new remote with its old merge value.
     let before: Vec<LocalSetting> = local_config(&turn.repo().gix_for_read()?, |section, sub| {
         section.eq_ignore_ascii_case(b"branch") && sub == Some(branch.as_bytes())
     })?
@@ -366,13 +389,6 @@ pub(crate) async fn write_upstream(
     let write = |key: &str, value: &str| {
         GitCmd::new(["config", "--local", "--replace-all", "--", key, value])
     };
-    if turn.cancel().is_cancelled() {
-        return Err(CoreError::new(
-            ErrorKind::Cancelled,
-            "The Git command was cancelled.",
-        ));
-    }
-    let never = CancelToken::new();
     turn.run_cancellable(write(&remote_key, remote), &never)
         .await?;
     if let Err(e) = turn

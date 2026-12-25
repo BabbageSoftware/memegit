@@ -18,8 +18,9 @@ its fields, and what is kept elsewhere. How to change a setting is on
   failed save removes that file. The folder itself is used as it is: a folder that is a symbolic
   link is followed. When `settings.json` is a symbolic link, a read follows it, and a save
   replaces the link with a plain file and leaves what it pointed to unchanged. The folder is
-  created when missing. Every save reaches the disk (`sync_all`) before the rename, except a save whose only change is the active tab
-  (`needs_sync`), which is written with the next save or at exit.
+  created when missing. Every save reaches the disk (`sync_all`) before the rename, except a save
+  whose only change is the active tab (`needs_sync`), which is written with the next save or at
+  exit.
 - **When it is written:** a setting changed on the settings screen; a priority list changed,
   by hand, by a branch rename that keeps the branch's place, or by git flow setup; a tab
   opened or closed; a recent repository added; a restore that drops a saved path that is no
