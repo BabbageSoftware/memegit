@@ -15,9 +15,8 @@
  * button, text selection) are installed once on mount and removed on unmount.
  *
  * Repository text: the failure screen's message and detail go through `visibleText`, the
- * close confirmation's name and losses through `oneLine`; the welcome page's recent paths
- * are shown as they are, and a dropped tab's path is put in its notice as it is (the
- * notification card shows it through `visibleText`).
+ * close confirmation's name and losses, the welcome page's recent paths and a dropped tab's
+ * path in its notice through `oneLine`.
  */
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { commands, type CoreError, type RepoId, type RepoInfo, type SessionState } from "./ipc/bindings";
@@ -137,7 +136,7 @@ export default function App() {
     // The first answer of a run reports dropped tabs and the core's notices. They are
     // shown from whichever answer carries them, even one too old for its tabs (two
     // reads can overlap at launch), kept across later reads, and each said once.
-    const added = [...s.dropped.map((p) => `${p} is no longer a repository, so its tab was removed.`), ...(s.notices ?? [])];
+    const added = [...s.dropped.map((p) => `${oneLine(p)} is no longer a repository, so its tab was removed.`), ...(s.notices ?? [])];
     for (const n of added) {
       if (said.current.has(n)) continue;
       said.current.add(n);
@@ -354,7 +353,7 @@ export default function App() {
                     className="text-accent hover:underline"
                     onClick={() => openRecent(i)}
                   >
-                    {path}
+                    {oneLine(path)}
                   </button>
                 </li>
               ))}

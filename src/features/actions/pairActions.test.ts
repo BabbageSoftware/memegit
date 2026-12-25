@@ -364,3 +364,28 @@ describe("a run dropped", () => {
     expect(notice.notifyInfo.mock.calls).toEqual([["You are on release now: the switch ran, “Cherry-picking 3 commits” did not. Undo (⌘Z) switches back."]]);
   });
 });
+
+test("the notice after a second step that did not run names the branch and the step on one line, with hidden characters as code points", async () => {
+  const target = "re\u202Ele\n";
+  const name = "fe\u200Bat\n";
+  const hostile: Workbench = {
+    ...bench,
+    refs: () => ({
+      ...REFS,
+      locals: [
+        ...REFS.locals,
+        { name: target, oid: oid("c"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false, worktree: null },
+        { name, oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false, worktree: null },
+      ],
+    }),
+  };
+  const source: DragSource = { kind: "Ref", target: { kind: "Local", name, oid: oid("b"), isHead: false } };
+  commands.merge.mockRejectedValueOnce({ kind: "Git", message: "refusing to merge unrelated histories", detail: null });
+  pairEntries(hostile, source, null, { name: target })[0].run();
+  await settle();
+  await settle();
+  expect(commands.branchSwitch).toHaveBeenCalledWith(9, target, expect.any(String));
+  expect(notice.notifyInfo.mock.calls).toEqual([
+    ["You are on re[U+202E]le[U+000A] now: the switch ran, “Merging fe[U+200B]at[U+000A]” did not. Undo (⌘Z) switches back."],
+  ]);
+});
