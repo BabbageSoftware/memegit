@@ -4,8 +4,8 @@
  * (wrapping), Home and End move between items, and the pointer moving onto an enabled
  * item gives it the focus, so one item is highlighted, never two (a disabled item never
  * has the focus). Enter or Space chooses one; Escape,
- * Tab, a press outside, losing the window or a modal layer coming up
- * (`layout/layers.ts`) closes it.
+ * Tab, a press outside, scrolling or the wheel outside it, losing the window or a modal
+ * layer coming up (`layout/layers.ts`) closes it: it never floats over what moved.
  * Focus then returns to what had it before the menu opened, if it is still there.
  *
  * The owner hears which item has the focus (`onItemFocus`, an index into `items`): the
@@ -71,7 +71,8 @@ export function Menu({ label, x, y, items, onClose, onItemFocus }: Props) {
   useEffect(() => {
     const el = box.current;
     before.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    (buttons()[0] ?? el)?.focus();
+    // Fixed in the window: taking the focus scrolls nothing, which would close it.
+    (buttons()[0] ?? el)?.focus({ preventScroll: true });
     const outside = (e: PointerEvent) => {
       const t = e.target instanceof Element ? e.target : null;
       const toggle = t?.closest(`[${MENU_TOGGLE}]`) ?? null;
@@ -79,7 +80,12 @@ export function Menu({ label, x, y, items, onClose, onItemFocus }: Props) {
       close.current();
     };
     const blur = () => close.current();
+    const moved = (e: Event) => {
+      if (!box.current?.contains(e.target as Node)) close.current();
+    };
     document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("scroll", moved, true);
+    document.addEventListener("wheel", moved, { capture: true, passive: true });
     window.addEventListener("blur", blur);
     const stopLayers = subscribeLayers(() => {
       if (topLayer() !== null) close.current();
@@ -87,6 +93,8 @@ export function Menu({ label, x, y, items, onClose, onItemFocus }: Props) {
     return () => {
       stopLayers();
       document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("scroll", moved, true);
+      document.removeEventListener("wheel", moved, true);
       window.removeEventListener("blur", blur);
       const active = document.activeElement;
       const stranded = !active || active === document.body || (el?.contains(active) ?? false);

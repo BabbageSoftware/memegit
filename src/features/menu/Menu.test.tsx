@@ -35,3 +35,23 @@ test("an item's label is shown on one line: a direction override becomes its cod
   const item = screen.getByRole("menuitem");
   expect(item.textContent).toBe("Pull feat[U+202E]evil");
 });
+
+test("scrolling or turning the wheel outside the menu closes it; inside, it stays (B117)", () => {
+  const items: MenuItem[] = [{ label: "Merge", onSelect: () => {} }];
+  const { unmount } = render(
+    <>
+      <div data-testid="list" />
+      <Opened items={items} />
+    </>,
+  );
+  const menu = screen.getByRole("menu", { name: "Actions" });
+  fireEvent.scroll(menu);
+  fireEvent.wheel(menu);
+  expect(screen.getByRole("menu")).toBeTruthy();
+  fireEvent.scroll(screen.getByTestId("list"));
+  expect(screen.queryByRole("menu")).toBeNull();
+  unmount();
+  render(<Opened items={items} />);
+  fireEvent.wheel(document.body);
+  expect(screen.queryByRole("menu")).toBeNull();
+});
