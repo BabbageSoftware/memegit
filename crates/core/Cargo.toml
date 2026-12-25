@@ -61,3 +61,15 @@ harness = false
 [[bench]]
 name = "forecast"
 harness = false
+
+[[bench]]
+name = "refs"
+harness = false
+
+[[bench]]
+name = "watch"
+harness = false
+
+[[bench]]
+name = "runner"
+harness = false
