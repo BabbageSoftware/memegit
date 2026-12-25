@@ -166,8 +166,9 @@ export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, sel
     if (asking.current !== null && Date.now() - asking.current < LOST_READ_MS) return;
     asking.current = Date.now();
     const mine = ++askNumber.current;
-    commands.refsList(repoId).then(
-      (now) => {
+    // HEAD's commit id only (null: its branch has no commits yet), not every reference.
+    commands.headOid(repoId).then(
+      (oid) => {
         if (mine !== askNumber.current) return;
         asking.current = null;
         if (!alive.current) return;
@@ -175,7 +176,6 @@ export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, sel
           heldMoment.current = { moment };
           return;
         }
-        const oid = headOid(now);
         if (leavesForHead(factsNow.current, moment, oid)) selectNow.current(oid!);
       },
       (e) => {

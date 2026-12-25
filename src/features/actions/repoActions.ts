@@ -78,6 +78,13 @@ function filled(key: PreviewKey, remote: string, refspec: string | null): string
   return refspec === null ? withRemote : withRemote.replace("<refspec>", () => refspec);
 }
 
+/** Continue at a rebase stop whose typed message was refused: the amend, then the continue, as the core runs them; null before the templates are in. */
+function amendThenContinue(): string | null {
+  const amend = previewText("RebaseContinueAmend");
+  const cont = previewText("RebaseContinue");
+  return amend === null || cont === null ? null : `${amend} && ${cont}`;
+}
+
 /** What Push of `branch` (null: the current one) runs, filled in, for a branch with commits and an upstream on a remote; null otherwise. */
 function pushCommand(refs: Refs_Serialize | null, branch: string | null = null): string | null {
   const plan = pushPlan(refs, branch);
@@ -407,6 +414,7 @@ export function finishActions(repoId: RepoId, status: Status | null, busy: strin
   if (!status || !op) return [];
   const name = OP_NAME[op];
   const conflicted = status.conflicted.length;
+  const amendFirst = op === "Rebase" && status.rebase_step?.message_refused === true;
   return [
     {
       kind: "run",
@@ -414,7 +422,11 @@ export function finishActions(repoId: RepoId, status: Status | null, busy: strin
       label: `Continue the ${name}`,
       short: "Continue",
       disabled: busy ?? (conflicted > 0 ? `Resolve ${conflictedFiles(conflicted)} first` : null),
-      preview: `${op}Continue`,
+      // At a rebase stop where a hook or signing refused the typed message, the core amends
+      // the message first (`RebaseContinueAmend`), then runs `git rebase --continue` (B187).
+      // The key names the amend alone; `command` shows both, in the order they run.
+      preview: amendFirst ? "RebaseContinueAmend" : `${op}Continue`,
+      ...(amendFirst ? { command: amendThenContinue() } : {}),
       run: () => cont(repoId, op),
     },
     ...(SKIPPABLE.has(op)

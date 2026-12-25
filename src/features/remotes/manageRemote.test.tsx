@@ -34,6 +34,7 @@ const refs = {
     { name: "origin", address: "git@github.com:o/app.git", separate_push: false, holds_secret: false },
     { name: "upstream", address: "https://github.com/up/app.git", separate_push: true, holds_secret: false },
     { name: "tokened", address: "https://github.com/o/tok.git", separate_push: false, holds_secret: true },
+    { name: "deployed", address: "ssh://host/o/app.git", separate_push: false, holds_secret: false, drops_user: true },
   ],
 } as Refs_Serialize;
 const bench: Workbench = {
@@ -161,6 +162,19 @@ describe("Change address", () => {
     cleanup();
     // Not in the rename dialog.
     render(<RemoteFieldDialog bench={bench} name="tokened" what="Rename" onClose={() => {}} />);
+    expect(screen.queryByText(SAID)).toBeNull();
+  });
+
+  test("a stored address whose sign-in name the field leaves out says, above the buttons, that saving drops it (B179)", () => {
+    const SAID = "The stored address has a sign-in name that is not shown here. Saving drops it.";
+    render(<RemoteFieldDialog bench={bench} name="deployed" what="Address" onClose={() => {}} />);
+    const line = screen.getByText(SAID);
+    expect(line.compareDocumentPosition(button("Cancel")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    cleanup();
+    render(<RemoteFieldDialog bench={bench} name="origin" what="Address" onClose={() => {}} />);
+    expect(screen.queryByText(SAID)).toBeNull();
+    cleanup();
+    render(<RemoteFieldDialog bench={bench} name="deployed" what="Rename" onClose={() => {}} />);
     expect(screen.queryByText(SAID)).toBeNull();
   });
 
@@ -298,6 +312,21 @@ describe("Remove", () => {
       render(<RemoveRemoteDialog bench={bench} name="upstream" onClose={() => {}} />);
       await flush();
       expect(screen.queryByText(REFLOGS) !== null).toBe(shown);
+      cleanup();
+    }
+  });
+
+  test("a remote remote.pushDefault names: the dialog says Git removes that setting with it (B178)", async () => {
+    const PUSH_DEFAULT = "Pushes go to this remote by default (remote.pushDefault). Git removes that setting with it.";
+    for (const [over, shown] of [
+      [{ push_default: true }, true],
+      [{ push_default: false }, false],
+      [{}, false],
+    ] as const) {
+      commands.remoteLook.mockResolvedValue(look(over));
+      render(<RemoveRemoteDialog bench={bench} name="upstream" onClose={() => {}} />);
+      await flush();
+      expect(screen.queryByText(PUSH_DEFAULT) !== null).toBe(shown);
       cleanup();
     }
   });

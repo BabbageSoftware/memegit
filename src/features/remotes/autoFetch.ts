@@ -41,7 +41,9 @@ const known = new Set<RepoId>();
 const streakNotice = new Map<RepoId, number>();
 const listeners = new Set<() => void>();
 /** Told the repository of each `FetchStatusChanged`: a fetch of it ended (or a push ended a failure streak). */
-const fetchedListeners = new Set<(id: RepoId) => void>();
+/** The event listeners of the run's start, stopped only by tests. */
+let unlistens: Promise<() => void>[] = [];
+const fetchedListeners = new Set<(id: RepoId, byHand: boolean) => void>();
 let started = false;
 let report: (e: unknown) => void = () => {};
 let onVisibility: (() => void) | null = null;
@@ -72,13 +74,14 @@ export function startAutoFetch(onError: (e: unknown) => void): void {
   if (started) return;
   started = true;
   report = onError;
-  events.fetchStatusChanged
-    .listen(({ payload }) => {
-      set(payload.id, payload.status);
-      for (const l of [...fetchedListeners]) l(payload.id);
-    })
-    .catch(onError);
-  events.autoFetchFailed.listen(({ payload }) => notifyAutoFetchFailed(payload.id, payload.error)).catch(onError);
+  const statusListen = events.fetchStatusChanged.listen(({ payload }) => {
+    set(payload.id, payload.status);
+    for (const l of [...fetchedListeners]) l(payload.id, payload.by_hand ?? false);
+  });
+  statusListen.catch(onError);
+  const failedListen = events.autoFetchFailed.listen(({ payload }) => notifyAutoFetchFailed(payload.id, payload.error));
+  failedListen.catch(onError);
+  unlistens = [statusListen, failedListen];
   onVisibility = () => {
     if (!framed) return;
     commands.windowVisible(document.visibilityState !== "hidden").then(
@@ -116,9 +119,11 @@ export function notifyAutoFetchFailed(id: RepoId, error: unknown): void {
 
 /**
  * Calls `listener` with the repository of each `FetchStatusChanged` the core sends: a
- * fetch of it ended, the automatic one included. Returns the function that stops it.
+ * fetch of it ended, the automatic one included. `byHand`: the status follows a fetch or
+ * push the person ran, whose own end is told by its operation. Returns the function that
+ * stops it.
  */
-export function subscribeFetched(listener: (id: RepoId) => void): () => void {
+export function subscribeFetched(listener: (id: RepoId, byHand: boolean) => void): () => void {
   fetchedListeners.add(listener);
   return () => fetchedListeners.delete(listener);
 }
@@ -158,6 +163,9 @@ export function withLastFetched(title: string, lastFetchedMs: number | null): st
 
 /** Tests only: forgets every status and whether it started. */
 export function resetAutoFetchForTests(): void {
+  // A later start listens again: the listeners of this one stop, or each event is heard twice.
+  for (const u of unlistens) u.then((stop) => stop(), () => {});
+  unlistens = [];
   statuses = new Map();
   known.clear();
   streakNotice.clear();

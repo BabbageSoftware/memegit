@@ -38,6 +38,8 @@ export function addressLabel(name: string): string {
 
 /** Said in the address dialog when the stored address holds a password or token. */
 export const DROPS_SECRET = "The stored address holds a password. Saving removes it, and this cannot be undone.";
+/** The field leaves out a sign-in name that is no secret (`deploy@host`); the core never gives the name. */
+export const DROPS_USER = "The stored address has a sign-in name that is not shown here. Saving drops it.";
 
 /** `NAME pushes to a different address. It is not changed.` */
 export function pushLine(name: string): string {
@@ -162,6 +164,7 @@ export function RemoteFieldDialog({ bench, name, what, onClose }: Props) {
           </div>
           {what === "Address" && seen?.separate_push && <p className="text-xs break-words text-fg-muted">{pushLine(name)}</p>}
           {what === "Address" && seen?.holds_secret && <p className="text-xs break-words text-danger">{DROPS_SECRET}</p>}
+          {what === "Address" && seen?.drops_user && <p className="text-xs break-words text-fg-muted">{DROPS_USER}</p>}
           {busy && <p className="text-xs text-fg-muted">{busy}.</p>}
           <div className="flex justify-end gap-2">
             <button type="button" className="rounded border border-border px-3 py-1 hover:bg-surface" onClick={onClose}>
