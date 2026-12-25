@@ -9,6 +9,9 @@ publish.workspace = true
 # The library's own test harness does not take `--gate`: `cargo bench -- --gate` runs
 # only the three bench programs.
 bench = false
+# No doc tests exist (`cargo test --doc` ran 0): rustdoc is not run on every test run.
+# A doc test added later needs this removed.
+doctest = false
 
 [features]
 # The local test server and `Endpoints::local`, for the app crate's tests only (a
@@ -60,4 +63,16 @@ harness = false
 
 [[bench]]
 name = "forecast"
+harness = false
+
+[[bench]]
+name = "refs"
+harness = false
+
+[[bench]]
+name = "watch"
+harness = false
+
+[[bench]]
+name = "runner"
 harness = false
