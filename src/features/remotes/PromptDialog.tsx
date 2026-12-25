@@ -126,11 +126,6 @@ export function subscribePrompts(cb: () => void): () => void {
   return () => listeners.delete(cb);
 }
 
-/** Whether a prompt (or a withdrawn prompt's notice) is shown now. */
-export function promptShown(): boolean {
-  return layer.pending.length > 0 || layer.notice !== null;
-}
-
 /** Tests only. */
 export function resetPromptsForTests(): void {
   finished.clear();
