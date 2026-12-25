@@ -17,7 +17,7 @@ use super::upstream::{home_remote, home_remote_in};
 use super::{lossy, read_error};
 use crate::github::pulls::GithubRepo;
 use crate::write::github_remote::github_repo_of;
-use crate::write::remote_ops::{current_push_branch, push_destination};
+use crate::write::remote_ops::{current_push_branch, push_destination, tracking_ref};
 use crate::{HeadState, Repo, Result};
 
 /// The most characters the preset title has, as the dialog's title field allows.
@@ -159,6 +159,20 @@ pub fn with_targets<T>(
     Ok(f(&|name| targets.has(name)))
 }
 
+/// The name a checkout of `remote`'s branch `name` switches to as a remote branch: this
+/// repository's copy of it, where the remote's fetch refspec keeps it ([`tracking_ref`]),
+/// without `refs/remotes/`, when [`with_targets`] lists `name`. `None` when the
+/// repository does not have it there.
+pub fn remote_branch_of(repo: &Repo, remote: &str, name: &str) -> Result<Option<String>> {
+    let gix = repo.gix_for_read()?;
+    let found = Targets::new(&gix, remote).tracking(name);
+    Ok(found.and_then(|full| {
+        full.strip_prefix("refs/remotes/")
+            .filter(|short| short.contains('/'))
+            .map(str::to_string)
+    }))
+}
+
 /// [`PrHead`] on a `gix` handle, with the branch's commit and the full name of this
 /// repository's copy of the branch a push goes to.
 fn head_of(
@@ -261,46 +275,58 @@ fn tracked(gix: &gix::Repository, tracking: &str) -> Option<ObjectId> {
         .and_then(|mut r| r.peel_to_id().ok().map(|id| id.detach()))
 }
 
-/// The check [`with_targets`] gives: one remote's branches, listed once, on the first
-/// name asked about.
+/// The check [`with_targets`] gives: whether a branch of one remote is in this
+/// repository, where the remote's fetch refspec keeps it ([`tracking_ref`], as delete and
+/// set-upstream find it), each folder listed once, on the first name asked about there.
 struct Targets<'a> {
     gix: &'a gix::Repository,
-    /// `refs/remotes/REMOTE/`.
-    prefix: String,
-    /// The full names under `prefix` that are not symbolic references, as Git lists them.
-    listed: std::cell::OnceCell<Vec<Vec<u8>>>,
+    remote: String,
+    /// By folder (the full name of this repository's copy of a branch, up to its last
+    /// `/`): the full names in it that are not symbolic references, as Git lists them.
+    listed: std::cell::RefCell<std::collections::HashMap<String, Vec<Vec<u8>>>>,
 }
 
 impl<'a> Targets<'a> {
     fn new(gix: &'a gix::Repository, remote: &str) -> Self {
         Targets {
             gix,
-            prefix: format!("refs/remotes/{remote}/"),
-            listed: std::cell::OnceCell::new(),
+            remote: remote.to_string(),
+            listed: std::cell::RefCell::default(),
         }
     }
 
-    /// Whether `name` is one of the remote's branches as [`remote_branches`] lists them:
-    /// not `HEAD`, not a symbolic reference. Byte for byte a listed name, never a lookup
-    /// by name (a file system that ignores case or Unicode normalisation finds `main`
-    /// for `Main`).
+    /// Whether `name` is one of the remote's branches as this repository has them: not
+    /// `HEAD`, not a symbolic reference. Byte for byte a listed name, never a lookup by
+    /// name (a file system that ignores case or Unicode normalisation finds `main` for
+    /// `Main`).
     fn has(&self, name: &str) -> bool {
+        self.tracking(name).is_some()
+    }
+
+    /// The full name of this repository's copy of the remote's branch `name`, when
+    /// [`Targets::has`] it.
+    fn tracking(&self, name: &str) -> Option<String> {
         if name.is_empty() || name == "HEAD" {
-            return false;
+            return None;
         }
-        let full = format!("{}{name}", self.prefix);
-        self.listed
-            .get_or_init(|| self.list())
+        let full = tracking_ref(self.gix, &self.remote, &format!("refs/heads/{name}"));
+        let folder = &full[..=full.rfind('/')?];
+        let mut listed = self.listed.borrow_mut();
+        let names = listed
+            .entry(folder.to_string())
+            .or_insert_with(|| self.list(folder));
+        names
             .iter()
             .any(|listed| listed.as_slice() == full.as_bytes())
+            .then_some(full)
     }
 
     /// The full names under `prefix`; none when the references cannot be read.
-    fn list(&self) -> Vec<Vec<u8>> {
+    fn list(&self, prefix: &str) -> Vec<Vec<u8>> {
         let Ok(platform) = self.gix.references() else {
             return Vec::new();
         };
-        let Ok(iter) = platform.prefixed(self.prefix.as_bytes()) else {
+        let Ok(iter) = platform.prefixed(prefix.as_bytes()) else {
             return Vec::new();
         };
         // A ref file that cannot be read or decoded is skipped, as the references read does.
@@ -774,6 +800,45 @@ mod tests {
         let checks = Targets::new(&gix, "origin");
         assert!(checks.has("alpha") && checks.has("main"));
         assert!(!checks.has("HEAD") && !checks.has("gone"));
+    }
+
+    /// A remote whose fetch refspec keeps its branches elsewhere: its branches are found
+    /// there, as delete and set-upstream find them.
+    #[test]
+    fn a_target_is_found_where_the_fetch_refspec_keeps_it() {
+        let (_root, dir, bare) = fixture();
+        git(&bare, &["branch", "feature", "main"]);
+        git(
+            &dir,
+            &["remote", "set-url", "origin", bare.to_str().unwrap()],
+        );
+        git(
+            &dir,
+            &[
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/*:refs/remotes/mirror/*",
+            ],
+        );
+        git(&dir, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        git(&dir, &["fetch", "-q", "origin"]);
+        github(&dir, "https://github.com/o/r");
+        let gix = gix::open_opts(&dir, gix::open::Options::isolated()).unwrap();
+        let checks = Targets::new(&gix, "origin");
+        assert!(checks.has("feature") && checks.has("main"));
+        assert!(!checks.has("gone") && !checks.has("HEAD") && !checks.has("Feature"));
+        assert_eq!(
+            checks.tracking("feature").as_deref(),
+            Some("refs/remotes/mirror/feature")
+        );
+        let repo = Repo::open(&dir).unwrap();
+        assert_eq!(
+            remote_branch_of(&repo, "origin", "feature")
+                .unwrap()
+                .as_deref(),
+            Some("mirror/feature")
+        );
+        assert_eq!(remote_branch_of(&repo, "origin", "gone").unwrap(), None);
     }
 
     #[test]
