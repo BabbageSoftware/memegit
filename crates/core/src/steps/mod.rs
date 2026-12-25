@@ -531,6 +531,13 @@ impl Timeline {
     /// objects: in normal configurations the reflogs keep them and Git's two-week prune
     /// age covers fresh ones, and should a gc remove one anyway, the undo's check refuses
     /// as "the data is gone" rather than undo part of the step.
+    ///
+    /// How far the hold reaches: only the Git commands this app runs through the
+    /// repository's write turn (`WriteTurn::run_as` sets `gc.auto=0` and
+    /// `maintenance.auto=false` on each). A gc or maintenance run by another program, by
+    /// hand or on Git's own schedule is not held. Which kinds set the flag is
+    /// `refs::holds_gc`; the content blobs a discard or a conflict step saves are not among
+    /// them, and rely on Git's prune age alone.
     pub(crate) fn holds_gc(&self) -> bool {
         self.steps.iter().any(|s| s.holds_gc && s.undoable())
     }

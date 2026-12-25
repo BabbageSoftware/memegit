@@ -59,6 +59,8 @@ impl HeadRecord {
     }
 }
 
+/// Where HEAD is in `gix`, read in-process; an error when HEAD cannot be read or points
+/// at nothing.
 fn head_of(gix: &gix::Repository) -> Result<HeadRecord> {
     let failed = |e: String| CoreError {
         kind: ErrorKind::Io,
@@ -80,11 +82,18 @@ fn head_of(gix: &gix::Repository) -> Result<HeadRecord> {
 }
 
 /// What a step recorded at one moment.
+///
+/// Kept in memory with its step and dropped with it; only its index copies are files
+/// (in the undo folder), deleted when the record is dropped.
 #[derive(Debug)]
 pub(crate) struct Record {
+    /// Where HEAD was.
     pub head: HeadRecord,
+    /// The operation in progress, as the files Git keeps in the git directory show it.
     pub in_progress: Option<OpKind>,
+    /// The references and settings the kind can change.
     pub refs: refs::RefsRecord,
+    /// The index copy and the file content the kind can change.
     pub files: files::FilesRecord,
 }
 
@@ -104,8 +113,12 @@ impl Record {
 /// (too large, uncommitted changes); `holds_gc` when the step depends on objects that
 /// an automatic gc could remove.
 pub(crate) struct Recorded<R> {
+    /// What was recorded.
     pub record: R,
+    /// Why the step will not be undoable, if it will not.
     pub cannot: Option<CannotUndo>,
+    /// The step needs objects that no reference may keep, so the app's Git commands keep
+    /// automatic gc off while it can be undone.
     pub holds_gc: bool,
 }
 
@@ -113,12 +126,19 @@ pub(crate) struct Recorded<R> {
 /// and the most content (bytes and files) one step may copy. Every writer has a folder of its own, so two
 /// writers on one repository (two instances of the app, or a tab reopened while a command
 /// of the old one still runs) never read or remove each other's copies.
+///
+/// A step's copies are removed when it leaves the timeline, is filed as not undoable or
+/// is dropped by the person (`remove_step`), and when its record is dropped
+/// (`files::IndexCopy`); the whole folder when the writer ends, that is when its tab
+/// closes (`remove_own`); the folders of ended processes when a writer starts (`sweep`).
 pub(crate) struct UndoStore {
     /// `<git dir>/memegit/undo/`, shared by every writer of the repository.
     root: PathBuf,
     /// This writer's own folder in `root`.
     dir: PathBuf,
+    /// The most content one step copies, in bytes: [`MAX_COPY_BYTES`] outside tests.
     limit: AtomicU64,
+    /// The most files one step copies: [`MAX_COPY_FILES`] outside tests.
     file_limit: AtomicU32,
     /// The writes confirmations asked [`RepoWriter::undo_cover`] about and were told they
     /// can undo, oldest first; each is used by the one write it covers.
@@ -152,6 +172,8 @@ fn own_folder_name() -> String {
 }
 
 impl UndoStore {
+    /// A store for the repository at `git_dir`, with a folder name of its own; the folder
+    /// is made when the first copy needs it ([`UndoStore::ensure`]).
     pub(crate) fn new(git_dir: &Path) -> UndoStore {
         let root = git_dir.join(UNDO_DIR);
         UndoStore {
@@ -182,6 +204,7 @@ impl UndoStore {
         self.limit.load(Ordering::Relaxed)
     }
 
+    /// Tests: sets the most content one step copies.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_limit(&self, bytes: u64) {
         self.limit.store(bytes, Ordering::Relaxed);
@@ -192,6 +215,7 @@ impl UndoStore {
         self.file_limit.load(Ordering::Relaxed)
     }
 
+    /// Tests: sets the most files one step copies.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_file_limit(&self, files: u32) {
         self.file_limit.store(files, Ordering::Relaxed);
@@ -327,6 +351,9 @@ pub(crate) fn unsupported(repo: &Repo) -> Result<bool> {
     Ok(unsupported_in(&gix))
 }
 
+/// [`unsupported`], read through the handle `gix`: `core.sparseCheckout` or
+/// `core.splitIndex` set true, or a `sharedindex.*` file in the git directory or the common
+/// directory.
 pub(crate) fn unsupported_in(gix: &gix::Repository) -> bool {
     let config = gix.config_snapshot();
     if config.boolean("core.sparseCheckout") == Some(true)
@@ -347,9 +374,11 @@ pub(crate) fn unsupported_in(gix: &gix::Repository) -> bool {
 
 /// What a step recorded before its write.
 pub(crate) struct Before {
+    /// What was recorded; HEAD and the operation only, when recording failed.
     pub record: Record,
     /// The kind's recorders said the step will not be undoable.
     pub cannot: Option<CannotUndo>,
+    /// See [`Recorded::holds_gc`].
     pub holds_gc: bool,
     /// Sparse checkout or split index.
     pub unsupported: bool,
@@ -405,7 +434,7 @@ pub(crate) fn before(
         };
     }
     // A discard or hard reset while an operation is stopped cannot be undone, and its
-    // confirmation said so: nothing is copied for it (B257).
+    // confirmation said so: nothing is copied for it.
     let copies =
         !(in_progress.is_some() && matches!(spec.kind, StepKind::Discard | StepKind::ResetHard));
     let kept = refs::record(spec, &head, repo, &gix).and_then(|refs| {

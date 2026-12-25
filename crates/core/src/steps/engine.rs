@@ -2,6 +2,11 @@
 //! planner, runs every action's check, and runs the actions in order, inside the turn of
 //! an `Undo` step. Planners live in `refs.rs`, `files.rs` and `mixed.rs`; each returns
 //! guarded actions, and nothing here knows what a kind's undo does.
+//!
+//! The Git commands an undo runs (`update-ref`, `reset --keep`, `switch`, `branch`,
+//! `stash`, `remote`, `config`, `symbolic-ref`, `restore`, `worktree`) go through the write
+//! turn and are logged; its own writes (the index through `index.lock`, file bytes, links,
+//! the executable bit, removals) are in-process work built in `files.rs`.
 
 use std::sync::Arc;
 
@@ -37,7 +42,9 @@ pub(crate) type LateCheck =
 /// What an action's guard reads: what a stuck finish says it could not look at.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reads {
+    /// Files in the working tree.
     Files,
+    /// The index.
     StagingArea,
     /// Nothing: the guard hands back the planner's own check, which compares with what
     /// the step recorded. Its late check is that check, and its refusals are ordinary.
@@ -47,7 +54,12 @@ pub(crate) enum Reads {
 /// The late check of an action whose guard can fail, and what that guard reads.
 #[derive(Clone)]
 pub(crate) struct Late {
+    /// What the guard reads: picks the stuck sentence, and tells whether the action puts
+    /// the staging area back (what a drop gives up).
     pub reads: Reads,
+    /// The check a finish runs for this action when its guard could not capture one at
+    /// the stop. Its baseline is the step's records (and the states the undo itself
+    /// leaves), never the repository as it is then.
     pub check: LateCheck,
 }
 
@@ -58,7 +70,10 @@ pub(crate) type Work = Arc<dyn Fn(&Repo) -> std::result::Result<String, WorkFail
 /// files is not atomic, so a failure counts as a change unless the work shows it stopped
 /// before its first change ([`WorkFailed::unchanged`]).
 pub(crate) struct WorkFailed {
+    /// Why the work failed.
     pub error: CoreError,
+    /// The work may have changed something: the undo then stops half-way, even as its
+    /// first action.
     pub changed: bool,
 }
 
@@ -87,8 +102,11 @@ pub(crate) enum ActionRun {
     /// A Git command, run and logged like every other; `literal` reads every pathspec as
     /// a literal path (`GIT_LITERAL_PATHSPECS=1`).
     Git {
+        /// The arguments after `git`.
         args: Vec<String>,
+        /// What the command reads on standard input (paths, `update-ref --stdin` lines).
         stdin: Option<Vec<u8>>,
+        /// Sets `GIT_LITERAL_PATHSPECS=1`.
         literal: bool,
         /// How the plan shows it and the log records it, when not as run: a command that
         /// puts a stored value back shows the value as `<value>`, so the log, the plan and
@@ -98,13 +116,19 @@ pub(crate) enum ActionRun {
     },
     /// Work done in-process, logged as one line of `words`; the work's answer is the
     /// line's output.
+    /// The engine's own writes, all built in `files.rs`: the index put back through
+    /// `index.lock`, saved content written back (bytes, links, the executable bit), files
+    /// removed.
     InProcess { words: String, work: Work },
 }
 
 /// One thing an undo does, with the check it must pass first.
 pub(crate) struct Action {
+    /// What the action does.
     pub run: ActionRun,
+    /// The check run up front, before the first action (see `Check`).
     pub check: Check,
+    /// Captures, at a stop, the check a finish runs instead of `check`.
     pub guard: Guard,
     /// `None` only in tests: every planner's action has one, so a finish never stays stuck
     /// for an action whose check needs nothing captured.
@@ -129,31 +153,45 @@ impl Action {
 pub(crate) enum Refusal {
     /// Something moved since the step: the sentence says what.
     Moved(String),
+    /// The step cannot be undone, for this reason.
     Cannot(CannotUndo),
+    /// A check could not do its work (a read failed, or its check could not be captured);
+    /// the undo does not go ahead.
     Failed(CoreError),
 }
 
 /// What a planner answers: the lines the dialog shows, the actions in order, the saved
 /// data the undo uses (logged before the first action), and an undone commit's message.
 pub(crate) struct Planned {
+    /// What the undo puts back, in words, for the dialog.
     pub lines: Vec<UndoLine>,
+    /// The actions, in the order they run.
     pub actions: Vec<Action>,
+    /// The saved data the undo uses, one line each.
     pub notes: Vec<String>,
+    /// An undone commit's message, for the commit box.
     pub commit_message: Option<String>,
 }
 
 /// What a planner gets: the step to undo, as recorded.
 pub(crate) struct PlanCtx<'a> {
+    /// The repository the undo runs in.
     pub repo: &'a Repo,
     /// How a check that reads the status runs `git status` when it may not read
     /// in-process: the writer's Git and environment, as the status panel's read.
     pub git: &'a GitStatus,
+    /// What the step was a call of.
     pub spec: &'a StepSpec,
+    /// The step's title.
     pub title: &'a str,
+    /// What the step recorded before its write: what the undo puts back.
     pub before: &'a Record,
+    /// What the step recorded after its write: the baseline every check compares with.
     pub after: &'a Record,
 }
 
+/// A kind's planner: the guarded actions that undo a step of that kind, or why it cannot
+/// be undone. Reads; never writes.
 pub(crate) type Planner = fn(&PlanCtx<'_>) -> std::result::Result<Planned, Refusal>;
 
 /// The planner of `kind`; `None` for the kinds with nothing to undo.
@@ -291,12 +329,18 @@ pub(crate) fn cut_list(paths: &[String]) -> String {
     )
 }
 
+/// The plan's refusal when no kept step can be undone.
 const NOTHING: &str = "Nothing to undo in this repository.";
+/// The plan's refusal when no kept step can be undone and older steps were dropped.
 const NOTHING_OLDER: &str =
     "Nothing to undo in this repository: older steps are not kept (only the newest 30).";
+/// The plan's refusal when a push blocks Cmd+Z.
 const PUBLISHED: &str = "Everything before the push is published; undo stops here.";
+/// The refusal in a sparse checkout or split index, or for a kind with no planner.
 const NOT_SUPPORTED: &str = "Cannot be undone: not supported here.";
+/// The refusal when Git removed an object or index copy the undo needs.
 const DATA_GONE: &str = "Cannot be undone: the data is gone (Git removed it).";
+/// The refusal of an undo whose step is no longer what Cmd+Z means once inside the turn.
 const TARGET_CHANGED: &str = "The newest step changed. Press ⌘Z again.";
 /// Why finishing a partly undone step is refused when its checks could not be captured.
 const CAPTURE_FAILED: &str =
@@ -359,7 +403,7 @@ fn cannot_sentence(reason: &CannotUndo) -> String {
             "Cannot be undone: there were uncommitted changes.".into()
         }
         CannotUndo::NoCopy => "Cannot be undone: memegit could not keep what undo needs.".into(),
-        // Neutral: the secret may be in the address or in any other setting (B154).
+        // Neutral: the secret may be in the address or in any other setting.
         CannotUndo::AddressHeldPassword => {
             "Cannot be undone: a setting of the remote held a password, so memegit did not \
              keep it."
@@ -395,12 +439,16 @@ fn cannot_sentence(reason: &CannotUndo) -> String {
 
 /// What a partly undone step still has to do.
 pub(crate) struct Remaining {
+    /// The lines the dialog showed for the whole undo.
     pub lines: Vec<UndoLine>,
+    /// The failed action first, then those that never ran, each with the check its guard
+    /// captured at the stop (or one that refuses, when it could not).
     pub actions: Arc<Vec<Arc<Action>>>,
     /// The actions (indexes in `actions`) whose guard could not capture its check when the
     /// undo stopped: a later finish checks them by their late checks, and while those
     /// refuse the person may drop the step.
     pub uncaptured: Vec<usize>,
+    /// An undone commit's message, for the commit box when the finish is done.
     pub commit_message: Option<String>,
 }
 
@@ -413,17 +461,27 @@ impl Remaining {
 
 /// The step Cmd+Z means, as recorded, taken from the timeline.
 struct Targeted {
+    /// The step's number.
     number: u32,
+    /// Its kind: picks the planner.
     kind: StepKind,
+    /// Its title.
     title: String,
+    /// What it was a call of.
     spec: StepSpec,
+    /// Its before-record.
     before: Arc<Record>,
+    /// Its after-record: the baseline of the HEAD check and of the planner's checks.
     after: Arc<Record>,
+    /// For a partly undone step, what it still has to do: a finish runs these, not the
+    /// planner.
     remaining: Option<Arc<Remaining>>,
+    /// How a check runs `git status` when it may not read in-process.
     git: GitStatus,
 }
 
 impl Targeted {
+    /// `Finish undo: <title>` for a partly undone step, else `Undo: <title>`.
     fn undo_title(&self) -> String {
         match self.remaining {
             Some(_) => format!("Finish undo: {}", self.title),
@@ -431,6 +489,7 @@ impl Targeted {
         }
     }
 
+    /// What the planner and the drop's look get, on `repo`.
     fn ctx<'a>(&'a self, repo: &'a Repo) -> PlanCtx<'a> {
         PlanCtx {
             repo,
@@ -445,16 +504,23 @@ impl Targeted {
 
 /// What the dialog would show, every check passed.
 struct Prepared {
+    /// What the undo puts back, in words.
     lines: Vec<UndoLine>,
+    /// The actions to run, in order, every check passed.
     actions: Arc<Vec<Arc<Action>>>,
+    /// The saved data the undo uses, logged before its first action.
     notes: Vec<String>,
+    /// An undone commit's message.
     commit_message: Option<String>,
 }
 
 /// Why an undo stops before it starts.
 enum Stop {
+    /// Refused, with the sentence that says why.
     Refuse(String),
+    /// Git removed data the step needs: the step is marked as such.
     DataGone,
+    /// A check or the planner could not read what it needs.
     Failed(CoreError),
     /// A partly undone step whose checks could not be captured at the stop, refused on a
     /// later try: the sentence says why. The person may drop the step.
@@ -462,6 +528,7 @@ enum Stop {
 }
 
 impl Stop {
+    /// The stop a check's or planner's refusal means.
     fn from_refusal(refusal: Refusal) -> Stop {
         match refusal {
             Refusal::Moved(sentence) => Stop::Refuse(sentence),
@@ -471,6 +538,7 @@ impl Stop {
         }
     }
 
+    /// The sentence the plan shows.
     fn sentence(&self) -> String {
         match self {
             Stop::Refuse(sentence) => sentence.clone(),
@@ -480,6 +548,7 @@ impl Stop {
         }
     }
 
+    /// The error the undo returns: a refusal (nothing was changed), or the read's error.
     fn into_error(self) -> CoreError {
         match self {
             Stop::Failed(e) => e,
@@ -520,6 +589,8 @@ fn head_free(spec: &StepSpec) -> bool {
 /// Finishing a partly undone step skips the HEAD check: its first actions may have
 /// moved HEAD, and its recaptured guards check the state the stop left.
 fn generic_checks(repo: &Repo, t: &Targeted) -> std::result::Result<(), Stop> {
+    // Each baseline is recorded: HEAD as the after-record has it, the operation as the
+    // before-record has it; never the state as it is now.
     if t.remaining.is_none() && !head_free(&t.spec) {
         let now = HeadRecord::read(repo).map_err(Stop::Failed)?;
         if !now.same_place(&t.after.head) {
@@ -551,6 +622,11 @@ fn generic_checks(repo: &Repo, t: &Targeted) -> std::result::Result<(), Stop> {
 
 /// The generic checks, the planner (or the remaining actions of a partly undone step),
 /// and every action's check, in order. Blocking: reads the repository.
+///
+/// A finish checks each remaining action with what its guard captured at the stop, in
+/// the undo's own turn right after the failure (the state the undo left there), not with
+/// the state when the finish runs; an action whose guard could not capture is checked by
+/// its late check (`retake`).
 fn prepare(repo: &Repo, t: &Targeted) -> std::result::Result<Prepared, Stop> {
     generic_checks(repo, t)?;
     let prepared = match &t.remaining {
@@ -720,7 +796,9 @@ impl RepoWriter {
     /// Whether the write a confirmation asks about will be undoable: no while an operation
     /// is in progress or in a sparse checkout or split index; a discard's or hard reset's
     /// copy set must fit the limit. A yes is remembered as the promise the confirmation
-    /// made, until the write it covers runs.
+    /// made, until the write it covers runs. A promise covers only a write that touches
+    /// no more than was asked about: a discard of those paths or of fewer, a hard reset to
+    /// that commit (`files::promise_covers`).
     pub async fn undo_cover(&self, request: CoverRequest) -> Result<Cover> {
         let repo = self.repo().clone();
         let (limit, file_limit) = (self.steps.store.limit(), self.steps.store.file_limit());
@@ -1167,7 +1245,7 @@ pub(crate) fn no_undo_here_in(repo: &Repo, gix: &gix::Repository) -> Option<Cann
 
 /// Why no write made now in `repo` could be undone, whatever its kind: an operation in
 /// progress, or a sparse checkout or split index. What a confirmation and the removal's
-/// look ask before the press; the step is filed so (see `wrap::undo_state`).
+/// look ask before the press; the step is filed so (see `wrap::first_state`).
 pub(crate) fn no_undo_here(repo: &Repo) -> Result<Option<CannotUndo>> {
     if let Some(kind) = in_progress(repo.git_dir()) {
         return Ok(Some(CannotUndo::MadeDuringOperation(kind)));

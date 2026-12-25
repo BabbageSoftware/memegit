@@ -53,12 +53,17 @@ fn opens_operation(kind: StepKind) -> bool {
 
 /// The open step a continue, skip or abort joins.
 struct Join {
+    /// The open step's number.
     number: u32,
+    /// The operation it left open.
     op: OpKind,
+    /// What the open step was a call of: its after-record is taken again with it.
     spec: StepSpec,
+    /// The open step's before-record.
     before: Arc<Record>,
 }
 
+/// `elapsed` in whole milliseconds, at most `u32::MAX`.
 fn millis(elapsed: Duration) -> u32 {
     u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX)
 }
@@ -95,7 +100,7 @@ impl RepoWriter {
         self.try_idle_turn().is_none()
     }
 
-    /// Tests: how many times a timeline read ran the target's planner (B258).
+    /// Tests: how many times a timeline read ran the target's planner.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn planner_runs(&self) -> u32 {
@@ -496,7 +501,7 @@ struct Recorders {
     after_failed: bool,
 }
 
-/// The state a step is filed with (the "filed" rows of the state table, in order).
+/// The state a step is filed with: the first rule below that applies decides it.
 /// `ran_main`: the step logged a command of its own kind's (see `main_keys`).
 fn first_state(
     kind: StepKind,
