@@ -217,6 +217,9 @@ pub struct AppState {
     settings_dir: Option<PathBuf>,
     /// Sentences for the next session answer, each said once. Lock order: taken alone.
     notices: Mutex<Vec<String>>,
+    /// Counts the session changes, raised under the session lock as each is put in place:
+    /// a graph sync reads it without that lock to see that its copy of the tabs is current.
+    tabs_changes: std::sync::atomic::AtomicU64,
     /// Held across a theme's save and its application to the window, so themes reach
     /// the window in the order they were saved. Lock order: taken first, before `session`.
     theme_order: Mutex<()>,
@@ -257,8 +260,8 @@ pub struct AppState {
     /// applies them, with no lock held.
     #[cfg(test)]
     before_heads_apply: OnceLock<Box<dyn Fn() + Send + Sync>>,
-    /// Tests only: runs in a sync of the graphs before it takes the graphs lock, with no
-    /// lock held.
+    /// Tests only: runs in a sync of the graphs after it copied the tabs and before it takes
+    /// the graphs lock, with no lock held.
     #[cfg(test)]
     before_graph_sync: OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// The cancel token of each running operation (a clone, fetch, pull or push, or any
@@ -572,6 +575,7 @@ impl AppState {
             settings_dir: config_dir.clone(),
             config_dir,
             notices: Mutex::new(Vec::new()),
+            tabs_changes: std::sync::atomic::AtomicU64::new(0),
             theme_order: Mutex::new(()),
             git,
             session: Mutex::new(Session {
@@ -1256,14 +1260,23 @@ impl AppState {
     /// Starts a graph for every tab that has none and drops the graphs of closed tabs.
     /// Stores start with no lock held.
     fn sync_graphs(&self) {
-        #[cfg(test)]
-        if let Some(hook) = self.before_graph_sync.get() {
-            hook();
-        }
-        let (closed, missing): (Vec<GraphSlot>, Vec<(RepoId, Repo)>) = {
+        let (closed, missing): (Vec<GraphSlot>, Vec<(RepoId, Repo)>) = loop {
+            // The tabs are copied first, so the graphs lock never waits for the session
+            // (which a save to disk can hold); a change of the tabs between the copy and the
+            // graphs lock is seen by its count, and the copy taken again.
+            let (tabs, seen) = {
+                let session = self.lock();
+                let seen = self.tabs_changes.load(std::sync::atomic::Ordering::SeqCst);
+                (session.tabs.clone(), seen)
+            };
+            #[cfg(test)]
+            if let Some(hook) = self.before_graph_sync.get() {
+                hook();
+            }
             let mut graphs = self.lock_graphs();
-            // Read under the graphs lock: a tab opened meanwhile is not taken for closed.
-            let tabs = self.lock().tabs.clone();
+            if self.tabs_changes.load(std::sync::atomic::Ordering::SeqCst) != seen {
+                continue;
+            }
             let open: Vec<RepoId> = tabs.iter().map(|(id, _)| *id).collect();
             let shut: Vec<RepoId> = graphs
                 .slots
@@ -1285,7 +1298,7 @@ impl AppState {
             for (id, _) in &missing {
                 graphs.starting.insert(*id, false);
             }
-            (closed, missing)
+            break (closed, missing);
         };
         drop(closed);
         for (id, repo) in missing {
@@ -2074,6 +2087,8 @@ impl AppState {
             }
         }
         *session = next;
+        self.tabs_changes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         drop(session);
         if unsaved {
             self.tell(SETTINGS_UNSAVED);
