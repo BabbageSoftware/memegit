@@ -402,9 +402,10 @@ async fn a_rebase_resolves_with_gits_own_sides() {
     assert!(text.contains("fn b()") && text.contains("fn c()"), "{text}");
 }
 
-/// Accepting through taking a side drops the record too.
+/// Taking a side keeps the record for the stop, for the undo of the take; the file, no
+/// longer conflicted, is not listed and cannot be put back.
 #[tokio::test(flavor = "current_thread")]
-async fn taking_a_side_drops_what_was_kept() {
+async fn taking_a_side_keeps_what_was_kept_for_the_stop() {
     let repo = merged(&[ADD_FNS]).await;
     let (writer, _) = repo.writer();
     writer.auto_resolve(None).await.unwrap();
@@ -412,5 +413,9 @@ async fn taking_a_side_drops_what_was_kept() {
         .conflict_take("src/lib.rs", memegit_core::write::ConflictSide::Theirs)
         .await
         .unwrap();
-    assert!(!store(&repo).exists());
+    assert!(store(&repo).exists());
+    assert!(auto_resolved(&repo.repo()).unwrap().is_empty());
+    let err = writer.auto_put_back("src/lib.rs", true).await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert_eq!(repo.read("src/lib.rs"), fixture("a_rust_add_fns", "theirs"));
 }

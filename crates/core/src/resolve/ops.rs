@@ -1006,13 +1006,6 @@ fn put_back(repo: &Repo, path: &str, even_if_changed: bool) -> Result<PutBack> {
     Ok(PutBack::Done)
 }
 
-/// Drops what automatic resolution kept for `path` (a side taken whole), in the write turn
-/// that resolved it. Marking a file resolved, by Accept or by hand, does not: what was
-/// kept stays until the stop ends, so the undo of the mark leaves the file as it was.
-pub(crate) fn forget(repo: &Repo, path: &str) {
-    store::forget(repo, path);
-}
-
 /// Removes what automatic resolution kept once it no longer belongs to the operation in
 /// progress (it ended, or moved to another stop), in the write turn that ended it.
 pub(crate) fn tidy(repo: &Repo) {

@@ -12,16 +12,17 @@
 //! (`RepoWriter::auto_put_back`). The run that writes the files, and putting a conflict
 //! back, take the write turn without filing a step, so neither is on the undo timeline.
 //! Accepting a file files a mark resolved step, which stays undoable while the operation
-//! is stopped. Marking a file resolved (by Accept or by hand) leaves its entry and saved
-//! bytes here: undo of that step puts the staging area back, the file is conflicted
-//! again, and, while it still holds what was written, it is listed again with its
-//! conflict to put back.
+//! is stopped. Marking a file resolved (by Accept or by hand) or taking a side leaves its
+//! entry and saved bytes here: undo of that step puts the staging area back (and, for a
+//! side taken, the file's bytes), the file is conflicted again, and, while it still holds
+//! what was written, it is listed again with its conflict to put back.
 //!
-//! What removes an entry and its saved bytes: putting the conflict back, taking a side, a
-//! run that finds the entry of another conflict or changed since; and everything goes
-//! with the stop (`tidy`): at the start of each run, after a continue, skip or abort, and
-//! after any other write made while the operation was stopped that ended it or moved it
-//! to another stop.
+//! What removes an entry and its saved bytes: putting the conflict back, and a run that
+//! finds the entry of another conflict or changed since. Everything goes with the stop
+//! (`tidy`), once the app writes after it: at the start of each run, after a continue,
+//! skip or abort, and after any other write that is not a staging one, once the
+//! operation ended (in the app or outside it) or moved to another stop. Until then a
+//! record of another stop reads as empty (`load`).
 
 use std::path::{Path, PathBuf};
 

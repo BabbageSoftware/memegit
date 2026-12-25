@@ -307,8 +307,9 @@ impl RepoWriter {
     /// filter driver is configured, the index holds what Git stores for that file, as
     /// `git add` would stage it). When that
     /// side deleted the path, the file is removed and its removal staged. Nothing but
-    /// `path` changes in the working tree and the index; an automatic resolution's record
-    /// of `path` goes too.
+    /// `path` changes in the working tree and the index. An automatic resolution's record of
+    /// `path` stays until the stop ends: the undo of this step puts back the file and its
+    /// conflict, and the record's hash check decides whether it is listed again.
     ///
     /// Refused, with nothing changed, when `path` is not conflicted, when either side is
     /// a submodule (resolve those in a terminal), when the working tree holds a folder at
@@ -380,8 +381,8 @@ impl RepoWriter {
                     .await?;
                 }
             }
-            // Resolved by hand: an automatic resolution's record of it goes.
-            crate::resolve::ops::forget(repo, path);
+            // What automatic resolution kept of the file stays until its stop ends, so the
+            // undo of this step, which writes the file's bytes back, leaves it as it was.
             Ok(())
         })
         .await
