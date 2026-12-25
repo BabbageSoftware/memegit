@@ -866,7 +866,10 @@ class GraphView {
     // change (a push made while it stays selected). One row, once per references read.
     const row = this.run === null && this.selectedRow?.oid === this.selectedOid ? this.selectedRow : null;
     const before = row && this.spoken(row);
-    this.marks = refs === null ? null : pillMarks(refs);
+    const marks = refs === null ? null : pillMarks(refs);
+    // A read that moved no mark (most fetches) changes no pixel: no frame, no hover check.
+    if (sameMarks(marks, this.marks)) return;
+    this.marks = marks;
     if (row) {
       const after = this.spoken(row);
       if (after !== before) this.hooks.current.onLive(after);
@@ -2290,4 +2293,31 @@ class GraphView {
   private report(e: unknown) {
     if (!this.disposed) this.hooks.current.onError?.(e);
   }
+}
+
+/** Whether two sets of pill marks draw, fold and say the same: every map entry, field by field. */
+function sameMarks(a: PillMarks | null, b: PillMarks | null): boolean {
+  if (a === null || b === null) return a === b;
+  return (
+    sameMap(a.local, b.local, sameBranchMarks) &&
+    sameMap(a.foldsInto, b.foldsInto, sameList) &&
+    sameMap(a.kindOf, b.kindOf, (x, y) => x === y)
+  );
+}
+
+function sameMap<T>(a: ReadonlyMap<string, T>, b: ReadonlyMap<string, T>, same: (x: T, y: T) => boolean): boolean {
+  if (a.size !== b.size) return false;
+  for (const [key, x] of a) {
+    const y = b.get(key);
+    if (y === undefined || !same(x, y)) return false;
+  }
+  return true;
+}
+
+function sameList<T>(a: readonly T[], b: readonly T[]): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+function sameBranchMarks(a: BranchMarks, b: BranchMarks): boolean {
+  return a.more === b.more && a.total === b.total && a.spoken === b.spoken && sameList(a.kinds, b.kinds) && sameList(a.where, b.where);
 }
