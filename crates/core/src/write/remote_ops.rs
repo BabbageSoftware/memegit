@@ -2009,15 +2009,24 @@ pub fn upstream_not_set(branch: &str, remote: &str, e: CoreError) -> CoreError {
     }
 }
 
+/// The shortest remote name [`hide_unruled_remotes`] registers. [`may_hold_a_secret`]
+/// alone passes a single `@`, `:`, `/` or space; a string that short, masked in every log
+/// of the process, would only garble them.
+const SHORTEST_HIDDEN_NAME: usize = 4;
+
 /// Hides from the log, wherever it appears (`git remote`'s listing, a fetch's or a push's
-/// command line, an error), each configured remote's name outside the name rule
-/// ([`is_remote_name`]): written by hand, it may hold a password or a token, or characters
-/// that change how a line reads. Read in-process from the configuration `gix` holds; no
-/// Git process. `.` is left alone: Git reads it as this repository, and it holds nothing.
+/// command line, an error), each configured remote's name that is outside the name rule
+/// ([`is_remote_name`]) and may hold a password or a token ([`may_hold_a_secret`]), at
+/// least [`SHORTEST_HIDDEN_NAME`] characters long. No other name is registered: a name
+/// like `-` or `HEAD` would mask that text in every log of the process. Read in-process
+/// from the configuration `gix` holds; no Git process.
 pub(crate) fn hide_unruled_remotes(turn: &WriteTurn<'_>, gix: &gix::Repository) {
     for name in gix.remote_names() {
         let name = String::from_utf8_lossy(name.as_ref());
-        if !is_remote_name(&name) && name != "." {
+        if !is_remote_name(&name)
+            && may_hold_a_secret(&name)
+            && name.chars().count() >= SHORTEST_HIDDEN_NAME
+        {
             turn.runner().hide(name.into_owned());
         }
     }

@@ -329,11 +329,15 @@ async fn a_configured_remote_whose_name_could_hold_a_secret_is_logged_by_its_key
     }
 }
 
-/// A hand-written remote name outside the rule is masked wherever the log would show it:
-/// `git remote`'s listing, and the fetch's command line and output.
+/// A hand-written remote name outside the rule that may hold a secret is masked wherever
+/// the log would show it: `git remote`'s listing, and the fetch's command line and output.
+/// One that cannot hold one (`\u{202E}`) is not registered: the log's view shows it
+/// through the rule for showing names.
 #[tokio::test(flavor = "current_thread")]
-async fn a_hand_written_remote_name_outside_the_rule_never_reaches_the_log() {
-    let names = ["x\u{202E}gpj.exe", "https://u:s3cret@host/r"];
+async fn a_hand_written_remote_name_that_may_hold_a_secret_never_reaches_the_log() {
+    let secretive = "https://u:s3cret@host/r";
+    let marked = "x\u{202E}gpj.exe";
+    let names = [marked, secretive];
     let origin = TestRepo::new();
     origin.write("o.txt", b"o\n");
     origin.commit("o");
@@ -361,11 +365,33 @@ async fn a_hand_written_remote_name_outside_the_rule_never_reaches_the_log() {
         .map(|e| format!("{}\n{}\n", e.command, e.output))
         .collect();
     assert!(shown.contains("git remote"), "{shown}");
-    for name in names {
-        assert!(!shown.contains(name), "{name:?} in {shown}");
-    }
+    assert!(!shown.contains(secretive), "{shown}");
     assert!(!shown.contains("s3cret"), "{shown}");
-    assert!(!shown.contains('\u{202E}'), "{shown}");
+    assert_eq!(oplog.redact(marked), marked, "not registered");
+}
+
+/// A hand-written remote name that cannot hold a secret (`/`, `-`, `HEAD`) is not
+/// registered: no text of the log is masked for it, and an address with a password in a
+/// later line still loses its password.
+#[tokio::test(flavor = "current_thread")]
+async fn a_hand_written_remote_name_that_cannot_hold_a_secret_registers_nothing() {
+    let repo = with_remotes(&["origin"]);
+    for name in ["/", "-", "HEAD"] {
+        repo.git(&[
+            "config",
+            &format!("remote.{name}.url"),
+            "https://github.com/o/r.git",
+        ]);
+    }
+    let (writer, oplog) = repo.writer();
+    writer.remote_set_active("origin").await.unwrap();
+    assert!(
+        oplog.list().iter().any(|e| e.command == "git remote"),
+        "{:?}",
+        oplog.list()
+    );
+    let line = "push - HEAD / to https://u:pass@host/r";
+    assert_eq!(oplog.redact(line), "push - HEAD / to https://host/r");
 }
 
 #[tokio::test(flavor = "current_thread")]
