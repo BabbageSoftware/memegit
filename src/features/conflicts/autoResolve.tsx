@@ -6,8 +6,8 @@
  *   answers `Conflicts` and the setting `Resolve conflicts automatically` is on
  *   (`afterStop`; not while another write holds the gate), or when the person presses
  *   `Resolve automatically` in the conflict banner (shown while no run has been made at
- *   this stop, the list of files resolved was read, and no file in it is listed). Files with unsaved edits in
- *   the conflict editor, or saved from it and not resolved, are not sent: an automatic
+ *   this stop, the list of files resolved was read, and none of its files is still
+ *   conflicted). Files with unsaved edits in the conflict editor, or saved from it and not resolved, are not sent: an automatic
  *   resolution is never written over them. Files that failed are told once; the files
  *   left, and why, are listed under the banner.
  * - The list of files resolved and not accepted (`conflict_auto_resolved`), read when the
@@ -29,10 +29,10 @@
  * focus fell to the page, it is moved to a control in the page if one of those `keepFocus`
  * looks for is there. Names from the file reach the sentences here through `oneLine`. The
  * labels of the writes on one file (`Accepting …`, `Putting the conflict back in …`) hold
- * the path as it is; where they are shown, the disabled reasons (`busyText`) and the
- * workspace's running line put them through `oneLine`, the busy notice through
- * `visibleText` (line breaks kept), and the merge tool button's tip shows a running
- * write's label as it is.
+ * the path as it is; where they are shown, `oneLine` cleans them (among them the disabled
+ * reasons, `busyText`, and the workspace's running line and its Cancel button), the busy
+ * notice puts them through `visibleText` (line breaks kept), and the merge tool button's
+ * tip shows a running write's label as it is.
  */
 import { useEffect, useSyncExternalStore } from "react";
 import {

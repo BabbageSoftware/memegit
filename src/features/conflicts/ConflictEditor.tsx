@@ -106,9 +106,9 @@ type Phase =
  * through the gate too). The file's path is shown as it is in the bar and its title, the
  * section's label and the `Reading …` line and tip. The notice of dropped edits shows it
  * through `visibleText` (line breaks kept). The write labels hold it as it is and are shown
- * through `oneLine` (disabled reasons, the running line), through `visibleText` in the
- * busy notice, and as they are in the merge tool button's tip. Confirmations show it
- * through `oneLine`.
+ * through `oneLine` (among them the disabled reasons, the running line and its Cancel
+ * button), through `visibleText` in the busy notice, and as they are in the merge tool
+ * button's tip. Confirmations show it through `oneLine`.
  */
 export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Props) {
   const [phase, setPhase] = useState<Phase>({ k: "reading" });
