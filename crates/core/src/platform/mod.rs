@@ -564,7 +564,37 @@ pub fn pty_writer(master: &dyn portable_pty::MasterPty) -> std::io::Result<PtyWr
     imp::pty_fd(master).map(PtyWriter)
 }
 
+/// Wakes a reader waiting in [`PtyReader::read_or_woken`].
+pub struct PtyWaker(std::fs::File);
+
+/// What [`PtyReader::read_or_woken`] waits on beside the terminal.
+pub struct PtyWake(std::fs::File);
+
+/// A waker and what it wakes.
+pub fn pty_wake() -> std::io::Result<(PtyWaker, PtyWake)> {
+    imp::wake_pipe().map(|(read, write)| (PtyWaker(write), PtyWake(read)))
+}
+
+impl PtyWaker {
+    /// Wakes the reader once (now, or at its next wait). Never blocks.
+    pub fn wake(&self) {
+        use std::io::Write;
+        let _ = (&self.0).write(&[1]);
+    }
+}
+
 impl PtyReader {
+    /// Waits for output with no time limit and reads it into `buf`, or returns `Ok(None)`
+    /// once `wake` is woken. `Ok(Some(0))` or an error once nothing holds the terminal open
+    /// any more. Never wakes on a timer.
+    pub fn read_or_woken(
+        &mut self,
+        buf: &mut [u8],
+        wake: &PtyWake,
+    ) -> std::io::Result<Option<usize>> {
+        self.0.read_or_woken(buf, &wake.0)
+    }
+
     /// Waits up to `wait` for output and reads it into `buf`. `Ok(None)` if none came;
     /// `Ok(Some(0))` or an error once nothing holds the terminal open any more.
     pub fn read_within(

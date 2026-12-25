@@ -15,9 +15,10 @@
 //! never depends on the consumer. The reader stops draining [`DISCARD_LIMIT`] after the
 //! session ended even if the shell is still not reaped; that is the only limit enforced
 //! here: reaping itself (`wait4`) has none. A shell that exited by itself while its
-//! session stays open is drained with no limit, so the jobs it left never stall on a full
-//! terminal; the delivery thread has ended by then. `on_data` should still return once the session has ended;
-//! the delivery thread passes nothing more to it and ends when it does.
+//! session stays open is drained with no limit and no timer, so the jobs it left never
+//! stall on a full terminal; the delivery thread has ended by then. `on_data` should still
+//! return once the session has ended; the delivery thread passes nothing more to it and
+//! ends when it does.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -28,7 +29,7 @@ use std::time::Duration;
 
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
 
-use crate::platform::{self, PtyReader, PtyWriter, TermProcess};
+use crate::platform::{self, PtyReader, PtyWake, PtyWaker, PtyWriter, TermProcess};
 use crate::{CoreError, ErrorKind, Result};
 
 /// The most output handed to `on_data` at once.
@@ -74,6 +75,8 @@ pub struct TermSession {
     process: TermProcess,
     /// Set once the session has been ended; the reader stops at its next look.
     ended: Arc<AtomicBool>,
+    /// Wakes the reader when the session ends while it waits with no time limit.
+    waker: PtyWaker,
 }
 
 impl TermSession {
@@ -158,9 +161,11 @@ impl TermSession {
                 ));
             }
         };
-        let streams = platform::pty_reader(&*pair.master)
-            .and_then(|r| platform::pty_writer(&*pair.master).map(|w| (r, w)));
-        let (reader, writer) = match streams {
+        let streams = platform::pty_reader(&*pair.master).and_then(|r| {
+            let w = platform::pty_writer(&*pair.master)?;
+            Ok((r, w, platform::pty_wake()?))
+        });
+        let (reader, writer, (waker, wake)) = match streams {
             Ok(streams) => streams,
             Err(e) => {
                 process.end();
@@ -185,6 +190,7 @@ impl TermSession {
             reader,
             stop,
             tx: Some(tx),
+            wake,
         };
         let started = std::thread::Builder::new()
             .name("memegit-term-read".into())
@@ -198,6 +204,7 @@ impl TermSession {
             writer: Mutex::new(writer),
             process,
             ended,
+            waker,
         })
     }
 
@@ -259,6 +266,7 @@ impl TermSession {
     pub fn end(&self) {
         if !self.ended.swap(true, Ordering::SeqCst) {
             self.process.end();
+            self.waker.wake();
         }
     }
 
@@ -342,6 +350,8 @@ struct Reader {
     stop: Stop,
     /// `None` once nothing more is handed over: the delivery thread then ends.
     tx: Option<std::sync::mpsc::SyncSender<Handoff>>,
+    /// Woken when the session ends, for a wait with no time limit.
+    wake: PtyWake,
 }
 
 impl Reader {
@@ -415,17 +425,19 @@ impl Reader {
     fn discard_until_reaped(&mut self, buf: &mut [u8]) {
         let mut deadline = None;
         while !self.stop.process.reaped() {
-            let poll = if self.stop.now() {
+            let read = if self.stop.now() {
                 let due =
                     *deadline.get_or_insert_with(|| std::time::Instant::now() + DISCARD_LIMIT);
                 if std::time::Instant::now() >= due {
                     return;
                 }
-                DISCARD_POLL
+                self.reader.read_within(buf, DISCARD_POLL)
             } else {
-                POLL
+                // No timer while the session stays open: output, the terminal's hang-up or
+                // the session's end wakes the reader, so an idle tab stays idle.
+                self.reader.read_or_woken(buf, &self.wake)
             };
-            match self.reader.read_within(buf, poll) {
+            match read {
                 Ok(Some(0)) => return,
                 Err(e) if e.kind() != std::io::ErrorKind::Interrupted => return,
                 _ => {}
