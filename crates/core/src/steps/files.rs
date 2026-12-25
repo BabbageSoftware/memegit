@@ -2605,6 +2605,7 @@ mod tests {
         let step = timeline.get(number).expect("the step is kept");
         let ctx = PlanCtx {
             repo: writer.repo(),
+            git: &writer.git_status(),
             spec: &step.spec,
             title: &step.title,
             before: &step.before,

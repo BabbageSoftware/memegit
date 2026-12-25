@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use crate::read::status::{OpKind, in_progress};
+use crate::read::status::{GitStatus, OpKind, in_progress};
 use crate::steps::record::{HeadRecord, Record, unsupported};
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::steps::{
@@ -145,6 +145,9 @@ pub(crate) struct Planned {
 /// What a planner gets: the step to undo, as recorded.
 pub(crate) struct PlanCtx<'a> {
     pub repo: &'a Repo,
+    /// How a check that reads the status runs `git status` when it may not read
+    /// in-process: the writer's Git and environment, as the status panel's read.
+    pub git: &'a GitStatus,
     pub spec: &'a StepSpec,
     pub title: &'a str,
     pub before: &'a Record,
@@ -417,6 +420,7 @@ struct Targeted {
     before: Arc<Record>,
     after: Arc<Record>,
     remaining: Option<Arc<Remaining>>,
+    git: GitStatus,
 }
 
 impl Targeted {
@@ -430,6 +434,7 @@ impl Targeted {
     fn ctx<'a>(&'a self, repo: &'a Repo) -> PlanCtx<'a> {
         PlanCtx {
             repo,
+            git: &self.git,
             spec: &self.spec,
             title: &self.title,
             before: &self.before,
@@ -769,6 +774,7 @@ impl RepoWriter {
             before: step.before.clone(),
             after: step.after.clone(),
             remaining: step.remaining.clone(),
+            git: self.git_status(),
         })
     }
 
@@ -1255,6 +1261,10 @@ mod tests {
                 uncaptured: Vec::new(),
                 commit_message: None,
             })),
+            git: GitStatus {
+                git: crate::platform::locate_git().unwrap(),
+                env: crate::write::EnvSource::fixed(std::collections::HashMap::new()),
+            },
         };
         assert!(generic_checks(&repo, &t).is_ok());
 

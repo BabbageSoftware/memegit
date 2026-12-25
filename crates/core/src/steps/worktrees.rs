@@ -12,6 +12,7 @@ use std::sync::Arc;
 use gix::ObjectId;
 
 use crate::Repo;
+use crate::read::status::GitStatus;
 use crate::read::worktrees;
 use crate::steps::engine::{PlanCtx, Planned, Refusal};
 use crate::steps::refs::{
@@ -59,10 +60,10 @@ fn worktree_as_left(path: String, branch: Option<String>, head: ObjectId) -> Sha
 }
 
 /// The worktree at `path` has no uncommitted changes.
-fn worktree_clean(path: String) -> Shared {
+fn worktree_clean(path: String, git: GitStatus) -> Shared {
     Arc::new(move |_: &Repo| {
         let other = Repo::open(Path::new(&path)).map_err(failed)?;
-        let status = current_status(&other)?;
+        let status = current_status(&other, &git)?;
         if status.staged.is_empty() && status.unstaged.is_empty() && status.conflicted.is_empty() {
             return Ok(());
         }
@@ -129,7 +130,7 @@ pub(super) fn undo_add(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusa
     let checks = all(vec![
         ref_at(full.clone(), ctx.after.refs.value(&full)),
         worktree_as_left(folder.clone(), Some(branch.clone()), *head),
-        worktree_clean(folder.clone()),
+        worktree_clean(folder.clone(), ctx.git.clone()),
     ]);
     let mut actions = vec![action(git(&["worktree", "remove", "--", folder]), checks)];
     // Ignored files are not refused by `git worktree remove`: they go with the folder.

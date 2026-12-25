@@ -17,7 +17,7 @@ use std::sync::Arc;
 use gix::ObjectId;
 use gix::bstr::{BStr, ByteSlice};
 
-use crate::read::status::{in_process_status, status_with_git};
+use crate::read::status::GitStatus;
 use crate::read::{lossy, read_error};
 use crate::steps::engine::{
     Action, ActionRun, Check, Late, PlanCtx, Planned, Reads, Refusal, cut_list,
@@ -1130,7 +1130,7 @@ fn fast_forwarded(repo: &Repo, was: ObjectId, made: ObjectId) -> bool {
 
 /// The tracked paths a stash holds are as the step left them (no staged or unstaged
 /// change now), and its untracked paths are absent on disk.
-fn stash_paths_as_left(made: ObjectId) -> Shared {
+fn stash_paths_as_left(made: ObjectId, git: GitStatus) -> Shared {
     Arc::new(move |repo: &Repo| {
         let gix = repo.gix_for_read().map_err(failed)?;
         let commit = gix.find_commit(made).map_err(unreadable)?;
@@ -1156,7 +1156,7 @@ fn stash_paths_as_left(made: ObjectId) -> Shared {
             None => BTreeSet::new(),
         };
 
-        let status = current_status(repo)?;
+        let status = current_status(repo, &git)?;
         let touched = |path: &str| {
             status
                 .staged
@@ -1215,18 +1215,14 @@ fn changed_paths(
         .collect())
 }
 
-/// The status as memegit reads it: in-process, or through `git status` when the
-/// repository configures a filter driver.
+/// The status as memegit reads it, by the status panel's own read: in-process, or
+/// through `git status` when the repository configures a filter driver, run with `git`:
+/// the writer's Git and environment.
 pub(super) fn current_status(
     repo: &Repo,
+    git: &GitStatus,
 ) -> std::result::Result<crate::read::status::Status, Refusal> {
-    match in_process_status(repo).map_err(failed)? {
-        Some(status) => Ok(status),
-        None => {
-            let git = crate::platform::locate_git().map_err(failed)?;
-            status_with_git(repo, &git).map_err(failed)
-        }
-    }
+    crate::read::status::status(repo, git).map_err(failed)
 }
 
 // ----- actions that Task 5's planners share -----
@@ -1956,7 +1952,7 @@ fn undo_stash(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     let check = all(vec![
         stash_at(Some(made)),
         stash_data(made),
-        stash_paths_as_left(made),
+        stash_paths_as_left(made, ctx.git.clone()),
     ]);
     let run = git(&["stash", "pop", "--index", "stash@{0}"]);
     Ok(planned(
@@ -1997,6 +1993,7 @@ mod tests {
     use std::sync::Arc;
 
     use crate::oplog::OpLog;
+    use crate::read::status::GitStatus;
     use crate::steps::UndoTarget;
     use crate::write::remote_ops::PullMode;
     use crate::write::{CancelToken, EnvSource, GitRunner, OpOutcome, RepoWriter};
@@ -2088,8 +2085,95 @@ mod tests {
         let repo = Repo::open(&dir).unwrap();
         let opened = || crate::repo::HANDLES_OPENED.with(|n| n.get());
         let before = opened();
-        let status = super::current_status(&repo).ok().unwrap();
+        let status = super::current_status(&repo, &plain_git_status())
+            .ok()
+            .unwrap();
         assert_eq!(status.unstaged.len(), 1);
         assert_eq!(opened() - before, 1);
+    }
+
+    /// The runner's Git, with no environment but the isolation variables.
+    fn plain_git_status() -> GitStatus {
+        let env: std::collections::HashMap<String, String> = [
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        GitStatus {
+            git: platform::locate_git().unwrap(),
+            env: EnvSource::fixed(env),
+        }
+    }
+
+    /// OD-1: the undo checks' status runs `git status` as the status panel's read does:
+    /// the runner's Git with the runner's environment. A clean filter found only on the
+    /// runner's `PATH` reads the file as clean in both.
+    #[test]
+    fn the_undo_checks_status_runs_git_as_the_status_panel_does() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let (dir, bin) = (root.join("repo"), root.join("bin"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        // A clean filter only the runner's PATH holds: it stores text upper-cased.
+        let filter = bin.join("memegit-test-upper");
+        std::fs::write(&filter, "#!/bin/sh\nexec tr a-z A-Z\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&filter, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let mut env: std::collections::HashMap<String, String> = [
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("HOME", root.to_str().unwrap()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        env.insert("PATH".into(), path.clone());
+        let with_filter = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .env_clear()
+                .envs(env.iter())
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        with_filter(&["init", "-q", "-b", "main"]);
+        with_filter(&["config", "filter.upper.clean", "memegit-test-upper"]);
+        std::fs::write(dir.join(".gitattributes"), "*.txt filter=upper\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "hello\n").unwrap();
+        with_filter(&["add", "."]);
+        with_filter(&["commit", "-q", "-m", "base"]);
+        // The file's times no longer match the index: `git status` must clean it again.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("a.txt"))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+
+        let repo = Repo::open(&dir).unwrap();
+        let git = GitStatus {
+            git: platform::locate_git().unwrap(),
+            env: EnvSource::fixed(env.clone()),
+        };
+        let panel = crate::read::status::status(&repo, &git).unwrap();
+        assert!(panel.unstaged.is_empty(), "the panel reads {panel:?}");
+        let check = super::current_status(&repo, &git).ok().unwrap();
+        assert_eq!(check, panel);
     }
 }
