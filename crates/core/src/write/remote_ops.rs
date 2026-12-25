@@ -1034,21 +1034,8 @@ impl RepoWriter {
         };
         self.step(spec, async |turn| {
             let remotes = remote_names(turn, &CancelToken::new()).await?;
-            if !remotes.iter().any(|r| r == name) {
-                return Err(refused(if may_hold_a_secret(name) {
-                    "There is no remote with that name.".into()
-                } else {
-                    format!("There is no remote named {name:?}.")
-                }));
-            }
-            // Configured, but Git could read the name as an option.
-            if name.starts_with('-') {
-                return Err(refused(if may_hold_a_secret(name) {
-                    "That remote cannot be used: its name starts with \"-\".".into()
-                } else {
-                    format!("The remote {name:?} cannot be used: its name starts with \"-\".")
-                }));
-            }
+            // Listed byte for byte, and not read by Git as an option.
+            crate::write::remote_manage::refuse_unconfigured(&remotes, name)?;
             // Configured by hand (Git refuses to add it), but read as this repository.
             if !is_usable_remote(name) {
                 return Err(refused(
