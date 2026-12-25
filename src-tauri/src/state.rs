@@ -1247,11 +1247,16 @@ impl AppState {
             email: repo.user_email(),
         };
         let priority = self.priority_of(repo);
+        // Each input is copied only where a second owner needs it: the e-mail for the
+        // walk and for the graph (the progress reports keep `inputs`); the priority list
+        // goes to the walk whole, and is copied only for the tests that read it back.
+        #[cfg(test)]
+        let kept = priority.clone();
         let options = GraphOptions {
             limit: inputs.limit,
             scope,
             email: inputs.email.clone(),
-            priority: priority.clone(),
+            priority,
         };
         let (limit, email) = (inputs.limit, inputs.email.clone());
         let listener = self.graph_listener.clone();
@@ -1273,7 +1278,7 @@ impl AppState {
             scope,
             email,
             #[cfg(test)]
-            priority,
+            priority: kept,
         })
     }
 
