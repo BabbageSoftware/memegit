@@ -1,6 +1,11 @@
 //! What GitHub sign-in needs from macOS: the Keychain (the token), the browser (GitHub's
-//! one device page), the pasteboard (the code to enter there), `/usr/bin/ssh-keygen` (the
+//! device page, and the pages on GitHub the core builds, each checked by
+//! `is_github_page`), the pasteboard (the code to enter there), `/usr/bin/ssh-keygen` (the
 //! app's key pair), file modes and today's date.
+//!
+//! Tests never reach the real browser or pasteboard: `open_in_browser` and `copy_text`
+//! have twins compiled into tests that run nothing. The Keychain is reached only through
+//! `KeychainStore`, which tests replace with `MemoryStore`.
 
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
@@ -14,6 +19,8 @@ const SSH_KEYGEN: &str = "/usr/bin/ssh-keygen";
 
 /// The Keychain item's service and account.
 const KEYCHAIN_SERVICE: &str = "com.memegit.app.github";
+/// The Keychain item's account: a fixed name, not the person's login (the login is kept
+/// inside the item's value, with the token).
 const KEYCHAIN_ACCOUNT: &str = "github.com";
 
 /// `errSecItemNotFound`.
@@ -222,6 +229,8 @@ pub fn is_github_page(address: &str) -> bool {
 /// The sign-in in the login Keychain: one generic password item of memegit's.
 pub struct KeychainStore;
 
+/// The error shown when the Keychain refuses `what` ("read", "write to", "delete from").
+/// It carries no text of the Keychain's and nothing of the item's value.
 fn keychain_error(what: &str) -> CoreError {
     // The Keychain's own message is not shown: it says nothing the person can act on.
     CoreError::new(ErrorKind::Io, format!("Could not {what} the Keychain."))

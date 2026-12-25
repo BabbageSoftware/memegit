@@ -1,5 +1,8 @@
 //! Unix specifics: locating Git, starting children in their own session, and
-//! ending a child together with everything it started.
+//! ending a child together with everything it started. Also the terminal's descriptors,
+//! the credential-prompt socket (a folder only this user can enter, a socket of mode
+//! 0600, and a peer accepted only when it runs as this user), private files and folders,
+//! and the system's random bytes.
 
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -126,6 +129,8 @@ pub(super) fn terminate_group(pid: u32) {
     signal_group(pid, libc::SIGTERM);
 }
 
+/// Sends `signal` to the group led by `pid`; a group already gone is no error. Callers
+/// send it only while the leader is unreaped, so the id is still that group's.
 fn signal_group(pid: u32, signal: libc::c_int) {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
         return;
@@ -177,6 +182,7 @@ fn all_pids() -> Vec<libc::pid_t> {
     super::macos::all_pids()
 }
 
+/// Every process id in the system, read from `/proc`; not compiled on macOS.
 #[cfg(not(target_os = "macos"))]
 fn all_pids() -> Vec<libc::pid_t> {
     std::fs::read_dir("/proc")
@@ -406,6 +412,8 @@ pub(super) fn at_exit(hook: extern "C" fn()) {
     unsafe { libc::atexit(hook) };
 }
 
+/// Makes the calling process the leader of a new session and process group. Run in a
+/// child between `fork` and `exec`, so it may only make async-signal-safe calls.
 fn new_session() -> io::Result<()> {
     // SAFETY: plain system call, run in the child between fork and exec.
     if unsafe { libc::setsid() } == -1 {
@@ -416,6 +424,7 @@ fn new_session() -> io::Result<()> {
 
 /// The prompt transport: a Unix domain socket.
 pub(super) type Listener = std::os::unix::net::UnixListener;
+/// One connection on the prompt socket.
 pub(super) type Stream = std::os::unix::net::UnixStream;
 
 /// The longest socket path the kernel accepts, in bytes, not counting the final NUL
@@ -480,6 +489,8 @@ pub(super) fn listen(path: &Path) -> io::Result<Listener> {
     Ok(listener)
 }
 
+/// Connects to the socket at `path`: the hub at shutdown, to wake its own accept loop, and
+/// tests acting as the helper.
 pub(super) fn connect(path: &Path) -> io::Result<Stream> {
     Stream::connect(path)
 }
@@ -492,6 +503,8 @@ pub(super) fn peer_is_same_user(stream: &Stream) -> bool {
     peer_uid(stream.as_raw_fd()) == Some(me)
 }
 
+/// The user id of the process at the other end of socket `fd` (`SO_PEERCRED`); `None`
+/// when the system does not say.
 #[cfg(target_os = "linux")]
 fn peer_uid(fd: libc::c_int) -> Option<libc::uid_t> {
     // SAFETY: `ucred` is plain data; getsockopt writes at most `len` bytes into it.
@@ -509,6 +522,8 @@ fn peer_uid(fd: libc::c_int) -> Option<libc::uid_t> {
     (rc == 0).then_some(cred.uid)
 }
 
+/// The user id of the process at the other end of socket `fd` (`getpeereid`); `None`
+/// when the system does not say.
 #[cfg(not(target_os = "linux"))]
 fn peer_uid(fd: libc::c_int) -> Option<libc::uid_t> {
     let (mut uid, mut gid) = (0, 0);

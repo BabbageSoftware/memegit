@@ -1,5 +1,7 @@
-//! macOS specifics: the kernel's record of when this process was created, and the list
-//! of every process.
+//! macOS specifics: the kernel's record of when this process was created, the list of
+//! every process, opening a file without following a link anywhere in its path, whether
+//! this process may write a file, and copying a file's extended attributes and access
+//! control list.
 
 use std::time::{Duration, SystemTime};
 
