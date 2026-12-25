@@ -34,87 +34,38 @@ type Props = {
 /**
  * An address split around its user part, read as the core reads it (`user_part` in
  * `crates/core/src/write/remote_address.rs`; both test suites pin the table in
- * `crates/core/tests/fixtures/remote_addresses.json`). Where two readings disagree, the one
- * that hides more wins. After `scheme://`: if the authority (up to the first `/`, `?` or `#`)
- * holds an `@`, the user part ends at the last `@` before the first `/` (or the end): the
- * authority's last (a password may hold `@`), or one past a `?` or `#` in a password, which
- * hides more. Otherwise, if a
- * `:` stands before the first `/` (or the end) and before the address's last `@`, and it is
- * neither a port (the authority's last `:`, followed by 1 to 5 digits that end it) nor inside a
- * leading IPv6 literal, everything up to the address's last `@` is a user part whose password
- * holds `/`, `?` or `#` (`unsure`: it is dropped whole). So an `@` in a query
- * (`https://host?q=u:p@x`) may take the host with it: an accepted limit. Without `scheme://`
- * (the scp-like `user@host:path`), the user part ends at the last `@` before the first `/`;
- * otherwise, with a `:` before the first `/` and the last `@` followed by `host:`, it runs to
- * that `@` (`unsure`). `info` is null when there is no user part.
+ * `crates/core/tests/fixtures/remote_addresses.json`). The authority is not parsed. An
+ * address that begins with `/`, `./`, `../` or `~` (a local path), or that has no `@`, has no
+ * user part (`info` null). Otherwise the user part runs from just after a scheme at the very
+ * start (`scheme://`), or from the start, up to the LAST `@`. It is a sign-in name (`name`)
+ * only when it is a plain name (`[A-Za-z0-9._-]+`) and the scheme is not HTTP(S) or FTP(S),
+ * where a token is often written as the user name; any other user part is dropped whole.
  */
-function splitUserInfo(address: string): { head: string; info: string | null; tail: string; unsure: boolean } {
-  const scheme = /^\s*[A-Za-z][A-Za-z0-9+.-]*:\/\//.exec(address);
-  const start = scheme ? scheme[0].length : address.length - address.trimStart().length;
-  const part = scheme ? userPart(address.slice(start)) : scpUserPart(address.slice(start));
-  if (part === null) return { head: address, info: null, tail: "", unsure: false };
-  const at = start + part.at;
-  return { head: address.slice(0, start), info: address.slice(start, at), tail: address.slice(at + 1), unsure: part.whole };
+function splitUserInfo(address: string): { head: string; info: string | null; tail: string; name: boolean } {
+  const at = address.lastIndexOf("@");
+  if (at < 0 || /^(\/|\.\/|\.\.\/|~)/.test(address)) return { head: address, info: null, tail: "", name: false };
+  const head = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.exec(address)?.[0] ?? "";
+  const info = address.slice(head.length, at);
+  const name = /^[A-Za-z0-9._-]+$/.test(info) && !/^(https?|ftps?):\/\/$/i.test(head);
+  return { head, info, tail: address.slice(at + 1), name };
 }
 
-/** 1 to 5 digits and nothing else. */
-const port = (text: string) => /^\d{1,5}$/.test(text);
-
-/** Where the user part of `rest` (an address after its `scheme://`) ends: see `splitUserInfo`. */
-function userPart(rest: string): { at: number; whole: boolean } | null {
-  const stop = rest.search(/[/?#]/);
-  const authority = rest.slice(0, stop < 0 ? rest.length : stop);
-  const slash = rest.indexOf("/");
-  const end = slash < 0 ? rest.length : slash;
-  // An `@` past a `?` or `#` but before the first `/` hides more: it ends the part.
-  if (authority.includes("@")) return { at: rest.lastIndexOf("@", end - 1), whole: false };
-  const lastAt = rest.lastIndexOf("@");
-  if (lastAt < 0) return null;
-  const region = Math.min(end, lastAt);
-  const lastColon = authority.lastIndexOf(":");
-  const portColon = lastColon >= 0 && port(authority.slice(lastColon + 1)) ? lastColon : -1;
-  // A leading IPv6 literal (with or without a port): its `:`s are not a password's.
-  const ipv6End = /^\[[0-9A-Fa-f:.]*\](?::\d{1,5})?$/.test(authority) ? authority.indexOf("]") : -1;
-  for (let c = rest.indexOf(":"); c >= 0 && c < region; c = rest.indexOf(":", c + 1)) {
-    if (c !== portColon && c > ipv6End) return { at: lastAt, whole: true };
-  }
-  return null;
-}
-
-/** Where the user part of `user@host:path` address `address` ends: see `splitUserInfo`. */
-function scpUserPart(address: string): { at: number; whole: boolean } | null {
-  const slash = address.indexOf("/");
-  const head = address.slice(0, slash < 0 ? address.length : slash);
-  const at = head.lastIndexOf("@");
-  if (at >= 0) return { at, whole: false };
-  const lastAt = address.lastIndexOf("@");
-  if (lastAt < 0 || !head.includes(":")) return null;
-  const host = address.slice(lastAt + 1);
-  const colon = host.indexOf(":");
-  const hostSlash = host.indexOf("/");
-  return colon >= 0 && (hostSlash < 0 || colon < hostSlash) ? { at: lastAt, whole: true } : null;
-}
-
-/** What the address carries before the `@` of an `http(s)://` authority, if anything. */
+/** What the address carries before the last `@` of an `http(s)://` address, if anything. */
 export function userInfoShape(address: string): "none" | "user" | "password" {
-  if (!/^\s*https?:\/\//i.test(address)) return "none";
+  if (!/^https?:\/\//i.test(address)) return "none";
   const { info } = splitUserInfo(address);
   if (info === null) return "none";
   return info.includes(":") ? "password" : "user";
 }
 
 /**
- * `address` with the password of its user part (everything after the first `:` of
- * `user:password@`) taken out, the user name and the rest kept, so a retry never shows
- * or holds it. A user part read only by the reading that hides more (`unsure`), and in the
- * scp-like form a user part with a `:` (where Git might read it as the host), is dropped whole.
+ * `address` with its user part taken out whole, the scheme and everything after the last `@`
+ * kept, so a retry never shows or holds a password or a token: a sign-in name and a local path
+ * are kept as typed.
  */
 export function withoutPassword(address: string): string {
-  const { head, info, tail, unsure } = splitUserInfo(address);
-  if (info === null || !info.includes(":")) return address;
-  if (unsure || !head.includes("://")) return head + tail;
-  const user = info.slice(0, info.indexOf(":"));
-  return user === "" ? head + tail : `${head}${user}@${tail}`;
+  const { head, info, tail, name } = splitUserInfo(address);
+  return info === null || name ? address : head + tail;
 }
 
 /**
@@ -175,7 +126,7 @@ export function CloneDialog({ onClose, onCloned, initial, onRetry }: Props) {
     e.preventDefault();
     if (url === "" || dest === null) return;
     onClose();
-    startClone(url, dest, onRetry && retryWith(onRetry, { address: withoutPassword(address), dest }), onCloned);
+    startClone(url, dest, onRetry && retryWith(onRetry, { address: withoutPassword(url), dest }), onCloned);
   }
 
   return (

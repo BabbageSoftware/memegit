@@ -244,31 +244,40 @@ fn scrub(text: &str, secrets: &[String]) -> String {
     strip_url_credentials(&out)
 }
 
-/// Takes out the user-info part (read as a remote's address is read:
-/// [`crate::write::remote_address::user_part`]), the query and the fragment of every URL
-/// in `text`. A URL runs from its `scheme://` to a quote, `<`, `>` or whitespace other
-/// than a tab (a tab is taken as part of a password: Git's own output separates with
-/// spaces and line breaks).
+/// Takes the user part, the query and the fragment out of every word of `text` that holds
+/// `://`. A word ends at a space, a line break, a quote, `<` or `>` (a tab does not end it:
+/// it is taken as part of a password; Git's own output separates with spaces and line
+/// breaks). In a word holding `://`, the user part is read as a remote's address is read
+/// ([`crate::write::remote_address::user_part`]) and dropped whole, a sign-in name too;
+/// then the query and fragment after the word's first `://` are dropped. A word without
+/// `://` (an email address, `user@host:path` in prose) is left as it is. Linear in `text`.
 fn strip_url_credentials(text: &str) -> String {
-    let url_end = |c: char| matches!(c, '"' | '\'' | '<' | '>') || (c.is_whitespace() && c != '\t');
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find("://") {
-        let authority_start = at + 3;
-        out.push_str(&rest[..authority_start]);
-        rest = &rest[authority_start..];
-        let url_len = rest.find(url_end).unwrap_or(rest.len());
-        if let Some((user_end, _)) = crate::write::remote_address::user_part(&rest[..url_len]) {
-            rest = &rest[user_end + 1..];
+    while !rest.is_empty() {
+        let word_len = rest
+            .find([' ', '\n', '\r', '"', '\'', '<', '>'])
+            .unwrap_or(rest.len());
+        let (word, after) = rest.split_at(word_len);
+        if word.contains("://") {
+            let word = match crate::write::remote_address::user_part(word) {
+                Some((scheme, at, _)) => format!("{}{}", &word[..scheme], &word[at + 1..]),
+                None => word.to_string(),
+            };
+            // The query and fragment, which can hold a token, go to the end of the word.
+            let start = word.find("://").map_or(word.len(), |i| i + 3);
+            let end = word[start..]
+                .find(['?', '#'])
+                .map_or(word.len(), |q| start + q);
+            out.push_str(&word[..end]);
+        } else {
+            out.push_str(word);
         }
-        // The query and fragment, which can hold a token, go to the end of the URL.
-        let url_len = rest.find(url_end).unwrap_or(rest.len());
-        if let Some(query) = rest[..url_len].find(['?', '#']) {
-            out.push_str(&rest[..query]);
-            rest = &rest[url_len..];
-        }
+        // The character that ended the word, as it was.
+        let sep_len = after.chars().next().map_or(0, char::len_utf8);
+        out.push_str(&after[..sep_len]);
+        rest = &after[sep_len..];
     }
-    out.push_str(rest);
     out
 }
 
@@ -346,7 +355,7 @@ mod tests {
             ),
             (
                 "'ssh://git@host/x' and https://h/p@q",
-                "'ssh://host/x' and https://h/p@q",
+                "'ssh://host/x' and https://q",
             ),
             ("git@github.com:o/r.git", "git@github.com:o/r.git"),
             ("no url here", "no url here"),
@@ -411,7 +420,7 @@ mod tests {
             "git@github.com:octo/app.git",
             "deploy@host.example:team/app.git",
             "/Users/me/src/a@b:c/app.git",
-            "file:///Users/me/src/a@b:c/app.git",
+            "file:///Users/me/src/app.git",
             "C:\\Users\\me\\a@b:c\\app.git",
             "C:/Users/me/a@b:c/app.git",
             "Merge pull request #12 from octo/fix\n\nCo-Authored-By: Ann <ann@example.com>",
@@ -419,8 +428,8 @@ mod tests {
             "fatal: repository 'https://github.com/octo/app.git' not found",
             "See https://github.com/octo/app.git. Then retry.",
             "see \"https://github.com/octo/app.git\" and <https://host/x>",
-            "https://[::1]:8443/x@y and https://[::1]/a@b",
-            "https://host/a@b:c and https://host:8443/x",
+            "https://[::1]:8443/x and https://host:8443/x",
+            "write to user@host or ssh://github.com/o/r.git",
             "one\ttab\tbetween words: a@b.c",
         ] {
             assert_eq!(strip_url_credentials(text), text);
@@ -450,6 +459,13 @@ mod tests {
             "https://u:TOKEN\tw@host/x",
             "u:TOKEN@host:path",
             "u:TOKEN/w@host:path",
+            "https://u:x@TOKEN//ys@host/x",
+            "https://u:12/TOKEN@host/x",
+            "ssh://u:12345?TOKEN@host/x",
+            "u:TOKEN@host:a://b",
+            "foo_bar://u:TOKEN@h/x",
+            "1https://u:TOKEN/w@h/x",
+            "https://TOKEN@github.com/o/r.git",
         ] {
             let token = "tok_9f8e7d6c";
             let address = shape.replace("TOKEN", token);
@@ -475,26 +491,77 @@ mod tests {
     }
 
     #[test]
-    fn a_generated_password_never_reaches_the_log() {
-        // Printable ASCII but the space and `"'<>`, which end an address in running text.
-        let mut printable = b"/?#@:/?#@:/?#@:".to_vec();
-        printable.extend((0x21u8..0x7f).filter(|c| !b"\"'<>".contains(c)));
-        let cases = crate::write::remote_address::tests::generated(&printable, 20_000);
-        assert!(cases.len() > 15_000);
-        for (address, pass) in cases {
-            let text = format!("fatal: unable to access '{address}': 403");
-            assert!(!strip_url_credentials(&text).contains(&pass), "{address}");
+    fn a_generated_user_part_never_reaches_the_log() {
+        use crate::write::remote_address::tests::{generated, printable, shows_dropped};
+        // Every printable character but those that end a word in running text: the space
+        // and `"'<>`.
+        let chars: Vec<u8> = printable()
+            .into_iter()
+            .filter(|c| !b" \"'<>".contains(c))
+            .collect();
+        let mut dropped = 0;
+        for g in generated(&chars, 20_000) {
+            let text = format!("fatal: unable to access '{}': 403", g.address);
+            let word = strip_url_credentials(&text)
+                .strip_prefix("fatal: unable to access '")
+                .and_then(|t| t.strip_suffix("': 403"))
+                .map(str::to_string)
+                .unwrap_or_else(|| panic!("{:?}", g.address));
+            assert_eq!(word, strip_url_credentials(&g.address), "{:?}", g.address);
+            if !g.address.contains("://") {
+                // A word without `://` is left as it is (an email address, `user@host`).
+                assert_eq!(word, g.address);
+                continue;
+            }
+            let local = ["/", "./", "../", "~"]
+                .iter()
+                .any(|p| g.address.starts_with(p));
+            // (a) the user part dropped whole (a sign-in name too), then the query and
+            // fragment after the first `://`.
+            let base = if local {
+                g.address.clone()
+            } else {
+                format!("{}{}", g.scheme, g.after)
+            };
+            let want = match base.find("://") {
+                Some(i) => {
+                    let rest = &base[i + 3..];
+                    format!(
+                        "{}{}",
+                        &base[..i + 3],
+                        &rest[..rest.find(['?', '#']).unwrap_or(rest.len())]
+                    )
+                }
+                None => base,
+            };
+            assert_eq!(word, want, "{:?}", g.address);
+            // (b) no 3 characters of the dropped part.
+            if !local {
+                assert!(
+                    !shows_dropped(&word, &g.user, &g.scheme, &g.after),
+                    "{:?}",
+                    g.address
+                );
+                dropped += 1;
+            }
         }
+        assert!(dropped > 10_000);
     }
 
     #[test]
-    fn a_long_password_is_stripped_in_linear_time() {
-        let pw: String = "a:?#/@".repeat(1_667).chars().take(10_000).collect();
-        let text = format!("x https://u:{pw}@host/x y");
+    fn a_long_word_is_stripped_in_linear_time() {
+        let user: String = "a:?#/@[".repeat(1_429).chars().take(10_000).collect();
+        let text = format!("x https://{user}@host/x y");
         let start = std::time::Instant::now();
         let out = strip_url_credentials(&text);
         assert!(start.elapsed() < std::time::Duration::from_millis(200));
-        assert!(!out.contains(&pw));
+        assert_eq!(out, "x https://host/x y");
+        // One word of 100,000 characters holding 25,000 `://`: linear, where reading each
+        // `://` to the end of the word was quadratic.
+        let text = format!("{}@h", "a://".repeat(25_000));
+        let start = std::time::Instant::now();
+        assert_eq!(strip_url_credentials(&text), "a://h");
+        assert!(start.elapsed() < std::time::Duration::from_millis(200));
     }
 
     #[test]

@@ -16,17 +16,16 @@ test.each(table.cases.map((c) => [JSON.stringify(c.address), c] as const))("%s, 
   if (c.pw !== undefined) expect(withoutPassword(c.address)).not.toContain(c.pw);
 });
 
-test("a password of 10,000 characters is read in linear time and never shown", () => {
-  // Not "@" first: see the generated test below.
-  for (const sep of ["", "?", "#", "/", ":", "x@"]) {
-    const pw = `${sep}${"a:?#/@".repeat(1_666)}`.slice(0, 10_000);
-    const address = `https://u:${pw}@host/x`;
+test("a user part of 10,000 characters is read in linear time and never shown", () => {
+  for (const sep of ["", "?", "#", "/", ":", "@", "["]) {
+    const user = `${sep}${"a:?#/@[".repeat(1_429)}`.slice(0, 10_000);
+    const address = `https://${user}@host/x`;
     const start = performance.now();
     const shown = withoutPassword(address);
     userInfoShape(address);
     // Generous: a quadratic scan of 10,000 characters takes far longer than this.
     expect(performance.now() - start).toBeLessThan(200);
-    expect(shown).not.toContain(pw);
+    expect(shown).toBe("https://host/x");
   }
 });
 
@@ -42,7 +41,14 @@ function generator(seed: number): () => number {
   };
 }
 
-test("for scheme://USER:PASS@HOST/PATH, PASS drawn from printable characters, PASS is never shown", () => {
+/** Every 3-character window of `text`. */
+function windows(text: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i + 3 <= text.length; i++) out.push(text.slice(i, i + 3));
+  return out;
+}
+
+test("for generated PREFIX@SUFFIX, with and without a scheme, nothing of the dropped part is shown", () => {
   const next = generator(20261225);
   const pick = (chars: string, min: number, max: number) => {
     const n = min + Math.floor(next() * (max - min + 1));
@@ -50,29 +56,36 @@ test("for scheme://USER:PASS@HOST/PATH, PASS drawn from printable characters, PA
     for (let i = 0; i < n; i++) out += chars[Math.floor(next() * chars.length)];
     return out;
   };
-  const alnum = "abcdefghijklmnopqrstuvwxyz0123456789";
-  // Printable ASCII, the space included; "/?#@:" weighted up.
-  let printable = "/?#@:/?#@:/?#@:";
+  // Every printable ASCII character, the space included; "@/?#:[]" weighted up, and some plain names.
+  let printable = "@/?#:[]@/?#:[]";
   for (let c = 0x20; c < 0x7f; c++) printable += String.fromCharCode(c);
-  let checked = 0;
+  const suffixChars = printable.replaceAll("@", "");
+  const plain = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-";
+  let dropped = 0;
   for (let i = 0; i < 20_000; i++) {
-    const scheme = ["https", "http", "ssh", "ftp", "git+ssh"][Math.floor(next() * 5)];
-    const user = pick(alnum, 1, 6);
-    const host = pick(alnum, 1, 8);
-    const path = pick(`${alnum}/.`, 0, 8);
-    const pass = pick(printable, 3, 12);
-    // The accepted limit: an all-digit password of at most five digits that ends the authority.
-    if (/^\d{1,5}([/?#]|$)/.test(pass)) continue;
-    // An "@" in PASS's authority part (before any "/", "?" or "#") with a "/" later in PASS:
-    // every reading, a URL parser's included, ends the user part at the last "@" before that
-    // "/", inside PASS; what follows it is read as the host and path and is shown, with the
-    // "@" after the user name (`https://u@S//ys@host/x` for PASS `x@S//ys` and user `u`).
-    if (/^[^/?#]*@/.test(pass) && pass.includes("/")) continue;
-    const rest = `${scheme}://${user}@${host}/${path} ${scheme}://${host}/${path}`;
-    if (rest.includes(pass)) continue;
-    const address = `${scheme}://${user}:${pass}@${host}/${path}`;
-    expect(withoutPassword(address), address).not.toContain(pass);
-    checked++;
+    const scheme = next() < 0.3 ? "" : `${["https", "http", "ssh", "ftp", "git+ssh", "file", "HTTPS"][Math.floor(next() * 7)]}://`;
+    const prefix = next() < 0.2 ? pick(plain, 1, 8) : pick(printable, 0, 14);
+    const suffix = pick(suffixChars, 0, 12);
+    const address = `${scheme}${prefix}@${suffix}`;
+    // The oracle, written from the rule and not from the code.
+    const schemePart = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.exec(address)?.[0] ?? "";
+    const at = address.lastIndexOf("@");
+    const user = address.slice(schemePart.length, at);
+    const after = address.slice(at + 1);
+    const local = /^(\/|\.\/|\.\.\/|~)/.test(address);
+    const keptName = /^[A-Za-z0-9._-]+$/.test(user) && !/^(https?|ftps?):\/\/$/i.test(schemePart);
+    const shown = withoutPassword(address);
+    if (local || keptName) {
+      expect(shown, address).toBe(address);
+      continue;
+    }
+    // (a) exactly the scheme part and what follows the last "@".
+    expect(shown, address).toBe(schemePart + after);
+    // (b) no 3 characters of the dropped part, unless they are in the scheme part or SUFFIX too,
+    // or made where the two meet.
+    const kept = new Set([...windows(schemePart), ...windows(after), ...windows(schemePart.slice(-2) + after.slice(0, 2))]);
+    for (const w of windows(user)) if (!kept.has(w)) expect(shown.includes(w), `${address}: ${w}`).toBe(false);
+    dropped++;
   }
-  expect(checked).toBeGreaterThan(15_000);
+  expect(dropped).toBeGreaterThan(10_000);
 });
