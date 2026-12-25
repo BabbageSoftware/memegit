@@ -214,6 +214,21 @@ test("rejected details show a failure line; selecting another commit shows that 
   expect(await screen.findByText("src/z.ts")).toBeTruthy();
 });
 
+test("a commit whose details failed, chosen again before another's came, says Loading while asked again", async () => {
+  commands.commitDetails.mockRejectedValueOnce({ kind: "Io", message: "no such commit", detail: null });
+  const { rerender } = render(<CommitDetails repoId={3} oid={A} onError={() => {}} />);
+  expect(await screen.findByText("Could not read this commit.")).toBeTruthy();
+  const forB = deferred<CommitDetails_Serialize>();
+  const again = deferred<CommitDetails_Serialize>();
+  commands.commitDetails.mockImplementationOnce(() => forB.promise).mockImplementationOnce(() => again.promise);
+  rerender(<CommitDetails repoId={3} oid={B} onError={() => {}} />);
+  rerender(<CommitDetails repoId={3} oid={A} onError={() => {}} />);
+  expect(screen.queryByText("Could not read this commit.")).toBeNull();
+  expect(screen.getByText("Loading commit…")).toBeTruthy();
+  await act(async () => again.resolve(details(A, "again", ["src/a.ts"])));
+  expect(screen.getByText("src/a.ts")).toBeTruthy();
+});
+
 test("a late rejection of an older request changes nothing on screen", async () => {
   const oldDetails = deferred<CommitDetails_Serialize>();
   const oldDiff = deferred<FileDiff_Serialize>();
