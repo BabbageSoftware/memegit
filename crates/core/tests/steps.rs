@@ -843,6 +843,7 @@ async fn undo_plan_with_no_step_says_nothing_to_undo() {
             refusal: Some("Nothing to undo in this repository.".into()),
             droppable: false,
             gives_up: Vec::new(),
+            gives_up_staging: false,
         }
     );
 }

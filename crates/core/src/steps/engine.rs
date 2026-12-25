@@ -651,6 +651,7 @@ impl RepoWriter {
             refusal: Some(sentence),
             droppable: false,
             gives_up: Vec::new(),
+            gives_up_staging: false,
         };
         let t = {
             let timeline = self.steps.timeline();
@@ -671,13 +672,13 @@ impl RepoWriter {
             return Ok(refusal(NOTHING.into()));
         };
         let repo = self.repo().clone();
-        let (t, prepared, gives_up) = blocking(move || {
+        let (t, prepared, gives_up, gives_up_staging) = blocking(move || {
             let prepared = prepare(&repo, &t);
-            let gives_up = match &prepared {
-                Err(Stop::Stuck(_)) => files::not_put_back(&t.ctx(&repo)),
-                _ => Vec::new(),
+            let (gives_up, staging) = match &prepared {
+                Err(Stop::Stuck(_)) => (files::not_put_back(&t.ctx(&repo)), staging_left(&t)),
+                _ => (Vec::new(), false),
             };
-            (t, prepared, gives_up)
+            (t, prepared, gives_up, staging)
         })
         .await?;
         let plan = |lines, commands, refusal, droppable| UndoPlan {
@@ -688,6 +689,7 @@ impl RepoWriter {
             refusal,
             droppable,
             gives_up: gives_up.clone(),
+            gives_up_staging,
         };
         Ok(match prepared {
             Ok(prepared) => plan(
@@ -1088,6 +1090,19 @@ fn retake(remaining: &Remaining) -> std::result::Result<Arc<Vec<Arc<Action>>>, S
     Ok(Arc::new(actions))
 }
 
+/// Whether a partly undone step still has a put-back of its saved staging area to run:
+/// what a drop gives up besides saved content.
+fn staging_left(t: &Targeted) -> bool {
+    t.remaining.as_ref().is_some_and(|remaining| {
+        remaining.actions.iter().any(|action| {
+            matches!(
+                action.late.as_ref().map(|late| late.reads),
+                Some(Reads::StagingArea)
+            )
+        })
+    })
+}
+
 /// The stuck sentence for `action`: what its guard could not look at.
 fn stuck_sentence(action: &Action) -> String {
     match action.late.as_ref().map(|late| late.reads) {
@@ -1299,6 +1314,8 @@ mod tests {
         let plan = writer.undo_plan().await.unwrap();
         assert_eq!(plan.refusal.as_deref(), Some(STUCK_STAGING));
         assert!(plan.droppable);
+        // Its put-back has not run: a drop gives up the saved staging area.
+        assert!(plan.gives_up_staging);
         assert_eq!(writer.undo_run(1).await.unwrap_err().message, STUCK_STAGING);
         assert_eq!(ran.load(Ordering::SeqCst), 0);
 
@@ -1360,6 +1377,45 @@ mod tests {
             writer.steps.timeline().get(1).unwrap().undo,
             UndoState::Undone
         );
+    }
+
+    /// A stuck step with no put-back left gives up no saved staging area.
+    #[tokio::test]
+    async fn a_stuck_step_with_no_put_back_left_gives_up_no_staging_area() {
+        use std::sync::atomic::AtomicBool;
+        let root = tempfile::tempdir().unwrap();
+        let writer = staged_once(&root).await;
+        stuck_at_one(&writer, Arc::new(AtomicBool::new(true)));
+        {
+            let mut timeline = writer.steps.timeline();
+            let step = timeline.get_mut(1).unwrap();
+            let remaining = step.remaining.take().unwrap();
+            let Some(Late { check, .. }) = remaining.actions[0].late.clone() else {
+                panic!("a late check");
+            };
+            let action = Action {
+                run: remaining.actions[0].run.clone(),
+                check: refusing(CoreError::new(
+                    ErrorKind::Io,
+                    "Could not look at the files.",
+                )),
+                guard: remaining.actions[0].guard.clone(),
+                late: Some(Late {
+                    reads: Reads::Files,
+                    check,
+                }),
+            };
+            step.remaining = Some(Arc::new(Remaining {
+                lines: Vec::new(),
+                actions: Arc::new(vec![Arc::new(action)]),
+                uncaptured: vec![0],
+                commit_message: None,
+            }));
+        }
+        let plan = writer.undo_plan().await.unwrap();
+        assert_eq!(plan.refusal.as_deref(), Some(STUCK_FILES));
+        assert!(plan.droppable);
+        assert!(!plan.gives_up_staging);
     }
 
     /// B21: a step whose checks still cannot be captured can be dropped: it can no longer

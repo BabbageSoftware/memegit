@@ -102,11 +102,17 @@ function pathsText(paths: string[]): string {
   return paths.length > PATHS_SHOWN ? `${named} and ${paths.length - PATHS_SHOWN} more` : named;
 }
 
-/** What dropping a stuck step gives up: the saved changes it has not put back, or nothing. */
-function dropBody(givesUp: string[]): string {
-  if (givesUp.length === 0) return "This step can then no longer be undone. Nothing in the repository changes.";
-  const files = givesUp.length === 1 ? "1 file" : `${givesUp.length} files`;
-  return `Dropping this step gives up the changes it had saved and not yet put back: ${files}.\n${pathsText(givesUp)}`;
+/** What dropping a stuck step gives up, as the core says: the saved changes it has not
+ * put back, the saved staging area it has not put back, or nothing. */
+function dropBody(givesUp: string[], staging: boolean): string {
+  const lines: string[] = [];
+  if (givesUp.length > 0) {
+    const files = givesUp.length === 1 ? "1 file" : `${givesUp.length} files`;
+    lines.push(`Dropping this step gives up the changes it had saved and not yet put back: ${files}.`, pathsText(givesUp));
+  }
+  if (staging) lines.push("It also gives up the staging area this step had saved: what was staged then cannot be put back.");
+  if (lines.length === 0) return "This step can then no longer be undone. Nothing in the repository changes.";
+  return lines.join("\n");
 }
 
 function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: () => void }) {
@@ -141,7 +147,7 @@ function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: ()
     if (stuck === null || running.current) return;
     running.current = true;
     const title = stepTitle(plan.title);
-    void confirm({ title: `Drop the step “${oneLine(title)}”?`, body: dropBody(plan.gives_up), action: "Drop step", danger: true }).then((yes) => {
+    void confirm({ title: `Drop the step “${oneLine(title)}”?`, body: dropBody(plan.gives_up, plan.gives_up_staging), action: "Drop step", danger: true }).then((yes) => {
       if (!yes) {
         running.current = false;
         return;

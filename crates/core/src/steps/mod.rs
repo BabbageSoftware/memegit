@@ -275,6 +275,9 @@ pub struct UndoPlan {
     /// For a droppable step: the paths whose saved content it has not put back yet, which
     /// a drop gives up.
     pub gives_up: Vec<String>,
+    /// For a droppable step: it still holds a saved staging area it has not put back,
+    /// which a drop gives up.
+    pub gives_up_staging: bool,
 }
 
 /// An undo that was done.

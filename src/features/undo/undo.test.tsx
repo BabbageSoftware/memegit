@@ -208,7 +208,7 @@ function confirmDrop() {
 }
 
 test("a stuck finish offers Drop step, which asks first, then drops it in the core through the write gate and closes", async () => {
-  commands.undoPlan.mockResolvedValue({ ...PLAN, title: "Finish undo: Discard 3 files", refusal: STUCK_FILES, droppable: true, gives_up: [] });
+  commands.undoPlan.mockResolvedValue({ ...PLAN, title: "Finish undo: Discard 3 files", refusal: STUCK_FILES, droppable: true, gives_up: [], gives_up_staging: false });
   const answer = deferred<null>();
   commands.undoDrop.mockReturnValue(answer.promise);
   render(<Harness activeId={1} />);
@@ -224,6 +224,7 @@ test("a stuck finish offers Drop step, which asks first, then drops it in the co
   const ask = screen.getByRole("alertdialog");
   expect(ask.textContent).toContain("Drop the step “Discard 3 files”?");
   expect(ask.textContent).toContain("This step can then no longer be undone. Nothing in the repository changes.");
+  expect(ask.textContent).not.toContain("It also gives up the staging area");
   expect(document.activeElement).toBe(within(ask).getByRole("button", { name: "Cancel" }));
   confirmDrop();
   await settle();
@@ -245,38 +246,56 @@ test("a stuck finish offers Drop step, which asks first, then drops it in the co
   expect(commands.undoRun).not.toHaveBeenCalled();
 });
 
-test("Drop step names the saved changes a drop gives up, cut as the dialog cuts paths; Cancel drops nothing", async () => {
-  const givesUp = ["a", "b", "c", "d", "e", "f", "g"];
-  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: STUCK_FILES, droppable: true, gives_up: givesUp });
+/** Opens Drop step's confirmation for a stuck plan that gives up `givesUp` and, when
+ * `staging`, the saved staging area; returns its text. */
+async function dropConfirmation(givesUp: string[], staging: boolean): Promise<string> {
+  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: STUCK_FILES, droppable: true, gives_up: givesUp, gives_up_staging: staging });
   render(<Harness activeId={1} />);
   cmdZ();
   await settle();
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Drop step" }));
   await settle();
-  const ask = screen.getByRole("alertdialog");
-  expect(ask.textContent).toContain("Dropping this step gives up the changes it had saved and not yet put back: 7 files.");
-  expect(ask.textContent).toContain("a, b, c, d, e and 2 more");
-  fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+  return screen.getByRole("alertdialog").textContent ?? "";
+}
+
+const FILES_LINE = "Dropping this step gives up the changes it had saved and not yet put back:";
+const STAGING_LINE = "It also gives up the staging area this step had saved: what was staged then cannot be put back.";
+const NOTHING_LINE = "This step can then no longer be undone. Nothing in the repository changes.";
+
+test("Drop step names the saved files a drop gives up, cut as the dialog cuts paths; Cancel drops nothing", async () => {
+  const text = await dropConfirmation(["a", "b", "c", "d", "e", "f", "g"], false);
+  expect(text).toContain(`${FILES_LINE} 7 files.`);
+  expect(text).toContain("a, b, c, d, e and 2 more");
+  expect(text).not.toContain(STAGING_LINE);
+  expect(text).not.toContain(NOTHING_LINE);
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
   await settle();
   expect(commands.undoDrop).not.toHaveBeenCalled();
   expect(screen.getByRole("dialog")).toBeTruthy();
+});
 
-  // One file.
-  cleanup();
-  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: STUCK_FILES, droppable: true, gives_up: ["a.txt"] });
-  render(<Harness activeId={1} />);
-  cmdZ();
+test("Drop step names the saved staging area alone when no files are given up", async () => {
+  const text = await dropConfirmation([], true);
+  expect(text).toContain(STAGING_LINE);
+  expect(text).not.toContain(FILES_LINE);
+  expect(text).not.toContain(NOTHING_LINE);
+  fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
   await settle();
-  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Drop step" }));
-  await settle();
-  expect(screen.getByRole("alertdialog").textContent).toContain("Dropping this step gives up the changes it had saved and not yet put back: 1 file.");
+  expect(commands.undoDrop).not.toHaveBeenCalled();
+});
+
+test("Drop step names both the saved files and the saved staging area", async () => {
+  const text = await dropConfirmation(["a.txt"], true);
+  expect(text).toContain(`${FILES_LINE} 1 file.`);
+  expect(text).toContain(STAGING_LINE);
+  expect(text).not.toContain(NOTHING_LINE);
   fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
   await settle();
   expect(commands.undoDrop).not.toHaveBeenCalled();
 });
 
 test("a refusal that is not stuck offers no Drop step; a failed drop is reported", async () => {
-  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: "The staging area changed after this step.", droppable: false, gives_up: [] });
+  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: "The staging area changed after this step.", droppable: false, gives_up: [], gives_up_staging: false });
   render(<Harness activeId={1} />);
   cmdZ();
   await settle();
@@ -284,7 +303,7 @@ test("a refusal that is not stuck offers no Drop step; a failed drop is reported
   fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
   await settle();
 
-  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: "Stuck.", droppable: true, gives_up: [] });
+  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: "Stuck.", droppable: true, gives_up: [], gives_up_staging: false });
   commands.undoDrop.mockRejectedValue({ kind: "GitFailed", message: "Nothing was dropped: this step's undo is not stuck.", detail: null });
   cmdZ();
   await settle();
@@ -298,7 +317,7 @@ test("a refusal that is not stuck offers no Drop step; a failed drop is reported
 });
 
 test("Drop step waits its turn at the write gate: refused while another write runs", async () => {
-  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: STUCK_FILES, droppable: true, gives_up: [] });
+  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: STUCK_FILES, droppable: true, gives_up: [], gives_up_staging: false });
   const other = deferred<null>();
   void runWrite(1, "Pushing main", () => other.promise);
   try {

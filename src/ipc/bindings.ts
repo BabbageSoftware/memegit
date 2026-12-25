@@ -4015,6 +4015,11 @@ export type UndoPlan_Deserialize = {
 	 *  a drop gives up.
 	 */
 	gives_up: string[],
+	/**
+	 *  For a droppable step: it still holds a saved staging area it has not put back,
+	 *  which a drop gives up.
+	 */
+	gives_up_staging: boolean,
 };
 
 /**  What undoing the step Cmd+Z means would do, or why it cannot be done. */
@@ -4036,6 +4041,11 @@ export type UndoPlan_Serialize = {
 	 *  a drop gives up.
 	 */
 	gives_up: string[],
+	/**
+	 *  For a droppable step: it still holds a saved staging area it has not put back,
+	 *  which a drop gives up.
+	 */
+	gives_up_staging: boolean,
 };
 
 /**  Where a step stands. */
