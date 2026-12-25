@@ -844,6 +844,9 @@ async fn undo_plan_with_no_step_says_nothing_to_undo() {
             lines: vec![],
             commands: vec![],
             refusal: Some("Nothing to undo in this repository.".into()),
+            droppable: false,
+            gives_up: Vec::new(),
+            gives_up_staging: false,
         }
     );
 }
@@ -855,14 +858,11 @@ async fn undo_run_refuses_a_step_that_is_not_the_target() {
     writer.stage(&paths(&["a.txt"])).await.unwrap();
     let err = writer.undo_run(2).await.unwrap_err();
     assert_eq!(err.message, "The newest step changed. Press ⌘Z again.");
+    // The refused undo changed nothing, so it files no step (B92).
     let list = writer.steps();
-    assert_eq!(list.steps[0].kind, StepKind::Undo);
-    assert_eq!(list.steps[0].number, 2);
-    assert_eq!(
-        list.steps[0].undo,
-        UndoState::Cannot(CannotUndo::UndoOfUndo)
-    );
-    assert_eq!(list.steps[1].undo, UndoState::CanBeUndone);
+    assert_eq!(list.steps.len(), 1);
+    assert_eq!(list.steps[0].number, 1);
+    assert_eq!(list.steps[0].undo, UndoState::CanBeUndone);
     assert!(matches!(list.target, UndoTarget::Step { number: 1, .. }));
 }
 
@@ -890,12 +890,16 @@ async fn the_listener_hears_every_change() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_failed_before_record_refuses_a_discard_and_changes_nothing() {
+async fn a_failed_before_record_refuses_a_promised_discard_and_changes_nothing() {
     let repo = changed();
     let memegit = Repo::open(repo.path()).unwrap().git_dir().join("memegit");
     std::fs::create_dir_all(&memegit).unwrap();
     std::fs::write(memegit.join("undo"), b"in the way").unwrap();
     let (writer, _) = repo.writer();
+    let request = memegit_core::steps::CoverRequest::Discard {
+        paths: paths(&["a.txt"]),
+    };
+    assert!(writer.undo_cover(request).await.unwrap().undoable);
     let before = repo.state();
     let err = writer.discard(&paths(&["a.txt"])).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::Io);

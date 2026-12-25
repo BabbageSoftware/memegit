@@ -11,6 +11,7 @@ use crate::steps::record::{self, Before, Record, records_run, refuses_without_re
 use crate::steps::scope::{self, MainRule, StepScope};
 use crate::steps::spec::{self, StepArgs, StepSpec, main_keys};
 use crate::steps::{ANOTHER_PROGRAM, CannotUndo, Step, StepKind, UndoState, files, refs};
+use crate::write::history_ops::op_name;
 use crate::write::runner::epoch_ms;
 use crate::write::{CancelToken, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, Result};
@@ -131,7 +132,7 @@ impl RepoWriter {
     /// a look inside the turn whether there is a step at all.
     pub(crate) async fn run_step<T>(
         &self,
-        spec: StepSpec,
+        mut spec: StepSpec,
         turn: WriteTurn<'_>,
         body: impl AsyncFnOnce(&WriteTurn<'_>) -> Result<T>,
     ) -> Result<T> {
@@ -157,8 +158,13 @@ impl RepoWriter {
                 }
                 _ => None,
             };
-            let undone = match &spec.args {
-                StepArgs::Undo { step, .. } => timeline.get(*step).map(|s| s.title.clone()),
+            // Whether an undo finishes its step is read here, in the turn.
+            let undone = match &mut spec.args {
+                StepArgs::Undo { step, finish } => {
+                    let undone = timeline.get(*step);
+                    *finish = undone.is_some_and(|s| s.undo == UndoState::PartlyUndone);
+                    undone.map(|s| s.title.clone())
+                }
                 _ => None,
             };
             (closed_outside, join, timeline.next_number(), undone)
@@ -168,28 +174,19 @@ impl RepoWriter {
         }
 
         let record_clock = Instant::now();
+        // What a confirmation was promised holds for the write it was given for only.
+        let promised = self.steps.store.redeem(&spec);
         let (store, kept, at) = (self.steps.store.clone(), spec.clone(), repo.clone());
-        let before = blocking(move || record::before(&kept, number, &at, &store)).await?;
+        // A recorder that panicked is a recording that failed.
+        let before = blocking(move || record::before(&kept, number, &at, &store, promised))
+            .await
+            .unwrap_or_else(|e| Before::failed(e, op_at_start));
         let mut record_cost = record_clock.elapsed();
-        // What a confirmation was promised held for this write only.
-        self.steps.store.promise(None);
-        if let Some(cause) = &before.failed
-            && refuses_without_record(spec.kind)
-        {
+        if let Some(refusal) = refusal(spec.kind, promised, &before) {
             if closed_outside {
                 self.steps.notify();
             }
-            let detail = match &cause.detail {
-                Some(detail) => format!("{}\n{detail}", cause.message),
-                None => cause.message.clone(),
-            };
-            // The cause, as a second sentence, names the file the copy could not read.
-            return Err(CoreError {
-                kind: ErrorKind::Io,
-                message: format!("{NO_RECORD} {}", cause.message),
-                detail: Some(detail),
-                log_entry: None,
-            });
+            return Err(refusal);
         }
 
         let title = spec::title(
@@ -205,6 +202,15 @@ impl RepoWriter {
         let scope = Arc::new(StepScope::new(number, rule));
         let result = scope::with(scope.clone(), body(&turn)).await;
         let ok = result.is_ok();
+        // An undo that changed nothing takes no place in the timeline.
+        if spec.kind == StepKind::Undo && !ok && scope.unchanged() {
+            self.steps.timeline().skip(number);
+            drop(turn);
+            if closed_outside {
+                self.steps.notify();
+            }
+            return result;
+        }
 
         let Before {
             record: before_record,
@@ -222,13 +228,17 @@ impl RepoWriter {
             repo.clone(),
             before_record.clone(),
         );
+        // The body ran: a recorder that panicked must not hide its result.
         let (after, after_failed) =
-            blocking(move || record::after(&kept, number, records, &held, &at, &store)).await?;
+            blocking(move || record::after(&kept, number, records, &held, &at, &store))
+                .await
+                .unwrap_or_else(|_| self.after_failed(&before_record));
         record_cost += record_clock.elapsed();
         self.steps.set_last_cost(record_cost);
 
         let undo = first_state(
             spec.kind,
+            &spec.args,
             ok,
             scope.main().is_some(),
             Recorders {
@@ -254,11 +264,13 @@ impl RepoWriter {
                 match open {
                     Some((open, open_spec, open_before)) => {
                         let (store, at) = (self.steps.store.clone(), repo.clone());
+                        let held = open_before.clone();
                         Some(
                             blocking(move || {
-                                record::after(&open_spec, open, true, &open_before, &at, &store)
+                                record::after(&open_spec, open, true, &held, &at, &store)
                             })
-                            .await?,
+                            .await
+                            .unwrap_or_else(|_| self.after_failed(&open_before)),
                         )
                     }
                     None => None,
@@ -270,6 +282,8 @@ impl RepoWriter {
         // The flag is kept whatever the state (`Timeline::holds_gc` asks for an undoable
         // step); the log line says so only once the step can be undone.
         let logs_gc = holds_gc && undo == UndoState::CanBeUndone;
+        // A step filed as not undoable never uses its index copies.
+        let keeps_copies = !matches!(undo, UndoState::Cannot(_));
         let ended = match (before_record.in_progress, after.in_progress) {
             (Some(kind), None) => Some(kind),
             _ => None,
@@ -317,6 +331,9 @@ impl RepoWriter {
         for gone in dropped {
             self.steps.store.remove_step(gone);
         }
+        if !keeps_copies {
+            self.steps.store.remove_step(number);
+        }
         if logs_gc {
             scope::with(scope, turn.log_line(GC_HELD, Some(0), "", false)).await;
         }
@@ -336,7 +353,6 @@ impl RepoWriter {
         body: impl AsyncFnOnce(&WriteTurn<'_>) -> Result<T>,
         clock: Instant,
     ) -> Result<T> {
-        self.steps.store.promise(None);
         let scope = Arc::new(StepScope::joined(join.number));
         let result = scope::with(scope.clone(), body(&turn)).await;
         let ok = result.is_ok();
@@ -347,8 +363,12 @@ impl RepoWriter {
             spec,
             before,
         } = join;
+        let held = before.clone();
+        // The body ran: a recorder that panicked must not hide its result.
         let (after, after_failed) =
-            blocking(move || record::after(&spec, number, true, &before, &repo, &store)).await?;
+            blocking(move || record::after(&spec, number, true, &held, &repo, &store))
+                .await
+                .unwrap_or_else(|_| self.after_failed(&before));
         let logs_gc = {
             let mut timeline = self.steps.timeline();
             let ended = after.in_progress.is_none();
@@ -387,6 +407,53 @@ impl RepoWriter {
     }
 }
 
+/// Why a write is refused before it runs, if it is: what undo needs could not be kept
+/// for a kind whose confirmation may have promised undo (a discard only when it did: its
+/// confirmation otherwise said it cannot be undone), or a promised write would not be
+/// undoable after all (an operation stopped, or undo became unsupported, after the
+/// confirmation).
+fn refusal(kind: StepKind, promised: bool, before: &Before) -> Option<CoreError> {
+    if let Some(cause) = &before.failed {
+        if !refuses_without_record(kind) || (kind == StepKind::Discard && !promised) {
+            return None;
+        }
+        let detail = match &cause.detail {
+            Some(detail) => format!("{}\n{detail}", cause.message),
+            None => cause.message.clone(),
+        };
+        // The cause, as a second sentence, names the file the copy could not read.
+        return Some(CoreError {
+            kind: ErrorKind::Io,
+            message: format!("{NO_RECORD} {}", cause.message),
+            detail: Some(detail),
+            log_entry: None,
+        });
+    }
+    if !promised {
+        return None;
+    }
+    let why = match (before.record.in_progress, before.unsupported) {
+        (Some(op), _) => format!("A {} is in progress.", op_name(op)),
+        (None, true) => "Undo is not supported in this repository.".to_string(),
+        (None, false) => return None,
+    };
+    Some(CoreError {
+        kind: ErrorKind::Io,
+        message: format!("{NO_RECORD} {why}"),
+        detail: None,
+        log_entry: None,
+    })
+}
+
+impl RepoWriter {
+    /// What an after-record that panicked stands as: HEAD as before, the operation in
+    /// progress now, and failed.
+    fn after_failed(&self, before: &Record) -> (Record, bool) {
+        let now = in_progress(self.repo().git_dir());
+        (Record::generic(before.head.clone(), now), true)
+    }
+}
+
 /// What the recorders said about a step.
 struct Recorders {
     /// The kind's recorders said the step will not be undoable.
@@ -403,6 +470,7 @@ struct Recorders {
 /// `ran_main`: the step logged a command of its own kind's (see `main_keys`).
 fn first_state(
     kind: StepKind,
+    spec_args: &StepArgs,
     ok: bool,
     ran_main: bool,
     before: Recorders,
@@ -410,6 +478,10 @@ fn first_state(
     after: &Record,
 ) -> UndoState {
     let cannot = UndoState::Cannot;
+    // A pull request's head fetched into `pr/N` made or moved that branch.
+    if kind == StepKind::Fetch && ok && matches!(spec_args, StepArgs::PullHead { .. }) {
+        return cannot(CannotUndo::FetchedPullRequest);
+    }
     match kind {
         StepKind::Push | StepKind::DeleteRemoteBranch if ok => {
             return cannot(CannotUndo::LeftThisMachine);
@@ -501,6 +573,35 @@ mod tests {
             .unwrap();
         assert!(out.status.success(), "git {args:?}");
         String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    }
+
+    /// B96: a recorder that panics after the body ran does not hide the body's result: the
+    /// write happened, so its answer is returned, and the step cannot be undone.
+    #[tokio::test]
+    async fn a_recorder_panic_after_the_write_keeps_the_writes_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
+        let runner = GitRunner::new(
+            platform::locate_git().unwrap(),
+            EnvSource::fixed(env),
+            Arc::new(OpLog::new(|_| {})),
+            None,
+            None,
+        );
+        let writer = RepoWriter::new(Repo::open(&dir).unwrap(), Arc::new(runner), 1);
+        writer.steps.store.panic_after_for_tests();
+        writer.stage(&["a.txt".into()]).await.unwrap();
+        assert_eq!(git(&dir, &["diff", "--cached", "--name-only"]), "a.txt");
+        let timeline = writer.steps.timeline();
+        assert_eq!(
+            timeline.get(1).unwrap().undo,
+            UndoState::Cannot(CannotUndo::NotSupported)
+        );
     }
 
     #[tokio::test]

@@ -444,6 +444,12 @@ pub(crate) async fn fork<P: Pace + Send + 'static>(
     repos_write::check_new_remote(&repo, name)?;
     let op = state.op_begin(op_id)?;
     let pace = pace(op.cancel_token().clone());
+    // A fork is public: a Cancel that came before the request sends nothing.
+    const NOT_FORKED: &str = "Cancelled. Nothing was forked.";
+    let cancel = op.cancel_token().clone();
+    if cancel.is_cancelled() {
+        return Err(CoreError::new(ErrorKind::Cancelled, NOT_FORKED));
+    }
 
     let log = Logged::start(
         state,
@@ -453,13 +459,20 @@ pub(crate) async fn fork<P: Pace + Send + 'static>(
     let asked = {
         let (github, source) = (github.clone(), source.clone());
         blocking(move || {
-            noted(&github, |e, t| {
-                let fork = repos_write::fork(e, t, &source)?;
-                let waited = repos_write::wait_for(e, t, &fork, &pace)?;
-                Ok((fork, waited))
+            // Looked at again on the request's own thread, just before it goes.
+            (!cancel.is_cancelled()).then(|| {
+                noted(&github, |e, t| {
+                    let fork = repos_write::fork(e, t, &source)?;
+                    let waited = repos_write::wait_for(e, t, &fork, &pace)?;
+                    Ok((fork, waited))
+                })
             })
         })
         .await?
+    };
+    let Some(asked) = asked else {
+        log.end(None, NOT_FORKED);
+        return Err(CoreError::new(ErrorKind::Cancelled, NOT_FORKED));
     };
     let fork = match asked {
         Ok((fork, Waited::Ready)) => fork,
@@ -1608,6 +1621,34 @@ mod tests {
         let a = app(&repos, Account::None, &server.base);
         assert!(fork_in(&a, "origin", "octo-me", None).is_err());
         assert!(server.seen().is_empty());
+    }
+
+    /// B20: a fork is public. Cancel pressed right after Fork started, before the request
+    /// went, asks GitHub for nothing.
+    #[test]
+    fn a_fork_cancelled_before_its_request_asks_nothing() {
+        let server = TestServer::start(vec![fork_answer()]);
+        let repos = Repos::new();
+        with_github_origin(&repos);
+        let a = app(&repos, Account::Signed, &server.base);
+        let err = rt()
+            .block_on(fork(&a.state, a.id, "origin", "octo-me", OP, |cancel| {
+                // The operation is registered: Cancel reaches it from here on.
+                a.state.op_cancel(OP);
+                virtual_pace(None)(cancel)
+            }))
+            .unwrap_err();
+        assert_eq!(
+            (err.kind, err.message.as_str()),
+            (ErrorKind::Cancelled, "Cancelled. Nothing was forked.")
+        );
+        assert!(server.seen().is_empty());
+        assert_eq!(
+            repos.remotes(&repos.work).lines().count(),
+            2,
+            "origin alone"
+        );
+        assert_eq!(a.state.running_ops(), 0);
     }
 
     #[test]

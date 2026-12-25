@@ -72,6 +72,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::steps::steps_list,
             commands::steps::undo_plan,
             commands::steps::undo_run,
+            commands::steps::undo_drop,
             commands::steps::undo_cover,
             commands::history::branch_create,
             commands::history::branch_switch,
@@ -317,6 +318,8 @@ pub fn run() {
                     state.end_all_terminals();
                     // A connect still polling GitHub stops with the app.
                     state.end_github_connect();
+                    // The active tab, which a tab click does not write at once.
+                    state.save_at_exit();
                 }
                 if let Some(prompts) = app.try_state::<Option<prompts::PromptService>>()
                     && let Some(service) = prompts.inner()

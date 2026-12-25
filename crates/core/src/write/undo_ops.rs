@@ -4,7 +4,7 @@
 use crate::Result;
 use crate::steps::engine;
 use crate::steps::spec::{StepArgs, StepSpec};
-use crate::steps::{StepKind, UndoDone, UndoState};
+use crate::steps::{StepKind, UndoDone};
 use crate::write::RepoWriter;
 
 impl RepoWriter {
@@ -12,14 +12,13 @@ impl RepoWriter {
     /// when it is partly undone). Every check runs again inside the turn; when any fails,
     /// nothing changes and the error says what moved.
     pub async fn undo_run(&self, step: u32) -> Result<UndoDone> {
-        let finish = self
-            .steps
-            .timeline()
-            .get(step)
-            .is_some_and(|s| s.undo == UndoState::PartlyUndone);
+        // Whether it finishes a partly undone step is read inside the turn.
         let spec = StepSpec {
             kind: StepKind::Undo,
-            args: StepArgs::Undo { step, finish },
+            args: StepArgs::Undo {
+                step,
+                finish: false,
+            },
         };
         self.step(spec, async |turn| engine::run(self, turn, step).await)
             .await

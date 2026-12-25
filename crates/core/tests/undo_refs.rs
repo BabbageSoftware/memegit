@@ -1495,3 +1495,105 @@ async fn a_refused_add_remote_changes_nothing_and_cannot_be_undone() {
     undo_newest(&writer).await.unwrap();
     assert_eq!(repo.git(&["remote"]), "");
 }
+
+/// B155: an earlier upstream that is not text, or that holds a password, is not kept, and
+/// the upstream step says so in the upstream's words, not the remote's.
+#[tokio::test(flavor = "current_thread")]
+async fn an_earlier_upstream_not_kept_is_said_in_the_upstreams_words() {
+    let origin = TestRepo::new_bare();
+    let seed = TestRepo::clone_from(&origin);
+    seed.write("a.txt", b"base\n");
+    seed.commit("base");
+    seed.git(&["push", "-q", "origin", "main"]);
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["branch", "feat", "main"]);
+    let (writer, _) = local.writer();
+
+    local.git(&[
+        "config",
+        "branch.feat.remote",
+        "https://someone:made-up@example.invalid/r.git",
+    ]);
+    local.git(&["config", "branch.feat.merge", "refs/heads/main"]);
+    writer.set_upstream("feat", "origin", "main").await.unwrap();
+    assert_eq!(
+        newest(&writer).undo,
+        UndoState::Cannot(CannotUndo::UpstreamNotKept)
+    );
+
+    local.git(&["config", "--unset-all", "branch.feat.remote"]);
+    local.git(&["config", "--unset-all", "branch.feat.merge"]);
+    let config = local.path().join(".git/config");
+    let mut bytes = std::fs::read(&config).unwrap();
+    bytes.extend_from_slice(b"[branch \"feat\"]\n\tremote = origin\n\tmerge = refs/heads/\xff\n");
+    std::fs::write(&config, bytes).unwrap();
+    writer.unset_upstream("feat").await.unwrap();
+    assert_eq!(
+        newest(&writer).undo,
+        UndoState::Cannot(CannotUndo::UpstreamNotKept)
+    );
+}
+
+/// B40: a commit with a skewed time (years in the past) on top of the step's commit does
+/// not hide that the step's commit is on the upstream.
+#[tokio::test(flavor = "current_thread")]
+async fn commit_undo_refuses_when_a_skewed_commit_on_the_upstream_holds_it() {
+    let remote = remote_with_commit();
+    let repo = TestRepo::clone_from(&remote);
+    repo.write("b.txt", b"b\n");
+    repo.git(&["add", "b.txt"]);
+    let (writer, _) = repo.writer();
+    writer.commit("b", false).await.unwrap();
+    let made = repo.git(&["rev-parse", "HEAD"]);
+    repo.commit_at("skewed", 631_152_000);
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["reset", "-q", "--keep", &made]);
+    assert_refused(&repo, &writer, "This is already on origin/main.").await;
+}
+
+/// B199: an upstream whose remote is outside the name rule (Git accepts `we@ird`) is not
+/// looked up: the already-published check is skipped and quotes nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn an_upstream_outside_the_rule_is_neither_checked_nor_quoted() {
+    let repo = based();
+    repo.write("b.txt", b"b\n");
+    repo.git(&["add", "b.txt"]);
+    let (writer, _) = repo.writer();
+    writer.commit("b", false).await.unwrap();
+    let made = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["config", "branch.main.remote", "we@ird"]);
+    repo.git(&["config", "branch.main.merge", "refs/heads/main"]);
+    repo.git(&["update-ref", "refs/remotes/we@ird/main", &made]);
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None, "{plan:?}");
+    undo_newest(&writer).await.unwrap();
+    assert_undone(&writer, 1);
+}
+
+/// B175: a fast-forward pull made no commit, so a later change of upstream to one that
+/// holds the pulled commit does not make its undo refuse as published.
+#[tokio::test(flavor = "current_thread")]
+async fn a_fast_forward_pull_is_not_refused_after_its_upstream_changed() {
+    let never = CancelToken::new();
+    let remote = remote_with_commit();
+    let repo = TestRepo::clone_from(&remote);
+    let theirs = TestRepo::clone_from(&remote);
+    theirs.write("b.txt", b"theirs\n");
+    theirs.commit("theirs");
+    theirs.git(&["push", "-q", "origin", "main", "main:other"]);
+    let main = repo.git(&["rev-parse", "main"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer
+            .pull(None, PullMode::FfIfPossible, ignore(), &never)
+            .await
+            .unwrap(),
+        OpOutcome::Done
+    );
+    repo.git(&["fetch", "-q", "origin"]);
+    repo.git(&["branch", "-q", "--set-upstream-to", "origin/other"]);
+
+    assert_eq!(writer.undo_plan().await.unwrap().refusal, None);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.git(&["rev-parse", "main"]), main);
+}

@@ -318,8 +318,10 @@ fn length(graph: &Graph) -> GraphLength {
 }
 
 /// Makes `scope` the scope of tab `id`'s graph: a new graph, one generation later, unless
-/// `scope` is the one last asked for. Answers with the graph now in place, before any of
-/// its rows are known; its progress follows as `GraphProgress` events.
+/// `scope` is the one last asked for and `user.email` is as the graph has it (read again
+/// for Mine, and when the graph has none). Mine without an e-mail changes nothing. Answers
+/// with the graph now in place, before any of its rows are known; its progress follows as
+/// `GraphProgress` events.
 #[tauri::command]
 pub async fn graph_set_scope(
     state: State<'_, AppState>,

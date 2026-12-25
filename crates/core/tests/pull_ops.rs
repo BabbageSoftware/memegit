@@ -46,7 +46,8 @@ async fn a_forks_head_is_fetched_as_pr_n_from_the_number_only() {
         (step.kind, step.title.as_str()),
         (StepKind::Fetch, "Fetch #7")
     );
-    assert_eq!(step.undo, UndoState::Cannot(CannotUndo::NothingToUndo));
+    // B156: it made pr/7, so it does not say it changed nothing.
+    assert_eq!(step.undo, UndoState::Cannot(CannotUndo::FetchedPullRequest));
     let logged = oplog.list().last().unwrap().command.clone();
     assert!(
         logged.ends_with("fetch --progress -- origin refs/pull/7/head:refs/heads/pr/7"),

@@ -23,6 +23,15 @@ use crate::settings::{self, Settings, Theme};
 /// How many recent repositories the settings remember.
 const RECENT_LIMIT: usize = 10;
 
+/// Said when a session change could not be saved; the next change tries again.
+const SETTINGS_UNSAVED: &str = "Your open tabs and recent repositories could not be saved. \
+                                memegit keeps them for this run and tries again the next time \
+                                a tab opens or closes or a setting changes.";
+
+/// Said once when the settings file is there and cannot be read.
+const SETTINGS_UNREADABLE: &str = "Settings could not be read, so this run uses the defaults \
+                                   and saves nothing. Your settings file is unchanged.";
+
 /// The interface's handle for an open repository. Issued on open; never reused.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct RepoId(pub u32);
@@ -48,9 +57,10 @@ pub struct SessionState {
     /// Saved tab paths that exist and are no longer repositories: their tabs were
     /// removed, and they left the recent list. Only in the first answer of a run.
     pub dropped: Vec<String>,
-    /// What happened to saved tabs at launch, one sentence each, worded by cause: a tab
-    /// removed (see `dropped`), or one kept as a gone tab because its folder could not be
-    /// reached (a volume not mounted, say). Only in the first answer of a run.
+    /// Sentences to tell once: what happened to saved tabs at launch, one each (a tab kept
+    /// as a gone tab because its folder could not be reached, a volume not mounted, say;
+    /// a removed tab is told only through `dropped`), and that the settings could not be
+    /// read or saved.
     pub notices: Vec<String>,
     /// Grows by one with every answer, in the order the session reached the state it
     /// describes: an answer with a lower `seq` than one already applied is older.
@@ -90,6 +100,9 @@ struct Graphs {
     /// Tabs whose first graph (generation 0) is starting, and whether it has already
     /// completed.
     starting: HashMap<RepoId, bool>,
+    /// Tabs in `starting` whose references changed meanwhile: the graph is replaced once
+    /// it is in place.
+    refs_starting: HashSet<RepoId>,
 }
 
 impl Graphs {
@@ -199,6 +212,19 @@ pub struct AppState {
     /// Where `settings.json` lives; `None` in measurement mode, which never reads
     /// or writes it.
     config_dir: Option<PathBuf>,
+    /// Where the settings are saved: `config_dir`, unless the file could not be read at
+    /// launch (then nothing is saved over it in this run).
+    settings_dir: Option<PathBuf>,
+    /// Sentences for the next session answer, each said once. Lock order: taken alone.
+    notices: Mutex<Vec<String>>,
+    /// Counts the session changes, raised under the session lock as each is put in place:
+    /// a graph sync reads it without that lock to see that its copy of the tabs is current.
+    tabs_changes: std::sync::atomic::AtomicU64,
+    /// The merges' step records, queued per repository.
+    pub(crate) merge_records: crate::commands::pull_panel::RecordQueues,
+    /// Held across a theme's save and its application to the window, so themes reach
+    /// the window in the order they were saved. Lock order: taken first, before `session`.
+    theme_order: Mutex<()>,
     git: Result<GitLocation>,
     session: Mutex<Session>,
     /// Starts the file watcher for a newly opened tab; unset in tests, which watch nothing.
@@ -232,6 +258,14 @@ pub struct AppState {
     /// with no lock held, given the repository and the graph's generation.
     #[cfg(test)]
     before_install: OnceLock<Box<dyn Fn(RepoId, u32) + Send + Sync>>,
+    /// Tests only: runs in a session restore after it read the tabs' HEADs and before it
+    /// applies them, with no lock held.
+    #[cfg(test)]
+    before_heads_apply: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Tests only: runs in a sync of the graphs after it copied the tabs and before it takes
+    /// the graphs lock, with no lock held.
+    #[cfg(test)]
+    before_graph_sync: OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// The cancel token of each running operation (a clone, fetch, pull or push, or any
     /// write given an `op_id`), by its `op_id`.
     /// Lock order: taken alone, never while another `AppState` lock is held, and no
@@ -451,9 +485,21 @@ struct Session {
     tabs: Vec<(RepoId, Tab)>,
     active: usize,
     next_id: u32,
+    /// The saved tabs have been reopened (the first restore of the run ran).
     restored: bool,
+    /// The tabs saved at launch, and the index of the active one: until they are
+    /// restored, every save keeps them, ahead of any tab opened meanwhile.
+    saved: (Vec<String>, usize),
+    /// `settings` holds a change not written yet (the active tab, or a save that failed):
+    /// the next save writes it, or [`AppState::save_at_exit`].
+    unsaved: bool,
     /// The last HEAD read of each tab, kept so a gone tab still shows it.
     heads: HashMap<RepoId, HeadState>,
+    /// The HEAD reads restores began, counted: each restore's number is its ticket.
+    head_reads: u32,
+    /// The ticket of the read each tab's HEAD in `heads` came from: a restore applies a
+    /// HEAD only from a read begun after it, so an older read never replaces a newer one.
+    head_tickets: HashMap<RepoId, u32>,
     /// The `seq` of the last session answer.
     answers: u32,
 }
@@ -502,9 +548,22 @@ enum Saved {
 
 impl AppState {
     /// Loads the settings from `config_dir`. `git` is the result of locating Git at launch.
+    /// Settings that cannot be read (other than missing) leave the file alone: this run
+    /// uses the defaults, saves nothing, and says so once.
     pub fn new(config_dir: PathBuf, git: Result<GitLocation>) -> Self {
-        let settings = settings::load(&config_dir);
-        Self::with(Some(config_dir), settings, git)
+        match settings::read(&config_dir) {
+            Ok(settings) => Self::with(Some(config_dir), settings, git),
+            Err(_) => {
+                let mut state = Self::with(Some(config_dir), Settings::default(), git);
+                state.settings_dir = None;
+                state
+                    .notices
+                    .get_mut()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(SETTINGS_UNREADABLE.into());
+                state
+            }
+        }
     }
 
     /// For measurement mode: default settings, nothing restored, nothing saved, so
@@ -515,15 +574,24 @@ impl AppState {
 
     fn with(config_dir: Option<PathBuf>, settings: Settings, git: Result<GitLocation>) -> Self {
         Self {
+            settings_dir: config_dir.clone(),
             config_dir,
+            notices: Mutex::new(Vec::new()),
+            tabs_changes: std::sync::atomic::AtomicU64::new(0),
+            merge_records: Default::default(),
+            theme_order: Mutex::new(()),
             git,
             session: Mutex::new(Session {
+                saved: (settings.open_tabs.clone(), settings.active_tab),
                 settings,
                 tabs: Vec::new(),
                 active: 0,
                 next_id: 1,
                 restored: false,
+                unsaved: false,
                 heads: HashMap::new(),
+                head_reads: 0,
+                head_tickets: HashMap::new(),
                 answers: 0,
             }),
             start_watch: OnceLock::new(),
@@ -548,6 +616,10 @@ impl AppState {
             session_listener: OnceLock::new(),
             #[cfg(test)]
             before_install: OnceLock::new(),
+            #[cfg(test)]
+            before_heads_apply: OnceLock::new(),
+            #[cfg(test)]
+            before_graph_sync: OnceLock::new(),
         }
     }
 
@@ -991,10 +1063,23 @@ impl AppState {
     ///
     /// "Last asked for" is the tab's scope, not the current graph's: while a graph for
     /// one scope starts, asking for the scope before it starts another, which wins.
+    ///
+    /// `user.email` is read again when Mine is asked for, and when the graph in place has
+    /// none (set since, perhaps, as the tip asked): a new one replaces the graph even in
+    /// the same scope. Mine is never built without one: asked then, nothing changes.
     pub fn set_graph_scope(&self, id: RepoId, scope: GraphScope) -> Result<Arc<Graph>> {
+        let current = self.graph(id)?;
+        let email = match scope == GraphScope::Mine || current.email.is_none() {
+            true => Some(self.repo(id)?.user_email()),
+            false => None,
+        };
+        if scope == GraphScope::Mine && email == Some(None) {
+            return Ok(current);
+        }
         let mut graphs = self.lock_graphs();
         let slot = graphs.slots.get_mut(&id).ok_or_else(closed)?;
-        if slot.scope != scope {
+        let email_moved = email.is_some_and(|email| email != slot.graph.email);
+        if slot.scope != scope || email_moved {
             slot.scope = scope;
             // This graph reads the references as they are now: nothing is left to refresh.
             slot.refresh = Refresh::default();
@@ -1018,15 +1103,23 @@ impl AppState {
     /// for an earlier change is still walking, in which case one more replacement follows
     /// when it completes ([`AppState::graph_completed`]). A burst of changes therefore
     /// starts at most two graphs.
+    /// A change while the tab's first graph starts is kept for when it is put in place.
     pub fn refs_changed(&self, id: RepoId) {
-        self.replace_graph_if(id, |slot| {
-            if slot.refresh.in_flight {
-                slot.refresh.queued = true;
-                return None;
-            }
-            slot.refresh.in_flight = true;
-            Some(slot.exact())
-        });
+        let mut graphs = self.lock_graphs();
+        if graphs.starting.contains_key(&id) {
+            graphs.refs_starting.insert(id);
+            return;
+        }
+        let Some(slot) = graphs.slots.get_mut(&id) else {
+            return;
+        };
+        if slot.refresh.in_flight {
+            slot.refresh.queued = true;
+            return;
+        }
+        slot.refresh.in_flight = true;
+        let exact = slot.exact();
+        self.start_replacement(graphs, id, exact);
     }
 
     /// Graph progress, as every graph reports it: a completed graph goes to
@@ -1170,9 +1263,23 @@ impl AppState {
     /// Starts a graph for every tab that has none and drops the graphs of closed tabs.
     /// Stores start with no lock held.
     fn sync_graphs(&self) {
-        let tabs = self.lock().tabs.clone();
-        let (closed, missing): (Vec<GraphSlot>, Vec<(RepoId, Repo)>) = {
+        let (closed, missing): (Vec<GraphSlot>, Vec<(RepoId, Repo)>) = loop {
+            // The tabs are copied first, so the graphs lock never waits for the session
+            // (which a save to disk can hold); a change of the tabs between the copy and the
+            // graphs lock is seen by its count, and the copy taken again.
+            let (tabs, seen) = {
+                let session = self.lock();
+                let seen = self.tabs_changes.load(std::sync::atomic::Ordering::SeqCst);
+                (session.tabs.clone(), seen)
+            };
+            #[cfg(test)]
+            if let Some(hook) = self.before_graph_sync.get() {
+                hook();
+            }
             let mut graphs = self.lock_graphs();
+            if self.tabs_changes.load(std::sync::atomic::Ordering::SeqCst) != seen {
+                continue;
+            }
             let open: Vec<RepoId> = tabs.iter().map(|(id, _)| *id).collect();
             let shut: Vec<RepoId> = graphs
                 .slots
@@ -1194,7 +1301,7 @@ impl AppState {
             for (id, _) in &missing {
                 graphs.starting.insert(*id, false);
             }
-            (closed, missing)
+            break (closed, missing);
         };
         drop(closed);
         for (id, repo) in missing {
@@ -1206,6 +1313,7 @@ impl AppState {
             }
             let mut graphs = self.lock_graphs();
             let completed = graphs.starting.remove(&id).unwrap_or(false);
+            let refs_changed = graphs.refs_starting.remove(&id);
             // The tab may have closed meanwhile.
             let open = self.lock().tabs.iter().any(|(tab, _)| *tab == id);
             if !open {
@@ -1215,6 +1323,14 @@ impl AppState {
             // The limit changed while it started: it is replaced at once.
             let outdated = graph.limit != self.graph_commit_limit();
             let mut slot = GraphSlot::new(graph);
+            if refs_changed {
+                // As a change that came while a replacement walked: replaced when it
+                // completes (at once if it already has).
+                slot.refresh = Refresh {
+                    in_flight: true,
+                    queued: true,
+                };
+            }
             let next = if completed { slot.completed(id) } else { None };
             let next = next.or_else(|| outdated.then(|| slot.exact()));
             graphs.slots.insert(id, slot);
@@ -1261,6 +1377,12 @@ impl AppState {
     /// folder disappeared and is back): that tab is replaced in its place by a new one.
     pub fn open(&self, path: &Path) -> Result<RepoInfo> {
         let repo = Repo::open(path)?;
+        // A ticket as a restore's read has: an older read never replaces a newer HEAD.
+        let ticket = {
+            let mut session = self.lock();
+            session.head_reads += 1;
+            session.head_reads
+        };
         let head = repo.head()?;
         let mut replaced = None;
         let info = self.change(|s| {
@@ -1291,7 +1413,10 @@ impl AppState {
             s.settings.recent.insert(0, workdir);
             s.settings.recent.truncate(RECENT_LIMIT);
             let id = s.tabs[index].0;
-            s.heads.insert(id, head);
+            if s.head_tickets.get(&id).is_none_or(|t| *t < ticket) {
+                s.heads.insert(id, head);
+                s.head_tickets.insert(id, ticket);
+            }
             Ok(tab_info(id, &s.tabs[index].1, s.heads.get(&id).cloned()))
         })?;
         if let Some(old) = replaced {
@@ -1372,10 +1497,7 @@ impl AppState {
             }
             let mut next = session.settings.clone();
             next.graph_commit_limit = limit;
-            if let Some(dir) = &self.config_dir {
-                settings::save(dir, &next, true)?;
-            }
-            session.settings = next;
+            self.keep_settings(&mut session, next)?;
         }
         let open: Vec<RepoId> = self.lock_graphs().slots.keys().copied().collect();
         for id in open {
@@ -1410,10 +1532,7 @@ impl AppState {
         }
         let mut next = session.settings.clone();
         next.merge_fast_forward = on;
-        if let Some(dir) = &self.config_dir {
-            settings::save(dir, &next, true)?;
-        }
-        session.settings = next;
+        self.keep_settings(&mut session, next)?;
         Ok(())
     }
 
@@ -1431,10 +1550,7 @@ impl AppState {
         }
         let mut next = session.settings.clone();
         next.pull_mode = mode;
-        if let Some(dir) = &self.config_dir {
-            settings::save(dir, &next, true)?;
-        }
-        session.settings = next;
+        self.keep_settings(&mut session, next)?;
         Ok(())
     }
 
@@ -1454,10 +1570,7 @@ impl AppState {
         }
         let mut next = session.settings.clone();
         next.auto_fetch_seconds = seconds;
-        if let Some(dir) = &self.config_dir {
-            settings::save(dir, &next, true)?;
-        }
-        session.settings = next;
+        self.keep_settings(&mut session, next)?;
         Ok(seconds)
     }
 
@@ -1551,10 +1664,7 @@ impl AppState {
             } else {
                 settings.priority_branches.insert(key.clone(), list);
             }
-            if let Some(dir) = &self.config_dir {
-                settings::save(dir, &settings, true)?;
-            }
-            session.settings = settings;
+            self.keep_settings(&mut session, settings)?;
             session
                 .tabs
                 .iter()
@@ -1579,16 +1689,24 @@ impl AppState {
     /// Saves `theme` in the settings. Touches nothing else: in particular, tabs saved
     /// and not yet restored are still restored.
     pub fn set_theme(&self, theme: Theme) -> Result<()> {
-        let mut session = self.lock();
-        if session.settings.theme == theme {
-            return Ok(());
+        self.set_theme_applied(theme, |_| {})
+    }
+
+    /// [`AppState::set_theme`], then `apply` (the window's appearance) with the theme
+    /// saved, when it changed; the next theme is saved only after that, so the window
+    /// takes them in the order they were saved. `apply` runs with no session lock held.
+    pub fn set_theme_applied(&self, theme: Theme, apply: impl FnOnce(Theme)) -> Result<()> {
+        let _order = lock(&self.theme_order);
+        {
+            let mut session = self.lock();
+            if session.settings.theme == theme {
+                return Ok(());
+            }
+            let mut next = session.settings.clone();
+            next.theme = theme;
+            self.keep_settings(&mut session, next)?;
         }
-        let mut next = session.settings.clone();
-        next.theme = theme;
-        if let Some(dir) = &self.config_dir {
-            settings::save(dir, &next, true)?;
-        }
-        session.settings = next;
+        apply(theme);
         Ok(())
     }
 
@@ -1726,16 +1844,24 @@ impl AppState {
     /// not read for a gone tab, and a tab whose HEAD cannot be read is kept, marked gone
     /// only if its repository no longer opens. Repositories are read with no lock held.
     pub fn restore(&self) -> Result<SessionState> {
-        let first = self.restore_saved()?;
-        let readable: Vec<(RepoId, Repo)> = {
-            let session = self.lock();
+        self.restore_telling(|_| {})
+    }
+
+    /// [`AppState::restore`], telling `gone` of each tab it finds gone.
+    pub fn restore_telling(&self, gone: impl Fn(RepoId)) -> Result<SessionState> {
+        let mut first = self.restore_saved()?;
+        first.notices.append(&mut lock(&self.notices));
+        let (ticket, readable): (u32, Vec<(RepoId, Repo)>) = {
+            let mut session = self.lock();
+            session.head_reads += 1;
             let gone = lock(&self.gone);
-            session
+            let readable = session
                 .tabs
                 .iter()
                 .filter(|(id, _)| !gone.contains(id))
                 .filter_map(|(id, tab)| Some((*id, tab.repo()?.clone())))
-                .collect()
+                .collect();
+            (session.head_reads, readable)
         };
         let (mut heads, mut lost) = (Vec::new(), Vec::new());
         for (id, repo) in readable {
@@ -1746,11 +1872,18 @@ impl AppState {
                 Err(_) => {}
             }
         }
+        #[cfg(test)]
+        if let Some(hook) = self.before_heads_apply.get() {
+            hook();
+        }
         let state = self.change(|s| {
             let open = |s: &Session, id: RepoId| s.tabs.iter().any(|(tab, _)| *tab == id);
             for (id, head) in heads {
-                if open(s, id) {
+                // A newer read already applied for this tab keeps its HEAD.
+                let newer = s.head_tickets.get(&id).is_some_and(|t| *t > ticket);
+                if open(s, id) && !newer {
                     s.heads.insert(id, head);
+                    s.head_tickets.insert(id, ticket);
                 }
             }
             // As `mark_gone` does: only open tabs, under `session`.
@@ -1772,19 +1905,20 @@ impl AppState {
         })?;
         for id in lost {
             self.end_terminals(id);
+            gone(id);
         }
         Ok(state)
     }
 
-    /// Reopens the tabs saved in the settings, once per run, unless another change to
-    /// the session came first. A saved path that exists and is not a repository loses its
+    /// Reopens the tabs saved in the settings, once per run, ahead of any tab opened
+    /// before it (which stays active). A saved path that exists and is not a repository loses its
     /// tab and leaves the recent list; one that cannot be reached (missing, perhaps on a
     /// volume not mounted, or unreadable) keeps its tab as a gone tab and stays in the
     /// recent list. The paths are opened with no lock held.
     fn restore_saved(&self) -> Result<FirstRestore> {
         let saved = {
             let s = self.lock();
-            (!s.restored).then(|| (s.settings.open_tabs.clone(), s.settings.active_tab))
+            (!s.restored).then(|| s.saved.clone())
         };
         let Some((paths, saved_active)) = saved else {
             return Ok(FirstRestore::default());
@@ -1801,10 +1935,18 @@ impl AppState {
             if s.restored {
                 return Ok(());
             }
+            s.restored = true;
+            // Tabs opened before the restore: the saved tabs go ahead of them, and the
+            // active one stays active.
+            let meanwhile = std::mem::take(&mut s.tabs);
+            let active_meanwhile = s.active;
             s.active = 0;
             for (i, (path, saved)) in opened.into_iter().enumerate() {
-                if s.tabs.iter().any(|(_, tab)| tab.path() == Path::new(&path)) {
-                    continue; // saved twice
+                let open = |tabs: &[(RepoId, Tab)]| {
+                    tabs.iter().any(|(_, tab)| tab.path() == Path::new(&path))
+                };
+                if open(&s.tabs) || open(&meanwhile) {
+                    continue; // saved twice, or opened meanwhile
                 }
                 let tab = match saved {
                     Saved::Open(repo) => Tab::Open(repo),
@@ -1812,10 +1954,8 @@ impl AppState {
                         first.notices.push(notice);
                         Tab::Unreachable(PathBuf::from(&path))
                     }
+                    // Told through `dropped`, which the interface words.
                     Saved::NotARepo => {
-                        first.notices.push(format!(
-                            "{path} is no longer a Git repository, so its tab was removed."
-                        ));
                         first.dropped.push(path);
                         continue;
                     }
@@ -1827,6 +1967,10 @@ impl AppState {
                 s.tabs.push((RepoId(s.next_id), tab));
                 s.next_id += 1;
             }
+            if !meanwhile.is_empty() {
+                s.active = s.tabs.len() + active_meanwhile;
+            }
+            s.tabs.extend(meanwhile);
             s.settings.recent.retain(|p| !first.dropped.contains(p));
             Ok(())
         })?;
@@ -1864,31 +2008,94 @@ impl AppState {
         }
     }
 
+    /// Tells `sentence` in the next session answer, once until then.
+    pub fn tell(&self, sentence: &str) {
+        let mut notices = lock(&self.notices);
+        if !notices.iter().any(|n| n == sentence) {
+            notices.push(sentence.into());
+        }
+    }
+
+    /// Saves `next` as the settings and keeps it in `session`, with what was not written
+    /// yet. Kept for this run only when there is nowhere to save (measurement mode, or a
+    /// settings file that could not be read).
+    fn keep_settings(&self, session: &mut Session, next: Settings) -> Result<()> {
+        if let Some(dir) = &self.settings_dir {
+            settings::save(dir, &next, true)?;
+        }
+        session.settings = next;
+        session.unsaved = false;
+        Ok(())
+    }
+
+    /// Writes what is not written yet (a change of the active tab, or a save that failed),
+    /// at exit.
+    pub fn save_at_exit(&self) {
+        let mut session = self.lock();
+        let Some(dir) = self.settings_dir.as_ref().filter(|_| session.unsaved) else {
+            return;
+        };
+        match settings::save(dir, &session.settings, true) {
+            Ok(()) => session.unsaved = false,
+            Err(e) => eprintln!("memegit: {}", e.message),
+        }
+    }
+
     /// Applies `f` to a copy of the session, saves the settings it implies, and keeps
-    /// the copy only if both succeed.
+    /// the copy if `f` succeeds. A save that fails is said in the next session answer
+    /// (once until that answer) and tried again at the next change.
     fn change<T>(&self, f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
         let mut session = self.lock();
         let mut next = session.clone();
         let out = f(&mut next)?;
-        next.settings.open_tabs = next
+        let open: Vec<String> = next
             .tabs
             .iter()
             .map(|(_, tab)| path_string(tab.path()))
             .collect();
+        let active = open.get(next.active).cloned();
+        if next.restored {
+            next.settings.open_tabs = open;
+        } else {
+            // Not restored yet: the saved tabs stay saved, ahead of any opened meanwhile.
+            let mut tabs = next.saved.0.clone();
+            tabs.extend(open.into_iter().filter(|p| !next.saved.0.contains(p)));
+            next.settings.open_tabs = tabs;
+        }
+        next.settings.active_tab = match active {
+            Some(path) => next
+                .settings
+                .open_tabs
+                .iter()
+                .position(|p| *p == path)
+                .unwrap_or(0),
+            None if next.restored => 0,
+            None => next.saved.1,
+        };
         let tabs = &next.tabs;
         next.heads
             .retain(|id, _| tabs.iter().any(|(tab, _)| tab == id));
-        next.settings.active_tab = next.active;
-        // Saved tabs are reopened only if restoring is the first change.
-        next.restored = true;
-        if let Some(dir) = &self.config_dir
+        next.head_tickets
+            .retain(|id, _| tabs.iter().any(|(tab, _)| tab == id));
+        let mut unsaved = false;
+        if let Some(dir) = &self.settings_dir
             && next.settings != session.settings
         {
-            let sync = settings::needs_sync(&session.settings, &next.settings);
-            settings::save(dir, &next.settings, sync)?;
+            // A change of the active tab alone waits for the next save, or the exit.
+            next.unsaved = true;
+            if settings::needs_sync(&session.settings, &next.settings) {
+                // The change is kept either way; a failed save is said, and tried again.
+                unsaved = settings::save(dir, &next.settings, true).is_err();
+                next.unsaved = unsaved;
+            }
         }
         *session = next;
+        self.tabs_changes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         drop(session);
+        if unsaved {
+            self.tell(SETTINGS_UNSAVED);
+        }
         self.sync_watchers();
         self.sync_graphs();
         self.session_changed();
@@ -1943,13 +2150,14 @@ fn open_saved(path: &str) -> Saved {
                 .into(),
         ),
         Ok(true) if !dir.join(".git").exists() => Saved::NotARepo,
-        Ok(true) => cannot(format!(
-            "could not be opened: {}",
-            error
-                .map(|e| e.message.trim_end_matches('.').to_string())
-                .unwrap_or_default()
-        )),
-        Err(e) => cannot(format!("cannot be reached: {e}")),
+        Ok(true) => cannot(match error {
+            Some(e) => format!("could not be opened: {}", e.message.trim_end_matches('.')),
+            None => "could not be opened as a Git repository".into(),
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            cannot("cannot be reached: memegit is not allowed to look into its folder".into())
+        }
+        Err(_) => cannot("cannot be reached".into()),
     }
 }
 
@@ -2068,6 +2276,47 @@ pub(crate) mod tests {
 
         let after = std::fs::read(f.config().join("settings.json")).unwrap();
         assert_eq!(before, after);
+    }
+
+    /// B2: a settings file that is there and cannot be read is never saved over: the run
+    /// uses the defaults, saves nothing, and says so once.
+    #[test]
+    fn settings_that_cannot_be_read_are_left_alone_and_said_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new();
+        let a = f.repo("a");
+        f.state().open(&f.repo("saved")).unwrap();
+        let file = f.config().join("settings.json");
+        let before = std::fs::read(&file).unwrap();
+        let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m));
+        mode(0o000).unwrap();
+
+        let state = f.state();
+        let s = state.restore().unwrap();
+        assert!(s.tabs.is_empty(), "the defaults: no saved tabs");
+        assert_eq!(s.notices, [SETTINGS_UNREADABLE]);
+        let id = state.open(&a).unwrap().id;
+        state.set_theme(Theme::Dark).unwrap();
+        state.set_graph_commit_limit(500).unwrap();
+        state.set_merge_fast_forward(true).unwrap();
+        state.set_pull_mode(PullMode::Rebase).unwrap();
+        state.set_auto_fetch_seconds(0).unwrap();
+        state
+            .set_priority_branches(id, vec!["main".into()])
+            .unwrap();
+        let s = state.restore().unwrap();
+        assert!(s.notices.is_empty(), "said once: {:?}", s.notices);
+        // Kept for this run.
+        assert_eq!(state.theme(), Theme::Dark);
+        state.close(id).unwrap();
+
+        mode(0o600).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        let names: Vec<_> = std::fs::read_dir(f.config())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["settings.json"]);
     }
 
     #[test]
@@ -2354,6 +2603,102 @@ pub(crate) mod tests {
         );
     }
 
+    /// B31: a session change whose save fails still happens; the failure is said once,
+    /// in the next session answer, and the next change tries the save again.
+    #[test]
+    fn a_failed_save_keeps_the_change_and_says_so_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new();
+        let (a, b) = (f.repo("a"), f.repo("b"));
+        let state = f.state();
+        state.open(&a).unwrap();
+        let config = f.config();
+        let mode = |m| std::fs::set_permissions(&config, std::fs::Permissions::from_mode(m));
+        mode(0o500).unwrap();
+        let opened = state.open(&b);
+        let s = state.restore();
+        let again = state.restore();
+        mode(0o700).unwrap();
+        let b = opened.unwrap().id;
+        let s = s.unwrap();
+        assert_eq!(s.tabs.len(), 2);
+        assert_eq!(
+            s.notices,
+            [
+                "Your open tabs and recent repositories could not be saved. memegit keeps them \
+              for this run and tries again the next time a tab opens or closes or a setting \
+              changes."
+            ]
+        );
+        assert!(again.unwrap().notices.is_empty(), "said once");
+        assert_eq!(settings::load(&f.config()).open_tabs.len(), 1);
+        // Writable again: the next change saves everything.
+        state.close(b).unwrap();
+        state.open(&f.repo("c")).unwrap();
+        assert_eq!(settings::load(&f.config()).open_tabs.len(), 2);
+    }
+
+    /// B17: a change of the active tab alone is not written at once (every write reaches
+    /// the disk before it replaces the file, and a tab click is not worth that): it goes
+    /// with the next save, or at exit.
+    #[test]
+    fn a_change_of_the_active_tab_alone_is_saved_with_the_next_save_or_at_exit() {
+        let f = Fixture::new();
+        let state = f.state();
+        let a = state.open(&f.repo("a")).unwrap().id;
+        let b = state.open(&f.repo("b")).unwrap().id;
+        let file = f.config().join("settings.json");
+        let before = std::fs::read_to_string(&file).unwrap();
+        state.activate(a).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            before,
+            "not written"
+        );
+        assert_eq!(state.restore().unwrap().active, 0);
+        state.save_at_exit();
+        assert_eq!(settings::load(&f.config()).active_tab, 0);
+        // With nothing left unsaved, exit writes nothing.
+        std::fs::remove_file(&file).unwrap();
+        state.save_at_exit();
+        assert!(!file.exists());
+        // The next save takes it along.
+        state.activate(b).unwrap();
+        assert!(!file.exists());
+        state.set_theme(Theme::Dark).unwrap();
+        assert_eq!(settings::load(&f.config()).active_tab, 1);
+    }
+
+    /// B3: a repository opened before the saved tabs are restored (in the moment between
+    /// the restore's check and its change, say) does not lose them: they stay in the
+    /// settings meanwhile, and the restore still opens them, ahead of it.
+    #[test]
+    fn a_repository_opened_before_the_restore_keeps_the_saved_tabs() {
+        let f = Fixture::new();
+        let (s1, s2, a) = (f.repo("s1"), f.repo("s2"), f.repo("a"));
+        {
+            let state = f.state();
+            state.open(&s1).unwrap();
+            state.open(&s2).unwrap();
+        }
+        let path = |p: &PathBuf| p.to_string_lossy().into_owned();
+        let state = f.state();
+        let opened = state.open(&a).unwrap().id;
+        let saved = settings::load(&f.config());
+        assert_eq!(saved.open_tabs, [path(&s1), path(&s2), path(&a)]);
+        assert_eq!(saved.active_tab, 2);
+        let s = state.restore().unwrap();
+        let names: Vec<_> = s.tabs.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["s1", "s2", "a"]);
+        assert_eq!(s.tabs[s.active as usize].id, opened, "the one just opened");
+        let saved = settings::load(&f.config());
+        assert_eq!(saved.open_tabs, [path(&s1), path(&s2), path(&a)]);
+        assert_eq!(saved.active_tab, 2);
+        // Restored once: a later answer opens nothing more.
+        state.close(opened).unwrap();
+        assert_eq!(state.restore().unwrap().tabs.len(), 2);
+    }
+
     #[test]
     fn the_theme_is_saved_with_the_settings_and_leaves_the_tabs_alone() {
         let f = Fixture::new();
@@ -2372,6 +2717,37 @@ pub(crate) mod tests {
         assert_eq!(saved.theme, Theme::Dark);
         assert_eq!(saved.open_tabs.len(), 1);
         assert_eq!(f.state().theme(), Theme::Dark);
+    }
+
+    /// B130: quick theme changes reach the window in the order they were saved, so the
+    /// window ends with the theme the settings hold.
+    #[test]
+    fn theme_changes_reach_the_window_in_the_order_they_are_saved() {
+        let f = Fixture::new();
+        let state = f.state();
+        let applied = Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            for theme in [Theme::Dark, Theme::Light] {
+                let (state, applied) = (&state, &applied);
+                s.spawn(move || {
+                    for _ in 0..40 {
+                        for t in [theme, Theme::System] {
+                            state
+                                .set_theme_applied(t, |t| {
+                                    // The window takes a moment, as the real one may.
+                                    std::thread::sleep(std::time::Duration::from_millis(1));
+                                    applied.lock().unwrap().push(t);
+                                })
+                                .unwrap();
+                        }
+                    }
+                });
+            }
+        });
+        let applied = applied.into_inner().unwrap();
+        // Each change applied follows the one before it: never the same twice running.
+        assert!(applied.windows(2).all(|w| w[0] != w[1]), "{applied:?}");
+        assert_eq!(applied.last(), Some(&state.theme()));
     }
 
     #[test]
@@ -2808,6 +3184,79 @@ pub(crate) mod tests {
         state
     }
 
+    /// B45: a reference change while a tab's first graph starts is not dropped: the graph
+    /// is replaced once it is in place, whether it completed before that or not.
+    #[test]
+    fn a_reference_change_while_the_first_graph_starts_replaces_it() {
+        let f = Fixture::new();
+        let dir = f.repo("a");
+        add_commits(&dir, 3);
+        // Completed before it is put in place.
+        let state = completing_before_install(&f, |state, id, generation| {
+            if generation == 0 {
+                state.refs_changed(id);
+            }
+        });
+        let id = state.open(&dir).unwrap().id;
+        assert!(settled(&state, id, 1), "replaced once, in `open`");
+
+        // Still walking when it is put in place: replaced when it completes.
+        let state = Arc::new(f.state());
+        let weak = Arc::downgrade(&state);
+        state.on_graph_progress(move |id, generation, len, _| {
+            if let Some(state) = weak.upgrade() {
+                state.graph_progressed(id, generation, len);
+            }
+        });
+        let weak = Arc::downgrade(&state);
+        let hook = move |id, generation| {
+            if generation == 0
+                && let Some(state) = weak.upgrade()
+            {
+                state.refs_changed(id);
+            }
+        };
+        assert!(state.before_install.set(Box::new(hook)).is_ok());
+        let id = state.open(&dir).unwrap().id;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !settled(&state, id, 1) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the change was dropped: generation {}",
+                state.graph(id).unwrap().generation
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// B46: a tab opened while another sync of the graphs runs keeps its graph: the sync
+    /// reads the tabs under the graphs lock.
+    #[test]
+    fn a_tab_opened_during_a_graph_sync_keeps_its_graph() {
+        let f = Fixture::new();
+        let (a, b) = (f.repo("a"), f.repo("b"));
+        let state = Arc::new(f.state());
+        let (weak, once) = (
+            Arc::downgrade(&state),
+            std::sync::atomic::AtomicBool::new(false),
+        );
+        let hook = move || {
+            if !once.swap(true, std::sync::atomic::Ordering::SeqCst)
+                && let Some(state) = weak.upgrade()
+            {
+                state.open(&b).unwrap();
+            }
+        };
+        assert!(state.before_graph_sync.set(Box::new(hook)).is_ok());
+        state.open(&a).unwrap();
+        // Read as they are: a session answer would sync the graphs again.
+        let tabs: Vec<RepoId> = state.lock().tabs.iter().map(|(id, _)| *id).collect();
+        assert_eq!(tabs.len(), 2);
+        for id in tabs {
+            assert!(state.graph(id).is_ok(), "{id:?} has no graph");
+        }
+    }
+
     #[test]
     fn a_first_graph_that_completes_before_it_is_put_in_place_is_replaced_by_an_exact_one() {
         let f = Fixture::new();
@@ -3184,6 +3633,14 @@ pub(crate) mod tests {
     fn all_mine_all_asked_quickly_ends_in_all() {
         let f = Fixture::new();
         let (dir, _) = branched(&f, "a");
+        // Mine is chosen only with an e-mail; this repository's own, whatever the machine's.
+        let ok = Command::new("git")
+            .args(["config", "user.email", "me@example.com"])
+            .current_dir(&dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
         let state = f.state();
         // Holds the Mine graph (generation 1) after its store started and before it is
         // put in place, until All has been asked for and answered.
@@ -3371,6 +3828,62 @@ pub(crate) mod tests {
         );
     }
 
+    /// B73: `user.email` is read again when Mine is asked for, and when the graph in place
+    /// has none (the interface asks for its scope again when the window comes back after
+    /// the tip said to set it). Mine is never built without one.
+    #[test]
+    fn user_email_is_read_again_when_mine_is_asked_for_or_the_graph_has_none() {
+        let f = Fixture::new();
+        let (dir, _) = branched(&f, "a");
+        let config = |email: &str| {
+            let ok = Command::new("git")
+                .args(["config", "user.email", email])
+                .current_dir(&dir)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok);
+        };
+        // An empty e-mail of the repository's own: none, whatever the machine's is.
+        config("");
+        let state = f.state();
+        let id = state.open(&dir).unwrap().id;
+        let shown = |g: &Graph| (g.generation, g.scope, g.email.clone());
+        assert_eq!(shown(&state.graph(id).unwrap()), (0, GraphScope::All, None));
+        // Mine without an e-mail: nothing starts, the scope stays.
+        let g = state.set_graph_scope(id, GraphScope::Mine).unwrap();
+        assert_eq!(shown(&g), (0, GraphScope::All, None));
+        let g = state.set_graph_scope(id, GraphScope::All).unwrap();
+        assert_eq!(shown(&g), (0, GraphScope::All, None), "nothing new to read");
+
+        // Set meanwhile: the same scope asked again reads it, and the graph follows.
+        config("me@example.com");
+        let g = state.set_graph_scope(id, GraphScope::All).unwrap();
+        assert_eq!(
+            shown(&g),
+            (1, GraphScope::All, Some("me@example.com".into()))
+        );
+        let g = state.set_graph_scope(id, GraphScope::All).unwrap();
+        assert_eq!(
+            g.generation, 1,
+            "an e-mail in place is not read again for All"
+        );
+        let g = state.set_graph_scope(id, GraphScope::Mine).unwrap();
+        assert_eq!(
+            shown(&g),
+            (2, GraphScope::Mine, Some("me@example.com".into()))
+        );
+        // Mine asked again reads it again.
+        config("other@example.com");
+        let g = state.set_graph_scope(id, GraphScope::Mine).unwrap();
+        assert_eq!(
+            shown(&g),
+            (3, GraphScope::Mine, Some("other@example.com".into()))
+        );
+        let g = state.set_graph_scope(id, GraphScope::Mine).unwrap();
+        assert_eq!(g.generation, 3, "the same e-mail starts nothing");
+    }
+
     #[test]
     fn a_scope_for_a_closed_tab_is_the_closed_tab_error() {
         let f = Fixture::new();
@@ -3420,18 +3933,11 @@ pub(crate) mod tests {
         assert!(state.writer(gone).is_err());
         assert!(state.graph(gone).is_err());
         assert_eq!(s.dropped, std::slice::from_ref(&d_path));
-        assert_eq!(s.notices.len(), 2, "{:?}", s.notices);
+        assert_eq!(s.notices.len(), 1, "{:?}", s.notices);
         assert!(
             s.notices.iter().any(|n| n.starts_with(&c_path)
                 && n.contains("cannot be found")
                 && n.contains("not mounted")),
-            "{:?}",
-            s.notices
-        );
-        assert!(
-            s.notices
-                .iter()
-                .any(|n| n.starts_with(&d_path) && n.contains("no longer a Git repository")),
             "{:?}",
             s.notices
         );
@@ -3481,6 +3987,150 @@ pub(crate) mod tests {
             s.notices
         );
         assert!(s.recent.contains(&a.to_string_lossy().into_owned()));
+    }
+
+    /// B183: a saved tab that cannot be opened is told in the app's own words, never with
+    /// an empty reason or the system's error text.
+    #[test]
+    fn a_saved_tab_that_cannot_be_opened_or_reached_is_told_in_words() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new();
+        let p = f.repo("p");
+        let inner = p.join("inner");
+        let locked = f.base().join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        let hidden = locked.join("h");
+        for dir in [&inner, &hidden] {
+            std::fs::create_dir_all(dir).unwrap();
+            let ok = Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(dir)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok);
+        }
+        {
+            let state = f.state();
+            state.open(&inner).unwrap();
+            state.open(&hidden).unwrap();
+        }
+        // `inner` has a `.git` that is no repository, inside the repository `p`.
+        std::fs::remove_dir_all(inner.join(".git")).unwrap();
+        std::fs::create_dir(inner.join(".git")).unwrap();
+        // `h` is in a folder memegit may not look into.
+        let mode = |m| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(m));
+        mode(0o000).unwrap();
+        let s = f.state().restore();
+        mode(0o700).unwrap();
+        let s = s.unwrap();
+        assert_eq!(s.tabs.len(), 2);
+        let inner = inner.to_string_lossy().into_owned();
+        let hidden = hidden.to_string_lossy().into_owned();
+        let said = |path: &str| {
+            s.notices
+                .iter()
+                .find(|n| n.starts_with(&format!("{path} ")))
+                .cloned()
+                .unwrap_or_else(|| panic!("{path}: {:?}", s.notices))
+        };
+        assert_eq!(
+            said(&inner),
+            format!(
+                "{inner} could not be opened as a Git repository. Its tab stays, unavailable, \
+                 until you close it; open the folder again once it is back."
+            )
+        );
+        assert_eq!(
+            said(&hidden),
+            format!(
+                "{hidden} cannot be reached: memegit is not allowed to look into its folder. \
+                 Its tab stays, unavailable, until you close it; open the folder again once \
+                 it is back."
+            )
+        );
+    }
+
+    /// B152: a saved tab whose folder is no longer a repository is told once: the
+    /// interface words it from `dropped`, and the core adds no second sentence.
+    #[test]
+    fn a_dropped_saved_tab_is_told_only_through_dropped() {
+        let f = Fixture::new();
+        let d = f.repo("d");
+        f.state().open(&d).unwrap();
+        std::fs::remove_dir_all(d.join(".git")).unwrap();
+        let s = f.state().restore().unwrap();
+        assert_eq!(s.dropped, [d.to_string_lossy().into_owned()]);
+        assert!(s.notices.is_empty(), "{:?}", s.notices);
+    }
+
+    /// B43: a tab a restore finds gone is marked once the change is in, its terminals are
+    /// ended, and the interface is told, as a watcher's report does.
+    #[test]
+    fn a_tab_a_restore_finds_gone_is_told() {
+        let f = Fixture::new();
+        let (a, b) = (f.repo("a"), f.repo("b"));
+        let state = f.state();
+        let a_id = state.open(&a).unwrap().id;
+        let b_id = state.open(&b).unwrap().id;
+        std::fs::remove_dir_all(&b).unwrap();
+        let told = Mutex::new(Vec::new());
+        state
+            .restore_telling(|id| told.lock().unwrap().push(id))
+            .unwrap();
+        assert_eq!(*told.lock().unwrap(), [b_id]);
+        assert!(state.is_gone(b_id).unwrap());
+        assert!(!state.is_gone(a_id).unwrap());
+        // Told once: the next answer reads nothing of it.
+        state
+            .restore_telling(|id| told.lock().unwrap().push(id))
+            .unwrap();
+        assert_eq!(told.lock().unwrap().len(), 1);
+    }
+
+    /// B44: of two overlapping restores, the one that read HEAD first never puts its older
+    /// HEAD over the newer one, whichever applies last.
+    #[test]
+    fn an_older_head_read_never_replaces_a_newer_one() {
+        let f = Fixture::new();
+        let a = f.repo("a");
+        add_commits(&a, 1);
+        let state = Arc::new(f.state());
+        let id = state.open(&a).unwrap().id;
+        let once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let inner = Arc::new(Mutex::new(None));
+        {
+            let (weak, once, inner, a) = (
+                Arc::downgrade(&state),
+                once.clone(),
+                inner.clone(),
+                a.clone(),
+            );
+            let _ = state.before_heads_apply.set(Box::new(move || {
+                if once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                // Between this restore's read and its change: HEAD moves, and another
+                // restore reads and applies it.
+                let ok = Command::new("git")
+                    .args(["switch", "-q", "-c", "moved"])
+                    .current_dir(&a)
+                    .status()
+                    .unwrap()
+                    .success();
+                assert!(ok);
+                if let Some(state) = weak.upgrade() {
+                    *inner.lock().unwrap() = Some(state.restore().unwrap());
+                }
+            }));
+        }
+        let outer = state.restore().unwrap();
+        let inner = inner.lock().unwrap().take().unwrap();
+        assert!(outer.seq > inner.seq);
+        let branch = |s: &SessionState| format!("{:?}", s.tabs[0].head);
+        assert!(branch(&inner).contains("moved"), "{}", branch(&inner));
+        assert!(branch(&outer).contains("moved"), "{}", branch(&outer));
+        let _ = id;
     }
 
     #[test]

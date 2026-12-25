@@ -209,6 +209,34 @@ async fn stage_undo_ignores_an_index_refresh_by_git_status() {
     undo_and_compare(&repo, &writer, &before).await;
 }
 
+/// B92: an undo that changed nothing (refused by its checks, or its first action failed
+/// before it changed anything) files no step: the timeline is as it was.
+#[tokio::test]
+async fn an_undo_that_changed_nothing_files_no_step() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"one\n");
+    repo.commit("base");
+    repo.write("a.txt", b"two\n");
+    repo.write("other.txt", b"other\n");
+    let (writer, _) = repo.writer();
+    writer.stage(&paths(&["a.txt"])).await.unwrap();
+    let steps = writer.steps();
+
+    let lock = repo.path().join(".git/index.lock");
+    std::fs::write(&lock, b"").unwrap();
+    let failed = undo_newest(&writer).await;
+    std::fs::remove_file(&lock).unwrap();
+    assert!(failed.is_err());
+    assert_eq!(writer.steps(), steps);
+
+    repo.git(&["add", "other.txt"]);
+    assert_eq!(
+        undo_newest(&writer).await.unwrap_err().message,
+        STAGING_CHANGED
+    );
+    assert_eq!(writer.steps(), steps);
+}
+
 #[tokio::test]
 async fn stage_undo_refuses_when_the_staging_area_changed() {
     let repo = TestRepo::new();
@@ -745,10 +773,82 @@ async fn a_discard_that_outgrew_its_promise_is_refused_and_changes_nothing() {
     );
 }
 
-/// A file that cannot be read: the confirmation is told beforehand that the discard cannot
-/// be undone, and the refusal names the file.
+/// B1: a write queued while the confirmation was open runs first; the promise the
+/// confirmation was given still holds for the discard it was given for.
+#[tokio::test]
+async fn a_promise_outlives_a_write_that_ran_while_its_confirmation_was_open() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("base");
+    repo.write("two.bin", &[1u8; 2048]);
+    repo.write("a.txt", b"changed\n");
+    let (writer, _) = repo.writer();
+    let request = CoverRequest::Discard {
+        paths: paths(&["two.bin"]),
+    };
+    assert!(writer.undo_cover(request).await.unwrap().undoable);
+    // The queued write, then the copy no longer fits.
+    writer.stage(&paths(&["a.txt"])).await.unwrap();
+    writer.set_copy_limit(1024);
+    let before = repo.state();
+    let err = writer.discard(&paths(&["two.bin"])).await.unwrap_err();
+    assert!(err.message.starts_with(NO_RECORD), "{err:?}");
+    assert_eq!(repo.state(), before);
+}
+
+/// B1: a promise is checked against the state the discard would be filed with: an
+/// operation that stopped after the confirmation (a queued merge) makes the discard not
+/// undoable, so it is refused.
+#[tokio::test]
+async fn a_promised_discard_is_refused_when_an_operation_started_after_the_confirmation() {
+    let repo = diverged();
+    repo.write("c.txt", b"untracked\n");
+    let (writer, _) = repo.writer();
+    let request = CoverRequest::Discard {
+        paths: paths(&["c.txt"]),
+    };
+    assert!(writer.undo_cover(request).await.unwrap().undoable);
+    writer
+        .merge("other", memegit_core::write::FastForward::Never)
+        .await
+        .unwrap();
+    let before = repo.state();
+    let err = writer.discard(&paths(&["c.txt"])).await.unwrap_err();
+    assert_eq!(
+        err.message,
+        format!("{NO_RECORD} A merge is in progress."),
+        "{err:?}"
+    );
+    assert_eq!(repo.state(), before);
+}
+
+/// A promise is used once: the next discard of the same file, with no confirmation
+/// asked again, is not held to it.
+#[tokio::test]
+async fn a_promise_holds_for_one_write_only() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("base");
+    repo.write("one.bin", &[1u8; 16]);
+    let (writer, _) = repo.writer();
+    let request = CoverRequest::Discard {
+        paths: paths(&["one.bin"]),
+    };
+    assert!(writer.undo_cover(request).await.unwrap().undoable);
+    writer.discard(&paths(&["one.bin"])).await.unwrap();
+    repo.write("one.bin", &[1u8; 2048]);
+    writer.set_copy_limit(1024);
+    writer.discard(&paths(&["one.bin"])).await.unwrap();
+    assert_eq!(
+        newest(&writer).undo,
+        UndoState::Cannot(CannotUndo::TooLarge { megabytes: 1 })
+    );
+}
+
+/// B38: a file that cannot be read: the confirmation is told beforehand that the discard
+/// cannot be undone, and the discard then goes ahead, filed as not undoable.
 #[tokio::test(flavor = "current_thread")]
-async fn a_file_that_cannot_be_read_is_not_promised_and_the_refusal_names_it() {
+async fn a_file_that_cannot_be_read_is_not_promised_and_its_discard_goes_ahead() {
     let repo = TestRepo::new();
     repo.write("a.txt", b"a\n");
     repo.commit("base");
@@ -759,10 +859,10 @@ async fn a_file_that_cannot_be_read_is_not_promised_and_the_refusal_names_it() {
         paths: paths(&["secret.bin"]),
     };
     let cover = writer.undo_cover(request).await.unwrap();
-    let before = repo.git(&["status", "--porcelain"]);
-    let err = writer.discard(&paths(&["secret.bin"])).await.unwrap_err();
-    let after = repo.git(&["status", "--porcelain"]);
-    chmod(&repo.path().join("secret.bin"), "644");
+    let discarded = writer.discard(&paths(&["secret.bin"])).await;
+    if repo.path().join("secret.bin").exists() {
+        chmod(&repo.path().join("secret.bin"), "644");
+    }
     assert_eq!(
         cover,
         Cover {
@@ -770,6 +870,29 @@ async fn a_file_that_cannot_be_read_is_not_promised_and_the_refusal_names_it() {
             reason: Some(CannotUndo::NoCopy),
         }
     );
+    discarded.unwrap();
+    assert!(!repo.path().join("secret.bin").exists());
+    assert_eq!(newest(&writer).undo, UndoState::Cannot(CannotUndo::NoCopy));
+}
+
+/// A file that became unreadable after its confirmation promised undo: the discard is
+/// refused, and the refusal names the file.
+#[tokio::test(flavor = "current_thread")]
+async fn a_promised_discard_of_a_file_that_became_unreadable_is_refused_and_names_it() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("base");
+    repo.write("secret.bin", b"cannot be read\n");
+    let (writer, _) = repo.writer();
+    let request = CoverRequest::Discard {
+        paths: paths(&["secret.bin"]),
+    };
+    assert!(writer.undo_cover(request).await.unwrap().undoable);
+    chmod(&repo.path().join("secret.bin"), "000");
+    let before = repo.git(&["status", "--porcelain"]);
+    let err = writer.discard(&paths(&["secret.bin"])).await.unwrap_err();
+    let after = repo.git(&["status", "--porcelain"]);
+    chmod(&repo.path().join("secret.bin"), "644");
     assert!(err.message.starts_with(NO_RECORD), "{err:?}");
     assert!(err.message.contains("secret.bin"), "{err:?}");
     assert_eq!(after, before);
@@ -1043,6 +1166,42 @@ async fn a_partly_undone_step_can_still_be_finished_after_a_push() {
     assert_eq!(state_of(&writer, discard), UndoState::Undone);
 }
 
+/// B37: stop half-way, stage a changed file, then push: the stage beneath the push cannot
+/// be reached, and the finish's refusal says how to get out (unstage by hand).
+#[tokio::test(flavor = "current_thread")]
+async fn a_finish_refused_by_a_stage_beneath_a_push_says_to_unstage_it() {
+    let remote = TestRepo::new_bare();
+    let repo = TestRepo::clone_from(&remote);
+    repo.write("a.txt", b"one\n");
+    repo.write("c.txt", b"c\n");
+    repo.commit("base");
+    repo.write("a.txt", b"two\n");
+    repo.write("new.txt", b"new\n");
+    let (writer, _) = repo.writer();
+    let (discard, _) = discard_stopped_half_way(&repo, &writer).await;
+    repo.write("c.txt", b"c, changed\n");
+    writer.stage(&paths(&["c.txt"])).await.unwrap();
+    writer
+        .push(
+            None,
+            None,
+            None,
+            None,
+            |_| {},
+            &memegit_core::write::CancelToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(is_finish_of(&writer.steps().target, discard));
+    refuses(
+        &repo,
+        &writer,
+        "The staging area changed after the undo stopped half-way. Put it back as it was \
+         then (unstage what you staged since), and press ⌘Z again.",
+    )
+    .await;
+}
+
 /// What the rows of `stage` and `discard` say they wait for.
 fn rows_of(writer: &RepoWriter, stage: u32, discard: u32) -> (Option<Wait>, Option<Wait>) {
     let list = writer.steps();
@@ -1247,6 +1406,30 @@ async fn stash_apply_over_uncommitted_changes_cannot_be_undone() {
     assert_eq!(
         newest(&writer).undo,
         UndoState::Cannot(CannotUndo::UncommittedChanges)
+    );
+}
+
+/// B91: a stash apply refused before Git ran (the list moved: no entry at that place)
+/// changed nothing: it is filed with nothing to undo, though one of the stash's paths was
+/// present before and others absent.
+#[tokio::test]
+async fn a_refused_stash_apply_that_changed_nothing_has_nothing_to_undo() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"one\n");
+    repo.commit("base");
+    repo.write("a.txt", b"stashed\n");
+    repo.write("n.txt", b"new and tracked\n");
+    repo.git(&["add", "n.txt"]);
+    repo.write("u.txt", b"untracked, stashed\n");
+    repo.git(&["stash", "-q", "-u"]);
+    let stash = repo.git(&["rev-parse", "stash@{0}"]);
+    let (writer, _) = repo.writer();
+    let before = repo.state();
+    assert!(writer.stash_apply(1, &stash).await.is_err());
+    assert_eq!(repo.state(), before);
+    assert_eq!(
+        newest(&writer).undo,
+        UndoState::Cannot(CannotUndo::NothingToUndo)
     );
 }
 
