@@ -26,7 +26,11 @@ use memegit_core::{CoreError, ErrorKind};
 use tauri::ipc::{Channel, InvokeResponseBody, IpcResponse};
 use tauri::{AppHandle, Manager, State};
 
+use super::off_thread;
 use crate::state::{AppState, RepoId};
+
+/// A terminal command whose thread stops before it answers.
+const TERMINAL_FAILED: &str = "The terminal command failed.";
 
 /// Chunks of output waiting for the pump; the reader waits beyond this.
 const QUEUE_CHUNKS: usize = 16;
@@ -66,7 +70,7 @@ pub async fn term_open(
 ) -> Result<u32, CoreError> {
     let env = app.state::<AppState>().terminal_env()?.get().await;
     let handle = app.clone();
-    blocking(move || {
+    off_thread(TERMINAL_FAILED, move || {
         let exit_app = handle.clone();
         open_terminal(
             &handle.state::<AppState>(),
@@ -141,7 +145,7 @@ pub async fn term_write(
     let Ok(session) = state.term(term) else {
         return Ok(false);
     };
-    blocking(move || session.write(&data)).await
+    off_thread(TERMINAL_FAILED, move || session.write(&data)).await
 }
 
 /// Sets session `term`'s size in columns and rows. False when the session has ended, as
@@ -158,7 +162,10 @@ pub async fn term_resize(
     };
     // Off the async runtime's threads: a failed resize looks for up to a moment
     // whether the shell has exited.
-    blocking(move || session.resize(dimension(cols), dimension(rows))).await
+    off_thread(TERMINAL_FAILED, move || {
+        session.resize(dimension(cols), dimension(rows))
+    })
+    .await
 }
 
 /// The interface has finished processing `bytes` more bytes of session `term`'s output,
@@ -196,20 +203,6 @@ fn spawn_pump(
 /// A size from the interface, as the terminal takes it: at least 1.
 fn dimension(n: u32) -> u16 {
     u16::try_from(n).unwrap_or(u16::MAX).max(1)
-}
-
-/// Runs `f` on the blocking thread pool.
-async fn blocking<T: Send + 'static>(
-    f: impl FnOnce() -> Result<T, CoreError> + Send + 'static,
-) -> Result<T, CoreError> {
-    tauri::async_runtime::spawn_blocking(f)
-        .await
-        .map_err(|e| CoreError {
-            kind: ErrorKind::Internal,
-            message: "The terminal command failed.".into(),
-            detail: Some(e.to_string()),
-            log_entry: None,
-        })?
 }
 
 /// Sends what arrives on `rx` through `send`, joining queued chunks into messages of up

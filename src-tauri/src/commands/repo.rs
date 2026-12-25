@@ -107,9 +107,10 @@ pub(crate) async fn off_main<T: Send + 'static>(
     app: AppHandle,
     f: impl FnOnce(&AppState) -> Result<T, CoreError> + Send + 'static,
 ) -> Result<T, CoreError> {
-    tauri::async_runtime::spawn_blocking(move || f(&app.state::<AppState>()))
-        .await
-        .map_err(|e| internal("The command stopped unexpectedly.", e))?
+    super::off_thread("The command stopped unexpectedly.", move || {
+        f(&app.state::<AppState>())
+    })
+    .await
 }
 
 /// Shows the native folder picker off the async runtime's worker threads.
