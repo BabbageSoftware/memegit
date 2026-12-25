@@ -9,7 +9,8 @@
  * arrive or change until the person changes it. A name that would not show as it is
  * (`oneLine(n) !== n`) is never offered nor put into a field: such a branch is not in the
  * production list, and such a saved name leaves its field empty (a saved version tag prefix,
- * which may be empty, is then kept as saved until the person changes its field). A development branch that does not exist is said
+ * which may be empty, is then kept as saved until the person changes its field or clears it,
+ * and a line under the field says so). A development branch that does not exist is said
  * beside its field. Before it is created the core checks the settings as set up would,
  * that branch aside (`flowSetupCheck`); a refusal is said under the form and nothing is
  * created. Then it is created, without switching to it, from the active remote's branch of
@@ -45,6 +46,9 @@ const PREFIXES = [
   { key: "hotfix", label: "Hotfix" },
   { key: "version_tag", label: "Version tag" },
 ] as const;
+
+export const KEPT_TAG = "A saved prefix that cannot be shown here is kept until you type a new one.";
+export const CLEAR_TAG = "Clear it";
 
 /** Whether `name` shows as it is: only such a name is offered or put into a field. */
 const shows = (name: string) => oneLine(name) === name;
@@ -221,6 +225,19 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
       ))}
     </select>
   );
+  // The saved version tag prefix kept unseen: said under its field, with a way to clear it.
+  const keptTag = hiddenTag !== null && edits.version_tag === undefined;
+  const keptId = useId();
+  const kept = (key: (typeof PREFIXES)[number]["key"]) =>
+    key === "version_tag" &&
+    keptTag && (
+      <span className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
+        <span id={keptId}>{KEPT_TAG}</span>
+        <button type="button" className="rounded border border-border px-2 py-0.5 hover:bg-surface" onClick={() => set("version_tag")("")}>
+          {CLEAR_TAG}
+        </button>
+      </span>
+    );
   const note =
     created !== null ? (
       <span id={noteId} className="text-xs break-words text-fg-muted">
@@ -257,8 +274,9 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
         <RowGroup title="Prefixes">
           {PREFIXES.map((p) => (
             <Row key={p.key} label={p.label} htmlFor={id(p.key)}>
-              {textInput(p.key, undefined, id(p.key))}
+              {textInput(p.key, p.key === "version_tag" && keptTag ? keptId : undefined, id(p.key))}
               {reason(empty(p.key))}
+              {kept(p.key)}
             </Row>
           ))}
         </RowGroup>
@@ -290,8 +308,9 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
         <legend className="mb-1 text-xs text-fg-muted">Prefixes</legend>
         {PREFIXES.map((p) => (
           <div key={p.key} className="flex flex-col gap-1">
-            {labelled(p.label, textInput(p.key))}
+            {labelled(p.label, textInput(p.key, p.key === "version_tag" && keptTag ? keptId : undefined))}
             {reason(empty(p.key))}
+            {kept(p.key)}
           </div>
         ))}
       </fieldset>

@@ -493,25 +493,41 @@ describe("Set up git flow", () => {
     expect(text("Development branch").value).toBe("develop\u202E");
   });
 
-  it("keeps a saved version tag prefix that would not show as it is, unless the person changes the field", async () => {
+  it("keeps a saved version tag prefix that would not show as it is, and says so, unless the person changes or clears the field", async () => {
+    const KEPT = "A saved prefix that cannot be shown here is kept until you type a new one.";
     const tag = "v\u202E";
     open({ ...READY, flow: { ...FLOW, version_tag: tag } });
     expect(text("Version tag").value).toBe("");
     expect(document.body.innerHTML).not.toContain("\u202E");
+    // Said under the field, and tied to it.
+    const line = screen.getByText(KEPT);
+    expect(document.getElementById(text("Version tag").getAttribute("aria-describedby")!)).toBe(line);
     submit("Save");
     await settle();
     await settle();
     expect(commands.flowSetup).toHaveBeenLastCalledWith(1, { ...SETTINGS, version_tag: tag }, expect.any(String));
     cleanup();
 
-    // Typed and then emptied: the person's empty field clears it.
+    // Clear it: the person's empty value wins, and the line goes.
     open({ ...READY, flow: { ...FLOW, version_tag: tag } });
-    fireEvent.change(text("Version tag"), { target: { value: "x" } });
-    fireEvent.change(text("Version tag"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Clear it" }));
+    expect(screen.queryByText(KEPT)).toBeNull();
     submit("Save");
     await settle();
     await settle();
     expect(commands.flowSetup).toHaveBeenLastCalledWith(1, SETTINGS, expect.any(String));
+    cleanup();
+
+    // Typed: the line goes; the typed prefix is sent.
+    open({ ...READY, flow: { ...FLOW, version_tag: tag } });
+    fireEvent.change(text("Version tag"), { target: { value: "v" } });
+    expect(screen.queryByText(KEPT)).toBeNull();
+    cleanup();
+
+    // A saved prefix that shows, or none: no line.
+    open({ ...READY, flow: { ...FLOW, version_tag: "v" } });
+    expect(screen.queryByText(KEPT)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clear it" })).toBeNull();
   });
 
   it("is Git flow settings with Save once set up", async () => {
