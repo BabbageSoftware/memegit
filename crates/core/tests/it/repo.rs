@@ -24,11 +24,8 @@ fn open_rejects_a_missing_folder() {
 fn open_rejects_a_bare_repository() {
     let tmp = tempfile::tempdir().unwrap();
     let bare = tmp.path().join("bare.git");
-    let status = Command::new("git")
-        .args(["init", "-q", "--bare"])
-        .arg(&bare)
-        .status()
-        .unwrap();
+    let status =
+        crate::common::git_output(tmp.path(), &["init", "-q", "--bare", "bare.git"]).status;
     assert!(status.success());
     assert_eq!(Repo::open(&bare).unwrap_err().kind, ErrorKind::BareRepo);
 }
@@ -209,7 +206,7 @@ fn user_email_is_what_git_resolves() {
 const EMAIL_REPO: &str = "MEMEGIT_TEST_EMAIL_REPO";
 
 /// Runs [`user_email_in_isolation`] in a child of this test binary whose environment
-/// keeps Git's system and global configuration out (see [`TestRepo::isolation_env`]):
+/// is [`TestRepo::clean_env`] only, which keeps Git's system and global configuration out:
 /// the core reads configuration in this process, so setting the variables here would
 /// change every other test running beside this one. Panics if the child's check fails.
 fn assert_no_user_email(t: &TestRepo) {
@@ -219,7 +216,8 @@ fn assert_no_user_email(t: &TestRepo) {
             "--exact",
             "--ignored",
         ])
-        .envs(t.isolation_env())
+        .env_clear()
+        .envs(t.clean_env())
         .env(EMAIL_REPO, t.path())
         .output()
         .unwrap();

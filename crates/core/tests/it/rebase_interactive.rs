@@ -909,7 +909,7 @@ async fn continue_after_the_app_started_again() {
 /// A writer over the repository at `path`, with `repo`'s isolated environment.
 fn writer_at(repo: &TestRepo, path: &std::path::Path) -> RepoWriter {
     let (runner, _) = repo.runner();
-    RepoWriter::new(memegit_core::Repo::open(path).unwrap(), runner, 2)
+    RepoWriter::new(memegit_core::Repo::open_isolated(path).unwrap(), runner, 2)
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -934,7 +934,7 @@ async fn in_a_linked_worktree_and_a_path_with_quotes_spaces_and_a_dollar() {
     repo.git(&["-C", d, "config", "user.name", "Test"]);
     repo.git(&["-C", d, "config", "user.email", "test@example.com"]);
     for path in [&linked, &odd] {
-        let core = memegit_core::Repo::open(path).unwrap();
+        let core = memegit_core::Repo::open_isolated(path).unwrap();
         let from = RebaseFrom::Commit(ids[2].clone());
         let l = rebase_list(&core, &from).unwrap();
         let mut p = plan(&l, from, &[Pick, Fixup, Reword]);

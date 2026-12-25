@@ -65,8 +65,10 @@ fn no_flow_keys(repo: &TestRepo) -> bool {
 /// Set in the isolated child of [`in_isolated_child`].
 const ISOLATED: &str = "MEMEGIT_TEST_FLOW_OPS_ISOLATED";
 
-/// Runs the ignored test `child` in a child of this test binary that reads no system
-/// configuration and, as its global configuration, a file holding `global`. Set up reads
+/// Runs the ignored test `child` in a child of this test binary whose environment is
+/// [`crate::common::git_env`] only: no system configuration and, as its global
+/// configuration, a file holding `global`; its repository reads that environment
+/// ([`TestRepo::reading_process_config`]). Set up reads
 /// whether the bugfix and support keys are set in this process, from every scope, so
 /// these tests must not see the machine's own configuration; setting the variables here
 /// would change every other test running beside this one. Panics if the child's check
@@ -81,8 +83,8 @@ fn in_isolated_child(child: &str, global: &str) {
             "--exact",
             "--ignored",
         ])
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", &file)
+        .env_clear()
+        .envs(crate::common::git_env(&dir.path().join("home"), &file))
         .env(ISOLATED, "1")
         .output()
         .unwrap();
@@ -109,7 +111,7 @@ async fn writes_the_keys_in_isolation() {
     if !isolated() {
         return set_up_writes_the_keys_and_is_one_step();
     }
-    let repo = main_and_develop();
+    let repo = main_and_develop().reading_process_config();
     let (writer, oplog) = repo.writer();
     writer.flow_setup(&defaults()).await.unwrap();
 
@@ -159,7 +161,7 @@ async fn leaves_a_bugfix_prefix_in_isolation() {
     if !isolated() {
         return set_up_leaves_a_bugfix_prefix_that_is_set();
     }
-    let repo = main_and_develop();
+    let repo = main_and_develop().reading_process_config();
     repo.git(&["config", "gitflow.prefix.bugfix", "bf/"]);
     let (writer, _) = repo.writer();
     writer.flow_setup(&defaults()).await.unwrap();
@@ -183,7 +185,7 @@ async fn leaves_a_global_bugfix_prefix_in_isolation() {
     if !isolated() {
         return set_up_leaves_a_bugfix_prefix_set_globally();
     }
-    let repo = main_and_develop();
+    let repo = main_and_develop().reading_process_config();
     let (writer, _) = repo.writer();
     writer.flow_setup(&defaults()).await.unwrap();
     assert!(!repo.try_git(&["config", "--local", "--get", "gitflow.prefix.bugfix"]));
@@ -201,7 +203,7 @@ async fn replaces_the_values_in_isolation() {
     if !isolated() {
         return set_up_again_replaces_the_values();
     }
-    let repo = main_and_develop();
+    let repo = main_and_develop().reading_process_config();
     let (writer, _) = repo.writer();
     writer.flow_setup(&defaults()).await.unwrap();
     let again = FlowSettings {
@@ -574,8 +576,7 @@ async fn a_production_branch_under_a_prefix_is_no_flow_branch() {
     assert!(has_branch(&repo, "release/prod"));
     assert!(oplog.list().is_empty(), "no Git command ran");
 
-    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-    env.extend(repo.isolation_env());
+    let env = repo.clean_env();
     let git = GitStatus {
         git: memegit_core::platform::locate_git().unwrap(),
         env: EnvSource::fixed(env),

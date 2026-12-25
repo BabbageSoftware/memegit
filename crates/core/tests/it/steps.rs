@@ -745,7 +745,7 @@ fn names_in(folder: &std::path::Path) -> BTreeSet<String> {
 #[tokio::test(flavor = "current_thread")]
 async fn a_writer_keeps_its_copies_in_its_own_folder_and_removes_only_its_own() {
     let repo = changed();
-    let folder = Repo::open(repo.path())
+    let folder = Repo::open_isolated(repo.path())
         .unwrap()
         .git_dir()
         .join(steps::UNDO_DIR);
@@ -890,7 +890,10 @@ async fn the_listener_hears_every_change() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_before_record_refuses_a_promised_discard_and_changes_nothing() {
     let repo = changed();
-    let memegit = Repo::open(repo.path()).unwrap().git_dir().join("memegit");
+    let memegit = Repo::open_isolated(repo.path())
+        .unwrap()
+        .git_dir()
+        .join("memegit");
     std::fs::create_dir_all(&memegit).unwrap();
     std::fs::write(memegit.join("undo"), b"in the way").unwrap();
     let (writer, _) = repo.writer();
@@ -914,7 +917,10 @@ async fn a_failed_before_record_refuses_a_promised_discard_and_changes_nothing()
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_before_record_lets_a_stage_go_ahead_and_the_step_cannot_be_undone() {
     let repo = changed();
-    let memegit = Repo::open(repo.path()).unwrap().git_dir().join("memegit");
+    let memegit = Repo::open_isolated(repo.path())
+        .unwrap()
+        .git_dir()
+        .join("memegit");
     std::fs::create_dir_all(&memegit).unwrap();
     std::fs::write(memegit.join("undo"), b"in the way").unwrap();
     let (writer, _) = repo.writer();

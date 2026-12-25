@@ -24,6 +24,7 @@ mod flow_plan;
 mod forecast;
 mod graph;
 mod graph_run;
+mod helpers;
 mod history_ops;
 mod index_ops;
 mod net_runs;

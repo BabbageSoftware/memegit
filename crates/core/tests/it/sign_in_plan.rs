@@ -672,7 +672,8 @@ async fn a_family_in_the_per_worktree_file_blocks_the_sign_in_there() {
         let out = std::process::Command::new("git")
             .args(args)
             .current_dir(&linked)
-            .envs(s.repo.isolation_env())
+            .env_clear()
+            .envs(s.repo.clean_env())
             .output()
             .unwrap();
         assert!(
@@ -842,14 +843,7 @@ async fn a_push_hook_in_the_hooks_folder_git_uses_keeps_the_push_plain_with_its_
 /// What a finished clone looks like, to compare a two-run clone with a normal one.
 fn clone_state(dir: &Path) -> Vec<String> {
     let git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_ALLOW_PROTOCOL", "file")
-            .output()
-            .unwrap();
+        let out = crate::common::git_output(dir, args);
         assert!(out.status.success(), "{args:?}");
         String::from_utf8(out.stdout).unwrap()
     };
@@ -921,7 +915,8 @@ async fn an_eligible_clone_is_the_clone_without_checkout_then_a_plain_checkout()
             local.as_str(),
             normal.to_str().unwrap(),
         ])
-        .envs(source.isolation_env())
+        .env_clear()
+        .envs(source.clean_env())
         .status()
         .unwrap();
     assert!(status.success());
@@ -950,7 +945,8 @@ async fn a_clone_of_an_empty_repository_has_nothing_to_check_out() {
             &empty.url(),
             dest.to_str().unwrap(),
         ])
-        .envs(empty.isolation_env())
+        .env_clear()
+        .envs(empty.clean_env())
         .output()
         .unwrap();
     assert!(status.status.success());
@@ -977,7 +973,8 @@ async fn a_checkout_that_fails_says_the_repository_was_cloned_and_keeps_the_fold
             source.path().to_str().unwrap(),
             dest.to_str().unwrap(),
         ])
-        .envs(source.isolation_env())
+        .env_clear()
+        .envs(source.clean_env())
         .status()
         .unwrap();
     assert!(status.success());

@@ -493,13 +493,13 @@ fn a_merge_stopped_on_a_conflict_forecasts_nothing() {
 
 /// Runs `git args` in `dir` with `t`'s isolated configuration; panics on failure.
 fn git_in(t: &TestRepo, dir: &Path, args: &[&str]) {
-    let mut command = Command::new("git");
-    command.args(args).current_dir(dir);
-    for (key, value) in t.isolation_env() {
-        command.env(key, value);
-    }
-    command.env("GIT_ALLOW_PROTOCOL", "file");
-    let out = command.output().expect("run git");
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env_clear()
+        .envs(t.clean_env())
+        .output()
+        .expect("run git");
     assert!(
         out.status.success(),
         "git {args:?} failed: {}",
@@ -535,7 +535,7 @@ fn a_merge_across_the_edge_of_a_shallow_clone_is_unknown() {
         &clone,
         &["fetch", "-q", "--depth", "1", "origin", "f:refs/heads/f"],
     );
-    let repo = memegit_core::Repo::open(&clone).unwrap();
+    let repo = memegit_core::Repo::open_isolated(&clone).unwrap();
     assert_eq!(
         forecast(
             &repo,

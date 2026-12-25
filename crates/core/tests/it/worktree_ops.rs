@@ -29,15 +29,15 @@ fn text(path: &Path) -> String {
     path.to_str().unwrap().to_string()
 }
 
-fn status_reader() -> GitStatus {
+fn status_reader(t: &TestRepo) -> GitStatus {
     GitStatus {
         git: memegit_core::platform::locate_git().expect("locate git"),
-        env: EnvSource::fixed(std::env::vars().collect()),
+        env: EnvSource::fixed(t.clean_env()),
     }
 }
 
 fn look(t: &TestRepo, path: &Path) -> WorktreeLook {
-    worktree_ops::look(&t.repo(), &status_reader(), &text(path)).expect("look")
+    worktree_ops::look(&t.repo(), &status_reader(&t), &text(path)).expect("look")
 }
 
 /// The paths of the linked worktrees `git worktree list` shows.
@@ -303,7 +303,7 @@ async fn a_worktree_that_cannot_be_opened_gets_the_apps_sentence() {
         b"gitdir: /nowhere/memegit-not-a-repo\n",
     )
     .unwrap();
-    let err = worktree_ops::look(&t.repo(), &status_reader(), &text(&folder)).unwrap_err();
+    let err = worktree_ops::look(&t.repo(), &status_reader(&t), &text(&folder)).unwrap_err();
     assert!(
         err.message.starts_with("Could not open the worktree at ") && err.message.ends_with("wt."),
         "{err:?}"
@@ -314,7 +314,7 @@ async fn a_worktree_that_cannot_be_opened_gets_the_apps_sentence() {
 #[tokio::test]
 async fn the_look_at_a_path_that_is_not_a_linked_worktree_is_refused() {
     let t = based();
-    let err = worktree_ops::look(&t.repo(), &status_reader(), &text(t.path())).unwrap_err();
+    let err = worktree_ops::look(&t.repo(), &status_reader(&t), &text(t.path())).unwrap_err();
     assert_eq!(err.message, "That worktree is no longer listed.");
 }
 
@@ -544,7 +544,8 @@ async fn only_a_linked_worktree_just_listed_is_removed() {
         "{:?}",
         w.steps().steps
     );
-    let err = worktree_ops::look(&t.repo(), &status_reader(), "/nowhere/odd-name-xyz").unwrap_err();
+    let err =
+        worktree_ops::look(&t.repo(), &status_reader(&t), "/nowhere/odd-name-xyz").unwrap_err();
     assert_eq!(err.message, NOT_LISTED);
     // A branch the listed worktree does not have is not recorded either.
     let other = WorktreeLook {
@@ -567,10 +568,10 @@ async fn only_a_linked_worktree_just_listed_is_removed() {
 
     // From the worktree's own tab.
     let own = RepoWriter::new(
-        Repo::open(&folder).unwrap(),
+        Repo::open_isolated(&folder).unwrap(),
         std::sync::Arc::new(memegit_core::write::GitRunner::new(
             memegit_core::platform::locate_git().unwrap(),
-            EnvSource::fixed(std::env::vars().chain(t.isolation_env()).collect()),
+            EnvSource::fixed(t.clean_env()),
             std::sync::Arc::new(memegit_core::oplog::OpLog::new(|_| {})),
             None,
             None,
@@ -616,10 +617,14 @@ async fn removing_from_a_linked_tab_never_offers_the_main_worktree() {
     let t = based();
     let folder = beside(&t, "wt");
     add_linked(&t, "x", &folder);
-    let refs = refs::list(&Repo::open(&folder).unwrap()).unwrap();
+    let refs = refs::list(&Repo::open_isolated(&folder).unwrap()).unwrap();
     let main = refs.worktrees.iter().find(|w| w.is_main).unwrap();
-    let err = worktree_ops::look(&Repo::open(&folder).unwrap(), &status_reader(), &main.path)
-        .unwrap_err();
+    let err = worktree_ops::look(
+        &Repo::open_isolated(&folder).unwrap(),
+        &status_reader(&t),
+        &main.path,
+    )
+    .unwrap_err();
     assert_eq!(err.message, "That worktree is no longer listed.");
 }
 
@@ -651,10 +656,10 @@ async fn deleting_or_switching_to_a_branch_checked_out_elsewhere_is_refused_in_w
 
     // From the linked tab, the main worktree's branch.
     let linked_tab = RepoWriter::new(
-        Repo::open(&folder).unwrap(),
+        Repo::open_isolated(&folder).unwrap(),
         std::sync::Arc::new(memegit_core::write::GitRunner::new(
             memegit_core::platform::locate_git().unwrap(),
-            EnvSource::fixed(std::env::vars().chain(t.isolation_env()).collect()),
+            EnvSource::fixed(t.clean_env()),
             std::sync::Arc::new(memegit_core::oplog::OpLog::new(|_| {})),
             None,
             None,

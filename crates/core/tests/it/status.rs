@@ -599,8 +599,7 @@ fn a_repository_with_a_filter_driver_is_read_by_git_with_the_runner_path() {
         status::StatusRoute::Git
     );
 
-    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-    env.extend(t.isolation_env());
+    let mut env = t.clean_env();
     let git = |env: std::collections::HashMap<String, String>| status::GitStatus {
         git: locate_git().unwrap(),
         env: memegit_core::write::EnvSource::fixed(env),
@@ -656,8 +655,7 @@ fn a_failed_git_status_shows_git_s_output_without_a_password_or_token() {
     ]);
     memegit_core::oplog::OpLog::new(|_| {}).add_redaction("b10-registered-token".into());
     let repo = t.repo();
-    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-    env.extend(t.isolation_env());
+    let env = t.clean_env();
     let routed = status::GitStatus {
         git: locate_git().unwrap(),
         env: memegit_core::write::EnvSource::fixed(env),

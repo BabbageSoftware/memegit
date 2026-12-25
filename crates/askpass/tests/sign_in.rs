@@ -308,7 +308,8 @@ fn a_recording_credential_helper_at_every_level_is_never_run() {
     let status = std::process::Command::new("git")
         .args(["config", "--worktree", "credential.helper", rec])
         .current_dir(&linked)
-        .envs(s.repo.isolation_env())
+        .env_clear()
+        .envs(s.repo.clean_env())
         .status()
         .unwrap();
     assert!(status.success());

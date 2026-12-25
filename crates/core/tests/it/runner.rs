@@ -43,8 +43,7 @@ fn setup_with(repo: TestRepo, env: EnvSource, askpass: Option<PathBuf>) -> Setup
 }
 
 fn isolated_env(repo: &TestRepo) -> HashMap<String, String> {
-    let mut env: HashMap<String, String> = std::env::vars().collect();
-    env.extend(repo.isolation_env());
+    let env = repo.clean_env();
     env
 }
 
@@ -648,12 +647,10 @@ async fn cancelling_before_the_turn_runs_nothing() {
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Cancelled);
-    let status = Command::new("git")
-        .args(["rev-parse", "--verify", "-q", "HEAD"])
-        .current_dir(s.repo.path())
-        .status()
-        .unwrap();
-    assert!(!status.success(), "no commit was made");
+    assert!(
+        !s.repo.try_git(&["rev-parse", "--verify", "-q", "HEAD"]),
+        "no commit was made"
+    );
 }
 
 #[tokio::test]
@@ -683,20 +680,23 @@ async fn stderr_lines_reach_the_callback() {
     assert_eq!(*lines.lock().unwrap(), ["one", "two", "three"]);
 }
 
-/// A shell that prints a banner, puts `bin` first on `PATH`, sets the isolation
-/// variables, then runs the command it was given (`-ilc <command>`).
+/// A shell that prints a banner, puts `bin` first on `PATH`, sets `MULTI`, then runs the
+/// command it was given (`-ilc <command>`) with an environment built from nothing: that
+/// `PATH`, `MULTI` and `repo`'s [`TestRepo::clean_env`].
 fn stub_shell(dir: &Path, bin: &Path, repo: &TestRepo) -> PathBuf {
     let shell = dir.join("stub-shell");
-    let exports: String = repo
-        .isolation_env()
+    let clean: String = repo
+        .clean_env()
         .iter()
-        .map(|(k, v)| format!("export {k}='{v}'\n"))
+        .filter(|(k, _)| *k != "PATH")
+        .map(|(k, v)| format!(" {k}='{v}'"))
         .collect();
     write_executable(
         &shell,
         &format!(
             "#!/bin/sh\necho 'Welcome to the stub shell'\nexport PATH='{}':\"$PATH\"\n\
-             export MULTI='line one\nline two'\n{exports}exec /bin/sh -c \"$2\"\n",
+             export MULTI='line one\nline two'\n\
+             exec env -i PATH=\"$PATH\" MULTI=\"$MULTI\"{clean} /bin/sh -c \"$2\"\n",
             bin.display()
         ),
     );
@@ -750,7 +750,7 @@ async fn env_lookup_timeout_falls_back_and_logs() {
     let repo = TestRepo::new();
     let s = setup_with(repo, env, None);
     let mut c = cmd(&["--version"]);
-    c.extra_env = s.repo.isolation_env();
+    c.extra_env = s.repo.clean_env().into_iter().collect();
     s.writer.run(c).await.unwrap();
     assert!(
         started.elapsed() < Duration::from_secs(3),

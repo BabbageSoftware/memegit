@@ -1486,7 +1486,8 @@ async fn stage_timing_on_the_50000_file_fixture() {
         .canonicalize()
         .expect("target/fixtures/tree (run `npm run fixtures`)");
     // The shared fixture is read-only: only `git` reads with optional locks off, and `cp`.
-    let modified = Command::new("git")
+    let home = tempfile::tempdir().unwrap();
+    let modified = crate::common::git_command(home.path())
         .args(["diff", "--name-only", "-z"])
         .current_dir(&fixture)
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -1509,12 +1510,10 @@ async fn stage_timing_on_the_50000_file_fixture() {
         .unwrap()
         .success();
     assert!(ok, "copy the fixture");
-    let repo = memegit_core::Repo::open(&copy).unwrap();
+    let repo = memegit_core::Repo::open_isolated(&copy).unwrap();
     let git = memegit_core::platform::locate_git().unwrap();
     let oplog = std::sync::Arc::new(memegit_core::oplog::OpLog::new(|_| {}));
-    let env = std::env::vars()
-        .chain([crate::common::pair(crate::common::ONLY_FILES)])
-        .collect();
+    let env = crate::common::git_env(&root.path().join("home"), std::path::Path::new("/dev/null"));
     let runner = memegit_core::write::GitRunner::new(
         git,
         memegit_core::write::EnvSource::fixed(env),

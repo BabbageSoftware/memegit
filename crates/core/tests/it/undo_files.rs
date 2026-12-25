@@ -1024,13 +1024,9 @@ async fn stage_undo_in_a_linked_worktree_uses_its_own_index_and_folder() {
 
     std::fs::write(wt.join("a.txt"), b"two\n").unwrap();
     let (runner, _) = repo.runner();
-    let writer = RepoWriter::new(Repo::open(&wt).unwrap(), runner, 2);
+    let writer = RepoWriter::new(Repo::open_isolated(&wt).unwrap(), runner, 2);
     let ls = |dir: &Path| {
-        let out = std::process::Command::new("git")
-            .args(["ls-files", "-s"])
-            .current_dir(dir)
-            .output()
-            .unwrap();
+        let out = crate::common::git_output(dir, &["ls-files", "-s"]);
         String::from_utf8(out.stdout).unwrap()
     };
     let wt_before = ls(&wt);

@@ -45,12 +45,8 @@ impl World {
         let key = dir.join("memegit_ed25519");
         let repo = TestRepo::new();
         repo.commit("one");
-        let mut env: HashMap<String, String> = std::env::vars().collect();
-        env.remove("GIT_SSH_COMMAND");
-        env.remove("GIT_SSH");
-        env.extend(repo.isolation_env());
         // Its `ssh` is the stand-in below, which connects nowhere.
-        env.extend([crate::common::pair(crate::common::ALLOW_STAND_IN_SSH)]);
+        let mut env = repo.clean_env_with(&[crate::common::ALLOW_STAND_IN_SSH]);
         let path = format!(
             "{}:{}",
             bin.display(),

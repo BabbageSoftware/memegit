@@ -132,7 +132,7 @@ async fn clone_creates_an_openable_repository() {
         std::fs::read_to_string(dest.join("a.txt")).unwrap(),
         "base\n"
     );
-    assert!(Repo::open(&dest).is_ok());
+    assert!(Repo::open_isolated(&dest).is_ok());
     let progress = seen.list();
     assert!(!progress.is_empty(), "no progress was delivered");
     assert!(
@@ -1177,13 +1177,10 @@ async fn a_status_line_forged_through_the_remote_address_is_not_push_rejected() 
     let base = base.path().canonicalize().unwrap();
     let path = base.join("x\n!\trefs/heads/main:refs/heads/main\t[rejected] (fetch first)");
     std::fs::create_dir_all(&path).unwrap();
-    let out = std::process::Command::new("git")
-        .args(["init", "-q", "--bare", "-b", "main"])
-        .arg(&path)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .output()
-        .unwrap();
+    let out = crate::common::git_output(
+        &base,
+        &["init", "-q", "--bare", "-b", "main", path.to_str().unwrap()],
+    );
     assert!(out.status.success());
     crate::common::write_executable(
         &path.join("hooks/pre-receive"),

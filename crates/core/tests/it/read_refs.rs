@@ -458,7 +458,7 @@ fn details_keys_renames_by_the_path_s_bytes() {
     // The file system refuses such names: the index is written directly.
     let stage = |path: &[u8], content: Option<&str>| {
         let mut cmd = std::process::Command::new("git");
-        cmd.current_dir(t.path()).envs(t.isolation_env());
+        cmd.current_dir(t.path()).env_clear().envs(t.clean_env());
         match content {
             Some(content) => {
                 let blob = t.path().join("blob");
@@ -636,7 +636,7 @@ fn details_rejects_a_malformed_or_unknown_oid() {
 fn refs_list_on_history_fixture_is_fast() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/history");
-    let repo = memegit_core::Repo::open(&path).expect("open the history fixture");
+    let repo = memegit_core::Repo::open_isolated(&path).expect("open the history fixture");
     let start = Instant::now();
     let _ = refs::list(&repo).unwrap();
     println!("first refs::list after open: {:?}", start.elapsed());
@@ -1141,7 +1141,8 @@ mod flow {
                 "--exact",
                 "--ignored",
             ])
-            .envs(t.isolation_env())
+            .env_clear()
+            .envs(t.clean_env())
             .env(FLOW_REPO, t.path())
             .output()
             .unwrap();

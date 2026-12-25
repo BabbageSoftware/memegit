@@ -853,15 +853,13 @@ async fn pull_of_a_branch_a_bare_main_repository_names_in_its_head_is_not_checke
     ours.git(&["symbolic-ref", "HEAD", "refs/heads/feat"]);
     let runner = memegit_core::write::GitRunner::new(
         memegit_core::platform::locate_git().unwrap(),
-        memegit_core::write::EnvSource::fixed(
-            std::env::vars().chain(ours.isolation_env()).collect(),
-        ),
+        memegit_core::write::EnvSource::fixed(ours.clean_env()),
         std::sync::Arc::new(OpLog::new(|_| {})),
         None,
         None,
     );
     let linked = memegit_core::write::RepoWriter::new(
-        memegit_core::Repo::open(&at).unwrap(),
+        memegit_core::Repo::open_isolated(&at).unwrap(),
         std::sync::Arc::new(runner),
         2,
     );

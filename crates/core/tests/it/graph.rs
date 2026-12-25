@@ -68,11 +68,7 @@ fn history() -> &'static Path {
 
 /// `git rev-list --parents` over everything the graph walks: each commit and its parents.
 fn parents_of_everything(dir: &Path) -> Vec<Vec<String>> {
-    let out = Command::new("git")
-        .args(["rev-list", "--parents", "--all"])
-        .current_dir(dir)
-        .output()
-        .expect("run git rev-list");
+    let out = crate::common::git_output(dir, &["rev-list", "--parents", "--all"]);
     assert!(out.status.success());
     String::from_utf8(out.stdout)
         .unwrap()
@@ -116,7 +112,7 @@ fn linear_history_uses_one_lane() {
 #[test]
 fn children_always_precede_parents() {
     let dir = history();
-    let store = complete(&Repo::open(dir).unwrap());
+    let store = complete(&Repo::open_isolated(dir).unwrap());
     let commits = parents_of_everything(dir);
     assert_eq!(store.len().known as usize, commits.len());
     for ids in &commits {
@@ -163,7 +159,7 @@ fn merge_row_has_an_edge_to_each_parent_lane() {
 
 #[test]
 fn lanes_are_reused_after_a_branch_ends() {
-    let store = complete(&Repo::open(history()).unwrap());
+    let store = complete(&Repo::open_isolated(history()).unwrap());
     let rows = all_rows(&store);
     let max = rows
         .iter()
@@ -305,15 +301,15 @@ fn index_of_finds_rows_and_rejects_unknown_ids() {
 #[test]
 fn the_same_repository_always_gives_the_same_rows() {
     let dir = history();
-    let a = all_rows(&complete(&Repo::open(dir).unwrap()));
-    let b = all_rows(&complete(&Repo::open(dir).unwrap()));
+    let a = all_rows(&complete(&Repo::open_isolated(dir).unwrap()));
+    let b = all_rows(&complete(&Repo::open_isolated(dir).unwrap()));
     assert_eq!(a.len(), 3000);
     assert!(a == b);
 }
 
 #[test]
 fn rows_read_in_pages_match_rows_read_at_once() {
-    let store = complete(&Repo::open(history()).unwrap());
+    let store = complete(&Repo::open_isolated(history()).unwrap());
     let whole = all_rows(&store);
     let mut paged = Vec::new();
     for start in (0..3000).step_by(77) {
@@ -380,10 +376,10 @@ fn complete_exact(repo: &Repo) -> GraphStore {
 #[test]
 fn every_commits_lines_end_at_its_parents() {
     let dir = history();
-    let streaming = complete(&Repo::open(dir).unwrap());
+    let streaming = complete(&Repo::open_isolated(dir).unwrap());
     assert!(!streaming.needs_exact());
     assert_lines_reach_parents(&streaming, dir);
-    let exact = complete_exact(&Repo::open(dir).unwrap());
+    let exact = complete_exact(&Repo::open_isolated(dir).unwrap());
     assert!(!exact.needs_exact());
     assert_lines_reach_parents(&exact, dir);
     // Without clock skew both orders are newest first.
@@ -560,7 +556,7 @@ fn a_reference_to_a_missing_commit_is_skipped_and_reported() {
 fn dropping_the_store_stops_the_walk() {
     let (tx, rx) = mpsc::channel::<GraphLen>();
     let store = GraphStore::start(
-        &Repo::open(history()).unwrap(),
+        &Repo::open_isolated(history()).unwrap(),
         GraphOptions::all(ALL),
         move |len| {
             let _ = tx.send(len);
@@ -581,7 +577,7 @@ fn dropping_the_store_stops_the_walk() {
 fn progress_is_throttled_and_ends_complete() {
     let (tx, rx) = mpsc::channel::<(Instant, GraphLen)>();
     let store = GraphStore::start(
-        &Repo::open(history()).unwrap(),
+        &Repo::open_isolated(history()).unwrap(),
         GraphOptions::all(ALL),
         move |len| {
             let _ = tx.send((Instant::now(), len));
@@ -607,7 +603,7 @@ fn progress_is_throttled_and_ends_complete() {
 
 #[test]
 fn edges_and_rows_agree_on_colors() {
-    let store = complete(&Repo::open(history()).unwrap());
+    let store = complete(&Repo::open_isolated(history()).unwrap());
     let rows = all_rows(&store);
     // A commit's line continues in its own lane with its own colour.
     let mut colors: HashMap<u16, u16> = HashMap::new();
@@ -767,9 +763,9 @@ fn assert_lines_at_the_cut(store: &GraphStore, dir: &Path) {
 #[test]
 fn rows_at_the_cut_keep_their_lines_toward_parents_not_loaded() {
     let dir = history();
-    let everything = all_rows(&complete(&Repo::open(dir).unwrap()));
+    let everything = all_rows(&complete(&Repo::open_isolated(dir).unwrap()));
     for exact in [false, true] {
-        let store = limited(&Repo::open(dir).unwrap(), 500, exact);
+        let store = limited(&Repo::open_isolated(dir).unwrap(), 500, exact);
         let len = store.len();
         assert_eq!((len.known, len.truncated), (500, true), "exact: {exact}");
         assert!(store.error().is_none());
@@ -1143,11 +1139,7 @@ fn oids_by(store: &GraphStore, name: &str) -> Vec<String> {
 
 /// Every commit `git log --all` lists: its author e-mail (lowercase) and its parents.
 fn authors_and_parents(dir: &Path) -> HashMap<String, (String, Vec<String>)> {
-    let out = Command::new("git")
-        .args(["log", "--all", "--format=%H %ae %P"])
-        .current_dir(dir)
-        .output()
-        .expect("run git log");
+    let out = crate::common::git_output(dir, &["log", "--all", "--format=%H %ae %P"]);
     assert!(out.status.success());
     String::from_utf8(out.stdout)
         .unwrap()
@@ -1212,7 +1204,7 @@ fn mine_is_all_with_the_others_removed() {
     let dir = history();
     for exact in [false, true] {
         for limit in [1000, ALL] {
-            let repo = Repo::open(dir).unwrap();
+            let repo = Repo::open_isolated(dir).unwrap();
             let all = scoped(&repo, GraphScope::All, limit, exact);
             let mine = scoped_as(
                 &repo,
@@ -1662,7 +1654,7 @@ fn every_other_worktree_has_a_label_on_its_head_and_a_detached_one_is_a_tip() {
     );
 
     // From the linked tab, the main worktree is the other one.
-    let store = complete(&Repo::open(&on_branch).unwrap());
+    let store = complete(&Repo::open_isolated(&on_branch).unwrap());
     let rows = all_rows(&store);
     let main = t.git(&["rev-parse", "main"]);
     let top = rows.iter().find(|r| r.oid == main).unwrap();
@@ -2133,11 +2125,7 @@ fn the_exact_walk_gives_the_same_priority_rows() {
 /// The two local branches of `dir` with the most first-parent commits, the most first.
 fn longest_branches(dir: &Path) -> [String; 2] {
     let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .expect("run git");
+        let out = crate::common::git_output(dir, args);
         assert!(out.status.success());
         String::from_utf8(out.stdout).unwrap()
     };
@@ -2160,7 +2148,7 @@ fn every_line_still_ends_at_its_parent_with_priority_branches() {
     let names = [first.as_str(), second.as_str()];
     for exact in [false, true] {
         let store = prioritised(
-            &Repo::open(dir).unwrap(),
+            &Repo::open_isolated(dir).unwrap(),
             GraphScope::All,
             None,
             &names,
@@ -2177,11 +2165,7 @@ fn every_line_still_ends_at_its_parent_with_priority_branches() {
 
 /// The commit `name` points at in `dir`.
 fn git_rev(dir: &Path, name: &str) -> String {
-    let out = Command::new("git")
-        .args(["rev-parse", name])
-        .current_dir(dir)
-        .output()
-        .expect("run git");
+    let out = crate::common::git_output(dir, &["rev-parse", name]);
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 

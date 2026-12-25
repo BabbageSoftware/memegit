@@ -29,7 +29,7 @@ fn median(repo: &Repo, runs: usize) -> Duration {
 fn references_read_timing() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures");
     for name in ["history", "tree"] {
-        match Repo::open(&fixtures.join(name)) {
+        match Repo::open_isolated(&fixtures.join(name)) {
             Ok(repo) => println!("refs read {name}: median {:?}", median(&repo, 21)),
             Err(e) => println!("refs read {name}: not measured ({})", e.message),
         }

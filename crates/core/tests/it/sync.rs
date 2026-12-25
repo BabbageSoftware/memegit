@@ -939,8 +939,7 @@ fn writer_with_git(
             real.path.display()
         ),
     );
-    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-    env.extend(repo.isolation_env());
+    let env = repo.clean_env();
     let git = memegit_core::platform::GitLocation {
         path: wrapper,
         version: real.version,

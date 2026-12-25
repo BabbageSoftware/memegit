@@ -357,7 +357,8 @@ async fn check_out_cloned_runs_its_template() {
     let status = std::process::Command::new("git")
         .args(["clone", "-q", "--no-checkout", "--", &remote.url()])
         .arg(&dest)
-        .envs(remote.isolation_env())
+        .env_clear()
+        .envs(remote.clean_env())
         .status()
         .unwrap();
     assert!(status.success());
@@ -953,7 +954,7 @@ async fn worktree_operations_run_their_templates() {
     };
     let status = memegit_core::read::status::GitStatus {
         git: memegit_core::platform::locate_git().unwrap(),
-        env: memegit_core::write::EnvSource::fixed(std::env::vars().collect()),
+        env: memegit_core::write::EnvSource::fixed(repo.clean_env()),
     };
     let look = |path: &str| worktree_ops::look(&repo.repo(), &status, path).unwrap();
 

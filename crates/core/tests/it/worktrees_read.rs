@@ -108,7 +108,7 @@ fn from_a_linked_tab_the_main_worktree_is_listed_and_this_one_is_current() {
     let linked = beside(&t, "linked");
     add(&t, &["-b", "feature", text(&linked).as_str()]);
 
-    let refs = refs::list(&Repo::open(&linked).unwrap()).unwrap();
+    let refs = refs::list(&Repo::open_isolated(&linked).unwrap()).unwrap();
     assert_eq!(refs.worktrees.len(), 2);
     let main = &refs.worktrees[0];
     assert_eq!(main.path, text(t.path()));

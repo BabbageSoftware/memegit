@@ -48,8 +48,7 @@ fn flow_repo(branch: &str) -> TestRepo {
 
 /// The plan for finishing `branch`, read as the interface asks for it.
 fn plan(repo: &TestRepo, branch: &str) -> memegit_core::Result<FinishPlan> {
-    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-    env.extend(repo.isolation_env());
+    let env = repo.clean_env();
     let git = GitStatus {
         git: memegit_core::platform::locate_git().expect("locate git"),
         env: EnvSource::fixed(env),

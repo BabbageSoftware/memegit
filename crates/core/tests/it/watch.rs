@@ -188,7 +188,7 @@ fn dropping_the_watcher_stops_callbacks() {
 
 /// Watches the repository at `path` (not necessarily a `TestRepo`'s own folder).
 fn watch_path(calls: &Calls, path: &Path) -> Watcher {
-    let repo = memegit_core::Repo::open(path).expect("open");
+    let repo = memegit_core::Repo::open_isolated(path).expect("open");
     let sink = calls.clone();
     let watcher = watch::watch(&repo, move |scopes| sink.0.lock().unwrap().push(scopes))
         .expect("start watching");

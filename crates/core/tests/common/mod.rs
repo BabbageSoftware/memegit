@@ -1,6 +1,7 @@
 //! `TestRepo`: a real Git repository in a temporary folder, built with the `git` on `PATH`.
 #![allow(dead_code)] // each test file uses a different part of the helper
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -11,17 +12,22 @@ use memegit_core::write::{EnvSource, GitRunner, RepoWriter};
 
 /// A repository in its own temporary folder, removed on drop.
 ///
-/// Git runs with no system config and an empty global config, so the user's settings
-/// (hooks, signing, default branch) cannot change what a test sees.
+/// Every Git it starts gets [`TestRepo::clean_env`] only: no system config, an empty
+/// global config and a home of its own, so the user's settings (hooks, signing, default
+/// branch) and environment cannot change what a test sees.
 pub struct TestRepo {
     _root: tempfile::TempDir,
     path: PathBuf,
     global_config: PathBuf,
+    /// `HOME` and `XDG_CONFIG_HOME` of every Git it starts: see [`git_env`].
+    home: PathBuf,
+    /// See [`TestRepo::reading_process_config`].
+    process_config: bool,
 }
 
 /// Git may reach local folders only: no `http`, `https`, `ssh` or `git` address, so no
-/// test can reach a network host through Git. In every test Git helper and in
-/// [`TestRepo::isolation_env`].
+/// test can reach a network host through Git. In [`git_env`], so in every test Git helper,
+/// and in [`TestRepo::isolation_env`].
 pub const ONLY_FILES: (&str, &str) = ("GIT_ALLOW_PROTOCOL", "file");
 
 /// The opt-out of [`ONLY_FILES`] for a test that talks to a local HTTP listener on
@@ -44,6 +50,49 @@ pub fn test_name(module: &str, name: &str) -> String {
     }
 }
 
+/// The environment of every Git process a test starts, built from nothing (never from
+/// this process's environment): `PATH` (this process's, so `git` is found), `HOME` and
+/// `XDG_CONFIG_HOME` at `home` (a folder of the test's own; created if missing),
+/// `GIT_CONFIG_GLOBAL` at `global_config` (the test's own file, or `/dev/null`), no system
+/// configuration, no terminal prompt, local folders only ([`ONLY_FILES`]) and Git's
+/// messages in English. Nothing else of the developer's (a `GIT_DIR`, `GIT_SSH_COMMAND`,
+/// `GIT_TRACE`, an askpass program, a proxy, their own `HOME`) reaches a Git started with
+/// it. A test that needs more adds it at the call: [`TestRepo::clean_env_with`].
+pub fn git_env(home: &Path, global_config: &Path) -> HashMap<String, String> {
+    std::fs::create_dir_all(home).expect("create the test's home");
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    HashMap::from([
+        pair(("PATH", &std::env::var("PATH").expect("PATH is set"))),
+        pair(("HOME", &path(home))),
+        pair(("XDG_CONFIG_HOME", &path(&home.join(".config")))),
+        pair(("GIT_CONFIG_GLOBAL", &path(global_config))),
+        pair(("GIT_CONFIG_NOSYSTEM", "1")),
+        pair(("GIT_TERMINAL_PROMPT", "0")),
+        pair(ONLY_FILES),
+        pair(("LC_MESSAGES", "C")),
+    ])
+}
+
+/// `git` with [`git_env`] only (`home` as its home, `/dev/null` as its global
+/// configuration), for a Git a test starts outside a [`TestRepo`].
+pub fn git_command(home: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.env_clear().envs(git_env(home, Path::new("/dev/null")));
+    cmd
+}
+
+/// Runs `git args` in `dir` with [`git_env`] only (a home made for this run, no global
+/// configuration) and returns its output: for a Git a test starts outside a [`TestRepo`]
+/// (on a fixture, on a folder it made by hand).
+pub fn git_output(dir: &Path, args: &[&str]) -> std::process::Output {
+    let home = tempfile::tempdir().expect("create temp dir");
+    git_command(home.path())
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("run git")
+}
+
 /// `(key, value)` as owned strings, for an environment list.
 pub fn pair((key, value): (&str, &str)) -> (String, String) {
     (key.to_string(), value.to_string())
@@ -62,6 +111,8 @@ impl TestRepo {
             _root: root,
             path,
             global_config,
+            home: base.join("home"),
+            process_config: false,
         };
         repo.git(&["init", "-q", "-b", "main"]);
         repo.git(&["config", "user.name", "Test"]);
@@ -75,9 +126,34 @@ impl TestRepo {
         &self.path
     }
 
-    /// The repository opened through the core.
+    /// The repository opened through the core, reading no configuration but its own
+    /// ([`Repo::open_isolated`]): the developer's global configuration (a `filter.lfs.*`)
+    /// cannot change what an in-process read sees.
     pub fn repo(&self) -> Repo {
-        Repo::open(&self.path).expect("open test repo")
+        if self.process_config {
+            return Repo::open(&self.path).expect("open test repo");
+        }
+        Repo::open_isolated(&self.path).expect("open test repo")
+    }
+
+    /// This repository with its in-process reads ([`TestRepo::repo`], and so its
+    /// writers') reading the configuration this process's environment names, as the
+    /// app's do ([`Repo::open`]), in place of the repository's own only. Only for a test
+    /// that reads the global configuration on purpose, in a process whose environment it
+    /// chose: a child of this program started with [`TestRepo::clean_env`] or [`git_env`]
+    /// (an isolated child), or a program of its own that sets the variables.
+    pub fn reading_process_config(mut self) -> Self {
+        self.process_config = true;
+        self
+    }
+
+    /// `git` in the working tree with [`TestRepo::clean_env`] only.
+    fn command(&self) -> Command {
+        let mut cmd = Command::new("git");
+        cmd.env_clear()
+            .envs(self.clean_env())
+            .current_dir(&self.path);
+        cmd
     }
 
     /// Writes `contents` to `rel`, creating parent folders.
@@ -91,16 +167,7 @@ impl TestRepo {
 
     /// Runs `git args` in the working tree and returns trimmed stdout; panics on failure.
     pub fn git(&self, args: &[&str]) -> String {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(&self.path)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", &self.global_config)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_ALLOW_PROTOCOL", "file")
-            .env("LC_MESSAGES", "C")
-            .output()
-            .expect("run git");
+        let out = self.command().args(args).output().expect("run git");
         assert!(
             out.status.success(),
             "git {args:?} failed: {}",
@@ -110,9 +177,10 @@ impl TestRepo {
     }
 
     /// The variables that keep a `git` child away from the user's system and global
-    /// config, for commands run through the core rather than [`TestRepo::git`], and that
-    /// let it reach local folders only ([`ONLY_FILES`]; a test that needs a local listener
-    /// or the stand-in `ssh` adds [`ALLOW_LOCAL_HTTP`] or [`ALLOW_STAND_IN_SSH`] after).
+    /// config and let it reach local folders only ([`ONLY_FILES`]): part of
+    /// [`TestRepo::clean_env`], which every Git a test starts gets in full. On their own
+    /// only as data (the global file's path, variables a runner command adds to its
+    /// clean environment); never as an environment on top of this process's.
     pub fn isolation_env(&self) -> Vec<(String, String)> {
         vec![
             pair(ONLY_FILES),
@@ -124,20 +192,19 @@ impl TestRepo {
         ]
     }
 
-    /// An environment built from nothing: `PATH` (this process's, so `git` is found),
-    /// `HOME` set to an empty folder of the test's own, and [`TestRepo::isolation_env`].
-    /// Nothing else of the developer's (a `GIT_TRACE`, a proxy) reaches a run started with
-    /// it.
-    pub fn clean_env(&self) -> std::collections::HashMap<String, String> {
-        let home = self.path.parent().expect("temp root").join("home");
-        std::fs::create_dir_all(&home).expect("create home");
-        let mut env = std::collections::HashMap::new();
-        env.insert(
-            "PATH".to_string(),
-            std::env::var("PATH").expect("PATH is set"),
-        );
-        env.insert("HOME".to_string(), home.to_string_lossy().into_owned());
-        env.extend(self.isolation_env());
+    /// The environment of every Git this repository's helpers, writers and runners start:
+    /// [`git_env`] with a home of the test's own and this repository's global
+    /// configuration file. Built from nothing: nothing of the developer's (a `GIT_DIR`, a
+    /// `GIT_TRACE`, a proxy, their `HOME`) reaches a run started with it.
+    pub fn clean_env(&self) -> HashMap<String, String> {
+        git_env(&self.home, &self.global_config)
+    }
+
+    /// [`TestRepo::clean_env`] plus `extra`, named at the call (after the clean set, so an
+    /// opt-out such as [`ALLOW_LOCAL_HTTP`] wins).
+    pub fn clean_env_with(&self, extra: &[(&str, &str)]) -> HashMap<String, String> {
+        let mut env = self.clean_env();
+        env.extend(extra.iter().copied().map(pair));
         env
     }
 
@@ -152,14 +219,9 @@ impl TestRepo {
     pub fn git_with_stdin(&self, args: &[&str], input: &[u8]) -> String {
         use std::io::Write;
         use std::process::Stdio;
-        let mut child = Command::new("git")
+        let mut child = self
+            .command()
             .args(args)
-            .current_dir(&self.path)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", &self.global_config)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_ALLOW_PROTOCOL", "file")
-            .env("LC_MESSAGES", "C")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -184,13 +246,9 @@ impl TestRepo {
     /// epoch; returns the new commit's id.
     pub fn commit_at(&self, msg: &str, seconds: i64) -> String {
         let date = format!("{seconds} +0000");
-        let out = Command::new("git")
+        let out = self
+            .command()
             .args(["commit", "-q", "--allow-empty", "-m", msg])
-            .current_dir(&self.path)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", &self.global_config)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_ALLOW_PROTOCOL", "file")
             .env("GIT_AUTHOR_DATE", &date)
             .env("GIT_COMMITTER_DATE", &date)
             .output()
@@ -206,43 +264,31 @@ impl TestRepo {
     /// Runs `git args` in the working tree with the same isolated config; `true` when it
     /// succeeds. For commands expected to stop part way, such as a conflicting merge.
     pub fn try_git(&self, args: &[&str]) -> bool {
-        Command::new("git")
+        self.command()
             .args(args)
-            .current_dir(&self.path)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", &self.global_config)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_ALLOW_PROTOCOL", "file")
             .env("GIT_EDITOR", "true")
-            .env("LC_MESSAGES", "C")
             .output()
             .expect("run git")
             .status
             .success()
     }
 
-    /// A write queue on this repository whose `git` children see this process's
-    /// environment plus [`TestRepo::isolation_env`], with the operation log it records to.
+    /// A write queue on this repository whose `git` children see [`TestRepo::clean_env`]
+    /// only, with the operation log it records to.
     pub fn writer(&self) -> (RepoWriter, Arc<OpLog>) {
         self.writer_with_env(&[])
     }
 
-    /// [`TestRepo::writer`] whose children see only [`TestRepo::clean_env`]: `PATH`, a
-    /// `HOME` of the test's own and the isolation variables, nothing of the developer's.
+    /// [`TestRepo::writer`]: its children see only [`TestRepo::clean_env`], nothing of
+    /// the developer's.
     pub fn clean_writer(&self) -> (RepoWriter, Arc<OpLog>) {
-        let oplog = Arc::new(OpLog::new(|_| {}));
-        let git = memegit_core::platform::locate_git().expect("locate git");
-        let env = EnvSource::fixed(self.clean_env());
-        let runner = GitRunner::new(git, env, oplog.clone(), None, None);
-        (RepoWriter::new(self.repo(), Arc::new(runner), 1), oplog)
+        self.writer()
     }
 
-    /// [`TestRepo::writer`] whose children also see `extra` (after the isolation, so an
-    /// opt-out such as [`ALLOW_LOCAL_HTTP`] wins).
+    /// [`TestRepo::writer`] whose children also see `extra`
+    /// ([`TestRepo::clean_env_with`]).
     pub fn writer_with_env(&self, extra: &[(&str, &str)]) -> (RepoWriter, Arc<OpLog>) {
-        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-        env.extend(self.isolation_env());
-        env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let env = self.clean_env_with(extra);
         let oplog = Arc::new(OpLog::new(|_| {}));
         let git = memegit_core::platform::locate_git().expect("locate git");
         let runner = GitRunner::new(git, EnvSource::fixed(env), oplog.clone(), None, None);
@@ -257,11 +303,13 @@ impl TestRepo {
     }
 }
 
-/// The status of `repo` as memegit reads it, with this process's Git and environment.
+/// The status of `repo` as memegit reads it, with this process's Git and [`git_env`]
+/// (a home of its own, made for the read, and no global configuration).
 pub fn status(repo: &Repo) -> memegit_core::Result<memegit_core::read::status::Status> {
+    let home = tempfile::tempdir().expect("create temp dir");
     let git = memegit_core::read::status::GitStatus {
         git: memegit_core::platform::locate_git().expect("locate git"),
-        env: EnvSource::fixed(std::env::vars().collect()),
+        env: EnvSource::fixed(git_env(home.path(), Path::new("/dev/null"))),
     };
     memegit_core::read::status::status(repo, &git)
 }
@@ -306,16 +354,7 @@ pub fn write_executable(file: &Path, script: &str) {
 impl TestRepo {
     /// Runs `git args` and returns its standard output exactly as printed; panics on failure.
     pub fn git_bytes(&self, args: &[&str]) -> Vec<u8> {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(&self.path)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", &self.global_config)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_ALLOW_PROTOCOL", "file")
-            .env("LC_MESSAGES", "C")
-            .output()
-            .expect("run git");
+        let out = self.command().args(args).output().expect("run git");
         assert!(
             out.status.success(),
             "git {args:?} failed: {}",
@@ -349,6 +388,8 @@ impl TestRepo {
             _root: root,
             path,
             global_config,
+            home: base.join("home"),
+            process_config: false,
         };
         repo.git(&["init", "-q", "--bare", "-b", "main"]);
         repo
@@ -361,15 +402,13 @@ impl TestRepo {
         let base = root.path().canonicalize().expect("canonicalize temp dir");
         let path = base.join("repo");
         let global_config = base.join("gitconfig");
+        let home = base.join("home");
         std::fs::write(&global_config, "").expect("write empty global config");
         let out = Command::new("git")
             .args(["clone", "-q", &remote.url(), "repo"])
             .current_dir(&base)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", &global_config)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_ALLOW_PROTOCOL", "file")
-            .env("LC_MESSAGES", "C")
+            .env_clear()
+            .envs(git_env(&home, &global_config))
             .output()
             .expect("run git clone");
         assert!(
@@ -381,6 +420,8 @@ impl TestRepo {
             _root: root,
             path,
             global_config,
+            home,
+            process_config: false,
         };
         repo.git(&["config", "user.name", "Test"]);
         repo.git(&["config", "user.email", "test@example.com"]);
@@ -393,18 +434,16 @@ impl TestRepo {
         format!("file://{}", self.path.display())
     }
 
-    /// A runner whose `git` children see this process's environment plus
-    /// [`TestRepo::isolation_env`], with the operation log it records to; for commands
-    /// that run outside a repository, such as a clone.
+    /// A runner whose `git` children see [`TestRepo::clean_env`] only, with the operation
+    /// log it records to; for commands that run outside a repository, such as a clone.
     pub fn runner(&self) -> (Arc<GitRunner>, Arc<OpLog>) {
         self.runner_with_env(&[])
     }
 
-    /// [`TestRepo::runner`] whose children also see `extra`.
+    /// [`TestRepo::runner`] whose children also see `extra`
+    /// ([`TestRepo::clean_env_with`]).
     pub fn runner_with_env(&self, extra: &[(&str, &str)]) -> (Arc<GitRunner>, Arc<OpLog>) {
-        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-        env.extend(self.isolation_env());
-        env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let env = self.clean_env_with(extra);
         let oplog = Arc::new(OpLog::new(|_| {}));
         let git = memegit_core::platform::locate_git().expect("locate git");
         let runner = GitRunner::new(git, EnvSource::fixed(env), oplog.clone(), None, None);
@@ -532,16 +571,7 @@ pub struct RepoState {
 impl TestRepo {
     /// Runs `git args`; its trimmed standard output when it succeeds, else `None`.
     fn git_ok(&self, args: &[&str]) -> Option<String> {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(&self.path)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", &self.global_config)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_ALLOW_PROTOCOL", "file")
-            .env("LC_MESSAGES", "C")
-            .output()
-            .expect("run git");
+        let out = self.command().args(args).output().expect("run git");
         out.status
             .success()
             .then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_string())

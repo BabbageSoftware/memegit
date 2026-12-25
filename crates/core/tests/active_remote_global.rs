@@ -12,18 +12,21 @@ use memegit_core::read::upstream::home_remote;
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_global_value_is_not_the_active_remote_and_does_not_refuse_the_undo() {
-    let repo = TestRepo::new();
+    // Its in-process reads read this process's environment, set below.
+    let repo = TestRepo::new().reading_process_config();
     repo.write("a.txt", b"base\n");
     repo.commit("base");
-    let (_, global) = repo
-        .isolation_env()
-        .into_iter()
-        .find(|(key, _)| key == "GIT_CONFIG_GLOBAL")
-        .expect("the test's global configuration");
+    let env = repo.clean_env();
     // SAFETY: the only test in this binary, set before anything reads the environment.
     unsafe {
-        std::env::set_var("GIT_CONFIG_GLOBAL", &global);
-        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        for key in [
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_NOSYSTEM",
+            "HOME",
+            "XDG_CONFIG_HOME",
+        ] {
+            std::env::set_var(key, &env[key]);
+        }
     }
     for name in ["a", "origin"] {
         repo.git(&["remote", "add", name, "https://github.com/o/r.git"]);

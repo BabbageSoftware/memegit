@@ -358,7 +358,7 @@ async fn adding_and_removing_a_worktree_stop_it_and_go_ahead() {
         &local.repo(),
         &memegit_core::read::status::GitStatus {
             git: memegit_core::platform::locate_git().unwrap(),
-            env: memegit_core::write::EnvSource::fixed(std::env::vars().collect()),
+            env: memegit_core::write::EnvSource::fixed(local.clean_env()),
         },
         &path,
     )
@@ -390,8 +390,7 @@ fn counting_writer(
             real.path.display()
         ),
     );
-    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-    env.extend(repo.isolation_env());
+    let env = repo.clean_env();
     let git = memegit_core::platform::GitLocation {
         path: wrapper,
         version: real.version,
@@ -586,15 +585,13 @@ async fn git_that_cannot_start_for_the_fetch_is_redacted_where_it_leaves_the_cor
             path: wrapper,
             version: real.version,
         },
-        memegit_core::write::EnvSource::fixed(
-            std::env::vars().chain(local.isolation_env()).collect(),
-        ),
+        memegit_core::write::EnvSource::fixed(local.clean_env()),
         oplog.clone(),
         None,
         None,
     );
     let writer = memegit_core::write::RepoWriter::new(
-        memegit_core::Repo::open(local.path()).unwrap(),
+        memegit_core::Repo::open_isolated(local.path()).unwrap(),
         std::sync::Arc::new(runner),
         2,
     );
