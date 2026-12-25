@@ -19,7 +19,12 @@ use crate::{CoreError, ErrorKind, Repo, Result};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HeadRecord {
     /// On branch `name` (its short name), at commit `id`.
-    Branch { name: String, id: ObjectId },
+    Branch {
+        /// The branch's short name.
+        name: String,
+        /// The commit the branch points at when recorded.
+        id: ObjectId,
+    },
     /// On branch `name`, which has no commits yet.
     Unborn(String),
     /// Not on a branch, at commit `id`.

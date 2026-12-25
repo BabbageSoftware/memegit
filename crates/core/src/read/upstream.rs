@@ -22,10 +22,18 @@ use crate::{Repo, Result};
 pub enum Upstream {
     /// A branch on a configured remote: `remote` is its listed name, `branch` the branch's
     /// name on that remote (without `refs/heads/`).
-    Remote { remote: String, branch: String },
+    Remote {
+        /// The remote's name, one of the configured remotes' names.
+        remote: String,
+        /// The branch's name on that remote, without `refs/heads/`.
+        branch: String,
+    },
     /// A branch of this repository (`branch.<b>.remote` is `.`); `branch` is its short
     /// name.
-    Local { branch: String },
+    Local {
+        /// The local branch's short name.
+        branch: String,
+    },
 }
 
 /// The validated upstream of a local branch; `None` when unset or invalid.

@@ -113,10 +113,22 @@ pub enum PromptOperation {
 #[serde(tag = "kind")]
 pub enum PromptAsker {
     /// An open repository: the id its tab has and the name the tab shows.
-    Repository { id: u32, name: String },
+    Repository {
+        /// The id of the repository's tab.
+        id: u32,
+        /// The working tree folder's name, as the tab shows it.
+        name: String,
+    },
     /// A clone, which has no repository yet: the name of the folder it creates and the
     /// address with no user name or password (`https://host/team/app.git`).
-    Clone { folder: String, address: String },
+    Clone {
+        /// The last part of the run's folder: the one a clone creates, or the one
+        /// `git init` runs in; empty when that path has no last part.
+        folder: String,
+        /// The clone's address as `CloneUrl::display` gives it (no user name, password,
+        /// query or fragment); empty for `git init`.
+        address: String,
+    },
 }
 
 /// What the hub tells the interface.
@@ -126,7 +138,10 @@ pub enum PromptEvent {
     Requested(PromptRequest),
     /// The prompt shown is no longer wanted (its Git command ended, or it timed
     /// out): close it without answering. `prompt_id` names the prompt to close.
-    Withdrawn { prompt_id: u64 },
+    Withdrawn {
+        /// The `prompt_id` of the prompt to close, as its `PromptRequest` carried it.
+        prompt_id: u64,
+    },
     /// Show this notice about the GitHub sign-in (see [`SignInNotice`]) for repository
     /// `repo` (its tab's id; `None` for a clone) and operation `op_id`.
     SignIn {

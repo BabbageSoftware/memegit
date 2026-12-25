@@ -120,7 +120,13 @@ pub(crate) enum ActionRun {
     /// The engine's own writes, all built in `files.rs`: the index put back through
     /// `index.lock`, saved content written back (bytes, links, the executable bit), files
     /// removed.
-    InProcess { words: String, work: Work },
+    InProcess {
+        /// The line the plan shows and the log records for this work.
+        words: String,
+        /// The work, run through `blocking` on the turn's repository; the text it returns
+        /// is the logged line's output, its failure's message the output on an error.
+        work: Work,
+    },
 }
 
 /// One thing an undo does, with the check it must pass first.

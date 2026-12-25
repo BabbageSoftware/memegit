@@ -39,11 +39,29 @@ pub enum Forecast {
     /// It would change nothing.
     Nothing,
     /// The branch would point at existing commit `to`: `leaves` commits stop being part of it, `joins` become part of it.
-    Moves { to: String, leaves: u32, joins: u32 },
+    Moves {
+        /// The full id of the commit the branch would point at.
+        to: String,
+        /// How many of the branch's commits would stop being part of it.
+        leaves: u32,
+        /// How many commits would become part of the branch.
+        joins: u32,
+    },
     /// One new commit on top of HEAD with these parents (HEAD's commit first), bringing in `joins` commits.
-    Adds { parents: Vec<String>, joins: u32 },
+    Adds {
+        /// The new commit's parents as full ids, HEAD's commit first.
+        parents: Vec<String>,
+        /// How many commits it would bring into the branch: 1 for a cherry-pick or a
+        /// revert; for a merge, the commits HEAD does not have.
+        joins: u32,
+    },
     /// Up to `commits` commits of the branch would be copied on top of `onto`.
-    Copies { onto: String, commits: u32 },
+    Copies {
+        /// The full id of the commit the copies would go on top of.
+        onto: String,
+        /// The branch's commits that `onto` does not have: the most that would be copied.
+        commits: u32,
+    },
     /// Git would most likely find nothing to do and stop.
     Moot,
     /// Not worked out.
