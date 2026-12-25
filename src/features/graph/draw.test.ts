@@ -559,3 +559,16 @@ describe("a remote branch's pill starts with its server's icon; a local pill fol
     expect(m.local.get("main")!.where).toEqual(["On fork (github.com)"]);
   });
 });
+
+test("a cut text never splits an emoji, a skin tone or a combining sequence", () => {
+  const text = new TextFitter();
+  // Measured at 7 px a UTF-16 unit; room for 3 units and the ellipsis.
+  expect(text.fit("ab👍🏽cd", 4 * 7)).toBe("ab…");
+  expect(text.fit("ab👍🏽cd", 6 * 7)).toBe("ab…");
+  expect(text.fit("ab👍🏽cd", 7 * 7)).toBe("ab👍🏽…");
+  expect(text.fit("abe\u0301cd", 4 * 7)).toBe("ab…");
+  expect(text.fit("abe\u0301cd", 5 * 7)).toBe("abe\u0301…");
+  expect(text.fit("abcdef", 4 * 7)).toBe("abc…");
+  // Cut at the 400 units measured, inside an emoji: back to before it.
+  expect(text.fit(`${"a".repeat(399)}👍b`, 10_000)).toBe(`${"a".repeat(399)}…`);
+});
