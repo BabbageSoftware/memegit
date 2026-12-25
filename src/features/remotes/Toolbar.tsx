@@ -213,6 +213,9 @@ export function ToolbarShell({ name, head }: { name: string; head: HeadState | n
 
 type StashDialogProps = { bench: Workbench; onClose: () => void };
 
+/** What the stash takes besides staged and unstaged changes (the core runs `git stash push --include-untracked`). */
+export const STASH_INCLUDES = "Untracked files are stashed too. Ignored files are not.";
+
 /** Asks for the stash's optional message, then stashes. */
 export function StashDialog({ bench, onClose }: StashDialogProps) {
   const busy = useBusyTitle(bench.repoId);
@@ -222,6 +225,7 @@ export function StashDialog({ bench, onClose }: StashDialogProps) {
       label="Message (optional)"
       action="Stash"
       optional
+      note={STASH_INCLUDES}
       busy={busy}
       onClose={onClose}
       onSubmit={(message) =>
