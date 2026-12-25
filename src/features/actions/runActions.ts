@@ -32,7 +32,7 @@ export const newestOfBranch = (branch: string) => `These are the newest commits 
  * The run menu's entries for `run`, in its order, separators included; the palette lists them
  * while a run is selected, and the drop menu takes the cherry-pick. Cherry-pick writes
  * through the write gate; squash, drop and the rebase open the interactive rebase dialog,
- * which writes when confirmed there. Labels hold no repository text; tips put the branch's
+ * which writes when confirmed there; copy puts the ids on the clipboard. Labels hold no repository text; tips put the branch's
  * name through `oneLine`.
  */
 export function runMenuEntries(bench: Workbench, run: Run, busy: string | null): Entry[] {

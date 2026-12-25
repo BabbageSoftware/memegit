@@ -9,7 +9,7 @@ import type { RepoId } from "../../ipc/bindings";
 import { useWriteInFlight, writeInFlight } from "../layout/writeGate";
 import { busyText } from "./types";
 
-/** The reason writes of `repoId` are disabled now, or null; read once, for code outside React. */
+/** The reason writes of `repoId` are disabled now, or null; read once, not followed. */
 export function busyTitle(repoId: RepoId): string | null {
   return busyText(writeInFlight(repoId));
 }

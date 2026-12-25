@@ -10,12 +10,15 @@
  *
  * Read by the reference menu, the palette (its pickers, and a reference row's own entries),
  * the drop menu (merge and rebase, `pairActions.ts`) and a double-click on a reference
- * (`switchOnDoubleClick`). Switches, merges, rebases, checkouts, stash entries, fetches and
- * pushes write through the write gate (`refs/actions.ts`, `remotes/ops.ts`); dropping a stash
+ * (`switchOnDoubleClick`). Among the entries that write through the write gate: switches,
+ * merges, rebases, checkouts, stash entries, fetches, pulls, pushes, making a remote the
+ * active one and removing an upstream (`refs/actions.ts`, `remotes/ops.ts`); dropping a stash
  * asks a confirmation first, and deleting a branch asks one only when Git refuses it as not
  * merged (a branch checked out in a linked worktree opens that worktree's removal dialog
- * instead). Renames, the remote's address and removal, deleting a remote branch, new branches,
- * new worktrees, removing a worktree and the interactive rebase open their dialog. The
+ * instead). Among the entries that open a dialog: renames, the remote's address and removal,
+ * deleting a remote branch, new branches, new worktrees, removing a worktree, the interactive
+ * rebase, Set upstream…, Fork on GitHub…, Create pull request…, a git flow finish and
+ * Priority branches…; Open in a tab and Open its worktree open a tab. The
  * priority entries change the app's setting, not the repository.
  *
  * Labels hold reference names as they are, except a remote's own line's and `Delete

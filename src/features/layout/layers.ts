@@ -14,7 +14,8 @@
  *   and so is a child another module made inert.
  * - Keys are handled on the document in the capture phase while a layer is open, before
  *   any listener on an element sees them (a capture listener on the window, such as the
- *   drag's or the hover card's, sees them first), so Escape and the Tab trap work even when
+ *   drag's or the hover card's, sees them first, and so does one on the document added
+ *   before it, such as the open inbox's), so Escape and the Tab trap work even when
  *   focus has fallen to the page. A key aimed at anything outside the top layer is
  *   swallowed. Escape calls the top layer's `onEscape`, if it has one: a layer without one
  *   ignores it. Tab and Shift+Tab move round the layer's own stops. A key during an input
@@ -53,7 +54,10 @@ export type LayerHooks = {
   initialFocus: () => HTMLElement | null;
   /** Escape while on top. */
   onEscape?: () => void;
-  /** Every key while on top, before Escape and Tab; returns true when it took the key. */
+  /**
+   * Every key aimed at the layer or the page while on top, before Escape and Tab; returns true
+   * when it took the key.
+   */
   onKey?: (e: KeyboardEvent) => boolean;
   /** Where focus returns when the layer closes; default: what had it when it opened. */
   returnFocus?: () => HTMLElement | null;
@@ -62,8 +66,9 @@ export type LayerHooks = {
 };
 
 /**
- * An open layer: its rank, the element focused before it opened, its hooks, and when it came on
- * top (null while below).
+ * An open layer: its rank, the element focused before it opened, its hooks, and when it last
+ * came on top (null until it first does; a layer pushed below keeps that time, so `armed`
+ * also checks that it is on top).
  */
 type Layer = { id: number; rank: number; before: HTMLElement | null; hooks: LayerHooks; topSince: number | null };
 
@@ -101,8 +106,9 @@ export function reachable(el: HTMLElement | null): el is HTMLElement {
 }
 
 /**
- * Makes every child of `document.body` but the top layer's element and those marked above layers
- * inert, and makes live again what it made inert before and no longer should be.
+ * Makes every child of `document.body` inert except the top layer's element, those marked above
+ * layers and those another module made inert; makes live again what it made inert before and
+ * no longer should be.
  */
 function applyInert() {
   const top = stack.length > 0 ? topLayerRecord() : null;

@@ -7,9 +7,10 @@
  * A press on the scrim keeps focus where it is and closes nothing. Escape and the Tab trap
  * are handled for the top layer at document level; Escape does what `onEscape` does, and
  * nothing without it. Focus starts on `initialFocus` when the layer opens on top (unless it
- * is inside already). When a layer above closes, focus goes back to what had it before that
- * layer opened, else to `initialFocus`. When this layer closes, focus returns to what had it
- * before (or to `returnFocus`), when that is still reachable (see `layers.ts`).
+ * is inside already). When a layer above closes with focus inside it or nowhere, focus goes
+ * back to what had it before that layer opened, else to `initialFocus`. When this layer
+ * closes with focus inside it or nowhere, focus returns to what had it before (or to
+ * `returnFocus`), when that is still reachable (see `layers.ts`).
  *
  * Children get `top` (whether this layer is on top now) and `armed()` (whether it has
  * been on top for `ARMING_MS`), for actions that must not be reached by input meant for
@@ -33,7 +34,7 @@ type Props = {
   initialFocus: () => HTMLElement | null;
   /** Escape while on top; without it Escape does nothing here. */
   onEscape?: () => void;
-  /** Every key while on top, before Escape and Tab; true when it took the key. */
+  /** Every key aimed at the layer or the page while on top, before Escape and Tab; true when taken. */
   onKey?: (e: KeyboardEvent) => boolean;
   /** Where focus returns on close; given at mount, the default is what had focus at open. */
   returnFocus?: () => HTMLElement | null;

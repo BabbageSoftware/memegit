@@ -108,7 +108,7 @@ export function subscribeContext(cb: () => void): () => void {
   return () => listeners.delete(cb);
 }
 
-/** The app's context as published now; null while the app is not mounted. */
+/** The app's context as published now; null before the app publishes it and after it unmounts. */
 export function appContext(): AppContext | null {
   return snapshot.app;
 }

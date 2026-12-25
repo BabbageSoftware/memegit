@@ -9,7 +9,7 @@
  *
  * Cherry-pick, revert, the resets and the checkout write through the write gate
  * (`refs/actions.ts`); the hard reset asks a confirmation first. `New branch here…` and the
- * interactive rebase open their dialog.
+ * interactive rebase open their dialog; `Open on GitHub` asks the core to open the page.
  */
 import { checkout, cherryPick, headName, reset, revert, short, type CommitTarget, type Workbench } from "../refs/actions";
 import { DETACHED, detached, HOLDS_MERGE } from "../rebase/open";

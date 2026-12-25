@@ -1,9 +1,10 @@
 /**
  * One write gate per repository: every part of the interface that changes a repository
- * (the working changes, the reference and commit menus, the toolbar, the conflict banner
- * and editor) sends its command through `runWrite`, so two writes of one repository are
- * never in flight at once from the interface, whichever component started them. The clone
- * and `On GitHub`'s create from a folder have no tab yet and go without it.
+ * (among them the working changes, the reference and commit menus, the toolbar, the
+ * conflict banner and editor) sends its command through `runWrite`, so two writes of one repository are
+ * never in flight at once from the interface, whichever component started them. What comes
+ * before a tab goes without it: the clone, `git init` (`New repository`'s `Local only`) and
+ * `On GitHub`'s create from a folder.
  *
  * While a write runs, `runWrite` refuses another for that repository (resolving `null`,
  * sending nothing), and `useWriteInFlight` gives every component the running write's
@@ -90,7 +91,8 @@ export function useRunningWrite(repoId: RepoId): RunningWrite | null {
  * `Cancelled`; one whose command took no operation id is not stopped. A failure to ask is
  * passed to `onError`. With `opId` (the write a Cancel
  * button was drawn for), only that write, or a later one of the same hold, is stopped:
- * a write that started after it ended is left running.
+ * a write that started after it ended is left running. Asked between two writes of a hold,
+ * it stops the chain's next write before it is sent (`runWrite` ends it as `Cancelled`).
  */
 export function cancelWrite(repoId: RepoId, onError: (e: unknown) => void = () => {}, opId?: string): void {
   const g = gates.get(repoId);

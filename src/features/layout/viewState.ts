@@ -13,7 +13,7 @@ import { REFS_DEFAULT } from "../graph/draw";
 
 /** One tab's kept view. */
 export type TabView = {
-  /** The selected commit's id; null for the working changes. */
+  /** The selected commit's id; null when no commit is selected. */
   selectedOid: string | null;
   /** The graph's scroll position, in pixels. */
   scrollTop: number;

@@ -14,7 +14,8 @@
  * the interface holds (the references, the status, the saved pull, the command templates).
  * What their `run` starts does: the writes go through the write gate (`gatedWrite`, `write`,
  * or `remotes/ops.ts`), Skip and Abort after a confirmation (`conflicts/finish.ts`); New
- * branch…, Stash changes…, Set upstream…, Add a remote… and New worktree… open their dialog.
+ * branch…, Stash changes…, Set upstream…, Add a remote… and New worktree… open their dialog,
+ * and Push opens its dialog when it asks where.
  */
 import { commands, type PullMode, type RepoId, type Refs_Serialize, type Status } from "../../ipc/bindings";
 import { moveEarly, refreshStatus, statusReads, type FileWrite } from "../changes/statusStore";
