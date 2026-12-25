@@ -278,6 +278,22 @@ async fn the_look_does_not_count_commits_another_worktrees_detached_head_reaches
     assert_eq!(look(&t, &folder).commits, 0);
 }
 
+/// A worktree whose folder is gone (prunable) does not keep commits: a prune drops its
+/// HEAD, so the look still counts what only it and the removed worktree reach.
+#[tokio::test]
+async fn a_missing_worktrees_head_does_not_hide_commits_from_the_look() {
+    let t = based();
+    let folder = beside(&t, "wt");
+    add_linked(&t, "feature", &folder);
+    in_worktree(&t, &folder, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    in_worktree(&t, &folder, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    let gone = beside(&t, "wt-gone");
+    t.git(&["worktree", "add", "-q", "--detach", &text(&gone), "feature"]);
+    assert_eq!(look(&t, &folder).commits, 0);
+    std::fs::remove_dir_all(&gone).unwrap();
+    assert_eq!(look(&t, &folder).commits, 2);
+}
+
 /// B153: a worktree gix cannot open gets the app's sentence, never Git's raw refusal.
 #[tokio::test]
 async fn a_worktree_that_cannot_be_opened_gets_the_apps_sentence() {

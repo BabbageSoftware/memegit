@@ -90,10 +90,11 @@ fn look_at(gix: &gix::Repository, git: &GitStatus, worktree: &Worktree) -> Resul
         let (changed, changes) = changed_files(&status(&opened, git)?);
         (changed, changes, submodules(&wt_gix, worktree))
     };
-    // Commits another worktree's HEAD reaches are not lost with this one.
+    // Commits another worktree's HEAD reaches are not lost with this one. A worktree whose
+    // folder is gone is left out: a prune (or `git gc`) drops its HEAD, so it keeps nothing.
     let others: Vec<ObjectId> = worktrees::read(gix)
         .iter()
-        .filter(|w| w.git_dir != worktree.git_dir)
+        .filter(|w| w.git_dir != worktree.git_dir && !w.info.missing)
         .filter_map(|w| w.info.head.as_deref())
         .filter_map(|head| ObjectId::from_hex(head.as_bytes()).ok())
         .collect();
