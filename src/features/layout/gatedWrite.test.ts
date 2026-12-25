@@ -182,3 +182,16 @@ test("a second click on the same action while it runs is refused without a notic
   finish();
   await first;
 });
+
+test("the busy notice names the running write on one line, with its hidden characters as code points; the write keeps its label", async () => {
+  let finish!: () => void;
+  const label = "Staging a\u202Eb\u200B\n.txt";
+  const first = gatedWrite(11, label, () => new Promise<null>((r) => (finish = () => r(null))));
+  expect(writeInFlight(11)).toBe(label);
+  expect(await gatedWrite(11, "Committing", () => Promise.resolve(null))).toBeNull();
+  expect(shown).toEqual([
+    expect.objectContaining({ kind: "Busy", message: "Staging a[U+202E]b[U+200B][U+000A].txt is still running. Try again when it has finished." }),
+  ]);
+  finish();
+  await first;
+});

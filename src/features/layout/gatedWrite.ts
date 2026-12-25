@@ -21,6 +21,7 @@
 import type { CoreError, RepoId } from "../../ipc/bindings";
 import { refreshStatus } from "../changes/statusStore";
 import { notifyError } from "../oplog/Notice";
+import { oneLine } from "../oplog/text";
 import { runWrite, writeInFlight, type WriteHold, type WriteResult } from "./writeGate";
 
 /** What a caller of `gatedWrite` may change of its reporting, and the hold it writes under. */
@@ -33,11 +34,15 @@ export type GatedOptions = {
   hold?: WriteHold;
 };
 
-/** Says that `repoId`'s write `running` (else the one in flight now) refused another. */
+/**
+ * Says that `repoId`'s write `running` (else the one in flight now) refused another. The
+ * write's label goes into the sentence through `oneLine`: it cannot add lines to the notice.
+ */
 export function notifyBusy(repoId: RepoId, running: string | null = null): void {
+  const label = running ?? writeInFlight(repoId);
   notifyError({
     kind: "Busy",
-    message: `${running ?? writeInFlight(repoId) ?? "Another change"} is still running. Try again when it has finished.`,
+    message: `${label === null ? "Another change" : oneLine(label)} is still running. Try again when it has finished.`,
     detail: null,
   });
 }
