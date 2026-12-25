@@ -376,19 +376,12 @@ mod tests {
         assert_eq!(state.priority_branches(id).unwrap(), full);
     }
 
-    /// Runs `git args` in `dir` with no system or global configuration and a fixed
-    /// identity; returns what it printed.
+    /// Runs `git args` in `dir` with the clean environment (`crate::test_git::git`) and a
+    /// fixed identity; returns what it printed.
     fn git(dir: &std::path::Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
+        let out = crate::test_git::git(dir)
             .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_ALLOW_PROTOCOL", "file")
-            .env("GIT_AUTHOR_NAME", "Test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.com")
-            .env("GIT_COMMITTER_NAME", "Test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .envs(crate::test_git::IDENTITY)
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}");
@@ -406,14 +399,11 @@ mod tests {
         git(&dir, &["switch", "-q", "main"]);
 
         let state = AppState::without_settings(memegit_core::platform::locate_git());
-        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
-        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
-        env.insert("GIT_AUTHOR_NAME".into(), "Test".into());
-        env.insert("GIT_AUTHOR_EMAIL".into(), "test@example.com".into());
-        env.insert("GIT_COMMITTER_NAME".into(), "Test".into());
-        env.insert("GIT_COMMITTER_EMAIL".into(), "test@example.com".into());
+        let env = crate::test_git::git_env_with(
+            &dir,
+            std::path::Path::new("/dev/null"),
+            &crate::test_git::IDENTITY,
+        );
         state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
         state.set_merge_fast_forward(true).unwrap();
         assert_eq!(state.fast_forward(), FastForward::WhenPossible);

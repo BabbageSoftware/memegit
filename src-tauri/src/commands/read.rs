@@ -618,18 +618,10 @@ mod tests {
 
     /// Runs `git args` in `dir` with a fixed identity; returns what it printed.
     fn git(dir: &std::path::Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
+        let out = crate::test_git::git(dir)
             .args(["-c", "commit.gpgsign=false"])
             .args(args)
-            .current_dir(dir)
-            .env("HOME", dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_ALLOW_PROTOCOL", "file")
-            .env("GIT_AUTHOR_NAME", "Test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.com")
-            .env("GIT_COMMITTER_NAME", "Test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .envs(crate::test_git::IDENTITY)
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}");
@@ -660,7 +652,7 @@ mod tests {
             git(&["checkout", "-q", "main"]);
         }
         let oids: Vec<String> = git(&["rev-list", "HEAD"]).lines().map(Into::into).collect();
-        let repo = Repo::open(dir.path()).unwrap();
+        let repo = Repo::open_isolated(dir.path()).unwrap();
         let (limit, scope, email) = (options.limit, options.scope, options.email.clone());
         let priority = options.priority.clone();
         let store = memegit_core::graph::GraphStore::start(&repo, options, |_| {});
@@ -735,9 +727,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().canonicalize().unwrap().join("a");
         std::fs::create_dir_all(&path).unwrap();
-        let out = std::process::Command::new("git")
+        let out = crate::test_git::git(&path)
             .args(["-c", "commit.gpgsign=false", "init", "-q"])
-            .current_dir(&path)
             .output()
             .unwrap();
         assert!(out.status.success());
@@ -785,9 +776,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().canonicalize().unwrap();
         assert!(
-            std::process::Command::new("git")
+            crate::test_git::git(&path)
                 .args(["init", "-q"])
-                .current_dir(&path)
                 .status()
                 .unwrap()
                 .success()
@@ -831,7 +821,7 @@ mod tests {
     #[test]
     fn graph_run_answers_with_the_generation() {
         let (dir, graph, oids) = graph_of(4, &["one", "two", "three"]);
-        let repo = Repo::open(dir.path()).unwrap();
+        let repo = Repo::open_isolated(dir.path()).unwrap();
         let run = run_of(&graph, &repo, &oids[0], &RunTo::Row(oids[2].clone())).unwrap();
         assert_eq!(run.generation, 4);
         let got: Vec<_> = run.commits.iter().map(|c| c.oid.as_str()).collect();
@@ -915,19 +905,15 @@ mod tests {
                 message.len()
             ));
         }
-        let mut child = std::process::Command::new("git")
+        let mut child = crate::test_git::git(dir.path())
             .args(["fast-import", "--quiet"])
-            .current_dir(dir.path())
-            .env("HOME", dir.path())
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
         std::io::Write::write_all(child.stdin.as_mut().unwrap(), stream.as_bytes()).unwrap();
         drop(child.stdin.take());
         assert!(child.wait().unwrap().success());
-        let repo = Repo::open(dir.path()).unwrap();
+        let repo = Repo::open_isolated(dir.path()).unwrap();
         let options = GraphOptions::all(100_000);
         let (limit, scope, email) = (options.limit, options.scope, options.email.clone());
         let priority = options.priority.clone();
@@ -1049,13 +1035,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let at = |args: &[&str], seconds: i64| {
             let date = format!("{seconds} +0000");
-            let out = std::process::Command::new("git")
+            let out = crate::test_git::git(dir.path())
                 .args(["-c", "commit.gpgsign=false"])
                 .args(args)
-                .current_dir(dir.path())
-                .env("GIT_ALLOW_PROTOCOL", "file")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_AUTHOR_NAME", "T")
                 .env("GIT_AUTHOR_EMAIL", "t@example.com")
                 .env("GIT_COMMITTER_NAME", "T")
@@ -1072,7 +1054,7 @@ mod tests {
         at(&["tag", "a"], t);
         at(&["commit", "-q", "--allow-empty", "-m", "B"], t + 50);
         at(&["commit", "-q", "--allow-empty", "-m", "C"], t + 200);
-        let repo = Repo::open(dir.path()).unwrap();
+        let repo = Repo::open_isolated(dir.path()).unwrap();
         for exact in [false, true] {
             let options = GraphOptions::all(1000);
             let store = if exact {

@@ -43,8 +43,18 @@ fn fixtures(args: &[&str]) -> Output {
     output
 }
 
+// The one list of a clean Git environment, the one the tool itself (`src/main.rs`) and
+// the core's tests use.
+#[path = "../../core/tests/common/clean_git_env.rs"]
+mod clean_git_env;
+
+/// `git -C dir args…` with an environment built from nothing: the one list with `HOME` at
+/// `dir` and no global configuration, so nothing of the person's (a `GIT_DIR`, their
+/// configuration, `GIT_TRACE`) changes what a check reads.
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
+        .env_clear()
+        .envs(clean_git_env::clean_git_env(dir, Path::new("/dev/null")))
         .arg("-C")
         .arg(dir)
         .args(args)

@@ -617,22 +617,16 @@ mod tests {
             let home = base.join("home");
             std::fs::create_dir(&home).unwrap();
             std::fs::write(home.join("gitconfig"), "").unwrap();
-            let mut env = HashMap::new();
-            env.insert("PATH".into(), std::env::var("PATH").unwrap_or_default());
-            env.insert("HOME".into(), home.to_string_lossy().into_owned());
-            env.insert(
-                "GIT_CONFIG_GLOBAL".into(),
-                home.join("gitconfig").to_string_lossy().into_owned(),
+            let env = crate::test_git::git_env_with(
+                &home,
+                &home.join("gitconfig"),
+                &[
+                    ("GIT_AUTHOR_NAME", "T"),
+                    ("GIT_AUTHOR_EMAIL", "t@example.com"),
+                    ("GIT_COMMITTER_NAME", "T"),
+                    ("GIT_COMMITTER_EMAIL", "t@example.com"),
+                ],
             );
-            env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-            env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
-            env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
-            for k in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
-                env.insert(k.into(), "T".into());
-            }
-            for k in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
-                env.insert(k.into(), "t@example.com".into());
-            }
             let (work, bare) = (base.join("work"), base.join("remote.git"));
             let mut r = Repos {
                 _tmp: tmp,
@@ -665,11 +659,8 @@ mod tests {
         }
 
         fn git(&self, dir: &Path, args: &[&str]) -> String {
-            let out = std::process::Command::new("git")
+            let out = crate::test_git::git_with(dir, &self.env)
                 .args(args)
-                .current_dir(dir)
-                .env_clear()
-                .envs(&self.env)
                 .output()
                 .unwrap();
             assert!(

@@ -465,9 +465,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap().join("repo");
         std::fs::create_dir_all(&root).unwrap();
-        let ok = std::process::Command::new("git")
+        let ok = crate::test_git::git(&root)
             .args(["init", "-q"])
-            .current_dir(&root)
             .status()
             .unwrap()
             .success();
