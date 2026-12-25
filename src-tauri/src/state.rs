@@ -2323,7 +2323,8 @@ fn tab_info(id: RepoId, tab: &Tab, head: Option<HeadState>) -> RepoInfo {
     }
 }
 
-/// Opens saved tab path `path` at launch and says what becomes of its tab.
+/// Opens saved tab path `path` at launch and says what becomes of its tab; a notice's path
+/// and the core's reason in it are each made one line by [`memegit_core::one_line`].
 fn open_saved(path: &str) -> Saved {
     let dir = Path::new(path);
     let error = match Repo::open(dir) {
@@ -2332,10 +2333,13 @@ fn open_saved(path: &str) -> Saved {
         Ok(_) => None,
         Err(e) => Some(e),
     };
+    // The path and the core's reason made one line: neither can add a line to the notice
+    // or reorder it.
     let cannot = |why: String| {
         Saved::Unreachable(format!(
-            "{path} {why}. Its tab stays, unavailable, until you close it; open the folder \
-             again once it is back."
+            "{} {why}. Its tab stays, unavailable, until you close it; open the folder again \
+             once it is back.",
+            memegit_core::one_line(path)
         ))
     };
     match dir.try_exists() {
@@ -2346,7 +2350,10 @@ fn open_saved(path: &str) -> Saved {
         ),
         Ok(true) if !dir.join(".git").exists() => Saved::NotARepo,
         Ok(true) => cannot(match error {
-            Some(e) => format!("could not be opened: {}", e.message.trim_end_matches('.')),
+            Some(e) => format!(
+                "could not be opened: {}",
+                memegit_core::one_line(e.message.trim_end_matches('.'))
+            ),
             None => "could not be opened as a Git repository".into(),
         }),
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -4363,6 +4370,76 @@ pub(crate) mod tests {
         );
     }
 
+    /// A saved tab whose path holds a line break or a hidden character is told in one
+    /// line with no raw hidden character: the path and the core's reason, which may hold
+    /// the path too, are made one line.
+    #[test]
+    fn a_saved_tab_with_a_hidden_character_in_its_path_is_told_in_one_line() {
+        let f = Fixture::new();
+        let missing = f.repo("m\nn\u{202E}o");
+        let broken = f.repo("b\nc\u{200B}d");
+        {
+            let state = f.state();
+            state.open(&missing).unwrap();
+            state.open(&broken).unwrap();
+        }
+        std::fs::remove_dir_all(&missing).unwrap();
+        // A `.git` that is not a gitdir line: opening fails with the core's reason, which
+        // names the path.
+        std::fs::remove_dir_all(broken.join(".git")).unwrap();
+        std::fs::write(broken.join(".git"), "not a gitdir line\n").unwrap();
+
+        let s = f.state().restore().unwrap();
+        assert_eq!(s.notices.len(), 2, "{:?}", s.notices);
+        for n in &s.notices {
+            assert!(
+                !n.chars()
+                    .any(|c| matches!(c, '\n' | '\r' | '\u{202E}' | '\u{200B}')),
+                "{n:?}"
+            );
+        }
+        let missing = memegit_core::one_line(&missing.to_string_lossy());
+        assert!(missing.ends_with(r"/m\nn\u{202e}o"), "{missing}");
+        assert_eq!(
+            s.notices[0],
+            format!(
+                "{missing} cannot be found: it was moved or deleted, or it is on a volume \
+                 that is not mounted. Its tab stays, unavailable, until you close it; open the \
+                 folder again once it is back."
+            )
+        );
+        let broken = memegit_core::one_line(&broken.to_string_lossy());
+        assert!(
+            s.notices[1].starts_with(&format!("{broken} could not be opened")),
+            "{:?}",
+            s.notices[1]
+        );
+    }
+
+    /// An error that names a gone tab's folder raw (`The folder … is missing.`) still
+    /// crosses to the interface as one line with no raw hidden character: the core's
+    /// error makes its message one line when it is serialized.
+    #[test]
+    fn a_gone_tabs_error_crosses_to_the_interface_as_one_line() {
+        let f = Fixture::new();
+        let missing = f.repo("m\nn\u{202E}o\u{200B}");
+        f.state().open(&missing).unwrap();
+        std::fs::remove_dir_all(&missing).unwrap();
+        let state = f.state();
+        let s = state.restore().unwrap();
+        let e = state.repo(s.tabs[0].id).unwrap_err();
+        assert!(e.message.contains('\n'), "the core keeps its sentence");
+        let sent = serde_json::to_value(&e).unwrap();
+        let message = sent["message"].as_str().unwrap();
+        assert!(
+            !message
+                .chars()
+                .any(|c| matches!(c, '\n' | '\r' | '\u{202E}' | '\u{200B}')),
+            "{message:?}"
+        );
+        assert!(message.starts_with("The folder ") && message.contains(r"m\nn\u{202e}o\u{200b}"));
+    }
+
     /// B152: a saved tab whose folder is no longer a repository is told once: the
     /// interface words it from `dropped`, and the core adds no second sentence.
     #[test]
@@ -4646,6 +4723,205 @@ pub(crate) mod tests {
             .unwrap_err();
         assert_eq!(err.kind, ErrorKind::Internal);
         assert!(!pid_written(&f), "nothing ran");
+    }
+
+    use crate::commands::remote::{set_upstream_write, unset_upstream_write};
+    use crate::commands::steps::undo_drop_write;
+
+    /// The operation id of the commit that holds the write turn in the tests below.
+    const HOLD: &str = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+
+    /// The longest the tests below wait for the held commit's hook, or for a write to be
+    /// registered, before they fail.
+    const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// A state with writes started and repository `a` open: one commit on its current
+    /// branch (the name returned), a remote `origin` (an address never reached) with a
+    /// fetched `origin/main`, and a `pre-commit` hook that writes its process id to
+    /// `hook.pid` and then hangs.
+    fn held_repo(f: &Fixture) -> (AppState, RepoId, PathBuf, String) {
+        let a = f.repo("a");
+        let env = test_git::git_env_with(&f.base(), Path::new("/dev/null"), &test_git::IDENTITY);
+        let git = |args: &[&str]| {
+            let out = test_git::git_with(&a, &env).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["commit", "--allow-empty", "-qm", "one"]);
+        git(&["remote", "add", "origin", "/nowhere/origin.git"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let branch = git(&["symbolic-ref", "--short", "HEAD"]);
+        let (state, id, pid) = {
+            let pid = a.join("hook.pid");
+            let hook = a.join(".git/hooks/pre-commit");
+            std::fs::write(
+                &hook,
+                format!("#!/bin/sh\necho $$ > '{}'\nsleep 60\n", pid.display()),
+            )
+            .unwrap();
+            let ok = Command::new("chmod").arg("+x").arg(&hook).status().unwrap();
+            assert!(ok.success());
+            let state = AppState::without_settings(memegit_core::platform::locate_git());
+            state.start_writes(EnvSource::fixed(env.clone()), |_| {});
+            let id = state.open(&a).unwrap().id;
+            (state, id, pid)
+        };
+        (state, id, pid, branch)
+    }
+
+    /// Runs `write` (a command's write, given operation id `OP`) while a hung commit
+    /// (operation `HOLD`) holds the write turn, cancels `OP` once it is registered (failing
+    /// after [`WAIT_LIMIT`] when `write` never registers it), then cancels the commit;
+    /// returns `write`'s result.
+    fn cancelled_while_waiting<T>(
+        state: &AppState,
+        id: RepoId,
+        pid: &Path,
+        write: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let writer = state.writer(id).unwrap();
+        // Boxed: the writes' futures together are too large for a test thread's stack.
+        rt.block_on(Box::pin(async {
+            let held = Box::pin(state.run_as_op(Some(HOLD), writer.commit("held", false)));
+            let waiting = async {
+                let hook_ran = async {
+                    while !pid.exists() {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                };
+                if tokio::time::timeout(WAIT_LIMIT, hook_ran).await.is_err() {
+                    state.op_cancel(HOLD);
+                    panic!("the held commit's hook did not run within {WAIT_LIMIT:?}");
+                }
+                let cancel = async {
+                    let registered = async {
+                        while state.running_ops() < 2 {
+                            tokio::task::yield_now().await;
+                        }
+                    };
+                    if tokio::time::timeout(WAIT_LIMIT, registered).await.is_err() {
+                        state.cancel_all_ops();
+                        panic!("the write was not registered within {WAIT_LIMIT:?}");
+                    }
+                    state.op_cancel(OP);
+                };
+                let write = Box::pin(write);
+                let (result, ()) = tokio::join!(write, cancel);
+                state.op_cancel(HOLD);
+                result
+            };
+            let (held, result) = tokio::join!(held, waiting);
+            assert_eq!(held.unwrap_err().kind, ErrorKind::Cancelled);
+            result
+        }))
+    }
+
+    /// `branch.<branch>.remote` in repository `id`'s own configuration, if set.
+    fn upstream_remote(state: &AppState, id: RepoId, branch: &str) -> Option<String> {
+        let dir = state.writer(id).unwrap().repo().workdir().to_path_buf();
+        let out = test_git::git(&dir)
+            .args(["config", "--local", &format!("branch.{branch}.remote")])
+            .output()
+            .unwrap();
+        out.status
+            .success()
+            .then(|| String::from_utf8(out.stdout).unwrap().trim().to_string())
+    }
+
+    /// Setting an upstream as an operation is cancelled while it waits for the write turn:
+    /// nothing is written. The same write uncancelled sets it.
+    #[test]
+    fn setting_an_upstream_as_an_operation_can_be_cancelled() {
+        let f = Fixture::new();
+        let (state, id, pid, branch) = held_repo(&f);
+        let writer = state.writer(id).unwrap();
+        let err = cancelled_while_waiting(
+            &state,
+            id,
+            &pid,
+            set_upstream_write(&state, &writer, &branch, "origin", "main", Some(OP)),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Cancelled);
+        assert_eq!(state.running_ops(), 0, "both ids are free again");
+        assert_eq!(upstream_remote(&state, id, &branch), None);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(Box::pin(set_upstream_write(
+            &state,
+            &writer,
+            &branch,
+            "origin",
+            "main",
+            Some(OP),
+        )))
+        .unwrap();
+        assert_eq!(
+            upstream_remote(&state, id, &branch).as_deref(),
+            Some("origin")
+        );
+    }
+
+    /// Removing an upstream as an operation is cancelled while it waits for the write
+    /// turn: the upstream stays.
+    #[test]
+    fn removing_an_upstream_as_an_operation_can_be_cancelled() {
+        let f = Fixture::new();
+        let (state, id, pid, branch) = held_repo(&f);
+        let writer = state.writer(id).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(Box::pin(writer.set_upstream(&branch, "origin", "main")))
+            .unwrap();
+        drop(rt);
+        let write = unset_upstream_write(&state, &writer, &branch, Some(OP));
+        let err = cancelled_while_waiting(&state, id, &pid, write).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Cancelled);
+        assert_eq!(state.running_ops(), 0, "both ids are free again");
+        assert_eq!(
+            upstream_remote(&state, id, &branch).as_deref(),
+            Some("origin")
+        );
+    }
+
+    /// Dropping an undo step as an operation is cancelled while it waits for the write
+    /// turn: it ends as `Cancelled`, not with the drop's own answer (here a refusal: no
+    /// step is stuck), which it gives uncancelled.
+    #[test]
+    fn dropping_an_undo_step_as_an_operation_can_be_cancelled_before_it_starts() {
+        let f = Fixture::new();
+        let (state, id, pid, _) = held_repo(&f);
+        let writer = state.writer(id).unwrap();
+        let write = undo_drop_write(&state, &writer, 1, &[], false, Some(OP));
+        let err = cancelled_while_waiting(&state, id, &pid, write).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Cancelled);
+        assert_eq!(state.running_ops(), 0, "both ids are free again");
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = rt
+            .block_on(Box::pin(undo_drop_write(
+                &state,
+                &writer,
+                1,
+                &[],
+                false,
+                Some(OP),
+            )))
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::GitFailed);
+        assert!(err.message.contains("not stuck"), "{}", err.message);
     }
 
     fn pid_written(f: &Fixture) -> bool {

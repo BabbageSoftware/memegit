@@ -217,10 +217,10 @@ repository's write gate (`layout/writeGate.ts`):
 - `useWriteInFlight` gives every component the running write's label, so they disable their write
   actions. The disabled reason reads `Wait for “…” to finish` (`busyText` in `actions/types.ts`).
 - Every write gets a fresh operation id (`crypto.randomUUID`). A write whose command takes it can
-  be asked to stop (`cancelWrite` sends `op_cancel`). Setting and removing an upstream and
-  dropping an undo step send commands that take no id (`set_upstream`, `unset_upstream` in
-  `commands/remote.rs`, `undo_drop` in `commands/steps.rs`): for them Cancel stops nothing, and
-  the write ends as it would have. Cancel is not a write and stays available.
+  be asked to stop (`cancelWrite` sends `op_cancel`). The core stops it only while it waits for the
+  write turn or runs a Git command: dropping an undo step (`undo_drop` in `commands/steps.rs`)
+  runs no Git command, so once it has the turn Cancel stops nothing and the drop ends as it would
+  have. Cancel is not a write and stays available.
 - Three creations have no gate because no tab exists for them yet: the clone (`remotes/ops.ts`,
   through `track`), `git init` (`New repository`'s `Local only`, which calls `repoInitDialog`
   directly, `initLocal` in `App.tsx`) and `On GitHub`'s create from a folder
@@ -330,8 +330,11 @@ How to run the whole check is in [../develop/index.md](../develop/index.md).
   summary, the worktrees' tips, the git flow form's note, the start and finish dialogs' sentences,
   and the push notices); not every place in the interface has been traced. The graph cleans where
   a text is made or remembered, not per frame: among them `labelText`, `TextFitter.fit` and
-  `currentBranch` in `graph/draw.ts`, and the ghost's pill text in `ghost/ghostText.ts`. No
-  repository text is rendered as markup.
+  `currentBranch` in `graph/draw.ts`, and the ghost's pill text in `ghost/ghostText.ts`. An error's
+  `message` arrives one line already: when it is serialized the core writes it through `one_line`,
+  which escapes the same set `oneLine` marks
+  ([security.md](security.md#text-from-git-or-a-repository-on-screen)); its `detail` does not, and
+  keeps its line breaks. No repository text is rendered as markup.
 - A rarely used dialog is a lazy dialog. CodeMirror and xterm.js are imported only behind their
   chunk modules. The initial bundle stays under the limit `scripts/check-bundle.sh` checks.
 - Every colour comes from a theme variable.

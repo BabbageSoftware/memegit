@@ -370,7 +370,7 @@ describe("Set upstream and Remove upstream", () => {
     expect(opened).toEqual([{ kind: "SetUpstream", branch: "feat" }]);
     entry(refMenuEntries(bench, local("side"), null), "branch.unsetUpstream")!.run();
     await settle();
-    expect(commands.unsetUpstream).toHaveBeenCalledExactlyOnceWith(1, "side");
+    expect(commands.unsetUpstream).toHaveBeenCalledExactlyOnceWith(1, "side", expect.any(String));
   });
 
   test("in the palette, for the current branch", async () => {
@@ -381,7 +381,7 @@ describe("Set upstream and Remove upstream", () => {
     expect(opened).toEqual([{ kind: "SetUpstream", branch: "main" }]);
     entry(paletteActions(null, ws), "branch.unsetUpstream")!.run();
     await settle();
-    expect(commands.unsetUpstream).toHaveBeenCalledExactlyOnceWith(1, "main");
+    expect(commands.unsetUpstream).toHaveBeenCalledExactlyOnceWith(1, "main", expect.any(String));
     refsNow = on("feat");
     expect(entry(paletteActions(null, ws), "branch.unsetUpstream")).toBeUndefined();
     expect(entry(paletteActions(null, ws), "branch.setUpstream")).toBeDefined();
@@ -410,7 +410,7 @@ describe("the Set upstream dialog", () => {
     fireEvent.change(screen.getByLabelText("Branch"), { target: { value: "evil\u202Eexe" } });
     fireEvent.click(screen.getByRole("button", { name: "Set upstream" }));
     await settle();
-    expect(commands.setUpstream).toHaveBeenCalledExactlyOnceWith(1, "feat", "origin", "evil\u202Eexe");
+    expect(commands.setUpstream).toHaveBeenCalledExactlyOnceWith(1, "feat", "origin", "evil\u202Eexe", expect.any(String));
   });
 
   test("a branch name that would not show as it is is not filled into either dialog's field", () => {
@@ -468,7 +468,7 @@ describe("the Set upstream dialog", () => {
     expect(note()?.textContent).toBe("origin has no branch new yet. The next push of feat makes it.");
     fireEvent.submit(name.closest("form")!);
     await settle();
-    expect(commands.setUpstream).toHaveBeenCalledExactlyOnceWith(1, "feat", "origin", "new");
+    expect(commands.setUpstream).toHaveBeenCalledExactlyOnceWith(1, "feat", "origin", "new", expect.any(String));
     expect(onClose).toHaveBeenCalled();
   });
 

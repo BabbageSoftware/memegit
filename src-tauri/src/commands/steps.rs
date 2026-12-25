@@ -5,9 +5,12 @@
 //! with an `op_id` it can be cancelled, and it reports every view as changed when it
 //! returns, whether it succeeded or not, unless `state.writer` refuses first (the tab is
 //! no longer open, or no usable Git was found, say): then nothing is reported.
+//! `undo_drop` takes an `op_id` too; it runs no Git command, so a cancel stops it only
+//! while it waits for the write turn.
 
 use memegit_core::steps::{Cover, CoverRequest, StepList, UndoDone, UndoPlan};
 use memegit_core::watch::ChangeScope;
+use memegit_core::write::RepoWriter;
 use memegit_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
 
@@ -75,8 +78,10 @@ pub async fn undo_run(
 /// the confirmation named; the core refuses when the drop would give up more. The paths in
 /// `gives_up` are only compared, never acted on. The step's saved copies in the app's
 /// step store are deleted; the repository's files, index and references do not change, so
-/// no `RepoChanged` is sent. The timeline change arrives as `StepsChanged`. Takes no
-/// `op_id` and cannot be cancelled.
+/// no `RepoChanged` is sent. The timeline change arrives as `StepsChanged`. An operation
+/// only when `op_id` is given (`AppState::run_as_op`, which checks it); the drop runs no Git
+/// command, so a cancel stops it only while it waits for the write turn: once it has the
+/// turn it ends as it would have.
 #[tauri::command]
 pub async fn undo_drop(
     state: State<'_, AppState>,
@@ -84,10 +89,32 @@ pub async fn undo_drop(
     step: u32,
     gives_up: Vec<String>,
     gives_up_staging: bool,
+    op_id: Option<String>,
+) -> Result<(), CoreError> {
+    let writer = state.writer(id)?;
+    undo_drop_write(
+        &state,
+        &writer,
+        step,
+        &gives_up,
+        gives_up_staging,
+        op_id.as_deref(),
+    )
+    .await
+}
+
+/// The write of [`undo_drop`] in `writer`: `RepoWriter::undo_drop`, run as operation
+/// `op_id` when there is one (`AppState::run_as_op`).
+pub(crate) async fn undo_drop_write(
+    state: &AppState,
+    writer: &RepoWriter,
+    step: u32,
+    gives_up: &[String],
+    gives_up_staging: bool,
+    op_id: Option<&str>,
 ) -> Result<(), CoreError> {
     state
-        .writer(id)?
-        .undo_drop(step, &gives_up, gives_up_staging)
+        .run_as_op(op_id, writer.undo_drop(step, gives_up, gives_up_staging))
         .await
 }
 

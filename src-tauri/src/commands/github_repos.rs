@@ -1110,6 +1110,32 @@ mod tests {
         assert!(!folder.join(".git").exists());
     }
 
+    /// The folder's refusals name it as it is, and cross to the interface as one line: a
+    /// line feed or U+202E in the name is escaped.
+    #[test]
+    fn a_refused_folder_is_named_in_one_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let gone = tmp.path().join("g\no\u{202E}ne");
+        state.create_folder_picked(gone.clone());
+        let e = checked_folder(&state, gone.to_str().unwrap()).unwrap_err();
+        let crossed = |e: &CoreError| serde_json::to_value(e).unwrap()["message"].clone();
+        let name = memegit_core::one_line(gone.to_str().unwrap());
+        assert!(name.ends_with(r"/g\no\u{202e}ne"), "{name}");
+        assert_eq!(crossed(&e), format!("The folder {name} does not exist."));
+
+        let repo = tmp.path().join("r\ne\u{202E}po");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        state.create_folder_picked(repo.clone());
+        let e = checked_folder(&state, repo.to_str().unwrap()).unwrap_err();
+        let name = memegit_core::one_line(repo.to_str().unwrap());
+        assert!(name.ends_with(r"/r\ne\u{202e}po"), "{name}");
+        assert_eq!(
+            crossed(&e),
+            format!("{name} is a Git repository already. Open it, then publish it to GitHub.")
+        );
+    }
+
     #[test]
     fn only_the_folder_the_picker_returned_is_accepted() {
         let server = TestServer::start(vec![created()]);

@@ -10,12 +10,12 @@ use std::path::{Path, PathBuf};
 
 use memegit_core::prompt::PromptRequest;
 use memegit_core::watch::ChangeScope;
-use memegit_core::write::OpOutcome;
 use memegit_core::write::progress::Progress;
 use memegit_core::write::remote_manage::{self, RemoteLook};
 use memegit_core::write::remote_ops::{
     self, CloneUrl, ForcedPush, GithubRemote, PullMode, PushTarget, PushTo,
 };
+use memegit_core::write::{OpOutcome, RepoWriter};
 use memegit_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
 
@@ -419,8 +419,14 @@ pub async fn push_target(
 /// `git remote` lists, and `name` is a branch name.
 ///
 /// Checks the tab id; the remote list is the one `git remote` gives inside the write turn.
-/// Takes no operation id, so it cannot be cancelled. Sends `RepoChanged` with `Refs`
-/// whatever the outcome.
+/// An operation, which can be cancelled, only when `op_id` is given
+/// (`AppState::run_as_op`, which checks it): a cancel stops the wait for the write turn,
+/// `git remote` and the name check (`git check-ref-format --branch`), and a cancel before
+/// the write writes nothing. Once the write starts it finishes, whether it is `git branch
+/// --set-upstream-to` or the two `git config` writes used when the remote branch is not
+/// fetched here: either way Git writes the two settings one after the other, and a cancel
+/// never leaves one without the other. Sends `RepoChanged` with `Refs` whatever the
+/// outcome.
 #[tauri::command]
 pub async fn set_upstream(
     app: AppHandle,
@@ -429,11 +435,28 @@ pub async fn set_upstream(
     branch: String,
     remote: String,
     name: String,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.set_upstream(&branch, &remote, &name).await;
+    let result =
+        set_upstream_write(&state, &writer, &branch, &remote, &name, op_id.as_deref()).await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
     result
+}
+
+/// The write of [`set_upstream`] in `writer`: `RepoWriter::set_upstream`, run as operation
+/// `op_id` when there is one (`AppState::run_as_op`).
+pub(crate) async fn set_upstream_write(
+    state: &AppState,
+    writer: &RepoWriter,
+    branch: &str,
+    remote: &str,
+    name: &str,
+    op_id: Option<&str>,
+) -> Result<(), CoreError> {
+    state
+        .run_as_op(op_id, writer.set_upstream(branch, remote, name))
+        .await
 }
 
 /// Removes the upstream of local branch `branch` of repository `id`, as a step that can be
@@ -441,19 +464,35 @@ pub async fn set_upstream(
 ///
 /// Checks the tab id. Among the refusals `RepoWriter::unset_upstream` lists, inside the
 /// write turn: `branch` must be a local branch (not a symbolic reference, not starting
-/// with `-`). Takes no operation id, so it cannot
-/// be cancelled. Sends `RepoChanged` with `Refs` whatever the outcome.
+/// with `-`). An operation, which can be cancelled, only when `op_id` is given
+/// (`AppState::run_as_op`, which checks it): a cancel stops the wait for the write turn
+/// (no Git runs before the write; the checks are reads), and a cancel before the write
+/// removes nothing. Once `git branch --unset-upstream` starts it finishes: Git removes the
+/// two settings one after the other, and a cancel never leaves one without the other.
+/// Sends `RepoChanged` with `Refs` whatever the outcome.
 #[tauri::command]
 pub async fn unset_upstream(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
     branch: String,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.unset_upstream(&branch).await;
+    let result = unset_upstream_write(&state, &writer, &branch, op_id.as_deref()).await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
     result
+}
+
+/// The write of [`unset_upstream`] in `writer`: `RepoWriter::unset_upstream`, run as
+/// operation `op_id` when there is one (`AppState::run_as_op`).
+pub(crate) async fn unset_upstream_write(
+    state: &AppState,
+    writer: &RepoWriter,
+    branch: &str,
+    op_id: Option<&str>,
+) -> Result<(), CoreError> {
+    state.run_as_op(op_id, writer.unset_upstream(branch)).await
 }
 
 /// Deletes branch `name` on remote `remote` of repository `id`, with a lease on
@@ -761,6 +800,22 @@ mod tests {
         assert!(target("--upload-pack=x", &parent).is_err());
         assert!(target("https://example.com/app", Path::new("relative")).is_err());
         assert!(target("https://example.com/app", &parent.join("missing")).is_err());
+    }
+
+    /// A missing folder is named as it is, and crosses to the interface as one line: a line
+    /// feed or U+202E in its name is escaped.
+    #[test]
+    fn a_missing_clone_folder_is_named_in_one_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("a\nb\u{202E}c");
+        let e = target("https://example.com/team/app.git", &parent).unwrap_err();
+        let name = memegit_core::one_line(parent.to_str().unwrap());
+        assert!(name.ends_with(r"/a\nb\u{202e}c"), "{name}");
+        let crossed = serde_json::to_value(&e).unwrap();
+        assert_eq!(
+            crossed["message"],
+            format!("The folder {name} does not exist.")
+        );
     }
 
     /// A local server on 127.0.0.1 that accepts connections and never answers.

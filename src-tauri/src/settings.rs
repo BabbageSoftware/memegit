@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::path::Path;
 
+use memegit_core::write::conflict_ops::create_temp;
 use memegit_core::write::remote_ops::PullMode;
 use memegit_core::{CoreError, ErrorKind, Result, is_branch_name};
 use serde::{Deserialize, Serialize};
@@ -205,11 +206,57 @@ pub fn load(dir: &Path) -> Settings {
     read(dir).unwrap_or_default()
 }
 
+/// How long ago a leftover temporary file must have been last modified for a launch to
+/// remove it: longer than any save takes, so the file of a save another running copy of
+/// the app has in flight is never taken.
+const LEFTOVER_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Whether `name` is exactly a name `create_temp` makes: `.memegit-`, 12 lowercase hex
+/// digits, `.tmp`.
+fn is_leftover_name(name: &str) -> bool {
+    name.strip_prefix(".memegit-")
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .is_some_and(|hex| {
+            hex.len() == 12 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+/// Removes from `dir` the temporary files saves left when the app was ended between
+/// making one and renaming it: each entry whose name [`is_leftover_name`], that is a
+/// regular file by `symlink_metadata` (a symbolic link is neither followed nor removed),
+/// and that was last modified more than [`LEFTOVER_AGE`] ago. A failure to list the folder,
+/// read an entry or remove it is ignored.
+fn remove_leftovers(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        if !entry.file_name().to_str().is_some_and(is_leftover_name) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let old = meta
+            .modified()
+            .ok()
+            .and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|age| age > LEFTOVER_AGE);
+        if meta.file_type().is_file() && old {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 /// Reads the settings in `dir`. A missing file gives defaults; one that is not settings
 /// (not JSON) is kept as `settings.json.bad` and defaults are used, so a bad file never
 /// stops launch. Any other error (no permission, an I/O error) is returned, and the file
 /// is left as it is: it may hold the person's settings, which a save must not replace.
+/// First removes the old temporary files of saves that never ended ([`remove_leftovers`]).
 pub fn read(dir: &Path) -> std::io::Result<Settings> {
+    remove_leftovers(dir);
     let path = dir.join(FILE);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
@@ -239,24 +286,28 @@ pub fn needs_sync(saved: &Settings, next: &Settings) -> bool {
     !only_active
 }
 
-/// Writes the settings to `dir` atomically: a temporary file, then a rename. `sync`: the
-/// file reaches the disk (`sync_all`) before the rename.
+/// Writes the settings to `dir` atomically: a new, randomly named file in `dir`, created
+/// only if nothing has that name (so the new file is never a symbolic link, and two
+/// running copies of the app never write into one file), then renamed over
+/// `settings.json`. `dir` itself is used as it is: a folder that is a link is followed. A
+/// rename replaces the name: when `settings.json` is a symbolic link, the link is replaced
+/// by a plain file and what it pointed to is left as it was. `sync`: the file reaches the
+/// disk (`sync_all`) before the rename. On a failure the new file is removed.
 pub fn save(dir: &Path, settings: &Settings, sync: bool) -> Result<()> {
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    let write = || -> std::io::Result<()> {
-        std::fs::create_dir_all(dir)?;
-        let json = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
-        let mut file = std::fs::File::create(&tmp)?;
-        std::io::Write::write_all(&mut file, &json)?;
-        if sync {
-            file.sync_all()?;
-        }
-        std::fs::rename(&tmp, dir.join(FILE))
-    };
-    write().map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        io_error(&dir.join(FILE), e)
-    })
+    let path = dir.join(FILE);
+    let fail = |e| io_error(&path, e);
+    let json = serde_json::to_vec_pretty(settings).map_err(|e| fail(std::io::Error::other(e)))?;
+    std::fs::create_dir_all(dir).map_err(fail)?;
+    let (tmp, mut file) = create_temp(dir).map_err(fail)?;
+    let written = std::io::Write::write_all(&mut file, &json)
+        .and_then(|()| if sync { file.sync_all() } else { Ok(()) });
+    drop(file);
+    written
+        .and_then(|()| std::fs::rename(&tmp, &path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            fail(e)
+        })
 }
 
 /// The error for a failed save of the settings to `path`: the app's sentence, with the
@@ -655,5 +706,203 @@ mod tests {
             vec![FILE.to_string()],
             "no temporary file left behind"
         );
+    }
+
+    /// The names in `dir`, sorted.
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_symbolic_link_at_the_old_temporary_name_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let victim = elsewhere.path().join("victim");
+        std::fs::write(&victim, b"keep me").unwrap();
+        let link = dir.path().join("settings.json.tmp");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+
+        let s = Settings {
+            theme: Theme::Dark,
+            ..Settings::default()
+        };
+        save(dir.path(), &s, true).unwrap();
+
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep me");
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        let saved = dir.path().join(FILE).symlink_metadata().unwrap();
+        assert!(saved.file_type().is_file(), "settings.json is a plain file");
+        assert_eq!(load(dir.path()), s);
+        assert_eq!(names_in(dir.path()), [FILE, "settings.json.tmp"]);
+    }
+
+    #[test]
+    fn a_failed_save_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // A rename over a folder that is not empty fails after the file was written.
+        std::fs::create_dir(dir.path().join(FILE)).unwrap();
+        std::fs::write(dir.path().join(FILE).join("inside"), b"x").unwrap();
+        let e = save(dir.path(), &Settings::default(), true).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Io);
+        assert_eq!(
+            e.message,
+            format!(
+                "Could not save settings to {}.",
+                dir.path().join(FILE).display()
+            )
+        );
+        assert_eq!(names_in(dir.path()), [FILE]);
+        assert_eq!(names_in(&dir.path().join(FILE)), ["inside"]);
+    }
+
+    /// `settings.json` itself a symbolic link: a read follows it (the link's target is
+    /// read), and a save replaces the link with a plain file (a rename replaces the name,
+    /// not what it points to), so the target keeps what it held.
+    #[test]
+    fn a_settings_file_that_is_a_symbolic_link_is_read_through_and_replaced_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let target = elsewhere.path().join("real.json");
+        std::fs::write(&target, br#"{"theme": "Light"}"#).unwrap();
+        std::os::unix::fs::symlink(&target, dir.path().join(FILE)).unwrap();
+
+        assert_eq!(load(dir.path()).theme, Theme::Light);
+
+        let s = Settings {
+            theme: Theme::Dark,
+            ..Settings::default()
+        };
+        save(dir.path(), &s, true).unwrap();
+        let saved = dir.path().join(FILE).symlink_metadata().unwrap();
+        assert!(saved.file_type().is_file(), "the link is replaced");
+        assert_eq!(load(dir.path()), s);
+        assert_eq!(std::fs::read(&target).unwrap(), br#"{"theme": "Light"}"#);
+        assert_eq!(names_in(dir.path()), [FILE]);
+    }
+
+    /// Sets the last-modified time of the file at `path` to `ago` before now.
+    fn modified_ago(path: &Path, ago: std::time::Duration) {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(std::time::SystemTime::now() - ago)
+            .unwrap();
+    }
+
+    #[test]
+    fn reading_removes_old_leftover_temporary_files_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let hours = std::time::Duration::from_secs(2 * 3600);
+        let old = ".memegit-0123456789ab.tmp";
+        let fresh = ".memegit-ba9876543210.tmp";
+        for name in [old, fresh] {
+            std::fs::write(dir.path().join(name), b"{").unwrap();
+        }
+        modified_ago(&dir.path().join(old), hours);
+        // Not the pattern `create_temp` makes: kept however old. (Capital hex digits are
+        // checked by `is_leftover_name`'s own test: this volume may not tell the case apart.)
+        let others = [
+            ".memegit-0123456789gh.tmp",
+            ".memegit-0123456789a.tmp",
+            ".memegit-0123456789abc.tmp",
+            "memegit-0123456789ab.tmp",
+            ".memegit-0123456789ab.tmp.bak",
+            "settings.json.tmp",
+            "notes.txt",
+        ];
+        for name in others {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+            modified_ago(&dir.path().join(name), hours);
+        }
+        // A link with a matching name, to an old file: neither followed nor removed.
+        let target = elsewhere.path().join("target");
+        std::fs::write(&target, b"keep me").unwrap();
+        modified_ago(&target, hours);
+        let link = ".memegit-aaaaaaaaaaaa.tmp";
+        std::os::unix::fs::symlink(&target, dir.path().join(link)).unwrap();
+
+        assert_eq!(read(dir.path()).unwrap(), Settings::default());
+
+        let mut kept: Vec<&str> = [fresh, link].into_iter().chain(others).collect();
+        kept.sort();
+        assert_eq!(names_in(dir.path()), kept);
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep me");
+        assert!(
+            dir.path()
+                .join(link)
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[test]
+    fn a_leftover_name_is_exactly_the_one_create_temp_makes() {
+        assert!(is_leftover_name(".memegit-0123456789ab.tmp"));
+        for name in [
+            ".memegit-0123456789AB.tmp",
+            ".memegit-0123456789gh.tmp",
+            ".memegit-0123456789a.tmp",
+            ".memegit-0123456789abc.tmp",
+            ".memegit-0123456789ab.tmp.bak",
+            "memegit-0123456789ab.tmp",
+            ".memegit-.tmp",
+            "settings.json.tmp",
+        ] {
+            assert!(!is_leftover_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_settings_folder_that_cannot_be_listed_still_reads() {
+        // No folder at all: nothing to list, and the read gives defaults.
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            read(&dir.path().join("missing")).unwrap(),
+            Settings::default()
+        );
+    }
+
+    #[test]
+    fn two_saves_racing_leave_one_of_the_two_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        // Of different lengths, so a write into the other's file shows as a torn file.
+        let big = Settings {
+            recent: (0..2000).map(|i| format!("/repo/big/{i}")).collect(),
+            ..Settings::default()
+        };
+        let small = Settings {
+            theme: Theme::Dark,
+            ..Settings::default()
+        };
+        for round in 0..100 {
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let threads: Vec<_> = [big.clone(), small.clone()]
+                .into_iter()
+                .map(|s| {
+                    let (path, barrier) = (dir.path().to_path_buf(), barrier.clone());
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        save(&path, &s, false)
+                    })
+                })
+                .collect();
+            for thread in threads {
+                thread
+                    .join()
+                    .unwrap()
+                    .unwrap_or_else(|e| panic!("round {round}: {e:?}"));
+            }
+            let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+            let parsed: Settings = serde_json::from_str(&text)
+                .unwrap_or_else(|e| panic!("round {round}: torn file: {e}"));
+            assert!(parsed == big || parsed == small, "round {round}");
+            assert_eq!(names_in(dir.path()), [FILE], "round {round}");
+        }
     }
 }

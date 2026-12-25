@@ -490,10 +490,28 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
 - **Why:** control characters, bidirectional marks and invisible format characters could reorder,
   hide or imitate what is around them; a name could add lines to a sentence
   (`src/features/oplog/text.ts`; `progress.rs`).
+- **An error's message crosses as one line.** Every `CoreError` reaches the interface serialized (a
+  command's `Err`, or a field of an event or an answer), and its `message` is serialized through
+  `memegit_core::one_line` (`error.rs`): each character of the set the interface's `oneLine` shows
+  as a code point (control characters, line breaks and tabs included, bidirectional marks,
+  zero-width and invisible format characters, the line and paragraph separators) is written as
+  its escape, as `{:?}` writes it (`\n`, `\u{202e}`); every other character, combining marks,
+  quotes and backslashes included, is kept. The two sets are kept the same. So whatever an error
+  sentence names (a path, a folder's name, a branch), it cannot add a line to the notice card or
+  carry a raw hidden character, and an older core sentence that already quotes a name with
+  `{:?}` crosses unchanged. Not covered: `detail` (Git's or a library's output, shown through
+  `visibleText` with its line breaks); what the core holds,
+  prints and logs (the message is cleaned only on its way out); and sentences carried as plain
+  strings in other types (the session's notices, a step's refusal, an automatic resolution's
+  failure), which follow their own rules.
 - **Where:** `visibleText` and `oneLine` in `src/features/oplog/text.ts`; `prompt::clean_text`;
-  `progress::parse_line`.
+  `progress::parse_line`; `one_line` and `CoreError`'s `message` in `crates/core/src/error.rs`.
 - **Test:** `prompt_text_is_capped_and_stripped_of_control_characters`
-  (`crates/core/tests/it/prompt.rs`); the interface's tests in `src/features/oplog/oplog.test.tsx`.
+  (`crates/core/tests/it/prompt.rs`); the interface's tests in `src/features/oplog/oplog.test.tsx`;
+  `a_message_crosses_to_the_interface_as_one_line`,
+  `a_message_that_already_quotes_a_path_crosses_unchanged`, `one_line_keeps_combining_marks` and
+  `one_line_escapes_exactly_the_interfaces_hidden_set` (`error.rs`);
+  `a_gone_tabs_error_crosses_to_the_interface_as_one_line` (`src-tauri/src/state.rs`).
 
 ## The Keychain
 

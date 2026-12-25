@@ -20,5 +20,5 @@ mod test_env;
 pub mod watch;
 pub mod write;
 
-pub use error::{CoreError, ErrorKind, Result};
+pub use error::{CoreError, ErrorKind, Result, one_line};
 pub use repo::{HeadState, Repo, is_branch_name, is_tag_name};

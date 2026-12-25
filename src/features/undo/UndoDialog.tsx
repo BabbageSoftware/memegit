@@ -127,7 +127,7 @@ export function UndoView({ id, plan, onClose, onReplan }: UndoViewProps) {
       setDropping(true);
       // Sent with exactly what the confirmation named: the core refuses when the drop
       // would now give up more, and the dialog then shows the plan as it is now.
-      gatedWrite(id, `Dropping ${title}`, () => commands.undoDrop(id, stuck, plan.gives_up, plan.gives_up_staging), { refresh: false }).then((r) => {
+      gatedWrite(id, `Dropping ${title}`, (opId) => commands.undoDrop(id, stuck, plan.gives_up, plan.gives_up_staging, opId), { refresh: false }).then((r) => {
         if (r?.ok) notifyInfo(`Dropped: ${oneLine(title)}. It can no longer be undone.`);
         if (r && !r.ok && r.error.message === DROP_CHANGED) {
           commands.undoPlan(id).then(onReplan, (e) => {

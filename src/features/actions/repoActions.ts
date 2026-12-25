@@ -286,8 +286,8 @@ export function upstreamActions(bench: Workbench, branch: string, busy: string |
     label: "Remove upstream",
     disabled: busy,
     preview: "UpstreamUnset",
-    // The core's `unset_upstream` takes no operation id: this write cannot be cancelled.
-    run: () => void write(bench, `Removing the upstream of ${branch}`, () => commands.unsetUpstream(bench.repoId, branch)),
+    // Sent with the write's operation id: the running line's Cancel reaches it.
+    run: () => void write(bench, `Removing the upstream of ${branch}`, (opId) => commands.unsetUpstream(bench.repoId, branch, opId)),
   };
   return [set, remove];
 }

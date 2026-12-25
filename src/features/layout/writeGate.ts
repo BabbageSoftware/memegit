@@ -14,9 +14,10 @@
  *
  * Every write gets a fresh operation id, handed to `op` to send with its command. A write
  * whose command takes the id can be asked to stop (`cancelWrite`, sending `op_cancel`); one
- * the core stops ends as `Cancelled`. Some writes send commands that take no id (among them
- * setting and removing an upstream, and dropping an undo step): for them `op_cancel` finds
- * nothing and the write ends as it would have.
+ * the core stops ends as `Cancelled`. The core stops a write only while it waits for the
+ * repository's write turn or runs a Git command: a write past those points (dropping an undo
+ * step once it has the turn, say) ends as it would have, and so does one whose command takes
+ * no id, for which `op_cancel` finds nothing.
  *
  * A chain of writes that must not be split (the steps of a git flow finish) takes one hold
  * of the gate (`holdWrites`) for all of them: each of its writes is passed the hold and runs,
@@ -88,7 +89,8 @@ export function useRunningWrite(repoId: RepoId): RunningWrite | null {
 
 /**
  * Asks the core to stop the write running in `repoId` (once). A write the core stops ends as
- * `Cancelled`; one whose command took no operation id is not stopped. A failure to ask is
+ * `Cancelled`; one whose command took no operation id, or that is past the points where the
+ * core can stop it, is not stopped. A failure to ask is
  * passed to `onError`. With `opId` (the write a Cancel
  * button was drawn for), only that write, or a later one of the same hold, is stopped:
  * a write that started after it ended is left running. Asked between two writes of a hold,

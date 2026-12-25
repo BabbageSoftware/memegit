@@ -569,7 +569,7 @@ impl Host for AppHost {
             return;
         };
         let error = CoreError {
-            message: format!("Auto fetch failed for {name}"),
+            message: failed_message(&name),
             ..error
         };
         if let Err(e) = (AutoFetchFailed { id, error }).emit(&self.0) {
@@ -578,11 +578,27 @@ impl Host for AppHost {
     }
 }
 
+/// The sentence of a failed auto fetch of the repository named `name` (its folder's
+/// name, which may hold a line break; the message crosses to the interface as one line).
+fn failed_message(name: &str) -> String {
+    format!("Auto fetch failed for {name}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use memegit_core::ErrorKind;
     use std::collections::{HashSet, VecDeque};
+
+    /// A repository name with a line feed and U+202E crosses to the interface in one line,
+    /// those characters escaped.
+    #[test]
+    fn a_repository_name_with_hidden_characters_is_named_in_one_line() {
+        assert_eq!(failed_message("work"), "Auto fetch failed for work");
+        let error = CoreError::new(ErrorKind::GitFailed, failed_message("a\nb\u{202E}c"));
+        let crossed = serde_json::to_value(&error).unwrap();
+        assert_eq!(crossed["message"], r"Auto fetch failed for a\nb\u{202e}c");
+    }
 
     /// What the stand-in host saw, with the time since the test started.
     #[derive(Debug, Clone, PartialEq)]

@@ -189,8 +189,9 @@ checks whether it was cancelled before its request. Twelve also pass `op_progres
 (which sends `OpProgress` events): the eight in `commands/remote.rs`, `push_tag`, the pull request
 create and checkout, and the repository create (which passes them to its own steps, not to one core
 method). The pull request merge and the fork send no progress. `write/queue.rs` says such writes
-"take a token themselves". A few writes take no operation id and cannot be cancelled (`set_upstream`
-and `unset_upstream` in `commands/remote.rs`, `undo_drop` in `commands/steps.rs`).
+"take a token themselves". A cancel stops a write only while it waits for the write turn or runs a
+Git command: `undo_drop` (`commands/steps.rs`), which runs no Git command, is stopped only while it
+waits for the turn.
 
 ### 4. The events that make the interface read again
 

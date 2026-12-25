@@ -253,8 +253,10 @@ test("a stuck finish offers Drop step, which asks first, then drops it in the co
   expect(document.activeElement).toBe(within(ask).getByRole("button", { name: "Cancel" }));
   confirmDrop();
   await settle();
-  // Sent with exactly what the confirmation named.
-  expect(commands.undoDrop).toHaveBeenCalledWith(1, 7, [], false);
+  // Sent with exactly what the confirmation named, and the write's operation id, so the
+  // running line's Cancel reaches it.
+  expect(commands.undoDrop).toHaveBeenCalledWith(1, 7, [], false, runningWrite(1)?.opId);
+  expect(runningWrite(1)?.opId).toEqual(expect.any(String));
   // Busy while the gate holds it: the button says so, a second press sends nothing.
   expect(writeInFlight(1)).toBe("Dropping Discard 3 files");
   expect(dialog.getAttribute("aria-busy")).toBe("true");
@@ -331,7 +333,7 @@ test("a drop the core refuses because the step changed while asked shows the pla
   commands.undoPlan.mockResolvedValueOnce({ ...PLAN, refusal: STUCK_FILES, droppable: true, gives_up: ["a.txt"], gives_up_staging: true });
   confirmDrop();
   await settle();
-  expect(commands.undoDrop).toHaveBeenCalledWith(1, 7, [], true);
+  expect(commands.undoDrop).toHaveBeenCalledWith(1, 7, [], true, expect.any(String));
   expect(screen.getByRole("alert").textContent).toContain("This step changed while you were asked. Look again.");
   // The dialog stays, with the fresh plan: Drop step now names a.txt.
   expect(commands.undoPlan).toHaveBeenCalledTimes(2);

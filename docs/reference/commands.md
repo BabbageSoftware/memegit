@@ -270,16 +270,21 @@ files inside it. Move them away first. Nothing was changed.`
 | `remoteBranchSwitch` | `id`, `name`, `opId?` | `null` | step | Switches to the local branch for remote branch `name` (`origin/x`): local `x`, made tracking it when there is none. A local branch literally named `name` is not taken for it. |
 | `branchRename` | `id`, `old`, `_new`, `opId?` | `null` | step | Renames local branch `old` to `new` (`git branch --move`). On the priority list, `new` takes `old`'s place. |
 | `branchDelete` | `id`, `name`, `force: boolean`, `opId?` | `null` | step | Deletes local branch `name` (`git branch -d`, or `-D` with `force`). |
-| `setUpstream` | `id`, `branch`, `remote`, `name` | `null` | step | Makes branch `name` on remote `remote` the upstream of local branch `branch`. |
-| `unsetUpstream` | `id`, `branch` | `null` | step | Removes the upstream of local branch `branch` (`git branch --unset-upstream`). |
+| `setUpstream` | `id`, `branch`, `remote`, `name`, `opId?` | `null` | step | Makes branch `name` on remote `remote` the upstream of local branch `branch`. |
+| `unsetUpstream` | `id`, `branch`, `opId?` | `null` | step | Removes the upstream of local branch `branch` (`git branch --unset-upstream`). |
 | `tagCreate` | `id`, `name`, `target`, `message`, `opId?` | `null` | step | Makes the annotated tag `name` on the commit `target` resolves to now, with `message`. Undo deletes the tag while it is still the tag object the step made. |
 | `priorityBranches` | `id` | `string[]` | read | The repository's priority branches, most significant first. |
 | `priorityBranchesSet` | `id`, `names: string[]` | `string[]` | app | Saves `names` as the repository's priority branches and returns the list as saved, repeats dropped. |
 
 Reported scopes: `Worktree`, `Index` and `Refs` for `branchSwitch`, `remoteBranchSwitch`, and
 `branchCreate` with `checkout`; `Refs` for the others that write. `setUpstream` and `unsetUpstream`
-take no `opId` and cannot be cancelled. The priority list lives in the app's settings, keyed by the
-repository's common directory, so worktrees of one repository share it. `priorityBranchesSet` and a
+can be cancelled when given an `opId`: a cancel stops the wait for the write turn and, for
+`setUpstream`, `git remote` and the name check (`unsetUpstream` runs no Git before its write). A
+cancel before the write writes nothing; once the write starts (`git branch --set-upstream-to`, the
+two `git config` writes `setUpstream` uses when the remote branch is not fetched here, or `git
+branch --unset-upstream`) it finishes, so a cancel never leaves one of the two settings without the
+other. The priority list lives in the app's settings, keyed by the repository's common directory,
+so worktrees of one repository share it. `priorityBranchesSet` and a
 successful `branchRename` send `RepoChanged` with `Refs` to each open tab of the repository whose
 list changed, so each graph is rebuilt with the list.
 
@@ -744,13 +749,14 @@ the checks and what each kind's undo does are on [undo.md](../architecture/undo.
 | `stepsList` | `id` | `StepList` | read | The repository's steps, newest first, and what Cmd+Z means there. |
 | `undoPlan` | `id` | `UndoPlan` | read | What undoing the step Cmd+Z means would do, with every check run; or why it cannot be done. |
 | `undoRun` | `id`, `step: number`, `opId?` | `UndoDone` | step, no undo | Undoes step `step`, or finishes its undo, when it is still what Cmd+Z means. The checks run again first; a refusal changes nothing. |
-| `undoDrop` | `id`, `step: number`, `givesUp: string[]`, `givesUpStaging: boolean` | `null` | turn | Drops a partly undone step whose finish cannot be checked; it can then no longer be undone. The working files, index and references do not change; the step's saved copies (`<git dir>/memegit/undo/`) are deleted, and the content and staging area it had not put back are given up. |
+| `undoDrop` | `id`, `step: number`, `givesUp: string[]`, `givesUpStaging: boolean`, `opId?` | `null` | turn | Drops a partly undone step whose finish cannot be checked; it can then no longer be undone. The working files, index and references do not change; the step's saved copies (`<git dir>/memegit/undo/`) are deleted, and the content and staging area it had not put back are given up. |
 | `undoCover` | `id`, `request: CoverRequest` | `Cover` | app | Whether the write a confirmation asks about (a discard, a hard reset, a change of references) will be undoable. A yes is kept as a promise for that write. |
 
 An undo is itself a step, of kind `Undo`, which cannot be undone (`An undo cannot be undone.`).
 `undoRun` reports `Worktree`, `Index` and `Refs` whatever the outcome; the undo of a rename gives
-the branch its place on the priority list back under its old name. `undoDrop` takes no `opId` and
-reports no `RepoChanged`; the timeline change arrives as `StepsChanged`. `stepsList` and `undoPlan`
+the branch its place on the priority list back under its old name. `undoDrop` runs no Git command:
+with an `opId` a cancel stops it only while it waits for the write turn; once it has the turn it
+ends as it would have. It reports no `RepoChanged`; the timeline change arrives as `StepsChanged`. `stepsList` and `undoPlan`
 may first close the steps of an operation that ended outside the app, which sends `StepsChanged`.
 `undoPlan` also sends it when it finds that Git removed a step's saved data.
 
