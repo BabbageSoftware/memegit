@@ -795,7 +795,30 @@ class GraphView {
       sizeWatch.observe(scroller);
       this.stops.push(() => sizeWatch.disconnect());
     }
+    this.watchResolution();
+    this.stops.push(() => this.stopResolution());
     this.refresh();
+  }
+
+  /** Stops watching the pixel ratio; set while it is watched. */
+  private stopResolution = () => {};
+
+  /**
+   * Watches the pixel ratio the canvas is drawn at: moved to a display with another, the
+   * window draws a frame at the new one (nothing else would until a scroll or a resize) and
+   * watches that one. Nothing per frame.
+   */
+  private watchResolution() {
+    if (typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    const changed = () => {
+      this.stopResolution();
+      if (this.disposed) return;
+      this.schedule();
+      this.watchResolution();
+    };
+    query.addEventListener("change", changed);
+    this.stopResolution = () => query.removeEventListener("change", changed);
   }
 
   dispose() {

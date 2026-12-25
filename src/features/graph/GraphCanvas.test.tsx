@@ -638,6 +638,30 @@ test("the tail of a wheel gesture begun before a reveal does not cancel it; a ne
   expect(onSelect).not.toHaveBeenCalledWith(row(45_000).oid);
 });
 
+test("moved to a display with another pixel ratio, the canvas is drawn again at it, with no scroll or resize", async () => {
+  const queries: { media: string; listeners: (() => void)[] }[] = [];
+  vi.stubGlobal("matchMedia", (media: string) => {
+    const q = { media, listeners: [] as (() => void)[] };
+    queries.push(q);
+    return { media, addEventListener: (_: string, l: () => void) => q.listeners.push(l), removeEventListener: (_: string, l: () => void) => (q.listeners = q.listeners.filter((x) => x !== l)) };
+  });
+  vi.stubGlobal("devicePixelRatio", 1);
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  await frame();
+  const canvas = document.querySelector("canvas")!;
+  expect(canvas.width).toBe(800);
+  expect(queries.at(-1)!.media).toBe("(resolution: 1dppx)");
+  vi.stubGlobal("devicePixelRatio", 2);
+  await act(async () => queries.at(-1)!.listeners.forEach((l) => l()));
+  await frame();
+  expect(canvas.width).toBe(1600);
+  // Watched again at the new ratio.
+  expect(queries.at(-1)!.media).toBe("(resolution: 2dppx)");
+  expect(queries.at(-1)!.listeners).toHaveLength(1);
+  expect(queries.at(-2)!.listeners).toHaveLength(0);
+});
+
 test("the graph's focusable element has a role and a name", async () => {
   render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
   const graph = screen.getByRole("application", { name: "Commit graph" });
