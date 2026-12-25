@@ -1806,6 +1806,104 @@ mod tests {
         assert!(!env.contains_key(ASKPASS_SOCK) && !env.contains_key(ASKPASS_TOKEN));
     }
 
+    /// CORE-14: the child's environment with variables removed is exactly what it was when
+    /// the source was first copied without them and then copied again: the removed ones
+    /// (an exact name and a prefix) are gone, a removed `LC_ALL` sets no `LANG`, and a
+    /// removed `GIT_CONFIG_COUNT` does not number the settings (as a sign-in run removes it).
+    #[test]
+    fn removed_variables_never_reach_the_child_and_nothing_else_changes() {
+        let run = |base: &HashMap<String, String>, remove: &[String], config| {
+            let mut env = child_env(
+                &without_removed(base, remove),
+                Path::new("/ask"),
+                vec![("P".into(), "p".into())],
+                vec![("X".into(), "x".into())],
+                true,
+                config,
+            );
+            env.sort();
+            env
+        };
+        let base: HashMap<String, String> = [
+            ("HOME", "/home/me"),
+            ("PATH", "/bin"),
+            ("GIT_TRACE", "1"),
+            ("GIT_TRACE_PACKET", "1"),
+            ("GIT_SSL_NO_VERIFY", "1"),
+            ("GIT_CONFIG_COUNT", "2"),
+            ("LC_ALL", "de_DE.UTF-8"),
+            ("GIT_DIR", "/elsewhere"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            let mut v: Vec<_> = list
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            v.sort();
+            v
+        };
+        let fixed = [
+            ("GIT_ASKPASS", "/ask"),
+            ("GIT_EDITOR", "true"),
+            ("GIT_MERGE_AUTOEDIT", "no"),
+            ("GIT_SEQUENCE_EDITOR", "true"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("LC_MESSAGES", "C"),
+            ("SSH_ASKPASS", "/ask"),
+            ("SSH_ASKPASS_REQUIRE", "force"),
+            ("HOME", "/home/me"),
+            ("PATH", "/bin"),
+            ("P", "p"),
+            ("X", "x"),
+        ];
+        // Nothing removed: the source's count numbers the settings, LC_ALL becomes LANG.
+        let mut all = fixed.to_vec();
+        all.extend([
+            ("GIT_TRACE", "1"),
+            ("GIT_TRACE_PACKET", "1"),
+            ("GIT_SSL_NO_VERIFY", "1"),
+            ("LANG", "de_DE.UTF-8"),
+            ("GIT_CONFIG_KEY_2", "gc.auto"),
+            ("GIT_CONFIG_VALUE_2", "0"),
+            ("GIT_CONFIG_KEY_3", "maintenance.auto"),
+            ("GIT_CONFIG_VALUE_3", "false"),
+            ("GIT_CONFIG_KEY_4", "commit.cleanup"),
+            ("GIT_CONFIG_VALUE_4", "verbatim"),
+            ("GIT_CONFIG_COUNT", "5"),
+        ]);
+        let config = || vec![("commit.cleanup".to_string(), "verbatim".to_string())];
+        assert_eq!(run(&base, &[], config()), pairs(&all));
+        // Removed: a prefix, an exact name, the count and LC_ALL.
+        let remove = strings(&["GIT_TRACE*", "GIT_SSL_NO_VERIFY", "GIT_CONFIG_COUNT", "LC_ALL"]);
+        let mut less = fixed.to_vec();
+        less.extend([
+            ("GIT_CONFIG_KEY_0", "gc.auto"),
+            ("GIT_CONFIG_VALUE_0", "0"),
+            ("GIT_CONFIG_KEY_1", "maintenance.auto"),
+            ("GIT_CONFIG_VALUE_1", "false"),
+            ("GIT_CONFIG_KEY_2", "commit.cleanup"),
+            ("GIT_CONFIG_VALUE_2", "verbatim"),
+            ("GIT_CONFIG_COUNT", "3"),
+        ]);
+        assert_eq!(run(&base, &remove, config()), pairs(&less));
+        // No settings at all and the count removed: no count is added.
+        let mut plain = child_env(
+            &without_removed(&base, &remove),
+            Path::new("/ask"),
+            vec![],
+            vec![],
+            false,
+            vec![],
+        );
+        plain.sort();
+        let mut bare = fixed.to_vec();
+        bare.retain(|(k, _)| *k != "P" && *k != "X");
+        assert_eq!(plain, pairs(&bare));
+    }
+
     #[test]
     fn settings_for_one_command_follow_the_sources_and_held_gc_ones() {
         let base: HashMap<String, String> = [("GIT_CONFIG_COUNT", "1")]
