@@ -209,6 +209,14 @@ test("refetches status on every RepoChanged of its repository, Refs included", a
   expect(commands.status).toHaveBeenCalledTimes(3);
 });
 
+test("while the chosen diff is read, a status says so, for a screen reader too (B200)", async () => {
+  commands.diffWorktreeFile.mockReturnValue(new Promise(() => {}));
+  await show();
+  fireEvent.click(screen.getByText("b.txt"));
+  await settle();
+  expect(screen.getByRole("status").textContent).toBe("Loading diff…");
+});
+
 test("a Refs-only change does not read the chosen diff again", async () => {
   commands.diffWorktreeFile.mockResolvedValue(diff("b.txt", "s1"));
   await show();

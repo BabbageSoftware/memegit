@@ -397,7 +397,9 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
           </p>
         )}
         {!current.diff && !current.failed && !isFolder(current.path) && (
-          <p className="px-3 py-1 text-xs text-fg-muted">Loading diff…</p>
+          <p role="status" className="px-3 py-1 text-xs text-fg-muted">
+            Loading diff…
+          </p>
         )}
       </div>
     </section>
