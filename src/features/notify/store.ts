@@ -58,6 +58,11 @@ export type Notification = {
   /** Whether its card leaves by itself (information, except the startup notices). */
   leaves: boolean;
   /**
+   * Whether it is about its repository's view (the graph's information): its card shows
+   * only while that repository's tab is the active one.
+   */
+  whileShown: boolean;
+  /**
    * Whether the status bar may show it in place of the last step's receipt; false for an
    * auto fetch failure, which the status bar says in words of its own.
    */
@@ -77,11 +82,14 @@ export type NewNotification = {
   leaves?: boolean;
   /** Default: true. */
   inStatusBar?: boolean;
+  /** Default: false. With `repoId`: its card shows only while that tab is the active one. */
+  whileShown?: boolean;
 };
 
 let list: Notification[] = [];
 let nextId = 1;
 let names: ReadonlyMap<RepoId, string> = new Map();
+let activeRepo: RepoId | null = null;
 const listeners = new Set<() => void>();
 
 function set(next: Notification[]) {
@@ -108,6 +116,15 @@ export function setRepoNames(next: ReadonlyMap<RepoId, string>): void {
   names = next;
 }
 
+/**
+ * Repository `id`'s tab is the active one now: the cards about another repository's view
+ * (`whileShown`) go; those notifications stay in the inbox.
+ */
+export function setActiveRepo(id: RepoId | null): void {
+  activeRepo = id;
+  update((n) => n.card && n.whileShown && n.repoId !== id, (n) => ({ ...n, card: false }));
+}
+
 /** Adds `n`, or raises the same one again while it is unread; returns its id. */
 export function addNotification(n: NewNotification): number {
   const logEntry = n.logEntry ?? null;
@@ -115,6 +132,9 @@ export function addNotification(n: NewNotification): number {
   const also = n.also ?? null;
   const at = Date.now();
   const repoId = action?.repoId ?? also?.repoId ?? n.repoId ?? null;
+  const whileShown = (n.whileShown ?? false) && repoId !== null;
+  // About a view not shown now: kept for the inbox, no card.
+  const card = !whileShown || repoId === activeRepo;
   // About another repository, it is another notification, even in the same words.
   const same = list.find((o) => o.unread && o.kind === n.kind && o.message === n.message && o.detail === n.detail && o.repoId === repoId);
   if (same) {
@@ -125,7 +145,7 @@ export function addNotification(n: NewNotification): number {
       also: action === null ? same.also : also,
       at,
       count: same.count + 1,
-      card: true,
+      card: card || same.card,
     };
     set([raised, ...list.filter((o) => o !== same)]);
     return same.id;
@@ -143,8 +163,9 @@ export function addNotification(n: NewNotification): number {
     at,
     count: 1,
     unread: true,
-    card: true,
+    card,
     leaves: n.leaves ?? n.kind === "info",
+    whileShown,
     inStatusBar: n.inStatusBar ?? true,
   };
   set(bounded([added, ...list]));

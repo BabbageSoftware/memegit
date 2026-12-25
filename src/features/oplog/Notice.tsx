@@ -63,10 +63,12 @@ export function notifyError(err: CoreError, action: NoticeAction | null = null):
 /**
  * Shows `message` as information, not as an error: announced politely, leaving by itself.
  * The same message again while it is unread is not added twice. With `action`, its button
- * is on it and it stays until dismissed: an offer does not leave by itself.
+ * is on it and it stays until dismissed: an offer does not leave by itself. With `repoId`,
+ * it is about that repository's view (the graph's): named under it, and its card shows only
+ * while that tab is the active one.
  */
-export function notifyInfo(message: string, action: NoticeAction | null = null): void {
-  addNotification({ kind: "info", message, detail: null, action, leaves: action === null });
+export function notifyInfo(message: string, action: NoticeAction | null = null, repoId: RepoId | null = null): void {
+  addNotification({ kind: "info", message, detail: null, action, leaves: action === null, repoId, whileShown: repoId !== null });
 }
 
 /** Whether a notice still offers `action` (the same object). */

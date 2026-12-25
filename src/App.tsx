@@ -35,7 +35,7 @@ import { forgetPriority } from "./features/priority/priority";
 import { forgetFolds } from "./features/refs/folds";
 import { finishRunning, forgetFinish } from "./features/flow/finish";
 import { Inbox } from "./features/notify/Inbox";
-import { setRepoNames } from "./features/notify/store";
+import { setActiveRepo, setRepoNames } from "./features/notify/store";
 import { Toasts } from "./features/notify/Toasts";
 import { SignInLayer } from "./features/github/SignInLayer";
 
@@ -78,6 +78,8 @@ export default function App() {
   useEffect(() => installPaletteShortcut(), []);
   const activeRef = useRef(activeId);
   activeRef.current = activeId;
+  // Information about a repository's view shows its card only while its tab is active.
+  useEffect(() => setActiveRepo(activeId), [activeId]);
   useEffect(() => installUndoShortcut(() => activeRef.current), []);
   useEffect(() => installContextGuard(), []);
   useEffect(() => installSelectionGuard(), []);
