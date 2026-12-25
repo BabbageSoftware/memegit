@@ -613,7 +613,9 @@ fn save_file_as(
     if !meta.is_file() {
         return Err(refuse("it is not a regular file."));
     }
-    if person && meta.permissions().readonly() {
+    // The system's own answer, so an owner, a group or an ACL that denies writing counts
+    // as well as the mode bits.
+    if person && (meta.permissions().readonly() || !platform::writable(&full)) {
         return Err(refuse(
             "it is read-only. Make it writable, then save again.",
         ));

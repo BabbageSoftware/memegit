@@ -98,6 +98,13 @@ pub fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> 
     macos::open_no_follow(path)
 }
 
+/// Whether this process may write the file at `path`, as the system decides (mode bits,
+/// owner and access control list alike).
+#[cfg(target_os = "macos")]
+pub fn writable(path: &Path) -> bool {
+    macos::writable(path)
+}
+
 /// Copies the extended attributes and the access control list of the open file `from` onto
 /// the open file `to` (a file that replaces it), so saving a file over another keeps them.
 #[cfg(target_os = "macos")]

@@ -892,6 +892,42 @@ async fn b16_file_write_refuses_a_read_only_file() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn b16_file_write_refuses_a_file_an_acl_denies_writing() {
+    let repo = TestRepo::new();
+    repo.write("denied.txt", b"old\n");
+    let path = repo.path().join("denied.txt");
+    let user = String::from_utf8(
+        std::process::Command::new("/usr/bin/id")
+            .arg("-un")
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let rule = format!("{} deny write", user.trim());
+    let chmod = |args: &[&std::ffi::OsStr]| {
+        let out = std::process::Command::new("/bin/chmod")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    // The mode bits still say the owner may write.
+    chmod(&["+a".as_ref(), rule.as_ref(), path.as_os_str()]);
+    let (writer, _) = repo.writer();
+    let err = writer
+        .file_write("denied.txt", "new\n", None)
+        .await
+        .unwrap_err();
+    chmod(&["-a".as_ref(), rule.as_ref(), path.as_os_str()]);
+    assert_eq!(
+        err.message,
+        "\"denied.txt\" was not saved: it is read-only. Make it writable, then save again."
+    );
+    assert_eq!(read_file(&repo, "denied.txt"), b"old\n");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn b16_file_write_keeps_the_extended_attributes() {
     let repo = TestRepo::new();
     repo.write("tagged.txt", b"old\n");
