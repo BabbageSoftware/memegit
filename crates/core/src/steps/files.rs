@@ -1603,7 +1603,10 @@ pub(crate) fn remove_left_by_git(
         .map(|path| (path.clone(), Some((PathState::Absent, None))))
         .collect();
     let check: Check = Box::new(move |repo: &Repo| compare(repo, &expected));
-    let again = deleted.clone();
+    let (again, later) = (deleted.clone(), deleted.clone());
+    let late: LateCheck = Arc::new(move |repo: &Repo, _ran: bool| {
+        git_wrote_or_nothing(repo, &later, &commits).map(|_| ())
+    });
     let guard: Guard = Arc::new(move |_: &Repo| {
         let paths = again.clone();
         let check: Check =
@@ -1632,7 +1635,10 @@ pub(crate) fn remove_left_by_git(
         run: ActionRun::InProcess { words, work },
         check,
         guard,
-        late: None,
+        late: Some(Late {
+            reads: Reads::Nothing,
+            check: late,
+        }),
     }))
 }
 

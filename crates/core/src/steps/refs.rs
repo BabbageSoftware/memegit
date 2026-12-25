@@ -19,7 +19,9 @@ use gix::bstr::{BStr, ByteSlice};
 
 use crate::read::status::{StatusRoute, status_route, status_with_git, status_with_gix};
 use crate::read::{lossy, read_error};
-use crate::steps::engine::{Action, ActionRun, Check, PlanCtx, Planned, Refusal, cut_list};
+use crate::steps::engine::{
+    Action, ActionRun, Check, Late, PlanCtx, Planned, Reads, Refusal, cut_list,
+};
 use crate::steps::record::{HeadRecord, Recorded};
 use crate::steps::spec::{StepArgs, StepSpec, rev};
 use crate::steps::{CannotUndo, StepKind, UndoLine};
@@ -594,7 +596,7 @@ type Outcome = std::result::Result<(), Refusal>;
 pub(super) type Shared = Arc<dyn Fn(&Repo) -> Outcome + Send + Sync>;
 
 pub(super) fn action(run: ActionRun, check: Shared) -> Action {
-    let again = check.clone();
+    let (again, late) = (check.clone(), check.clone());
     Action {
         run,
         check: Box::new(move |repo: &Repo| check(repo)),
@@ -602,7 +604,10 @@ pub(super) fn action(run: ActionRun, check: Shared) -> Action {
             let check = again.clone();
             Ok(Box::new(move |repo: &Repo| check(repo)) as Check)
         }),
-        late: None,
+        late: Some(Late {
+            reads: Reads::Nothing,
+            check: Arc::new(move |repo: &Repo, _ran: bool| late(repo)),
+        }),
     }
 }
 

@@ -36,10 +36,13 @@ pub(crate) type LateCheck =
     Arc<dyn Fn(&Repo, bool) -> std::result::Result<(), Refusal> + Send + Sync>;
 
 /// What an action's guard reads: what a stuck finish says it could not look at.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reads {
     Files,
     StagingArea,
+    /// Nothing: the guard hands back the planner's own check, which compares with what
+    /// the step recorded. Its late check is that check, and its refusals are ordinary.
+    Nothing,
 }
 
 /// The late check of an action whose guard can fail, and what that guard reads.
@@ -106,8 +109,8 @@ pub(crate) struct Action {
     pub run: ActionRun,
     pub check: Check,
     pub guard: Guard,
-    /// `None` for an action whose guard never fails (it captures nothing from the
-    /// repository): such an action is never left uncaptured.
+    /// `None` only in tests: every planner's action has one, so a finish never stays stuck
+    /// for an action whose check needs nothing captured.
     pub late: Option<Late>,
 }
 
@@ -565,7 +568,9 @@ fn prepare(repo: &Repo, t: &Targeted) -> std::result::Result<Prepared, Stop> {
             };
             for (at, action) in prepared.actions.iter().enumerate() {
                 (action.check)(repo).map_err(|refusal| {
-                    match (remaining.uncaptured.contains(&at), refusal) {
+                    let late = action.late.as_ref().map(|late| late.reads);
+                    let stuck = remaining.uncaptured.contains(&at) && late != Some(Reads::Nothing);
+                    match (stuck, refusal) {
                         (true, Refusal::Moved(cause)) => {
                             Stop::Stuck(format!("{cause} {STUCK_MOVED}"))
                         }
@@ -1083,7 +1088,7 @@ fn retake(remaining: &Remaining) -> std::result::Result<Arc<Vec<Arc<Action>>>, S
 fn stuck_sentence(action: &Action) -> String {
     match action.late.as_ref().map(|late| late.reads) {
         Some(Reads::StagingArea) => STUCK_STAGING.into(),
-        Some(Reads::Files) | None => STUCK_FILES.into(),
+        Some(Reads::Files | Reads::Nothing) | None => STUCK_FILES.into(),
     }
 }
 
@@ -1297,6 +1302,54 @@ mod tests {
         let plan = writer.undo_plan().await.unwrap();
         assert_eq!(plan.refusal, None);
         assert!(!plan.droppable);
+        writer.undo_run(1).await.unwrap();
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            writer.steps.timeline().get(1).unwrap().undo,
+            UndoState::Undone
+        );
+    }
+
+    /// N2: when the recapture failed as a whole, a reference action (whose guard hands
+    /// back the planner's check and captures nothing) is checked by that check on the next
+    /// press, and the finish runs.
+    #[tokio::test]
+    async fn a_reference_action_left_uncaptured_is_checked_again_and_finishes() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let root = tempfile::tempdir().unwrap();
+        let writer = staged_once(&root).await;
+        let ran = Arc::new(AtomicU32::new(0));
+        let count = ran.clone();
+        let work: Work = Arc::new(move |_: &Repo| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(String::new())
+        });
+        let run = ActionRun::InProcess {
+            words: "memegit moves main back".into(),
+            work,
+        };
+        let action = refs::action(run, Arc::new(|_: &Repo| Ok(())));
+        let failed = CoreError::new(
+            ErrorKind::Internal,
+            "A repository read stopped unexpectedly.",
+        );
+        {
+            let mut timeline = writer.steps.timeline();
+            let step = timeline.get_mut(1).unwrap();
+            step.undo = UndoState::PartlyUndone;
+            step.remaining = Some(Arc::new(Remaining {
+                lines: Vec::new(),
+                actions: Arc::new(vec![Arc::new(Action {
+                    check: refusing(failed),
+                    ..action
+                })]),
+                uncaptured: vec![0],
+                commit_message: None,
+            }));
+        }
+
+        let plan = writer.undo_plan().await.unwrap();
+        assert_eq!(plan.refusal, None);
         writer.undo_run(1).await.unwrap();
         assert_eq!(ran.load(Ordering::SeqCst), 1);
         assert_eq!(
