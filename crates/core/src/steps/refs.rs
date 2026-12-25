@@ -619,8 +619,8 @@ type Outcome = std::result::Result<(), Refusal>;
 /// guard captures) when an undo that stopped half-way is finished. Most checks here
 /// compare the repository with values the step recorded, which the earlier actions of the
 /// same undo never change, so the check captured later is the same check; others (among
-/// them `nothing_to_check`, a worktree's cleanliness, a free folder) read only the present
-/// state.
+/// them a worktree's cleanliness and a free folder) read only the present state, and
+/// `nothing_to_check` reads nothing.
 pub(super) type Shared = Arc<dyn Fn(&Repo) -> Outcome + Send + Sync>;
 
 /// The action that does `run` once `check` passes. The same check is its up-front check, the

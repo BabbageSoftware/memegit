@@ -496,14 +496,15 @@ pub async fn delete_remote_branch(
 /// local `x`, made tracking it when there is none. A local branch literally named `name` is
 /// never taken for it.
 ///
-/// Checks the tab id. Inside the write turn, before Git switches, it refuses: `name` empty
-/// or starting with `-`; a name `git check-ref-format --branch` refuses or rewrites; no
-/// `refs/remotes/<name>`, or one that cannot be read; a name that only names the remote's
-/// `HEAD`; a local name that is not a valid new branch name (`HEAD`, a name starting with
-/// `refs/`, or one the same name checks refuse); and a local branch of that name that
-/// cannot be read. One step, which undo can take back. Runs as an operation, and can be
-/// cancelled, only when `op_id` is given (`AppState::run_as_op`, which checks it). Sends
-/// `RepoChanged` with `Worktree`, `Index` and `Refs` whatever the outcome.
+/// Checks the tab id. Inside the write turn, before Git switches, it refuses, among them:
+/// `name` empty or starting with `-`; a name `git check-ref-format --branch` refuses or
+/// rewrites; no `refs/remotes/<name>`, or one that cannot be read; a name that only names
+/// the remote's `HEAD`; a local name that is not a valid new branch name (`HEAD`, a name
+/// starting with `refs/`, or one the same name checks refuse); a local branch of that name
+/// that cannot be read; and that local branch checked out in another worktree. One step,
+/// which undo can take back. Runs as an operation, and can be cancelled, only when `op_id`
+/// is given (`AppState::run_as_op`, which checks it). Sends `RepoChanged` with `Worktree`,
+/// `Index` and `Refs` whatever the outcome.
 #[tauri::command]
 pub async fn remote_branch_switch(
     app: AppHandle,

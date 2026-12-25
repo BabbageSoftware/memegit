@@ -316,6 +316,7 @@ const pruned: Refs_Serialize = {
   locals: REFS.locals.map((b) => (b.name === "main" ? { ...b, upstream: null, upstream_configured: true } : b)),
 };
 
+/** Each action's id and the preview key it names, in order. */
 const keysOf = (entries: (Entry | PaletteEntry)[]) => entries.filter((e): e is Action | PaletteEntry => e !== "separator").map((a) => [a.id, a.preview]);
 
 test("every action names the preview key of what it runs", () => {

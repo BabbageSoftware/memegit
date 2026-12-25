@@ -1818,7 +1818,7 @@ async fn b8_continue_at_a_refused_message_with_a_staged_change_is_refused() {
     );
 }
 
-// ----- the order of the stop's checks, a staged change at a refused stop -----
+// ----- a stop after a same-message commit, a killed start's folder, a message's encoding -----
 
 /// `conflicting()`, except that `one` and `two` share their message (`wip`) and their
 /// author, date included.
