@@ -364,6 +364,15 @@ const EXTENSIONS: &[(&str, Lang)] = &[
     (".toml", Lang::Toml),
 ];
 
+/// Whether a file at `path` is tried at all, by its name alone: not a lock file or a
+/// generated file by name, and of a kind the library merges and the app checks.
+pub fn kind_tried(path: &str) -> Result<(), LeftReason> {
+    if generated(path, ["", "", ""]) {
+        return Err(LeftReason::Generated);
+    }
+    language(path).map(|_| ())
+}
+
 /// How `path` is checked, or why it is not tried.
 fn language(path: &str) -> Result<Lang, LeftReason> {
     let name = path.rsplit('/').next().unwrap_or(path);

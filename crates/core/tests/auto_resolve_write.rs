@@ -79,7 +79,7 @@ async fn a_run_writes_what_it_resolves_and_leaves_the_rest() {
     assert_eq!(run.resolved, 1);
     let paths: Vec<_> = run.files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(paths, ["src/lib.rs", "src/real.rs"]);
-    let AutoOutcome::Resolved { kept } = &run.files[0].outcome else {
+    let AutoOutcome::Resolved { kept, .. } = &run.files[0].outcome else {
         panic!("{:?}", run.files[0]);
     };
     assert_eq!(kept.len(), 2);

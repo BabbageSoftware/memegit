@@ -6,6 +6,7 @@
 //! - [`pure`]: the merge and its guards, with no file system and no Git: three texts and
 //!   a path in, a [`Verdict`] out.
 //! - [`ops`]: the writes ([`RepoWriter::auto_resolve`](crate::write::RepoWriter::auto_resolve),
+//!   [`RepoWriter::auto_accept`](crate::write::RepoWriter::auto_accept),
 //!   [`RepoWriter::auto_put_back`](crate::write::RepoWriter::auto_put_back)) and the read
 //!   [`auto_resolved`](ops::auto_resolved), on the repository's writer like the other
 //!   conflict operations.
@@ -19,7 +20,10 @@ pub mod ops;
 pub mod pure;
 mod store;
 
-pub use ops::{AutoFile, AutoOutcome, AutoResolveRun, AutoResolved, NotTried, PutBack};
+pub use ops::{
+    ACCEPT_REFUSED, AutoAccept, AutoFile, AutoOutcome, AutoResolveRun, AutoResolved, NotTried,
+    PutBack,
+};
 pub use pure::{
     Kept, KeptKind, KeptSide, LeftReason, MAX_SIDE_BYTES, Verdict, has_marker_line, resolve,
     resolve_within,

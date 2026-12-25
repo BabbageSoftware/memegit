@@ -392,25 +392,8 @@ impl RepoWriter {
             kind: StepKind::MarkResolved,
             args: StepArgs::Path(path.into()),
         };
-        self.step(spec, async |turn| {
-            let repo = turn.repo();
-            conflict_stages(repo, path)?;
-            if matches!(tree_entry(repo, path)?, TreeEntry::Blocked) {
-                return Err(beyond_link(path));
-            }
-            turn.run(GitCmd::new([
-                "update-index",
-                "--add",
-                "--remove",
-                "--",
-                path,
-            ]))
-            .await?;
-            // Accepting a file resolved automatically: its record and saved bytes go.
-            crate::resolve::ops::forget(repo, path);
-            Ok(())
-        })
-        .await
+        self.step(spec, async |turn| mark_resolved_in(turn, path).await)
+            .await
     }
 
     /// Saves `contents` as the existing regular file at the repo-relative `path`, for
@@ -508,6 +491,27 @@ pub(crate) struct StageEntry {
     pub(crate) id: gix::ObjectId,
 }
 
+/// [`RepoWriter::conflict_mark_resolved`]'s work, in the step's turn: also how
+/// [`RepoWriter::auto_accept`] marks a file it has checked.
+pub(crate) async fn mark_resolved_in(turn: &WriteTurn<'_>, path: &str) -> Result<()> {
+    let repo = turn.repo();
+    conflict_stages(repo, path)?;
+    if matches!(tree_entry(repo, path)?, TreeEntry::Blocked) {
+        return Err(beyond_link(path));
+    }
+    turn.run(GitCmd::new([
+        "update-index",
+        "--add",
+        "--remove",
+        "--",
+        path,
+    ]))
+    .await?;
+    // Accepting a file resolved automatically: its record and saved bytes go.
+    crate::resolve::ops::forget(repo, path);
+    Ok(())
+}
+
 /// The base, ours and theirs entries of `path`, read fresh from the index. An error,
 /// before anything runs, when `path` is not a valid path or is not conflicted.
 pub(crate) fn conflict_stages(repo: &Repo, path: &str) -> Result<[Option<StageEntry>; 3]> {
@@ -591,7 +595,7 @@ pub(crate) fn save_file(
 
 /// [`save_file`]; `person`: a person's save, refused for a read-only file, which the
 /// rename would otherwise replace without asking.
-fn save_file_as(
+pub(crate) fn save_file_as(
     repo: &Repo,
     path: &str,
     bytes: &[u8],
@@ -695,7 +699,7 @@ fn replace_file(
 
 /// A new, randomly named file in `dir`, created only if nothing has that name (a
 /// symbolic link included).
-fn create_temp(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+pub(crate) fn create_temp(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
     let mut last = None;
     for _ in 0..8 {
         let mut random = [0u8; 6];

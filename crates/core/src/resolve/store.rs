@@ -36,9 +36,16 @@ pub(crate) struct Record {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub(crate) struct Entry {
     pub(crate) path: String,
+    /// The three stages' blob ids (base, ours, theirs) of the conflict it was written for:
+    /// an entry whose ids are not the index's now belongs to another conflict, and is
+    /// removed, never used.
+    pub(crate) stages: [Option<String>; 3],
     /// [`hash`] of the bytes written.
     pub(crate) written: String,
     pub(crate) kept: Vec<Kept>,
+    /// The parents to check (the library's sibling advisory); empty when none.
+    #[serde(default)]
+    pub(crate) check: Vec<String>,
 }
 
 impl Record {
@@ -170,10 +177,16 @@ pub(crate) fn tidy(repo: &Repo) {
     }
 }
 
-/// Writes `bytes` to a new file beside `target`, then renames it over `target`.
+/// Writes `bytes` to a new, randomly named file beside `target` (created only if nothing
+/// has that name, a symbolic link included), syncs it to the disk, then renames it over
+/// `target`: the saved bytes and the record are on the disk before the working file is
+/// replaced.
 fn write_new(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let temp = target.with_extension("tmp");
-    let result = std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, target));
+    let dir = target.parent().unwrap_or(Path::new("."));
+    let (temp, mut file) = crate::write::conflict_ops::create_temp(dir)?;
+    let result = std::io::Write::write_all(&mut file, bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| std::fs::rename(&temp, target));
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
     }

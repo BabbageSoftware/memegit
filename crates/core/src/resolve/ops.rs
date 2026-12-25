@@ -1,14 +1,21 @@
 //! Automatic resolution on the repository: the run that writes the files it can resolve
 //! ([`RepoWriter::auto_resolve`]), the read of the files resolved and not yet accepted
-//! ([`auto_resolved`]), and putting a file's conflict back ([`RepoWriter::auto_put_back`]).
-//! Accepting a file is [`RepoWriter::conflict_mark_resolved`], which also drops its record
-//! and saved bytes.
+//! ([`auto_resolved`]), accepting them after checking they are still what was written
+//! ([`RepoWriter::auto_accept`]), and putting a file's conflict back
+//! ([`RepoWriter::auto_put_back`]).
 //!
 //! The writes hold one write turn each, like the other conflict operations; paths come
 //! from the index, and a path from the interface is acted on only when it is, byte for
 //! byte, a conflicted path just listed. Files are written with the same safe write as a
 //! save from the conflict editor (a new file renamed over the old, only while the file
 //! still holds what was read at the start of its turn).
+//!
+//! What is never written: a file Git converts when it writes it to the working tree
+//! (line endings, an encoding, a filter: the merged text is in the stored form), a file
+//! Git does not merge as text, a generated file, and a file whose working bytes are not
+//! exactly what Git's own merge of the three versions leaves (changed after the conflict).
+//! Git is asked each of these (`git check-attr`, `git cat-file --filters`,
+//! `git merge-file`), unlogged, in the run's turn.
 
 use std::time::{Duration, Instant};
 
@@ -18,14 +25,17 @@ use serde::Serialize;
 use super::pure::{self, Kept, LeftReason, MAX_SIDE_BYTES, Verdict};
 use super::store::{self, Entry};
 use crate::read::diff::{MAX_DIFF_BYTES, TreeEntry, tree_entry_at};
-use crate::write::conflict_ops::{save_file, stages_now};
+use crate::write::conflict_ops::{StageEntry, mark_resolved_in, save_file_as, stages_now};
 use crate::write::history_ops::refused;
+use crate::write::runner::{GitCmd, Prompts};
 use crate::write::{RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, Repo, Result};
 
 /// At most this many files are tried in one run; the rest stay for the person.
 pub const MAX_FILES: usize = 200;
-/// A run stops trying files after this long; the rest stay for the person.
+/// A run starts no new file after this long; the rest stay for the person. The limit is
+/// soft: a file already being merged when it passes runs to its end (the library cannot
+/// be stopped part way), and is then left as out of time.
 pub const TIME_LIMIT: Duration = Duration::from_secs(5);
 
 /// What one run did.
@@ -46,12 +56,16 @@ pub struct AutoFile {
 
 #[derive(Serialize, specta::Type, Clone, PartialEq, Eq, Debug)]
 pub enum AutoOutcome {
-    /// Written; still conflicted in the index until accepted.
-    Resolved { kept: Vec<Kept> },
+    /// Written; still conflicted in the index until accepted. `check`: the parents where
+    /// both sides changed members side by side (the person checks they fit together).
+    Resolved { kept: Vec<Kept>, check: Vec<String> },
     /// Tried and left exactly as Git wrote it.
     Left { reason: LeftReason },
     /// Not tried.
     NotTried { why: NotTried },
+    /// Something failed (the index, the disk, a Git command): left as it was. `message`
+    /// says what, in the app's words.
+    Failed { message: String },
 }
 
 /// Why a conflicted file was not tried.
@@ -62,14 +76,14 @@ pub enum NotTried {
     /// A version is not a regular file (a symbolic link, a submodule), or the working
     /// tree holds no regular file there inside the repository.
     NotAFile,
-    /// Resolved automatically earlier at this stop.
+    /// Resolved automatically earlier at this stop, and still as written.
     AlreadyResolved,
     /// The file changed while it was being resolved; it is left as it is.
     Changed,
     /// The run's limit of [`MAX_FILES`] files was reached.
     OverLimit,
-    /// Its bytes from before could not be kept, so it was not written.
-    NotKept,
+    /// The working file is read-only.
+    ReadOnly,
 }
 
 /// A file resolved automatically and not yet accepted.
@@ -77,6 +91,9 @@ pub enum NotTried {
 pub struct AutoResolved {
     pub path: String,
     pub kept: Vec<Kept>,
+    /// The parents to check (see [`AutoOutcome::Resolved`]); a file with any is not
+    /// accepted with the others, only on its own.
+    pub check: Vec<String>,
 }
 
 /// What putting a conflict back did.
@@ -89,6 +106,18 @@ pub enum PutBack {
     Changed,
 }
 
+/// What accepting did: the files marked resolved, and those refused because they changed
+/// since they were resolved automatically (or are no longer this conflict's).
+#[derive(Serialize, specta::Type, Clone, PartialEq, Eq, Debug, Default)]
+pub struct AutoAccept {
+    pub accepted: Vec<String>,
+    pub refused: Vec<String>,
+}
+
+/// The words of a refused accept.
+pub const ACCEPT_REFUSED: &str =
+    "The file changed since it was resolved automatically. Open it and check it.";
+
 impl RepoWriter {
     /// Resolves what it can of the conflicted files of the stopped operation: `paths`
     /// (each acted on only when it is, byte for byte, a conflicted path listed now), or
@@ -96,20 +125,23 @@ impl RepoWriter {
     ///
     /// A file is tried when the index holds it as changed or added on both sides, every
     /// version is a regular file, the working tree holds a regular file there reached
-    /// through no symbolic link, and it was not resolved automatically earlier at this
-    /// stop; the three versions are read from the index's stages in-process and merged by
-    /// [`pure::resolve_within`] on the blocking pool. A resolved file is written only
+    /// through no symbolic link, it was not resolved automatically earlier at this stop,
+    /// Git merges it as text and writes it unconverted, and its working bytes are what
+    /// Git's own merge left. The three versions are read from the index's stages
+    /// in-process and merged by [`pure::resolve_within`]. A resolved file is written only
     /// while it still holds what was read at the start (its bytes are saved first, under
-    /// the git directory); it stays conflicted in the index until accepted. At most
-    /// [`MAX_FILES`] files and [`TIME_LIMIT`]; the library's parse cache is emptied at the
-    /// end. One line in the operation log, with counts.
+    /// the git directory, and synced); it stays conflicted in the index until accepted.
+    /// At most [`MAX_FILES`] files and [`TIME_LIMIT`]; the library's parse cache is
+    /// emptied at the end, on every way out. One line in the operation log, with counts.
     ///
     /// Refused when no merge, rebase, cherry-pick or revert is in progress.
     pub async fn auto_resolve(&self, paths: Option<Vec<String>>) -> Result<AutoResolveRun> {
         let turn = self.turn().await?;
-        let repo = turn.repo().clone();
-        let (max_files, time_limit) = limits(&repo);
-        let run = blocking(&turn, move || run(&repo, paths, max_files, time_limit)).await?;
+        let (max_files, time_limit) = limits(turn.repo());
+        let run = {
+            let _clear = ClearCache;
+            run(&turn, paths, max_files, time_limit).await?
+        };
         let words = format!(
             "Resolved {} of {} conflicted files automatically; none is accepted yet.",
             run.resolved,
@@ -119,13 +151,47 @@ impl RepoWriter {
         Ok(run)
     }
 
+    /// Accepts the files resolved automatically among `paths`: each is marked resolved
+    /// (the step [`RepoWriter::conflict_mark_resolved`] files) only when, inside its turn,
+    /// it is still conflicted, the record of it belongs to this conflict (the index's
+    /// three stages are the ones it was written for), and the working file holds exactly
+    /// the bytes written. The others are refused ([`ACCEPT_REFUSED`]) and nothing is
+    /// staged for them; a path that is not a file resolved automatically is refused too.
+    pub async fn auto_accept(&self, paths: Vec<String>) -> Result<AutoAccept> {
+        let mut answer = AutoAccept::default();
+        for path in paths {
+            let spec = crate::steps::spec::StepSpec {
+                kind: crate::steps::StepKind::MarkResolved,
+                args: crate::steps::spec::StepArgs::Path(path.clone()),
+            };
+            let checked = self
+                .step(spec, async |turn| {
+                    if !still_as_written(turn.repo(), &path)? {
+                        return Ok(false);
+                    }
+                    mark_resolved_in(turn, &path).await?;
+                    Ok(true)
+                })
+                .await;
+            match checked {
+                Ok(true) => answer.accepted.push(path),
+                Ok(false) => answer.refused.push(path),
+                // Nothing accepted yet: the failure is the answer. After some were, they
+                // are said, and the rest refused.
+                Err(e) if answer.accepted.is_empty() => return Err(e),
+                Err(_) => answer.refused.push(path),
+            }
+        }
+        Ok(answer)
+    }
+
     /// Puts the conflict of `path` back: the file gets its bytes from before it was
     /// resolved automatically, and its record goes. When the file changed since it was
     /// resolved and `even_if_changed` is false, nothing is changed and the answer is
     /// [`PutBack::Changed`].
     ///
     /// Refused when `path` is not, byte for byte, a conflicted path resolved
-    /// automatically at this stop.
+    /// automatically for this conflict.
     pub async fn auto_put_back(&self, path: &str, even_if_changed: bool) -> Result<PutBack> {
         let turn = self.turn().await?;
         let repo = turn.repo().clone();
@@ -134,9 +200,19 @@ impl RepoWriter {
     }
 }
 
-/// The files resolved automatically and not yet accepted: recorded at this stop, still
-/// conflicted in the index, and still holding the bytes written. A read: nothing is
-/// written or removed. Cheap when nothing was resolved (one look for the folder).
+/// Empties the library's parse cache when dropped: on every way out of a run.
+struct ClearCache;
+
+impl Drop for ClearCache {
+    fn drop(&mut self) {
+        pure::clear_cache();
+    }
+}
+
+/// The files resolved automatically and not yet accepted: recorded for this conflict
+/// (the index's stages are the ones written for), still conflicted, and still holding
+/// the bytes written. A read: nothing is written or removed. Cheap when nothing was
+/// resolved (one look for the folder).
 pub fn auto_resolved(repo: &Repo) -> Result<Vec<AutoResolved>> {
     if !store::exists(repo) || crate::read::status::in_progress(repo.git_dir()).is_none() {
         return Ok(Vec::new());
@@ -146,16 +222,46 @@ pub fn auto_resolved(repo: &Repo) -> Result<Vec<AutoResolved>> {
         return Ok(Vec::new());
     }
     let conflicted = conflicted_paths(repo)?;
-    Ok(record
-        .files
-        .into_iter()
-        .filter(|e| conflicted.contains(&e.path))
-        .filter(|e| working_bytes(repo, &e.path).is_some_and(|b| store::hash(&b) == e.written))
-        .map(|e| AutoResolved {
+    let mut list = Vec::new();
+    for e in record.files {
+        if !conflicted.contains(&e.path) || !current(repo, &e)? {
+            continue;
+        }
+        list.push(AutoResolved {
             path: e.path,
             kept: e.kept,
-        })
-        .collect())
+            check: e.check,
+        });
+    }
+    Ok(list)
+}
+
+/// Whether the record entry `e` is of the conflict the index holds now and the working
+/// file still holds what was written.
+fn current(repo: &Repo, e: &Entry) -> Result<bool> {
+    let stages = stages_now(repo, &e.path)?;
+    Ok(ids(&stages) == e.stages
+        && working_bytes(repo, &e.path).is_some_and(|b| store::hash(&b) == e.written))
+}
+
+/// The blob ids of three stages, as the record keeps them.
+fn ids(stages: &[Option<StageEntry>; 3]) -> [Option<String>; 3] {
+    stages
+        .each_ref()
+        .map(|s| s.as_ref().map(|s| s.id.to_string()))
+}
+
+/// [`RepoWriter::auto_accept`]'s check of one path, in its turn.
+fn still_as_written(repo: &Repo, path: &str) -> Result<bool> {
+    repo.check_relative(path)?;
+    let record = store::load(repo);
+    let Some(entry) = record.entry(path) else {
+        return Ok(false);
+    };
+    if stages_now(repo, path)?.iter().all(Option::is_none) {
+        return Ok(false);
+    }
+    current(repo, entry)
 }
 
 /// The conflicted paths of the index now, each once, in the index's order (paths that
@@ -207,13 +313,14 @@ fn working_bytes(repo: &Repo, path: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// The run, in one write turn, on the blocking pool.
-fn run(
-    repo: &Repo,
+/// The run, in its write turn.
+async fn run(
+    turn: &WriteTurn<'_>,
     paths: Option<Vec<String>>,
     max_files: usize,
     time_limit: Duration,
 ) -> Result<AutoResolveRun> {
+    let repo = turn.repo();
     // A folder left by an operation that ended elsewhere (a terminal) goes first.
     store::tidy(repo);
     if crate::read::status::in_progress(repo.git_dir()).is_none() {
@@ -233,50 +340,28 @@ fn run(
     let mut record = store::load(repo);
     record.stop = store::stop_id(repo);
     let deadline = Instant::now() + time_limit;
-    let expired = move || Instant::now() >= deadline;
     let gix = repo.gix_for_read()?;
     let mut files = Vec::new();
     let mut tried = 0;
-    let mut called = false;
     for path in wanted {
-        let outcome = if record.entry(&path).is_some() {
-            AutoOutcome::NotTried {
-                why: NotTried::AlreadyResolved,
-            }
-        } else if tried >= max_files {
+        let outcome = if tried >= max_files {
             AutoOutcome::NotTried {
                 why: NotTried::OverLimit,
             }
-        } else if expired() {
+        } else if Instant::now() >= deadline {
             AutoOutcome::Left {
                 reason: LeftReason::OutOfTime,
             }
         } else {
-            match candidate(repo, &gix, &path) {
-                Err(why) => AutoOutcome::NotTried { why },
-                Ok(Candidate::TooLarge) => {
+            match try_file(turn, &gix, &mut record, &path, deadline).await {
+                Tried::No(outcome) => outcome,
+                Tried::Yes(outcome) => {
                     tried += 1;
-                    AutoOutcome::Left {
-                        reason: LeftReason::TooLarge,
-                    }
-                }
-                Ok(Candidate::Versions { start, sides }) => {
-                    tried += 1;
-                    called = true;
-                    let [b, o, t] = &sides;
-                    match pure::resolve_within(b, o, t, &path, &expired) {
-                        Verdict::Left { reason } => AutoOutcome::Left { reason },
-                        Verdict::Resolved { text, kept, .. } => {
-                            write(repo, &mut record, &path, &start, &text, kept)
-                        }
-                    }
+                    outcome
                 }
             }
         };
         files.push(AutoFile { path, outcome });
-    }
-    if called {
-        pure::clear_cache();
     }
     if record.files.is_empty() {
         store::remove_all(repo);
@@ -288,13 +373,133 @@ fn run(
     Ok(AutoResolveRun { files, resolved })
 }
 
+/// Whether a file counted against the run's limit of files.
+enum Tried {
+    /// Not looked at past the first checks.
+    No(AutoOutcome),
+    /// Looked at: its versions were read.
+    Yes(AutoOutcome),
+}
+
+/// One conflicted file of a run.
+async fn try_file(
+    turn: &WriteTurn<'_>,
+    gix: &gix::Repository,
+    record: &mut store::Record,
+    path: &str,
+    deadline: Instant,
+) -> Tried {
+    let repo = turn.repo();
+    let failed = |e: CoreError| AutoOutcome::Failed { message: e.message };
+    let left = |reason| AutoOutcome::Left { reason };
+    let stages = match stages_now(repo, path) {
+        Ok(stages) => stages,
+        Err(e) => return Tried::No(failed(e)),
+    };
+    // A record of this file: of this conflict and still as written, it is done; of
+    // another conflict (or changed since), it goes and the file is tried again.
+    if let Some(entry) = record.entry(path) {
+        let same = ids(&stages) == entry.stages
+            && working_bytes(repo, path).is_some_and(|b| store::hash(&b) == entry.written);
+        if same {
+            return Tried::No(AutoOutcome::NotTried {
+                why: NotTried::AlreadyResolved,
+            });
+        }
+        record.files.retain(|e| e.path != path);
+        store::drop_original(repo, path);
+        if let Err(e) = store::persist(repo, record) {
+            return Tried::No(failed(io_failure(path, e)));
+        }
+    }
+    // What the name alone decides (a generated file, a kind not tried), before Git is
+    // asked anything.
+    if let Err(reason) = pure::kind_tried(path) {
+        return Tried::No(left(reason));
+    }
+    let (start, sides, ids) = match candidate(repo, gix, path, &stages) {
+        Err(Skip::NotTried(why)) => return Tried::No(AutoOutcome::NotTried { why }),
+        Err(Skip::Failed(e)) => return Tried::No(failed(e)),
+        Ok(Candidate::TooLarge) => return Tried::Yes(left(LeftReason::TooLarge)),
+        Ok(Candidate::Versions { start, sides, ids }) => (start, sides, ids),
+    };
+    // Git's word on the file: its attributes, its conversion, its merge.
+    let attributes = match attributes(turn, path).await {
+        Ok(a) => a,
+        Err(e) => return Tried::Yes(failed(e)),
+    };
+    if let Some(reason) = attributes.leaves() {
+        return Tried::Yes(left(reason));
+    }
+    for (id, bytes) in [(ids[1], &sides[1]), (ids[2], &sides[2])] {
+        match converted(turn, path, id, bytes).await {
+            Ok(false) => {}
+            Ok(true) => return Tried::Yes(left(LeftReason::Converted)),
+            Err(e) => return Tried::Yes(failed(e)),
+        }
+    }
+    match git_left(turn, ids, attributes.marker_size).await {
+        Ok(merged) if same_conflict(&merged, &start, attributes.marker_size) => {}
+        Ok(_) => return Tried::Yes(left(LeftReason::ChangedAfterConflict)),
+        Err(e) => return Tried::Yes(failed(e)),
+    }
+    let owned = path.to_owned();
+    let merged = tokio::task::spawn_blocking(move || {
+        let [b, o, t] = &sides;
+        pure::resolve_within(b, o, t, &owned, &|| Instant::now() >= deadline)
+    })
+    .await;
+    let outcome = match merged {
+        Err(e) => failed(CoreError {
+            kind: ErrorKind::Internal,
+            message: format!("Resolving {path:?} automatically stopped unexpectedly."),
+            detail: Some(e.to_string()),
+            log_entry: None,
+        }),
+        Ok(Verdict::Left { reason }) => left(reason),
+        Ok(Verdict::Resolved { text, kept, check }) => {
+            if !same_frame(&start, &text) {
+                left(LeftReason::LineEndings)
+            } else {
+                let entry = Entry {
+                    path: path.to_owned(),
+                    stages: self::ids(&stages),
+                    written: store::hash(text.as_bytes()),
+                    kept,
+                    check,
+                };
+                write(repo, record, entry, &start, &text)
+            }
+        }
+    };
+    Tried::Yes(outcome)
+}
+
+/// Whether `text` starts with a byte-order mark exactly when the working file's
+/// conflicted form `start` does, and ends with a line break exactly when it does.
+pub(crate) fn same_frame(start: &[u8], text: &str) -> bool {
+    const BOM: &[u8] = "\u{feff}".as_bytes();
+    start.starts_with(BOM) == text.as_bytes().starts_with(BOM)
+        && start.ends_with(b"\n") == text.ends_with('\n')
+}
+
+/// Why a conflicted file is not looked at further.
+enum Skip {
+    NotTried(NotTried),
+    Failed(CoreError),
+}
+
 /// A conflicted file that may be tried.
 enum Candidate {
     /// A version is larger than [`MAX_SIDE_BYTES`] (seen in its header; not read).
     TooLarge,
-    /// The working file's bytes now, and the base, ours and theirs versions (base empty
-    /// for a file added on both sides).
-    Versions { start: Vec<u8>, sides: [Vec<u8>; 3] },
+    /// The working file's bytes now, the base, ours and theirs versions (base empty for a
+    /// file added on both sides), and their blob ids.
+    Versions {
+        start: Vec<u8>,
+        sides: [Vec<u8>; 3],
+        ids: [Option<gix::ObjectId>; 3],
+    },
 }
 
 /// Whether `path` is tried, per the design's "Which files", and its versions.
@@ -302,77 +507,314 @@ fn candidate(
     repo: &Repo,
     gix: &gix::Repository,
     path: &str,
-) -> std::result::Result<Candidate, NotTried> {
-    let [base, ours, theirs] = stages_now(repo, path).map_err(|_| NotTried::NotAFile)?;
+    stages: &[Option<StageEntry>; 3],
+) -> std::result::Result<Candidate, Skip> {
+    let [base, ours, theirs] = stages;
     let (Some(ours), Some(theirs)) = (ours, theirs) else {
-        return Err(NotTried::NotBothChanged);
+        return Err(Skip::NotTried(NotTried::NotBothChanged));
     };
     let regular = |mode: Mode| mode == Mode::FILE || mode == Mode::FILE_EXECUTABLE;
-    if !regular(ours.mode) || !regular(theirs.mode) || base.is_some_and(|b| !regular(b.mode)) {
-        return Err(NotTried::NotAFile);
+    if !regular(ours.mode)
+        || !regular(theirs.mode)
+        || base.as_ref().is_some_and(|b| !regular(b.mode))
+    {
+        return Err(Skip::NotTried(NotTried::NotAFile));
     }
-    let start = working_bytes(repo, path).ok_or(NotTried::NotAFile)?;
-    let ids = [base.map(|b| b.id), Some(ours.id), Some(theirs.id)];
+    let start = working_bytes(repo, path).ok_or(Skip::NotTried(NotTried::NotAFile))?;
+    let ids = [base.as_ref().map(|b| b.id), Some(ours.id), Some(theirs.id)];
+    let object_failed = |e: String| {
+        Skip::Failed(CoreError {
+            kind: ErrorKind::Io,
+            message: format!("Could not read the versions of {path:?} from the repository."),
+            detail: Some(e),
+            log_entry: None,
+        })
+    };
     for id in ids.iter().flatten() {
-        let size = gix.find_header(*id).map_err(|_| NotTried::NotAFile)?.size();
+        let size = gix
+            .find_header(*id)
+            .map_err(|e| object_failed(e.to_string()))?
+            .size();
         if size > MAX_SIDE_BYTES as u64 {
             return Ok(Candidate::TooLarge);
         }
     }
-    let read = |id: Option<gix::ObjectId>| -> std::result::Result<Vec<u8>, NotTried> {
+    let read = |id: Option<gix::ObjectId>| -> std::result::Result<Vec<u8>, Skip> {
         match id {
             None => Ok(Vec::new()),
             Some(id) => gix
                 .find_blob(id)
                 .map(|mut blob| std::mem::take(&mut blob.data))
-                .map_err(|_| NotTried::NotAFile),
+                .map_err(|e| object_failed(e.to_string())),
         }
     };
     let sides = [read(ids[0])?, read(ids[1])?, read(ids[2])?];
-    Ok(Candidate::Versions { start, sides })
+    Ok(Candidate::Versions { start, sides, ids })
 }
 
-/// Writes the resolution `text` over `path`, which held `start` when the run read it:
-/// its bytes are saved and recorded first; on any failure the record and the saved bytes
-/// of it go again and the file is as it was.
+/// What Git's attributes say of a path, as far as the run cares.
+#[derive(Debug, Default)]
+struct Attributes {
+    /// Git does not merge it as text: `merge` unset or naming a driver, `-text`, `-diff`,
+    /// `binary`.
+    not_text_merge: bool,
+    /// `linguist-generated`.
+    generated: bool,
+    /// A `filter` or a `working-tree-encoding`: what is written differs from what is
+    /// stored, or what is staged from what is written.
+    converted: bool,
+    /// `conflict-marker-size`, else 7.
+    marker_size: usize,
+}
+
+impl Attributes {
+    fn leaves(&self) -> Option<LeftReason> {
+        if self.not_text_merge {
+            Some(LeftReason::NotTextMerge)
+        } else if self.generated {
+            Some(LeftReason::Generated)
+        } else if self.converted {
+            Some(LeftReason::Converted)
+        } else {
+            None
+        }
+    }
+}
+
+/// `git args`, in the turn: unlogged, no prompt, `ok_codes` as given; the exit code and
+/// standard output.
+async fn git(
+    turn: &WriteTurn<'_>,
+    args: Vec<String>,
+    stdin: Option<Vec<u8>>,
+    ok_codes: Vec<i32>,
+) -> Result<(i32, Vec<u8>)> {
+    let mut cmd = GitCmd::new(args);
+    cmd.unlogged = true;
+    cmd.prompts = Prompts::Refuse;
+    cmd.stdin = stdin;
+    cmd.ok_codes = ok_codes;
+    let out = turn.run(cmd).await?;
+    Ok((out.code, out.stdout))
+}
+
+/// Git's attributes of `path` (`git check-attr -z`).
+async fn attributes(turn: &WriteTurn<'_>, path: &str) -> Result<Attributes> {
+    let names = [
+        "merge",
+        "text",
+        "diff",
+        "binary",
+        "linguist-generated",
+        "filter",
+        "working-tree-encoding",
+        "conflict-marker-size",
+    ];
+    let mut args = vec!["check-attr".to_owned(), "-z".to_owned()];
+    args.extend(names.iter().map(|n| (*n).to_owned()));
+    args.extend(["--".to_owned(), path.to_owned()]);
+    let (_, out) = git(turn, args, None, vec![0]).await?;
+    Ok(parse_attributes(&out))
+}
+
+/// [`attributes`]' reading of `check-attr -z`'s output (`path NUL attribute NUL value NUL`).
+fn parse_attributes(out: &[u8]) -> Attributes {
+    let mut a = Attributes {
+        marker_size: 7,
+        ..Attributes::default()
+    };
+    let fields: Vec<&[u8]> = out.split(|&b| b == 0).collect();
+    for triple in fields.chunks(3) {
+        let [_, name, value] = triple else {
+            continue;
+        };
+        let value = String::from_utf8_lossy(value);
+        let set = value != "unspecified" && value != "unset";
+        match *name {
+            b"merge" => a.not_text_merge |= !matches!(&*value, "unspecified" | "set" | "text"),
+            b"text" | b"diff" => a.not_text_merge |= value == "unset",
+            b"binary" => a.not_text_merge |= set && value != "false",
+            b"linguist-generated" => a.generated |= set && value != "false",
+            b"filter" | b"working-tree-encoding" => a.converted |= set,
+            b"conflict-marker-size" => {
+                if let Ok(n) = value.parse::<usize>()
+                    && n > 0
+                {
+                    a.marker_size = n;
+                }
+            }
+            _ => {}
+        }
+    }
+    a
+}
+
+/// Whether Git converts blob `id` of `path` when it writes it to the working tree: the
+/// bytes `git cat-file --filters` gives differ from the stored `bytes`.
+async fn converted(
+    turn: &WriteTurn<'_>,
+    path: &str,
+    id: Option<gix::ObjectId>,
+    bytes: &[u8],
+) -> Result<bool> {
+    let Some(id) = id else {
+        return Ok(false);
+    };
+    let args = vec![
+        "cat-file".to_owned(),
+        "--filters".to_owned(),
+        format!("--path={path}"),
+        id.to_string(),
+    ];
+    let (_, out) = git(turn, args, None, vec![0]).await?;
+    Ok(out != bytes)
+}
+
+/// Git's own three-way merge of the stages (`git merge-file`, with the path's marker size,
+/// the repository's conflict style, which `merge-file` reads, and the histogram diff the
+/// `ort` merges use): what Git left in the working file at the stop, labels aside.
+async fn git_left(
+    turn: &WriteTurn<'_>,
+    ids: [Option<gix::ObjectId>; 3],
+    marker_size: usize,
+) -> Result<Vec<u8>> {
+    let base = match ids[0] {
+        Some(id) => id.to_string(),
+        // Added on both sides: merged against an empty file, as Git does.
+        None => {
+            let args = ["hash-object", "-w", "--stdin"].map(str::to_owned).to_vec();
+            let (_, out) = git(turn, args, Some(Vec::new()), vec![0]).await?;
+            String::from_utf8_lossy(&out).trim().to_owned()
+        }
+    };
+    let id = |i: usize| ids[i].map(|id| id.to_string()).unwrap_or_default();
+    let args = vec![
+        "merge-file".to_owned(),
+        "-p".to_owned(),
+        "-q".to_owned(),
+        "--object-id".to_owned(),
+        "--diff-algorithm=histogram".to_owned(),
+        format!("--marker-size={marker_size}"),
+        id(1),
+        base,
+        id(2),
+    ];
+    // The exit code is the number of conflicts (up to 127); a negative one is an error.
+    let (_, out) = git(turn, args, None, (0..=127).collect()).await?;
+    Ok(out)
+}
+
+/// Whether `a` and `b` are the same conflicted file once each conflict marker line is
+/// cut to its marker characters (the labels after them differ: Git names HEAD and the
+/// commits, `merge-file` the blob ids).
+fn same_conflict(a: &[u8], b: &[u8], marker_size: usize) -> bool {
+    let cut = |text: &[u8]| -> Vec<u8> {
+        let mut out = Vec::with_capacity(text.len());
+        for line in text.split_inclusive(|&c| c == b'\n') {
+            out.extend_from_slice(&marker_cut(line, marker_size));
+        }
+        out
+    };
+    cut(a) == cut(b)
+}
+
+/// One line, a conflict marker line (`<<<<<<<`, `|||||||`, `=======`, `>>>>>>>` of
+/// `marker_size` characters, alone or followed by a space and a label) cut to its marker
+/// characters and line ending; any other line as it is.
+fn marker_cut(line: &[u8], marker_size: usize) -> Vec<u8> {
+    let Some(&first) = line.first() else {
+        return line.to_vec();
+    };
+    if !matches!(first, b'<' | b'|' | b'=' | b'>') {
+        return line.to_vec();
+    }
+    let run = line.iter().take_while(|&&c| c == first).count();
+    if run != marker_size {
+        return line.to_vec();
+    }
+    let ending: &[u8] = if line.ends_with(b"\r\n") {
+        b"\r\n"
+    } else if line.ends_with(b"\n") {
+        b"\n"
+    } else {
+        b""
+    };
+    let rest = &line[run..line.len() - ending.len()];
+    if !rest.is_empty() && rest[0] != b' ' {
+        return line.to_vec();
+    }
+    [&line[..run], ending].concat()
+}
+
+/// An I/O failure of the run's own files, in the app's words.
+fn io_failure(path: &str, e: std::io::Error) -> CoreError {
+    CoreError {
+        kind: ErrorKind::Io,
+        message: format!(
+            "Could not keep the content of {path:?} from before it was resolved automatically, \
+             so it was not written."
+        ),
+        detail: Some(e.to_string()),
+        log_entry: None,
+    }
+}
+
+/// Writes the resolution `text` over `entry.path`, which held `start` when the run read
+/// it: its bytes are saved and recorded first (synced to the disk); on any failure the
+/// record and the saved bytes of it go again and the file is as it was.
 fn write(
     repo: &Repo,
     record: &mut store::Record,
-    path: &str,
+    entry: Entry,
     start: &[u8],
     text: &str,
-    kept: Vec<Kept>,
 ) -> AutoOutcome {
-    let not_tried = |why| AutoOutcome::NotTried { why };
-    record.files.push(Entry {
-        path: path.to_owned(),
-        written: store::hash(text.as_bytes()),
-        kept: kept.clone(),
-    });
+    let path = entry.path.clone();
+    let (kept, check) = (entry.kept.clone(), entry.check.clone());
+    record.files.push(entry);
     let undo = |record: &mut store::Record| {
         record.files.retain(|e| e.path != path);
-        store::drop_original(repo, path);
+        store::drop_original(repo, &path);
         if record.files.is_empty() {
             store::remove_all(repo);
         } else {
             let _ = store::persist(repo, record);
         }
     };
-    if store::save_original(repo, path, start).is_err() || store::persist(repo, record).is_err() {
+    if let Err(e) =
+        store::save_original(repo, &path, start).and_then(|()| store::persist(repo, record))
+    {
         undo(record);
-        return not_tried(NotTried::NotKept);
+        return AutoOutcome::Failed {
+            message: io_failure(&path, e).message,
+        };
     }
-    match save_file(repo, path, text.as_bytes(), Some(start), true) {
-        Ok(()) => AutoOutcome::Resolved { kept },
+    // As a person's save: a read-only file is refused, not replaced.
+    match save_file_as(repo, &path, text.as_bytes(), Some(start), true, true) {
+        Ok(()) => AutoOutcome::Resolved { kept, check },
         Err(e) => {
             undo(record);
-            not_tried(if e.kind == ErrorKind::FileChanged {
-                NotTried::Changed
+            if e.kind == ErrorKind::FileChanged {
+                AutoOutcome::NotTried {
+                    why: NotTried::Changed,
+                }
+            } else if read_only(repo, &path) {
+                AutoOutcome::NotTried {
+                    why: NotTried::ReadOnly,
+                }
             } else {
-                NotTried::NotAFile
-            })
+                AutoOutcome::Failed { message: e.message }
+            }
         }
     }
+}
+
+/// Whether the working file at `path` is read-only.
+fn read_only(repo: &Repo, path: &str) -> bool {
+    repo.resolve_inside(path)
+        .ok()
+        .and_then(|full| std::fs::symlink_metadata(full).ok())
+        .is_some_and(|m| m.permissions().readonly())
 }
 
 /// [`RepoWriter::auto_put_back`], in its write turn.
@@ -387,7 +829,13 @@ fn put_back(repo: &Repo, path: &str, even_if_changed: bool) -> Result<PutBack> {
     let Some(entry) = record.entry(path) else {
         return Err(nothing());
     };
-    if stages_now(repo, path)?.iter().all(Option::is_none) {
+    let stages = stages_now(repo, path)?;
+    if stages.iter().all(Option::is_none) {
+        return Err(nothing());
+    }
+    // A record of another conflict is never used: it goes.
+    if ids(&stages) != entry.stages {
+        store::forget(repo, path);
         return Err(nothing());
     }
     let Some(saved) = store::original(repo, path) else {
@@ -406,7 +854,7 @@ fn put_back(repo: &Repo, path: &str, even_if_changed: bool) -> Result<PutBack> {
     if !unchanged && !even_if_changed {
         return Ok(PutBack::Changed);
     }
-    save_file(repo, path, &saved, now.as_deref(), true)?;
+    save_file_as(repo, path, &saved, now.as_deref(), true, false)?;
     store::forget(repo, path);
     Ok(PutBack::Done)
 }
@@ -474,5 +922,92 @@ pub mod hooks {
             .rev()
             .find(|(dir, ..)| dir == git_dir)
             .map(|(_, files, time)| (*files, *time))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_marker_line_is_cut_to_its_characters_and_nothing_else_is() {
+        assert_eq!(marker_cut(b"<<<<<<< HEAD\n", 7), b"<<<<<<<\n");
+        assert_eq!(marker_cut(b"||||||| 851c4a3\r\n", 7), b"|||||||\r\n");
+        assert_eq!(marker_cut(b"=======\n", 7), b"=======\n");
+        assert_eq!(marker_cut(b">>>>>>> other", 7), b">>>>>>>");
+        // Not a marker of this size, or text after it with no space.
+        assert_eq!(marker_cut(b"<<<<<<<< HEAD\n", 7), b"<<<<<<<< HEAD\n");
+        assert_eq!(marker_cut(b"=======x\n", 7), b"=======x\n");
+        assert_eq!(marker_cut(b"<<<< a\n", 4), b"<<<<\n");
+        assert!(same_conflict(
+            b"a\n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> other\n",
+            b"a\n<<<<<<< 1234\nb\n=======\nc\n>>>>>>> 5678\n",
+            7
+        ));
+        assert!(!same_conflict(
+            b"a\n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> other\n",
+            b"a\nb\n",
+            7
+        ));
+    }
+
+    #[test]
+    fn check_attr_output_is_read() {
+        let out = |pairs: &[(&str, &str)]| {
+            let mut v = Vec::new();
+            for (name, value) in pairs {
+                for part in ["a.ts", name, value] {
+                    v.extend_from_slice(part.as_bytes());
+                    v.push(0);
+                }
+            }
+            v
+        };
+        let plain = parse_attributes(&out(&[("merge", "unspecified"), ("text", "set")]));
+        assert_eq!(plain.leaves(), None);
+        assert_eq!(plain.marker_size, 7);
+        for pair in [
+            ("merge", "unset"),
+            ("merge", "npm-merge-driver"),
+            ("merge", "union"),
+            ("merge", "binary"),
+            ("text", "unset"),
+            ("diff", "unset"),
+            ("binary", "set"),
+        ] {
+            assert_eq!(
+                parse_attributes(&out(&[pair])).leaves(),
+                Some(LeftReason::NotTextMerge),
+                "{pair:?}"
+            );
+        }
+        assert_eq!(
+            parse_attributes(&out(&[("linguist-generated", "set")])).leaves(),
+            Some(LeftReason::Generated)
+        );
+        assert_eq!(
+            parse_attributes(&out(&[("linguist-generated", "false")])).leaves(),
+            None
+        );
+        for pair in [("filter", "lfs"), ("working-tree-encoding", "UTF-16LE")] {
+            assert_eq!(
+                parse_attributes(&out(&[pair])).leaves(),
+                Some(LeftReason::Converted)
+            );
+        }
+        assert_eq!(
+            parse_attributes(&out(&[("conflict-marker-size", "12")])).marker_size,
+            12
+        );
+    }
+
+    #[test]
+    fn the_result_keeps_the_working_files_byte_order_mark_and_final_newline() {
+        assert!(same_frame(b"a\n<<<<<<< x\n", "a\nb\n"));
+        assert!(!same_frame(b"a\n", "a"));
+        assert!(!same_frame(b"a", "a\n"));
+        assert!(same_frame("\u{feff}a\n".as_bytes(), "\u{feff}b\n"));
+        assert!(!same_frame("\u{feff}a\n".as_bytes(), "b\n"));
+        assert!(!same_frame(b"a\n", "\u{feff}b\n"));
     }
 }
