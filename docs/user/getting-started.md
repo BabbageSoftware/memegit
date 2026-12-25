@@ -144,8 +144,8 @@ In each question:
 - The focus starts on **Cancel**.
 - Escape cancels.
 - Enter acts only on the button that has the focus.
-- The action button works only after a short pause, so a quick key press cannot confirm by
-  mistake.
+- The action button works only once the question has been on screen for 400 milliseconds, so a key
+  press meant for something else cannot confirm it.
 
 A line above the title tells you whether you can take it back:
 
