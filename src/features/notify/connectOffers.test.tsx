@@ -9,7 +9,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
 
-import { resetBindings } from "../../test/bindings";
+import { commands, resetBindings } from "../../test/bindings";
+import { accountConnected, resetAccountForTests } from "../github/account";
 import { closeConnect, connectAction, connectAsk } from "../github/connect";
 import { clearNotices, notifyError } from "../oplog/Notice";
 import { addNotification, notifications, type NoticeAction } from "./store";
@@ -17,6 +18,7 @@ import { Toasts } from "./Toasts";
 
 beforeEach(() => {
   resetBindings();
+  resetAccountForTests();
   clearNotices();
   closeConnect();
 });
@@ -75,4 +77,21 @@ test("another failure keeps its one offer and no second", () => {
   const edit: NoticeAction = { label: "Edit and try again…", repoId: null, run: () => {} };
   notifyError({ kind: "GitFailed", message: "clone failed", detail: null }, edit);
   expect(notifications()[0]).toMatchObject({ action: edit, also: null });
+});
+
+test("connected from elsewhere (not a notice), every notice's Connect… ends; one raised after stays (B166 fix round 1)", () => {
+  render(<Toasts />);
+  act(() => {
+    addNotification({ kind: "info", message: "needed for alpha", detail: null, repoId: 1, action: connectAction(), leaves: false });
+    addNotification({ kind: "info", message: "needed for beta", detail: null, repoId: 2, action: connectAction(), leaves: false });
+  });
+  const reads = Object.values(commands).reduce((n, m) => n + m.mock.calls.length, 0);
+  // The profile button's or Settings' connect: no notice was pressed.
+  act(() => accountConnected());
+  expect(notifications().every((n) => n.action === null && !n.card)).toBe(true);
+  // Nothing was read for it.
+  expect(Object.values(commands).reduce((n, m) => n + m.mock.calls.length, 0)).toBe(reads);
+  // An offer raised while connected (the organisation refused this run) is kept.
+  act(() => notifyError({ kind: "SignInFailed", message: "could not sign in", detail: null }));
+  expect(notifications()[0].action?.label).toBe("Connect…");
 });

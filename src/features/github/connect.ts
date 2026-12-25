@@ -56,7 +56,12 @@ const offers = new WeakSet<NoticeAction>();
  * It belongs to no repository (the sign-in is the app's), so it stays when a tab closes.
  */
 export function connectAction(): NoticeAction {
-  const offer: NoticeAction = { label: CONNECT, repoId: null, run: (dismiss) => openConnect(() => (dismiss(), endActions((a) => offers.has(a)))) };
+  const offer: NoticeAction = { label: CONNECT, repoId: null, run: (dismiss) => openConnect(() => (dismiss(), endConnectOffers())) };
   offers.add(offer);
   return offer;
+}
+
+/** An account is connected (however it was): every notice's `Connect…` offer ends. */
+export function endConnectOffers(): void {
+  endActions((a) => offers.has(a));
 }

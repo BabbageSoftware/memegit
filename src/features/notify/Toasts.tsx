@@ -27,6 +27,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { reachable, topLayer } from "../layout/layers";
+import { useKnownAccount } from "../github/account";
+import { endConnectOffers } from "../github/connect";
 import { Card } from "./Card";
 import { setCornerSlot } from "./corner";
 import { INBOX_TOGGLE, openInbox } from "./Inbox";
@@ -52,6 +54,12 @@ function cardOf(target: EventTarget | null): number | null {
 
 export function Toasts() {
   const shown = useNotifications().filter((n) => n.card);
+  // An account connected, from a notice or anywhere else (the profile button, Settings):
+  // no notice offers `Connect…` any more. Follows the account as known; reads nothing.
+  const connected = useKnownAccount()?.connected === true;
+  useEffect(() => {
+    if (connected) endConnectOffers();
+  }, [connected]);
   // The card with focus in it: it keeps its place among the three.
   const [held, setHeld] = useState<number | null>(null);
   const kept = held === null ? undefined : shown.find((n) => n.id === held);
