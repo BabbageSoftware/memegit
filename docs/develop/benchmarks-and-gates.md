@@ -93,10 +93,9 @@ The scripts in `scripts/` start the release app in measurement mode and judge wh
 
 - A built app. Each script runs `target/release/memegit`, or the binary `MEMEGIT_BIN` names, and
   stops with "run npm run tauri build first" when it is not there.
-- An unlocked screen. This is stated in the README only: "The measure scripts start the release
-  app and need an unlocked screen (windows appear briefly)." `measure-launch.sh` says "Windows
-  appear briefly"; the other three scripts say neither. The marks are sent only once a frame has
-  been presented.
+- An unlocked screen: the scripts start the release app, and its windows appear briefly. Of the
+  scripts' own headers, only `measure-launch.sh` says "Windows appear briefly"; the other three
+  say neither. The marks are sent only once a frame has been presented.
 - `node` on `PATH`: each script judges the app's output file with an inline Node.js program.
 - `measure-scroll.sh` and `measure-stage.sh` also need the fixtures ("run npm run fixtures
   first").

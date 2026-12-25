@@ -525,8 +525,8 @@ packages ship none); memegit uses the crates under MIT. The crates they bring in
 are listed with their licences in `THIRD-PARTY-NOTICES.md`. The licence texts are not shipped
 inside the app bundle: `tauri.conf.json` names no resources.
 
-The root `Cargo.toml` comment above `[patch.crates-io]` still says "three changes"; the fourth is
-the facts store.
+The root `Cargo.toml` comment above `[patch.crates-io]` names all four changes, the facts store
+among them.
 
 How to update the crates: [../develop/building.md](../develop/building.md#vendored-crates-and-patches).
 

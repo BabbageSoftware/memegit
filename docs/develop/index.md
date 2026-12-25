@@ -43,7 +43,9 @@ The top level of the checkout:
 | `rust-toolchain.toml` | The Rust toolchain the workspace builds with. |
 | `tsconfig.json` | TypeScript settings; it covers `src`, `scripts` and `vite.config.ts`. |
 | `vite.config.ts` | The Vite build and dev server, and the Vitest projects. |
-| `README.md` | The short version of these pages. |
+| `README.md` | The project's overview for a first reader: what the app does, its speed limits, how to build it. |
+| `CONTRIBUTING.md` | How to send a change: the check to run, the rules a review holds it to, what a bug report needs. |
+| `LICENSE` | The MIT licence memegit is released under. |
 | `THIRD-PARTY-NOTICES.md` | The packages automatic conflict resolution added to `Cargo.lock`, the two vendored crates among them, with their licences. |
 
 Not in the repository (`.gitignore`): `node_modules/`, `dist/` (what `vite build` writes),
