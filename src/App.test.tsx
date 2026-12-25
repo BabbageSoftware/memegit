@@ -481,3 +481,34 @@ test("an older session answer arriving late still has its notices shown, but not
   expect(screen.getByText("/work/gone is no longer a repository, so its tab was removed.")).toBeTruthy();
   expect(screen.getByRole("tab", { name: "alpha", selected: true })).toBeTruthy();
 });
+
+test("tab switches show the tab once the core takes it; the session reads after them run one at a time, and a late one keeps the active tab (B252)", async () => {
+  const tabs = [1, 2, 3].map((id) => ({ id, name: `t${id}`, path: `/work/t${id}`, head: { Branch: "main" } }));
+  const session = (active: number, seq: number) => ({ tabs, active, recent: [], dropped: [], notices: [], seq });
+  commands.sessionRestore.mockResolvedValueOnce(session(0, 1));
+  commands.tabActivate.mockResolvedValue(null);
+  render(<App />);
+  expect(await screen.findByRole("tab", { name: "t1", selected: true })).toBeTruthy();
+  const before = commands.sessionRestore.mock.calls.length;
+  const reads: ((s: unknown) => void)[] = [];
+  commands.sessionRestore.mockImplementation(() => new Promise((r) => reads.push(r)));
+  // Three switches in a row, each taken by the core.
+  for (const name of ["t2", "t3", "t2"]) {
+    fireEvent.click(screen.getByRole("tab", { name }));
+    await act(async () => {});
+    // Shown at once, without waiting on a session read.
+    expect(screen.getByRole("tab", { name, selected: true })).toBeTruthy();
+  }
+  // One read runs; one more waits for it (a gone tab is still found after the last switch).
+  expect(commands.sessionRestore.mock.calls.length - before).toBe(1);
+  // The first read answers as the core was after the first switch: t2 stays shown, not taken back.
+  await act(async () => reads[0](session(1, 2)));
+  await act(async () => {});
+  expect(screen.getByRole("tab", { name: "t2", selected: true })).toBeTruthy();
+  expect(commands.sessionRestore.mock.calls.length - before).toBe(2);
+  await act(async () => reads[1](session(1, 3)));
+  await act(async () => {});
+  expect(screen.getByRole("tab", { name: "t2", selected: true })).toBeTruthy();
+  expect(commands.sessionRestore.mock.calls.length - before).toBe(2);
+  expect(commands.tabActivate.mock.calls.map((c) => c[0])).toEqual([2, 3, 2]);
+});
