@@ -798,6 +798,7 @@ pub(crate) async fn run(writer: &RepoWriter, turn: &WriteTurn<'_>, step: u32) ->
         }
     };
     let Some(t) = t else {
+        mark_unchanged();
         return Err(refused(TARGET_CHANGED));
     };
     let repo = turn.repo().clone();
@@ -812,6 +813,7 @@ pub(crate) async fn run(writer: &RepoWriter, turn: &WriteTurn<'_>, step: u32) ->
             if matches!(stop, Stop::DataGone) {
                 writer.data_gone(t.number);
             }
+            mark_unchanged();
             return Err(stop.into_error());
         }
     };
@@ -832,6 +834,7 @@ pub(crate) async fn run(writer: &RepoWriter, turn: &WriteTurn<'_>, step: u32) ->
             continue;
         };
         if at == 0 && !changed {
+            mark_unchanged();
             return Err(failure);
         }
         let (rest, uncaptured) = recapture(turn.repo(), &prepared.actions[at..]).await;
@@ -886,6 +889,13 @@ pub(crate) async fn run(writer: &RepoWriter, turn: &WriteTurn<'_>, step: u32) ->
         removed_worktree,
         renamed_branch,
     })
+}
+
+/// Tells the running undo's step that it changed nothing, so no step is filed for it.
+fn mark_unchanged() {
+    if let Some(scope) = scope::current() {
+        scope.mark_unchanged();
+    }
 }
 
 /// Runs one action within `turn`; an in-process action is logged as one line. A Git

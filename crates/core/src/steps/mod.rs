@@ -465,6 +465,12 @@ impl Timeline {
         infos
     }
 
+    /// Uses up number `number` without filing a step: an undo that changed nothing. Its
+    /// log entries then belong to no kept step, as a dropped step's do.
+    pub(crate) fn skip(&mut self, number: u32) {
+        self.last = number;
+    }
+
     /// Adds `step`, the newest.
     pub(crate) fn file(&mut self, step: Step) {
         self.last = step.number;

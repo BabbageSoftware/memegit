@@ -209,6 +209,34 @@ async fn stage_undo_ignores_an_index_refresh_by_git_status() {
     undo_and_compare(&repo, &writer, &before).await;
 }
 
+/// B92: an undo that changed nothing (refused by its checks, or its first action failed
+/// before it changed anything) files no step: the timeline is as it was.
+#[tokio::test]
+async fn an_undo_that_changed_nothing_files_no_step() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"one\n");
+    repo.commit("base");
+    repo.write("a.txt", b"two\n");
+    repo.write("other.txt", b"other\n");
+    let (writer, _) = repo.writer();
+    writer.stage(&paths(&["a.txt"])).await.unwrap();
+    let steps = writer.steps();
+
+    let lock = repo.path().join(".git/index.lock");
+    std::fs::write(&lock, b"").unwrap();
+    let failed = undo_newest(&writer).await;
+    std::fs::remove_file(&lock).unwrap();
+    assert!(failed.is_err());
+    assert_eq!(writer.steps(), steps);
+
+    repo.git(&["add", "other.txt"]);
+    assert_eq!(
+        undo_newest(&writer).await.unwrap_err().message,
+        STAGING_CHANGED
+    );
+    assert_eq!(writer.steps(), steps);
+}
+
 #[tokio::test]
 async fn stage_undo_refuses_when_the_staging_area_changed() {
     let repo = TestRepo::new();

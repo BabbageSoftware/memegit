@@ -200,6 +200,15 @@ impl RepoWriter {
         let scope = Arc::new(StepScope::new(number, rule));
         let result = scope::with(scope.clone(), body(&turn)).await;
         let ok = result.is_ok();
+        // An undo that changed nothing takes no place in the timeline.
+        if spec.kind == StepKind::Undo && !ok && scope.unchanged() {
+            self.steps.timeline().skip(number);
+            drop(turn);
+            if closed_outside {
+                self.steps.notify();
+            }
+            return result;
+        }
 
         let Before {
             record: before_record,
