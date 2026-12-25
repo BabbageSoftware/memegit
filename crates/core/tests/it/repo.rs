@@ -147,11 +147,49 @@ fn head_reports_branch_detached_and_unborn() {
     assert_eq!(detached.repo().head().unwrap(), HeadState::Detached(oid));
 }
 
+/// Names the folder [`init_in_a_clean_child`] initialises.
+const INIT_DIR: &str = "MEMEGIT_TEST_INIT_DIR";
+
+/// `Repo::init` runs `git init` with this process's environment, as the app does, and
+/// opens the result in-process: so it runs in a child of this program whose environment
+/// is [`crate::common::git_env`] only, where no `GIT_DIR`, template folder or setting of
+/// the developer's can reach it. Also run by the hostile child in `helpers.rs`.
 #[test]
-fn init_creates_a_repository_that_opens() {
+pub(crate) fn init_creates_a_repository_that_opens() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap().join("new project");
+    let base = tmp.path().canonicalize().unwrap();
+    let dir = base.join("new project");
     std::fs::create_dir(&dir).unwrap();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args([
+            crate::common::test_name(module_path!(), "init_in_a_clean_child").as_str(),
+            "--exact",
+            "--ignored",
+        ])
+        .env_clear()
+        .envs(crate::common::git_env(
+            &base.join("home"),
+            std::path::Path::new("/dev/null"),
+        ))
+        .env(INIT_DIR, &dir)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    // A name that matches no test also exits 0: the child must have run the check.
+    assert!(stdout.contains("1 passed"), "{stdout}");
+    assert!(
+        dir.join(".git").is_dir(),
+        "the repository is where it was asked for"
+    );
+}
+
+#[test]
+#[ignore = "run by init_creates_a_repository_that_opens in a clean child"]
+fn init_in_a_clean_child() {
+    let Some(dir) = std::env::var_os(INIT_DIR).map(std::path::PathBuf::from) else {
+        return init_creates_a_repository_that_opens();
+    };
     let git = locate_git().unwrap();
     let r = Repo::init(&dir, &git).unwrap();
     assert_eq!(r.workdir(), dir);

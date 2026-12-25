@@ -10,8 +10,7 @@ use memegit_core::read::status::{self, OpKind, Status};
 /// with the one memegit ships.
 fn status_of(t: &TestRepo) -> Status {
     let repo = t.repo();
-    let git = locate_git().expect("git is installed");
-    let by_git = status::status_with_git(&repo, &git).expect("git status");
+    let by_git = crate::common::status_by_git(t).expect("git status");
     let by_gix = status::status_with_gix(&repo).expect("gix status");
     assert_eq!(by_git, by_gix, "the git and gix implementations disagree");
     assert_eq!(crate::common::status(&repo).expect("status"), by_git);
@@ -661,7 +660,7 @@ fn a_failed_git_status_shows_git_s_output_without_a_password_or_token() {
         env: memegit_core::write::EnvSource::fixed(env),
     };
     for err in [
-        status::status_with_git(&repo, &locate_git().unwrap()).unwrap_err(),
+        crate::common::status_by_git(&t).unwrap_err(),
         status::status(&repo, &routed).unwrap_err(),
     ] {
         let detail = err.detail.expect("Git's output is the detail");
@@ -688,7 +687,7 @@ fn a_hung_filter_driver_is_ended_with_git_status() {
         "filter.probe.clean",
         bin.join("hangs").to_str().unwrap(),
     ]);
-    let err = status::status_with_git(&t.repo(), &locate_git().unwrap()).unwrap_err();
+    let err = crate::common::status_by_git(&t).unwrap_err();
     assert!(err.message.contains("did not finish"), "{err:?}");
     let pid = std::fs::read_to_string(&pid_file)
         .unwrap()

@@ -330,6 +330,20 @@ pub fn status(repo: &Repo) -> memegit_core::Result<memegit_core::read::status::S
     memegit_core::read::status::status(repo, &git)
 }
 
+/// `git status` as memegit's plain Git route runs it ([`status_with_git`]), with
+/// [`TestRepo::clean_env`] in place of this process's environment
+/// ([`status_with_git_env`]).
+///
+/// [`status_with_git`]: memegit_core::read::status::status_with_git
+/// [`status_with_git_env`]: memegit_core::read::status::status_with_git_env
+pub fn status_by_git(t: &TestRepo) -> memegit_core::Result<memegit_core::read::status::Status> {
+    memegit_core::read::status::status_with_git_env(
+        &t.repo(),
+        &memegit_core::platform::locate_git().expect("locate git"),
+        &t.clean_env(),
+    )
+}
+
 /// Creates a symbolic link at `link` (any path) pointing at `target`, as written.
 pub fn symlink(target: &str, link: &Path) {
     let ok = Command::new("ln")

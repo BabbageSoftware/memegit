@@ -121,10 +121,14 @@ const MARK: &str = "hostile-7c1e";
 /// OD-4 (CORE-15, B301, B302): this program run again as a child whose own process
 /// environment holds the developer's worst: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
 /// `GIT_SSH_COMMAND`, `GIT_TRACE=1`, askpass programs, proxies, configuration passed in
-/// variables, and a `HOME` (and `XDG_CONFIG_HOME`) whose configuration holds an alias,
-/// `core.hooksPath`, a required `filter.lfs` and a `user.name`. The helpers' Git, the
-/// writer's Git and the in-process reads see none of it: see
-/// [`hostile_environment_in_child`].
+/// variables, `SSH_AUTH_SOCK`, and a `GIT_CONFIG_GLOBAL`, `HOME` and `XDG_CONFIG_HOME`
+/// whose configuration holds an alias, `core.hooksPath`, a required `filter.lfs`, a
+/// `user.name`, `status.showUntrackedFiles=no` and a `core.excludesFile` that ignores
+/// `u-*.txt`. The helpers' Git, the writer's Git, both status routes, the in-process
+/// reads and `Repo::init` (in `repo.rs`'s clean child) see none of it: see
+/// [`hostile_environment_in_child`]. Not covered: a repository the core opens itself
+/// inside a write (a clone's result, a worktree read), which reads this process's
+/// environment as the app's does.
 #[test]
 fn a_test_s_git_never_sees_the_developer_s_environment() {
     let hostile = tempfile::tempdir().unwrap();
@@ -132,13 +136,19 @@ fn a_test_s_git_never_sees_the_developer_s_environment() {
     let config = format!(
         "[alias]\n\tst = !echo {MARK}\n[core]\n\thooksPath = {home}/{MARK}-hooks\n\
          [filter \"lfs\"]\n\tclean = false {MARK}\n\tsmudge = false {MARK}\n\
-         \trequired = true\n[user]\n\tname = {MARK}\n\temail = {MARK}@example.com\n",
+         \trequired = true\n[user]\n\tname = {MARK}\n\temail = {MARK}@example.com\n\
+         [status]\n\tshowUntrackedFiles = no\n[core]\n\texcludesFile = {home}/{MARK}-ignore\n",
         home = home.display()
     );
+    std::fs::write(home.join(format!("{MARK}-ignore")), "u-*.txt\n").unwrap();
+    let global = home.join(format!("{MARK}-global"));
+    std::fs::write(&global, &config).unwrap();
     std::fs::write(home.join(".gitconfig"), &config).unwrap();
     std::fs::create_dir_all(home.join(".config/git")).unwrap();
     std::fs::write(home.join(".config/git/config"), &config).unwrap();
-    let other = TestRepo::new_bare();
+    let other = home.join(format!("{MARK}.git"));
+    let init = common::git_output(&home, &["init", "-q", "--bare", other.to_str().unwrap()]);
+    assert!(init.status.success());
     let out = Command::new(std::env::current_exe().unwrap())
         .args([
             common::test_name(module_path!(), "hostile_environment_in_child").as_str(),
@@ -146,11 +156,12 @@ fn a_test_s_git_never_sees_the_developer_s_environment() {
             "--ignored",
         ])
         .env_remove("GIT_CONFIG_NOSYSTEM")
-        .env_remove("GIT_CONFIG_GLOBAL")
+        .env("GIT_CONFIG_GLOBAL", &global)
+        .env("SSH_AUTH_SOCK", home.join(format!("{MARK}-agent")))
         .env(HOSTILE, &home)
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
-        .env("GIT_DIR", other.path())
+        .env("GIT_DIR", &other)
         .env("GIT_WORK_TREE", &home)
         .env("GIT_INDEX_FILE", home.join(format!("{MARK}-index")))
         .env("GIT_SSH_COMMAND", format!("{MARK}-ssh"))
@@ -204,6 +215,7 @@ fn assert_clean(env: &HashMap<String, String>, root: &Path, what: &str, core: bo
         "http_proxy",
         "HTTPS_PROXY",
         "all_proxy",
+        "SSH_AUTH_SOCK",
         "GIT_CONFIG_PARAMETERS",
         "GIT_CONFIG_COUNT",
         HOSTILE,
@@ -306,5 +318,27 @@ fn hostile_environment_in_child() {
         ["a.bin"],
         "{status:?}"
     );
+
+    // Both status routes and the in-process read list an untracked file the hostile
+    // global configuration ignores (`core.excludesFile`) and hides
+    // (`status.showUntrackedFiles=no`).
+    t.write("u-1.txt", b"u\n");
+    let untracked = |status: memegit_core::read::status::Status| -> bool {
+        status.unstaged.iter().any(|f| f.path == "u-1.txt")
+    };
+    assert!(
+        untracked(common::status_by_git(&t).unwrap()),
+        "the plain Git route"
+    );
+    assert!(
+        untracked(common::status(&t.repo()).unwrap()),
+        "the runner's route"
+    );
+    let gix = memegit_core::read::status::status_with_gix(&t.repo()).unwrap();
+    assert!(untracked(gix), "the in-process read");
+
+    // `Repo::init`'s Git (it runs in a clean child of its own): the hostile `GIT_DIR` does
+    // not make it initialise another repository.
+    crate::repo::init_creates_a_repository_that_opens();
     assert!(hostile.join(".gitconfig").exists());
 }

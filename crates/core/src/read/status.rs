@@ -174,6 +174,19 @@ pub fn status_with_git(repo: &Repo, git: &GitLocation) -> Result<Status> {
     run_git_status(repo, git, None)
 }
 
+/// Tests: [`status_with_git`] with the child's environment replaced by `env`, as the
+/// runner's route ([`status`]) runs it: so a test's Git sees only the environment the test
+/// built, never the developer's. Not in a build of the app.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn status_with_git_env(
+    repo: &Repo,
+    git: &GitLocation,
+    env: &HashMap<String, String>,
+) -> Result<Status> {
+    run_git_status(repo, git, Some(env))
+}
+
 /// [`status_with_git`], with the child's environment replaced by `env` when given.
 fn run_git_status(
     repo: &Repo,
