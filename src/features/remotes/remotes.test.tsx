@@ -843,6 +843,24 @@ test("a force offer that no longer holds says so in words, in each of its three 
   expect(commands.pushBranch.mock.calls.every((c) => c[3] === null)).toBe(true);
 });
 
+test("a refused push's watch reads the references no more once its card is dismissed (B256)", async () => {
+  render(<Repo />);
+  await settle();
+  commands.refsList.mockResolvedValue(REFS);
+  const notice = await rejectPush();
+  // While the card shows: one references read per references change.
+  commands.refsList.mockClear();
+  await refsChange(REFS);
+  expect(commands.refsList).toHaveBeenCalledTimes(1);
+  // The card dismissed (the notice stays in the inbox): no read at the next changes.
+  fireEvent.click(within(notice).getByRole("button", { name: "Dismiss" }));
+  await settle();
+  commands.refsList.mockClear();
+  await refsChange(REFS);
+  await refsChange(upstreamOn("fork", "main"));
+  expect(commands.refsList).not.toHaveBeenCalled();
+});
+
 test("toolbar buttons are disabled while an operation runs on that repository", async () => {
   render(<Repo />);
   await settle();

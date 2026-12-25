@@ -12,6 +12,7 @@ import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { confirm } from "../confirm/confirm";
 import { hasNoticeWith, notifyError, notifyInfo, withdrawNotice, type NoticeAction } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
+import { notifications } from "../notify/store";
 import { headName, headOid, short, type Workbench } from "../refs/actions";
 import { pushRepo } from "./ops";
 import { homeRemote, tracked } from "./upstream";
@@ -84,7 +85,10 @@ export function pushWithForceOffer(bench: Workbench, name: string, branch: strin
     const what = branch === null ? `Pushing ${pushed} in ${name}` : `Pushing ${pushed}`;
     notifyError({ ...e, message: `${what} was refused. ${e.message}` }, offer);
     if (refused !== null) {
-      const watch = watchRefs(repoId, (now) => hasNoticeWith(offer) && destinationInputs(now, branch, to) === refused);
+      // Watched while its card shows: once dismissed (kept in the inbox), no references read
+      // is made for it; a press from the inbox checks where the push would go then.
+      const shows = () => notifications().some((n) => n.action === offer && n.card);
+      const watch = watchRefs(repoId, (now) => hasNoticeWith(offer) && destinationInputs(now, branch, to) === refused, shows);
       watch.signal.addEventListener("abort", () => {
         watch.stop();
         withdrawNotice(offer);
@@ -94,13 +98,24 @@ export function pushWithForceOffer(bench: Workbench, name: string, branch: strin
   }).then(() => undefined);
 }
 
-/** Aborted when a references read of `repoId` no longer satisfies `still`, or it goes. */
-function watchRefs(repoId: RepoId, still: (r: Refs_Serialize) => boolean): { signal: AbortSignal; stop: () => void } {
+/**
+ * Aborted when a references read of `repoId` no longer satisfies `still`, or it goes. With
+ * `wanted`, asked at each references change before any read: once false, the watch stops
+ * without aborting.
+ */
+function watchRefs(repoId: RepoId, still: (r: Refs_Serialize) => boolean, wanted?: () => boolean): { signal: AbortSignal; stop: () => void } {
   const ctrl = new AbortController();
   let asked = 0;
+  const stop = () => stops.forEach((s) => s());
   const stops = [
     onRepoChanged(repoId, (scopes) => {
       if (!scopes.includes("Refs")) return;
+      if (wanted && !wanted()) {
+        // A read on its way is not taken either.
+        asked++;
+        stop();
+        return;
+      }
       const n = ++asked;
       commands.refsList(repoId).then(
         (now) => n === asked && !still(now) && ctrl.abort(MOVED),
@@ -112,7 +127,7 @@ function watchRefs(repoId: RepoId, still: (r: Refs_Serialize) => boolean): { sig
     }),
     onRepoGone(repoId, () => ctrl.abort()),
   ];
-  return { signal: ctrl.signal, stop: () => stops.forEach((s) => s()) };
+  return { signal: ctrl.signal, stop };
 }
 
 function offerForce(
