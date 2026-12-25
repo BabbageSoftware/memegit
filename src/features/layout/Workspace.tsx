@@ -101,7 +101,7 @@ import { RemoveWorktreeDialog } from "../worktrees/RemoveWorktreeDialog";
 import { StashDialog, Toolbar, ToolbarShell } from "../remotes/Toolbar";
 import { BottomPanel } from "./BottomPanel";
 import { saveView, viewOf } from "./viewState";
-import { cancelOp, useRepoOp } from "../remotes/ops";
+import { cancelOp, useRepoOpCancel } from "../remotes/ops";
 import { cancelWrite, useRunningWrite } from "./writeGate";
 
 // Loaded when first opened: neither is part of the first paint.
@@ -286,7 +286,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   const write = useRunningWrite(repoId);
   const running = write?.label ?? null;
   // A fetch, pull or push is also in the progress toast; Cancel there and here is one.
-  const remote = useRepoOp(repoId);
+  const remote = useRepoOpCancel(repoId);
   const tracked = write !== null && remote?.opId === write.opId ? remote : null;
   const cancelling = (write?.cancelling ?? false) || (tracked?.cancelling ?? false);
   function cancelRunning() {
