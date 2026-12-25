@@ -46,6 +46,7 @@ import { refMenuEntries, refPickers } from "./refActions";
 import { viewActions } from "./appActions";
 import { toolbarActions } from "./repoActions";
 import { loadPreviews, resetPreviewsForTests } from "../palette/previews";
+import { fastForwardChoices, readFastForward } from "../settings/fastForward";
 import { busyText, toMenuItem, type Action, type Entry, type PaletteEntry, type RefPicker } from "./types";
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
@@ -268,6 +269,8 @@ const pruned: Refs_Serialize = {
 const keysOf = (entries: (Entry | PaletteEntry)[]) => entries.filter((e): e is Action | PaletteEntry => e !== "separator").map((a) => [a.id, a.preview]);
 
 test("every action names the preview key of what it runs", () => {
+  // The merge's preview once the fast-forward setting is known: off.
+  readFastForward(false, fastForwardChoices());
   const ws = workspace({ selected: () => ({ oid: oid("d"), summary: "Fix it", isMerge: false }) });
   const VIEW = [
     ["view.terminal", null],

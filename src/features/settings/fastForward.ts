@@ -6,6 +6,8 @@
  * passes it with one. What is held here only picks which preview a merge shows, so it is
  * changed only once the core has saved a choice, and a launch read answered after a choice
  * never undoes it. Once a choice is saved, a merge's ghost on screen is asked for again.
+ * Until the setting is known (the launch read not answered yet, or failed, and no choice
+ * saved), a merge shows no preview: the interface makes no claim about the kind of merge.
  */
 import { useSyncExternalStore } from "react";
 import { commands, type PreviewKey } from "../../ipc/bindings";
@@ -13,12 +15,13 @@ import { toCoreError } from "../../ipc/errors";
 import { askGhostsAgain } from "../ghost/ghostStore";
 import { pullModeChoices, readPullMode } from "./pullMode";
 
-let on = false;
+/** Null while not known: nothing read, and nothing chosen. */
+let on: boolean | null = null;
 /** Increases with each choice, so a read answered late never undoes one. */
 let chosen = 0;
 const listeners = new Set<() => void>();
 
-function set(next: boolean) {
+function set(next: boolean | null) {
   if (on === next) return;
   on = next;
   for (const l of [...listeners]) l();
@@ -63,24 +66,24 @@ export function chooseFastForward(next: boolean, report: (e: unknown) => void): 
   );
 }
 
-/** The setting, as the core confirmed it, rendering on each change. */
+/** The setting, as the core confirmed it (off while not known), rendering on each change. */
 export function useFastForward(): boolean {
   return useSyncExternalStore(
     (cb) => {
       listeners.add(cb);
       return () => listeners.delete(cb);
     },
-    () => on,
+    () => on === true,
   );
 }
 
-/** The preview of a merge as the core will run it. */
-export function mergePreview(): PreviewKey {
-  return on ? "MergeFastForward" : "Merge";
+/** The preview of a merge as the core will run it; none while the setting is not known. */
+export function mergePreview(): PreviewKey | null {
+  return on === null ? null : on ? "MergeFastForward" : "Merge";
 }
 
-/** Tests only: off, no choice made. */
-export function resetFastForwardForTests(): void {
+/** Tests only: no choice made, and the setting off (or `value`; null: not known, as at launch). */
+export function resetFastForwardForTests(value: boolean | null = false): void {
   chosen = 0;
-  set(false);
+  set(value);
 }
