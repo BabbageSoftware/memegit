@@ -189,6 +189,23 @@ async fn rebase_skip_drops_the_conflicting_commit() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn b104_a_skip_that_did_nothing_is_a_failure_not_a_new_stop() {
+    for kind in [OpKind::Rebase, OpKind::CherryPick] {
+        let s = stopped(kind).await;
+        let (writer, _) = s.repo.writer();
+        let lock = s.repo.path().join(".git/index.lock");
+        std::fs::write(&lock, "").unwrap();
+        let outcome = writer.op_skip(false).await;
+        assert!(outcome.is_err(), "{kind:?}: {outcome:?}");
+        std::fs::remove_file(&lock).unwrap();
+        let status = status_of(&s.repo);
+        assert_eq!(status.in_progress, Some(kind));
+        assert_eq!(status.conflicted, ["a.txt"]);
+        writer.op_abort().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn skip_during_merge_is_refused() {
     let s = stopped(OpKind::Merge).await;
     let (writer, oplog) = s.repo.writer();

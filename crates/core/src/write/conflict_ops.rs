@@ -19,7 +19,7 @@ use serde::Deserialize;
 use crate::read::diff::{self, MAX_DIFF_BYTES, TreeEntry};
 use crate::read::status::{OpKind, Status};
 use crate::write::history_ops::{
-    OpOutcome, after_failure, op_name, read_status, refused, run_may_stop,
+    OpOutcome, after_failure, op_name, read_status, refused, run_may_stop, still_in_progress,
 };
 use crate::write::rebase_interactive;
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
@@ -235,7 +235,20 @@ impl RepoWriter {
             }
             let mut cmd = GitCmd::new([command(kind), "--skip"]);
             let finish = rebase_interactive::finishing(turn.repo(), kind, drops, &mut cmd);
-            let outcome = run_may_stop(turn, cmd).await;
+            // A skip that failed with the stop where it was did nothing: its conflicts are
+            // the stop's own, not a new stop's.
+            let before = stop_identity(turn.repo());
+            let outcome = match turn.run(cmd).await {
+                Ok(_) => Ok(OpOutcome::Done),
+                Err(e) if e.kind == ErrorKind::GitFailed => {
+                    if stop_identity(turn.repo()) == before {
+                        Err(still_in_progress(e, kind))
+                    } else {
+                        after_failure(turn, e).await
+                    }
+                }
+                Err(e) => Err(e),
+            };
             finish.ended(turn, outcome).await
         })
         .await
@@ -424,6 +437,27 @@ fn in_progress(status: &Status, action: &str) -> Result<OpKind> {
         }
         refused(message)
     })
+}
+
+/// What tells one stop of an operation from the next: HEAD's commit and Git's own record of
+/// how far it is (rebase, `git am` backend, sequence, the commit being picked or reverted).
+fn stop_identity(repo: &Repo) -> Vec<Option<Vec<u8>>> {
+    let head = repo
+        .gix_for_read()
+        .ok()
+        .and_then(|gix| gix.head_id().ok().map(|id| id.as_bytes().to_vec()));
+    let git = repo.git_dir();
+    let mut parts = vec![head];
+    for file in [
+        "rebase-merge/done",
+        "rebase-apply/next",
+        "sequencer/todo",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+    ] {
+        parts.push(std::fs::read(git.join(file)).ok());
+    }
+    parts
 }
 
 /// The `git` subcommand that continues, skips or aborts `kind`.
