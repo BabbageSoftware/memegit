@@ -4,7 +4,8 @@
  * with pointer events and pointer capture (not HTML drag and drop, so the window's own
  * file drop stays as it is).
  *
- * A press is watched from its `pointerdown` (the primary button, no modifier key). Its
+ * A press is watched from its `pointerdown` (the primary button, no modifier key, the
+ * references read at least once, so the current branch's name is known). Its
  * `mousedown`'s default is cancelled, so WebKit starts no text selection, whose scrolling
  * would move a scrollable box under a drag held outside it; the graph gives its scroller
  * the focus itself, as that default no longer does. The press becomes a drag at 4 px of
@@ -254,6 +255,8 @@ let press: Press | null = null;
  */
 export function watchPress(repoId: RepoId, e: PointerEvent, capture: Element, source: () => DragSource | null): boolean {
   if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return false;
+  // Before the first references read (a tab just shown) the pair's names are not known: nothing is dragged.
+  if (targets.get(repoId)?.bench.refs() === null) return false;
   const what = source();
   if (what === null) return false;
   // A press whose pointer-up never came ends here; this press's own click is not stopped.

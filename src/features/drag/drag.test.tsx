@@ -613,6 +613,13 @@ describe("dropping on a branch", () => {
   }
   const chip = () => document.querySelector<HTMLElement>("[data-drag-chip]")?.textContent;
 
+  test("before the first references read nothing is dragged: B would read HEAD (B113)", async () => {
+    stops.push(setDropTarget(1, { bench: benchOf(null), row: () => null, drop: dropped }));
+    await start();
+    expect(currentDrag()).toBeNull();
+    expect(chip()).toBeUndefined();
+  });
+
   test("over a branch the drag is over it; the same target again changes nothing; the first surface wins", async () => {
     await start();
     expect(over()).toBeNull();
