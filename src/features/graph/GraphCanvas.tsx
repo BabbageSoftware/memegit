@@ -2097,7 +2097,10 @@ class GraphView {
     // The old height is kept until the new graph covers the view or is complete; then
     // the view may end above the position, and lands on the new graph's last rows.
     if (this.held && !waiting && (view.covered || this.complete)) {
-      this.held = 0;
+      // Rows the new graph has in view exist even when its length, as last heard, ends above
+      // them: the height keeps them, so the view does not jump. Only while held: no per-frame work.
+      this.held = this.complete ? 0 : Math.min(this.held, last);
+      if (this.held <= this.known) this.held = 0;
       this.setShownRows();
       scrollTop = s.scrollTop;
       [first, last] = visibleRange(scrollTop, height, this.shownRows);

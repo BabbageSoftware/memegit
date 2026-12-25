@@ -525,6 +525,16 @@ test("a new graph arriving while the old rows in view had not arrived keeps the 
   expect(spacerHeight()).toBe(`${100_000 * ROW_HEIGHT}px`);
 });
 
+test("a new graph still walking whose rows cover the view before its length does keeps the position", async () => {
+  const scroller = await scrolledFar();
+  // The core has laid out more rows than its last word on the length: the pages come full.
+  core = { generation: 1, rowAt: (i) => row(i, "n"), indexOf: () => null };
+  await replaceGraph(1, FAR + 10, false);
+  for (let i = 0; i < 3; i++) await frame();
+  expect(scroller.scrollTop).toBe(FAR * ROW_HEIGHT);
+  expect(Number(spacerHeight().slice(0, -2))).toBeGreaterThanOrEqual(FAR * ROW_HEIGHT + VIEWPORT);
+});
+
 test("a new graph that completes above the position ends the view at its last rows", async () => {
   const scroller = await scrolledFar();
   serveNew(1000);
