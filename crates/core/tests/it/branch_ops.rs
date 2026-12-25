@@ -1,3 +1,9 @@
+//! The writer's branch methods on real repositories: create, switch (to a local branch, to
+//! a remote branch through a local one, detached), rename and delete. Among what they pin:
+//! the refusals (an unknown start, an invalid name or one that reads as an option, the
+//! checked-out branch, an unmerged branch without force), a hook's failure reaching the
+//! error's detail, and a branch that cannot be read said as a read failure.
+
 use crate::common::TestRepo;
 use memegit_core::oplog::OpLog;
 use memegit_core::{ErrorKind, HeadState};

@@ -1,3 +1,9 @@
+//! The writer's history methods on real repositories: merge (fast-forward or not), rebase,
+//! cherry-pick (one commit or a run), revert and reset. Among what they pin: conflicts,
+//! hooks that stop an operation, the refusals (an unknown name, an id that is not a full
+//! commit id, an operation already in progress), and a write queue still usable after a
+//! method fails.
+
 use crate::common::TestRepo;
 use memegit_core::read::status::OpKind;
 use memegit_core::write::{FastForward, OpOutcome, ResetMode};

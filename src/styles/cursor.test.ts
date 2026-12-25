@@ -1,3 +1,10 @@
+/**
+ * Pins the mouse pointer's shapes: no source or stylesheet under `src` sets one but the
+ * arrow (or `inherit`), the text entry rule in theme.css's base layer and the dividers'
+ * drag shapes; and that base layer gives the arrow to the root and the text shape to text
+ * entry only.
+ * Comments here spell no utility class name: Tailwind reads this file too.
+ */
 import { expect, test } from "vitest";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";

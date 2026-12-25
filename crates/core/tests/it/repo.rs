@@ -1,3 +1,8 @@
+//! `Repo` and the platform's Git lookup: opening a repository (a plain, missing or bare
+//! folder refused), paths resolved inside the working tree (symbolic links included), HEAD,
+//! the user's e-mail as Git resolves it, read handles, branch names checked without Git, and
+//! Git's version and location.
+
 use std::process::Command;
 
 use crate::common::TestRepo;

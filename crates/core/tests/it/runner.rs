@@ -1,3 +1,8 @@
+//! The Git runner and the write queue: the environment each Git process gets (what is
+//! removed, what is kept), redaction of output and of the log, large input and output, a
+//! cancel that ends a command with the processes it started, one write at a time per
+//! repository, the login shell's environment, and prompts refused or asked.
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;

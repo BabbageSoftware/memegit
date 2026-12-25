@@ -1,3 +1,8 @@
+//! The writer's stash methods on real repositories: save (untracked files included), and
+//! apply, pop and drop of a chosen entry. Among what they pin: a conflict keeps the entry,
+//! a missing entry is an error, a stale one is refused with every stash kept, and two
+//! saves at once stash once.
+
 use crate::common::TestRepo;
 use memegit_core::ErrorKind;
 use memegit_core::read::refs;

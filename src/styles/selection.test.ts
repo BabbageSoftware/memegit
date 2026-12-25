@@ -1,3 +1,8 @@
+/**
+ * Pins where text can be selected, from theme.css's base layer and the sources under
+ * `src`: the window selects none; text entry and editors do; and each alert but the notice
+ * card carries its own mark that allows it.
+ */
 import { expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve, sep } from "node:path";
