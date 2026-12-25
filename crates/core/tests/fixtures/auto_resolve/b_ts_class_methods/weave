@@ -1,0 +1,13 @@
+export class Store {
+  get(): number {
+    return 1;
+  }
+
+  clear(): void {
+    console.log("clear");
+  }
+
+  put(v: number): void {
+    console.log(v);
+  }
+}

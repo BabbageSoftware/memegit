@@ -1,0 +1,14 @@
+fn a() -> i32 {
+    1
+}
+<<<<<<< ours — function `b` (S+F, confidence: low)
+// refused_by: modify_delete_guard · collision: none (no common ancestor text)
+=======
+fn b() -> i32 {
+    2 + 40
+}
+>>>>>>> theirs — function `b` (S+F, confidence: low)
+
+fn z() -> i32 {
+    26
+}

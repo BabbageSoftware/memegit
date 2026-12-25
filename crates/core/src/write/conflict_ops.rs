@@ -459,7 +459,7 @@ fn in_progress(status: &Status, action: &str) -> Result<OpKind> {
 
 /// What tells one stop of an operation from the next: HEAD's commit and Git's own record of
 /// how far it is (rebase, `git am` backend, sequence, the commit being picked or reverted).
-fn stop_identity(repo: &Repo) -> Vec<Option<Vec<u8>>> {
+pub(crate) fn stop_identity(repo: &Repo) -> Vec<Option<Vec<u8>>> {
     let head = repo
         .gix_for_read()
         .ok()

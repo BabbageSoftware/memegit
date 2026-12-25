@@ -1,0 +1,9 @@
+export function f(): number {
+<<<<<<< ours — scope `const x = 1;` in function `f` (S, confidence: medium)
+// refused_by: statement_fold · collision: `const x = 1;`
+  const x = 2;
+=======
+  const x = 3;
+>>>>>>> theirs — scope `const x = 1;`
+  return x;
+}

@@ -1,0 +1,9 @@
+export class Panel extends React.Component {
+  render() {
+    return <div />;
+  }
+
+  open() {
+    return <span>open</span>;
+  }
+}

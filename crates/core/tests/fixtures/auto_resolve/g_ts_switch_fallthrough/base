@@ -1,0 +1,10 @@
+export function g(k: number): number {
+  let r = 0;
+  switch (k) {
+    case 1:
+      r += 1;
+    default:
+      r += 100;
+  }
+  return r;
+}

@@ -1,0 +1,5 @@
+def run(x):
+    if x:
+        start()
+        audit()
+    finish()

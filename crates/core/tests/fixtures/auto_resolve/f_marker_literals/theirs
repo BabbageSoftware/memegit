@@ -1,0 +1,15 @@
+fn pre() -> i32 {
+    0
+}
+
+const DOC: &str = r#"
+<<<<<<< ours
+a
+=======
+b
+>>>>>>> theirs
+"#;
+
+fn a() -> i32 {
+    1
+}

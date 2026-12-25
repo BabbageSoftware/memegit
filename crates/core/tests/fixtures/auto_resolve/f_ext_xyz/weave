@@ -1,0 +1,8 @@
+alpha
+<<<<<<< ours
+beta
+||||||| original
+=======
+gamma
+>>>>>>> theirs
+omega

@@ -1,0 +1,12 @@
+fn name(n: u32) -> &'static str {
+    match n {
+        1 => "one",
+<<<<<<< ours — scope `match n {` in function `name` (F, confidence: medium)
+// refused_by: statement_fold · collision: none (1 contested hunk(s), neither side deleted the other's lines)
+        n if n > 5 => "big",
+=======
+        7 => "seven",
+>>>>>>> theirs — scope `match n {`
+        _ => "many",
+    }
+}

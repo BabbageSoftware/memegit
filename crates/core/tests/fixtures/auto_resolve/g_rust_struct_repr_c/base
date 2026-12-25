@@ -1,0 +1,5 @@
+#[repr(C)]
+pub struct Header {
+    pub magic: u32,
+    pub len: u32,
+}

@@ -31,6 +31,13 @@ ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 # Automatic conflict resolution: a syntax-aware three-way merge. Vendored and patched
 # through the workspace's `[patch.crates-io]` (see vendor/README.md); exactly this version.
 weave-core = "=0.7.0"
+# Its parser (the parse cache is cleared after each run) and, for the check that a merged
+# JSON, TOML or YAML file still parses, the parsers it already links.
+# Without its default features (36 grammars, libgit2, rayon, memory mapping): only what
+# weave-core asks for (see vendor/README.md).
+sem-core = { version = "=0.29.0", default-features = false, features = ["grammar-core"] }
+toml = "0.8.23"
+serde_yaml = "0.9.34"
 
 [dev-dependencies]
 # The crate's own integration tests read the test-only counters (`test-support`).

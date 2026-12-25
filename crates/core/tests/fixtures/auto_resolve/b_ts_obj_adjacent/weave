@@ -1,0 +1,5 @@
+export const cfg = {
+  host: "example.com",
+  port: 9090,
+  debug: false,
+};

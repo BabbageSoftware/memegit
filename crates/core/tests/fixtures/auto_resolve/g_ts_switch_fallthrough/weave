@@ -1,0 +1,18 @@
+export function g(k: number): number {
+  let r = 0;
+  switch (k) {
+    case 1:
+      r += 1;
+<<<<<<< ours — scope `switch (k) {` in function `g` (F, confidence: medium)
+// refused_by: statement_fold · collision: none (1 contested hunk(s), neither side deleted the other's lines)
+    case 2:
+      r += 2;
+=======
+    case 3:
+      r += 3;
+>>>>>>> theirs — scope `switch (k) {`
+    default:
+      r += 100;
+  }
+  return r;
+}

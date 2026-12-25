@@ -1,0 +1,90 @@
+[
+ {
+  "text": "<<<<<<< ours\n",
+  "marker": true
+ },
+ {
+  "text": "<<<<<<<\n",
+  "marker": true
+ },
+ {
+  "text": "<<<<<<\n",
+  "marker": false
+ },
+ {
+  "text": "=======",
+  "marker": true
+ },
+ {
+  "text": "======= x\n",
+  "marker": true
+ },
+ {
+  "text": "=======x\n",
+  "marker": false
+ },
+ {
+  "text": "|||||||\tbase\n",
+  "marker": true
+ },
+ {
+  "text": ">>>>>>>>>> theirs\n",
+  "marker": true
+ },
+ {
+  "text": " <<<<<<< ours\n",
+  "marker": false
+ },
+ {
+  "text": "<<<=====\n",
+  "marker": false
+ },
+ {
+  "text": "",
+  "marker": false
+ },
+ {
+  "text": "plain text only\n",
+  "marker": false
+ },
+ {
+  "text": "foo\n>>>>>>> branch\nbar",
+  "marker": true
+ },
+ {
+  "text": "a\r\n<<<<<<< ours\r\nb\r\n",
+  "marker": true
+ },
+ {
+  "text": "a\n=======\r\nb",
+  "marker": false
+ },
+ {
+  "text": "a\r\n=======\nb\r\n",
+  "marker": false
+ },
+ {
+  "text": "x\n=======\r",
+  "marker": true
+ },
+ {
+  "text": "x\n=======\rmore\n",
+  "marker": false
+ },
+ {
+  "text": "======= \n",
+  "marker": false
+ },
+ {
+  "text": "// <<<<<<< not at the start\n",
+  "marker": false
+ },
+ {
+  "text": "café\n>>>>>>> 中文\n",
+  "marker": true
+ },
+ {
+  "text": "=======  \n",
+  "marker": true
+ }
+]

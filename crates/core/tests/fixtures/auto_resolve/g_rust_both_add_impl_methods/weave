@@ -1,0 +1,17 @@
+pub struct S;
+
+impl S {
+    pub fn a(&self) -> i32 {
+        1
+    }
+
+<<<<<<< ours — scope `b` in impl `S` (S+F, confidence: low)
+// refused_by: container_member · collision: none (no common ancestor text)
+    pub fn b(&self) -> i32 {
+        2
+=======
+    pub fn b(&self, x: i32) -> i32 {
+        x
+>>>>>>> theirs — scope `b`
+    }
+}

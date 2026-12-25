@@ -1,0 +1,6 @@
+import { a } from "./a";
+import { z } from "./z";
+
+export function f() {
+  return a + z;
+}
