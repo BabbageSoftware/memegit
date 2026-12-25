@@ -180,19 +180,28 @@ fn true_or_false<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<
     Ok(serde_json::Value::deserialize(d)? == serde_json::Value::Bool(true))
 }
 
-/// Reads the settings in `dir`. A missing file gives defaults; an unreadable one is
-/// kept as `settings.json.bad` and defaults are used, so a bad file never stops launch.
+/// Reads the settings in `dir`, as [`read`] does; defaults when the file cannot be read.
 pub fn load(dir: &Path) -> Settings {
+    read(dir).unwrap_or_default()
+}
+
+/// Reads the settings in `dir`. A missing file gives defaults; one that is not settings
+/// (not JSON) is kept as `settings.json.bad` and defaults are used, so a bad file never
+/// stops launch. Any other error (no permission, an I/O error) is returned, and the file
+/// is left as it is: it may hold the person's settings, which a save must not replace.
+pub fn read(dir: &Path) -> std::io::Result<Settings> {
     let path = dir.join(FILE);
-    let Ok(bytes) = std::fs::read(&path) else {
-        return Settings::default();
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
+        Err(e) => return Err(e),
     };
     match serde_json::from_slice(&bytes) {
-        Ok(settings) => settings,
+        Ok(settings) => Ok(settings),
         Err(_) => {
             // Keep the unreadable file for the user; a failed rename only loses the copy.
             let _ = std::fs::rename(&path, dir.join(format!("{FILE}.bad")));
-            Settings::default()
+            Ok(Settings::default())
         }
     }
 }
@@ -515,6 +524,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         save(dir.path(), &next, true).unwrap();
         assert_eq!(load(dir.path()), next);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_an_error_and_is_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(&path, br#"{"theme": "Dark"}"#).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let read = read(dir.path());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            read.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), br#"{"theme": "Dark"}"#);
+        assert!(!dir.path().join("settings.json.bad").exists());
+        // A missing file is no error.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(super::read(dir.path()).unwrap(), Settings::default());
     }
 
     #[test]

@@ -23,6 +23,10 @@ use crate::settings::{self, Settings, Theme};
 /// How many recent repositories the settings remember.
 const RECENT_LIMIT: usize = 10;
 
+/// Said once when the settings file is there and cannot be read.
+const SETTINGS_UNREADABLE: &str = "Settings could not be read, so this run uses the defaults \
+                                   and saves nothing. Your settings file is unchanged.";
+
 /// The interface's handle for an open repository. Issued on open; never reused.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct RepoId(pub u32);
@@ -199,6 +203,11 @@ pub struct AppState {
     /// Where `settings.json` lives; `None` in measurement mode, which never reads
     /// or writes it.
     config_dir: Option<PathBuf>,
+    /// Where the settings are saved: `config_dir`, unless the file could not be read at
+    /// launch (then nothing is saved over it in this run).
+    settings_dir: Option<PathBuf>,
+    /// Sentences for the next session answer, each said once. Lock order: taken alone.
+    notices: Mutex<Vec<String>>,
     git: Result<GitLocation>,
     session: Mutex<Session>,
     /// Starts the file watcher for a newly opened tab; unset in tests, which watch nothing.
@@ -502,9 +511,22 @@ enum Saved {
 
 impl AppState {
     /// Loads the settings from `config_dir`. `git` is the result of locating Git at launch.
+    /// Settings that cannot be read (other than missing) leave the file alone: this run
+    /// uses the defaults, saves nothing, and says so once.
     pub fn new(config_dir: PathBuf, git: Result<GitLocation>) -> Self {
-        let settings = settings::load(&config_dir);
-        Self::with(Some(config_dir), settings, git)
+        match settings::read(&config_dir) {
+            Ok(settings) => Self::with(Some(config_dir), settings, git),
+            Err(_) => {
+                let mut state = Self::with(Some(config_dir), Settings::default(), git);
+                state.settings_dir = None;
+                state
+                    .notices
+                    .get_mut()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(SETTINGS_UNREADABLE.into());
+                state
+            }
+        }
     }
 
     /// For measurement mode: default settings, nothing restored, nothing saved, so
@@ -515,7 +537,9 @@ impl AppState {
 
     fn with(config_dir: Option<PathBuf>, settings: Settings, git: Result<GitLocation>) -> Self {
         Self {
+            settings_dir: config_dir.clone(),
             config_dir,
+            notices: Mutex::new(Vec::new()),
             git,
             session: Mutex::new(Session {
                 settings,
@@ -1372,7 +1396,7 @@ impl AppState {
             }
             let mut next = session.settings.clone();
             next.graph_commit_limit = limit;
-            if let Some(dir) = &self.config_dir {
+            if let Some(dir) = &self.settings_dir {
                 settings::save(dir, &next, true)?;
             }
             session.settings = next;
@@ -1410,7 +1434,7 @@ impl AppState {
         }
         let mut next = session.settings.clone();
         next.merge_fast_forward = on;
-        if let Some(dir) = &self.config_dir {
+        if let Some(dir) = &self.settings_dir {
             settings::save(dir, &next, true)?;
         }
         session.settings = next;
@@ -1431,7 +1455,7 @@ impl AppState {
         }
         let mut next = session.settings.clone();
         next.pull_mode = mode;
-        if let Some(dir) = &self.config_dir {
+        if let Some(dir) = &self.settings_dir {
             settings::save(dir, &next, true)?;
         }
         session.settings = next;
@@ -1454,7 +1478,7 @@ impl AppState {
         }
         let mut next = session.settings.clone();
         next.auto_fetch_seconds = seconds;
-        if let Some(dir) = &self.config_dir {
+        if let Some(dir) = &self.settings_dir {
             settings::save(dir, &next, true)?;
         }
         session.settings = next;
@@ -1551,7 +1575,7 @@ impl AppState {
             } else {
                 settings.priority_branches.insert(key.clone(), list);
             }
-            if let Some(dir) = &self.config_dir {
+            if let Some(dir) = &self.settings_dir {
                 settings::save(dir, &settings, true)?;
             }
             session.settings = settings;
@@ -1585,7 +1609,7 @@ impl AppState {
         }
         let mut next = session.settings.clone();
         next.theme = theme;
-        if let Some(dir) = &self.config_dir {
+        if let Some(dir) = &self.settings_dir {
             settings::save(dir, &next, true)?;
         }
         session.settings = next;
@@ -1726,7 +1750,8 @@ impl AppState {
     /// not read for a gone tab, and a tab whose HEAD cannot be read is kept, marked gone
     /// only if its repository no longer opens. Repositories are read with no lock held.
     pub fn restore(&self) -> Result<SessionState> {
-        let first = self.restore_saved()?;
+        let mut first = self.restore_saved()?;
+        first.notices.append(&mut lock(&self.notices));
         let readable: Vec<(RepoId, Repo)> = {
             let session = self.lock();
             let gone = lock(&self.gone);
@@ -1881,7 +1906,7 @@ impl AppState {
         next.settings.active_tab = next.active;
         // Saved tabs are reopened only if restoring is the first change.
         next.restored = true;
-        if let Some(dir) = &self.config_dir
+        if let Some(dir) = &self.settings_dir
             && next.settings != session.settings
         {
             let sync = settings::needs_sync(&session.settings, &next.settings);
@@ -2068,6 +2093,47 @@ pub(crate) mod tests {
 
         let after = std::fs::read(f.config().join("settings.json")).unwrap();
         assert_eq!(before, after);
+    }
+
+    /// B2: a settings file that is there and cannot be read is never saved over: the run
+    /// uses the defaults, saves nothing, and says so once.
+    #[test]
+    fn settings_that_cannot_be_read_are_left_alone_and_said_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new();
+        let a = f.repo("a");
+        f.state().open(&f.repo("saved")).unwrap();
+        let file = f.config().join("settings.json");
+        let before = std::fs::read(&file).unwrap();
+        let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m));
+        mode(0o000).unwrap();
+
+        let state = f.state();
+        let s = state.restore().unwrap();
+        assert!(s.tabs.is_empty(), "the defaults: no saved tabs");
+        assert_eq!(s.notices, [SETTINGS_UNREADABLE]);
+        let id = state.open(&a).unwrap().id;
+        state.set_theme(Theme::Dark).unwrap();
+        state.set_graph_commit_limit(500).unwrap();
+        state.set_merge_fast_forward(true).unwrap();
+        state.set_pull_mode(PullMode::Rebase).unwrap();
+        state.set_auto_fetch_seconds(0).unwrap();
+        state
+            .set_priority_branches(id, vec!["main".into()])
+            .unwrap();
+        let s = state.restore().unwrap();
+        assert!(s.notices.is_empty(), "said once: {:?}", s.notices);
+        // Kept for this run.
+        assert_eq!(state.theme(), Theme::Dark);
+        state.close(id).unwrap();
+
+        mode(0o600).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        let names: Vec<_> = std::fs::read_dir(f.config())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["settings.json"]);
     }
 
     #[test]
