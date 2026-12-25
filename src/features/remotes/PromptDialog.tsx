@@ -7,7 +7,8 @@
  * `prompt_current` lists those raised before the app listened. Both paths are matched by
  * prompt id: an id seen through both is shown once, an id the core no longer lists is
  * closed. One prompt is shown at a time, the oldest first; each is answered once, to its
- * own id.
+ * own id. An answer the core did not take (the call failed) brings the prompt back, with
+ * an empty field, if the core still lists it.
  *
  * The dialog says who asks (the repository or clone, and the operation, as the core
  * attached them) above Git's own text, which is shown as text with its line breaks. Each
@@ -48,7 +49,9 @@
  * Send does nothing until the prompt has been shown for `ARMING_MS`: a prompt that
  * comes up while the person is typing elsewhere (a sudo password in the terminal, a
  * commit message) takes focus, and the rest of what they type plus Enter must never be
- * sent as a credential. Such an early Send empties the field instead.
+ * sent as a credential. Such an early Send empties the field instead. A held Enter or
+ * Escape (the key's auto-repeat) neither sends nor refuses, at any time: only a fresh
+ * press answers.
  */
 import { useEffect, useId, useRef, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { commands, events, type PromptContext, type PromptRequest } from "../../ipc/bindings";
@@ -68,6 +71,8 @@ type Layer = {
 let layer: Layer = { pending: [], notice: null };
 /** Ids answered or withdrawn: never shown again, whatever arrives late. */
 const finished = new Set<number>();
+/** Prompts whose answer is on its way to the core, each with its request; see `answer`. */
+const sending = new Map<number, PromptRequest>();
 const listeners = new Set<() => void>();
 /** Empties the input of the prompt shown, by id; registered by its dialog. */
 const clearers = new Map<number, () => void>();
@@ -93,6 +98,7 @@ function finish(promptId: number) {
 
 /** The core no longer wants prompt `promptId`; shown, it becomes the notice. */
 function withdraw(promptId: number) {
+  sending.delete(promptId);
   if (finished.has(promptId)) return;
   const shown = layer.notice === null && layer.pending[0]?.prompt_id === promptId ? layer.pending[0] : null;
   finished.add(promptId);
@@ -126,15 +132,40 @@ export function promptShown(): boolean {
 /** Tests only. */
 export function resetPromptsForTests(): void {
   finished.clear();
+  sending.clear();
   clearers.clear();
   publish({ pending: [], notice: null });
 }
 
-/** Sends `answer` (null: refuse) to prompt `promptId`, once. */
-function answer(promptId: number, value: string | null) {
+/**
+ * Sends `answer` (null: refuse) to prompt `promptId`, once. When the core did not take it
+ * (the call failed) and still lists the prompt as waiting, not withdrawn meanwhile, the
+ * prompt is shown again with a new, empty field: the answer itself is not kept.
+ */
+function answer(request: PromptRequest, value: string | null) {
+  const promptId = request.prompt_id;
   if (finished.has(promptId)) return;
   finish(promptId);
-  commands.promptAnswer(promptId, value).then(undefined, (e) => notifyError(toCoreError(e)));
+  sending.set(promptId, request);
+  commands.promptAnswer(promptId, value).then(
+    () => sending.delete(promptId),
+    (e) => {
+      notifyError(toCoreError(e));
+      commands.promptCurrent().then(
+        (list) => {
+          const again = sending.get(promptId);
+          sending.delete(promptId);
+          if (again === undefined || !list.some((p) => p.prompt_id === promptId)) return;
+          finished.delete(promptId);
+          add(again);
+        },
+        (e2) => {
+          sending.delete(promptId);
+          notifyError(toCoreError(e2));
+        },
+      );
+    },
+  );
 }
 
 // ---- the layer ----
@@ -242,18 +273,27 @@ export function PromptDialog({ request, waiting, withdrawn = false }: DialogProp
     const value = field.value;
     field.value = "";
     answered.current = true;
-    answer(request.prompt_id, value);
+    answer(request, value);
   }
 
   function refuse() {
     if (input.current) input.current.value = "";
     answered.current = true;
-    answer(request.prompt_id, null);
+    answer(request, null);
   }
 
-  /** The notice swallows every key; Enter, Space or Escape close it only after a quiet moment. */
+  /**
+   * The notice swallows every key; Enter, Space or Escape close it only after a quiet moment.
+   * On a prompt, a held Enter or Escape (auto-repeat) neither sends nor refuses: the key was
+   * pressed for something else, such as the notice it closed.
+   */
   function noticeKey(e: KeyboardEvent): boolean {
-    if (!withdrawn) return false;
+    if (!withdrawn) {
+      if (!e.repeat || (e.key !== "Enter" && e.key !== "Escape")) return false;
+      e.preventDefault();
+      e.stopPropagation();
+      return true;
+    }
     e.preventDefault();
     e.stopPropagation();
     const now = Date.now();

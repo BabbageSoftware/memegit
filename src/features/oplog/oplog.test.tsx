@@ -523,3 +523,47 @@ test("a notice's link opens the step holding the entry", async () => {
   expect(document.activeElement).toBe(toggle);
   delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
 });
+
+test("an entry link taken while the steps are loading opens its step once they arrive, scrolled to and focused (B111)", async () => {
+  const scrolled = vi.fn();
+  Element.prototype.scrollIntoView = scrolled;
+  commands.oplogList.mockResolvedValue(mixed());
+  let answer!: (list: StepList) => void;
+  commands.stepsList.mockReturnValue(new Promise((r) => (answer = r)));
+  render(
+    <>
+      <Notices />
+      <BottomPanel repoId={1} />
+    </>,
+  );
+  act(() => notifyError({ kind: "GitFailed", message: "git add b failed", detail: null, log_entry: 4 }));
+  fireEvent.click(screen.getByRole("button", { name: "Show in operation log" }));
+  await settle();
+  await settle();
+  await act(async () => answer({ steps: [step(1, { started_ms: 3000, title: "Stage 2 files" })], target: NOTHING }));
+  await settle();
+  const marked = screen.getByRole("listitem", { current: true });
+  expect(marked.querySelector("[data-command]")!.textContent).toBe("git add b");
+  expect(stepRow("Stage 2 files").contains(marked)).toBe(true);
+  expect(document.activeElement).toBe(within(marked).getByRole("button"));
+  expect(scrolled).toHaveBeenCalled();
+  delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+});
+
+test("a link to another repository's entry says where it is, and marks nothing (B204)", async () => {
+  commands.oplogList.mockResolvedValue(mixed());
+  commands.stepsList.mockResolvedValue({ steps: [step(1, { started_ms: 3000 })], target: NOTHING });
+  render(
+    <>
+      <Notices />
+      <BottomPanel repoId={1} />
+    </>,
+  );
+  act(() => notifyError({ kind: "GitFailed", message: "git fetch failed", detail: null, log_entry: 5 }));
+  fireEvent.click(screen.getByRole("button", { name: "Show in operation log" }));
+  await settle();
+  await settle();
+  expect(screen.queryByRole("listitem", { current: true })).toBeNull();
+  const said = screen.getByText("That entry is in another repository's log. Open its tab to see it.");
+  expect(said.getAttribute("role")).toBe("status");
+});

@@ -201,3 +201,24 @@ test("the line above the title says whether the action can be undone", async () 
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await settle();
 });
+
+test("the same confirmation asked again while it is waiting or open is not queued twice: the second settles false (B99)", async () => {
+  invoker();
+  const answers: boolean[] = [];
+  act(() => {
+    void ask("Discard changes to a.txt?").then((a) => answers.push(a));
+    void ask("Discard changes to a.txt?").then((a) => answers.push(a));
+  });
+  await settle();
+  expect(answers).toEqual([false]);
+  expect(screen.getByRole("alertdialog").textContent).not.toContain("waiting");
+  // Another confirmation still waits its turn.
+  act(() => void ask("Discard changes to b.txt?").then((a) => answers.push(a)));
+  await settle();
+  expect(screen.getByRole("alertdialog").textContent).toContain("1 more");
+  fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+  await settle();
+  fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+  await settle();
+  expect(answers).toEqual([false, false, false]);
+});

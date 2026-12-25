@@ -112,6 +112,15 @@ test("over 50, the oldest read one goes first, then unread information; an unrea
   expect(notifications()[48].message).toBe("Undone: 7");
 });
 
+test("with 50 unread errors, new information is kept and the oldest error goes (B123)", () => {
+  for (let i = 1; i <= 50; i++) error(`failure ${i}`);
+  const info = addNotification({ kind: "info", message: "Undone: Stage a.txt", detail: null });
+  expect(notifications()).toHaveLength(50);
+  expect(notifications()[0].id).toBe(info);
+  expect(notifications()[0].card).toBe(true);
+  expect(notifications().some((n) => n.message === "failure 1")).toBe(false);
+});
+
 test("everything is unread until the inbox marks it read", () => {
   error("a");
   addNotification({ kind: "info", message: "b", detail: null });

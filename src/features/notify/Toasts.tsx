@@ -8,7 +8,8 @@
  *
  * An error's card stays until dismissed. Information's leaves by itself after
  * {@link INFO_LEAVES_MS}; the wait starts again while the pointer is over the card or
- * focus is inside it, so a card never leaves with focus in it. Dismissing a card, or its
+ * focus is inside it (also while the window is in the background, focus still in the
+ * card), so a card never leaves with focus in it. Dismissing a card, or its
  * leaving, keeps the notification in the inbox.
  *
  * Focus is never dropped: a card with focus in it keeps its place among the three until
@@ -36,6 +37,12 @@ export const INFO_LEAVES_MS = 6000;
 
 /** How many cards show at once. */
 export const MAX_CARDS = 3;
+
+/**
+ * Whether a blur is the window losing the focus (another app, another window): focus
+ * goes nowhere in the document and comes back where it was, so a card keeps its hold.
+ */
+const windowBlur = (e: { relatedTarget: EventTarget | null }) => e.relatedTarget === null && !document.hasFocus();
 
 /** The notification whose card holds the focus, from a focus event inside the column. */
 function cardOf(target: EventTarget | null): number | null {
@@ -85,7 +92,7 @@ export function Toasts() {
       ref={dock}
       onFocus={(e) => setHeld(cardOf(e.target))}
       onBlur={(e) => {
-        if (cardOf(e.relatedTarget) === null) setHeld(null);
+        if (cardOf(e.relatedTarget) === null && !windowBlur(e)) setHeld(null);
       }}
       data-mg-corner=""
       data-mg-above-layers=""
@@ -140,6 +147,7 @@ function Toast({ n, onDismiss }: { n: Notification; onDismiss: () => void }) {
       onMouseLeave={() => setPointer(false)}
       onFocus={() => setFocus(true)}
       onBlur={(e) => {
+        if (windowBlur(e)) return;
         if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) setFocus(false);
       }}
     >
