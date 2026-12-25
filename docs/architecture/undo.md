@@ -284,7 +284,9 @@ Where it is not asked:
   deletes, the record keeps every `branch.<name>.*` entry of the repository's file
   (`refs::kept_branch_config`). Only `remote` and `merge` are tested, by the shape rule alone; an
   upstream that fails it is left out. Every other entry (`pushRemote`, `description`, …) is kept
-  as it is (a value that is not text is written back with its invalid bytes replaced), and the
+  as it is (a value that is not text is written back with each invalid byte replaced by
+  U+FFFD; an entry written without a value comes back as `KEY = true`, which for a string key
+  such as `pushRemote` changes its meaning), and the
   undo writes it back with `git config --local --add -- KEY VALUE`, one per entry in file order
   (`refs::branch_settings_back`, used by `refs.rs` `undo_delete` and `worktrees.rs`
   `undo_remove`). Like a remote's setting, it goes through `put_back`: the log, the plan and
@@ -301,7 +303,9 @@ Where it is not asked:
 
 How a stored value is written back: a remote's setting, and a deleted branch's setting, is put
 back with `put_back` in `steps/remotes.rs`, with `--local` and after `--`, and the log, the plan
-and any error show the value as `<value>`, the key only (`ActionRun::Git::logged_as`). An
+and any error show the value as `<value>`, the key only (`ActionRun::Git::logged_as`). Git's
+own output for the command, kept in the log and shown as an error's detail, carries no value
+either: Git's tracing is off for every run the runner starts (`runner::TRACE_VARS`). An
 upstream setting is written with `--local`, after `--`, and logged as run.
 
 The rule for a change: a new record field that holds text read from the configuration or from

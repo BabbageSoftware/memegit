@@ -118,9 +118,13 @@ lookup shell's own session and are removed (`SHELL_SESSION_VARS`).
 from an empty environment (`env_clear`), so nothing else reaches it.
 
 1. The source environment, less:
-   - `REDIRECT_VARS`: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
-     `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`. They would point
-     Git at another repository, index or object store.
+   - `REDIRECT_VARS`: `GIT_CONFIG`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
+     `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`,
+     `GIT_NAMESPACE`. They would point Git at another repository, index, object store or
+     configuration file.
+   - `TRACE_VARS`: every `GIT_TRACE*` and `GIT_CURL_VERBOSE`. A trace writes the command's
+     arguments (and a sign-in's `Authorization` header) to standard error, which the log
+     keeps and an error shows.
    - `GIT_CHILD_VARS`: `GIT_CONFIG_PARAMETERS`, `GIT_EXEC_PATH`, `GIT_QUARANTINE_PATH`,
      `GIT_PREFIX`, `GIT_REFLOG_ACTION`. Git sets them for its own children; inherited when
      memegit is started from inside a hook or alias, they would change what Git does.
@@ -132,8 +136,10 @@ from an empty environment (`env_clear`), so nothing else reaches it.
 2. The required variables: `GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS` and `SSH_ASKPASS` (the
    prompt helper, or the program that answers nothing), `SSH_ASKPASS_REQUIRE=force`,
    `GIT_EDITOR=true`, `GIT_SEQUENCE_EDITOR=true`, `GIT_MERGE_AUTOEDIT=no`,
-   `LC_MESSAGES=C`. Why: no prompt or editor can open, and Git's messages are in English,
-   which the parsers rely on.
+   `LC_MESSAGES=C`, and `GIT_TRACE2=0`, `GIT_TRACE2_EVENT=0`, `GIT_TRACE2_PERF=0` (which win
+   over a `trace2.*Target` in the person's global or system file). Why: no prompt or editor
+   can open, Git's messages are in English, which the parsers rely on, and no trace reaches
+   standard error.
 3. With `hold_gc`, `gc.auto=0` and `maintenance.auto=false`, then the command's `config`,
    as `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` numbered after the source's own
    `GIT_CONFIG_COUNT` settings. Why the environment and not `-c`: the command as logged does
