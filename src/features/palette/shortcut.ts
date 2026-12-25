@@ -8,8 +8,10 @@
 import { topLayer } from "../layout/layers";
 import { openPalette } from "./store";
 
+/** The parts of a key event the shortcut test reads, so a test can pass a plain object. */
 type Keys = { key: string; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean };
 
+/** Whether the key is Cmd+K (either case of K) with neither Ctrl nor Option held; Shift does not matter. */
 export function isPaletteShortcut(e: Keys): boolean {
   return !!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "k";
 }

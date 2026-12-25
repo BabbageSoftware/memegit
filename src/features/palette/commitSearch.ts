@@ -16,10 +16,16 @@ import { commitsHeading } from "../graph/limitText";
 import { SEARCH_PAUSE_MS } from "../graph/SearchBox";
 import { notifyError } from "../oplog/Notice";
 
+/**
+ * The Commits section's content: `heading`, the app's own words (`commitsHeading`), and
+ * `rows`, each match's commit id and summary as the core read them (the summary is
+ * repository text: `sections.ts` passes it through `oneLine`).
+ */
 export type CommitSearch = { heading: string; rows: { oid: string; summary: string }[] };
 
 /** Matches whose summaries are read; the section shows no more. */
 const SHOWN = 8;
+/** The fewest characters (code points, after trimming) a query needs before the core is asked. */
 const MIN_QUERY = 3;
 /** The most rows one ask for the matches' summaries spans. */
 const SPAN = 64;
@@ -39,8 +45,14 @@ function rangesOf(rows: readonly number[]): [number, number][] {
   return out;
 }
 
+/** The last answer used, with what it answers: the repository, the query and the graph generation, and whether the walk was complete. */
 type Found = { repoId: RepoId; query: string; generation: number; complete: boolean; result: CommitSearch };
 
+/**
+ * The Commits section for `query` in `ws`'s repository: null with no workspace, for a
+ * query too short, and until the answer for this repository and query arrives. A failed
+ * request becomes a notice unless a newer search has started.
+ */
 export function useCommitSearch(ws: WorkspaceContext | null, query: string): CommitSearch | null {
   const repoId = ws?.bench.repoId ?? null;
   const [found, setFound] = useState<Found | null>(null);

@@ -1,3 +1,8 @@
+/**
+ * Tests of the confirmation queue and its dialog: focus, Enter and Tab, waiting
+ * confirmations, withdrawal by signal, the danger look, repository text in the title and
+ * body, the undo line, and the same confirmation asked twice.
+ */
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { ConfirmDialog } from "./ConfirmDialog";

@@ -15,15 +15,25 @@ import { requestUndo, type StepInfo } from "../steps/store";
 import { failedText, stateText } from "../steps/words";
 import { entryStatus, oneLine, visibleText } from "./text";
 
+/** One entry row's props. */
 type EntryProps = {
+  /** The logged command. */
   entry: OpLogEntry;
+  /** Its output is shown. */
   expanded: boolean;
+  /** It is the entry a link was followed to: outlined, and `aria-current`. */
   marked: boolean;
   /** Receives the marked row's element. */
   markRef: RefObject<HTMLLIElement | null>;
+  /** Its row was pressed: open or close its output. */
   onToggle: (seq: number) => void;
 };
 
+/**
+ * One log entry: its start time, its command and its status, and when opened its output.
+ * The command and the output, which may hold anything a remote or a hook printed, go
+ * through `visibleText`.
+ */
 export const EntryRow = memo(function EntryRow({ entry: e, expanded, marked, markRef, onToggle }: EntryProps) {
   return (
     <li
@@ -53,8 +63,11 @@ export const EntryRow = memo(function EntryRow({ entry: e, expanded, marked, mar
   );
 });
 
+/** One step row's props. */
 type StepProps = {
+  /** The repository whose undo the Undo button asks for. */
   repoId: RepoId;
+  /** The step shown. */
   step: StepInfo;
   /** The step's log entries, oldest first. */
   entries: OpLogEntry[];
@@ -62,14 +75,19 @@ type StepProps = {
   undoLabel: string | null;
   /** Cmd+Z finishes this step's undo. */
   finish: boolean;
+  /** Its entries are listed. */
   expanded: boolean;
+  /** It is the step a link was followed to. */
   marked: boolean;
   /** The entry `seq` marked, if any. */
   markedSeq: number | null;
   /** The entries opened. */
   open: ReadonlySet<number>;
+  /** Receives the marked row's element. */
   markRef: RefObject<HTMLLIElement | null>;
+  /** Its row was pressed: list or hide its entries. */
   onToggle: (step: number) => void;
+  /** One of its entries was pressed. */
   onToggleEntry: (seq: number) => void;
 };
 
@@ -99,6 +117,11 @@ function sameStepRow(a: StepProps, b: StepProps): boolean {
   return a.entries.every((e) => a.open.has(e.seq) === b.open.has(e.seq) && (e.seq === a.markedSeq) === (e.seq === b.markedSeq));
 }
 
+/**
+ * One step: its start time, its title (through `oneLine`, struck through once undone), its
+ * duration, why it failed and its undo state, the Undo button when Cmd+Z means it (it asks
+ * for the undo dialog, `requestUndo`), and when opened its entries.
+ */
 export const StepRow = memo(function StepRow({ repoId, step, entries, undoLabel, finish, expanded, marked, markedSeq, open, markRef, onToggle, onToggleEntry }: StepProps) {
   const state = stateText(step);
   const failed = failedText(step);

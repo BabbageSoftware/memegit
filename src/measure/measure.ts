@@ -2,6 +2,12 @@
  * The interface's half of measurement mode (`memegit --measure`). Each mark is sent
  * only after a frame has really been presented; the core records the time and, when
  * not in measurement mode, ignores the mark.
+ *
+ * This file is always compiled in: no build flag removes it. On every launch it sends
+ * `FirstFrame` and, once a graph draws real rows, `FirstGraphRows` (both through
+ * `measure_mark`), and asks `measure_config` once, the first time the graph is complete or
+ * the working changes panel shows unstaged files. The scroll, diff and stage scripts, and
+ * their other marks and requests, run only when that config asks for them.
  */
 import { commands, type MeasureConfig, type MeasureMark, type RepoId, type ScrollStats } from "../ipc/bindings";
 
@@ -18,6 +24,7 @@ function afterNextPaint(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 }
 
+/** Sends one mark to the core through `measure_mark`; a failure is logged to the console only. */
 function send(name: MeasureMark, extra: ScrollStats | null, durationMs: number | null = null) {
   commands.measureMark(name, extra, durationMs).then(undefined, (e) => console.error("measure_mark failed", e));
 }
@@ -51,7 +58,9 @@ export function markFirstGraphRows(): Promise<void> {
   return marked;
 }
 
+/** Set once the `FirstGraphRows` mark has been sent; {@link afterFirstGraphRows} then resolves at once. */
 let graphRowsSent = false;
+/** The callers of {@link afterFirstGraphRows} still waiting for the first graph rows. */
 const graphRowsWaiters: (() => void)[] = [];
 
 /**
@@ -94,7 +103,7 @@ export function scrollStats(intervals: number[], blankRows: number): ScrollStats
  * every pair of frames and the blank rows drawn, sends `ScrollDone` with the result
  * (see {@link scrollStats}), and returns it.
  *
- * CONTRACT WITH THE GRAPH (Task 8): `el` carries `data-blank-rows-total`, a running
+ * CONTRACT WITH THE GRAPH: `el` carries `data-blank-rows-total`, a running
  * total that only grows. On every draw the graph adds the number of visible rows it
  * drew without their data. The script reads the total once before the run and once
  * after it and reports the difference, so a blank frame that is redrawn before the
@@ -133,6 +142,7 @@ export async function runScrollScript(el: HTMLElement): Promise<ScrollStats> {
   return stats;
 }
 
+/** The callbacks {@link onScrollMeasured} holds; each runs after every `ScrollDone`. */
 const scrollListeners = new Set<() => void>();
 
 /** Calls `cb` each time a scroll run has sent `ScrollDone`, until the returned function is called. */
@@ -143,6 +153,7 @@ export function onScrollMeasured(cb: () => void): () => void {
 
 /** The history fixture's tag on the commit that changes {@link DIFF_PATH} by 2,000 lines. */
 export const DIFF_TAG = "fixture/diff-2000";
+/** The history fixture's file the diff script opens: the one {@link DIFF_TAG}'s commit changes. */
 export const DIFF_PATH = "data/big.txt";
 /** How long the diff script waits for the file list before giving up. */
 const DIFF_WAIT_MS = 5_000;
@@ -176,6 +187,7 @@ function waitForElement(find: () => HTMLElement | undefined, what: string): Prom
   });
 }
 
+/** The details panel's entry for {@link DIFF_PATH}, when the changed files list shows it. */
 const diffFile = () =>
   [...document.querySelectorAll<HTMLElement>("[data-diff-file]")].find((el) => el.dataset.diffFile === DIFF_PATH);
 
@@ -209,6 +221,7 @@ export async function runDiffScript(id: RepoId, select: (oid: string) => void): 
   return times;
 }
 
+/** The one `measure_config` request of the session, once {@link measureConfigOnce} has made it. */
 let configRequested: Promise<MeasureConfig | null> | null = null;
 
 /**
@@ -227,6 +240,7 @@ function measureConfigOnce(): Promise<MeasureConfig | null> {
   return configRequested;
 }
 
+/** Set by the first {@link scrollIfMeasuring} call, so later calls do nothing. */
 let scrollRequested = false;
 
 /**
@@ -282,6 +296,7 @@ export async function runStageScript(): Promise<number> {
   return ms;
 }
 
+/** Set by the first {@link stageIfMeasuring} call, so later calls do nothing. */
 let stageRequested = false;
 
 /**

@@ -1,3 +1,8 @@
+/**
+ * Tests of the operation log panel and the notices: entries and steps as rows, links from
+ * notices to entries, hidden characters shown as code points, the startup notices, and
+ * which rows render again.
+ */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { OpLogEntry, OpLogEntry_Serialize } from "../../ipc/bindings";

@@ -9,8 +9,9 @@
  * branch has (said only while the branch is to go). Those numbers are what is confirmed: the
  * core refuses, deleting nothing, when the worktree changed since. A locked worktree is
  * refused in words, with nothing to press. Cancel has the focus when it opens; the danger
- * button is never the default (no Enter presses it). Once the removal succeeds, a tab that
- * shows the worktree is closed. Paths and names are shown as text only.
+ * button is never the default (Enter presses it only when it has the focus), and it has no
+ * arming delay. Once the removal succeeds, a tab that shows the worktree is closed. Paths
+ * and names are shown as text only.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { commands, type WorktreeLook_Serialize as WorktreeLook } from "../../ipc/bindings";
@@ -23,12 +24,17 @@ import { oneLine } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
 import { closeTabOf, lockedText, worktreeAt } from "./worktrees";
 
+/** The removal dialog's props. */
 type Props = {
+  /** The repository. */
   bench: Workbench;
+  /** The worktree's path, as the core listed it. */
   path: string;
+  /** Which side it was asked from: the worktree's `Remove worktree…` or the branch's `Delete NAME`. */
   from: "Worktree" | "Branch";
   /** From the branch's side: the branch `Delete NAME` was chosen on, the only one it may delete. */
   branch?: string;
+  /** Closes the dialog: on Cancel or Escape, after the removal ran, or when the worktree is no longer listed or cannot be looked at. */
   onClose: () => void;
 };
 
@@ -57,6 +63,7 @@ export function submodulesLine(n: number): string {
   return n === 1 ? "1 submodule checked out in it is deleted with it." : `${n} submodules checked out in it are deleted with it.`;
 }
 
+/** `1 file` or `N files`. */
 const files = (n: number) => (n === 1 ? "1 file" : `${n} files`);
 
 /** The danger button's words. */
@@ -66,6 +73,12 @@ export function removeButton(from: "Worktree" | "Branch", changed: number, delet
   return deleteBranch ? "Remove worktree and branch" : "Remove worktree";
 }
 
+/**
+ * The removal dialog for the worktree at `path`. It reads `worktree_look` once and sends
+ * one write, `worktree_remove`, through the write gate (`write`), with the look it showed,
+ * so the core can refuse when the worktree changed since. Paths and names go through
+ * `oneLine`.
+ */
 export function RemoveWorktreeDialog({ bench, path, from, branch: asked, onClose }: Props) {
   // The worktree as listed when the dialog opened: what it is about.
   const [worktree] = useState(() => worktreeAt(bench.refs(), path));

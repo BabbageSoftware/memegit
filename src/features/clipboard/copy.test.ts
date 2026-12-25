@@ -1,3 +1,7 @@
+/**
+ * Tests of `copyText`: the text reaches the clipboard (a stand-in, never the real one), and a
+ * refusal is one notice.
+ */
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 const notice = vi.hoisted(() => ({ notifyError: vi.fn(), notifyInfo: vi.fn() }));

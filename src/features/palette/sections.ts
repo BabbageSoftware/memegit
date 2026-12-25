@@ -20,10 +20,19 @@ import type { RefTarget } from "../refs/target";
 import type { CommitSearch } from "./commitSearch";
 import { rankItems, type Ranges } from "./match";
 
+/** The most rows one section of step one shows. */
 export const PER_SECTION = 8;
+/** The most rows step one shows in all, and step two's limit. */
 export const IN_ALL = 50;
 
+/** What every row has: a `key` unique in the list, the `text` shown (through `oneLine`), and the matched `ranges` of that text. */
 type Base = { key: string; text: string; ranges: Ranges };
+/**
+ * One palette row. `action`: an action or picker of the action list; `ref`: a reference,
+ * with why its default (Switch) is disabled; `file`: a changed file and its side; `tab`: an
+ * open tab; `recent`: an entry of the recent list by index; `commit`: a commit the core's
+ * search found.
+ */
 export type Row = Base &
   (
     | { type: "action"; entry: PaletteEntry }
@@ -36,8 +45,10 @@ export type Row = Base &
     | { type: "run"; action: Action }
   );
 
+/** One group of rows under a `heading`; `id` names the kind, and step two shows its rows under `refs`. */
 export type Section = { id: "actions" | "refs" | "files" | "repos" | "commits"; heading: string; rows: Row[] };
 
+/** A searchable entry: its `key`, the `text` matched and shown, and the `value` a row is made from. */
 type Item<T> = { key: string; text: string; value: T };
 
 /**
@@ -45,6 +56,7 @@ type Item<T> = { key: string; text: string; value: T };
  * files), otherwise its keys and texts (`contentId`), which are all the ranking depends on.
  */
 type ListId = object | string;
+/** One kept ranking: what it is of (`list`, `query`, `limit`) and the items in order with their ranges. */
 type Ranking = { list: ListId; query: string; limit: number; order: { item: Item<unknown>; ranges: Ranges }[] };
 /** Per kind of list (`slot`), its last ranking. */
 const lastRanking = new Map<string, Ranking>();
@@ -81,7 +93,9 @@ function ranked<T>(
 // The searchable lists, built once per references read and per status read (the same
 // objects are kept until the next read), so a keystroke only runs the matcher.
 const refLists = new WeakMap<Refs_Serialize, Item<RefTarget>[]>();
+/** The configured remotes as items, per references read. */
 const remoteLists = new WeakMap<Refs_Serialize, Item<RefTarget>[]>();
+/** The changed files as items, per status read. */
 const fileLists = new WeakMap<Status, Item<{ side: "Unstaged" | "Staged"; path: string }>[]>();
 
 /**
@@ -125,6 +139,7 @@ function remoteItems(refs: Refs_Serialize | null): Item<RefTarget>[] {
   return list;
 }
 
+/** The changed files of `status`, staged then unstaged, as items with the path shown through `oneLine`; built once per status read. */
 function fileItems(status: Status | null) {
   if (!status) return [];
   let list = fileLists.get(status);
@@ -143,6 +158,11 @@ function fileItems(status: Status | null) {
 /** What Enter on a reference row does: run the menu's Switch, open its menu, or reveal it. */
 export type RefDefault = { kind: "run"; action: Action } | { kind: "menu" } | { kind: "reveal"; oid: string };
 
+/**
+ * Enter's choice for `target`: a tag is revealed in the graph; a stash or the current
+ * branch opens its menu; any other reference runs its menu's Switch when the menu has one,
+ * else opens the menu.
+ */
 export function refDefault(ws: WorkspaceContext, target: RefTarget, busy: string | null): RefDefault {
   if (target.kind === "Tag") return { kind: "reveal", oid: target.oid };
   if (target.kind === "Stash" || (target.kind === "Local" && target.isHead)) return { kind: "menu" };

@@ -25,7 +25,9 @@ import { notifyError, notifyInfo, type NoticeAction } from "../oplog/Notice";
 import type { Workbench } from "../refs/actions";
 import { KIND_WORD, flowOf, missingBranch } from "./flow";
 
+/** The prefix of a local branch's full reference name. */
 const HEADS = "refs/heads/";
+/** A local branch's name without `refs/heads/`; any other name as it is. */
 const shortName = (full: string) => (full.startsWith(HEADS) ? full.slice(HEADS.length) : full);
 
 /** What a step does, as the finish dialog lists it: `Merge release/1.4.0 into main`. */
@@ -57,6 +59,9 @@ function send(repoId: RepoId, step: FinishStep, message: string, opId: string): 
  * core's words: the settings name a branch that does not exist; an operation is stopped;
  * files have unresolved conflicts with no operation (as after a stash pop); tracked files
  * have changes. Untracked files go along. Null when none of these, or not known yet.
+ * The missing branch's name is put in as Git has it: the finish dialog shows the sentence
+ * through `visibleText`; a menu or the palette shows it as a disabled entry's reason, as it
+ * is.
  */
 export function finishBlocked(refs: Refs_Serialize | null, status: Status | null): string | null {
   const missing = missingBranch(flowOf(refs));
@@ -146,6 +151,7 @@ export function finishRunning(repoId: RepoId): boolean {
 
 /** Per repository, the branch whose finish dialog was asked for and not yet opened. */
 const pending = new Map<RepoId, string>();
+/** Per repository, the workspace's taker of finish requests while it is shown (`onFinishRequest`). */
 const takers = new Map<RepoId, (branch: string) => void>();
 
 /**

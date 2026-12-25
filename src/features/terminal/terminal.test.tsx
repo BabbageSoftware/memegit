@@ -1,3 +1,9 @@
+/**
+ * Tests of the terminal's sessions (`sessions.ts`) through the panel, with a mocked core
+ * and a stand-in screen: a session starts on first show only, closing a tab with a live
+ * shell asks first, exit and failed starts, input order, resizes joined, and
+ * acknowledgements batched, also while the panel is hidden.
+ */
 import { headOidFromRefs } from "../../test/headOid";
 import { useEffect } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";

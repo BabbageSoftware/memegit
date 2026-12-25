@@ -13,6 +13,7 @@ import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import type { RefTarget } from "../refs/target";
 
+/** A worktree as a reference target: what the sidebar's worktree rows and their menus act on. */
 export type WorktreeTarget = Extract<RefTarget, { kind: "Worktree" }>;
 
 /** The reference target of worktree `w`. */

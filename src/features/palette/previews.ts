@@ -8,8 +8,11 @@ import { useSyncExternalStore } from "react";
 import { commands, type CoreError, type PreviewKey } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 
+/** The templates by write variant; null until a read has succeeded. */
 let templates: ReadonlyMap<PreviewKey, string> | null = null;
+/** A `preview_templates` request is on its way, so a second is not sent. */
 let asking = false;
+/** The renders following `usePreviews`, told when the templates arrive. */
 const listeners = new Set<() => void>();
 
 /** Asks for the templates unless they are held or on their way; a failure is reported. */

@@ -1,5 +1,5 @@
 /**
- * The operation log (§7.6), as the timeline of the active repository: its steps newest
+ * The operation log, as the timeline of the active repository: its steps newest
  * first, each with its title, time, duration and state, opening to show its commands;
  * the commands of no step (helper reads, a clone, the login-shell lookup) as plain rows
  * among them (see `timeline.ts`). With no repository open, only those plain rows. The
@@ -60,6 +60,7 @@ function add<T>(set: ReadonlySet<T>, key: T): ReadonlySet<T> {
   return set.has(key) ? set : new Set([...set, key]);
 }
 
+/** The operation log panel for repository `repoId`'s timeline; `null` with no repository open (plain rows only). */
 export function OpLogPanel({ repoId }: { repoId: RepoId | null }) {
   // `null` until the kept entries are read.
   const [entries, setEntries] = useState<OpLogEntry[] | null>(null);
