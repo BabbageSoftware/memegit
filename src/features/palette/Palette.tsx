@@ -59,6 +59,17 @@ function PaletteDialog() {
   usePreviews();
   // Re-rendered when the held steps change, so Undo names what Cmd+Z would undo now.
   useSyncExternalStore(subscribeSteps, () => (ws ? stepsOf(ws.bench.repoId) : null));
+  // Re-rendered on each references read, so a branch deleted or added elsewhere while
+  // open is gone from, or shown in, the rows (no request: the workspace reads them).
+  const [, setRefsRead] = useState(0);
+  useEffect(() => {
+    if (!ws) return;
+    const watch = ws.bench.watch(() => {
+      setRefsRead((n) => n + 1);
+      return true;
+    });
+    return watch.stop;
+  }, [ws]);
   const [query, setQuery] = useState("");
   const [step, setStep] = useState<(Step & { back: string }) | null>(null);
   const [active, setActive] = useState(0);

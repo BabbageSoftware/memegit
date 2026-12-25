@@ -868,6 +868,54 @@ test("the palette closes when the active workspace changes", async () => {
   expect(screen.queryByRole("combobox")).toBeNull();
 });
 
+test("a palette opened while the tab's workspace is checking stays open when its context arrives (B61)", async () => {
+  const app = makeApp();
+  const { rerender } = render(<Harness app={app} ws={null} />);
+  await settle();
+  pressK();
+  expect(combobox()).toBeTruthy();
+  rerender(<Harness app={app} ws={workspace()} />);
+  await settle();
+  expect(screen.getByRole("combobox")).toBeTruthy();
+  // The rows are the workspace's now.
+  type("feat");
+  expect(labels()).toContain("feat");
+  // Another tab's workspace arriving closes it.
+  closePalette();
+  rerender(<Harness app={app} ws={null} />);
+  await settle();
+  pressK();
+  const beta = makeApp({ activeId: 2 });
+  rerender(<Harness app={beta} ws={workspace({ bench: { ...bench, repoId: 2 }, name: "beta" })} />);
+  await settle();
+  expect(screen.queryByRole("combobox")).toBeNull();
+});
+
+test("rows follow references read while the palette is open: a branch deleted elsewhere is no longer offered (B60)", async () => {
+  const stills: ((r: Refs_Serialize) => boolean)[] = [];
+  const watching: Workbench = {
+    ...bench,
+    watch: (still) => {
+      stills.push(still);
+      return { signal: new AbortController().signal, stop: () => stills.splice(stills.indexOf(still), 1) };
+    },
+  };
+  render(<Harness app={makeApp()} ws={workspace({ bench: watching })} />);
+  await settle();
+  pressK();
+  type("feat");
+  expect(labels()).toContain("feat");
+  // Deleted in a terminal: the next references read no longer has it.
+  act(() => {
+    refsNow = { ...REFS, locals: REFS.locals.filter((b) => b.name !== "feat") };
+    for (const still of [...stills]) still(refsNow);
+  });
+  expect(labels()).not.toContain("feat");
+  closePalette();
+  await settle();
+  expect(stills).toHaveLength(0);
+});
+
 test("repository text in rows is shown with its marks", async () => {
   refsNow = { ...REFS, locals: [...REFS.locals, { name: "evil\u202Eabc", oid: oid("9"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false, worktree: null }] };
   render(<Harness app={makeApp()} ws={workspace()} />);
