@@ -3,8 +3,9 @@
  * not in the editor's chunk: before that code is in, or when it cannot be loaded, the bar
  * still shows the switch, disabled, and says why (`ConflictEditor.tsx`).
  *
- * Disabled, with `reason` as its title, when the side-by-side view cannot be offered;
- * with no `onPick`, both choices are disabled and it only shows why.
+ * `side`: whether `Side by side` is the view shown. The `Side by side` choice is disabled,
+ * with `reason` as its title, when that view cannot be offered (`reason` not null); with
+ * no `onPick`, both choices are disabled and it only shows why.
  */
 export function ViewSwitch({ side = false, reason, onPick }: { side?: boolean; reason: string | null; onPick?: (view: "text" | "side") => void }) {
   const option = (which: "text" | "side", name: string) => (

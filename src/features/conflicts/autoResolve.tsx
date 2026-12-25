@@ -5,7 +5,8 @@
  * - The run (`conflict_auto_resolve`), through the write gate: at once when an operation
  *   the app ran stops with conflicts and the setting `Resolve conflicts automatically` is
  *   on (`afterStop`), or when the person presses `Resolve automatically` in the conflict
- *   banner (shown while no run has been made at this stop). Files with unsaved edits in
+ *   banner (shown while no run has been made at this stop and no file resolved
+ *   automatically is listed). Files with unsaved edits in
  *   the conflict editor, or saved from it and not resolved, are not sent: an automatic
  *   resolution is never written over them. Files that failed are told once; the files
  *   left, and why, are listed under the banner.
@@ -24,9 +25,11 @@
  *
  * Accepting goes through the core's `conflict_auto_accept`, which accepts a file only while
  * it holds exactly what was written, and refuses the others in words. Every write goes
- * through the write gate; nothing is accepted without a press. After each of these writes,
- * focus lands on a visible control, never on the page. Names from the file reach the screen
- * only through `oneLine`.
+ * through the write gate; nothing is accepted without a press. After each press here, when
+ * focus fell to the page, it is moved to a visible control if one of those `keepFocus`
+ * looks for is there. Names from the file reach the sentences here through `oneLine`; the
+ * labels of the writes on one file (`Accepting …`, `Putting the conflict back in …`) carry
+ * the path as it is, and the write gate shows them so (busy notice, disabled reasons).
  */
 import { useEffect, useSyncExternalStore } from "react";
 import {
@@ -56,6 +59,7 @@ import { conflictLabels, type SideLabels } from "./labels";
 
 /** The labels of the writes, as the write gate shows them. */
 const RESOLVING = "Resolving conflicts automatically";
+/** The label of `Accept all`'s write; its button is busy while this label runs. */
 const ACCEPTING_ALL = "Accepting the files resolved automatically";
 /** The start of the core's refusal when no operation is stopped (a stash applied with conflicts). */
 const NOTHING_STOPPED = "Conflicts are resolved automatically only while";
@@ -66,21 +70,26 @@ const NOTHING_STOPPED = "Conflicts are resolved automatically only while";
  * an operation seen to end or give way to another, has a new number.
  */
 type Ran = { stop: number; op: number; resolved: number; left: { path: string; why: string }[] };
+/** The last run of each repository, kept until a later run replaces it. */
 const ran = new Map<RepoId, Ran>();
 /** Repositories whose list of files resolved could not be read (cleared by the next good read). */
 const unread = new Set<RepoId>();
+/** The components following `ran` and `unread` (`useStore`). */
 const listeners = new Set<() => void>();
 
+/** Tells the followers that `ran`, `unread` or the list changed. */
 function changed() {
   for (const l of [...listeners]) l();
 }
 
+/** Keeps `next` as `repoId`'s last run (null drops it) and tells the followers. */
 function setRan(repoId: RepoId, next: Ran | null) {
   if (next === null) ran.delete(repoId);
   else ran.set(repoId, next);
   changed();
 }
 
+/** `read` of this module's state, re-rendering on each change of it. */
 function useStore<T>(read: () => T): T {
   return useSyncExternalStore((cb) => {
     listeners.add(cb);
@@ -356,7 +365,8 @@ function putBack(repoId: RepoId, path: string): Promise<void> {
 /**
  * After one of these writes: when the control pressed is gone (focus fell to the page),
  * focus lands on the banner's first enabled button, else the operation's `Continue` when
- * enabled, else the first conflicted file's row: always a control that shows its focus.
+ * enabled, else the first conflicted file's row, a control that shows its focus. With none
+ * of them in the page, focus stays where it fell.
  */
 function keepFocus(): void {
   setTimeout(() => {
@@ -375,13 +385,15 @@ function andKeepFocus(act: () => Promise<void>): () => void {
   return () => void act().then(keepFocus, keepFocus);
 }
 
+/** The classes every button of the banner's and the editor's part share. */
 const BUTTON =
   "rounded border px-2.5 py-0.5 text-xs font-medium disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent aria-disabled:opacity-60";
 
 /**
  * A button like the working changes' row buttons: disabled while another write runs, saying
  * which; while its own write runs it is busy (`aria-busy`, `aria-disabled`) and stays
- * focusable, so focus stays where the press left it.
+ * focusable, so focus stays where the press left it. `running`: the label of the write
+ * running now; `mine`: the label of the button's own write; `title`: its tip when idle.
  */
 function GateButton({ label, running, mine, title, className, onPress }: { label: string; running: string | null; mine: string; title: string; className: string; onPress: () => void }) {
   const own = running === mine;
@@ -403,6 +415,10 @@ function GateButton({ label, running, mine, title, className, onPress }: { label
 /** At most this many files are listed as left; the rest are counted. */
 const MOST_LEFT = 20;
 
+/**
+ * `repoId`: the repository; `status`: its status as last read, whose conflicted files the
+ * part counts and lists; `op`: the operation stopped (not read by the part).
+ */
 type BannerProps = { repoId: RepoId; status: Status; op: OpKind };
 
 /** The banner's part: the count, `Accept all`, and `Resolve automatically` while no run was made at this stop. */
@@ -549,6 +565,7 @@ export function checkLine(name: string): string {
   return `Both sides changed parts of ${oneLine(name)} that sit side by side. Check that they still fit together.`;
 }
 
+/** `repoId` and `path`: the file in the editor; `op`: the operation in progress, which names the sides, null for none. */
 type PanelProps = { repoId: RepoId; path: string; op: OpKind | null };
 
 /** The conflict editor's part for a file resolved automatically: what was kept, what to check, `Accept`, `Put the conflict back`. */

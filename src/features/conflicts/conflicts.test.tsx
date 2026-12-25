@@ -1,3 +1,7 @@
+// The conflict banner, the finish step and the conflict editor with the core mocked: the
+// side names, the banner's sentences and buttons, Continue, Skip and Abort with their
+// confirmations, saving and marking resolved, taking a side, drafts and saved edits across
+// stops, and a file that changes on disk under the editor.
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
 import { beforeAll, afterEach, beforeEach, expect, test, vi } from "vitest";

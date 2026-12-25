@@ -15,7 +15,8 @@
  *   again, so the sides are read again then too; and after every index change
  *   (`indexChanges`), which can change the sides and leave the file's text as it was, they
  *   are read again when they are next shown (at once, if they are shown). The choice of view is kept for the
- *   session (`conflictView.ts`); the view is not offered when neither side can be shown.
+ *   session (`conflictView.ts`); the view is not offered when both sides are in the index
+ *   and neither can be shown as text.
  */
 import { useEffect, useRef, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
@@ -27,14 +28,23 @@ import type { Block } from "./blocks";
 import { conflictView, setConflictView } from "./conflictView";
 import { ViewSwitch } from "./ViewSwitch";
 
+/** What `ConflictEditor.tsx` gives its workbench. */
 type Props = {
+  /** The repository the file is in. */
   repoId: RepoId;
+  /** The conflicted file, repo-relative; also the text editor's accessible name. */
   path: string;
+  /** The words for the two sides (`labels.ts`). */
   labels: { ours: string; theirs: string };
+  /** Receives the text editor's handle, which the conflict editor saves through. */
   handle: Ref<TextHandle>;
+  /** The text to start from: the file, or a restored draft. */
   initial: string;
+  /** The file's text on disk; the editor's text is unsaved while it differs. */
   base: string;
+  /** Told after each edit whether the text differs from `base`. */
   onDirty: (dirty: boolean) => void;
+  /** Told the text as edited when the text editor goes away. */
   onUnmount: (text: string) => void;
   /** The place in the conflict editor's bar for the count, the arrows and the switch. */
   bar: HTMLElement | null;
@@ -46,13 +56,21 @@ type Props = {
 
 /** The sides, as read for the index as it was after `at` changes. */
 type Sides = { k: "idle" } | { at: number } & ({ k: "loading" } | { k: "ready"; sides: ConflictSides } | { k: "failed"; reason: string });
+/** The block last chosen in a pane or by the cursor (`from`: where), `seq` changing on each choice. */
 type Chosen = { index: number; from: string; seq: number };
 
+/** The classes of the arrow buttons in the bar. */
 const BUTTON = "rounded border border-border px-2 py-px hover:bg-raised disabled:opacity-50 disabled:hover:bg-transparent";
 
 /** How long after the last edit the panes' marks are worked out again. */
 const RELOCATE_MS = 150;
 
+/**
+ * The text editor of the file, its part of the conflict editor's bar (the count, the
+ * arrows, the view switch), and, side by side, the two sides' panes read with
+ * `conflict_sides`. It writes nothing itself: its edits reach the file through the
+ * conflict editor's Save.
+ */
 export function ConflictWorkbench({ repoId, path, labels, handle, initial, base, onDirty, onUnmount, bar, onLeft, indexChanges }: Props) {
   const editor = useRef<TextHandle | null>(null);
   const [blocks, setBlocks] = useState<readonly Block[] | null>(null);

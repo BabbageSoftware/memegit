@@ -1,3 +1,7 @@
+// Automatic conflict resolution with the core mocked: the run after a stop and from the
+// banner's button, through the write gate; the list of files resolved and its reads; the
+// banner's line, `Accept all` and its question; the editor's part with `Accept` and `Put
+// the conflict back`; the words of files left and not accepted; and where focus lands.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 

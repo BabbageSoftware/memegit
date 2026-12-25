@@ -3,7 +3,8 @@
  * settings name (`merge.tool`, read by the core when the editor opens and again after
  * every run; no button when none is set). The core runs `git mergetool` on that one file
  * and holds the repository's write gate until the tool closes, so the bar shows `Waiting
- * for TOOL…` with `Stop` (which ends the tool, `op_cancel`) and every other write waits.
+ * for TOOL…` with `Stop` (which ends the tool, `op_cancel`) and every other write is
+ * refused (its control disabled) until then.
  * With unsaved edits it asks first, since the tool writes the file. When the tool closes
  * the status and the file are read again (the write gate's refresh, and the editor's
  * re-read on the change); the note says what came of it, or, when the tool resolved the
@@ -20,7 +21,9 @@ import { notifyError, notifyInfo } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { conflictLabels } from "./labels";
 
+/** What the conflict editor gives its merge tool button. */
 type Props = {
+  /** The repository the file is in. */
   repoId: RepoId;
   /** The conflicted file, repo-relative. */
   path: string;
@@ -32,6 +35,7 @@ type Props = {
   ask: (options: { title: string; body: string; action: string }) => Promise<boolean>;
   /** What came of the run, for the editor's note. */
   onNote: (note: string) => void;
+  /** The classes of the editor's bar buttons, so this one looks like them. */
   className: string;
 };
 
@@ -50,6 +54,12 @@ export const toolSides = (op: OpKind | null) => {
   return `In the tool, LOCAL is “${labels.ours}” and REMOTE is “${labels.theirs}”.`;
 };
 
+/**
+ * `Open in TOOL`, once `merge_tool_name` has named a tool (nothing while it names none);
+ * while its own run holds the write gate, `Waiting for TOOL…` and `Stop`. Disabled while
+ * another write runs, saying which. Names from the settings and the path go through
+ * `oneLine` before they are shown.
+ */
 export function MergeToolButton({ repoId, path, op, edited, ask, onNote, className }: Props) {
   const [tool, setTool] = useState<string | null>(null);
   const running = useRunningWrite(repoId);
