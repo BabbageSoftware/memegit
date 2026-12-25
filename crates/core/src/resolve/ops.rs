@@ -61,17 +61,31 @@ pub struct AutoFile {
 pub enum AutoOutcome {
     /// Written; still conflicted in the index until accepted. `check`: the parents where
     /// both sides changed members side by side (the person checks they fit together).
-    Resolved { kept: Vec<Kept>, check: Vec<String> },
+    Resolved {
+        /// What was kept, and from which side.
+        kept: Vec<Kept>,
+        /// The parents to check (see the variant's comment); empty when none.
+        check: Vec<String>,
+    },
     /// Left exactly as Git wrote it; `reason` says why: the first rule that failed, or why the
     /// file was not merged, among them its name, kind, size, text, attributes or working
     /// bytes, or a reason that leaves every later file too (a conflicted `.gitattributes`, a
     /// Git older than 2.43, the run's time limit).
-    Left { reason: LeftReason },
+    Left {
+        /// The first rule that failed, or why the file was not tried.
+        reason: LeftReason,
+    },
     /// Not tried.
-    NotTried { why: NotTried },
+    NotTried {
+        /// Why it was not tried.
+        why: NotTried,
+    },
     /// Something failed (the index, the disk, a Git command): left as it was. `message`
     /// says what, in the app's words.
-    Failed { message: String },
+    Failed {
+        /// What failed, in the app's words.
+        message: String,
+    },
 }
 
 /// Why a conflicted file was not tried.

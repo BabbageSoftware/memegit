@@ -1,5 +1,9 @@
 //! memegit-core: all Git logic. No Tauri dependency.
 
+// Every item has a comment, unit tests aside (`not(test)` leaves out the `#[cfg(test)]` code a
+// test build compiles); the clippy half is checked only when clippy runs.
+#![cfg_attr(not(test), deny(missing_docs, clippy::missing_docs_in_private_items))]
+
 pub mod error;
 pub mod github;
 pub mod graph;
