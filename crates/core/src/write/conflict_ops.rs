@@ -66,12 +66,20 @@ fn confirm_drop(question: &str) -> CoreError {
 }
 
 /// Runs `amend` ([`rebase_interactive::amend_refused_message`]) in `turn`. Refused by a hook
-/// (exit code 1) the error says [`rebase_interactive::MESSAGE_REFUSED`]; any other failure
-/// (an `index.lock` in the way, a refused prompt, a signing failure Git exits 128 for) is
-/// told as what it is.
+/// (exit code 1) the error says [`rebase_interactive::MESSAGE_REFUSED`]; Git's own failure
+/// (exit code 128: a signing failure, an `index.lock` in the way) says
+/// [`rebase_interactive::AMEND_FAILED`], Git's words in the detail (B184); any other (a
+/// refused prompt, Git not starting) is told as what it is.
 async fn amend_again(turn: &WriteTurn<'_>, amend: GitCmd) -> Result<()> {
     let args = amend.args.clone();
-    let out = turn.run(amend).await?;
+    let out = match turn.run(amend).await {
+        Ok(out) => out,
+        Err(mut e) if e.kind == ErrorKind::GitFailed => {
+            e.message = rebase_interactive::AMEND_FAILED.into();
+            return Err(e);
+        }
+        Err(e) => return Err(e),
+    };
     if out.code == 0 {
         return Ok(());
     }

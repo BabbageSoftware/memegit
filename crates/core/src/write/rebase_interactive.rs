@@ -796,6 +796,10 @@ pub const STOPPED: &str = "Git stopped the rebase. It is still in progress: cont
 /// Shown when Continue at a stop where a hook or signing refused a typed message could
 /// not commit it again.
 pub const MESSAGE_REFUSED: &str = "Git could not commit the message you typed: a hook or signing refused it. The rebase is still in progress: continue to try again, or abort it.";
+/// Shown when Continue at a stop where a hook or signing refused a typed message could
+/// not commit it again for another reason than a hook (Git exits 128: signing failed, or
+/// something stopped Git); Git's words go in the detail.
+pub const AMEND_FAILED: &str = "Git could not commit the message you typed. The rebase is still in progress: continue to try again, or abort it.";
 /// Shown when a run the app steers fails and no rebase is in progress.
 pub const FAILED: &str = "Git could not carry out the rebase.";
 
