@@ -49,7 +49,7 @@ Publishing a repository is left as it is: its push already brings the remote's b
 - When an add leaves the repository with exactly one remote, the core records that remote as the
   active remote (the same setting `Set as active` writes), in the same write turn as the add, for
   every route that adds a remote (the dialog, fork, publish). So adding a second remote later
-  never moves the active mark by itself. Undoing the add leaves no active setting behind.
+  never moves the active mark by itself. Undoing the add leaves no active setting behind; once the fetch has brought the remote's branches the add can no longer be undone (the existing rule), and `Remove remote…` takes the remote and its active setting away.
 - When the fetch of goal 2 ends well and that remote is still the repository's only remote, each
   local branch that has no upstream setting at all (neither `branch.<b>.remote` nor
   `branch.<b>.merge`) and whose name is, byte for byte, the name of one of that remote's branches
