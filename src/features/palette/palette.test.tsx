@@ -1799,6 +1799,25 @@ test("moving the active row works out no row again: no action list or reference'
   expect(reads()).toBeGreaterThan(0);
 });
 
+test("a reference row says the write gate's reason in the words of the action rows", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  type("feat");
+  expect(optionNamed("feat")!.getAttribute("aria-disabled")).toBe("false");
+  act(() => {
+    runWrite(1, "Pushing alpha", () => new Promise<void>((r) => (release = r)));
+  });
+  expect(optionNamed("feat")!.getAttribute("aria-disabled")).toBe("true");
+  expect(optionNamed("feat")!.getAttribute("title")).toBe("Wait for “Pushing alpha” to finish");
+  await act(async () => {
+    release!();
+    release = null;
+  });
+  await settle();
+  expect(optionNamed("feat")!.getAttribute("aria-disabled")).toBe("false");
+});
+
 test("a write that starts while the palette is open disables its rows at once, with no key pressed (UI-4)", async () => {
   render(<Harness app={makeApp()} ws={workspace()} />);
   await settle();

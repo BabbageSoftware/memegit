@@ -8,6 +8,7 @@
 import { checkout, cherryPick, headName, reset, revert, short, type CommitTarget, type Workbench } from "../refs/actions";
 import { DETACHED, detached, HOLDS_MERGE } from "../rebase/open";
 import { oneLine } from "../oplog/text";
+import { isUnborn } from "../status/head";
 import type { ForecastKind } from "../../ipc/bindings";
 import { commitOpen } from "../github/githubActions";
 import type { Action, CommitPicker, Entry, GhostAsk } from "./types";
@@ -25,7 +26,7 @@ export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: 
   // In titles, shown as repository text.
   const branch = headName(refs?.head);
   const shown = oneLine(branch);
-  const unborn = refs !== null && "Unborn" in refs.head && refs.head.Unborn !== undefined;
+  const unborn = isUnborn(refs?.head);
   const id = short(commit.oid);
   const merge = commit.isMerge ? MERGE_COMMIT : null;
   const noHead = unborn ? NO_HEAD : null;
@@ -126,7 +127,7 @@ export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: 
 export function commitPickers(bench: Workbench, busy: string | null): CommitPicker[] {
   const refs = bench.refs();
   const head = refs?.head;
-  const unborn = head !== undefined && "Unborn" in head && head.Unborn !== undefined;
+  const unborn = isUnborn(head);
   if (unborn) return [];
   const branch = headName(head);
   return [

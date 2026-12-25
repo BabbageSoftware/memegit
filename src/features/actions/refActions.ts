@@ -26,6 +26,7 @@ import { commands } from "../../ipc/bindings";
 import { fullName, type RefTarget } from "../refs/target";
 import { checkedOutAt, goneText, HERE, lockedText, mainBranchText, openWorktree, SHOWN_HERE, worktreeAt, type WorktreeTarget } from "../worktrees/worktrees";
 import { oneLine } from "../oplog/text";
+import { isUnborn } from "../status/head";
 import { MAX_PRIORITY, priorityOf, setPriority } from "../priority/priority";
 import { mergePreview } from "../settings/fastForward";
 import { finishAction } from "../flow/flowActions";
@@ -46,7 +47,7 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
   const refs = bench.refs();
   const head = refs?.head;
   const current = headName(head);
-  const unborn = head !== undefined && "Unborn" in head && head.Unborn !== undefined;
+  const unborn = isUnborn(head);
   const w = (item: Item): Action => ({ kind: "run", disabled: busy, ...item });
 
   if (target.kind === "RemoteRepo") {
@@ -409,7 +410,7 @@ export function refPickers(ws: WorkspaceContext, busy: string | null): RefPicker
   const bench = ws.bench;
   const head = bench.refs()?.head;
   const current = headName(head);
-  const unborn = head !== undefined && "Unborn" in head && head.Unborn !== undefined;
+  const unborn = isUnborn(head);
   const isCurrent = (t: RefTarget) => t.kind === "Local" && (t.isHead || t.name === current);
   const branchLike = (t: RefTarget) => (t.kind === "Local" && !isCurrent(t)) || t.kind === "Remote" || t.kind === "Tag";
 

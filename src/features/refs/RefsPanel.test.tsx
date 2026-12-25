@@ -314,6 +314,18 @@ describe("the filter", () => {
     expect(screen.getByText("v1.0")).toBeTruthy();
   });
 
+  test("an unborn branch's line is kept by its name, and dropped when the text is not in it", async () => {
+    commands.refsList.mockResolvedValue({ ...refs, head: { Unborn: "trunk" }, locals: [] });
+    render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);
+    const local = () => screen.getByRole("group", { name: /Local/ });
+    await screen.findByRole("group", { name: /Local/ });
+    expect(within(local()).getByText("trunk")).toBeTruthy();
+    type("RUN");
+    expect(within(local()).getByText("trunk")).toBeTruthy();
+    type("zzz");
+    expect(within(local()).queryByText("trunk")).toBeNull();
+  });
+
   test("Escape in the field empties it", async () => {
     render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);
     await screen.findByText("feat/x");

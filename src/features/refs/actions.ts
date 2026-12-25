@@ -17,6 +17,7 @@ import { askCover } from "../confirm/cover";
 import type { CoverRequest } from "../steps/store";
 import { gatedWrite } from "../layout/gatedWrite";
 import { oneLine } from "../oplog/text";
+import { isUnborn } from "../status/head";
 import type { WriteResult } from "../layout/writeGate";
 import { idsOf, type Run } from "../graph/run";
 import type { RebasePreset } from "../rebase/plan";
@@ -98,7 +99,7 @@ export const short = (oid: string) => oid.slice(0, 7);
 export function headName(head: HeadState | null | undefined): string {
   if (!head) return "HEAD";
   if ("Branch" in head && head.Branch !== undefined) return head.Branch;
-  if ("Unborn" in head && head.Unborn !== undefined) return head.Unborn;
+  if (isUnborn(head)) return head.Unborn;
   return "HEAD";
 }
 

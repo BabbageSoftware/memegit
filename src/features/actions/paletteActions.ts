@@ -12,6 +12,7 @@ import { publishAction } from "../github/githubActions";
 import { openCreatePull, pullEntry } from "../pulls/entry";
 import { runningWrite } from "../layout/writeGate";
 import { remoteOps } from "../remotes/ops";
+import { isUnborn } from "../status/head";
 import { stepsOf } from "../steps/store";
 import { closeTabAction, notificationsAction, tabBarActions, viewActions } from "./appActions";
 import { commitMenuEntries, commitPickers } from "./commitActions";
@@ -29,8 +30,10 @@ import {
   stageAllAction,
   toolbarActions,
   unstageAllAction,
+  writeCancelling,
 } from "./repoActions";
-import { busyTitle, type Action, type PaletteEntry } from "./types";
+import { busyTitle } from "./busyTitle";
+import type { Action, PaletteEntry } from "./types";
 import { undoAction } from "./undoAction";
 
 export function paletteActions(app: AppContext | null, ws: WorkspaceContext | null): PaletteEntry[] {
@@ -43,12 +46,12 @@ export function paletteActions(app: AppContext | null, ws: WorkspaceContext | nu
   const refs = bench.refs();
   const status = ws.status();
   const head = refs?.head;
-  const unborn = head !== undefined && "Unborn" in head && head.Unborn !== undefined;
+  const unborn = isUnborn(head);
   const [fetch, pull, push, newBranch, stash] = toolbarActions(bench, refs, ws.name, busy);
 
   const write = runningWrite(repoId);
   const remote = write ? remoteOps().find((o) => o.opId === write.opId && o.ended === null) : undefined;
-  const cancel = write ? [cancelAction(write.label, write.cancelling || (remote?.cancelling ?? false), ws.cancelRunning)] : [];
+  const cancel = write ? [cancelAction(write.label, writeCancelling(write, remote), ws.cancelRunning)] : [];
 
   const selected = ws.selected();
   const run = ws.run?.() ?? null;

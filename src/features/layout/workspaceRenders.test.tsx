@@ -13,6 +13,8 @@ vi.mock("../actions/appActions", async (importOriginal) => {
 
 import { commands, emit, resetBindings } from "../../test/bindings";
 import { backAction } from "../actions/appActions";
+import { workspaceContext } from "../actions/context";
+import { paletteActions } from "../actions/paletteActions";
 import { cancelOp, fetchRepo, remoteOps, resetOpsForTests } from "../remotes/ops";
 import { Workspace } from "./Workspace";
 
@@ -66,4 +68,24 @@ test("progress of a fetch with the same cancel state does not render the workspa
   await fetching;
   await settle();
   expect(cancel()).toBeNull();
+});
+
+test("the palette's Cancel of a fetch says Cancelling… when the fetch's own Cancel is asked, as the band does", async () => {
+  let fail: (e: unknown) => void = () => {};
+  commands.fetchAll.mockReturnValue(new Promise((_, reject) => (fail = reject)));
+  render(<Workspace repoId={3} onError={() => {}} />);
+  await settle();
+  const fetching = fetchRepo(3, "memegit");
+  await settle();
+  const opId = remoteOps()[0].opId;
+  const cancel = () => paletteActions(null, workspaceContext()).find((e) => e.id === "write.cancel");
+  expect([cancel()?.label, cancel()?.disabled]).toEqual(["Cancel Fetching memegit", null]);
+  commands.opCancel.mockResolvedValue(null);
+  act(() => cancelOp(opId));
+  await settle();
+  expect([cancel()?.label, cancel()?.disabled]).toEqual(["Cancel Fetching memegit", "Cancelling…"]);
+  await act(async () => fail({ kind: "Cancelled", message: "The Git command was cancelled.", detail: null }));
+  await fetching;
+  await settle();
+  expect(cancel()).toBeUndefined();
 });

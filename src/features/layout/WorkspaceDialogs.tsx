@@ -11,6 +11,7 @@ import type { CommitTarget, DialogRequest, Workbench } from "../refs/actions";
 import { BranchDialog } from "../refs/BranchDialog";
 import type { RefTarget } from "../refs/RefMenu";
 import { StashDialog } from "../remotes/Toolbar";
+import { unbornBranch } from "../status/head";
 import { lazyDialog } from "./lazyDialog";
 
 // Each in its own chunk, loaded in the background after the first frame (`lazyDialog.tsx`).
@@ -88,7 +89,7 @@ function dialogStays(d: DialogRequest, r: Refs_Serialize): boolean {
     // A push or an upstream whose branch is gone: its dialog goes. A remote branch to delete
     // that is gone or has moved since it was asked about: its dialog goes.
     case "Push": {
-      const unbornHead = "Unborn" in r.head && r.head.Unborn !== undefined ? r.head.Unborn : null;
+      const unbornHead = unbornBranch(r.head);
       return d.local === unbornHead || r.locals.some((b) => b.name === d.local);
     }
     case "SetUpstream":

@@ -871,6 +871,25 @@ test("the running band shows a write's label on one line, its Cancel named the s
   await result;
 });
 
+test("the palette's Cancel of a local write says Cancelling… once the band's Cancel is pressed", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByText("feat/x");
+  let rejectCommit!: (e: unknown) => void;
+  commands.commit.mockReturnValue(new Promise((_, reject) => (rejectCommit = reject)));
+  commands.opCancel.mockResolvedValue(null);
+  act(() => {
+    void gatedWrite(5, "Committing", (opId) => commands.commit(5, "message", false, opId));
+  });
+  const cancel = () => paletteActions(null, workspaceContext()).find((e) => e.id === "write.cancel");
+  expect([cancel()?.label, cancel()?.disabled]).toEqual(["Cancel Committing", null]);
+  const band = screen.getByText(/Committing…/).closest("[role=status]") as HTMLElement;
+  fireEvent.click(within(band.parentElement!).getByRole("button", { name: "Cancel Committing" }));
+  expect([cancel()?.label, cancel()?.disabled]).toEqual(["Cancel Committing", "Cancelling…"]);
+  await act(async () => rejectCommit({ kind: "Cancelled", message: "The Git command was cancelled.", detail: null }));
+  await act(async () => {});
+  expect(cancel()).toBeUndefined();
+});
+
 test("a branch dragged from the list onto the working row opens the drop menu, runs nothing, and goes with the branch", async () => {
   vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
   vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});

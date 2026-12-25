@@ -56,7 +56,7 @@ import { onScrollMeasured, runDiffScript } from "../../measure/measure";
 import { backAction, backOffered } from "../actions/appActions";
 import { useProvideWorkspace, type WorkspaceContext } from "../actions/context";
 import { switchOnDoubleClick } from "../actions/refActions";
-import { cancelAction } from "../actions/repoActions";
+import { cancelAction, writeCancelling } from "../actions/repoActions";
 import { askChanges, dropChanges, dropShowAsks } from "../changes/requests";
 import { currentStatus } from "../changes/statusStore";
 import { ChangesPanel } from "../changes/ChangesPanel";
@@ -259,7 +259,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   // A fetch, pull or push is also in the progress toast; Cancel there and here is one.
   const remote = useRepoOpCancel(repoId);
   const tracked = write !== null && remote?.opId === write.opId ? remote : null;
-  const cancelling = (write?.cancelling ?? false) || (tracked?.cancelling ?? false);
+  const cancelling = write !== null && writeCancelling(write, tracked);
   function cancelRunning() {
     if (tracked) cancelOp(tracked.opId);
     else if (write) cancelWrite(repoId, onError, write.opId);
