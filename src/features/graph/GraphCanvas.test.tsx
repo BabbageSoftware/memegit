@@ -2517,6 +2517,68 @@ describe("dragging from the graph", () => {
     expect(rings()).toHaveLength(0);
     fireEvent.pointerUp(scroller(), { clientX: 400, clientY: at(3), pointerId: 1 });
   });
+
+  describe("the drop acts on the target marked (B118 fix round)", () => {
+    const FAR = 5000;
+    const LABELS: RefLabel[] = [
+      { name: "HEAD", kind: "Head" },
+      { name: "feature", kind: "Local" },
+      { name: "main", kind: "Local" },
+      { name: "v1", kind: "Tag" },
+    ];
+    const local = (name: string, oid: string, isHead = false) => ({ name, oid, upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: isHead, worktree: null });
+    async function wide() {
+      stopTarget();
+      const bench = {
+        repoId: 3,
+        refs: () => ({ ...refsOf("main"), locals: [local("feature", row(FAR + 3).oid), local("main", row(3).oid, true)] }),
+        watch: () => ({ signal: new AbortController().signal, stop() {} }),
+        openDialog() {},
+      };
+      stopTarget = setDropTarget(3, { bench, row: () => workingRow, drop: dropped });
+      await showWide(bench.refs);
+    }
+
+    test("a release over a pill that was never marked drops nothing", async () => {
+      await wide();
+      const [, feature, , tag] = pillsOn(3);
+      press(tag.x + 2, at(3), 10);
+      fireEvent.pointerMove(scroller(), { clientX: 400, clientY: at(3), pointerId: 1, buttons: 1 });
+      await frame();
+      expect(currentDrag()?.over).toBeNull();
+      // Released over feature's pill with no move there first: it was never marked.
+      fireEvent.pointerUp(scroller(), { clientX: feature.x + 4, clientY: at(3), pointerId: 1 });
+      expect(dropped).not.toHaveBeenCalled();
+    });
+
+    test("rows arriving under a still pointer after a wheel scroll mark the pill there; a release then drops on it", async () => {
+      await wide();
+      const [, feature, , tag] = pillsOn(3);
+      // The far page is held until the test lets it go.
+      let release!: () => void;
+      const base = commands.graphRows.getMockImplementation()!;
+      commands.graphRows.mockImplementation((id: number, start: number, end: number) =>
+        start >= FAR - PAGE_SIZE && start < FAR + PAGE_SIZE ? new Promise((r) => (release = () => r(base(id, start, end)))) : base(id, start, end),
+      );
+      core.rowAt = (i) => (i === 3 || i === FAR + 3 ? { ...row(i), refs: LABELS } : row(i));
+      press(tag.x + 2, at(3), 10);
+      fireEvent.pointerMove(scroller(), { clientX: feature.x + 4, clientY: at(3), pointerId: 1, buttons: 1 });
+      await frame();
+      expect(currentDrag()?.over).toEqual(branchAt("feature"));
+      // A wheel scroll onto rows not loaded yet: nothing is under the pointer, so nothing is marked.
+      scroller().scrollTop = FAR * ROW_HEIGHT;
+      fireEvent.scroll(scroller());
+      await frame();
+      expect(currentDrag()?.over).toBeNull();
+      // The rows arrive and are drawn: the pill under the still pointer is marked.
+      await act(async () => release());
+      await frame();
+      await frame();
+      expect(currentDrag()?.over).toEqual(branchAt("feature"));
+      fireEvent.pointerUp(scroller(), { clientX: feature.x + 4, clientY: at(3), pointerId: 1 });
+      expect(dropped).toHaveBeenCalledWith(expect.objectContaining({ kind: "Ref" }), branchAt("feature"), feature.x + 4, at(3));
+    });
+  });
 });
 
 test("with a target, the frame rings that branch's pill on that row only; with none, no ring", () => {

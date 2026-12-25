@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -801,6 +801,33 @@ describe("the list as a place to drop", () => {
       expect(marked(/^main/)).toBe(false);
       expect(lit(box(/^main/))).toBe(true);
       fireEvent.pointerUp(nav(), { clientX: 50, clientY: lineY(4), pointerId: 1 });
+    });
+
+    test("no inert check per move; something turning inert mid-drag clears the mark at once and takes no drop (B243)", async () => {
+      await show();
+      const dropped = vi.fn();
+      const bench = { repoId: 2, refs: () => refs, watch: () => ({ signal: new AbortController().signal, stop() {} }), openDialog() {} };
+      const unset = setDropTarget(2, { bench, row: () => null, drop: dropped });
+      const closest = vi.spyOn(Element.prototype, "closest");
+      const inertAsks = () => closest.mock.calls.filter(([selector]) => selector === "[inert]").length;
+      fireEvent.pointerDown(screen.getByRole("button", { name: "v1.0" }), { button: 0, clientX: 50, clientY: lineY(6), pointerId: 1 });
+      move(lineY(6) + 10);
+      const started = inertAsks();
+      for (let i = 0; i < 10; i++) move(lineY(i % 2 === 0 ? 1 : 2) + (i % 3));
+      expect(inertAsks() - started).toBeLessThanOrEqual(1);
+      expect(currentDrag()?.over).toEqual(branch("main", true));
+      move(lineY(1));
+      expect(marked(/^feat\/x/)).toBe(true);
+      // A dialog opens over the window mid-drag: the list turns inert, under a still pointer.
+      const cover = nav().parentElement!;
+      cover.setAttribute("inert", "");
+      await act(async () => {});
+      expect(currentDrag()?.over).toBeNull();
+      expect(marked(/^feat\/x/)).toBe(false);
+      fireEvent.pointerUp(nav(), { clientX: 50, clientY: lineY(1), pointerId: 1 });
+      expect(dropped).not.toHaveBeenCalled();
+      cover.removeAttribute("inert");
+      unset();
     });
 
     test("the current branch's line dragged onto another branch's line marks it; onto itself, nothing", async () => {
@@ -1664,6 +1691,34 @@ describe("folders", () => {
       move(lineY(3));
       expect(currentDrag()?.over).toEqual({ kind: "Branch", name: "features/search", current: true });
       fireEvent.pointerUp(nav(), { clientX: 50, clientY: lineY(3), pointerId: 1 });
+    });
+
+    test("opened by the keyboard under a still pointer: the mark moves to the line now under it at once (B118)", async () => {
+      await show();
+      fireEvent.click(folder("features"));
+      fireEvent.pointerDown(screen.getByRole("button", { name: "v1.0" }), { button: 0, clientX: 50, clientY: lineY(7), pointerId: 1 });
+      move(lineY(7) + 10);
+      move(lineY(2));
+      expect(currentDrag()?.over).toEqual({ kind: "Branch", name: "hotfix-1", current: false });
+      // No move after the key: line 2 is now login.
+      fireEvent.keyDown(folder("features"), { key: "ArrowRight" });
+      expect(currentDrag()?.over).toEqual({ kind: "Branch", name: "features/login", current: false });
+      expect(screen.getByRole("button", { name: "login" }).closest("div.absolute")!.classList.contains(MARK)).toBe(true);
+      expect(screen.getByRole("button", { name: "hotfix-1" }).closest("div.absolute")!.classList.contains(MARK)).toBe(false);
+      fireEvent.pointerUp(nav(), { clientX: 50, clientY: lineY(2), pointerId: 1 });
+    });
+
+    test("a wheel scroll under a still pointer: the mark moves to the line now under it at once (B118, B139)", async () => {
+      await show();
+      fireEvent.pointerDown(screen.getByRole("button", { name: "v1.0" }), { button: 0, clientX: 50, clientY: lineY(9), pointerId: 1 });
+      move(lineY(9) + 10);
+      // 0 Local, 1 features, 2 login, 3 search, 4 hotfix-1, 5 main.
+      move(lineY(4));
+      expect(currentDrag()?.over).toEqual({ kind: "Branch", name: "hotfix-1", current: false });
+      nav().scrollTop = 26;
+      fireEvent.scroll(nav());
+      expect(currentDrag()?.over).toEqual({ kind: "Branch", name: "main", current: false });
+      fireEvent.pointerUp(nav(), { clientX: 50, clientY: lineY(4), pointerId: 1 });
     });
   });
 });

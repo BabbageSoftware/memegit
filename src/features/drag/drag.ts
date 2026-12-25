@@ -22,10 +22,15 @@
  * target whose pair has no actions is not one either. Over the working row or the
  * current branch's name, the ghost of the pair's first action that is not disabled
  * shows; over anything else it is cleared. Dropped on a target, the workspace is handed
- * what was dragged and where, and opens the drop menu, which keeps the ghost; a drop
+ * what was dragged and where (only when the target at the release point is the one marked),
+ * and opens the drop menu, which keeps the ghost; a drop
  * never runs anything. Ended anywhere else, by `pointercancel`, Escape, the window losing
  * focus, a right-click (its own menu opens; the drag's never does) or a move with no button
  * down (its release was lost), the drag does nothing and the ghost is cleared.
+ *
+ * When the names move under a still pointer (a wheel scroll, a fold opened from the keyboard),
+ * the surfaces are asked again at the pointer's last position (`redoDropTarget`), so the mark
+ * is never stale; nothing of this runs per pointer move.
  *
  * A references read during a drag (`dragRefsRead`, which the workspace calls) decides again
  * whether the working row and the target under the pointer take the drop; a dragged
@@ -90,6 +95,26 @@ export type DropTarget = {
  */
 export type DropSurface = { hit: (x: number, y: number) => DropAt | null };
 
+/**
+ * During a drag, whether each element asked of is inside an inert part of the window, as
+ * first asked: so a move costs no `closest("[inert]")`. Forgotten when anything in the
+ * window turns inert or live again (watched only while a drag is under way), and before the
+ * drop's own last ask. Null when no drag is under way: asked afresh each time.
+ */
+let inertSeen: Map<Element, boolean> | null = null;
+let inertWatch: MutationObserver | null = null;
+
+/** Whether `el` is inside an inert part of the window (under an open diff or a dialog): what every surface checks. */
+export function inertNow(el: Element): boolean {
+  if (inertSeen === null) return el.closest("[inert]") !== null;
+  let inert = inertSeen.get(el);
+  if (inert === undefined) {
+    inert = el.closest("[inert]") !== null;
+    inertSeen.set(el, inert);
+  }
+  return inert;
+}
+
 const targets = new Map<RepoId, DropTarget>();
 const surfaces = new Map<RepoId, DropSurface[]>();
 
@@ -133,7 +158,7 @@ export function addDropSurface(repoId: RepoId, surface: DropSurface): () => void
 export function dropAt(repoId: RepoId, x: number, y: number): DropAt | null {
   const row = targets.get(repoId)?.row();
   const box = row?.getBoundingClientRect();
-  if (box !== undefined && x >= box.left && x < box.right && y >= box.top && y < box.bottom && row!.closest("[inert]") === null) return WORKING;
+  if (box !== undefined && x >= box.left && x < box.right && y >= box.top && y < box.bottom && !inertNow(row!)) return WORKING;
   for (const surface of surfaces.get(repoId) ?? []) {
     const at = surface.hit(x, y);
     if (at !== null) return at;
@@ -300,7 +325,14 @@ export function watchPress(repoId: RepoId, e: PointerEvent, capture: Element, so
   window.addEventListener("keydown", key, true);
   window.addEventListener("blur", blur);
   window.addEventListener("contextmenu", context, true);
+  // A wheel scroll during a drag (a scroll event does not bubble: caught on its way down)
+  // moves the names under a still pointer: the target is asked again.
+  const scrolled = () => {
+    if (p.started !== null) redoDropTarget(p.repoId);
+  };
+  window.addEventListener("scroll", scrolled, true);
   p.stop = () => {
+    window.removeEventListener("scroll", scrolled, true);
     window.removeEventListener("mousedown", mouse, true);
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
@@ -325,12 +357,30 @@ function moved(p: Press, e: PointerEvent) {
   const at = d === null ? null : dropAt(p.repoId, e.clientX, e.clientY);
   placeChip();
   if (d === null) return;
+  retarget(p, d, at);
+}
+
+/** The surfaces answered `at` for the drag `d` of press `p`: its target follows when that changed. */
+function retarget(p: Press, d: Drag, at: DropAt | null) {
   if (same(at, p.at)) return;
   p.at = at;
   const over = at !== null && offers(p.repoId, p.source, at) ? at : null;
   if (same(over, d.over)) return;
   setDrag({ ...d, over });
   if (ghostly(over) !== ghostly(d.over)) showGhost(p.repoId, ghostly(over) ? (firstEnabled(p) ?? null) : null);
+}
+
+/**
+ * Asks the surfaces of `repoId` again what is at the pointer's last position, during a drag
+ * there: the names under a still pointer moved (a fold opened from the keyboard, a wheel
+ * scroll), so the mark follows at once, not at the next move. Nothing when no drag is under
+ * way there; never called per pointer move.
+ */
+export function redoDropTarget(repoId: RepoId): void {
+  const p = press;
+  const d = drag;
+  if (p === null || p.repoId !== repoId || p.started === null || d === null) return;
+  retarget(p, d, dropAt(repoId, pointer.x, pointer.y));
 }
 
 function start(p: Press) {
@@ -343,6 +393,16 @@ function start(p: Press) {
   p.started = { userSelect: body.userSelect, webkitUserSelect: body.getPropertyValue("-webkit-user-select") };
   body.userSelect = "none";
   body.setProperty("-webkit-user-select", "none");
+  inertSeen = new Map();
+  if (typeof MutationObserver !== "undefined") {
+    // Something turned inert or live (a dialog opened, a diff closed): asked again, and the
+    // target under the still pointer with it.
+    inertWatch = new MutationObserver(() => {
+      inertSeen?.clear();
+      redoDropTarget(p.repoId);
+    });
+    inertWatch.observe(document.body, { attributes: true, attributeFilter: ["inert"], subtree: true });
+  }
   const target = targets.get(p.repoId);
   setDrag({
     repoId: p.repoId,
@@ -376,6 +436,10 @@ function end(how: "up" | "cancel" | "held", x = 0, y = 0) {
   } catch {
     // Released already.
   }
+  inertWatch?.disconnect();
+  inertWatch = null;
+  // The drop's own ask sees the window as it is now.
+  inertSeen = null;
   const body = document.body.style;
   body.userSelect = p.started.userSelect;
   body.setProperty("-webkit-user-select", p.started.webkitUserSelect);
@@ -384,8 +448,10 @@ function end(how: "up" | "cancel" | "held", x = 0, y = 0) {
   if (how === "held") swallowAfterRelease(p.pointerId);
   else swallowNextClick();
   const target = targets.get(p.repoId);
-  // Asked again where it was released: a wheel may have moved the names under a still pointer.
-  const at = how === "up" && d !== null && target ? dropAt(p.repoId, x, y) : null;
+  // Asked again where it was released, and taken only when it is the target marked: a drop
+  // acts on what the person sees marked, never on a name that moved under the pointer unmarked.
+  const asked = how === "up" && d !== null && target ? dropAt(p.repoId, x, y) : null;
+  const at = asked !== null && d !== null && same(asked, d.over) ? asked : null;
   if (at !== null && offers(p.repoId, p.source, at)) {
     // The drop menu takes the ghost over (its first item has the focus); another branch has none.
     if (!ghostly(at)) showGhost(p.repoId, null);

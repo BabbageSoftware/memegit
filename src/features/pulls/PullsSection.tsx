@@ -16,7 +16,7 @@
  * dialog only: never in a notification, a log call or a spoken live region.
  */
 import { lazy, Suspense, type ReactNode } from "react";
-import { commands, type MergeMethod, type PrFilter, type PullItem_Serialize as PullItem, type PullState, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
+import { commands, type MergeMethod, type PrFilter, type PullItem_Serialize as PullItem, type PullState, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { copyText } from "../clipboard/copy";
 import { ChevronDownIcon, PullBlockedIcon, PullReadyIcon, PullWaitingIcon } from "../icons/icons";
@@ -26,8 +26,6 @@ import { Menu, MENU_TOGGLE, type MenuItem } from "../menu/Menu";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
-import { hostOf } from "../remotes/host";
-import { pullsRemote } from "../remotes/upstream";
 import { chooseFilter, heldList, refreshList, type ListShown } from "./listStore";
 
 // Loaded when first opened, as the other dialogs the panel opens: not part of the first paint.
@@ -60,19 +58,8 @@ export function pullKept(item: PullItem, text: string): boolean {
   return [numberOf(item.number), item.title, item.author ?? ""].some((s) => s.toLowerCase().includes(want));
 }
 
-/**
- * The remote pull requests belong to, as the references say: the current branch's
- * upstream's remote (when it is a listed remote), else the active remote; as `NAME\nADDRESS`
- * when that address is on GitHub, else null. A change of it is a change of the list's home.
- */
-export function pullsHome(refs: Refs_Serialize | null): string | null {
-  if (refs === null) return null;
-  // The same rule as the chips' (`pullsKey`) and the create entry's.
-  const remote = pullsRemote(refs);
-  if (remote === null) return null;
-  const address = refs.remote_addresses?.find((a) => a.name === remote)?.address;
-  return hostOf(address).kind === "github" ? `${remote}\n${address}` : null;
-}
+// Where the section lives: kept beside the panel, so it can decide without this file loaded.
+export { pullsHome } from "../refs/pullsHome";
 
 const MARKS: Record<PullState, { Icon: (p: { className?: string }) => ReactNode; spoken: string; colour: string }> = {
   Ready: { Icon: PullReadyIcon, spoken: "ready", colour: "text-ok" },
