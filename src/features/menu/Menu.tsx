@@ -84,7 +84,9 @@ export function Menu({ label, x, y, items, onClose, onItemFocus }: Props) {
       if (!box.current?.contains(e.target as Node)) close.current();
     };
     document.addEventListener("pointerdown", outside, true);
-    document.addEventListener("scroll", moved, true);
+    // From the next frame: a scroll its opener made just before (a graph row scrolled into
+    // view, then its menu opened) is dispatched after this and must not close it.
+    const listenScroll = requestAnimationFrame(() => document.addEventListener("scroll", moved, true));
     document.addEventListener("wheel", moved, { capture: true, passive: true });
     window.addEventListener("blur", blur);
     const stopLayers = subscribeLayers(() => {
@@ -93,6 +95,7 @@ export function Menu({ label, x, y, items, onClose, onItemFocus }: Props) {
     return () => {
       stopLayers();
       document.removeEventListener("pointerdown", outside, true);
+      cancelAnimationFrame(listenScroll);
       document.removeEventListener("scroll", moved, true);
       document.removeEventListener("wheel", moved, true);
       window.removeEventListener("blur", blur);

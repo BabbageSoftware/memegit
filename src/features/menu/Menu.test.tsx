@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, test } from "vitest";
 import { Menu, type MenuItem } from "./Menu";
@@ -36,7 +36,7 @@ test("an item's label is shown on one line: a direction override becomes its cod
   expect(item.textContent).toBe("Pull feat[U+202E]evil");
 });
 
-test("scrolling or turning the wheel outside the menu closes it; inside, it stays (B117)", () => {
+test("scrolling or turning the wheel outside the menu closes it; inside, it stays (B117)", async () => {
   const items: MenuItem[] = [{ label: "Merge", onSelect: () => {} }];
   const { unmount } = render(
     <>
@@ -45,6 +45,7 @@ test("scrolling or turning the wheel outside the menu closes it; inside, it stay
     </>,
   );
   const menu = screen.getByRole("menu", { name: "Actions" });
+  await act(async () => new Promise((r) => requestAnimationFrame(() => r(null))));
   fireEvent.scroll(menu);
   fireEvent.wheel(menu);
   expect(screen.getByRole("menu")).toBeTruthy();
@@ -53,5 +54,21 @@ test("scrolling or turning the wheel outside the menu closes it; inside, it stay
   unmount();
   render(<Opened items={items} />);
   fireEvent.wheel(document.body);
+  expect(screen.queryByRole("menu")).toBeNull();
+});
+
+test("the scroll its opener made just before (a row scrolled into view) does not close the menu; a later scroll does (B117)", async () => {
+  render(
+    <>
+      <div data-testid="graph" />
+      <Opened items={[{ label: "Merge", onSelect: () => {} }]} />
+    </>,
+  );
+  const graph = screen.getByTestId("graph");
+  // The opener set the scroll position; its event arrives after the menu is mounted.
+  fireEvent.scroll(graph);
+  expect(screen.getByRole("menu")).toBeTruthy();
+  await act(async () => new Promise((r) => requestAnimationFrame(() => r(null))));
+  fireEvent.scroll(graph);
   expect(screen.queryByRole("menu")).toBeNull();
 });
