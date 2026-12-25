@@ -88,9 +88,12 @@ pub async fn settings_set_auto_fetch_seconds(
 /// view's system colour scheme matches it from the next launch's first paint on.
 #[tauri::command]
 pub async fn settings_set_theme(app: AppHandle, theme: Theme) -> Result<(), CoreError> {
-    off_main(app.clone(), move |state| state.set_theme(theme)).await?;
-    app.set_theme(native_theme(theme));
-    Ok(())
+    let window = app.clone();
+    // Applied in the order saved: two quick changes cannot cross.
+    off_main(app, move |state| {
+        state.set_theme_applied(theme, |theme| window.set_theme(native_theme(theme)))
+    })
+    .await
 }
 
 /// The window appearance for `theme`; `None` follows the system.

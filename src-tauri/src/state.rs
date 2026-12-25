@@ -217,6 +217,9 @@ pub struct AppState {
     settings_dir: Option<PathBuf>,
     /// Sentences for the next session answer, each said once. Lock order: taken alone.
     notices: Mutex<Vec<String>>,
+    /// Held across a theme's save and its application to the window, so themes reach
+    /// the window in the order they were saved. Lock order: taken first, before `session`.
+    theme_order: Mutex<()>,
     git: Result<GitLocation>,
     session: Mutex<Session>,
     /// Starts the file watcher for a newly opened tab; unset in tests, which watch nothing.
@@ -569,6 +572,7 @@ impl AppState {
             settings_dir: config_dir.clone(),
             config_dir,
             notices: Mutex::new(Vec::new()),
+            theme_order: Mutex::new(()),
             git,
             session: Mutex::new(Session {
                 saved: (settings.open_tabs.clone(), settings.active_tab),
@@ -1647,13 +1651,24 @@ impl AppState {
     /// Saves `theme` in the settings. Touches nothing else: in particular, tabs saved
     /// and not yet restored are still restored.
     pub fn set_theme(&self, theme: Theme) -> Result<()> {
-        let mut session = self.lock();
-        if session.settings.theme == theme {
-            return Ok(());
+        self.set_theme_applied(theme, |_| {})
+    }
+
+    /// [`AppState::set_theme`], then `apply` (the window's appearance) with the theme
+    /// saved, when it changed; the next theme is saved only after that, so the window
+    /// takes them in the order they were saved. `apply` runs with no session lock held.
+    pub fn set_theme_applied(&self, theme: Theme, apply: impl FnOnce(Theme)) -> Result<()> {
+        let _order = lock(&self.theme_order);
+        {
+            let mut session = self.lock();
+            if session.settings.theme == theme {
+                return Ok(());
+            }
+            let mut next = session.settings.clone();
+            next.theme = theme;
+            self.keep_settings(&mut session, next)?;
         }
-        let mut next = session.settings.clone();
-        next.theme = theme;
-        self.keep_settings(&mut session, next)?;
+        apply(theme);
         Ok(())
     }
 
@@ -2650,6 +2665,37 @@ pub(crate) mod tests {
         assert_eq!(saved.theme, Theme::Dark);
         assert_eq!(saved.open_tabs.len(), 1);
         assert_eq!(f.state().theme(), Theme::Dark);
+    }
+
+    /// B130: quick theme changes reach the window in the order they were saved, so the
+    /// window ends with the theme the settings hold.
+    #[test]
+    fn theme_changes_reach_the_window_in_the_order_they_are_saved() {
+        let f = Fixture::new();
+        let state = f.state();
+        let applied = Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            for theme in [Theme::Dark, Theme::Light] {
+                let (state, applied) = (&state, &applied);
+                s.spawn(move || {
+                    for _ in 0..40 {
+                        for t in [theme, Theme::System] {
+                            state
+                                .set_theme_applied(t, |t| {
+                                    // The window takes a moment, as the real one may.
+                                    std::thread::sleep(std::time::Duration::from_millis(1));
+                                    applied.lock().unwrap().push(t);
+                                })
+                                .unwrap();
+                        }
+                    }
+                });
+            }
+        });
+        let applied = applied.into_inner().unwrap();
+        // Each change applied follows the one before it: never the same twice running.
+        assert!(applied.windows(2).all(|w| w[0] != w[1]), "{applied:?}");
+        assert_eq!(applied.last(), Some(&state.theme()));
     }
 
     #[test]
