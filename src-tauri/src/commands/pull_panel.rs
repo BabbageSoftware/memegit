@@ -288,7 +288,20 @@ pub(crate) async fn checkout(
                 op.cancel_token(),
             )
             .await?;
-        return writer.branch_switch(&pr_branch(number)).await;
+        // Fetched, whatever the switch says: the person can switch to it later.
+        return writer
+            .branch_switch(&pr_branch(number))
+            .await
+            .map_err(|mut e| {
+                if e.kind != ErrorKind::Cancelled {
+                    e.message = format!(
+                        "{} {} was fetched, so you can switch to it later.",
+                        e.message.trim_end(),
+                        pr_branch(number)
+                    );
+                }
+                e
+            });
     }
     let listed = || with_targets(&state.repo(id)?, remote, |listed| listed(&item.head));
     if !listed()? {
@@ -1023,6 +1036,29 @@ mod tests {
             err.message,
             "pr/7 is checked out. Switch to another branch, then check out #7 again."
         );
+    }
+
+    /// B157: a fork's head fetched as `pr/N` whose switch is refused says it was fetched.
+    #[test]
+    fn a_forks_head_fetched_but_not_switched_to_says_so() {
+        let server = TestServer::start(vec![usual()]);
+        let repos = Repos::new();
+        let a = app(&repos, true, &server.base);
+        listed(&a, PrFilter::All);
+        // Something holds the index: the switch is refused, the fetch is not.
+        std::fs::write(repos.work.join(".git/index.lock"), "").unwrap();
+        let err = rt()
+            .block_on(checkout(&a.state, a.id, 7, OP, |_| {}))
+            .unwrap_err();
+        std::fs::remove_file(repos.work.join(".git/index.lock")).unwrap();
+        assert!(
+            err.message
+                .ends_with(" pr/7 was fetched, so you can switch to it later."),
+            "{}",
+            err.message
+        );
+        assert_eq!(repos.current(), "main");
+        assert_eq!(repos.at(&["rev-parse", "pr/7"]), repos.fork_head);
     }
 
     #[test]
