@@ -104,7 +104,7 @@ test("invalidate drops pages and refetches the visible range", async () => {
   expect(cache.get(3)?.oid).toBe("a3");
 });
 
-test("a reply from an older generation is dropped", async () => {
+test("a reply from an older generation is dropped; its page is asked for again at once, and after a second such reply only after the backoff", async () => {
   vi.useFakeTimers();
   try {
     const current = { generation: 4, tag: "old" };
@@ -114,18 +114,23 @@ test("a reply from an older generation is dropped", async () => {
     cache.setKnown(100_000);
     cache.setGeneration(5);
     cache.ensure(0, 30);
-    // The core answers from generation 4 (the request crossed the replacement).
-    const held = pending.splice(0);
-    held.forEach((p) => p.resolve());
+    const page0 = () => ranges(fetch).filter(([s]) => s === 0).length;
+    expect(page0()).toBe(1);
+    // The core answers from generation 4 (its progress came before the new graph was installed).
+    pending.splice(0).forEach((p) => p.resolve());
     await vi.advanceTimersByTimeAsync(0);
     expect(cache.get(3)).toBeUndefined();
     expect(cache.view(0, 30).row(3)).toBeUndefined();
-    // The page rests as a failed one does, then is asked for once more, with no `ensure`, and the owner redraws.
+    // Asked again at once, with no `ensure`.
+    expect(page0()).toBe(2);
+    // The second answer is old too: now the page waits out the backoff.
+    pending.splice(0).forEach((p) => p.resolve());
+    await vi.advanceTimersByTimeAsync(RETRY_MS - 1);
+    expect(page0()).toBe(2);
     current.generation = 5;
     current.tag = "new";
-    const asked = fetch.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(RETRY_MS);
-    expect(fetch.mock.calls.length).toBeGreaterThan(asked);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(page0()).toBe(3);
     pending.splice(0).forEach((p) => p.resolve());
     await vi.advanceTimersByTimeAsync(0);
     expect(cache.get(3)?.oid).toBe("new3");
@@ -144,9 +149,16 @@ test("a dropped reply from an older generation gives its slot to another page wa
   // Six pages wanted: four asked for, two waiting for a slot.
   cache.ensure(PAGE_SIZE, 5 * PAGE_SIZE);
   expect(fetch).toHaveBeenCalledTimes(MAX_IN_FLIGHT);
+  // Page 1 answered old: asked again at once; answered old again: it rests, and its slot goes
+  // to page 5, which was waiting.
   pending.shift()!.resolve();
   await new Promise((r) => setTimeout(r, 0));
   expect(fetch).toHaveBeenCalledTimes(MAX_IN_FLIGHT + 1);
+  expect(fetch).toHaveBeenLastCalledWith(1, PAGE_SIZE, 2 * PAGE_SIZE);
+  pending.pop()!.resolve();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(fetch).toHaveBeenCalledTimes(MAX_IN_FLIGHT + 2);
+  expect(fetch).toHaveBeenLastCalledWith(1, 5 * PAGE_SIZE, 6 * PAGE_SIZE);
   cache.dispose();
 });
 

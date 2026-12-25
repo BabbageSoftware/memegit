@@ -96,6 +96,8 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
   /** The previous generation's pages, while they may still be drawn. */
   let stale: Map<number, Page> | null = null;
   const inFlight = new Set<number>();
+  /** Pages asked for again at once in this epoch after an answer from an older graph. */
+  const askedAgain = new Set<number>();
   /** Pages that failed, until they may be asked for again. */
   const resting = new Map<number, ReturnType<typeof setTimeout>>();
   let generation = -1;
@@ -158,13 +160,16 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
         if (disposed) return;
         if (asked === epoch) inFlight.delete(page);
         // Rows of a replaced graph. A request sent before the cache moved held no slot of this
-        // epoch, and the move asked for its page again. One sent after (the core answered from a
-        // graph older than the one it said is in place) gives its slot to the other pages wanted,
-        // and its page rests as a failed one does: asked again after the backoff, and the owner
-        // redraws then, with no `ensure` needed (asked again at once, it could loop).
+        // epoch, and the move asked for its page again. One sent after: the core answered from a
+        // graph older than the one it said is in place (its progress came before the graph was
+        // installed). The page is asked for again at once, once per generation; dropped again,
+        // it rests as a failed one does, asked again after the backoff (the owner redraws then),
+        // so this never loops.
         if (reply.generation < generation) {
           if (asked === epoch) {
-            if (!resting.has(page)) rest(page);
+            if (askedAgain.has(page)) {
+              if (!resting.has(page)) rest(page);
+            } else askedAgain.add(page);
             pump();
           }
           return;
@@ -254,6 +259,7 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
   function restart() {
     epoch++;
     inFlight.clear();
+    askedAgain.clear();
     clearResting();
     reported = false;
   }
