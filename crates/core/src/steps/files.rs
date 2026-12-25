@@ -320,10 +320,21 @@ pub(crate) fn cover(
     let gix = repo.gix_for_read()?;
     let paths = match request {
         CoverRequest::Discard { paths } => discard_copy_set(repo, &gix, paths)?,
-        CoverRequest::ResetHard { oid } => match target_commit(&gix, oid) {
-            Some(target) => hard_reset_copy_set(repo, target)?,
-            None => Vec::new(),
-        },
+        CoverRequest::ResetHard { oid } => {
+            let tracked = changes(repo)?.tracked;
+            // The reset itself will be refused (Git would delete the folder's files):
+            // nothing to promise.
+            if folder_where_a_tracked_file_was_among(repo, tracked.clone())?.is_some() {
+                return Ok(Cover {
+                    undoable: false,
+                    reason: None,
+                });
+            }
+            match target_commit(&gix, oid) {
+                Some(target) => hard_reset_copy_set_from(repo, target, tracked)?,
+                None => Vec::new(),
+            }
+        }
         CoverRequest::References => Vec::new(),
     };
     let (bytes, found) = sizes(repo.workdir(), &paths);
@@ -1493,7 +1504,14 @@ fn same_kind(kind: SavedKind, mode: gix::object::tree::EntryKind) -> bool {
 /// not; a submodule is skipped. Reads the status the way the copy set does, so no filter
 /// program runs in-process; needs no undo record.
 pub(crate) fn folder_where_a_tracked_file_was(repo: &Repo) -> Result<Option<String>> {
-    let mut tracked = changes(repo)?.tracked;
+    folder_where_a_tracked_file_was_among(repo, changes(repo)?.tracked)
+}
+
+/// [`folder_where_a_tracked_file_was`], given the tracked paths the status lists.
+fn folder_where_a_tracked_file_was_among(
+    repo: &Repo,
+    mut tracked: BTreeSet<String>,
+) -> Result<Option<String>> {
     let gix = repo.gix_for_read()?;
     let index = gix
         .index_or_empty()
@@ -1882,8 +1900,16 @@ fn list_failed(message: &str, e: &dyn std::fmt::Display) -> CoreError {
 /// prefix of any `P` that is a file or symbolic link not in the index. Sorted.
 #[doc(hidden)]
 pub fn hard_reset_copy_set(repo: &Repo, target: ObjectId) -> Result<Vec<String>> {
+    hard_reset_copy_set_from(repo, target, changes(repo)?.tracked)
+}
+
+/// [`hard_reset_copy_set`], given the tracked paths the status lists.
+fn hard_reset_copy_set_from(
+    repo: &Repo,
+    target: ObjectId,
+    mut set: BTreeSet<String>,
+) -> Result<Vec<String>> {
     const FAILED: &str = "Could not list what a hard reset would overwrite.";
-    let mut set = changes(repo)?.tracked;
 
     let gix = repo.gix_for_read()?;
     let index = gix.index_or_empty().map_err(|e| list_failed(FAILED, &e))?;

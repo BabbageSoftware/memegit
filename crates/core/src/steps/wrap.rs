@@ -257,6 +257,8 @@ impl RepoWriter {
         // The flag is kept whatever the state (`Timeline::holds_gc` asks for an undoable
         // step); the log line says so only once the step can be undone.
         let logs_gc = holds_gc && undo == UndoState::CanBeUndone;
+        // A step filed as not undoable never uses its index copies.
+        let keeps_copies = !matches!(undo, UndoState::Cannot(_));
         let ended = match (before_record.in_progress, after.in_progress) {
             (Some(kind), None) => Some(kind),
             _ => None,
@@ -303,6 +305,9 @@ impl RepoWriter {
         };
         for gone in dropped {
             self.steps.store.remove_step(gone);
+        }
+        if !keeps_copies {
+            self.steps.store.remove_step(number);
         }
         if logs_gc {
             scope::with(scope, turn.log_line(GC_HELD, Some(0), "", false)).await;
