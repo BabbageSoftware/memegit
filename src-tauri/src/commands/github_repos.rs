@@ -585,10 +585,11 @@ fn noted<T>(
 }
 
 /// Runs `f` on a blocking thread: a store read or a request.
+/// The stop is not shown: the sentence alone, as before.
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(f)
+    super::off_thread("The command stopped unexpectedly.", move || Ok(f()))
         .await
-        .map_err(|_| refused("The command stopped unexpectedly."))
+        .map_err(|e| refused(e.message))
 }
 
 /// The sentence for `problem` as an error of its kind.
