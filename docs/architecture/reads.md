@@ -8,12 +8,18 @@ itself, what it caps, and what it keeps between calls.
 
 The module comment of `crates/core/src/read/mod.rs` sets the ground rules:
 
-- Reads are made in-process with `gix`. They never start a program the repository's configuration
-  names: diffs clear every filter driver and use no text conversion or diff program.
+- Reads are made in-process with `gix`. Inside memegit they never start a program the
+  repository's configuration names: diffs clear every filter driver and use no text conversion or
+  diff program, and the status of a repository that configures a filter driver is not read
+  in-process at all.
 - Two reads run `git` instead: `status::status` for a repository that configures a filter driver,
-  and `status::status_with_git`, the reference for the status tests and benchmark.
-- No read writes. The one Git child a read starts (`git status`) runs with
-  `GIT_OPTIONAL_LOCKS=0`, so it neither waits for nor blocks a write in progress.
+  and `status::status_with_git`, the reference for the status tests and benchmark. In the first,
+  the driver's program does run, as Git runs it, under Git's own trust rules.
+- No read changes the repository's data: the index, the references and the objects are never
+  written. The one Git child a read starts (`git status`) runs with `GIT_OPTIONAL_LOCKS=0`, so it
+  neither waits for nor blocks a write in progress. The one exception is the status read: once no
+  operation is in progress, it removes the app's own leftover interactive-rebase folder in the git
+  directory (`forget_leftover`, see "Status").
 
 Every read takes its own `gix` handle with `Repo::gix_for_read` and drops it when it ends
 (`crates/core/src/repo.rs`). The comment says why: the pack and index files a read maps are unmapped
@@ -74,10 +80,16 @@ It has two routes (`StatusRoute`), chosen on one handle that reads the configura
 
 - `InProcess` (`status_with_gix`) when no configuration scope names a filter driver
   (`filter.<name>.clean`, `smudge` or `process`). Untracked folders are collapsed, ignored files
-  left out, renames detected between HEAD and the index, to match `git status`. The search for
-  untracked files is split into up to `WALKERS` = 6 directory walks that run at once, each limited
-  by pathspec to its share of the tree (at most `MAX_PATTERNS` = 256 pathspecs in all), while
-  `STAT_THREADS` = 8 threads compare tracked files with the index. The index is never written.
+  left out, renames detected between HEAD and the index, to match `git status`. The index is never
+  written. The search for untracked files runs as directory walks at once, while `STAT_THREADS` = 8
+  threads compare tracked files with the index (`walk_groups`):
+  - The top-level folders are put in at most `WALKERS` = 6 groups of similar size (counted in
+    tracked files), each walked with literal pathspecs; the loose files of folders that were split
+    form one more group.
+  - A folder holding more than twice its share is split into its own entries, largest first.
+  - The pathspec lists hold at most `MAX_PATTERNS` = 256 entries in all, because every pathspec is
+    matched against every entry a walk visits. A top level with more entries is walked whole by
+    one walk, and a split that would pass the limit is not made.
 - `Git` when a filter driver is configured. Reading the working tree in-process would run the
   driver's program inside memegit, so `git status --porcelain=v2 -z` reads it instead, with the
   environment `git` children get (the login shell's, where tools such as `git-lfs` are found) and
@@ -86,8 +98,10 @@ It has two routes (`StatusRoute`), chosen on one handle that reads the configura
 An error's detail is redacted (`redacted`): it can hold Git's output or a filter's command, which
 may name an address with credentials.
 
-What it keeps: nothing between calls. When no operation is in progress it clears what a finished
-interactive rebase left behind (`rebase_interactive::forget_leftover`).
+What it keeps: nothing between calls. When no operation is in progress it calls
+`rebase_interactive::forget_leftover`, which removes the folder `<git dir>/memegit-rebase` if the
+writer remembered one left by an app killed during an interactive rebase. That removal is the one
+file change any read makes.
 
 How calls are shared: status is asked for after every change event, so calls for one repository
 overlap. `StatusRuns` (`SharedRuns<Status>` in `commands/read.rs`) lets at most one run at a time
@@ -144,7 +158,8 @@ commit's file list (`commits::details`) and a commit's file diff use it, so they
 
 - Exact renames (the same content under a new path) are always found.
 - Renames with edits are found at Git's default 50% similarity (`MIN_SIMILARITY_PERCENT`), regular
-  files only, a CR before a LF not counted in text. Content is compared in chunks that end at a
+  files only (a symbolic link is matched exactly, as Git does), a CR before a LF not counted in
+  text. Content is compared in chunks that end at a
   newline or after `CHUNK_BYTES` = 64 bytes, as Git does.
 - The similarity search runs only while the work stays small. Each blob compared must be at most
   `MAX_DIFF_BYTES` by its object header. A commit whose remaining candidates exceed
@@ -253,9 +268,18 @@ same `walk` as the branch counts, here bounded by `WALK_LIMIT` = 10,000 commits 
 edge of a shallow clone. Like those counts it trusts commit dates: in a history whose dates run
 backwards a count can be off.
 
-It is `Unknown` when the branch has no commit, when an operation is stopped half way, when the walk
-gave up, for a merge of two histories that share no commit, and for a merge that would move the
-branch to a tag not stored in its own place when fast-forward is allowed.
+It is `Unknown` in these cases:
+
+- the current branch has no commit;
+- a merge, rebase, cherry-pick or revert is stopped half way;
+- the walk gave up (past `WALK_LIMIT`, or at the edge of a shallow clone);
+- a merge of two histories that share no commit (Git refuses it);
+- a merge when `branch.<name>.mergeoptions` is set for the current branch, or when
+  `merge.verifySignatures` is true or cannot be read;
+- a merge that would move the branch to a tag not stored in its own place, when fast-forward is
+  allowed (Git makes a merge commit there);
+- a rebase whose branch has merges ahead and nothing behind, when `rebase.rebaseMerges` is set to
+  anything but a false value.
 
 A merge is forecast as the settings say it runs: the command passes `AppState::fast_forward()`, the
 one source for both the forecast and the merge, "so the preview and the result cannot disagree".
@@ -277,10 +301,15 @@ fixture.
 
 ## Rules a change must keep
 
-- A read never writes, never takes the write turn, and never starts a program the repository names.
-- Every read is bounded: by a cap here, or by where two histories diverge. A new read over history
-  needs a limit and a test that shows it.
+- A read writes no index, reference or object and takes no write turn. Its one file change is
+  the status read's `forget_leftover`.
+- Inside memegit, a read starts no program the repository names. The `git status` route is the one
+  place such a program runs, inside Git.
+- Every read over history is bounded: by a cap here, or, for the branch counts and the pull request
+  standing, by where the two histories diverge, which has no cap. The status reads the whole
+  working tree; only its `git status` route has a time limit. A new read over history needs a
+  limit and a test that shows it.
 - A cache is keyed by what it was computed from, and bounded in size. Today there is one: the
   renames of one commit.
-- A path from the interface is checked (`check_relative`, and for files `resolve_inside`) before
-  anything is read.
+- A path from the interface is checked with `check_relative` before anything is read (diffs,
+  conflict sides, file text); `file_text` also checks `resolve_inside`.

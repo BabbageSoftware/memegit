@@ -2,13 +2,13 @@
 
 The interface is the React 19 and TypeScript code in `src/`, built by Vite, styled with Tailwind 4,
 tested with Vitest. It runs in the window's webview and reaches the rest of the app only through the
-commands and events of `src/ipc/` (see [layers.md](layers.md)).
+commands, events and the terminal's channel of `src/ipc/bindings.ts` (see [layers.md](layers.md)).
 
 ## How `src/` is organised
 
 | Path | What |
 | --- | --- |
-| `main.tsx` | entry: one settings read, the theme, the previews, the background fetch and merge listeners, then `Root` |
+| `main.tsx` | entry: one settings read for the theme and the merge fast-forward and pull settings, the previews, the background fetch and merge listeners, then `Root` |
 | `Root.tsx` | marks the first frame and the first graph rows, then preloads the dialogs |
 | `App.tsx` | the startup check screens, the tab bar, the session as the core answers it, the active tab's workspace |
 | `ipc/` | the generated `bindings.ts`, `errors.ts` (`toCoreError`), `events.ts` (listen helpers by repository) |
@@ -16,6 +16,7 @@ commands and events of `src/ipc/` (see [layers.md](layers.md)).
 | `styles/theme.css` | the one stylesheet: theme variables, base rules |
 | `measure/` | what the measurement mode of the speed scripts reads from the page |
 | `test/` | shared stand-ins for tests |
+| `*.test.tsx` at the top | the tests of the top-level files: `App.test.tsx`, `App.renders.test.tsx`, `app.whole.test.tsx`, `main.test.tsx`, `Root.test.tsx` |
 
 A feature folder holds its components, its store if it has one, its pure helpers and their tests
 side by side. The folders are: `actions`, `changes`, `clipboard`, `commit`, `confirm`, `conflicts`,
@@ -95,30 +96,56 @@ the dialogs.
   `data-mg-above-layers` (the progress display, whose Cancel must stay reachable) is left alone.
 - Keys are handled at document level while a layer is open, so Escape and the Tab trap work even
   with focus fallen to the page.
-- When a layer closes, focus goes back to what had it.
+- When a layer closes, focus goes back to what had it when the layer opened, if that is still in
+  the page and not inert. A layer may forbid returning focus into a text field (the credential
+  prompt, closed without the person's answer).
 - A layer is armed `ARMING_MS` = 400 ms after it comes on top. Its danger action or Send does
   nothing before then, "so a key or click meant for something else never acts on it".
 
-`confirm/confirm.ts` is the one confirmation every destructive action asks for. Confirmations show
-one at a time in the order asked. One whose subject went is withdrawn and settles `false`. The same
-confirmation asked twice is not queued twice.
+`confirm/confirm.ts` is the one confirmation the destructive actions ask for: discard, hard reset,
+force delete of an unmerged branch, stash drop, force push. `confirm` resolves `true` only when the
+person chooses the action.
+
+- Confirmations show one at a time, in the order asked; the open one says how many are waiting.
+- One whose subject went (its panel closed, its repository went away, its file changed) is
+  withdrawn by aborting its `signal`: it leaves the queue, or closes if open, and settles `false`.
+  Once withdrawn it can no longer be answered, not even by a press already on its way.
+- The same confirmation (same title, body and action) asked again while it waits or is open is not
+  queued twice: the second settles `false` at once, and the first stands.
+- Nothing is shown unless a `<ConfirmDialog />` is mounted; the app mounts one.
 
 ### Menus
 
-`menu/Menu.tsx` is a context menu at a point, mounted when opened and unmounted when closed. Keys
-move between items; Escape, Tab, a press outside, a scroll, losing the window, or a modal layer
-coming up closes it. Items run what they were built with when the menu opened: the menu never
-rebuilds its subject from a newer list.
+`menu/Menu.tsx` is a context menu at a point, mounted when opened and unmounted when closed.
+
+- Focus moves to its first enabled item. Up and Down (wrapping), Home and End move between items,
+  and the pointer moving onto an enabled item gives it the focus. Enter or Space chooses one.
+- Escape, Tab, a press outside, scrolling or the wheel outside it, losing the window, or a modal
+  layer coming up closes it. Focus then returns to what had it, if that is still there.
+- A press on the button that toggles a menu (marked `MENU_TOGGLE`) is not a press outside its own
+  menu.
+- Items run what they were built with when the menu opened: the menu never rebuilds its subject
+  from a newer list.
 
 Every action is defined once (`actions/types.ts`, `Action`): the menus, the toolbar, the conflict
 banner, the tab bar, the running band and the palette all build from these definitions, "so their
 wording, availability, danger mark and what runs cannot disagree". An action may carry a `GhostAsk`:
 the forecast shown while it is about to be chosen (`ghost/ghostStore.ts`).
 
-`menu/contextGuard.ts` is the window's one guard on the right button. The webview's own menu never
-shows; a right-click gets the system's edit menu only in text entry and in the terminal.
-`selection/guard.ts` is the one guard on text selection: a selection may start only in text entry,
-an editor, the terminal, or text marked `select-text`.
+`menu/contextGuard.ts` is the window's one guard on the right button.
+
+- The webview's own menu (Reload, Inspect Element) never shows. A right-click gets the system's
+  edit menu only in text entry (`TEXT_ENTRY`) and in the terminal; everywhere else its
+  `contextmenu` is cancelled, whether or not a component opens a menu of its own there.
+- Outside text entry a secondary press, and a Control-press (which macOS turns into a right-click),
+  has its `mousedown` default cancelled, so it does not move the focus. A Control-click's `click`
+  and `dblclick` are stopped too, and so is the `dblclick` of a click series a secondary press
+  began, until the next plain primary press that starts a new series.
+
+`selection/guard.ts` is the one guard on text selection. One `selectstart` listener cancels every
+selection that does not start in text entry, a CodeMirror view (`.cm-editor`), the terminal
+(`.xterm`), or text marked `select-text`. Select All with no field focused starts on the page
+itself, so it is cancelled too.
 
 ### The palette
 
@@ -127,7 +154,9 @@ reference, changed file, repository and loaded commit from what the interface al
 person types.
 
 - It is mounted by the app, so it works with no repository open. It acts on the workspace shown when
-  it opened and closes when that changes (`palette/store.ts`).
+  it opened and closes when that workspace's context changes: another tab, the tab closed, the
+  repository gone (`palette/store.ts`). Opened before the active tab's workspace is shown, the
+  arrival of that workspace's context is no change: the palette then acts on it.
 - It shows at most `PER_SECTION` = 8 rows per section and `IN_ALL` = 50 in all
   (`palette/sections.ts`). A query longer than `MAX_QUERY` = 64 code points matches nothing
   (`palette/match.ts`).
@@ -145,8 +174,9 @@ branch's name (a local branch also onto a remote branch's, to push it there).
   stays as it is.
 - A press becomes a drag at 4 px of movement. Nothing listens for pointer movement before a press
   nor after it ends.
-- Over a target, the ghost of the first available action shows. A drop opens the drop menu; a drop
-  never runs anything by itself.
+- Over the working row or the current branch's name, the ghost of the pair's first action that is
+  not disabled shows; over anything else it is cleared. A drop on a target opens the drop menu; a
+  drop never runs anything by itself.
 
 ## Writing through the gate
 
@@ -161,17 +191,20 @@ write gate (`layout/writeGate.ts`):
   (`cancelWrite` sends `op_cancel`). Cancel is not a write and stays available.
 - A chain that must not be split (the steps of a git flow finish) takes one hold of the gate
   (`holdWrites`) for all its writes.
-- The gate lives outside React, keyed by repository, so it holds across a tab switch.
+- The gate lives outside React, keyed by repository, so it holds across a tab switch. It has no
+  path that forgets a repository: a closed repository's entry stays for the rest of the run, and
+  no later tab gets its `RepoId`.
 
-`layout/gatedWrite.ts` adds the reporting every caller needs, and is the one way the interface
-writes:
+`layout/gatedWrite.ts` adds the reporting callers need. It is the way the interface writes; the one
+caller of `runWrite` that reports by itself is the pull request create (`pulls/create.ts`):
 
 - Refused because another write runs: nothing is sent, and a notice says
   "… is still running. Try again when it has finished." The same write again (a fast double click)
   is refused with no notice.
 - Failed: the core's error is shown, unless the caller handles it. A cancellation is a result, not a
   failure, and is not shown.
-- In every case the status is read again afterwards.
+- In every case the status is read again afterwards, unless the caller passes `refresh: false`
+  and reads it itself (`ChangesPanel.tsx`, `UndoDialog.tsx`, `actions/repoActions.ts`).
 
 Menus reach it as `write(bench, label, call, handled)` in `refs/actions.ts`. Fetch, pull and push go
 through the same gate (`remotes/ops.ts`): a fetch holds the core's write queue for its whole run, so
@@ -218,29 +251,35 @@ gave the window the saved theme's appearance at launch, so that scheme is alread
 
 `npm test` runs Vitest. `vite.config.ts` splits the test files into two projects:
 
-- `node`: files listed in `nodeTests`, which touch no DOM and import nothing that does. "A file goes
-  here only when its whole import chain was read."
+- `node`: files listed in `nodeTests`, which touch no DOM and import nothing that does or that
+  branches on whether a `document` or `window` exists. "A file goes here only when its whole import
+  chain was read."
 - `dom`: every other test file, under jsdom.
 
 The shared stand-ins are in `src/test/`:
 
 - `bindings.ts` stands in for `src/ipc/bindings.ts` in tests that mount the whole app. Every command
-  the generated bindings declare is a `vi.fn`, read from the bindings file itself, so a new command
-  needs no edit here. `resetBindings()` gives each a quiet answer; `emit` sends an event to its
-  listeners.
-- `clock.ts` (`passArming`) moves the clock past a layer's arming delay.
+  the generated bindings declare is a `vi.fn`, its name read from the bindings file itself, so a new
+  command needs no edit here. `resetBindings()` gives each a quiet answer (an empty session, an
+  unborn repository, no status, no prompts); every event can be listened to, and `emit` sends one
+  to its listeners.
+- `clock.ts` (`passArming`) moves the clock past the arming delay of the dialogs shown. Only `Date`
+  is faked; timers keep running.
 - `headOid.ts` answers a stand-in `commands.headOid` from what the stand-in `refsList` is set to
-  answer, so the two reads never disagree in a test.
+  answer, without calling it, so the two reads never disagree in a test. An answer set with a
+  `…Once` variant is not seen.
 
 Performance tests measure only when asked: `MEMEGIT_PERF=1` turns on the timing of
-`graph/draw.perf.test.ts` and `graph/remoteMarks.perf.test.ts`. Their allocation checks always run.
+`graph/draw.perf.test.ts` and `graph/remoteMarks.perf.test.ts`. Their other checks always run: a
+frame drawn again over the same rows draws the same texts, and a frame with remote marks makes no
+`Path2D` after the first and allocates no map, set or array.
 
 How to run the whole check is in [../develop/index.md](../develop/index.md).
 
 ## Rules a change must keep
 
-- Every write to a repository goes through `gatedWrite`, or `runWrite` for a caller that reports
-  itself.
+- Every write to a repository goes through the repository's write gate: `gatedWrite`, or
+  `runWrite` for a caller that reports itself (today `pulls/create.ts`).
 - After a write the interface reads the real state; it predicts nothing but the status store's early
   move.
 - Every name from a repository put in a sentence goes through `oneLine`; every multi-line text
@@ -248,6 +287,8 @@ How to run the whole check is in [../develop/index.md](../develop/index.md).
 - A rarely used dialog is a lazy dialog. CodeMirror and xterm.js are imported only behind their
   chunk modules. The initial bundle stays under the limit `scripts/check-bundle.sh` checks.
 - Every colour comes from a theme variable.
-- State that must survive a tab switch lives in a store outside React, keyed by repository, and is
-  forgotten when the tab closes.
+- State that must survive a tab switch lives in a store outside React, keyed by repository. It is
+  forgotten in `forgetTab` when the tab closes, or drops its own entry when its last listener leaves
+  (status, ghost). The write gate keeps a closed repository's entry; the list of stores and what
+  `forgetTab` drops is in [state-and-events.md](state-and-events.md).
 - An action is defined once and every surface builds from it.
