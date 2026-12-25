@@ -114,7 +114,7 @@ one given through the environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`,
 | `http.sslVerify=true`, `http.proactiveAuth=basic`, `http.emptyAuth=false`, also as `http.<address>.<name>` for each of the run's addresses | as above | a run the sign-in answers | certificates checked; the answer spent before the first request |
 | `core.hooksPath=/dev/null`, `maintenance.auto=false`, `gc.auto=0` | as above | a fetch or clone the sign-in answers | no hook, maintenance or gc runs inside the run |
 | `push.recurseSubmodules=no` | as above | a push the sign-in answers | no submodule push inside the run |
-| `gc.auto=0`, `maintenance.auto=false` | environment (`hold_gc`) | every command of a write queue while a step that can be undone depends on unreachable objects | gc must not remove what an undo needs |
+| `gc.auto=0`, `maintenance.auto=false` | environment (`hold_gc`) | every command run through the repository's write turn while a step of a kind `refs::holds_gc` lists can be undone or finished | gc must not remove what an undo needs |
 | `commit.cleanup=verbatim`, `i18n.commitEncoding=UTF-8`, `rebase.updateRefs=false`, `rebase.rebaseMerges=false` | environment (`GitCmd::config`, `steering_config`) | every run of an interactive rebase the app started | each message's bytes kept as typed and labelled UTF-8; no other branch moved |
 | `mergetool.keepBackup=false` | `-c` | `git mergetool`, when the person's `mergetool.keepBackup` is not true | no `.orig` copy left beside the file |
 | `alias.memegit-tool-check=…` | `-c`, not logged | the check that the merge tool's program can be found | runs Git's own `get_merge_tool_path`; the tool's name is an argument, never part of the script |
@@ -149,7 +149,8 @@ environment and gives it, in this order:
 
    | Removed | Why |
    | --- | --- |
-   | `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE` (`REDIRECT_VARS`) | they would point Git at another repository, index or object store |
+   | `GIT_CONFIG`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE` (`REDIRECT_VARS`) | they would point Git at another repository, index, object store or configuration file; with `GIT_CONFIG` set, `git config` with no location option reads and writes only that file, while every other command reads the repository's own |
+   | every `GIT_TRACE*` (`GIT_TRACE`, `GIT_TRACE_PACKET`, `GIT_TRACE_CURL`, `GIT_TRACE2*` among them) and `GIT_CURL_VERBOSE` (`TRACE_VARS`) | a trace writes the command's whole argument list, and for a run the GitHub sign-in answers the request's `Authorization` header, to standard error, which the log keeps and an error shows |
    | `GIT_CONFIG_PARAMETERS`, `GIT_EXEC_PATH`, `GIT_QUARANTINE_PATH`, `GIT_PREFIX`, `GIT_REFLOG_ACTION` (`GIT_CHILD_VARS`) | Git sets them for its own children; inherited, they would change what Git does |
    | `LC_ALL` | it would override `LC_MESSAGES`; its value is kept as `LANG` |
    | `MEMEGIT_ASKPASS_SOCK`, `MEMEGIT_ASKPASS_TOKEN` | an inherited prompt socket or token is never used |
@@ -165,6 +166,10 @@ environment and gives it, in this order:
    | `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR` | `true` |
    | `GIT_MERGE_AUTOEDIT` | `no` |
    | `LC_MESSAGES` | `C` |
+   | `GIT_TRACE2`, `GIT_TRACE2_EVENT`, `GIT_TRACE2_PERF` | `0` (`TRACE2_OFF`): a value in the environment wins over a `trace2.normalTarget`, `trace2.eventTarget` or `trace2.perfTarget` in the person's global or system file |
+
+   The command's own variables (step 5) may set a removed name again; the removal applies to
+   the inherited environment only.
 
 3. With `hold_gc`, then the command's `config`: the settings of the previous section, as
    `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` numbered after the inherited
@@ -204,3 +209,7 @@ Each child the runner starts for a command leads a process group of its own
 `NO_PROMPT_ENV` (`crates/core/src/repo.rs`) is `GIT_TERMINAL_PROMPT=0`,
 `SSH_ASKPASS_REQUIRE=force`, `GIT_EDITOR=true`, `GIT_SEQUENCE_EDITOR=true`,
 `GIT_MERGE_AUTOEDIT=no`, `LC_MESSAGES=C`.
+
+None of these three removes Git's tracing: an inherited `GIT_TRACE*` or `GIT_CURL_VERBOSE`
+reaches them, and the trace2 variables are not set to `0`. The status read removes an inherited
+`GIT_CONFIG` (it is in `REDIRECT_VARS`); `git init` and `git --version` keep it.

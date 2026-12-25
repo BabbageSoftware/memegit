@@ -144,7 +144,7 @@ On the working changes row, ↓ moves to the graph (`working/WorkingRow.tsx`).
 
 | Keys | Where | What it does |
 | --- | --- | --- |
-| ↩ | the summary field | Moves to the description. Nothing commits from the keyboard (`changes/CommitBox.tsx`). |
+| ↩ | the summary field | Moves to the description. No shortcut commits: only the Commit button does, by a click, or by Space or ↩ while the button has focus (`changes/CommitBox.tsx`). |
 
 ## Conflicts
 

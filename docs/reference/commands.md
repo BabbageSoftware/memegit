@@ -105,7 +105,9 @@ These writes do not report their change themselves:
   reports the fetch and the switch (changes under `refs/`, to `HEAD` and to `config` count as
   `Refs`) once the file system has been quiet for 100 ms (`QUIET`), or after 500 ms of continuous
   changes (`MAX_WAIT`).
-- `undoDrop`: nothing on disk changes; the timeline change arrives as `StepsChanged`.
+- `undoDrop`: the repository's working files, index and references do not change; the drop
+  deletes only that step's saved copies under `<git dir>/memegit/undo/`. The timeline change
+  arrives as `StepsChanged`.
 - `githubFork` that failed or was cancelled: the remote is added last, so nothing changed.
 - `githubCreate` publishing an open repository that stops before its push: the remote added (and
   any upstream set) reaches the screen through the watcher, which counts `config` as `Refs`.
@@ -714,7 +716,7 @@ the checks and what each kind's undo does are on [undo.md](../architecture/undo.
 | `stepsList` | `id` | `StepList` | read | The repository's steps, newest first, and what Cmd+Z means there. |
 | `undoPlan` | `id` | `UndoPlan` | read | What undoing the step Cmd+Z means would do, with every check run; or why it cannot be done. |
 | `undoRun` | `id`, `step: number`, `opId?` | `UndoDone` | step, no undo | Undoes step `step`, or finishes its undo, when it is still what Cmd+Z means. The checks run again first; a refusal changes nothing. |
-| `undoDrop` | `id`, `step: number`, `givesUp: string[]`, `givesUpStaging: boolean` | `null` | turn | Drops a partly undone step whose finish cannot be checked; it can then no longer be undone. Nothing in the repository changes. |
+| `undoDrop` | `id`, `step: number`, `givesUp: string[]`, `givesUpStaging: boolean` | `null` | turn | Drops a partly undone step whose finish cannot be checked; it can then no longer be undone. The working files, index and references do not change; the step's saved copies (`<git dir>/memegit/undo/`) are deleted, and the content and staging area it had not put back are given up. |
 | `undoCover` | `id`, `request: CoverRequest` | `Cover` | app | Whether the write a confirmation asks about (a discard, a hard reset, a change of references) will be undoable. A yes is kept as a promise for that write. |
 
 An undo is itself a step, of kind `Undo`, which cannot be undone (`An undo cannot be undone.`).
