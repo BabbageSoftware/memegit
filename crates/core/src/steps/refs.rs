@@ -34,10 +34,6 @@ use crate::{Repo, Result};
 /// The stash's reference.
 const STASH: &str = "refs/stash";
 
-/// How much later a commit's time may be than the times of commits made after it, for the
-/// walk that asks whether an upstream reaches a commit: older commits are not walked.
-const CLOCK_SKEW_SECONDS: i64 = 24 * 60 * 60;
-
 /// What a reference kind recorded.
 #[derive(Default, Debug)]
 pub(crate) struct RefsRecord {
@@ -1004,39 +1000,21 @@ fn untracked_inside(workdir: &Path, rel: &BStr, index: &gix::index::File) -> boo
     })
 }
 
-/// Whether `tip` reaches `target` by its parents (a commit reaches itself). Commits much
-/// older than `target` are not walked.
+/// Whether `tip` reaches `target` by its parents (a commit reaches itself): `target` is
+/// their merge base. Found as Git's merge-base finds it (with the commit-graph's
+/// generations when the repository has one), so a commit with a skewed time hides
+/// nothing.
 fn reaches(
     gix: &gix::Repository,
     tip: ObjectId,
     target: ObjectId,
 ) -> std::result::Result<bool, Refusal> {
-    use gix::revision::walk::Sorting;
-    use gix::traverse::commit::simple::CommitTimeOrder;
     if tip == target {
         return Ok(true);
     }
-    let seconds = gix
-        .find_commit(target)
-        .map_err(unreadable)?
-        .time()
-        .map_err(unreadable)?
-        .seconds
-        - CLOCK_SKEW_SECONDS;
-    let walk = gix
-        .rev_walk([tip])
-        .sorting(Sorting::ByCommitTimeCutoff {
-            order: CommitTimeOrder::NewestFirst,
-            seconds,
-        })
-        .all()
-        .map_err(unreadable)?;
-    for info in walk {
-        if info.map_err(unreadable)?.id == target {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    // No merge base (no common history): `tip` does not reach `target`.
+    let base = gix.merge_base(tip, target).map_err(unreadable)?;
+    Ok(base.is_some_and(|base| base.detach() == target))
 }
 
 /// Refuses when the step's result `made` is on branch `branch`'s upstream now and was not

@@ -1493,3 +1493,20 @@ async fn an_earlier_upstream_not_kept_is_said_in_the_upstreams_words() {
         UndoState::Cannot(CannotUndo::UpstreamNotKept)
     );
 }
+
+/// B40: a commit with a skewed time (years in the past) on top of the step's commit does
+/// not hide that the step's commit is on the upstream.
+#[tokio::test(flavor = "current_thread")]
+async fn commit_undo_refuses_when_a_skewed_commit_on_the_upstream_holds_it() {
+    let remote = remote_with_commit();
+    let repo = TestRepo::clone_from(&remote);
+    repo.write("b.txt", b"b\n");
+    repo.git(&["add", "b.txt"]);
+    let (writer, _) = repo.writer();
+    writer.commit("b", false).await.unwrap();
+    let made = repo.git(&["rev-parse", "HEAD"]);
+    repo.commit_at("skewed", 631_152_000);
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["reset", "-q", "--keep", &made]);
+    assert_refused(&repo, &writer, "This is already on origin/main.").await;
+}
