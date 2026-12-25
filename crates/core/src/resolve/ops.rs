@@ -340,7 +340,6 @@ async fn run(
     let mut record = store::load(repo);
     record.stop = store::stop_id(repo);
     let deadline = Instant::now() + time_limit;
-    let gix = repo.gix_for_read()?;
     let mut files = Vec::new();
     let mut tried = 0;
     for path in wanted {
@@ -353,7 +352,7 @@ async fn run(
                 reason: LeftReason::OutOfTime,
             }
         } else {
-            match try_file(turn, &gix, &mut record, &path, deadline).await {
+            match try_file(turn, &mut record, &path, deadline).await {
                 Tried::No(outcome) => outcome,
                 Tried::Yes(outcome) => {
                     tried += 1;
@@ -384,7 +383,6 @@ enum Tried {
 /// One conflicted file of a run.
 async fn try_file(
     turn: &WriteTurn<'_>,
-    gix: &gix::Repository,
     record: &mut store::Record,
     path: &str,
     deadline: Instant,
@@ -417,7 +415,7 @@ async fn try_file(
     if let Err(reason) = pure::kind_tried(path) {
         return Tried::No(left(reason));
     }
-    let (start, sides, ids) = match candidate(repo, gix, path, &stages) {
+    let (start, sides, ids) = match candidate(repo, path, &stages) {
         Err(Skip::NotTried(why)) => return Tried::No(AutoOutcome::NotTried { why }),
         Err(Skip::Failed(e)) => return Tried::No(failed(e)),
         Ok(Candidate::TooLarge) => return Tried::Yes(left(LeftReason::TooLarge)),
@@ -505,7 +503,6 @@ enum Candidate {
 /// Whether `path` is tried, per the design's "Which files", and its versions.
 fn candidate(
     repo: &Repo,
-    gix: &gix::Repository,
     path: &str,
     stages: &[Option<StageEntry>; 3],
 ) -> std::result::Result<Candidate, Skip> {
@@ -522,6 +519,8 @@ fn candidate(
     }
     let start = working_bytes(repo, path).ok_or(Skip::NotTried(NotTried::NotAFile))?;
     let ids = [base.as_ref().map(|b| b.id), Some(ours.id), Some(theirs.id)];
+    // Opened here, not held across the run's awaits (a repository handle is not `Sync`).
+    let gix = repo.gix_for_read().map_err(Skip::Failed)?;
     let object_failed = |e: String| {
         Skip::Failed(CoreError {
             kind: ErrorKind::Io,

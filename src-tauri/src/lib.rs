@@ -99,6 +99,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::history::conflict_mark_resolved,
             commands::history::conflict_auto_resolve,
             commands::history::conflict_auto_resolved,
+            commands::history::conflict_auto_accept,
             commands::history::conflict_auto_put_back,
             commands::history::file_read,
             commands::history::file_write,

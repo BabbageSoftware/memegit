@@ -7,7 +7,7 @@
 //! for fetch): `op_cancel` then stops it, ending it as `Cancelled`. Without one the write
 //! cannot be cancelled.
 
-use memegit_core::resolve::{AutoResolveRun, AutoResolved, PutBack};
+use memegit_core::resolve::{AutoAccept, AutoResolveRun, AutoResolved, PutBack};
 use memegit_core::watch::ChangeScope;
 use memegit_core::write::rebase_interactive::RebasePlan;
 use memegit_core::write::{ConflictSide, FastForward, MergeToolOutcome, OpOutcome, ResetMode};
@@ -431,7 +431,7 @@ pub async fn conflict_mark_resolved(
 /// Resolves automatically what it can of the conflicted files of the stopped operation:
 /// `paths` (each acted on only when it is, byte for byte, a conflicted path the core lists
 /// now), or every conflicted file. Resolved files are written and stay conflicted until
-/// accepted with [`conflict_mark_resolved`].
+/// accepted with [`conflict_auto_accept`].
 #[tauri::command]
 pub async fn conflict_auto_resolve(
     app: AppHandle,
@@ -445,6 +445,25 @@ pub async fn conflict_auto_resolve(
         .run_as_op(op_id.as_deref(), writer.auto_resolve(paths))
         .await;
     repo_changed(&app, id, vec![ChangeScope::Worktree]);
+    result
+}
+
+/// Accepts files resolved automatically: each of `paths` is marked resolved only when the
+/// core finds it still conflicted, recorded for this conflict and holding exactly what was
+/// written; the others are refused and nothing is staged for them.
+#[tauri::command]
+pub async fn conflict_auto_accept(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    paths: Vec<String>,
+    op_id: Option<String>,
+) -> Result<AutoAccept, CoreError> {
+    let writer = state.writer(id)?;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.auto_accept(paths))
+        .await;
+    repo_changed(&app, id, vec![ChangeScope::Index]);
     result
 }
 

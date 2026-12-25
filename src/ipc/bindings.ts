@@ -302,7 +302,7 @@ export const commands = {
 	 * Resolves automatically what it can of the conflicted files of the stopped operation:
 	 * `paths` (each acted on only when it is, byte for byte, a conflicted path the core lists
 	 * now), or every conflicted file. Resolved files are written and stay conflicted until
-	 * accepted with [`conflict_mark_resolved`].
+	 * accepted with [`conflict_auto_accept`].
 	 */
 	conflictAutoResolve: (id: RepoId, paths: string[] | null, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AutoResolveRun_Serialize>("conflict_auto_resolve", { id, paths, opId }, options),
 	/**
@@ -310,6 +310,12 @@ export const commands = {
 	 * is shown. Reads only, so it tells the interface nothing changed.
 	 */
 	conflictAutoResolved: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<AutoResolved_Serialize[]>("conflict_auto_resolved", { id }, options),
+	/**
+	 * Accepts files resolved automatically: each of `paths` is marked resolved only when the
+	 * core finds it still conflicted, recorded for this conflict and holding exactly what was
+	 * written; the others are refused and nothing is staged for them.
+	 */
+	conflictAutoAccept: (id: RepoId, paths: string[], opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AutoAccept>("conflict_auto_accept", { id, paths, opId }, options),
 	/**
 	 * Puts the conflict of `path` (repo-relative) back: its bytes from before it was
 	 * resolved automatically. `Changed`, with nothing changed, when the file changed since
@@ -817,6 +823,15 @@ export type AddedFetch_Serialize = {
 };
 
 /**
+ *  What accepting did: the files marked resolved, and those refused because they changed
+ *  since they were resolved automatically (or are no longer this conflict's).
+ */
+export type AutoAccept = {
+	accepted: string[],
+	refused: string[],
+};
+
+/**
  *  A background fetch of repository `id` failed after one that succeeded (or after none):
  *  notify once, with `error` (`Auto fetch failed for REPOSITORY`, Git's output, its log
  *  line). Later failures in the same streak send nothing.
@@ -861,32 +876,54 @@ export type AutoFile_Serialize = {
 export type AutoOutcome = AutoOutcome_Serialize | AutoOutcome_Deserialize;
 
 export type AutoOutcome_Deserialize = 
-/**  Written; still conflicted in the index until accepted. */
+/**
+ *  Written; still conflicted in the index until accepted. `check`: the parents where
+ *  both sides changed members side by side (the person checks they fit together).
+ */
 ({ Resolved: {
 	kept: Kept_Deserialize[],
-} }) & { Left?: never; NotTried?: never } | 
+	check: string[],
+} }) & { Failed?: never; Left?: never; NotTried?: never } | 
 /**  Tried and left exactly as Git wrote it. */
 ({ Left: {
 	reason: LeftReason,
-} }) & { NotTried?: never; Resolved?: never } | 
+} }) & { Failed?: never; NotTried?: never; Resolved?: never } | 
 /**  Not tried. */
 ({ NotTried: {
 	why: NotTried,
-} }) & { Left?: never; Resolved?: never };
+} }) & { Failed?: never; Left?: never; Resolved?: never } | 
+/**
+ *  Something failed (the index, the disk, a Git command): left as it was. `message`
+ *  says what, in the app's words.
+ */
+({ Failed: {
+	message: string,
+} }) & { Left?: never; NotTried?: never; Resolved?: never };
 
 export type AutoOutcome_Serialize = 
-/**  Written; still conflicted in the index until accepted. */
+/**
+ *  Written; still conflicted in the index until accepted. `check`: the parents where
+ *  both sides changed members side by side (the person checks they fit together).
+ */
 ({ Resolved: {
 	kept: Kept_Serialize[],
-} }) & { Left?: never; NotTried?: never } | 
+	check: string[],
+} }) & { Failed?: never; Left?: never; NotTried?: never } | 
 /**  Tried and left exactly as Git wrote it. */
 ({ Left: {
 	reason: LeftReason,
-} }) & { NotTried?: never; Resolved?: never } | 
+} }) & { Failed?: never; NotTried?: never; Resolved?: never } | 
 /**  Not tried. */
 ({ NotTried: {
 	why: NotTried,
-} }) & { Left?: never; Resolved?: never };
+} }) & { Failed?: never; Left?: never; Resolved?: never } | 
+/**
+ *  Something failed (the index, the disk, a Git command): left as it was. `message`
+ *  says what, in the app's words.
+ */
+({ Failed: {
+	message: string,
+} }) & { Left?: never; NotTried?: never; Resolved?: never };
 
 /**  What one run did. */
 export type AutoResolveRun = AutoResolveRun_Serialize | AutoResolveRun_Deserialize;
@@ -914,12 +951,22 @@ export type AutoResolved = AutoResolved_Serialize | AutoResolved_Deserialize;
 export type AutoResolved_Deserialize = {
 	path: string,
 	kept: Kept_Deserialize[],
+	/**
+	 *  The parents to check (see [`AutoOutcome::Resolved`]); a file with any is not
+	 *  accepted with the others, only on its own.
+	 */
+	check: string[],
 };
 
 /**  A file resolved automatically and not yet accepted. */
 export type AutoResolved_Serialize = {
 	path: string,
 	kept: Kept_Serialize[],
+	/**
+	 *  The parents to check (see [`AutoOutcome::Resolved`]); a file with any is not
+	 *  accepted with the others, only on its own.
+	 */
+	check: string[],
 };
 
 /**  What stops Cmd+Z. */
@@ -2415,7 +2462,33 @@ export type LeftReason =
 /**  Rule 7: the library panicked (caught). */
 "Panicked" | 
 /**  Rule 7: the run's time limit was reached before or during the merge. */
-"OutOfTime";
+"OutOfTime" | 
+/**
+ *  Git converts the file when it writes it to the working tree (line endings, an
+ *  encoding, a filter): the merged text cannot be written as it is.
+ */
+"Converted" | 
+/**
+ *  Git does not merge the file as text (`-merge`, a merge driver, `binary`, `-text`,
+ *  `-diff`).
+ */
+"NotTextMerge" | 
+/**
+ *  The working file is not what Git's own merge of the three versions left (changed
+ *  after the conflict, by hand or another tool).
+ */
+"ChangedAfterConflict" | 
+/**
+ *  Rule 8: the result would not keep every line change of both sides (counted line
+ *  by line, without trusting the library).
+ */
+"LinesLost" | 
+/**  Both sides added a member to the same parent with the same literal value. */
+"SameValue" | 
+/**  A lock file or a generated file. */
+"Generated" | 
+/**  A version nests brackets or indentation deeper than [`MAX_DEPTH`]. */
+"TooDeep";
 
 /**  What a line in a hunk is. */
 export type LineKind = "Context" | "Add" | "Del";
@@ -2593,14 +2666,14 @@ export type NotTried =
  *  tree holds no regular file there inside the repository.
  */
 "NotAFile" | 
-/**  Resolved automatically earlier at this stop. */
+/**  Resolved automatically earlier at this stop, and still as written. */
 "AlreadyResolved" | 
 /**  The file changed while it was being resolved; it is left as it is. */
 "Changed" | 
 /**  The run's limit of [`MAX_FILES`] files was reached. */
 "OverLimit" | 
-/**  Its bytes from before could not be kept, so it was not written. */
-"NotKept";
+/**  The working file is read-only. */
+"ReadOnly";
 
 /**  An operation that stopped part way and waits for the person to continue or abort it. */
 export type OpKind = "Merge" | "Rebase" | "CherryPick" | "Revert";
