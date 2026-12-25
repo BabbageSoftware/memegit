@@ -1,5 +1,5 @@
 /**
- * The repository-on-GitHub entries (design Part 3): `Publish to GitHub…` (the palette and
+ * The repository-on-GitHub entries: `Publish to GitHub…` (the palette and
  * the REMOTE heading's menu), `Fork on GitHub…` (a GitHub remote's menu) and `Open on
  * GitHub` (a remote's menu, a remote branch's, a local branch's with an upstream, a
  * commit's).
@@ -19,8 +19,11 @@ import type { Workbench } from "../refs/actions";
 import { remoteOf } from "../refs/remoteOf";
 import { hostOf } from "../remotes/host";
 
+/** The palette's and the REMOTE heading's entry: publishes the repository as a new one on GitHub. */
 export const PUBLISH = "Publish to GitHub…";
+/** A GitHub remote's entry: forks its repository into the account. */
 export const FORK = "Fork on GitHub…";
+/** Opens a repository, branch or commit on GitHub, at an address the core builds. */
 export const OPEN = "Open on GitHub";
 
 /** Whether remote `name` of `refs` has an address on `github.com`. */

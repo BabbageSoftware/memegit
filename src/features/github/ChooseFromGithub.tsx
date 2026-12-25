@@ -22,6 +22,7 @@ import { tellAccount, useKnownAccount } from "./account";
 // The picker is a dialog of its own: loaded when first opened, never in the first load.
 const RepoPicker = lazy(() => import("./RepoPicker").then((m) => ({ default: m.RepoPicker })));
 
+/** What the button is given by the dialog holding the address field. */
 type Props = {
   /** The picked repository's address. */
   onPick: (address: string) => void;
@@ -31,6 +32,7 @@ type Props = {
   related?: RepoId;
 };
 
+/** The button and, while open, the repository picker; see the header. */
 export function ChooseFromGithub({ onPick, field, related }: Props) {
   const account = useKnownAccount();
   // A status read since (after the picker closed) said the account cannot list.

@@ -28,15 +28,20 @@ export function madeByPushLine(remote: string, name: string, local: string): str
   return `${oneLine(remote)} has no branch ${oneLine(name)} yet. The next push of ${oneLine(local)} makes it.`;
 }
 
+/** What the upstream dialog is opened with, from a local branch's menu. */
 type Props = {
+  /** The repository's workbench: its references (read once) and write gate. */
   bench: Workbench;
   /** The local branch, as the core lists it. */
   branch: string;
+  /** Closes the dialog: Cancel, Escape, or the upstream set. */
   onClose: () => void;
 };
 
+/** The dialog's select and text field. */
 const field = "rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent";
 
+/** The dialog for local branch `branch`; the names sent are checked again by the core. */
 export function UpstreamDialog({ bench, branch, onClose }: Props) {
   // Read once, when opened.
   const [seen] = useState(() => {

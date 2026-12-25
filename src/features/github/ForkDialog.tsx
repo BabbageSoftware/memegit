@@ -1,5 +1,5 @@
 /**
- * `Fork on GitHub…` (design Part 3): asks GitHub to fork remote `remote`'s repository into
+ * `Fork on GitHub…`: asks GitHub to fork remote `remote`'s repository into
  * the account, waits until the fork exists (the core waits up to 30 s) and adds it as a
  * remote. The active remote does not change.
  *
@@ -27,18 +27,25 @@ import { NOT_SET_UP } from "./sentences";
 import { remoteNameProblem } from "./remoteName";
 import { useGithubAccount } from "./NewRepositoryDialog";
 
+/** Said while the core waits for GitHub to make the fork, beside `Cancel`. */
 export const WAITING = "Waiting for GitHub to make the fork…";
+/** Said with no account connected, beside `Connect…`. */
 export const NOT_CONNECTED = "Connect to GitHub to fork repositories.";
 
+/** What the fork dialog is opened with, from a GitHub remote's menu. */
 type Props = {
+  /** The repository's workbench: its remotes (for the name check) and the write gate. */
   bench: Workbench;
   /** The GitHub remote whose repository is forked. */
   remote: string;
+  /** Closes the dialog: Cancel or Close while idle, or once the fork is added. */
   onClose: () => void;
 };
 
+/** The dialog's secondary buttons. */
 const button = "rounded border border-border px-3 py-1 hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50";
 
+/** The dialog forking `remote`'s repository; see the header. */
 export function ForkDialog({ bench, remote, onClose }: Props) {
   const titleId = useId();
   const errorId = useId();

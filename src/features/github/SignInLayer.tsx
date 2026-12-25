@@ -3,7 +3,7 @@
  * Settings. Mounted once by the app.
  *
  * The core decides when the GitHub sign-in does not answer a run and tells it with an
- * event, at most once per repository per app run, before the run starts (design Part 2).
+ * event, at most once per repository per app run, before the run starts.
  * Each one that arrives is shown as information, whichever tab is shown, named as its
  * tab is (the inbox shows the name through `oneLine`); nothing is de-duplicated or
  * predicted here:
@@ -26,14 +26,23 @@ import { closeConnect, connectAction, useConnectAsk } from "./connect";
 // Loaded when first opened: not part of the first paint.
 const ConnectDialog = lazy(() => import("./ConnectDialog").then((m) => ({ default: m.ConnectDialog })));
 
+/** No account connected (or no token) as an HTTPS run to `github.com` starts: offered with `Connect…`. */
 export const NEEDED = "Connect to GitHub to use HTTPS without a password.";
+/** The repository's own Git settings change how it connects, so the core keeps the sign-in out of its runs. */
 export const BLOCKED = "This repository's own Git settings change how it connects. memegit will not use your GitHub sign-in here.";
+/** The repository runs its own program on push, so the core keeps the sign-in out of its pushes. */
 export const PUSH_BLOCKED = "This repository runs its own program when you push. memegit will not use your GitHub sign-in for pushes here.";
 
+/**
+ * Raises one sign-in notice under repository `repoId` (null: the app's); with `withConnect`
+ * it offers `Connect…` and its card does not leave by itself; otherwise it leaves as
+ * information does.
+ */
 function inform(message: string, repoId: RepoId | null, withConnect: boolean): void {
   addNotification({ kind: "info", message, detail: null, repoId, action: withConnect ? connectAction() : null, leaves: !withConnect });
 }
 
+/** Listens for the core's three sign-in events and shows the Connect dialog while asked for (`openConnect`). */
 export function SignInLayer() {
   const ask = useConnectAsk();
 

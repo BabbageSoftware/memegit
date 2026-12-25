@@ -50,6 +50,7 @@ function destinationInputs(refs: Refs_Serialize | null | undefined, branch: stri
  */
 export type PushPlan = { kind: "Upstream"; local: string; remote: string; branch: string } | { kind: "Ask"; local: string; keeps: boolean } | { kind: "Core" };
 
+/** The `PushPlan` of `branch` (null: the current branch) from references `refs`; asks the core nothing. */
 export function pushPlan(refs: Refs_Serialize | null | undefined, branch: string | null = null): PushPlan {
   const t = tracked(refs, branch);
   if (t === null) return { kind: "Core" };
@@ -143,6 +144,15 @@ function watchRefs(repoId: RepoId, still: (r: Refs_Serialize) => boolean, wanted
   return { signal: ctrl.signal, stop };
 }
 
+/**
+ * `Force push…` on a rejected push's notice: reads the references and the core's push
+ * target afresh, then asks through a confirmation naming `--force-with-lease`, the
+ * branches and the lease commit, withdrawn the moment what it names moves (`watchRefs`).
+ * The forced push is sent only on a yes, leased on the remote-tracking commit shown, from
+ * the source and commit the core planned. An offer that no longer holds (`refusedAt`
+ * differs) goes with `REMOTE_MOVED`; with no remote-tracking copy to lease on, the person
+ * is told to fetch first.
+ */
 function offerForce(
   repoId: RepoId,
   name: string,

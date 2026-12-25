@@ -1,3 +1,10 @@
+/**
+ * The Settings GitHub section and the Connect dialog: what each state of the core's status
+ * shows (never a login of no GitHub shape, never more of the status), the SSH key's rows,
+ * and the device flow as the dialog runs it: the user code shown and copied, GitHub opened
+ * once by the connect's id, polling, the endings, Cancel and Escape, StrictMode's double
+ * mount.
+ */
 import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";

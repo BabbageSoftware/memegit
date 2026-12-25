@@ -49,6 +49,7 @@ import { shownName } from "./shownName";
 /** How long the address must stay unchanged before it is checked. */
 const CHECK_MS = 150;
 
+/** The address hint while nothing is typed or the check has not answered: the rule, in short. */
 const EMPTY_HINT = "Only GitHub addresses for now: https://github.com/… or git@github.com:…";
 
 /** The prefix of every address refusal. */
@@ -57,21 +58,31 @@ const ADDRESS_REFUSAL = "This address cannot be added: ";
 /** The core's answer for one address. */
 type Check = { url: string; result: { ok: true; repo: GithubRepo } | { ok: false; message: string } };
 
+/** The dialog's two tabs. */
 type Tab = "URL" | "GitHub";
 
+/** What `Add a remote` is opened with. */
 type Props = {
+  /** The repository's workbench: its write gate and references. */
   bench: Workbench;
   /** The names of the remotes the repository has. */
   taken: string[];
+  /** Closes the dialog: Cancel, Escape, or the remote added. */
   onClose: () => void;
   /** Opens the fork dialog for GitHub remote `remote` (`Fork on GitHub…`). */
   onFork: (remote: string) => void;
 };
 
+/** The `URL` tab's text fields. */
 const field = "rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent";
+/** `Add remote`, the dialog's main button. */
 const primary =
   "rounded border border-accent px-3 py-1 font-medium text-accent hover:bg-surface disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent";
 
+/**
+ * The dialog; see the header. The name and address typed are untrusted by the core, which
+ * checks both again in `remote_add`.
+ */
 export function AddRemoteDialog({ bench, taken, onClose, onFork }: Props) {
   const prefilled = !originTaken(taken);
   const [tab, setTab] = useState<Tab>(() => (knownAccount()?.connected === true ? "GitHub" : "URL"));

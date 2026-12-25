@@ -1,5 +1,5 @@
 /**
- * The `PULL REQUESTS` section of the left panel (design Part 4): when it is shown, its
+ * The `PULL REQUESTS` section of the left panel: when it is shown, its
  * lines (part of the panel's one list), when its list is asked for and which answers are
  * taken, its menus, its merge dialog and what they run.
  */

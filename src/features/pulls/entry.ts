@@ -1,5 +1,5 @@
 /**
- * Where creating a pull request starts (design Part 1): the palette's `Create pull
+ * Where creating a pull request starts: the palette's `Create pull
  * request…` (id `github.createPullRequest`), the current branch's menu, and another
  * branch's menu, `Create pull request from CURRENT into THIS…`, where THIS is that
  * branch's name on the current branch's remote (its upstream's remote, else the active
@@ -36,6 +36,7 @@ import { counterpartOn } from "../refs/branchRemotes";
 import { CHECK_OUT_FIRST, CONNECT_AGAIN_ENTRY, CREATE_ENTRY, createFromInto, NOT_GITHUB, SIGN_IN_ENTRY } from "./pullText";
 import { accountSaid, accountStanding } from "./store";
 
+/** The entry's id in the palette and the menus. */
 export const ENTRY_ID = "github.createPullRequest";
 
 /** The current branch's name; null when HEAD is detached or unborn. */
@@ -114,6 +115,10 @@ export function pullEntry(bench: Workbench, target: RefTarget | null, busy: stri
   };
 }
 
+/**
+ * The sentence for each reason the core's `prEntry` gives for a disabled entry; the
+ * interface's own words, shown as a notice.
+ */
 const REASON = { NoBranch: CHECK_OUT_FIRST, BranchRefused: 'This branch cannot be pushed as it is: it links to another branch, or its name starts with "-".', NotGithub: NOT_GITHUB } as const;
 
 /**

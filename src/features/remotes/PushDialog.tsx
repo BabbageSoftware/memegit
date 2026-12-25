@@ -20,7 +20,9 @@ import type { Workbench } from "../refs/actions";
 import { pushWithForceOffer } from "./push";
 import { tracked } from "./upstream";
 
+/** What the `Push NAME` dialog is opened with, by `pushOrAsk`. */
 type Props = {
+  /** The repository's workbench: its remotes, its write gate. */
   bench: Workbench;
   /** The branch as the push takes it: null for the current branch. */
   branch: string | null;
@@ -28,14 +30,17 @@ type Props = {
   local: string;
   /** What the push runs under (the repository's name, or the branch's). */
   label: string;
+  /** Closes the dialog: Cancel, Escape, or as the push starts. */
   onClose: () => void;
 };
 
 /** Under an empty name field whose name was not filled in because it would not show as it is. */
 export const NAME_NOT_SHOWN = "The branch's name cannot be shown as it is, so it is not filled in. Type the name.";
 
+/** The dialog's select and text field. */
 const field = "rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent";
 
+/** The dialog itself; the remotes and the upstream are read once, when it opens. */
 export function PushDialog({ bench, branch, local, label, onClose }: Props) {
   // Read once, when opened: the remotes offered and whether the upstream is a local branch.
   const [seen] = useState(() => {

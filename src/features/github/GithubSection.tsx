@@ -6,8 +6,9 @@
  * - Not connected: `Connect to GitHub`, which opens the connect dialog; a notice when
  *   GitHub stopped accepting the last sign-in.
  * - Connected: `Connected as LOGIN` and `Disconnect`, then `HTTPS to github.com uses this
- *   sign-in.` (design Part 2: a fetch, push or clone to `https://github.com/…` is answered
- *   by the sign-in); under them, when the sign-in
+ *   sign-in.` (a fetch, push or clone to `https://github.com/…` can be answered by the
+ *   sign-in when the core's conditions hold; otherwise the run uses the person's own
+ *   credentials); under them, when the sign-in
  *   cannot list repositories (connected before memegit asked for `repo`, or GitHub
  *   refused a listing for want of it), `memegit cannot list your repositories yet.` and
  *   `Connect again`, which runs the same connect: the old sign-in stays until the new one
@@ -39,9 +40,12 @@ import { ConnectDialog } from "./ConnectDialog";
 import { CANNOT_LIST, NOT_SET_UP } from "./sentences";
 
 export { CANNOT_LIST, NOT_SET_UP } from "./sentences";
+/** Said after `Remove key`: the core removes the app's key locally, and GitHub still lists it. */
 export const KEY_REMOVED = "The key is still listed on GitHub. Delete it there: github.com/settings/keys.";
+/** Under `Connected as LOGIN`. The core uses the sign-in for an HTTPS run to `github.com` only when its conditions hold; the sentence does not list them. */
 export const HTTPS_LINE = "HTTPS to github.com uses this sign-in.";
 
+/** The fields of the core's status the section shows; never a token, which the status does not carry. */
 type Status = Pick<GithubStatus, "set_up" | "connected" | "login" | "key_fingerprint" | "notice" | "can_list">;
 
 /** Only the fields the section shows, whatever else arrives. */
@@ -56,9 +60,14 @@ function pick(s: GithubStatus): Status {
   };
 }
 
+/** The section's buttons. */
 const button =
   "rounded border border-border px-3 py-0.5 hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50";
 
+/**
+ * The section's rows; `top`: the settings screen is the top layer, and its buttons act
+ * only then.
+ */
 export function GithubSection({ top }: { top: boolean }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [connecting, setConnecting] = useState(false);

@@ -11,7 +11,7 @@
  * does not belong to. Each answer says which branch and remote the core read: one that is
  * not the key's (HEAD moved and the references are not read again yet) is dropped.
  *
- * Asked (design Part 5), and at no other moment, never on a timer:
+ * Asked, and at no other moment, never on a timer:
  * - the key is first known for the repository (its tab first shown) or changes (the
  *   current branch, the remote it pushes to or its address): `followPulls`, from the chips;
  * - a fetch, pull or push run by the person ends: the remote operations' store;
@@ -46,8 +46,8 @@
  * unknown asks again, when it ends, each request still on its way). `prEntry`, asked when the
  * entry is chosen, and a create refused as signed out tell it too (`accountSaid`).
  *
- * A failed refresh keeps what is held for the same key and is not reported: the design's
- * stated exception to the interface's error pattern (the chip is a convenience; a notice
+ * A failed refresh keeps what is held for the same key and is not reported: an exception,
+ * on purpose, to the interface's error pattern (the chip is a convenience; a notice
  * at every failure would be worse than a chip briefly stale). The core takes a 401 through
  * the existing signed-out handling.
  *
@@ -65,14 +65,17 @@ import { accountSignedOut, readAccountIfUnknown } from "../github/account";
 /** What is held for a repository: the key it was asked for and its open pull requests, lowest number first. */
 export type HeldPulls = { readonly key: string | null; readonly pulls: readonly OpenPull[] };
 
+/** Nothing held: no key, no pull requests. */
 const NONE: HeldPulls = { key: null, pulls: [] };
 
 /** One request: the key it was made for. */
 type Flight = { readonly key: string };
 
+/** One repository's state in this store. */
 type Entry = {
   /** Undefined until the chips first tell the key. */
   key: string | null | undefined;
+  /** What the chips show, with the key it was held for. */
   held: HeldPulls;
   /** The latest request made, while it is in flight; undefined when none is. */
   flight: Flight | undefined;
@@ -82,7 +85,9 @@ type Entry = {
   place: string | undefined;
 };
 
+/** Each repository the chips have told a key, until its tab closes (`dropPulls`). */
 const entries = new Map<RepoId, Entry>();
+/** The renders following each repository's held pull requests (`useHeldPulls`). */
 const listeners = new Map<RepoId, Set<() => void>>();
 
 /** How the account stands, as the core last said; null before an answer, or since it changed. */
@@ -140,16 +145,26 @@ function answersKey(key: string, branch: string | null, remote: string | null): 
   return b === branch && r === remote;
 }
 
+/** Tells the listeners of `repoId` that what is held changed. */
 function tell(repoId: RepoId) {
   for (const l of [...(listeners.get(repoId) ?? [])]) l();
 }
 
+/**
+ * Holds `pulls` (sorted, lowest number first) for the entry's current key and tells the
+ * listeners; only an empty answer over an empty hold for the same key tells nothing.
+ */
 function hold(repoId: RepoId, e: Entry, pulls: readonly OpenPull[]) {
   if (pulls.length === 0 && e.held.pulls.length === 0 && e.held.key === (e.key ?? null)) return;
   e.held = { key: e.key ?? null, pulls: [...pulls].sort((a, b) => a.number - b.number) };
   tell(repoId);
 }
 
+/**
+ * Makes one request for `key`: holds its pull requests only while the key is still this one,
+ * tells how the account stands as the header says, and asks once more at its end when
+ * asked again meanwhile.
+ */
 function ask(repoId: RepoId, e: Entry, key: string) {
   const flight: Flight = { key };
   const age = standingAge;
@@ -216,8 +231,10 @@ export function refreshAllPulls(next: PrAccount | null = null): void {
   for (const l of [...accountListeners]) l();
 }
 
+/** Told on each account change (`subscribeAccountChanged`). */
 const accountListeners = new Set<() => void>();
 
+/** Told each repository forgotten (`subscribeDropped`). */
 const droppedListeners = new Set<(repoId: RepoId) => void>();
 
 /** Tells `listener` each repository forgotten (its tab closed: `dropPulls`). */
@@ -273,6 +290,7 @@ export function heldPulls(repoId: RepoId): HeldPulls {
   return entries.get(repoId)?.held ?? NONE;
 }
 
+/** Follows `repoId`'s held pull requests; the set is removed with its last listener. */
 function subscribe(repoId: RepoId, cb: () => void): () => void {
   let set = listeners.get(repoId);
   if (!set) listeners.set(repoId, (set = new Set()));
@@ -293,8 +311,10 @@ export function useHeldPulls(repoId: RepoId): HeldPulls {
 
 /** The fetches, pulls and pushes running, by operation id. */
 const running = new Map<string, RepoId>();
+/** The unsubscribers of the operations and fetch status; null until the first key. */
 let stops: (() => void)[] | null = null;
 
+/** Notes the fetches, pulls and pushes that run, and asks again for each repository one of them ended in. */
 function opsChanged() {
   const now = new Set<string>();
   for (const o of remoteOps()) {
@@ -309,6 +329,7 @@ function opsChanged() {
   }
 }
 
+/** Starts listening to the operations and fetch status, once, at the first key. */
 function listen() {
   if (stops) return;
   opsChanged();

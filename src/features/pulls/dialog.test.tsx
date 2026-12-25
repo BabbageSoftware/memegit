@@ -1,6 +1,6 @@
 /**
  * The Create pull request dialog, its three pickers, the entries that open it (the palette
- * and the reference menus), and what follows a create (design Parts 1 to 4).
+ * and the reference menus), and what follows a create.
  */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";

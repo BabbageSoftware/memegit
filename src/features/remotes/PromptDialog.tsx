@@ -1,6 +1,6 @@
 /**
  * The dialog through which Git and SSH ask the person for a user name, password,
- * passphrase or a yes/no answer (§7.5). Mounted once by the app (`<PromptLayer />`).
+ * passphrase or a yes/no answer. Mounted once by the app (`<PromptLayer />`).
  *
  * Which prompts are pending comes from the core: `PromptRequested` adds one,
  * `PromptWithdrawn` removes it (its operation ended or was cancelled), and on mount
@@ -123,6 +123,11 @@ function asker(context: PromptContext): ReactNode {
   );
 }
 
+/**
+ * What one prompt dialog shows: the core's `request` (its context, Git's text, whether the
+ * answer is secret), how many more are `waiting` behind it, and whether it was `withdrawn`
+ * (shown as the notice).
+ */
 type DialogProps = { request: PromptRequest; waiting: number; withdrawn?: boolean };
 
 /** One prompt, or its notice once withdrawn. Exported for tests; shown through `PromptLayer`. */

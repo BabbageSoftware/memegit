@@ -15,9 +15,11 @@ import { RepoList } from "./RepoList";
 
 export { HELP, POLL_MS, STOPPED, TRUNCATED, addressOf, type AddressForm } from "./RepoList";
 
+/** What the picker is opened with, by `ChooseFromGithub`. */
 type Props = {
   /** A repository was picked: its address in the chosen form. */
   onPick: (address: string) => void;
+  /** Closes the picker without a pick: Cancel or Escape. */
   onClose: () => void;
   /** Where focus goes when the picker closes; by default, back to what had it. */
   returnFocus?: () => HTMLElement | null;
@@ -25,8 +27,10 @@ type Props = {
   related?: RepoId;
 };
 
+/** The picker's `Refresh` and `Cancel` buttons. */
 const button = "rounded border border-border px-3 py-1 hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent";
 
+/** The picker dialog around the shared list; see the header. */
 export function RepoPicker({ onPick, onClose, returnFocus, related }: Props) {
   const titleId = useId();
   const filterInput = useRef<HTMLInputElement>(null);

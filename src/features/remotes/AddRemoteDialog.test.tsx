@@ -1,3 +1,9 @@
+/**
+ * `Add a remote`: the `URL` tab (its fields, the address check 150 ms after the last change,
+ * the remembered Enter, the write's label, refusals under their field, a password pasted in
+ * Name reaching nothing), the fetch after an add, the tabs, and the `GitHub` tab (status
+ * reads, the list, the name it suggests, a choice kept across tabs, a disconnect).
+ */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 

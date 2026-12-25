@@ -5,8 +5,8 @@
  * The core decides: a refusal (an unchanged value, a name in use or outside the rule, an
  * address that is not GitHub's) keeps the dialog open and is shown under the field, in the
  * core's words; any other failure is the usual notice, and the dialog stays open. The
- * address shown and prefilled is the one the core gives, with any user, password or token
- * cut out; a separate push address is said in one line and left alone. `Choose from
+ * address shown and prefilled is the one the core gives, with any password or token cut out,
+ * and any user name except the `git` of an SSH address; a separate push address is said in one line and left alone. `Choose from
  * GitHub…` (when connected with the permission) fills the address as typing would and
  * changes nothing else. Escape or Cancel
  * closes it; focus returns to what had it before.
@@ -28,6 +28,7 @@ export function renameLabel(old: string, next: string): string {
   return shownName(next) ? `Renaming remote ${old} to ${next}` : `Renaming remote ${old}`;
 }
 
+/** The address change's write label: the remote's name only inside the rule (`shownName`), else none. */
 export function addressLabel(name: string): string {
   return shownName(name) ? `Changing the address of ${name}` : "Changing a remote's address";
 }
@@ -42,15 +43,24 @@ export function pushLine(name: string): string {
   return `${oneLine(name)} pushes to a different address. It is not changed.`;
 }
 
+/** What the rename or address dialog is opened with, from a remote's menu. */
 type Props = {
+  /** The repository's workbench: its references (the address as the core gives it), its watch and write gate. */
   bench: Workbench;
   /** The remote, byte for byte as the core lists it. */
   name: string;
   /** `Rename`: its name; `Address`: where it points. */
   what: "Rename" | "Address";
+  /** Closes the dialog: Cancel, Escape, or a change done. */
   onClose: () => void;
 };
 
+/**
+ * The dialog for remote `name`. The name sent is the core's own listing, byte for byte; the
+ * value typed is checked by the core. The address prefilled is the core's, from which the
+ * core has already cut any password or token, and any user name except the `git` of an
+ * SSH address (`cut`); `visibleText` only makes invisible characters visible.
+ */
 export function RemoteFieldDialog({ bench, name, what, onClose }: Props) {
   const [seen, setSeen] = useState(() => bench.refs()?.remote_addresses?.find((a) => a.name === name) ?? null);
   // Filled once, when opened; what is said about the stored address follows each references

@@ -44,6 +44,7 @@ function told(shown: ConnectShown): string {
   return shown.copied ? OPENED_COPIED : OPENED_NOT_COPIED;
 }
 
+/** What the dialog's opener is told. */
 type Props = {
   /** The connect was approved: the section re-reads the core's status. */
   onConnected: () => void;
@@ -51,6 +52,11 @@ type Props = {
   onClose: () => void;
 };
 
+/**
+ * What the dialog shows: asking for a code; the user code to copy (of the connect's codes,
+ * the only one the interface is ever given; never the device code or the token); or an
+ * ending's sentence, the core's or `STOPPED`.
+ */
 type Shown = { kind: "starting" } | { kind: "waiting"; code: string } | { kind: "failed"; message: string };
 
 /** What the dialog shows for the core's status; `"connected"`: approved. */
@@ -63,6 +69,10 @@ function shownFor(status: ConnectStatus): Shown | "connected" {
   return { kind: "failed", message: STOPPED };
 }
 
+/**
+ * The dialog, running one connect per mount; see the header. Only the short user code is
+ * shown or copied (by the Copy button, or by the core on `githubConnectShow`).
+ */
 export function ConnectDialog({ onConnected, onClose }: Props) {
   const titleId = useId();
   const firstButton = useRef<HTMLButtonElement>(null);

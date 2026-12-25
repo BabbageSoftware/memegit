@@ -1,3 +1,4 @@
+/** `Choose from GitHub…` in the clone dialog: a pick only fills the address; no button when not connected. */
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 
