@@ -11,13 +11,15 @@ The steps fall into two halves that share no inputs, and the two halves run at t
 
 | Half | Steps, in order |
 | --- | --- |
-| web | `tsc --noEmit`, `vitest run`, `vite build`, `scripts/check-bundle.sh` |
+| web | `tsc --noEmit`, `node scripts/check-comments.mjs`, `vitest run`, `vite build`, `scripts/check-bundle.sh` |
 | rust | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` |
 
 What each step proves:
 
 - `tsc --noEmit`: the TypeScript of `src`, `scripts` and `vite.config.ts` type checks
   (`tsconfig.json`, `strict` with `noUnusedLocals` and `noUnusedParameters`).
+- `node scripts/check-comments.mjs`: the interface's comments are there (see "The comment check"
+  below).
 - `vitest run`: the interface tests and the scripts' tests pass (see "Interface tests" below).
 - `vite build`: the interface builds into `dist/`.
 - `scripts/check-bundle.sh`: the interface loads less than its limit up front (see "The bundle
@@ -49,6 +51,36 @@ so neither half reads what the other writes." The rust half runs its steps one a
 
 `scripts/check.sh --self-test` runs the runner over stub steps, with no build, and prints
 `self-test PASS`. `scripts/check.test.ts` runs that self-test and the interrupt tests from Vitest.
+
+### The comment check
+
+`scripts/check-comments.mjs` checks that every `.ts` and `.tsx` file under `src/` opens with a
+comment, and that each declaration its rule names has a comment of its own:
+
+- every top-level function, class, `const`, type alias, interface and enum, exported or not;
+- every member of an exported interface, object type (nested ones included) or class that starts
+  a line of its own;
+- every `export default` of an expression.
+
+A comment counts when it ends on the declaration's line or the line before (a blank line in
+between detaches it) and says something: a tool directive, an empty comment or a divider of
+punctuation is not one. What it does not look at, as its header says:
+
+- test files and `src/test/` are checked for their header only;
+- the generated `src/ipc/bindings.ts` is skipped;
+- a member that shares its line with code before it (the declaration's comment describes it);
+- types: it parses each file and reads no types.
+
+It prints one line per finding (`path:line: <kind> <name> has no comment`, `path: does not
+parse`, or a stale entry of its list of files not yet documented), then their count and the
+number of files read. It exits 1 when there is a finding or no file to read, so any finding fails
+`npm run check`.
+
+Run it alone:
+
+```sh
+npm run check:comments
+```
 
 ## Interface tests
 
