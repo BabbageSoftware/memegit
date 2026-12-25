@@ -529,7 +529,8 @@ impl Drop for RunningOp<'_> {
 struct Writes {
     /// The operation log the runner and `AppState::log_action` record to.
     oplog: Arc<OpLog>,
-    /// The runner of every `git` child; the error when no Git was found at launch.
+    /// The runner every write, and a clone, runs `git` through; the error when no Git was
+    /// found at launch.
     runner: Result<Arc<GitRunner>>,
     /// The login-shell environment `git` children get; terminals start from it too.
     env: EnvSource,
@@ -551,7 +552,8 @@ struct Saves {
 /// Tabs in order plus the settings they persist to. A tab change is made on a clone and
 /// swapped in whole (`AppState::change`), then saved: a failed save keeps the change, and
 /// memory stays ahead of the file until a later save. A settings change
-/// (`AppState::keep_settings`) is kept only once it is written.
+/// (`AppState::keep_settings`) is kept only once it is written, or at once when there is
+/// nowhere to save.
 #[derive(Clone)]
 struct Session {
     /// The settings as kept in memory: what the next save writes.
@@ -1771,8 +1773,8 @@ impl AppState {
 
     /// Saves the priority list `next` makes of open repository `id`'s current one, unless
     /// it returns `None` or the same list. Returns every open tab of the repository whose
-    /// folder is there after a save, none otherwise. The list is read and saved under one hold of the session
-    /// lock, so no other change of it falls between.
+    /// folder is there after a save, none otherwise. The list is read and saved under one
+    /// hold of the session lock, so no other change of it falls between.
     pub(crate) fn change_priority(
         &self,
         id: RepoId,
