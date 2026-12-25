@@ -18,3 +18,15 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.55.0", features = ["io-util", "macros", "process", "sync", "time"] }
 notify = { version = "9.0.1", default-features = false, features = ["macos_fsevent"] }
+
+# The app's release build (APP-3): one codegen unit and fat LTO, for a smaller and faster
+# binary (clean build of `-p memegit` measured at 143 s against 56 s with cargo's
+# defaults). `cargo bench` builds with it too (the bench profile inherits it).
+[profile.release]
+lto = "fat"
+codegen-units = 1
+# `panic` must stay "unwind" (cargo's default, written here so nobody changes it): the app
+# catches a library's panic on purpose with `catch_unwind` (the references read, the pull
+# requests, the graph store, the steps engine, the platform layer), which "abort" would
+# turn into a crash. No `strip`: a panic's backtrace keeps its symbol names.
+panic = "unwind"
