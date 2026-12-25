@@ -1,6 +1,14 @@
 //! The one error type every core operation returns.
 
 /// An error the core reports to the interface.
+///
+/// Every error reaches the interface by being serialized (a command's `Err`, or a field of
+/// an event or an answer), and serializing writes `message` through [`one_line`]: the
+/// interface never receives a message with a line break or a raw invisible or
+/// direction-changing character, whatever the sentence names. Only `message` is cleaned,
+/// and only on its way out: the value the core holds, its `Display` (what is printed or
+/// logged) and what code compares stay as written; `detail`, `kind` and `log_entry` cross
+/// as they are.
 #[derive(Debug, Clone, serde::Serialize, specta::Type, thiserror::Error)]
 #[error("{message}")]
 pub struct CoreError {
@@ -8,7 +16,10 @@ pub struct CoreError {
     pub kind: ErrorKind,
     /// The sentence shown to the person, in the app's own words; it may name a path, a
     /// branch or a commit. A `GitFailed` message from a Git run quotes Git's `fatal:` or
-    /// `error:` line (or its last line of error output), redacted.
+    /// `error:` line (or its last line of error output), redacted. Serialized through
+    /// [`one_line`].
+    #[serde(serialize_with = "serialize_one_line")]
+    #[specta(type = String)]
     pub message: String,
     /// More about the failure, shown under the message when there is one: often Git's
     /// own output or a library's error text.
@@ -102,6 +113,28 @@ pub enum ErrorKind {
     GithubRateLimited,
 }
 
+/// `text` made one line for a sentence shown to the person: every character Rust's
+/// `char::escape_debug` escapes (a line break, a tab, a control character, an invisible or
+/// direction-changing one) is written as that escape, as `{:?}` writes it; quotes and
+/// backslashes are kept as they are. Text that has none (ordinary words, or a path already
+/// quoted with `{:?}`) is returned unchanged.
+pub fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '"' | '\'' | '\\' => c.to_string(),
+            _ => c.escape_debug().to_string(),
+        })
+        .collect()
+}
+
+/// Serializes `message` as [`one_line`] makes it.
+fn serialize_one_line<S: serde::Serializer>(
+    message: &str,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.serialize_str(&one_line(message))
+}
+
 /// The result of every core operation: a value, or the `CoreError` that explains why not.
 pub type Result<T> = std::result::Result<T, CoreError>;
 
@@ -120,6 +153,50 @@ impl CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The error as the interface receives it: serialized to JSON.
+    fn sent(err: &CoreError) -> serde_json::Value {
+        serde_json::to_value(err).unwrap()
+    }
+
+    #[test]
+    fn a_message_crosses_to_the_interface_as_one_line() {
+        let err = CoreError {
+            kind: ErrorKind::Io,
+            message: "Could not read /r/a\nb\u{202E}c\u{200B}d\te.".into(),
+            detail: Some("fatal: one\nfatal: two".into()),
+            log_entry: Some(3),
+        };
+        let json = sent(&err);
+        let message = json["message"].as_str().unwrap();
+        assert_eq!(message, r"Could not read /r/a\nb\u{202e}c\u{200b}d\te.");
+        assert!(
+            !message
+                .chars()
+                .any(|c| matches!(c, '\n' | '\r' | '\t' | '\u{202E}' | '\u{200B}')),
+            "{message:?}"
+        );
+        // Only the message: the detail, the kind and the log entry cross as they are.
+        assert_eq!(json["detail"], "fatal: one\nfatal: two");
+        assert_eq!(json["kind"], "Io");
+        assert_eq!(json["log_entry"], 3);
+        // Kept as it is in the core: what is logged or matched on does not change.
+        assert_eq!(err.message, "Could not read /r/a\nb\u{202E}c\u{200B}d\te.");
+        assert_eq!(err.to_string(), err.message);
+    }
+
+    #[test]
+    fn a_message_that_already_quotes_a_path_crosses_unchanged() {
+        let path = std::path::Path::new("/r/a\nb\u{202E}c");
+        for message in [
+            format!("{path:?} is not a Git repository."),
+            "The branch \"main\" is not fully merged; C:\\x stays.".to_string(),
+            "Plain words, with ‘quotes’ and é.".to_string(),
+        ] {
+            let err = CoreError::new(ErrorKind::NotARepo, message.clone());
+            assert_eq!(sent(&err)["message"], message.as_str());
+        }
+    }
 
     #[test]
     fn new_sets_kind_and_message_without_detail() {

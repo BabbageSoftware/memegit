@@ -1666,17 +1666,38 @@ export type ConnectStatus =
 	message: string,
 } }) & { Waiting?: never };
 
-/**  An error the core reports to the interface. */
+/**
+ *  An error the core reports to the interface.
+ * 
+ *  Every error reaches the interface by being serialized (a command's `Err`, or a field of
+ *  an event or an answer), and serializing writes `message` through [`one_line`]: the
+ *  interface never receives a message with a line break or a raw invisible or
+ *  direction-changing character, whatever the sentence names. Only `message` is cleaned,
+ *  and only on its way out: the value the core holds, its `Display` (what is printed or
+ *  logged) and what code compares stay as written; `detail`, `kind` and `log_entry` cross
+ *  as they are.
+ */
 export type CoreError = CoreError_Serialize | CoreError_Deserialize;
 
-/**  An error the core reports to the interface. */
+/**
+ *  An error the core reports to the interface.
+ * 
+ *  Every error reaches the interface by being serialized (a command's `Err`, or a field of
+ *  an event or an answer), and serializing writes `message` through [`one_line`]: the
+ *  interface never receives a message with a line break or a raw invisible or
+ *  direction-changing character, whatever the sentence names. Only `message` is cleaned,
+ *  and only on its way out: the value the core holds, its `Display` (what is printed or
+ *  logged) and what code compares stay as written; `detail`, `kind` and `log_entry` cross
+ *  as they are.
+ */
 export type CoreError_Deserialize = {
 	/**  What went wrong, for the interface to choose how to present it. */
 	kind: ErrorKind,
 	/**
 	 *  The sentence shown to the person, in the app's own words; it may name a path, a
 	 *  branch or a commit. A `GitFailed` message from a Git run quotes Git's `fatal:` or
-	 *  `error:` line (or its last line of error output), redacted.
+	 *  `error:` line (or its last line of error output), redacted. Serialized through
+	 *  [`one_line`].
 	 */
 	message: string,
 	/**
@@ -1692,14 +1713,25 @@ export type CoreError_Deserialize = {
 	log_entry?: number | null,
 };
 
-/**  An error the core reports to the interface. */
+/**
+ *  An error the core reports to the interface.
+ * 
+ *  Every error reaches the interface by being serialized (a command's `Err`, or a field of
+ *  an event or an answer), and serializing writes `message` through [`one_line`]: the
+ *  interface never receives a message with a line break or a raw invisible or
+ *  direction-changing character, whatever the sentence names. Only `message` is cleaned,
+ *  and only on its way out: the value the core holds, its `Display` (what is printed or
+ *  logged) and what code compares stay as written; `detail`, `kind` and `log_entry` cross
+ *  as they are.
+ */
 export type CoreError_Serialize = {
 	/**  What went wrong, for the interface to choose how to present it. */
 	kind: ErrorKind,
 	/**
 	 *  The sentence shown to the person, in the app's own words; it may name a path, a
 	 *  branch or a commit. A `GitFailed` message from a Git run quotes Git's `fatal:` or
-	 *  `error:` line (or its last line of error output), redacted.
+	 *  `error:` line (or its last line of error output), redacted. Serialized through
+	 *  [`one_line`].
 	 */
 	message: string,
 	/**

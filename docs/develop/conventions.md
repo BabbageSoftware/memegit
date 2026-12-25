@@ -68,7 +68,10 @@ cross"). A rejected promise is handled: shown, or taken by the caller (`handled`
 
 The message is the app's own sentence, plain, with no text of Git's or of a library unless that
 place quotes Git by design; [../architecture/security.md](../architecture/security.md) ("Sentences
-are the app's own") says where it does.
+are the app's own") says where it does. It is one line: do not put a line break in it (more text
+goes in `detail`). When it crosses to the interface it is written through `one_line`, so a name it
+holds cannot add a line or carry a raw hidden character; quote a path or a name with `{:?}`, as the
+core does, so the reader sees where it starts and ends (`one_line` leaves such a sentence as it is).
 
 ## Comments
 

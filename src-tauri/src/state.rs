@@ -2351,7 +2351,7 @@ fn open_saved(path: &str) -> Saved {
         Ok(true) => cannot(match error {
             Some(e) => format!(
                 "could not be opened: {}",
-                one_line(e.message.trim_end_matches('.'))
+                memegit_core::one_line(e.message.trim_end_matches('.'))
             ),
             None => "could not be opened as a Git repository".into(),
         }),
@@ -2360,19 +2360,6 @@ fn open_saved(path: &str) -> Saved {
         }
         Err(_) => cannot("cannot be reached".into()),
     }
-}
-
-/// `text` (a sentence of the core's that may hold a path or a name from the disk) made one
-/// line for a sentence of the app's: every character Rust's `{:?}` escapes (a line break, a
-/// tab, a control character, an invisible or direction-changing one) is written as that
-/// escape, as `{:?}` writes it; quotes and backslashes are kept as they are.
-fn one_line(text: &str) -> String {
-    text.chars()
-        .map(|c| match c {
-            '"' | '\'' | '\\' => c.to_string(),
-            _ => c.escape_debug().to_string(),
-        })
-        .collect()
 }
 
 /// `path` as text, for the settings and the interface; a part that is not UTF-8 becomes
@@ -4393,7 +4380,7 @@ pub(crate) mod tests {
             r#""a\nb\u{202e}c\u{200b}d\te\u{7}""#
         );
         assert_eq!(
-            one_line("a\nb\u{202E}\u{200B} \"x\" \\"),
+            memegit_core::one_line("a\nb\u{202E}\u{200B} \"x\" \\"),
             r#"a\nb\u{202e}\u{200b} "x" \"#
         );
     }
@@ -4441,6 +4428,30 @@ pub(crate) mod tests {
             "{:?}",
             s.notices[1]
         );
+    }
+
+    /// An error that names a gone tab's folder raw (`The folder … is missing.`) still
+    /// crosses to the interface as one line with no raw hidden character: the core's
+    /// error makes its message one line when it is serialized.
+    #[test]
+    fn a_gone_tabs_error_crosses_to_the_interface_as_one_line() {
+        let f = Fixture::new();
+        let missing = f.repo("m\nn\u{202E}o\u{200B}");
+        f.state().open(&missing).unwrap();
+        std::fs::remove_dir_all(&missing).unwrap();
+        let state = f.state();
+        let s = state.restore().unwrap();
+        let e = state.repo(s.tabs[0].id).unwrap_err();
+        assert!(e.message.contains('\n'), "the core keeps its sentence");
+        let sent = serde_json::to_value(&e).unwrap();
+        let message = sent["message"].as_str().unwrap();
+        assert!(
+            !message
+                .chars()
+                .any(|c| matches!(c, '\n' | '\r' | '\u{202E}' | '\u{200B}')),
+            "{message:?}"
+        );
+        assert!(message.starts_with("The folder ") && message.contains(r"m\nn\u{202e}o\u{200b}"));
     }
 
     /// B152: a saved tab whose folder is no longer a repository is told once: the
