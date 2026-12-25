@@ -27,8 +27,12 @@ const button =
 /** Where a press goes for account `a`. */
 function go(a: KnownAccount): void {
   if (a.connected || !a.setUp) {
+    // Asked only when the settings do open: a flag left behind would send the next Settings
+    // opened, by any route, to GitHub.
+    const app = appContext();
+    if (app === null) return;
     askSettingsAt("GitHub");
-    appContext()?.openSettings();
+    app.openSettings();
   } else {
     openConnect();
   }

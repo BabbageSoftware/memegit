@@ -57,15 +57,15 @@ async function start() {
 test("New… opens New repository, with Local only and On GitHub; Local only runs today's folder dialog", async () => {
   await start();
   fireEvent.click(screen.getByRole("button", { name: "New…" }));
-  await settle();
-  const dialog = screen.getByRole("dialog", { name: "New repository" });
+  // The dialog is loaded when first opened: waited for, not counted in ticks (a busy machine
+  // takes longer to load it).
+  const dialog = await screen.findByRole("dialog", { name: "New repository" });
   expect(within(dialog).getByRole("radio", { name: "Local only" })).toBeTruthy();
   expect(within(dialog).getByRole("radio", { name: "On GitHub" })).toBeTruthy();
   expect(commands.repoInitDialog).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole("button", { name: "Choose folder…" }));
-  await settle();
-  expect(commands.repoInitDialog).toHaveBeenCalledTimes(1);
-  expect(screen.queryByRole("dialog", { name: "New repository" })).toBeNull();
+  await waitFor(() => expect(commands.repoInitDialog).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "New repository" })).toBeNull());
 });
 
 test("the REMOTE heading's menu offers Publish to GitHub…, which opens its dialog", async () => {
@@ -75,10 +75,10 @@ test("the REMOTE heading's menu offers Publish to GitHub…, which opens its dia
   await settle();
   const menu = screen.getByRole("menu");
   fireEvent.click(within(menu).getByRole("menuitem", { name: "Publish to GitHub…" }));
-  await settle();
-  expect(screen.getByRole("dialog", { name: "Publish to GitHub" })).toBeTruthy();
+  // Loaded when first opened, then its status read: waited for, not counted in ticks.
+  const publish = await screen.findByRole("dialog", { name: "Publish to GitHub" });
   // origin is taken: the remote's name is asked, prefilled with the login.
-  expect((screen.getByRole("textbox", { name: "Remote name" }) as HTMLInputElement).value).toBe("octo");
+  await waitFor(() => expect((within(publish).getByRole("textbox", { name: "Remote name" }) as HTMLInputElement).value).toBe("octo"));
 });
 
 test("a GitHub remote's menu: Fork on GitHub… opens the fork dialog; Add a remote's GitHub tab shows Related, asked once", async () => {

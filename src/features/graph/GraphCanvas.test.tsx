@@ -764,7 +764,7 @@ test("revealing a commit older than the loaded commits says so once the walk is 
   await replaceGraph(0, LIMIT, true, true, { limit: LIMIT });
   // Information, not an error.
   expect(notice.notifyInfo).toHaveBeenCalledTimes(1);
-  expect(notice.notifyInfo).toHaveBeenCalledWith(older);
+  expect(notice.notifyInfo).toHaveBeenCalledWith(older, null, 3);
   expect(notice.notifyError).not.toHaveBeenCalled();
   expect(screen.getByLabelText("Commit graph").scrollTop).toBe(0);
 });
@@ -801,7 +801,7 @@ test("a selected commit beyond a smaller limit is deselected with a notice", asy
   core.generation = 1;
   await replaceGraph(1, LIMIT, true, true, { limit: LIMIT });
   expect(onSelect).toHaveBeenCalledWith(null);
-  expect(notice.notifyInfo).toHaveBeenCalledWith(older);
+  expect(notice.notifyInfo).toHaveBeenCalledWith(older, null, 3);
 });
 
 test("a commit the whole walk never reached is not said to be older than the limit", async () => {
@@ -913,7 +913,7 @@ test("the notice for a commit older than the limit names the limit, not the rows
   await frame();
   await act(async () => handle.current!.reveal(row(5000).oid));
   expect(notice.notifyInfo).toHaveBeenCalledTimes(1);
-  expect(notice.notifyInfo).toHaveBeenCalledWith(older);
+  expect(notice.notifyInfo).toHaveBeenCalledWith(older, null, 3);
   expect(commands.graphSetScope).not.toHaveBeenCalled();
 });
 
@@ -1064,7 +1064,7 @@ test("revealing a commit the scope left out changes the scope to All and shows i
   await frame();
   expect(onSelect).toHaveBeenCalledWith(OTHER);
   expect(notice.notifyInfo).toHaveBeenCalledTimes(1);
-  expect(notice.notifyInfo).toHaveBeenCalledWith("Showing all commits to show this one.");
+  expect(notice.notifyInfo).toHaveBeenCalledWith("Showing all commits to show this one.", null, 3);
   const scroller = screen.getByLabelText("Commit graph");
   expect(7 * ROW_HEIGHT).toBeGreaterThanOrEqual(scroller.scrollTop);
   expect(8 * ROW_HEIGHT).toBeLessThanOrEqual(scroller.scrollTop + VIEWPORT);
@@ -1084,7 +1084,7 @@ test("a commit the scope left out that All cannot show either", async () => {
   await replaceGraph(1, 1000, true, true, { scope: "All", limit: 1000, email: ANA });
   await frame();
   expect(notice.notifyInfo).toHaveBeenCalledTimes(1);
-  expect(notice.notifyInfo).toHaveBeenCalledWith(older);
+  expect(notice.notifyInfo).toHaveBeenCalledWith(older, null, 3);
   expect(onSelect).not.toHaveBeenCalled();
   // Later news (a fetch, a new commit) asks for no scope change.
   core.generation = 2;
@@ -1113,7 +1113,7 @@ test("a scope change answered with the graph before waits for the next graph, as
   await replaceGraph(1, 1000, true, true, { scope: "All", limit: 1000, email: ANA });
   await frame();
   expect(onSelect).toHaveBeenCalledWith(OTHER);
-  expect(notice.notifyInfo).toHaveBeenCalledWith("Showing all commits to show this one.");
+  expect(notice.notifyInfo).toHaveBeenCalledWith("Showing all commits to show this one.", null, 3);
   expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
 });
 
@@ -1291,7 +1291,7 @@ test("a widened reveal whose row is in view at the old position stays there, not
   await replaceGraph(1, 1000, true, true, { scope: "All", limit: 1000, email: ANA });
   for (let i = 0; i < 3; i++) await frame();
   expect(onSelect).toHaveBeenCalledWith(OTHER);
-  expect(notice.notifyInfo).toHaveBeenCalledWith("Showing all commits to show this one.");
+  expect(notice.notifyInfo).toHaveBeenCalledWith("Showing all commits to show this one.", null, 3);
   expect(30 * ROW_HEIGHT).toBeGreaterThanOrEqual(scroller.scrollTop);
   expect(31 * ROW_HEIGHT).toBeLessThanOrEqual(scroller.scrollTop + VIEWPORT);
 });

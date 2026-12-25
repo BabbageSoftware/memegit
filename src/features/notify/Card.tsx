@@ -3,7 +3,7 @@
  * draw this. It shows the mark of its kind (a cross for an error, a dot for information),
  * the message, how many times it was raised while unread, Git's output in three lines with
  * `Show more` / `Show less`, `Show in operation log` when a command ran, the notification's
- * own action, and `Dismiss` (described by the message). Whether the output is cut is measured after layout
+ * own action (and its second offer, when it has one), and `Dismiss` (described by the message). Whether the output is cut is measured after layout
  * (`measure.ts`), again when the text or the card's width changes, so wrapped lines count
  * as the toast, the popover and the inbox (each its own width) draw them.
  *
@@ -99,7 +99,7 @@ export function Card({ n, live, look, onDismiss, beforeAction, header }: Props) 
             )}
           </>
         )}
-        {(n.logEntry !== null || n.action !== null) && (
+        {(n.logEntry !== null || n.action !== null || n.also !== null) && (
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
             {n.logEntry !== null &&
               (missing.has(n.logEntry) ? (
@@ -119,6 +119,18 @@ export function Card({ n, live, look, onDismiss, beforeAction, header }: Props) 
                 }}
               >
                 {n.action.label}
+              </button>
+            )}
+            {n.also && (
+              <button
+                type="button"
+                className="rounded border border-border px-2 py-0.5 text-xs hover:bg-bg"
+                onClick={() => {
+                  beforeAction?.();
+                  runAction(n.id, "also");
+                }}
+              >
+                {n.also.label}
               </button>
             )}
           </div>

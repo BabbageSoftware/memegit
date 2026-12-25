@@ -67,6 +67,7 @@ import { confirm } from "../confirm/confirm";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { ConflictBanner } from "../conflicts/ConflictBanner";
 import { clearNotices, Notices } from "../oplog/Notice";
+import { notifications } from "../notify/store";
 import type { Workbench } from "../refs/actions";
 import { fetchRepo, pushRepo, resetOpsForTests } from "./ops";
 import { ProgressToast } from "./ProgressToast";
@@ -674,6 +675,8 @@ test("the force confirmation names and sends the source the push target gives, a
   await settle();
   expect(screen.queryByRole("alertdialog")).toBeNull();
   // Nor when it names another commit of the same branch.
+  clearNotices();
+  await rejectPush();
   commands.pushTarget.mockResolvedValueOnce({ source: "main", source_oid: "f".repeat(40), remote: "origin", branch: "main", tracking: "origin/main", tracking_oid: TRACKING, sets_upstream: false });
   fireEvent.click(within(rejection()).getByRole("button", { name: "Force push…" }));
   await settle();
@@ -685,12 +688,21 @@ test("the force confirmation names and sends the source the push target gives, a
 const withFork = (over: Partial<Refs_Serialize>): Refs_Serialize => ({ ...REFS, remote_names: ["fork", "origin"], ...over });
 /** `REFS` with the head branch's configured upstream set to `remote` and `branch`. */
 const upstreamOn = (remote: string | null, branch: string | null): Refs_Serialize =>
-  withFork({ locals: [{ ...REFS.locals[0], upstream_remote: remote, upstream_branch: branch }] });
+  withFork({
+    locals: [
+      {
+        ...REFS.locals[0],
+        upstream_remote: remote,
+        upstream_branch: branch,
+        upstream_kind: remote === null || branch === null ? null : remote === "." ? { Local: { branch } } : { Remote: { remote, branch } },
+      },
+    ],
+  });
 
-test("the force confirmation is withdrawn when the active remote or the head branch's upstream changes", async () => {
+test("the force confirmation is withdrawn when the head branch's upstream changes", async () => {
   render(<Repo />);
   await settle();
-  const changed: Refs_Serialize[] = [withFork({ active_remote: "fork" }), upstreamOn("fork", "main"), upstreamOn("origin", "trunk")];
+  const changed: Refs_Serialize[] = [upstreamOn("fork", "main"), upstreamOn("origin", "trunk"), upstreamOn(null, null)];
   for (const refs of changed) {
     commands.refsList.mockResolvedValue(REFS);
     await openForceConfirmation();
@@ -704,15 +716,31 @@ test("the force confirmation is withdrawn when the active remote or the head bra
   expect(commands.pushBranch.mock.calls.every((c) => c[3] === null)).toBe(true);
 });
 
+test("a change of the active remote keeps the force offer of a branch whose upstream is on a remote: its push never depended on it (B170)", async () => {
+  render(<Repo />);
+  await settle();
+  commands.refsList.mockResolvedValue(REFS);
+  await openForceConfirmation();
+  await refsChange(withFork({ active_remote: "fork" }));
+  expect(screen.getByRole("alertdialog")).toBeTruthy();
+  expect(within(rejection()).getByRole("button", { name: "Force push…" })).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+  await settle();
+  // The notice alone stays too.
+  expect(within(rejection()).getByRole("button", { name: "Force push…" })).toBeTruthy();
+  await refsChange(withFork({ active_remote: "origin" }));
+  expect(within(rejection()).getByRole("button", { name: "Force push…" })).toBeTruthy();
+});
+
 test("the Force push… notice is withdrawn once the push would go elsewhere than where it was refused", async () => {
   render(<Repo />);
   await settle();
-  // A read where the destination is the same keeps it; a change of the active remote withdraws it.
+  // A read where the destination is the same keeps it; a change of the upstream withdraws it.
   commands.refsList.mockResolvedValue(REFS);
   await rejectPush();
   await refsChange({ ...REFS, remotes: [{ name: "origin/main", oid: "e".repeat(40) }] });
   expect(within(rejection()).getByRole("button", { name: "Force push…" })).toBeTruthy();
-  await refsChange(withFork({ active_remote: "fork" }));
+  await refsChange(upstreamOn("fork", "main"));
   expect(screen.queryByRole("button", { name: "Force push…" })).toBeNull();
 
   // Changed before any read reached the notice: pressing it withdraws it and asks nothing.
@@ -768,6 +796,72 @@ test("after a rejection the references change: the notice stays and its confirma
   fireEvent.click(within(notice).getByRole("button", { name: "Force push…" }));
   await settle();
   expect(screen.getByRole("alertdialog").textContent).toContain(`still at ${"e".repeat(7)}`);
+});
+
+const MOVED = "The remote branch moved. Push again to see what a forced push does now.";
+const said = (text: string) => screen.queryAllByRole("status").concat(screen.queryAllByRole("alert")).some((n) => n.textContent?.includes(text));
+
+test("a force offer that no longer holds says so in words, in each of its three ways (B150)", async () => {
+  render(<Repo />);
+  await settle();
+  // (b) The confirmation is withdrawn because the remote-tracking branch moved (a background fetch).
+  commands.refsList.mockResolvedValue(REFS);
+  await openForceConfirmation();
+  expect(said(MOVED)).toBe(false);
+  await refsChange({ ...REFS, remotes: [{ name: "origin/main", oid: "c".repeat(40) }] });
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(said(MOVED)).toBe(true);
+  // Under its repository, as every notice about one.
+  expect(notifications().find((n) => n.message === MOVED)?.repoId).toBe(1);
+  expect(screen.queryByRole("button", { name: "Force push…" })).toBeNull();
+  clearNotices();
+
+  // (a) The two reads disagree at the press: nothing opens, and the person is told.
+  commands.refsList.mockResolvedValue(REFS);
+  await rejectPush();
+  commands.pushTarget.mockResolvedValueOnce({ source: "other", source_oid: LOCAL, remote: "origin", branch: "main", tracking: "origin/main", tracking_oid: TRACKING, sets_upstream: false });
+  fireEvent.click(within(rejection()).getByRole("button", { name: "Force push…" }));
+  await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(said(MOVED)).toBe(true);
+  expect(screen.queryByRole("button", { name: "Force push…" })).toBeNull();
+  clearNotices();
+
+  // (c) The push would now go elsewhere: the stale offer is dismissed, and the person is told.
+  commands.refsList.mockResolvedValue(REFS);
+  const notice = await rejectPush();
+  commands.refsList.mockResolvedValue(upstreamOn("origin", "trunk"));
+  commands.pushTarget.mockResolvedValueOnce({ source: "main", source_oid: LOCAL, remote: "origin", branch: "trunk", tracking: "origin/trunk", tracking_oid: TRACKING, sets_upstream: false });
+  fireEvent.click(within(notice).getByRole("button", { name: "Force push…" }));
+  await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(said(MOVED)).toBe(true);
+  // Cancelled by the person: no words.
+  clearNotices();
+  commands.refsList.mockResolvedValue(REFS);
+  const dialog = await openForceConfirmation();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await settle();
+  expect(said(MOVED)).toBe(false);
+  expect(commands.pushBranch.mock.calls.every((c) => c[3] === null)).toBe(true);
+});
+
+test("a refused push's watch reads the references no more once its card is dismissed (B256)", async () => {
+  render(<Repo />);
+  await settle();
+  commands.refsList.mockResolvedValue(REFS);
+  const notice = await rejectPush();
+  // While the card shows: one references read per references change.
+  commands.refsList.mockClear();
+  await refsChange(REFS);
+  expect(commands.refsList).toHaveBeenCalledTimes(1);
+  // The card dismissed (the notice stays in the inbox): no read at the next changes.
+  fireEvent.click(within(notice).getByRole("button", { name: "Dismiss" }));
+  await settle();
+  commands.refsList.mockClear();
+  await refsChange(REFS);
+  await refsChange(upstreamOn("fork", "main"));
+  expect(commands.refsList).not.toHaveBeenCalled();
 });
 
 test("toolbar buttons are disabled while an operation runs on that repository", async () => {

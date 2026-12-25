@@ -35,7 +35,7 @@ import { forgetPriority } from "./features/priority/priority";
 import { forgetFolds } from "./features/refs/folds";
 import { finishRunning, forgetFinish } from "./features/flow/finish";
 import { Inbox } from "./features/notify/Inbox";
-import { setRepoNames } from "./features/notify/store";
+import { setActiveRepo, setRepoNames } from "./features/notify/store";
 import { Toasts } from "./features/notify/Toasts";
 import { SignInLayer } from "./features/github/SignInLayer";
 
@@ -78,6 +78,8 @@ export default function App() {
   useEffect(() => installPaletteShortcut(), []);
   const activeRef = useRef(activeId);
   activeRef.current = activeId;
+  // Information about a repository's view shows its card only while its tab is active.
+  useEffect(() => setActiveRepo(activeId), [activeId]);
   useEffect(() => installUndoShortcut(() => activeRef.current), []);
   useEffect(() => installContextGuard(), []);
   useEffect(() => installSelectionGuard(), []);
@@ -89,8 +91,19 @@ export default function App() {
   // The session's notices already told (as information), so each is said once.
   const said = useRef(new Set<string>());
 
-  /** The core owns tabs, the active tab and the recent list: show exactly what it returns. */
-  function applySession(s: SessionState) {
+  // Tab switches the core has taken, counted: a session read begun before the newest one
+  // answers with the active tab as it was then, so it does not take the active tab back.
+  const activations = useRef(0);
+  // The session read after tab switches: one at a time, and one more once it ends when a
+  // switch came meanwhile, so a burst of switches costs two reads, not one each.
+  const afterSwitch = useRef({ running: false, again: false });
+
+  /**
+   * The core owns tabs, the active tab and the recent list: show exactly what it returns.
+   * `keepActive`: a tab switch came after this read began; the active tab shown stays (the
+   * core holds it), unless the answer no longer lists it.
+   */
+  function applySession(s: SessionState, keepActive = false) {
     // The first answer of a run reports dropped tabs and the core's notices. They are
     // shown from whichever answer carries them, even one too old for its tabs (two
     // reads can overlap at launch), kept across later reads, and each said once.
@@ -105,7 +118,8 @@ export default function App() {
       appliedSeq.current = s.seq;
     }
     setTabs(s.tabs);
-    setActiveId(s.tabs[s.active]?.id ?? null);
+    const given = s.tabs[s.active]?.id ?? null;
+    setActiveId((shown) => (keepActive && s.tabs.some((t) => t.id === shown) ? shown : given));
     setRecent(s.recent);
   }
 
@@ -124,7 +138,24 @@ export default function App() {
 
   /** Re-reads the session after any command that changes it. */
   function refresh(): Promise<void> {
-    return commands.sessionRestore().then(applySession, report);
+    const from = activations.current;
+    return commands.sessionRestore().then((s) => applySession(s, activations.current !== from), report);
+  }
+
+  /** The session read after a tab switch, which finds a tab whose folder is gone; one at a time. */
+  function refreshAfterSwitch() {
+    const r = afterSwitch.current;
+    if (r.running) {
+      r.again = true;
+      return;
+    }
+    r.running = true;
+    void refresh().then(() => {
+      r.running = false;
+      if (!r.again) return;
+      r.again = false;
+      refreshAfterSwitch();
+    });
   }
 
   const refreshIfOpened = (info: unknown) => {
@@ -165,8 +196,13 @@ export default function App() {
     commands.repoOpenRecent(index).then(refresh, report);
   }
 
+  /** The core takes tab `id` as the active one: it is shown at once, and the session read after. */
   function activate(id: RepoId) {
-    commands.tabActivate(id).then(refresh, report);
+    commands.tabActivate(id).then(() => {
+      activations.current++;
+      setActiveId(id);
+      refreshAfterSwitch();
+    }, report);
   }
 
   /**
@@ -202,7 +238,7 @@ export default function App() {
     }, report);
   }
 
-  const activeRefs = useActiveRefs(activeId, report);
+  const { refs: activeRefs, take: takeActiveRefs } = useActiveRefs(activeId);
 
   if (startup.state === "failed") {
     const { kind, message, detail } = startup.error;
@@ -278,6 +314,7 @@ export default function App() {
             name={active.name}
             head={activeRefs?.id === active.id ? activeRefs.refs.head : active.head}
             onError={report}
+            onRefs={(refs) => takeActiveRefs(active.id, refs)}
           />
         </main>
       ) : (

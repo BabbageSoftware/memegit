@@ -1018,6 +1018,32 @@ test("rows follow references read while the palette is open: a branch deleted el
   expect(stills).toHaveLength(0);
 });
 
+test("rows follow status reads while the palette is open, and opening it starts no read (B60)", async () => {
+  const { currentStatus, subscribeStatus } = await import("../changes/statusStore");
+  commands.status.mockResolvedValue(STATUS);
+  // The working changes follow the status, as in the app.
+  const stop = subscribeStatus(1, { status: () => {} });
+  try {
+    render(<Harness app={makeApp()} ws={workspace({ status: () => currentStatus(1) })} />);
+    await settle();
+    const reads = commands.status.mock.calls.length;
+    pressK();
+    type("a.ts");
+    await settle();
+    // Opening and typing read nothing: the palette follows what the working changes read.
+    expect(commands.status.mock.calls.length).toBe(reads);
+    expect(labels()).toContain("src/a.ts");
+    // Committed in a terminal: the next status read no longer lists it.
+    commands.status.mockResolvedValue({ ...STATUS, unstaged: [] });
+    await emit("repoChanged", { id: 1, scopes: ["Worktree"] });
+    await settle();
+    expect(labels()).not.toContain("src/a.ts");
+  } finally {
+    closePalette();
+    stop();
+  }
+});
+
 test("repository text in rows is shown with its marks", async () => {
   refsNow = { ...REFS, locals: [...REFS.locals, { name: "evil\u202Eabc", oid: oid("9"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false, worktree: null }] };
   render(<Harness app={makeApp()} ws={workspace()} />);

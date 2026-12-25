@@ -16,8 +16,9 @@
  * a button on it: a rejected push offers "Force push…" this way, so nothing opens by
  * itself. An action belongs to a repository; its button goes when that tab is forgotten.
  * A failure of the kind `SignInFailed` (the GitHub sign-in could not answer a run) always
- * offers `Connect…`, which opens the Connect dialog: that is what its sentence asks for, so
- * it takes the place of any other offer (a clone's "Edit and try again…").
+ * offers `Connect…`, which opens the Connect dialog: that is what its sentence asks for. Any
+ * other offer stays beside it (a clone's "Edit and try again…", so the address is not typed
+ * again).
  *
  * `checkShellEnv` asks the core once per run whether Git runs without the login shell's
  * environment; if so, an informational notice says so and does not leave by itself.
@@ -52,17 +53,22 @@ let helperAsked = false;
  */
 export function notifyError(err: CoreError, action: NoticeAction | null = null): void {
   const logEntry = typeof err.log_entry === "number" ? err.log_entry : null;
-  const offer = err.kind === "SignInFailed" ? connectAction() : action;
-  addNotification({ kind: "error", message: err.message, detail: err.detail ?? null, logEntry, action: offer });
+  // A sign-in failure always offers Connect…; an offer of the caller's stays beside it.
+  const signIn = err.kind === "SignInFailed";
+  const offer = signIn ? connectAction() : action;
+  const also = signIn ? action : null;
+  addNotification({ kind: "error", message: err.message, detail: err.detail ?? null, logEntry, action: offer, also });
 }
 
 /**
  * Shows `message` as information, not as an error: announced politely, leaving by itself.
  * The same message again while it is unread is not added twice. With `action`, its button
- * is on it and it stays until dismissed: an offer does not leave by itself.
+ * is on it and it stays until dismissed: an offer does not leave by itself. With `repoId`,
+ * it is about that repository's view (the graph's): named under it, and its card shows only
+ * while that tab is the active one.
  */
-export function notifyInfo(message: string, action: NoticeAction | null = null): void {
-  addNotification({ kind: "info", message, detail: null, action, leaves: action === null });
+export function notifyInfo(message: string, action: NoticeAction | null = null, repoId: RepoId | null = null): void {
+  addNotification({ kind: "info", message, detail: null, action, leaves: action === null, repoId, whileShown: repoId !== null });
 }
 
 /** Whether a notice still offers `action` (the same object). */

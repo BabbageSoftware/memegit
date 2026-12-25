@@ -16,7 +16,7 @@ export function undoAction(repoId: RepoId, list: StepList | null, busy: string |
     kind: "run",
     id: "undo.newest",
     label: label ? `${label}…` : "Undo…",
-    disabled: busy ?? (target ? blockedText(target) : null),
+    disabled: busy ?? (target ? blockedText(target, list) : null),
     preview: null,
     command: step?.first_command ?? null,
     run: () => requestUndo(repoId),

@@ -6,7 +6,8 @@
  * An entry row is memoized on its own props: an entry never changes once logged, so a
  * new entry, a toggle elsewhere or a new timeline renders no other entry again, and an
  * opened entry's output (up to 64 KiB) is turned into visible text only when it is drawn
- * for the first time.
+ * for the first time. A step row is memoized too (`sameStepRow`): a new log entry renders
+ * no step row again.
  */
 import { memo, type RefObject } from "react";
 import type { OpLogEntry, RepoId } from "../../ipc/bindings";
@@ -72,7 +73,33 @@ type StepProps = {
   onToggleEntry: (seq: number) => void;
 };
 
-export function StepRow({ repoId, step, entries, undoLabel, finish, expanded, marked, markedSeq, open, markRef, onToggle, onToggleEntry }: StepProps) {
+/**
+ * Whether a step row would draw the same: its entries by identity (an entry never changes
+ * once logged), and which of them are opened or marked only while the step is open (a
+ * closed step draws none of them). A new log entry elsewhere, or a toggle in another
+ * step, renders no row again.
+ */
+function sameStepRow(a: StepProps, b: StepProps): boolean {
+  if (
+    a.repoId !== b.repoId ||
+    a.step !== b.step ||
+    a.undoLabel !== b.undoLabel ||
+    a.finish !== b.finish ||
+    a.expanded !== b.expanded ||
+    a.marked !== b.marked ||
+    a.markRef !== b.markRef ||
+    a.onToggle !== b.onToggle ||
+    a.onToggleEntry !== b.onToggleEntry ||
+    a.entries.length !== b.entries.length ||
+    a.entries.some((e, i) => e !== b.entries[i])
+  ) {
+    return false;
+  }
+  if (!a.expanded) return true;
+  return a.entries.every((e) => a.open.has(e.seq) === b.open.has(e.seq) && (e.seq === a.markedSeq) === (e.seq === b.markedSeq));
+}
+
+export const StepRow = memo(function StepRow({ repoId, step, entries, undoLabel, finish, expanded, marked, markedSeq, open, markRef, onToggle, onToggleEntry }: StepProps) {
   const state = stateText(step);
   const failed = failedText(step);
   const cannot = typeof step.undo === "object" && "Cannot" in step.undo;
@@ -115,4 +142,4 @@ export function StepRow({ repoId, step, entries, undoLabel, finish, expanded, ma
       )}
     </li>
   );
-}
+}, sameStepRow);

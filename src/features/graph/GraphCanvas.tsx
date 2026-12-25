@@ -1132,7 +1132,7 @@ class GraphView {
               // the scope change would take it away.
               if (top === null) this.jumpTop = null;
               else this.jumpWhenLoaded(top, oid);
-              notifyInfo(SHOWING_ALL);
+              notifyInfo(SHOWING_ALL, null, this.id);
             } else {
               this.revealRow(index);
             }
@@ -1167,7 +1167,7 @@ class GraphView {
           // history) is not in the history the graph walks, so nothing is said.
           // A commit the scope left out (`outside_scope`) is only so for the commit to
           // reveal, above. N is the limit the graph was built with, not its rows.
-          if (past_limit) notifyInfo(olderThanLoaded(this.limit));
+          if (past_limit) notifyInfo(olderThanLoaded(this.limit), null, this.id);
           if (oid === this.revealOid) {
             this.revealOid = null;
             this.widenedFor = null;
