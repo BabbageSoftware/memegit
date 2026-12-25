@@ -27,6 +27,10 @@
  * focus, a right-click (its own menu opens; the drag's never does) or a move with no button
  * down (its release was lost), the drag does nothing and the ghost is cleared.
  *
+ * When the names move under a still pointer (a wheel scroll, a fold opened from the keyboard),
+ * the surfaces are asked again at the pointer's last position (`redoDropTarget`), so the mark
+ * is never stale; nothing of this runs per pointer move.
+ *
  * A references read during a drag (`dragRefsRead`, which the workspace calls) decides again
  * whether the working row and the target under the pointer take the drop; a dragged
  * reference that read no longer lists ends the drag, as Escape does, so it opens no menu.
@@ -300,7 +304,14 @@ export function watchPress(repoId: RepoId, e: PointerEvent, capture: Element, so
   window.addEventListener("keydown", key, true);
   window.addEventListener("blur", blur);
   window.addEventListener("contextmenu", context, true);
+  // A wheel scroll during a drag (a scroll event does not bubble: caught on its way down)
+  // moves the names under a still pointer: the target is asked again.
+  const scrolled = () => {
+    if (p.started !== null) redoDropTarget(p.repoId);
+  };
+  window.addEventListener("scroll", scrolled, true);
   p.stop = () => {
+    window.removeEventListener("scroll", scrolled, true);
     window.removeEventListener("mousedown", mouse, true);
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
@@ -325,12 +336,30 @@ function moved(p: Press, e: PointerEvent) {
   const at = d === null ? null : dropAt(p.repoId, e.clientX, e.clientY);
   placeChip();
   if (d === null) return;
+  retarget(p, d, at);
+}
+
+/** The surfaces answered `at` for the drag `d` of press `p`: its target follows when that changed. */
+function retarget(p: Press, d: Drag, at: DropAt | null) {
   if (same(at, p.at)) return;
   p.at = at;
   const over = at !== null && offers(p.repoId, p.source, at) ? at : null;
   if (same(over, d.over)) return;
   setDrag({ ...d, over });
   if (ghostly(over) !== ghostly(d.over)) showGhost(p.repoId, ghostly(over) ? (firstEnabled(p) ?? null) : null);
+}
+
+/**
+ * Asks the surfaces of `repoId` again what is at the pointer's last position, during a drag
+ * there: the names under a still pointer moved (a fold opened from the keyboard, a wheel
+ * scroll), so the mark follows at once, not at the next move. Nothing when no drag is under
+ * way there; never called per pointer move.
+ */
+export function redoDropTarget(repoId: RepoId): void {
+  const p = press;
+  const d = drag;
+  if (p === null || p.repoId !== repoId || p.started === null || d === null) return;
+  retarget(p, d, dropAt(repoId, pointer.x, pointer.y));
 }
 
 function start(p: Press) {

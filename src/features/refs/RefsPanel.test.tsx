@@ -1665,5 +1665,33 @@ describe("folders", () => {
       expect(currentDrag()?.over).toEqual({ kind: "Branch", name: "features/search", current: true });
       fireEvent.pointerUp(nav(), { clientX: 50, clientY: lineY(3), pointerId: 1 });
     });
+
+    test("opened by the keyboard under a still pointer: the mark moves to the line now under it at once (B118)", async () => {
+      await show();
+      fireEvent.click(folder("features"));
+      fireEvent.pointerDown(screen.getByRole("button", { name: "v1.0" }), { button: 0, clientX: 50, clientY: lineY(7), pointerId: 1 });
+      move(lineY(7) + 10);
+      move(lineY(2));
+      expect(currentDrag()?.over).toEqual({ kind: "Branch", name: "hotfix-1", current: false });
+      // No move after the key: line 2 is now login.
+      fireEvent.keyDown(folder("features"), { key: "ArrowRight" });
+      expect(currentDrag()?.over).toEqual({ kind: "Branch", name: "features/login", current: false });
+      expect(screen.getByRole("button", { name: "login" }).closest("div.absolute")!.classList.contains(MARK)).toBe(true);
+      expect(screen.getByRole("button", { name: "hotfix-1" }).closest("div.absolute")!.classList.contains(MARK)).toBe(false);
+      fireEvent.pointerUp(nav(), { clientX: 50, clientY: lineY(2), pointerId: 1 });
+    });
+
+    test("a wheel scroll under a still pointer: the mark moves to the line now under it at once (B118, B139)", async () => {
+      await show();
+      fireEvent.pointerDown(screen.getByRole("button", { name: "v1.0" }), { button: 0, clientX: 50, clientY: lineY(9), pointerId: 1 });
+      move(lineY(9) + 10);
+      // 0 Local, 1 features, 2 login, 3 search, 4 hotfix-1, 5 main.
+      move(lineY(4));
+      expect(currentDrag()?.over).toEqual({ kind: "Branch", name: "hotfix-1", current: false });
+      nav().scrollTop = 26;
+      fireEvent.scroll(nav());
+      expect(currentDrag()?.over).toEqual({ kind: "Branch", name: "main", current: false });
+      fireEvent.pointerUp(nav(), { clientX: 50, clientY: lineY(4), pointerId: 1 });
+    });
   });
 });
