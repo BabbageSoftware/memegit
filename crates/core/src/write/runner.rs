@@ -734,11 +734,6 @@ impl GitRunner {
         self.oplog.redact(text)
     }
 
-    /// Never shows `text` again in the log or in any text this runner redacts.
-    pub(crate) fn hide(&self, text: String) {
-        self.oplog.add_redaction(text);
-    }
-
     /// How a status read runs `git status` when it may not read in-process: this
     /// runner's Git and environment.
     pub fn git_status(&self) -> crate::read::status::GitStatus {

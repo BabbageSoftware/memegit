@@ -329,54 +329,13 @@ async fn a_configured_remote_whose_name_could_hold_a_secret_is_logged_by_its_key
     }
 }
 
-/// A hand-written remote name outside the rule that may hold a secret is masked wherever
-/// the log would show it: `git remote`'s listing, and the fetch's command line and output.
-/// One that cannot hold one (`\u{202E}`) is not registered: the log's view shows it
-/// through the rule for showing names.
+/// No remote name is registered as a secret: with hand-written remotes named `/`, `-`,
+/// `HEAD` and `git@`, no text of the log is masked for them, and a later log line holding
+/// an address with a password is logged without it by the usual pass.
 #[tokio::test(flavor = "current_thread")]
-async fn a_hand_written_remote_name_that_may_hold_a_secret_never_reaches_the_log() {
-    let secretive = "https://u:s3cret@host/r";
-    let marked = "x\u{202E}gpj.exe";
-    let names = [marked, secretive];
-    let origin = TestRepo::new();
-    origin.write("o.txt", b"o\n");
-    origin.commit("o");
-    let repo = with_remotes(&[]);
-    for (i, name) in names.iter().enumerate() {
-        repo.git(&["config", &format!("remote.{name}.url"), &origin.url()]);
-        repo.git(&[
-            "config",
-            &format!("remote.{name}.fetch"),
-            &format!("+refs/heads/*:refs/remotes/hand{i}/*"),
-        ]);
-    }
-    let (writer, oplog) = repo.writer();
-    for name in names {
-        writer.remote_set_active(name).await.unwrap();
-        // Fetches every remote: their names are on the command lines.
-        writer
-            .fetch_all(None, ignore(), &CancelToken::new())
-            .await
-            .unwrap();
-    }
-    let shown: String = oplog
-        .list()
-        .iter()
-        .map(|e| format!("{}\n{}\n", e.command, e.output))
-        .collect();
-    assert!(shown.contains("git remote"), "{shown}");
-    assert!(!shown.contains(secretive), "{shown}");
-    assert!(!shown.contains("s3cret"), "{shown}");
-    assert_eq!(oplog.redact(marked), marked, "not registered");
-}
-
-/// A hand-written remote name that cannot hold a secret (`/`, `-`, `HEAD`) is not
-/// registered: no text of the log is masked for it, and an address with a password in a
-/// later line still loses its password.
-#[tokio::test(flavor = "current_thread")]
-async fn a_hand_written_remote_name_that_cannot_hold_a_secret_registers_nothing() {
+async fn no_hand_written_remote_name_is_registered_as_a_secret() {
     let repo = with_remotes(&["origin"]);
-    for name in ["/", "-", "HEAD"] {
+    for name in ["/", "-", "HEAD", "git@"] {
         repo.git(&[
             "config",
             &format!("remote.{name}.url"),
@@ -385,13 +344,57 @@ async fn a_hand_written_remote_name_that_cannot_hold_a_secret_registers_nothing(
     }
     let (writer, oplog) = repo.writer();
     writer.remote_set_active("origin").await.unwrap();
+    let listing = oplog
+        .list()
+        .into_iter()
+        .find(|e| e.command == "git remote")
+        .expect("git remote ran");
+    for name in ["-", "HEAD", "git@"] {
+        assert!(
+            listing.output.lines().any(|l| l == name),
+            "{name:?} in {:?}",
+            listing.output
+        );
+    }
+    let plain = "- HEAD / git@";
+    assert_eq!(oplog.redact(plain), plain, "nothing registered");
+    writer
+        .run(memegit_core::write::GitCmd::new([
+            "config",
+            "--local",
+            "memegit.test",
+            "https://u:pass@host/r",
+        ]))
+        .await
+        .unwrap();
+    let written = last_command(&oplog, " config ");
+    assert_eq!(written, "git config --local memegit.test https://host/r");
+}
+
+/// A remote named by hand in an address's form shows in the log as Git prints it, its
+/// user and password stripped by the pass every log line goes through.
+#[tokio::test(flavor = "current_thread")]
+async fn a_remote_named_like_an_address_shows_without_its_credentials() {
+    let repo = with_remotes(&["origin"]);
+    repo.git(&[
+        "config",
+        "remote.https://u:s3cret@host/r.url",
+        "https://github.com/o/r.git",
+    ]);
+    let (writer, oplog) = repo.writer();
+    writer.remote_set_active("origin").await.unwrap();
+    let listing = oplog
+        .list()
+        .into_iter()
+        .find(|e| e.command == "git remote")
+        .expect("git remote ran");
     assert!(
-        oplog.list().iter().any(|e| e.command == "git remote"),
+        listing.output.lines().any(|l| l == "https://host/r"),
         "{:?}",
-        oplog.list()
+        listing.output
     );
-    let line = "push - HEAD / to https://u:pass@host/r";
-    assert_eq!(oplog.redact(line), "push - HEAD / to https://host/r");
+    let shown = format!("{:?}", oplog.list());
+    assert!(!shown.contains("s3cret"), "{shown}");
 }
 
 #[tokio::test(flavor = "current_thread")]

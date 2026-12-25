@@ -234,17 +234,14 @@ impl OpLog {
     }
 }
 
-/// Removes the user-info part, the query and the fragment of every URL
-/// (`https://user:token@host/x?private_token=t#f` becomes `https://host/x`), then each
-/// secret. In that order, so no registered string can break an address apart before its
-/// credentials are found: a secret inside an address goes with them, a bare one is still
-/// replaced.
+/// Removes each secret, then the user-info part, the query and the fragment of every URL
+/// (`https://user:token@host/x?private_token=t#f` becomes `https://host/x`).
 fn scrub(text: &str, secrets: &[String]) -> String {
-    let mut out = strip_url_credentials(text);
+    let mut out = text.to_string();
     for secret in secrets {
         out = out.replace(secret.as_str(), REDACTED);
     }
-    out
+    strip_url_credentials(&out)
 }
 
 fn strip_url_credentials(text: &str) -> String {

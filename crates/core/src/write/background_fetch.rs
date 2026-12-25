@@ -338,7 +338,6 @@ async fn listed_remotes(turn: &WriteTurn<'_>) -> Result<Vec<String>> {
     if gix.remote_names().is_empty() {
         return Ok(Vec::new());
     }
-    crate::write::remote_ops::hide_unruled_remotes(turn, &gix);
     // A remote's name reaches Git only when Git itself lists it.
     let mut cmd = GitCmd::new(["remote"]);
     cmd.prompts = Prompts::Refuse;

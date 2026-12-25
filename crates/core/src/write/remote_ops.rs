@@ -1975,9 +1975,6 @@ pub(crate) async fn remote_names(
     turn: &WriteTurn<'_>,
     cancel: &CancelToken,
 ) -> Result<Vec<String>> {
-    if let Ok(gix) = turn.repo().gix_for_read() {
-        hide_unruled_remotes(turn, &gix);
-    }
     let out = turn
         .run_cancellable(GitCmd::new(["remote"]), cancel)
         .await?;
@@ -2009,35 +2006,11 @@ pub fn upstream_not_set(branch: &str, remote: &str, e: CoreError) -> CoreError {
     }
 }
 
-/// The shortest remote name [`hide_unruled_remotes`] registers. [`may_hold_a_secret`]
-/// alone passes a single `@`, `:`, `/` or space; a string that short, masked in every log
-/// of the process, would only garble them.
-const SHORTEST_HIDDEN_NAME: usize = 4;
-
-/// Hides from the log, wherever it appears (`git remote`'s listing, a fetch's or a push's
-/// command line, an error), each configured remote's name that is outside the name rule
-/// ([`is_remote_name`]) and may hold a password or a token ([`may_hold_a_secret`]), at
-/// least [`SHORTEST_HIDDEN_NAME`] characters long. No other name is registered: a name
-/// like `-` or `HEAD` would mask that text in every log of the process. Read in-process
-/// from the configuration `gix` holds; no Git process.
-pub(crate) fn hide_unruled_remotes(turn: &WriteTurn<'_>, gix: &gix::Repository) {
-    for name in gix.remote_names() {
-        let name = String::from_utf8_lossy(name.as_ref());
-        if !is_remote_name(&name)
-            && may_hold_a_secret(&name)
-            && name.chars().count() >= SHORTEST_HIDDEN_NAME
-        {
-            turn.runner().hide(name.into_owned());
-        }
-    }
-}
-
 /// Every address the remotes `names` fetch from and push to, `url.<base>.insteadOf` and
 /// `pushInsteadOf` applied, read in-process; for choosing whether a command gets the app's
 /// own SSH key (see [`GitCmd::remote_addresses`]). Never shown or logged.
 pub(crate) fn remote_addresses(turn: &WriteTurn<'_>, names: &[String]) -> Result<Vec<String>> {
     let gix = turn.repo().gix_for_read()?;
-    hide_unruled_remotes(turn, &gix);
     let mut out = Vec::new();
     for name in names {
         let Ok(remote) = gix.find_remote(name.as_bytes().as_bstr()) else {
