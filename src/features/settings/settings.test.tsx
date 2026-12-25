@@ -1,3 +1,7 @@
+// The settings dialog with the core mocked: its sections and their entries, the theme, the
+// `General` rows (the commit limit, auto fetch, fast-forward, the default pull, resolving
+// conflicts automatically), the repository group following the active tab, and the dialog's
+// focus, Escape and layering.
 import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
