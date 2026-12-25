@@ -28,6 +28,27 @@ pub(crate) type Check = Box<dyn Fn(&Repo) -> std::result::Result<(), Refusal> + 
 /// when an undo stops half-way, so finishing it checks against the state it left.
 pub(crate) type Guard = Arc<dyn Fn(&Repo) -> Result<Check> + Send + Sync>;
 
+/// What a later finish checks for an action whose guard could not capture its check at
+/// the stop: never the state as it is then, which may hold changes made since. `ran` is
+/// set for the action that failed (each path may be as the step left it or as the undo
+/// puts it back); an action after it never ran, so it takes the planner's check again.
+pub(crate) type LateCheck =
+    Arc<dyn Fn(&Repo, bool) -> std::result::Result<(), Refusal> + Send + Sync>;
+
+/// What an action's guard reads: what a stuck finish says it could not look at.
+#[derive(Clone, Copy)]
+pub(crate) enum Reads {
+    Files,
+    StagingArea,
+}
+
+/// The late check of an action whose guard can fail, and what that guard reads.
+#[derive(Clone)]
+pub(crate) struct Late {
+    pub reads: Reads,
+    pub check: LateCheck,
+}
+
 /// In-process work of an action: its answer is the output of the line it is logged as.
 pub(crate) type Work = Arc<dyn Fn(&Repo) -> std::result::Result<String, WorkFailed> + Send + Sync>;
 
@@ -85,6 +106,9 @@ pub(crate) struct Action {
     pub run: ActionRun,
     pub check: Check,
     pub guard: Guard,
+    /// `None` for an action whose guard never fails (it captures nothing from the
+    /// repository): such an action is never left uncaptured.
+    pub late: Option<Late>,
 }
 
 impl Action {
@@ -275,10 +299,18 @@ const TARGET_CHANGED: &str = "The newest step changed. Press ⌘Z again.";
 /// Why finishing a partly undone step is refused when its checks could not be captured.
 const CAPTURE_FAILED: &str =
     "memegit could not look at the files where the undo stopped, so it does not finish it.";
-/// Why finishing is refused when the checks still cannot be captured on a later try.
-const STUCK: &str = "memegit could not look at the files where the undo stopped, so it cannot \
-     finish it. Press ⌘Z to try again, or drop the step: it can then no longer be undone, and \
-     nothing in the repository changes.";
+/// Why finishing is refused when the files where the undo stopped cannot be looked at.
+const STUCK_FILES: &str = "memegit could not look at the files where the undo stopped, so it \
+     cannot finish it. Press ⌘Z to try again, or drop the step: it can then no longer be \
+     undone, and nothing in the repository changes.";
+/// Why finishing is refused when the staging area where the undo stopped cannot be read.
+const STUCK_STAGING: &str = "memegit could not look at the staging area where the undo \
+     stopped, so it cannot finish it. Press ⌘Z to try again, or drop the step: it can then no \
+     longer be undone, and nothing in the repository changes.";
+/// Follows what changed when a stuck finish refuses because something moved since.
+const STUCK_MOVED: &str = "The undo stopped half-way: put back what changed and press ⌘Z \
+     again, or drop the step: it can then no longer be undone, and nothing in the repository \
+     changes.";
 /// Why a drop is refused: the step is not one whose undo is stuck.
 const NOT_STUCK: &str = "Nothing was dropped: this step's undo is not stuck.";
 /// The line logged before an undo's first action, its output the saved data it uses.
@@ -362,8 +394,8 @@ pub(crate) struct Remaining {
     pub lines: Vec<UndoLine>,
     pub actions: Arc<Vec<Arc<Action>>>,
     /// The actions (indexes in `actions`) whose guard could not capture its check when the
-    /// undo stopped: the next undo captures them again before it refuses, and while any
-    /// still cannot be captured the person may drop the step.
+    /// undo stopped: a later finish checks them by their late checks, and while those
+    /// refuse the person may drop the step.
     pub uncaptured: Vec<usize>,
     pub commit_message: Option<String>,
 }
@@ -412,8 +444,6 @@ struct Prepared {
     actions: Arc<Vec<Arc<Action>>>,
     notes: Vec<String>,
     commit_message: Option<String>,
-    /// The checks a stuck step's guards captured this time, to keep in the timeline.
-    retaken: Option<Arc<Remaining>>,
 }
 
 /// Why an undo stops before it starts.
@@ -421,8 +451,9 @@ enum Stop {
     Refuse(String),
     DataGone,
     Failed(CoreError),
-    /// A partly undone step whose checks still cannot be captured.
-    Stuck,
+    /// A partly undone step whose checks could not be captured at the stop, refused on a
+    /// later try: the sentence says why. The person may drop the step.
+    Stuck(String),
 }
 
 impl Stop {
@@ -440,7 +471,7 @@ impl Stop {
             Stop::Refuse(sentence) => sentence.clone(),
             Stop::DataGone => DATA_GONE.into(),
             Stop::Failed(e) => e.message.clone(),
-            Stop::Stuck => STUCK.into(),
+            Stop::Stuck(sentence) => sentence.clone(),
         }
     }
 
@@ -519,22 +550,29 @@ fn prepare(repo: &Repo, t: &Targeted) -> std::result::Result<Prepared, Stop> {
     generic_checks(repo, t)?;
     let prepared = match &t.remaining {
         Some(remaining) => {
-            // Checks that could not be captured at the stop are captured again first.
-            let retaken = match remaining.stuck() {
-                true => match retake(repo, remaining) {
-                    retaken if retaken.stuck() => return Err(Stop::Stuck),
-                    retaken => Some(Arc::new(retaken)),
-                },
-                false => None,
+            // Checks that could not be captured at the stop are taken from the late checks.
+            let actions = match remaining.stuck() {
+                true => retake(remaining)?,
+                false => remaining.actions.clone(),
             };
-            let remaining = retaken.as_ref().unwrap_or(remaining);
-            Prepared {
+            let prepared = Prepared {
                 lines: remaining.lines.clone(),
-                actions: remaining.actions.clone(),
+                actions,
                 notes: Vec::new(),
                 commit_message: remaining.commit_message.clone(),
-                retaken: retaken.clone(),
+            };
+            for (at, action) in prepared.actions.iter().enumerate() {
+                (action.check)(repo).map_err(|refusal| {
+                    match (remaining.uncaptured.contains(&at), refusal) {
+                        (true, Refusal::Moved(cause)) => {
+                            Stop::Stuck(format!("{cause} {STUCK_MOVED}"))
+                        }
+                        (true, Refusal::Failed(_)) => Stop::Stuck(stuck_sentence(action)),
+                        (_, refusal) => Stop::from_refusal(refusal),
+                    }
+                })?;
             }
+            return Ok(prepared);
         }
         None => {
             let plan = planner(t.kind).ok_or_else(|| Stop::Refuse(NOT_SUPPORTED.into()))?;
@@ -544,7 +582,6 @@ fn prepare(repo: &Repo, t: &Targeted) -> std::result::Result<Prepared, Stop> {
                 actions: Arc::new(planned.actions.into_iter().map(Arc::new).collect()),
                 notes: planned.notes,
                 commit_message: planned.commit_message,
-                retaken: None,
             }
         }
     };
@@ -642,24 +679,21 @@ impl RepoWriter {
             droppable,
         };
         Ok(match prepared {
-            Ok(prepared) => {
-                self.keep_retaken(&t, &prepared);
-                plan(
-                    prepared.lines,
-                    prepared
-                        .actions
-                        .iter()
-                        .map(|a| self.redact(&a.shown()))
-                        .collect(),
-                    None,
-                    false,
-                )
-            }
+            Ok(prepared) => plan(
+                prepared.lines,
+                prepared
+                    .actions
+                    .iter()
+                    .map(|a| self.redact(&a.shown()))
+                    .collect(),
+                None,
+                false,
+            ),
             Err(stop) => {
                 if matches!(stop, Stop::DataGone) {
                     self.data_gone(t.number);
                 }
-                let droppable = matches!(stop, Stop::Stuck);
+                let droppable = matches!(stop, Stop::Stuck(_));
                 plan(Vec::new(), Vec::new(), Some(stop.sentence()), droppable)
             }
         })
@@ -723,24 +757,6 @@ impl RepoWriter {
             after: step.after.clone(),
             remaining: step.remaining.clone(),
         })
-    }
-
-    /// Keeps the checks a stuck step's guards captured again, so a later finish checks
-    /// against the state they saw; only while the step is still as it was read.
-    fn keep_retaken(&self, t: &Targeted, prepared: &Prepared) {
-        let (Some(retaken), Some(read)) = (&prepared.retaken, &t.remaining) else {
-            return;
-        };
-        let mut timeline = self.steps.timeline();
-        if let Some(step) = timeline.get_mut(t.number)
-            && step.undo == UndoState::PartlyUndone
-            && step
-                .remaining
-                .as_ref()
-                .is_some_and(|r| Arc::ptr_eq(r, read))
-        {
-            step.remaining = Some(retaken.clone());
-        }
     }
 
     /// Drops step `step` from what undo can do: a partly undone step whose checks could
@@ -822,7 +838,6 @@ pub(crate) async fn run(writer: &RepoWriter, turn: &WriteTurn<'_>, step: u32) ->
             return Err(stop.into_error());
         }
     };
-    writer.keep_retaken(&t, &prepared);
     if !prepared.notes.is_empty() {
         turn.log_line(NOTES, Some(0), &prepared.notes.join("\n"), false)
             .await;
@@ -990,9 +1005,9 @@ fn capture(repo: &Repo, guard: &Guard) -> Result<Check> {
 /// check refuses with the error, so finishing never runs an action unchecked and the step
 /// is always left partly undone.
 async fn recapture(repo: &Repo, rest: &[Arc<Action>]) -> (Vec<Arc<Action>>, Vec<usize>) {
-    let guards: Vec<(ActionRun, Guard)> = rest
+    let guards: Vec<(ActionRun, Guard, Option<Late>)> = rest
         .iter()
-        .map(|a| (a.run.clone(), a.guard.clone()))
+        .map(|a| (a.run.clone(), a.guard.clone(), a.late.clone()))
         .collect();
     let kept = guards.clone();
     let repo = repo.clone();
@@ -1001,12 +1016,17 @@ async fn recapture(repo: &Repo, rest: &[Arc<Action>]) -> (Vec<Arc<Action>>, Vec<
         let actions = guards
             .into_iter()
             .enumerate()
-            .map(|(at, (run, guard))| {
+            .map(|(at, (run, guard, late))| {
                 let check = capture(&repo, &guard).unwrap_or_else(|e| {
                     uncaptured.push(at);
                     refusing(e)
                 });
-                Arc::new(Action { run, check, guard })
+                Arc::new(Action {
+                    run,
+                    check,
+                    guard,
+                    late,
+                })
             })
             .collect();
         (actions, uncaptured)
@@ -1016,11 +1036,12 @@ async fn recapture(repo: &Repo, rest: &[Arc<Action>]) -> (Vec<Arc<Action>>, Vec<
         let uncaptured = (0..kept.len()).collect();
         let actions = kept
             .into_iter()
-            .map(|(run, guard)| {
+            .map(|(run, guard, late)| {
                 Arc::new(Action {
                     run,
                     check: refusing(e.clone()),
                     guard,
+                    late,
                 })
             })
             .collect();
@@ -1028,36 +1049,39 @@ async fn recapture(repo: &Repo, rest: &[Arc<Action>]) -> (Vec<Arc<Action>>, Vec<
     })
 }
 
-/// `remaining` with the checks that could not be captured at the stop captured again
-/// from `repo` now; those that still cannot stay uncaptured.
-fn retake(repo: &Repo, remaining: &Remaining) -> Remaining {
-    let mut uncaptured = Vec::new();
+/// The remaining actions, each whose guard could not capture at the stop checked by its
+/// late check: the first remaining action is the one that failed, the others never ran.
+/// None of them takes the state as it is now as its baseline, so a change made since the
+/// stop is refused. An action with no late check keeps the step stuck.
+fn retake(remaining: &Remaining) -> std::result::Result<Arc<Vec<Arc<Action>>>, Stop> {
     let actions = remaining
         .actions
         .iter()
         .enumerate()
         .map(|(at, action)| {
             if !remaining.uncaptured.contains(&at) {
-                return action.clone();
+                return Ok(action.clone());
             }
-            match capture(repo, &action.guard) {
-                Ok(check) => Arc::new(Action {
-                    run: action.run.clone(),
-                    check,
-                    guard: action.guard.clone(),
-                }),
-                Err(_) => {
-                    uncaptured.push(at);
-                    action.clone()
-                }
-            }
+            let Some(late) = &action.late else {
+                return Err(Stop::Stuck(stuck_sentence(action)));
+            };
+            let (check, ran) = (late.check.clone(), at == 0);
+            Ok(Arc::new(Action {
+                run: action.run.clone(),
+                check: Box::new(move |repo: &Repo| check(repo, ran)),
+                guard: action.guard.clone(),
+                late: action.late.clone(),
+            }))
         })
-        .collect();
-    Remaining {
-        lines: remaining.lines.clone(),
-        actions: Arc::new(actions),
-        uncaptured,
-        commit_message: remaining.commit_message.clone(),
+        .collect::<std::result::Result<Vec<_>, Stop>>()?;
+    Ok(Arc::new(actions))
+}
+
+/// The stuck sentence for `action`: what its guard could not look at.
+fn stuck_sentence(action: &Action) -> String {
+    match action.late.as_ref().map(|late| late.reads) {
+        Some(Reads::StagingArea) => STUCK_STAGING.into(),
+        Some(Reads::Files) | None => STUCK_FILES.into(),
     }
 }
 
@@ -1205,8 +1229,8 @@ mod tests {
     }
 
     /// Makes step 1 partly undone with one action left whose guard could not capture its
-    /// check at the stop; the guard fails while `failing` is set. Returns how many times
-    /// the action's work ran.
+    /// check at the stop; its late check fails to read while `failing` is set. Returns how
+    /// many times the action's work ran.
     fn stuck_at_one(
         writer: &RepoWriter,
         failing: Arc<std::sync::atomic::AtomicBool>,
@@ -1218,20 +1242,26 @@ mod tests {
             count.fetch_add(1, Ordering::SeqCst);
             Ok(String::new())
         });
-        let guard: Guard = Arc::new(move |_: &Repo| {
-            if failing.load(Ordering::SeqCst) {
-                return Err(CoreError::new(ErrorKind::Io, "Could not read the index."));
+        let unread = || CoreError::new(ErrorKind::Io, "Could not read the index.");
+        let guard: Guard = Arc::new(move |_: &Repo| Err(unread()));
+        let check: LateCheck = Arc::new(move |_: &Repo, ran: bool| {
+            assert!(ran, "the one action left is the one that failed");
+            match failing.load(Ordering::SeqCst) {
+                true => Err(Refusal::Failed(unread())),
+                false => Ok(()),
             }
-            let check: Check = Box::new(|_: &Repo| Ok(()));
-            Ok(check)
         });
         let action = Action {
             run: ActionRun::InProcess {
                 words: "memegit puts the saved staging area in place".into(),
                 work,
             },
-            check: refusing(CoreError::new(ErrorKind::Io, "Could not read the index.")),
+            check: refusing(unread()),
             guard,
+            late: Some(Late {
+                reads: Reads::StagingArea,
+                check,
+            }),
         };
         let mut timeline = writer.steps.timeline();
         let step = timeline.get_mut(1).unwrap();
@@ -1245,7 +1275,8 @@ mod tests {
         ran
     }
 
-    /// B21: the next undo captures the checks again; when that works, the finish runs.
+    /// B21: the next undo checks again, by the late check; when that passes, the finish
+    /// runs. A staging area it cannot read is named as such (M6).
     #[tokio::test]
     async fn a_failed_recapture_is_tried_again_by_the_next_undo() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -1255,9 +1286,9 @@ mod tests {
         let ran = stuck_at_one(&writer, failing.clone());
 
         let plan = writer.undo_plan().await.unwrap();
-        assert_eq!(plan.refusal.as_deref(), Some(STUCK));
+        assert_eq!(plan.refusal.as_deref(), Some(STUCK_STAGING));
         assert!(plan.droppable);
-        assert_eq!(writer.undo_run(1).await.unwrap_err().message, STUCK);
+        assert_eq!(writer.undo_run(1).await.unwrap_err().message, STUCK_STAGING);
         assert_eq!(ran.load(Ordering::SeqCst), 0);
 
         failing.store(false, Ordering::SeqCst);

@@ -238,6 +238,7 @@ fn to_restore(ctx: &PlanCtx<'_>) -> std::result::Result<Vec<String>, Refusal> {
 /// the step left it.
 fn restore(ctx: &PlanCtx<'_>, paths: &[String]) -> Action {
     let (check, guard) = files::paths_as_left(ctx, paths);
+    let late = files::paths_late(ctx, paths);
     let mut stdin = Vec::new();
     for path in paths {
         stdin.extend_from_slice(path.as_bytes());
@@ -261,5 +262,6 @@ fn restore(ctx: &PlanCtx<'_>, paths: &[String]) -> Action {
         },
         check,
         guard,
+        late: Some(late),
     }
 }

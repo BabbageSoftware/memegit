@@ -23,7 +23,8 @@ use crate::read::commits::ChangeKind;
 use crate::read::diff::{TreeEntry, blob_id, tree_entry_at};
 use crate::read::status::{StatusRoute, status_route, status_with_gix};
 use crate::steps::engine::{
-    Action, ActionRun, Check, Guard, PlanCtx, Planned, Refusal, WorkFailed, cut_list,
+    Action, ActionRun, Check, Guard, Late, LateCheck, PlanCtx, Planned, Reads, Refusal, WorkFailed,
+    cut_list,
 };
 use crate::steps::record::{HeadRecord, Recorded, UndoStore};
 use crate::steps::spec::{StepArgs, StepSpec};
@@ -732,7 +733,7 @@ fn put_index_back_checked(
         }
     };
 
-    let (b, a, p) = (before.clone(), after, passed.clone());
+    let (b, a, p) = (before.clone(), after.clone(), passed.clone());
     let check: Check = Box::new(move |repo: &Repo| {
         let left = read_copy(repo, a.as_deref())?;
         let now = index_now(repo).map_err(Refusal::Failed)?;
@@ -758,6 +759,21 @@ fn put_index_back_checked(
         });
         Ok(check)
     });
+    // Late: the entries as the step left them; for the put-back that failed, also as the
+    // saved staging area it puts back.
+    let (b, a, p) = (before.clone(), after.clone(), passed.clone());
+    let late: LateCheck = Arc::new(move |repo: &Repo, ran: bool| {
+        let now = index_now(repo).map_err(Refusal::Failed)?;
+        let left = read_copy(repo, a.as_deref())?;
+        let matches = same_entries(now.as_deref(), left.as_deref())
+            || (ran && same_entries(now.as_deref(), read_copy(repo, b.as_deref())?.as_deref()));
+        if !matches {
+            return Err(Refusal::Moved(STAGING_CHANGED.into()));
+        }
+        saved_data_exists(repo, b.as_deref(), now.as_deref())?;
+        pass(&p, Arc::new(now));
+        Ok(())
+    });
     let work = Arc::new(move |repo: &Repo| {
         let expected = passed.lock().unwrap_or_else(|e| e.into_inner()).clone();
         put_index(repo, before.as_deref(), expected.as_deref())
@@ -769,6 +785,10 @@ fn put_index_back_checked(
         },
         check,
         guard,
+        late: Some(Late {
+            reads: Reads::StagingArea,
+            check: late,
+        }),
     })
 }
 
@@ -976,6 +996,19 @@ fn read_raw(
 /// beneath a file, is as the step left it only when the step left it so; otherwise that
 /// folder or file is in the way.
 fn compare(repo: &Repo, expected: &[(String, Expected)]) -> std::result::Result<(), Refusal> {
+    compare_any(
+        repo,
+        expected
+            .iter()
+            .map(|(path, want)| (path, std::slice::from_ref(want))),
+    )
+}
+
+/// [`compare`], each path passing when it is as any one of its expected states.
+fn compare_any<'a>(
+    repo: &Repo,
+    expected: impl IntoIterator<Item = (&'a String, &'a [Expected])>,
+) -> std::result::Result<(), Refusal> {
     let hash = repo.gix_for_read().map_err(Refusal::Failed)?.object_hash();
     let (mut in_way, mut changed) = (Vec::new(), Vec::new());
     let mut block = |name: String| {
@@ -983,13 +1016,13 @@ fn compare(repo: &Repo, expected: &[(String, Expected)]) -> std::result::Result<
             in_way.push(name);
         }
     };
-    for (path, want) in expected {
+    for (path, wants) in expected {
         let now = state_now(repo.workdir(), hash, path).map_err(Refusal::Failed)?;
         if let Now::Linked(link) = now {
             block(link);
             continue;
         }
-        if Some(recorded(&now)) == *want {
+        if wants.iter().any(|want| Some(recorded(&now)) == *want) {
             continue;
         }
         match now {
@@ -1016,30 +1049,7 @@ fn compare(repo: &Repo, expected: &[(String, Expected)]) -> std::result::Result<
 /// Each path is as `after.paths` says; used by [`write_content_back`] and by Task 5's
 /// restore. The guard captures each path as it is when it runs.
 pub(crate) fn paths_as_left(ctx: &PlanCtx<'_>, paths: &[String]) -> (Check, Guard) {
-    let after: HashMap<&str, PathState> = ctx
-        .after
-        .files
-        .paths
-        .iter()
-        .map(|(path, state)| (path.as_str(), *state))
-        .collect();
-    let shapes: HashMap<&str, Shape> = ctx
-        .after
-        .files
-        .left_as
-        .iter()
-        .map(|(path, shape)| (path.as_str(), *shape))
-        .collect();
-    // A path the after-record does not hold cannot be shown unchanged.
-    let expected: Vec<(String, Expected)> = paths
-        .iter()
-        .map(|path| {
-            let left = after
-                .get(path.as_str())
-                .map(|state| (*state, shapes.get(path.as_str()).copied()));
-            (path.clone(), left)
-        })
-        .collect();
+    let expected = left_as(ctx, paths);
     let check: Check = Box::new(move |repo: &Repo| compare(repo, &expected));
     let paths = paths.to_vec();
     let guard: Guard = Arc::new(move |repo: &Repo| {
@@ -1055,6 +1065,68 @@ pub(crate) fn paths_as_left(ctx: &PlanCtx<'_>, paths: &[String]) -> (Check, Guar
         Ok(check)
     });
     (check, guard)
+}
+
+/// The late check of an action over `paths` checked by [`paths_as_left`]: each path as
+/// the step left it; for the action that failed, also as it was before the step (what
+/// the undo puts back), when that is saved.
+pub(crate) fn paths_late(ctx: &PlanCtx<'_>, paths: &[String]) -> Late {
+    let either: Vec<(String, [Expected; 2])> = left_as(ctx, paths)
+        .into_iter()
+        .zip(put_back(ctx, paths))
+        .map(|((path, left), back)| (path, [left, back]))
+        .collect();
+    let check: LateCheck = Arc::new(move |repo: &Repo, ran: bool| {
+        let wants = if ran { 2 } else { 1 };
+        compare_any(repo, either.iter().map(|(path, w)| (path, &w[..wants])))
+    });
+    Late {
+        reads: Reads::Files,
+        check,
+    }
+}
+
+/// Each path in `paths` as `before.files.content` saved it, when it did.
+fn put_back(ctx: &PlanCtx<'_>, paths: &[String]) -> Vec<Expected> {
+    let saved: HashMap<&str, PathState> = ctx
+        .before
+        .files
+        .content
+        .iter()
+        .map(|saved| (saved.path.as_str(), saved.was))
+        .collect();
+    paths
+        .iter()
+        .map(|path| saved.get(path.as_str()).map(|was| (*was, None)))
+        .collect()
+}
+
+/// Each path in `paths` with the state `after.paths` and `after.files.left_as` record.
+fn left_as(ctx: &PlanCtx<'_>, paths: &[String]) -> Vec<(String, Expected)> {
+    let after: HashMap<&str, PathState> = ctx
+        .after
+        .files
+        .paths
+        .iter()
+        .map(|(path, state)| (path.as_str(), *state))
+        .collect();
+    let shapes: HashMap<&str, Shape> = ctx
+        .after
+        .files
+        .left_as
+        .iter()
+        .map(|(path, shape)| (path.as_str(), *shape))
+        .collect();
+    // A path the after-record does not hold cannot be shown unchanged.
+    paths
+        .iter()
+        .map(|path| {
+            let left = after
+                .get(path.as_str())
+                .map(|state| (*state, shapes.get(path.as_str()).copied()));
+            (path.clone(), left)
+        })
+        .collect()
 }
 
 /// Every blob in `ids` exists.
@@ -1092,16 +1164,34 @@ pub(crate) fn write_content_back(
         true => None,
         false => copy_of(&ctx.after.files.index)?,
     };
+    let Late { check: either, .. } = paths_late(ctx, &paths);
+    // Never ran: as the planner checks. Failed: each path as left or as written back; a
+    // folder still there holds only what the after index tracks.
     let kept = ids.clone();
-    let check: Check = Box::new(move |repo: &Repo| {
+    let late: LateCheck = Arc::new(move |repo: &Repo, ran: bool| {
         blobs_exist(repo, &kept)?;
-        as_left(repo)?;
+        let folders: Vec<String> = match ran {
+            false => {
+                as_left(repo)?;
+                folders.clone()
+            }
+            true => {
+                either(repo, true)?;
+                folders
+                    .iter()
+                    .filter(|folder| repo.workdir().join(folder).is_dir())
+                    .cloned()
+                    .collect()
+            }
+        };
         if folders.is_empty() {
             return Ok(());
         }
         let tracked = read_copy(repo, after_index.as_deref())?;
         folders_hold_only_tracked(repo, &folders, tracked.as_deref())
     });
+    let planned = late.clone();
+    let check: Check = Box::new(move |repo: &Repo| planned(repo, false));
     let guard: Guard = Arc::new(move |repo: &Repo| {
         let inner = emptied_or_as_now(repo, &paths)?;
         let ids = ids.clone();
@@ -1120,6 +1210,10 @@ pub(crate) fn write_content_back(
         run: ActionRun::InProcess { words, work },
         check,
         guard,
+        late: Some(Late {
+            reads: Reads::Files,
+            check: late,
+        }),
     }))
 }
 
@@ -1426,6 +1520,7 @@ pub(crate) fn remove_left_by_git(
         run: ActionRun::InProcess { words, work },
         check,
         guard,
+        late: None,
     }))
 }
 
@@ -1612,6 +1707,7 @@ pub(crate) fn remove_created(ctx: &PlanCtx<'_>) -> std::result::Result<Option<Ac
         return Ok(None);
     }
     let (check, guard) = paths_as_left(ctx, &created);
+    let late = paths_late(ctx, &created);
     // The new folders above what is removed, deepest first.
     let mut folders: Vec<String> = ctx
         .before
@@ -1632,6 +1728,7 @@ pub(crate) fn remove_created(ctx: &PlanCtx<'_>) -> std::result::Result<Option<Ac
         run: ActionRun::InProcess { words, work },
         check,
         guard,
+        late: Some(late),
     }))
 }
 
@@ -2346,6 +2443,152 @@ mod tests {
             check(writer.repo()),
             Err(Refusal::Moved(m)) if m.starts_with("Files Git does not track are where")
         ));
+    }
+
+    /// Step 1 discards `a.txt` (changed to `mine`) and `d.txt` (deleted), both tracked:
+    /// its undo writes `a.txt` back, removes `d.txt` and puts the staging area back.
+    async fn discarded(root: &tempfile::TempDir) -> (PathBuf, RepoWriter) {
+        let (dir, writer) = repo_and_writer(root);
+        write(&dir, "a.txt", b"a\n");
+        write(&dir, "d.txt", b"d\n");
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "base"]);
+        write(&dir, "a.txt", b"mine\n");
+        std::fs::remove_file(dir.join("d.txt")).unwrap();
+        writer
+            .discard(&["a.txt".into(), "d.txt".into()])
+            .await
+            .unwrap();
+        (dir, writer)
+    }
+
+    /// The planned actions of step `number`'s undo.
+    fn planned(writer: &RepoWriter, number: u32) -> Planned {
+        let Ok(planned) = with_ctx(writer, number, plan) else {
+            panic!("the undo plans");
+        };
+        planned
+    }
+
+    /// Leaves step `number` partly undone with `rest` left to do (`rest[0]` the action
+    /// that failed), as an undo leaves it when it stops; `stuck`: no guard could capture
+    /// its check, so every check left refuses.
+    fn stopped(
+        writer: &RepoWriter,
+        number: u32,
+        lines: Vec<UndoLine>,
+        rest: Vec<Action>,
+        stuck: bool,
+    ) {
+        let unread = || CoreError::new(ErrorKind::Io, "Could not look at the files.");
+        let rest: Vec<Arc<Action>> = rest
+            .into_iter()
+            .map(|action| match stuck {
+                true => Arc::new(Action {
+                    check: Box::new(move |_: &Repo| Err(Refusal::Failed(unread()))),
+                    ..action
+                }),
+                false => Arc::new(action),
+            })
+            .collect();
+        let uncaptured = match stuck {
+            true => (0..rest.len()).collect(),
+            false => Vec::new(),
+        };
+        let mut timeline = writer.steps.timeline();
+        let step = timeline.get_mut(number).unwrap();
+        step.undo = crate::steps::UndoState::PartlyUndone;
+        step.remaining = Some(Arc::new(crate::steps::engine::Remaining {
+            lines,
+            actions: Arc::new(rest),
+            uncaptured,
+            commit_message: None,
+        }));
+    }
+
+    /// Leaves step 1 stuck at planned action `at`: the actions before it ran.
+    fn stuck_at(writer: &RepoWriter, at: usize) {
+        let planned = planned(writer, 1);
+        assert_eq!(planned.actions.len(), 3, "content, created, staging");
+        let rest = planned.actions.into_iter().skip(at).collect();
+        stopped(writer, 1, planned.lines, rest, true);
+    }
+
+    /// The finish of step 1 is refused, as stuck (the step can be dropped), with a
+    /// sentence that starts with `cause`; the press is refused the same way.
+    async fn finish_refuses(writer: &RepoWriter, cause: &str) {
+        let plan = writer.undo_plan().await.unwrap();
+        let refusal = plan.refusal.expect("the finish is refused");
+        assert!(refusal.starts_with(cause), "{refusal}");
+        assert!(plan.droppable);
+        assert_eq!(writer.undo_run(1).await.unwrap_err().message, refusal);
+    }
+
+    /// C1: a stuck finish never takes the files as they are then as its baseline: a tracked
+    /// file edited after the stop is refused, and nothing changes.
+    #[tokio::test]
+    async fn a_stuck_finish_refuses_a_tracked_file_edited_after_the_stop() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, writer) = discarded(&root).await;
+        stuck_at(&writer, 0);
+        write(&dir, "a.txt", b"edited\n");
+        let index = std::fs::read(dir.join(".git/index")).unwrap();
+
+        finish_refuses(&writer, "These files changed after this step: a.txt.").await;
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"edited\n");
+        assert_eq!(std::fs::read(dir.join("d.txt")).unwrap(), b"d\n");
+        assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
+    }
+
+    /// C1: a file the step created, edited after the undo stopped while removing it, is
+    /// refused and kept.
+    #[tokio::test]
+    async fn a_stuck_finish_refuses_a_created_file_edited_after_the_stop() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, writer) = discarded(&root).await;
+        write(&dir, "a.txt", b"mine\n");
+        stuck_at(&writer, 1);
+        write(&dir, "d.txt", b"edited\n");
+        let index = std::fs::read(dir.join(".git/index")).unwrap();
+
+        finish_refuses(&writer, "These files changed after this step: d.txt.").await;
+        assert_eq!(std::fs::read(dir.join("d.txt")).unwrap(), b"edited\n");
+        assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
+    }
+
+    /// C1: staging changed after the stop is refused, and the stage made since stays.
+    #[tokio::test]
+    async fn a_stuck_finish_refuses_staging_changed_after_the_stop() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, writer) = discarded(&root).await;
+        stuck_at(&writer, 0);
+        write(&dir, "x.txt", b"x\n");
+        git(&dir, &["add", "x.txt"]);
+
+        finish_refuses(&writer, STAGING_CHANGED).await;
+        assert_eq!(git(&dir, &["diff", "--cached", "--name-only"]), "x.txt");
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"a\n");
+        assert_eq!(std::fs::read(dir.join("d.txt")).unwrap(), b"d\n");
+    }
+
+    /// C1: with nothing changed since the stop (a.txt already written back), the stuck
+    /// finish goes ahead and the undo completes.
+    #[tokio::test]
+    async fn a_stuck_finish_with_nothing_changed_since_the_stop_finishes() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, writer) = discarded(&root).await;
+        write(&dir, "a.txt", b"mine\n");
+        stuck_at(&writer, 0);
+
+        let plan = writer.undo_plan().await.unwrap();
+        assert_eq!(plan.refusal, None);
+        writer.undo_run(1).await.unwrap();
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"mine\n");
+        assert!(!dir.join("d.txt").exists());
+        assert_eq!(
+            writer.steps.timeline().get(1).unwrap().undo,
+            crate::steps::UndoState::Undone
+        );
     }
 
     /// B9: a `git add` in a terminal between the check and the work taking `index.lock` is

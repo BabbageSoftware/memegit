@@ -595,6 +595,7 @@ pub(super) fn action(run: ActionRun, check: Shared) -> Action {
             let check = again.clone();
             Ok(Box::new(move |repo: &Repo| check(repo)) as Check)
         }),
+        late: None,
     }
 }
 
