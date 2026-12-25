@@ -318,13 +318,14 @@ async fn run(turn: &WriteTurn<'_>, path: &str, named: &str) -> Result<MergeToolO
         detail: None,
         log_entry: Some(out.log_entry),
     };
-    // 128 is a fatal error of Git's (a repository it does not trust, say) and 129 a
-    // wrong use: Git refused. Above that the `git mergetool` script ended by a signal
-    // (128 + its number), wherever it was, even between its move of the file to the
-    // backup and the copy back: the same clean-up as a stop.
+    // 128 is a fatal error of Git's (a repository it does not trust, say): Git refused.
+    // Above that the `git mergetool` script ended by a signal (128 + its number; 129 is a
+    // hangup, never a wrong use, since the run's arguments are the app's own), wherever it
+    // was, even between its move of the file to the backup and the copy back: the same
+    // clean-up as a stop (B185).
     if out.code >= 128 {
         temporaries.remove_all();
-        return Err(failure(if out.code <= 129 {
+        return Err(failure(if out.code == 128 {
             "Git refused to run git mergetool in this repository. Run git mergetool in the \
              terminal panel to see why."
                 .into()
@@ -336,10 +337,7 @@ async fn run(turn: &WriteTurn<'_>, path: &str, named: &str) -> Result<MergeToolO
     // (`get_merge_tool_path` exits between the copy and the tool).
     if out.code != 0 && temporaries.backup_left() {
         temporaries.remove_all();
-        return Err(failure(format!(
-            "{tool} could not be started: Git did not find its program. Check that it is \
-             installed and on the PATH a terminal has."
-        )));
+        return Err(failure(not_found_by_git(&tool)));
     }
     Ok(if is_conflicted(repo, path)? {
         MergeToolOutcome::Left
@@ -387,12 +385,42 @@ async fn not_startable(
              mergetool.{tool}.cmd is not set in your Git settings."
         )));
     }
-    Ok(settings.path.as_deref().filter(|p| !found(p)).map(|_| {
-        format!(
+    if settings.path.as_deref().is_some_and(|p| !found(p)) {
+        return Ok(Some(format!(
             "{tool} could not be started: the program mergetool.{tool}.path names in your \
              Git settings was not found."
-        )
-    }))
+        )));
+    }
+    // With `mergetool.writeToTemp`, Git's copy of the file is out of sight when Git ends
+    // for want of the program, so that end cannot be told after the run: Git's own check
+    // is asked before it, one unlogged process, only then (B185).
+    if settings.write_to_temp && !program_found_by_git(turn, tool).await? {
+        return Ok(Some(not_found_by_git(tool)));
+    }
+    Ok(None)
+}
+
+/// "Could not be started" when Git did not find the program of `tool`, one of its own.
+fn not_found_by_git(tool: &str) -> String {
+    format!(
+        "{tool} could not be started: Git did not find its program. Check that it is \
+         installed and on the PATH a terminal has."
+    )
+}
+
+/// Whether Git's own check (`get_merge_tool_path` of `git-mergetool--lib`, which `git
+/// mergetool` runs before the tool) finds the program of `tool`, with the environment a run
+/// has. True unless the check says, by its exit code 1, that it is not there: any other end
+/// is not certain. The tool's name (in its strict shape) is an argument, never part of the
+/// script.
+async fn program_found_by_git(turn: &WriteTurn<'_>, tool: &str) -> Result<bool> {
+    const CHECK: &str = "alias.memegit-tool-check=!f() { . \"$(git --exec-path)/git-mergetool--lib\" \
+                         && TOOL_MODE=merge && get_merge_tool_path \"$1\" >/dev/null 2>&1; }; f";
+    let mut cmd = GitCmd::new(["-c", CHECK, "memegit-tool-check", tool]);
+    cmd.ok_codes = (0..=255).collect();
+    cmd.prompts = Prompts::Refuse;
+    cmd.unlogged = true;
+    Ok(turn.run(cmd).await?.code != 1)
 }
 
 /// Whether Git has a script of its own for `tool` in `exec_path`'s `mergetools` folder:

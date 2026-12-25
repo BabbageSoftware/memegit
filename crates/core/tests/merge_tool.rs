@@ -350,6 +350,51 @@ async fn git_mergetool_ended_by_a_signal_leaves_no_copy_and_never_loses_the_file
     assert_eq!(conflicted_now(&repo), ["a.txt", "b.txt", "gone.txt"]);
 }
 
+/// B185: `git mergetool` ended by SIGHUP (`git` ends with 129, 128 + 1) is a signal death
+/// like any other, never "Git refused to run git mergetool".
+#[tokio::test(flavor = "current_thread")]
+async fn git_mergetool_ended_by_a_hangup_is_a_signal_death_not_a_refusal() {
+    let (repo, marks) = conflicted("#!/bin/sh\nprintf 'resolved\\n' > \"$1\"\n");
+    let bin = marks.join("bin-hup");
+    std::fs::create_dir_all(&bin).unwrap();
+    write_executable(
+        &bin.join("cp"),
+        "#!/bin/sh\ncase \"$2\" in *_BACKUP_*) kill -HUP $PPID; exit 1;; esac\nexec /bin/cp \"$@\"\n",
+    );
+    let before = repo.read("a.txt");
+    let (writer, _) = writer_with_path(&repo, &format!("{}:/usr/bin:/bin", bin.display()));
+    let e = writer
+        .conflict_merge_tool("a.txt", "fake")
+        .await
+        .unwrap_err();
+    assert_eq!(e.message, "git mergetool ended before fake closed.");
+    assert_eq!(repo.read("a.txt"), before);
+    assert_eq!(top_names(&repo), FILES);
+}
+
+/// B185: with `mergetool.writeToTemp`, a tool Git knows whose program is not on the PATH
+/// is "could not be started", found before the run, never "closed without resolving".
+#[tokio::test(flavor = "current_thread")]
+async fn with_write_to_temp_a_missing_program_is_could_not_be_started() {
+    let (repo, _) = conflicted("#!/bin/sh\nexit 0\n");
+    repo.git(&["config", "mergetool.writeToTemp", "true"]);
+    repo.git(&["config", "merge.tool", "xxdiff"]);
+    let before = repo.read("a.txt");
+    let (writer, oplog) = writer_with_path(&repo, "/usr/bin:/bin");
+    let e = writer
+        .conflict_merge_tool("a.txt", "xxdiff")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.message,
+        "xxdiff could not be started: Git did not find its program. Check that it is \
+         installed and on the PATH a terminal has."
+    );
+    assert_eq!(mergetool_runs(&oplog), 0, "{:?}", oplog.list());
+    assert_eq!(repo.read("a.txt"), before);
+    assert_eq!(conflicted_now(&repo), ["a.txt", "b.txt", "gone.txt"]);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn what_a_tool_prints_never_makes_it_a_start_failure() {
     // A tool whose own words read like a start failure, then fails: closed without
