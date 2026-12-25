@@ -1,3 +1,13 @@
+/**
+ * The graph's hover card: `Hover`, the graph's one listener for pointer movement with no
+ * button down, and `HoverCard`, which shows every label of a row in full over it.
+ *
+ * Per pointer move `Hover` does arithmetic on the scroller's box, read again only after a
+ * resize, a scroll or the pointer entering, and touches state only when the row or the side
+ * of the branch column under the pointer changes (or, on a row whose card waits for a marked
+ * pill, when the pointer crosses one). A card never shows under a held button, during a drag,
+ * under the inert cover or beside an open menu. Names are rendered as text, never as markup.
+ */
 import { Fragment, useEffect, useLayoutEffect, useRef, type MouseEvent, type PointerEvent } from "react";
 import type { GraphRow, RefLabel, RepoId } from "../../ipc/bindings";
 import { currentDrag, useDrag } from "../drag/drag";
@@ -16,6 +26,7 @@ const CARD_GAP = 4;
 /** The row whose card is shown. */
 export type HoverTarget = { index: number; oid: string };
 
+/** What `Hover` reads of the graph's view (`GraphView`), only on pointer events and card renders, never while either is built. */
 type HoverView = {
   readonly refsWidth: number;
   readonly current: CurrentBranch | null;
@@ -26,6 +37,7 @@ type HoverView = {
   drawnAt(index: number): GraphRow | undefined;
 };
 
+/** What the card asks of the graph's view: its layout, and a press, click, double-click, wheel or right click on it, handled as on the row. */
 type CardView = Pick<Hover, "card" | "hideCard" | "setCardElement" | "leftCard"> & {
   cardText(label: RefLabel): string;
   pressCard(e: globalThis.PointerEvent, target: HoverTarget, label: { label: RefLabel; ticked: boolean } | null): void;
@@ -35,20 +47,30 @@ type CardView = Pick<Hover, "card" | "hideCard" | "setCardElement" | "leftCard">
   menuCard(target: HoverTarget, label: RefLabel | null, clientX: number, clientY: number): void;
 };
 
+/**
+ * The hover state of one graph's scroller: which row and side of the branch column the
+ * pointer is on, the card pending or shown, and the listeners that hide it. Built by the
+ * view's constructor before anything can reach it; it keeps the view and reads it lazily.
+ */
 export class Hover {
   /**
    * The scroller's box and scroll position as the hover listener reads them: read again on
    * the first move after a resize, a scroll or the pointer entering, never per move.
    */
   boxStale = true;
+  /** The scroller's left edge in the window, as last read. */
   private boxLeft = 0;
+  /** The scroller's top edge in the window, as last read. */
   private boxTop = 0;
+  /** The scroller's scroll position, as last read. */
   private boxScroll = 0;
+  /** The scroller's visible height, as last read. */
   private boxHeight = 0;
   /** How far the History section's top is above the scroller's: the card may grow up to it. */
   private boxAbove = 0;
   /** The row and side of the branch column under the pointer, as last seen; -1: none. */
   private hoverIndex = -1;
+  /** Whether the pointer was last in the branch column (with `hoverIndex`). */
   private hoverColumn = false;
   /**
    * On a row with nothing hidden: the left and right x of each pill with servers' marks,
@@ -56,16 +78,20 @@ export class Hover {
    * pointer was last over one of them.
    */
   private readonly hoverSpans: number[] = [];
+  /** Whether the pointer was last over one of `hoverSpans`. */
   private hoverOnMarks = false;
   /** Whether the row under the pointer hid something in the branch column, as last seen. */
   private hoverHidden = false;
+  /** The timer that shows a pending card after `HOVER_MS`; 0 when none is pending. */
   private hoverTimer = 0;
   /** A press on the scroller is held: set by `press`, cleared by a move with no button down. */
   pressHeld = false;
   /** The row whose card shows; null when none does. */
   private shown: HoverTarget | null = null;
+  /** The card's element while it is rendered: the pointer moving onto it keeps the hover. */
   private cardElement: HTMLElement | null = null;
 
+  /** Keeps `view`, `scroller` and `hooks` only; nothing is read or listened to until the view adds the listeners. */
   constructor(
     private readonly view: HoverView,
     private readonly scroller: HTMLDivElement,
@@ -79,6 +105,7 @@ export class Hover {
     this.hoverAt(e.clientX, e.clientY);
   };
 
+  /** The pointer entered the scroller: the box is read again on the next move. */
   readonly hoverEnter = () => {
     this.boxStale = true;
   };
@@ -90,6 +117,7 @@ export class Hover {
     this.endHover();
   };
 
+  /** The pointer at a window point: a new row or side ends the hover there and starts the card's timer when the row hides something (or the pointer is on a marked pill). */
   private hoverAt(clientX: number, clientY: number) {
     if (this.boxStale) this.readBox();
     const index = Math.floor((clientY - this.boxTop + this.boxScroll) / ROW_HEIGHT);
@@ -158,6 +186,7 @@ export class Hover {
     window.addEventListener("pointerdown", this.pressOutside, true);
   }
 
+  /** Reads the scroller's box, scroll position and the room above it, once after it went stale. */
   private readBox() {
     const s = this.scroller;
     const box = s.getBoundingClientRect();
@@ -170,6 +199,7 @@ export class Hover {
     this.boxStale = false;
   }
 
+  /** The timer fired: the card of row `index` shows, unless the row is gone or a press, a drag, the cover or a menu forbids it (checked here, once per card). */
   private showCard(index: number) {
     const row = this.view.drawnAt(index);
     // Never under a held button or a drag: the press's release must land where it began.
@@ -206,6 +236,7 @@ export class Hover {
     this.hideCard();
   }
 
+  /** While a card is pending or shown: a primary press outside the card hides it. */
   private readonly pressOutside = (e: globalThis.PointerEvent) => {
     // A right click opens a menu or nothing; a menu opened from the graph hides the card itself.
     if (e.button !== 0 || e.ctrlKey) return;
@@ -214,6 +245,7 @@ export class Hover {
     this.hideCard();
   };
 
+  /** The card's element, rendered or gone (null). */
   setCardElement(el: HTMLElement | null) {
     this.cardElement = el;
   }
@@ -258,6 +290,9 @@ export class Hover {
  * where the row's first pill is drawn, in the canvas's colours and shapes. Mouse only
  * (`aria-hidden`; the left panel lists every reference). Rendered when it shows and hides,
  * never per pointer move.
+ *
+ * `view`: the graph's view, which lays the card out and handles what is done on it; `target`:
+ * the row whose card it is; `repoId`: the tab, whose drag hides the card when it starts.
  */
 export function HoverCard({ view, target, repoId }: { view: CardView; target: HoverTarget; repoId: RepoId }) {
   const ref = useRef<HTMLDivElement>(null);

@@ -1,3 +1,7 @@
+/**
+ * Tests of the scope chips above the graph (`ScopeChips.tsx`): the radio group, what a click
+ * and the arrows ask for, Mine without `user.email`, and the chips' looks.
+ */
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { GraphScope } from "../../ipc/bindings";

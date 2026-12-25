@@ -1,3 +1,7 @@
+/**
+ * Tests of the run helpers (`run.ts`): a run from the core's answer, its ends, shortening,
+ * comparing two runs and whether a run holds a merge.
+ */
 import { describe, expect, test } from "vitest";
 import type { RunCommit } from "../../ipc/bindings";
 import { far, holdsMerge, idsOf, oldest, runOf, sameRun, shorter, type Run } from "./run";

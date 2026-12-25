@@ -1,6 +1,6 @@
 /**
  * The line below the rows (a graph cut at its limit) is handed to React only when it changes:
- * news of the graph that leaves it as it was renders nothing (B242).
+ * news of the graph that leaves it as it was renders nothing.
  */
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";

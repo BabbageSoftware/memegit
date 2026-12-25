@@ -29,6 +29,7 @@ const anchorOnTop = (run: Run) => run.commits[0].oid === run.anchor;
 /** The end that is not the anchor. */
 export const far = (run: Run): RunCommit => (anchorOnTop(run) ? oldest(run) : run.commits[0]);
 
+/** The run's oldest commit, whichever end the anchor is: where an interactive rebase of the run starts. */
 export const oldest = (run: Run): RunCommit => run.commits[run.commits.length - 1];
 
 /** The ids, newest first. */
@@ -48,4 +49,5 @@ export const sameRun = (a: Run | null, b: Run | null): boolean => {
   return a.commits.every((c, i) => c.oid === b.commits[i].oid);
 };
 
+/** Whether any commit of the run is a merge: cherry-picking or rebasing the run is then offered disabled. */
 export const holdsMerge = (run: Run): boolean => run.commits.some((c) => c.is_merge);

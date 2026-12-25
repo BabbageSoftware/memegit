@@ -15,15 +15,24 @@
  */
 import { swallowAfterRelease, swallowNextClick, THRESHOLD } from "../drag/drag";
 
+/** What the caller hears of a sweep. */
 export type SweepHandlers = {
+  /** The press moved `THRESHOLD` px: the sweep starts (once). */
   start(): void;
+  /** The pointer is at (`x`, `y`) in the window: every point once started, the one that started it included. */
   move(x: number, y: number): void;
+  /** A started sweep ended: released (`up`), or cancelled; every listener is gone by then. */
   end(reason: "up" | "cancel"): void;
 };
 
 /** Ends the sweep being watched, as cancelled; null when there is none. */
 let ending: (() => void) | null = null;
 
+/**
+ * Watches press `e` as a possible sweep (see the file's header), with `capture` taking the
+ * pointer once it starts. A sweep still watched (its release never came) is cancelled first:
+ * one at a time.
+ */
 export function watchSweep(e: PointerEvent, capture: Element, on: SweepHandlers): void {
   // A sweep whose release never came ends here.
   ending?.();
@@ -99,6 +108,7 @@ const EDGE = 24;
 const SLOW = 6;
 /** Px a frame at `FAR` px past the edge, and beyond. */
 const FAST = 24;
+/** Px past the edge at which the scroll reaches `FAST`. */
 const FAR = 48;
 
 /**

@@ -1,3 +1,8 @@
+/**
+ * Tests of the graph's drawing (`draw.ts`): how a row's labels are laid out, cut, counted and
+ * hit, the pill looks, the selection and run fills, servers' marks in pills, relative dates
+ * and the text fitter's cuts, against a stand-in canvas context.
+ */
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { BranchInfo_Serialize, GraphRow, RefLabel, Refs_Serialize } from "../../ipc/bindings";
 import { currentBranch, drawGraph, fullLabels, hiddenLabels, labelAt, PAD, paintColour, pillAt, PILL_STYLES, REFS_MIN, relativeTime, ROW_HEIGHT, TextFitter, type CurrentBranch, type Theme } from "./draw";

@@ -170,11 +170,15 @@ export type GraphHandle = {
   selectedCommit?(): CommitTarget | null;
 };
 
+/** What the owner (the workspace) hands the graph of one tab. */
 type Props = {
+  /** The tab whose graph this is; a new id builds a new view (`GraphView`) from scratch. */
   repoId: RepoId;
+  /** The selected commit as the owner holds it; null when none is. Found by id, never by row. */
   selectedOid: string | null;
   /** A row was chosen, or the selected commit no longer exists (`null`). */
   onSelect: (oid: string | null) => void;
+  /** A question to the core failed; never called once the view is disposed. */
   onError?: (e: unknown) => void;
   /** A commit's menu was asked for, at a point in the window. */
   onMenu?: (commit: { oid: string; summary: string; isMerge: boolean }, x: number, y: number) => void;
@@ -216,6 +220,7 @@ type Props = {
   onRun?: (run: Run | null) => void;
   /** The run's menu was asked for, at a point in the window. */
   onRunMenu?: (run: Run, x: number, y: number) => void;
+  /** Receives the handle other parts of the interface ask the graph through. */
   ref?: Ref<GraphHandle>;
 };
 
@@ -246,7 +251,13 @@ const plainPress = (e: globalThis.PointerEvent) => e.button === 0 && !e.ctrlKey 
  */
 const WHEEL_GAP_MS = 150;
 
+/**
+ * The owner's callbacks and the component's own setters, as the view reaches them: through
+ * one ref replaced on every render, so a new callback costs the view nothing and starts no
+ * effect.
+ */
 type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onRefMenu" | "onScrolled" | "onInfo" | "onLeaveTop" | "refs" | "head" | "onGraphWidth" | "onSwitch" | "onRun" | "onRunMenu"> & {
+  /** Says `text` in the graph's live region (empty: says nothing). */
   onLive: (text: string) => void;
   /**
    * The line below the last row, and its row; `null` when the graph is not cut and is
@@ -257,6 +268,14 @@ type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onRefMenu" | "onSc
   onCard: (card: HoverTarget | null) => void;
 };
 
+/**
+ * The commit graph of tab `repoId` (see the file's header): the canvas, the scroller over it
+ * with its spacer, the end line, the hover card and the live region. A `GraphView` is built
+ * per repository id and does the work outside React; this component hands it the props as
+ * they change (the selection, the run, the branch column's width, and on every render the
+ * current branch and the references, one compare each when unchanged) and renders only the
+ * end line, the card and the live region's text.
+ */
 export function GraphCanvas({
   repoId,
   selectedOid,
@@ -393,10 +412,19 @@ export function GraphCanvas({
   );
 }
 
-/** Everything that changes per frame lives here, outside React. */
+/**
+ * Everything that changes per frame lives here, outside React.
+ *
+ * Fields marked `protected` implement what `RunAsks` declares abstract; fields left public
+ * (`disposed`, `theme`, `text`, `refsWidth`, `current`, `marks`) are what `Hover` reads
+ * through its `HoverView`.
+ */
 class GraphView extends RunAsks {
+  /** The generation of the graph in place, as last heard from the core; -1 before the first answer. */
   protected generation = -1;
+  /** Rows of the graph in place that are final (`0..known`), as last heard. */
   protected known = 0;
+  /** Whether the walk of the graph in place has ended, as last heard. */
   protected complete = false;
   /** The completed walk stopped at the limit with older history left. */
   private truncated = false;
@@ -405,11 +433,15 @@ class GraphView extends RunAsks {
    * still drawn, so a new graph that is still being laid out never shortens the view.
    */
   private held = 0;
+  /** The rows the spacer's height was last set for (`setShownRows`): `known` or `held`, the larger. */
   private shownRows = 0;
   /** Rows drawn without their data, ever: the scroll script's `data-blank-rows-total`. */
   private blankTotal = 0;
+  /** The lanes the graph column makes room for: the most any frame has drawn; it only grows. */
   private lanes = 1;
+  /** A frame has drawn rows with their data (`markFirstGraphRows` is told once). */
   private firstDrawn = false;
+  /** The selected commit; null when none: the owner's, or one the view chose and told the owner (`onSelect`). */
   protected selectedOid: string | null = null;
   /** The selected commit's row in the current generation; -1 while unknown. */
   protected selectedIndex = -1;
@@ -427,7 +459,9 @@ class GraphView extends RunAsks {
   private edgeFrame = 0;
   /** What the current generation was built with; null scope before the first report. */
   private scope: GraphScope | null = null;
+  /** The commit limit the current generation was built with. */
   private limit = 0;
+  /** The `user.email` the current generation was built with; null when Git has none. */
   private email: string | null = null;
   /**
    * The commit to reveal for which the scope was changed to All because the scope left it
@@ -461,21 +495,34 @@ class GraphView extends RunAsks {
    * against a graph the screen does not show. Three fields, so a frame allocates nothing.
    */
   private drawnRow: ((index: number) => GraphRow | undefined) | null = null;
+  /** How many rows the last frame drew over (see `drawnRow`). */
   private drawnCount = 0;
+  /** The last frame drew the graph before's rows (see `drawnRow`). */
   private drawnStale = false;
   /** When the last wheel event came, and when the gesture it belongs to began (`performance.now()`). */
   private lastWheel = -Infinity;
+  /** When the wheel gesture under way began (see `lastWheel`). */
   private wheelFrom = -Infinity;
   /** When a reveal or a scope change, which a wheel turned by hand cancels, was last asked for. */
   private revealedAt = -Infinity;
+  /** The animation frame asked for by `schedule`; 0 when none is pending. */
   private frame = 0;
+  /** Set by `dispose`: every answer, timer and frame that comes later does nothing. */
   disposed = false;
+  /** The theme's colours and font, read at construction and again when `data-theme` changes; never per frame. */
   theme: Theme;
+  /**
+   * Measured widths and fitted texts, kept across frames; cleared when the theme changes (and by
+   * the fitter itself past its size limits or when the font changes).
+   */
   readonly text = new TextFitter();
+  /** The pages of rows in memory (`rowCache.ts`): the only way a frame gets rows. */
   private readonly cache: RowCache;
+  /** What `dispose` calls: every listener, observer and subscription the constructor set up. */
   private readonly stops: (() => void)[] = [];
   /** A scroll position to go back to once the graph is that long (a tab shown again). */
   private pendingTop: number | null = null;
+  /** The scroll position last handed to `onScrolled`: told only when it changes. */
   private toldTop = 0;
   /** What the repository's ghost marks; null when there is none. */
   private ghost: GhostMarks | null = null;
@@ -502,10 +549,21 @@ class GraphView extends RunAsks {
   private meta = true;
   /** The width the scroller's scrollbar takes, as last told to the owner. */
   private scrollbar = 0;
+  /** The hover card's pointer listener and state; built first in the constructor. */
   private readonly hover: Hover;
   /** The click series under way began on the card (see `doubleClick`). */
   private seriesOnCard = false;
 
+  /**
+   * Builds the view of tab `id` over the component's elements and starts reading the graph's
+   * length. The order is relied on: `RunAsks`'s fields are set inside `super()`, before any
+   * field of this class exists, so `RunAsks` has no constructor and none of its members runs
+   * while the view is built. `hover` is made first, since the listeners added below and every
+   * later method reach it; `Hover` only keeps `this` and reads the view's fields on pointer
+   * events, never while it is built. Nothing here draws: the first frame comes in an animation
+   * frame and every answer from the core after the constructor returns, when `theme` and
+   * `cache` are set.
+   */
   constructor(
     protected readonly id: RepoId,
     private readonly scroller: HTMLDivElement,
@@ -584,6 +642,7 @@ class GraphView extends RunAsks {
     this.stopResolution = () => query.removeEventListener("change", changed);
   }
 
+  /** The component unmounts or the tab's id changes: the hover, a sweep, the pending frame, the row cache and every listener end. */
   dispose() {
     this.hover.endHover();
     this.endSweep();
@@ -593,6 +652,7 @@ class GraphView extends RunAsks {
     for (const stop of this.stops) stop();
   }
 
+  /** The branch column's width changed: a frame is drawn at it, and a card laid out at the old width goes. */
   setRefsWidth(width: number) {
     if (width === this.refsWidth) return;
     this.refsWidth = width;
@@ -632,6 +692,7 @@ class GraphView extends RunAsks {
     this.schedule();
   }
 
+  /** Follows the repository's ghost: its marks are worked out here, once per ghost, never per frame; a change schedules a frame. */
   private setGhost(ghost: Ghost | null) {
     const marks = ghost === null ? null : ghostMarks(ghost);
     if (marks === null && this.ghost === null) return;
@@ -652,6 +713,7 @@ class GraphView extends RunAsks {
     this.schedule();
   }
 
+  /** Asks the core for the graph's length (`graph_len`) and takes the answer as news (`apply`). */
   refresh() {
     commands.graphLen(this.id).then(
       (len) => this.apply(len),
@@ -665,6 +727,11 @@ class GraphView extends RunAsks {
     );
   }
 
+  /**
+   * Asks the core to rebuild the graph in `scope` and takes the graph it answers with;
+   * `failed` runs when the command fails while the view is mounted. A wheel gesture begun
+   * after this cancels the view's move, as it cancels a reveal.
+   */
   setScope(scope: GraphScope, failed?: () => void) {
     this.revealedAt = performance.now();
     // The answer is the graph now in place: a new one in `scope`, or, when something
@@ -807,6 +874,7 @@ class GraphView extends RunAsks {
     if (oid) this.locate();
   }
 
+  /** Selects commit `oid` and scrolls to it once its row is found (see `GraphHandle.reveal`). */
   reveal(oid: string) {
     this.revealedAt = performance.now();
     // A new reveal may change the scope again; the same one still on its way may not.
@@ -828,6 +896,7 @@ class GraphView extends RunAsks {
     this.cancelReveal();
   }
 
+  /** Scrolling or choosing by hand: a pending reveal, a restore and a move after a scope change are dropped. */
   cancelReveal() {
     this.revealOid = null;
     this.pendingTop = null;
@@ -835,6 +904,7 @@ class GraphView extends RunAsks {
     this.jumpTop = null;
   }
 
+  /** Selects row `index` of graph `generation` (a search match), only while that graph is in place, and scrolls it into view. */
   showRow(index: number, generation: number) {
     if (this.disposed || generation !== this.generation || index >= this.known) return;
     this.revealOid = null;
@@ -974,6 +1044,7 @@ class GraphView extends RunAsks {
     );
   }
 
+  /** The selected commit's row is `row`, at `index` in the current generation: kept, said in the live region and drawn. */
   private found(index: number, row: GraphRow) {
     this.landAfterScopeChange(index);
     this.selectedIndex = index;
@@ -1167,6 +1238,7 @@ class GraphView extends RunAsks {
     this.edgeFrame = requestAnimationFrame(this.edgeTick);
   }
 
+  /** One animation frame of a sweep near an edge: scrolls a step and asks again for the row under the pointer; stops at the end or away from the edges. */
   private readonly edgeTick = () => {
     this.edgeFrame = 0;
     if (this.disposed || this.sweepOid === null) return;
@@ -1203,18 +1275,22 @@ class GraphView extends RunAsks {
     this.schedule();
   }
 
+  /** Hides the hover card, or drops one pending. */
   hideCard() {
     this.hover.hideCard();
   }
 
+  /** The card's element, rendered or gone (null): a pointer leaving the scroller for it keeps the hover. */
   setCardElement(el: HTMLElement | null) {
     this.hover.setCardElement(el);
   }
 
+  /** The pointer left the card: `Hover.leftCard` keeps it only when the pointer is back on the same row's part of the column. */
   leftCard(e: globalThis.PointerEvent) {
     this.hover.leftCard(e);
   }
 
+  /** What the card of `target` shows and where (`Hover.card`); null when the last frame no longer drew its row. */
   card(target: HoverTarget) {
     return this.hover.card(target);
   }
@@ -1535,6 +1611,7 @@ class GraphView extends RunAsks {
     );
   }
 
+  /** Scrolls the least that brings row `index` wholly into view; nothing when it is already. */
   protected scrollIntoView(index: number) {
     const s = this.scroller;
     const top = index * ROW_HEIGHT;
@@ -1588,6 +1665,14 @@ class GraphView extends RunAsks {
     });
   }
 
+  /**
+   * Draws one frame: sizes the canvas, plans and reads the rows in view from the cache, keeps
+   * the graph before's rows drawn while the graph in place does not cover the view, and draws
+   * (`drawGraph`). Sizes are read before any style is written, so no layout is forced. What
+   * changed since the last frame (the graph column's width, the lanes, the rows drawn) is
+   * handed on only when it changed. Nothing is asked of the core here but by the cache, for a
+   * planned page not in memory (`ensure`), within its bound of requests on their way.
+   */
   private draw() {
     const s = this.scroller;
     const width = s.clientWidth;
@@ -1698,10 +1783,12 @@ class GraphView extends RunAsks {
     if (this.firstDrawn && this.complete) scrollIfMeasuring(s);
   }
 
+  /** The theme's colours from the document's CSS variables, with the scroller's font. */
   private readTheme(): Theme {
     return readTheme(document.documentElement, getComputedStyle(this.scroller).fontFamily || "sans-serif");
   }
 
+  /** Hands an error to the owner, unless the view is disposed. */
   protected report(e: unknown) {
     if (!this.disposed) this.hooks.current.onError?.(e);
   }

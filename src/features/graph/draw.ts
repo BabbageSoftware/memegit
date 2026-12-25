@@ -28,15 +28,21 @@ const MAX_GRAPH_SHARE = 0.4;
  * band shows in a straight history. The share above still wins in a narrow graph.
  */
 export const GRAPH_MIN = 56;
+/** A commit dot's radius; a merge's ring is half a pixel wider. */
 export const DOT_RADIUS = 4.5;
+/** The author's column's width; an author's name is cut to it. */
 export const AUTHOR_WIDTH = 140;
+/** The date's column's width, at the right edge. */
 export const DATE_WIDTH = 84;
+/** The padding at the columns' edges: before the first pill, around the message, author and date. */
 export const PAD = 8;
 /** The x of lane 0's dots from the graph column's left edge; the working row's ring stands there too. */
 export const LANE_0_X = PAD + LANE_WIDTH / 2;
 /** The branch column's width: its least, its most, and a new tab's. */
 export const REFS_MIN = 80;
+/** The branch column's most width. */
 export const REFS_MAX = 360;
+/** The branch column's width in a new tab. */
 export const REFS_DEFAULT = 160;
 /** A row's band, from its dot to the graph column's edge, is its lane's colour at this opacity. */
 const BAND_ALPHA = 0.16;
@@ -46,24 +52,34 @@ export const BAR_WIDTH = 2;
 const SUBJECT_MIN = 120;
 /** `+0`…`+99`, built once: the count of labels left out of the branch column. */
 const COUNTS = Array.from({ length: 100 }, (_, n) => `+${n}`);
+/** The count's text for `n` labels left out, from `COUNTS`; 100 and more show as `+99`. */
 const countText = (n: number) => COUNTS[Math.min(n, 99)];
 /** A pill's height in the row; round ends, a tag's corners square. */
 export const PILL_HEIGHT = 18;
 /** A ghost's marks: dashed, 4 on and 3 off. */
 const GHOST_DASH = [4, 3];
+/** Solid lines again after a ghost's dashes; one array, not one per frame. */
 const NO_DASH: number[] = [];
 /** The accent bar at a selected row's left edge, in CSS px. */
 const SELECTED_BAR = 2;
 /** Text longer than this is cut before it is measured; nothing longer fits a row. */
 const TEXT_CAP = 400;
 
+/** The colours and font a frame draws with, read from the theme's CSS variables (`readTheme`), never per frame. */
 export type Theme = {
+  /** The page's background: a merge dot's fill, a filled pill's text. */
   bg: string;
+  /** The main text colour: summaries, tags. */
   fg: string;
+  /** The muted text colour: author, date, the count, remote pills' text. */
   muted: string;
+  /** The accent: the selection bar, HEAD's pill, a ghost's marks, a drag target's ring. */
   accent: string;
+  /** A selected row's fill. */
   selection: string;
+  /** The lane palette (`--mg-lane-0`, `--mg-lane-1`, …); a lane's colour number is taken modulo its length. */
   lanes: string[];
+  /** The canvas font: 13 px in the scroller's font family. */
   font: string;
 };
 
@@ -88,24 +104,33 @@ export function readTheme(root: Element, fontFamily: string): Theme {
   };
 }
 
+/** Everything one frame draws from: `drawGraph` reads nothing else. */
 export type DrawInput = {
+  /** The canvas's context; its transform is set to `dpr` each frame. */
   ctx: CanvasRenderingContext2D;
   /** Canvas size in CSS pixels. */
   width: number;
+  /** Canvas height in CSS pixels. */
   height: number;
+  /** Device pixels per CSS pixel. */
   dpr: number;
+  /** The scroller's position: which rows are in view. */
   scrollTop: number;
   /** Rows that exist. */
   rowCount: number;
+  /** The row at an index, from one generation only; undefined when its page has not arrived (drawn blank). */
   row: (index: number) => GraphRow | undefined;
+  /** The selected commit, filled and barred when in view; null when none. */
   selectedOid: string | null;
   /** The commits of the selected run, filled as the selected row is; built when the run changes, never per frame. Null when none. */
   run: ReadonlySet<string> | null;
+  /** The colours and font to draw with. */
   theme: Theme;
   /** Lanes the graph column makes room for. */
   lanes: number;
   /** Seconds since the epoch, for relative dates. */
   now: number;
+  /** The measuring cache, kept across frames by the caller. */
   text: TextFitter;
   /** What a ghost marks; null when there is none. */
   ghost: GhostMarks | null;
@@ -122,10 +147,12 @@ export type DrawInput = {
 /** The current local branch and the text of its pill, `✓ name`: built when the branch changes, never per frame. */
 export type CurrentBranch = { name: string; text: string };
 
+/** The current branch `name` and its ticked pill's text; called when the branch changes, never per frame. */
 export function currentBranch(name: string): CurrentBranch {
   return { name, text: `✓ ${name}` };
 }
 
+/** What a frame tells its caller, which hands on only what changed. */
 export type DrawResult = {
   /** Visible rows drawn with their data. */
   drawn: number;
@@ -168,7 +195,9 @@ function authorColumn(width: number): number {
  * how many of its servers' marks it shows (the rest are counted in it).
  */
 type Place = (index: number, shown: string, x: number, w: number, ticked: boolean, marksShown: number) => void;
+/** The `index` a `Place` callback gets for a ghost's pill. */
 const GHOST = -1;
+/** The `index` a `Place` callback gets for the count of labels left out. */
 const COUNT = -2;
 
 /** Room a worktree's pill keeps before its text for its mark: the mark's 8 px and a 3 px gap. */
@@ -398,9 +427,19 @@ export function fullLabels(row: GraphRow, current: CurrentBranch | null, marks: 
  * included), and where the drag target's pill is on the row in hand.
  */
 const linedAt: number[] = [];
+/** The rows of `linedAt`, in the same order; emptied before the frame ends, so no row is held past it. */
 const linedRows: GraphRow[] = [];
+/** Where the drag target's pill is on the row in hand, and its kind; `set` while it is known. */
 const ring: { set: boolean; kind: RefKind; x: number; w: number } = { set: false, kind: "Local", x: 0, w: 0 };
 
+/**
+ * Draws one frame of the rows in view: selection, then the graph column (bands, lines batched
+ * by colour, dots, the ghost's parents) clipped to it, the bars, then each row's labels, its
+ * line to the dot, summary, author and date. Allocates no array per row and no object for the
+ * ring (the module's `linedAt`, `linedRows` and `ring` are reused), measures through `text`'s
+ * caches, and reads nothing but `input`. A row in view whose data has not arrived is counted
+ * as blank and left empty.
+ */
 export function drawGraph(input: DrawInput): DrawResult {
   const { ctx, width, height, dpr, scrollTop, rowCount, row, selectedOid, run, theme, now, text, ghost, refsWidth, current, target } = input;
   const marks = input.marks ?? null;
@@ -759,9 +798,13 @@ function drawWorktreeMark(ctx: CanvasRenderingContext2D, colour: string, x: numb
 
 /** `0s`…`59s`, `0m`…`59m`, `0h`…`23h` and `0d`…`27d`, built once (as `COUNTS`), not per row per frame. */
 const counted = (n: number, unit: string) => Array.from({ length: n }, (_, i) => `${i}${unit}`);
+/** `0s`…`59s`. */
 const SECONDS = counted(60, "s");
+/** `0m`…`59m`. */
 const MINUTES = counted(60, "m");
+/** `0h`…`23h`. */
 const HOURS = counted(24, "h");
+/** `0d`…`27d`. */
 const DAYS = counted(28, "d");
 /** The dates of rows older than four weeks, made once per time, not per frame; cleared past 1,000 and with the fitter's caches. */
 const dates = new Map<number, string>();
@@ -783,6 +826,7 @@ export function relativeTime(time: number, now: number): string {
   return date;
 }
 
+/** One grapheme segmenter for every cut, made once; null where `Intl.Segmenter` is missing. */
 const graphemes = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
 
 /**
@@ -804,20 +848,25 @@ function graphemeCut(s: string, at: number): number {
  * the same rows are drawn every frame while they stay on screen.
  */
 export class TextFitter {
+  /** The font the caches were measured in; a new one clears them. */
   private font = "";
+  /** The context measured with; null before the first frame (then 7 px a character is assumed). */
   private ctx: CanvasRenderingContext2D | null = null;
+  /** Measured widths by text; cleared past 4,000 entries. */
   private widths = new Map<string, number>();
   /** Fitted texts by whole width, then text: no key string is built per row per frame. */
   private fitted = new Map<number, Map<string, string>>();
   /** Entries across every width of `fitted`. */
   private fittedSize = 0;
 
+  /** Each frame: the context to measure with, and its font; a new font clears every cache. */
   setFont(ctx: CanvasRenderingContext2D, font: string) {
     this.ctx = ctx;
     if (font !== this.font) this.clear();
     this.font = font;
   }
 
+  /** Forgets every width, fitted text and remembered date: called on a theme change and a new font. */
   clear() {
     this.widths.clear();
     this.fitted.clear();
@@ -825,6 +874,7 @@ export class TextFitter {
     dates.clear();
   }
 
+  /** `s`'s width in the current font, measured once and remembered. */
   width(s: string): number {
     let w = this.widths.get(s);
     if (w === undefined) {
@@ -835,6 +885,11 @@ export class TextFitter {
     return w;
   }
 
+  /**
+   * `s` cut with an ellipsis to fit `max` px (whole when it fits; empty when not even the
+   * ellipsis does), by binary search on measured widths, never inside a character. Remembered
+   * per whole width and text; cleared past 4,000 entries.
+   */
   fit(s: string, max: number): string {
     if (max <= 0) return "";
     const room = Math.floor(max);
@@ -870,6 +925,7 @@ export class TextFitter {
     return out;
   }
 
+  /** Measures `s` without remembering it: the binary search's trial cuts. */
   private measure(s: string): number {
     return this.ctx ? this.ctx.measureText(s).width : s.length * 7;
   }

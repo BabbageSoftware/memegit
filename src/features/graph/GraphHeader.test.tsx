@@ -1,3 +1,7 @@
+/**
+ * Tests of the graph's heading line (`GraphHeader.tsx`): captions hidden from assistive
+ * technology and placed on their columns, and the branch column's divider by key and by drag.
+ */
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { GraphHeader } from "./GraphHeader";
