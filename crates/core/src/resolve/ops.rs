@@ -217,7 +217,8 @@ impl RepoWriter {
     /// the bytes written. The others are not accepted, each in its true group (changed
     /// since, no longer in conflict, or failed), and nothing is staged for them; a path
     /// that is not a file resolved automatically counts as changed. A failure for one path
-    /// stops nothing: the others are still tried.
+    /// stops nothing: the others are still tried. An accepted file's record and saved bytes
+    /// stay until the stop ends: undoing its step lists it again, to accept or put back.
     pub async fn auto_accept(&self, paths: Vec<String>) -> Result<AutoAccept> {
         let mut answer = AutoAccept::default();
         for path in paths {
@@ -1003,12 +1004,6 @@ fn put_back(repo: &Repo, path: &str, even_if_changed: bool) -> Result<PutBack> {
     save_file_as(repo, path, &saved, now.as_deref(), true, false)?;
     store::forget(repo, path);
     Ok(PutBack::Done)
-}
-
-/// Drops what automatic resolution kept for `path` (accepted, or resolved by hand), in the
-/// write turn that resolved it.
-pub(crate) fn forget(repo: &Repo, path: &str) {
-    store::forget(repo, path);
 }
 
 /// Removes what automatic resolution kept once it no longer belongs to the operation in

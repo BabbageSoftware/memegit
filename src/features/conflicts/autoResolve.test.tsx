@@ -396,6 +396,37 @@ test("the list is read again on each change the watcher reports, and goes with t
   expect(autoResolvedNow(REPO)).toEqual([]);
 });
 
+test("while a file is accepted it is not counted; after its accept is undone the banner and its panel show it again with both buttons", async () => {
+  const { emit } = await import("../../test/bindings");
+  // a.ts accepted: no longer conflicted, and the core lists it no more.
+  const accepted = status({ conflicted: ["b.json", "c.md"] });
+  commands.conflictAutoResolved.mockResolvedValue([B]);
+  const view = (s: Status) => (
+    <>
+      <AutoBanner repoId={REPO} status={s} op="Merge" />
+      <AutoPanel repoId={REPO} path="a.ts" op="Merge" />
+    </>
+  );
+  const { rerender } = render(view(accepted));
+  await settle();
+  expect(screen.getByText("1 of 2 files was resolved automatically. Look at it, then accept.")).toBeTruthy();
+  expect(screen.queryByRole("note", { name: "Resolved automatically" })).toBeNull();
+  // The undo of the accept: a.ts conflicted again, listed again by the core, and the undo
+  // reports the repository changed.
+  commands.conflictAutoResolved.mockResolvedValue([A, B]);
+  await emit("repoChanged", { id: REPO, scopes: ["Worktree", "Index", "Refs"] });
+  await settle();
+  // The undo's report alone reads the list again.
+  expect(autoResolvedNow(REPO).map((f) => f.path)).toEqual(["a.ts", "b.json"]);
+  rerender(view(status()));
+  await settle();
+  expect(screen.getByText("2 of 3 files were resolved automatically. Look at them, then accept.")).toBeTruthy();
+  const note = screen.getByRole("note", { name: "Resolved automatically" });
+  expect(note.textContent).toContain("Resolved automatically, not accepted yet.");
+  expect(screen.getByRole("button", { name: "Accept" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Put the conflict back" })).toBeTruthy();
+});
+
 test("an older read that answers last does not replace a newer one", async () => {
   const { readAutoResolved } = await import("./autoResolve");
   let first!: (v: unknown) => void;

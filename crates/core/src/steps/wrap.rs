@@ -235,6 +235,14 @@ impl RepoWriter {
         }
         let result = scope::with(scope.clone(), body(&turn)).await;
         let ok = result.is_ok();
+        // What automatic resolution kept belongs to the stop it was made at: after a write
+        // that ended the operation or moved it to another stop (a commit that concludes a
+        // merge, say), or once the operation ended outside the app, it is removed, in this
+        // turn. With no folder this is one look at the disk. The staging kinds change only
+        // the index and files, never the stop: they skip it.
+        if !stage_family(spec.kind) {
+            crate::resolve::ops::tidy(&repo);
+        }
         // An undo that changed nothing takes no place in the timeline.
         if spec.kind == StepKind::Undo && !ok && scope.unchanged() {
             self.steps.timeline().skip(number);
