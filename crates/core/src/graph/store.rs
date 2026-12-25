@@ -105,6 +105,9 @@ pub(super) struct Data {
     labels: HashMap<ObjectId, Vec<RefLabel>>,
     pub len: GraphLen,
     error: Option<CoreError>,
+    /// `error` ended the walk (the rows after it were never placed); false for a problem
+    /// the walk went on past (a reference to a missing commit, skipped).
+    ended_by_error: bool,
     /// The streaming walk met a parent placed before its child.
     needs_exact: bool,
     /// Commits reached and not loaded when the walk stopped at its limit, sorted.
@@ -290,6 +293,7 @@ impl GraphStore {
                     let mut data = write(&shared);
                     data.len.complete = true;
                     data.error = Some(read_error("Could not start reading the history.", e));
+                    data.ended_by_error = true;
                     data.len
                 };
                 if let Some(on_progress) = take(&progress) {
@@ -364,9 +368,9 @@ impl GraphStore {
 
     /// Whether commit `oid` (a full 40-character id) has no row because of the scope.
     /// Always `false` in scope `All`, for a commit that has a row, for one `past_limit` is
-    /// true for, and whenever the walk did not finish: before it is complete, when it
-    /// ended on an error, or when it stopped because it [needs the exact
-    /// order](GraphStore::needs_exact).
+    /// true for, and whenever the walk did not finish: before it is complete, when an
+    /// error ended it (a problem it went on past does not count), or when it stopped
+    /// because it [needs the exact order](GraphStore::needs_exact).
     ///
     /// In `CurrentBranch`: a commit a reference points at that the walk never reached
     /// (another branch, or a tag off this branch's history). A commit no reference points
@@ -381,7 +385,7 @@ impl GraphStore {
             return false;
         };
         let data = read(&self.shared);
-        if !data.len.complete || data.error.is_some() || data.needs_exact {
+        if !data.len.complete || data.ended_by_error || data.needs_exact {
             return false;
         }
         match self.scope {
@@ -507,12 +511,13 @@ fn run_with(
         // unmapped (and leave resident memory) when it ends.
         let gix = match repo.gix_for_read() {
             Ok(gix) => gix,
-            Err(e) => return (Err(e), false, false, Vec::new(), Vec::new()),
+            Err(e) => return (Err(e), true, false, false, Vec::new(), Vec::new()),
         };
         let mut walk = Walk::new(gix, shared, mode, options);
         walk.lanes = lanes;
         let result = walk.run(&mut reporter);
         walk.publish(&mut reporter, false);
+        let ended = result.is_err();
         let result = match walk.problem.take() {
             Some(problem) if result.is_ok() => Err(problem),
             _ => result,
@@ -521,17 +526,18 @@ fn run_with(
         let mut hidden = std::mem::take(&mut walk.hidden);
         hidden.sort_unstable();
         hidden.shrink_to_fit();
-        (result, walk.inexact, walk.truncated, unloaded, hidden)
+        (result, ended, walk.inexact, walk.truncated, unloaded, hidden)
     }));
-    let (error, needs_exact, truncated, unloaded, hidden) = match outcome {
-        Ok((result, inexact, truncated, unloaded, hidden)) => {
-            (result.err(), inexact, truncated, unloaded, hidden)
+    let (error, ended_by_error, needs_exact, truncated, unloaded, hidden) = match outcome {
+        Ok((result, ended, inexact, truncated, unloaded, hidden)) => {
+            (result.err(), ended, inexact, truncated, unloaded, hidden)
         }
         Err(_) => (
             Some(CoreError::new(
                 ErrorKind::Internal,
                 "Reading the history stopped unexpectedly.",
             )),
+            true,
             false,
             false,
             Vec::new(),
@@ -559,6 +565,7 @@ fn run_with(
             truncated,
         };
         data.error = error;
+        data.ended_by_error = ended_by_error;
         data.needs_exact = needs_exact;
         data.unloaded = unloaded;
         data.hidden = hidden;

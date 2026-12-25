@@ -1088,6 +1088,24 @@ fn a_branch_left_out_by_the_scope_is_outside_it() {
     }
 }
 
+/// A problem that did not end the walk (a reference to a missing commit, skipped and
+/// reported) leaves what the walk decided about the scope standing; an error that ended it
+/// does not.
+#[test]
+fn a_problem_that_did_not_end_the_walk_keeps_outside_scope() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        let b = branch_history(&t);
+        let ghost = "1234567890123456789012345678901234567890";
+        std::fs::write(t.path().join(".git/refs/heads/ghost"), format!("{ghost}\n")).unwrap();
+        // Nobody's commits are the person's with no e-mail: every commit is left out.
+        let mine = scoped(&t.repo(), GraphScope::Mine, ALL, exact);
+        assert!(mine.error().is_some(), "exact: {exact}");
+        assert!(mine.outside_scope(&b.m1), "exact: {exact}");
+        assert!(mine.outside_scope(&b.s1), "exact: {exact}");
+    }
+}
+
 /// The person in the tests of scope `Mine`, and someone else.
 const ADA: (&str, &str) = ("Ada", "ada@example.com");
 const BOB: (&str, &str) = ("Bob", "bob@example.com");
