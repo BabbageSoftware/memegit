@@ -25,6 +25,7 @@ import { commands, events, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { connectAction } from "../github/connect";
 import { addNotification, setLogEntry } from "../notify/store";
+import { clockTime } from "../oplog/text";
 
 export type FetchState = {
   failing: boolean;
@@ -156,9 +157,7 @@ export function forgetFetchState(id: RepoId): void {
 /** `title` with `Last fetched HH:MM` on a line of its own, when a fetch is known. */
 export function withLastFetched(title: string, lastFetchedMs: number | null): string {
   if (lastFetchedMs === null) return title;
-  const at = new Date(lastFetchedMs);
-  const two = (n: number) => String(n).padStart(2, "0");
-  return `${title}\nLast fetched ${two(at.getHours())}:${two(at.getMinutes())}`;
+  return `${title}\nLast fetched ${clockTime(lastFetchedMs)}`;
 }
 
 /** Tests only: forgets every status and whether it started. */
