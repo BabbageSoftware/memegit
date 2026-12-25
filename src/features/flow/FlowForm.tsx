@@ -8,7 +8,8 @@
  * `develop` and the usual prefixes, as they are when drawn: a field follows them as they
  * arrive or change until the person changes it. A name that would not show as it is
  * (`oneLine(n) !== n`) is never offered nor put into a field: such a branch is not in the
- * production list, and such a saved name leaves its field empty. A development branch that does not exist is said
+ * production list, and such a saved name leaves its field empty (a saved version tag prefix,
+ * which may be empty, is then kept as saved until the person changes its field). A development branch that does not exist is said
  * beside its field. Before it is created the core checks the settings as set up would,
  * that branch aside (`flowSetupCheck`); a refusal is said under the form and nothing is
  * created. Then it is created, without switching to it, from the active remote's branch of
@@ -102,6 +103,8 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
   // form follows the repository's settings as they arrive or change, never over a typed field.
   const [edits, setEdits] = useState<Partial<FlowSettings>>({});
   const form: FlowSettings = { ...startValues(refs), ...edits };
+  const savedTag = flowOf(refs)?.version_tag;
+  const hiddenTag = savedTag && !shows(savedTag) ? savedTag : null;
   const [refusal, setRefusal] = useState<{ sent: string; text: string } | null>(null);
   const [sending, setSending] = useState(false);
   const noteId = useId();
@@ -125,7 +128,9 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
     feature: form.feature.trim(),
     release: form.release.trim(),
     hotfix: form.hotfix.trim(),
-    version_tag: form.version_tag.trim(),
+    // A saved version tag prefix that would not show as it is starts as an empty field, which
+    // may be sent as it is: until the person changes that field, the saved prefix is kept.
+    version_tag: edits.version_tag === undefined && hiddenTag !== null ? hiddenTag : form.version_tag.trim(),
   };
   // Only a branch whose name shows as it is can be chosen.
   const branches = (refs?.locals ?? []).map((b) => b.name).filter(shows);

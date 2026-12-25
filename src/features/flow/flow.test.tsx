@@ -493,6 +493,27 @@ describe("Set up git flow", () => {
     expect(text("Development branch").value).toBe("develop\u202E");
   });
 
+  it("keeps a saved version tag prefix that would not show as it is, unless the person changes the field", async () => {
+    const tag = "v\u202E";
+    open({ ...READY, flow: { ...FLOW, version_tag: tag } });
+    expect(text("Version tag").value).toBe("");
+    expect(document.body.innerHTML).not.toContain("\u202E");
+    submit("Save");
+    await settle();
+    await settle();
+    expect(commands.flowSetup).toHaveBeenLastCalledWith(1, { ...SETTINGS, version_tag: tag }, expect.any(String));
+    cleanup();
+
+    // Typed and then emptied: the person's empty field clears it.
+    open({ ...READY, flow: { ...FLOW, version_tag: tag } });
+    fireEvent.change(text("Version tag"), { target: { value: "x" } });
+    fireEvent.change(text("Version tag"), { target: { value: "" } });
+    submit("Save");
+    await settle();
+    await settle();
+    expect(commands.flowSetup).toHaveBeenLastCalledWith(1, SETTINGS, expect.any(String));
+  });
+
   it("is Git flow settings with Save once set up", async () => {
     const dialog = open(READY);
     expect(within(dialog).getByRole("heading").textContent).toBe("Git flow settings");
