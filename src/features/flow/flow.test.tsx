@@ -19,7 +19,7 @@ import { Menu } from "../menu/Menu";
 import type { Workbench } from "../refs/actions";
 import { Toolbar } from "../remotes/Toolbar";
 import { resetStepsForTests } from "../steps/store";
-import { flowBranches, flowOf, kindOf, ready } from "./flow";
+import { flowBranches, flowOf, kindOf, ready, startRefusal } from "./flow";
 import { FlowSetupDialog } from "./FlowSetupDialog";
 import { flowMenuEntries } from "./flowActions";
 import { FlowStartDialog } from "./FlowStartDialog";
@@ -320,6 +320,12 @@ describe("Set up git flow", () => {
     // develop exists: nothing to say.
     open(READY);
     expect(screen.queryByText(/does not exist yet/)).toBeNull();
+  });
+
+  it("the note on where develop is created from shows a remote's name on one line, with hidden characters as code points", () => {
+    const remote = "or\u202Eig\nin";
+    open({ ...PLAIN, active_remote: remote, remote_names: [remote], remotes: [...PLAIN.remotes, { name: `${remote}/develop`, oid: oid("b") }] });
+    expect(screen.getByText(/does not exist yet/).textContent).toBe("develop does not exist yet: it is created from or[U+202E]ig[U+000A]in/develop.");
   });
 
   it("checks the settings, creates develop, then sets up", async () => {
@@ -919,4 +925,16 @@ describe("the Git flow section of the settings", () => {
     // The section is the second repository's.
     expect(within(section()).getByRole("button", { name: "Save" })).toBeTruthy();
   });
+});
+
+it("a refusal to start names branches and tags with hidden characters as code points", () => {
+  const branch = "feature/lo\u202Egin";
+  const refs: Refs_Serialize = {
+    ...READY,
+    locals: [...READY.locals, local(branch), local("release/1\u202E.3", { oid: oid("e") })],
+    tags: [{ name: "v1\u202E.4", oid: oid("c") }],
+  };
+  expect(startRefusal(refs, FLOW, "Feature", branch, "lo\u202Egin")).toBe("A branch named feature/lo[U+202E]gin exists.");
+  expect(startRefusal(refs, FLOW, "Release", "release/1.5", "1.5")).toBe("Finish release/1[U+202E].3 first: git flow keeps one release open at a time.");
+  expect(startRefusal({ ...refs, locals: READY.locals }, { ...FLOW, version_tag: "v" }, "Release", "release/1\u202E.4", "1\u202E.4")).toBe("Tag v1[U+202E].4 exists already.");
 });

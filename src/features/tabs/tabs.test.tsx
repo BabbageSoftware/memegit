@@ -266,3 +266,19 @@ test("tabs and recent list are what the core returns after each change", async (
   expect(commands.repoOpenRecent).toHaveBeenCalledWith(1);
   expect(await screen.findByRole("tab", { name: "b", selected: true })).toBeTruthy();
 });
+
+test("a tab shows its name, path and close button's name on one line, with hidden characters as code points; it closes by its id", () => {
+  const onClose = vi.fn();
+  const hostile: RepoInfo = { id: 4, name: "ga\u202Emma\u200B\n", path: "/work/ga\u202Emma\u200B\n", head: { Branch: "main" } };
+  render(
+    <TabBar tabs={[hostile]} activeId={4} onActivate={() => {}} onClose={onClose} onOpen={() => {}} onInit={() => {}} onClone={() => {}} />,
+  );
+  const shownName = "ga[U+202E]mma[U+200B][U+000A]";
+  const t = screen.getByRole("tab");
+  expect(t.textContent).toBe(shownName);
+  expect(t.title).toBe(`/work/${shownName}`);
+  const close = screen.getByTitle(`Close ${shownName}`);
+  expect(close.getAttribute("aria-label")).toBe(`Close ${shownName}`);
+  fireEvent.click(close);
+  expect(onClose).toHaveBeenCalledWith(4);
+});

@@ -40,8 +40,8 @@ export function notificationsAction(): Action {
 
 /**
  * Closes tab `id`, named `name`, as its × does (`closeTab` asks first when closing would lose
- * something). The label holds `name` as it is: the palette shows it through `oneLine`; the tab
- * bar's × puts it in its `aria-label` and tooltip as it is.
+ * something). The label holds `name` as it is: the palette shows it through `oneLine`, and so
+ * does the tab bar's × in its `aria-label` and tooltip.
  */
 export function closeTabAction(id: RepoId, name: string, closeTab: (id: RepoId) => void): Action {
   return { kind: "run", id: "repo.close", label: `Close ${name}`, disabled: null, preview: null, run: () => closeTab(id) };

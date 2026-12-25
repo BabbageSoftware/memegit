@@ -5,6 +5,7 @@
  * Git's configuration.
  */
 import type { Flow, FlowKind, Refs_Serialize } from "../../ipc/bindings";
+import { oneLine } from "../oplog/text";
 
 /** Each kind as the words name it: `Start a feature…`, `Finish release NAME…`. */
 export const KIND_WORD: Record<FlowKind, "feature" | "release" | "hotfix"> = { Feature: "feature", Release: "release", Hotfix: "hotfix" };
@@ -92,27 +93,27 @@ export function developmentStart(refs: Refs_Serialize | null, development: strin
 
 /**
  * Why `kind`'s branch `branch` (with version `value`) cannot be started, known before sending; or null.
- * The sentence holds branch and tag names as Git has them; the start dialog shows it through
+ * The sentence holds branch and tag names through `oneLine`; the start dialog shows it through
  * `visibleText`.
  */
 export function startRefusal(refs: Refs_Serialize | null, flow: Flow, kind: FlowKind, branch: string, value: string): string | null {
   if (kind !== "Feature") {
     const open = flowBranches(refs).find((b) => b.kind === kind);
-    if (open) return `Finish ${open.branch} first: git flow keeps one ${KIND_WORD[kind]} open at a time.`;
+    if (open) return `Finish ${oneLine(open.branch)} first: git flow keeps one ${KIND_WORD[kind]} open at a time.`;
   }
   if (value === "") return null;
-  if (refs?.locals.some((b) => b.name === branch)) return `A branch named ${branch} exists.`;
+  if (refs?.locals.some((b) => b.name === branch)) return `A branch named ${oneLine(branch)} exists.`;
   if (kind !== "Feature") {
     const tag = flow.version_tag + value;
-    if (refs?.tags.some((t) => t.name === tag)) return `Tag ${tag} exists already.`;
+    if (refs?.tags.some((t) => t.name === tag)) return `Tag ${oneLine(tag)} exists already.`;
   }
   return null;
 }
 
-/** Said, not refused, when `base` is behind its configured upstream; or null. */
+/** Said, not refused, when `base` is behind its configured upstream; or null. Names go through `oneLine`. */
 export function behindNote(refs: Refs_Serialize | null, base: string): string | null {
   const b = refs?.locals.find((l) => l.name === base);
   if (!b || b.upstream === null || b.behind <= 0) return null;
   const commits = b.behind === 1 ? "1 commit" : `${b.behind} commits`;
-  return `${base} is ${commits} behind ${b.upstream}. Pull it first if this should start from the newest ${base}.`;
+  return `${oneLine(base)} is ${commits} behind ${oneLine(b.upstream)}. Pull it first if this should start from the newest ${oneLine(base)}.`;
 }

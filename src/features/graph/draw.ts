@@ -4,7 +4,9 @@
  * colour), the graph column (lanes, a band per row from its dot to the column's edge,
  * commit dots), then a bar in the lane's colour where the message starts, the summary, the
  * author and the date. Every colour comes from the theme's CSS variables; every piece of
- * repository text is drawn with `fillText` and cut to fit by measuring, never by markup.
+ * repository text is drawn with `fillText` through `oneLine`, applied where the text is made
+ * or remembered, not per frame (among them `labelText`, `TextFitter.fit`, `currentBranch`, and
+ * the ghost's pill text in `ghost/ghostText.ts`), and cut to fit by measuring, never by markup.
  *
  * A ghost (what an action about to be chosen would do) adds dashed marks in the accent
  * colour on rows in view: a pill before one row's own labels, and a ring around each
@@ -147,9 +149,12 @@ export type DrawInput = {
 /** The current local branch and the text of its pill, `✓ name`: built when the branch changes, never per frame. */
 export type CurrentBranch = { name: string; text: string };
 
-/** The current branch `name` and its ticked pill's text; called when the branch changes, never per frame. */
+/**
+ * The current branch `name` (as listed) and its ticked pill's text (the name through
+ * `oneLine`); called when the branch changes, never per frame.
+ */
 export function currentBranch(name: string): CurrentBranch {
-  return { name, text: `✓ ${name}` };
+  return { name, text: `✓ ${oneLine(name)}` };
 }
 
 /** What a frame tells its caller, which hands on only what changed. */
@@ -204,10 +209,23 @@ const COUNT = -2;
 const MARK_ROOM = 11;
 /** The folder names of worktree labels (whose names are paths), made once per path, not per frame. */
 const folderNames = new Map<string, string>();
+/** Other labels' names through `oneLine`, made once per name, not per frame. */
+const shownNames = new Map<string, string>();
 
-/** The text a label's pill shows: a worktree's folder name (its label's name is its path), else the name. */
+/**
+ * The text a label's pill shows, through `oneLine`: a worktree's folder name (its label's name
+ * is its path), else the name. Remembered per name: a frame only looks it up.
+ */
 export function labelText(label: RefLabel): string {
-  if (label.kind !== "Worktree") return label.name;
+  if (label.kind !== "Worktree") {
+    let shown = shownNames.get(label.name);
+    if (shown === undefined) {
+      if (shownNames.size > 1000) shownNames.clear();
+      shown = oneLine(label.name);
+      shownNames.set(label.name, shown);
+    }
+    return shown;
+  }
   let name = folderNames.get(label.name);
   if (name === undefined) {
     if (folderNames.size > 1000) folderNames.clear();
@@ -886,16 +904,18 @@ export class TextFitter {
   }
 
   /**
-   * `s` cut with an ellipsis to fit `max` px (whole when it fits and is not over `TEXT_CAP`;
-   * empty when not even one character with the ellipsis fits), by binary search on measured widths, never inside a character. Remembered
-   * per whole width and text; cleared past 4,000 entries.
+   * `s` through `oneLine`, cut with an ellipsis to fit `max` px (whole when it fits and is not
+   * over `TEXT_CAP`; empty when not even one character with the ellipsis fits), by binary
+   * search on measured widths, never inside a character. Remembered per whole width and text
+   * (`given`, before cleaning), so the cleaning runs on a miss only; cleared past 4,000 entries.
    */
-  fit(s: string, max: number): string {
+  fit(given: string, max: number): string {
     if (max <= 0) return "";
     const room = Math.floor(max);
     let byText = this.fitted.get(room);
-    const hit = byText?.get(s);
+    const hit = byText?.get(given);
     if (hit !== undefined) return hit;
+    const s = oneLine(given);
     if (this.fittedSize > 4000) {
       this.fitted.clear();
       this.fittedSize = 0;
@@ -920,7 +940,7 @@ export class TextFitter {
       byText = new Map();
       this.fitted.set(room, byText);
     }
-    byText.set(s, out);
+    byText.set(given, out);
     this.fittedSize++;
     return out;
   }

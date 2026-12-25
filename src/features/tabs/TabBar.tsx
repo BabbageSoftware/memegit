@@ -1,8 +1,8 @@
 /**
  * The strip at the top of the window: the open repositories' tabs, the Open, New and Clone
  * buttons, the command palette's button, the notifications' bell and Settings. The tab's
- * name, its tooltip (the repository's path) and its close button's name are shown as they
- * are, without `oneLine`.
+ * name, its tooltip (the repository's path) and its close button's name and tooltip go
+ * through `oneLine`.
  */
 import type { KeyboardEvent } from "react";
 import type { RepoId, RepoInfo } from "../../ipc/bindings";
@@ -10,6 +10,7 @@ import { closeTabAction, tabBarActions } from "../actions/appActions";
 import { BellIcon, RepoIcon, SearchIcon, SettingsIcon } from "../icons/icons";
 import { INBOX_TOGGLE, toggleInbox, useInboxOpen } from "../notify/Inbox";
 import { useNotifications } from "../notify/store";
+import { oneLine } from "../oplog/text";
 
 /** The strip's right-hand icon buttons: muted until hovered, with the tabs' accent focus outline. */
 const CORNER_BUTTON =
@@ -88,19 +89,19 @@ export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit, on
                 aria-selected={active}
                 aria-keyshortcuts="Delete"
                 tabIndex={t.id === focusable ? 0 : -1}
-                title={t.path}
+                title={oneLine(t.path)}
                 className="flex max-w-48 min-w-0 items-center gap-1.5 py-1 pr-1 pl-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
                 onClick={() => onActivate(t.id)}
                 onKeyDown={(e) => onKey(e, i)}
               >
                 <RepoIcon className="shrink-0" />
-                <span className="truncate">{t.name}</span>
+                <span className="truncate">{oneLine(t.name)}</span>
               </button>
               <button
-                aria-label={close.label}
+                aria-label={oneLine(close.label)}
                 aria-hidden="true"
                 tabIndex={-1}
-                title={close.label}
+                title={oneLine(close.label)}
                 className="px-2 py-1 hover:text-fg"
                 onClick={close.run}
               >

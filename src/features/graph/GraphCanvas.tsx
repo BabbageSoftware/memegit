@@ -1063,11 +1063,12 @@ class GraphView extends RunAsks {
 
   /**
    * What a screen reader hears of a selected row: its summary, then each of its local
-   * branches whose pill carries marks (a remote branch on the same commit), `main, on origin`.
+   * branches whose pill carries marks (a remote branch on the same commit), `main, on origin`;
+   * the summary and the names through `oneLine`.
    */
   protected spoken(row: GraphRow): string {
-    if (!rowOnRemote(row, this.marks)) return row.summary;
-    const parts = [row.summary];
+    if (!rowOnRemote(row, this.marks)) return oneLine(row.summary);
+    const parts = [oneLine(row.summary)];
     for (const label of row.refs) {
       const m = marksOf(label, this.marks);
       if (m !== undefined) parts.push(`${oneLine(label.name)}, ${m.spoken}`);
@@ -1307,11 +1308,11 @@ class GraphView extends RunAsks {
   }
 
   /**
-   * A label's text in the card: its name in full; for a worktree, `Worktree at PATH` (`Main
-   * worktree at PATH` for the main one) and the branch checked out there.
+   * A label's text in the card, through `oneLine`: its name in full; for a worktree, `Worktree
+   * at PATH` (`Main worktree at PATH` for the main one) and the branch checked out there.
    */
   cardText(label: RefLabel): string {
-    if (label.kind !== "Worktree") return label.name;
+    if (label.kind !== "Worktree") return oneLine(label.name);
     const w = worktreeAt(this.hooks.current.refs?.() ?? null, label.name);
     const branch = w?.branch ?? null;
     return `${w?.is_main ? "Main worktree" : "Worktree"} at ${oneLine(label.name)}${branch === null ? "" : `, on ${oneLine(branch)}`}`;

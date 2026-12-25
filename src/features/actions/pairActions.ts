@@ -101,9 +101,9 @@ const stillInProgress = (message: string) => message.endsWith("still in progress
 
 /**
  * The entries for `source` onto local branch `b`, which is not the current one; none when
- * `b` is not among the local branches read. Labels and the notices hold branch names and
- * write labels as they are: the drop menu shows labels through `oneLine`, a notice's card
- * its message through `visibleText`.
+ * `b` is not among the local branches read. Labels hold branch names as they are: the drop
+ * menu shows them through `oneLine`. The notices put the branch name and the write label
+ * through `oneLine`, so neither can add lines to the card.
  */
 function switchFirst(bench: Workbench, source: DragSource, busy: string | null, b: string): Action[] {
   if (!(bench.refs()?.locals.some((l) => l.name === b) ?? false)) return [];
@@ -122,8 +122,8 @@ function switchFirst(bench: Workbench, source: DragSource, busy: string | null, 
           if (s?.ok) return;
           // Undo is held while an operation is in progress: it cannot switch back until then.
           if (s && stillInProgress(s.error.message)) {
-            notifyInfo(`You are on ${b} now: the switch ran, “${secondLabel}” stopped and is still in progress. Abort it, then Undo (⌘Z) switches back.`);
-          } else notifyInfo(`You are on ${b} now: the switch ran, “${secondLabel}” did not. Undo (⌘Z) switches back.`);
+            notifyInfo(`You are on ${oneLine(b)} now: the switch ran, “${oneLine(secondLabel)}” stopped and is still in progress. Abort it, then Undo (⌘Z) switches back.`);
+          } else notifyInfo(`You are on ${oneLine(b)} now: the switch ran, “${oneLine(secondLabel)}” did not. Undo (⌘Z) switches back.`);
         });
       }),
   });

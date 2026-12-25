@@ -77,6 +77,7 @@ import { ConflictEditor } from "./ConflictEditor";
 import { resetConflictView } from "./conflictView";
 import { clearDrafts } from "./drafts";
 import { loadEditor } from "../diff/editorChunk";
+import { runWrite } from "../layout/writeGate";
 
 // The editor's code (its chunk) is loaded once, before the first editor opens.
 beforeAll(() => loadEditor());
@@ -275,4 +276,15 @@ test("the button names the tool the settings name now: after a run the name is r
   expect(commands.conflictMergeTool).toHaveBeenCalledWith(1, "a.txt", "opendiff", expect.any(String));
   expect(screen.getByRole("alert").textContent).toContain("now name meld");
   expect(within(bar()).getByRole("button", { name: "Open in meld" })).toBeTruthy();
+});
+
+test("while another write runs, the button's tip names it on one line, with its hidden characters as code points", async () => {
+  await open();
+  let finish!: () => void;
+  void runWrite(1, "Staging a\u202Eb\u200B\n.txt", () => new Promise<null>((r) => (finish = () => r(null))));
+  await settle();
+  const button = within(bar()).getByRole("button", { name: "Open in opendiff" }) as HTMLButtonElement;
+  expect(button.disabled).toBe(true);
+  expect(button.title).toBe("Wait for “Staging a[U+202E]b[U+200B][U+000A].txt” to finish");
+  await act(async () => finish());
 });

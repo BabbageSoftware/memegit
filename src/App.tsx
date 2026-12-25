@@ -15,9 +15,9 @@
  * button, text selection) are installed once on mount and removed on unmount.
  *
  * Repository text: the failure screen's message and detail go through `visibleText`, the
- * close confirmation's name and losses through `oneLine`; the welcome page's recent paths
- * are shown as they are, and a dropped tab's path is put in its notice as it is (the
- * notification card shows it through `visibleText`).
+ * close confirmation's name and losses, the welcome page's recent paths and a dropped tab's
+ * path in its notice through `oneLine`. The notices the core sends ready-made (`notices` of a
+ * session answer) are shown as the core wrote them, through the card's `visibleText`.
  */
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { commands, type CoreError, type RepoId, type RepoInfo, type SessionState } from "./ipc/bindings";
@@ -136,12 +136,17 @@ export default function App() {
   function applySession(s: SessionState, keepActive = false) {
     // The first answer of a run reports dropped tabs and the core's notices. They are
     // shown from whichever answer carries them, even one too old for its tabs (two
-    // reads can overlap at launch), kept across later reads, and each said once.
-    const added = [...s.dropped.map((p) => `${p} is no longer a repository, so its tab was removed.`), ...(s.notices ?? [])];
-    for (const n of added) {
-      if (said.current.has(n)) continue;
-      said.current.add(n);
-      notifyInfo(n);
+    // reads can overlap at launch), kept across later reads, and each said once: a dropped
+    // tab known by its path as the core gave it (two paths can look the same once cleaned),
+    // a core notice by its text. The key's first character tells the two apart.
+    const added = [
+      ...s.dropped.map((p) => ({ key: `d${p}`, text: `${oneLine(p)} is no longer a repository, so its tab was removed.` })),
+      ...(s.notices ?? []).map((n) => ({ key: `n${n}`, text: n })),
+    ];
+    for (const { key, text } of added) {
+      if (said.current.has(key)) continue;
+      said.current.add(key);
+      notifyInfo(text);
     }
     if (typeof s.seq === "number") {
       if (s.seq < appliedSeq.current) return;
@@ -354,7 +359,7 @@ export default function App() {
                     className="text-accent hover:underline"
                     onClick={() => openRecent(i)}
                   >
-                    {path}
+                    {oneLine(path)}
                   </button>
                 </li>
               ))}

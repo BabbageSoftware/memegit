@@ -3,7 +3,7 @@
 // question before closing a tab that would lose something, and the references read once per
 // change for the workspace, the header and the status bar.
 import { headOidFromRefs } from "./test/headOid";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { resetViews } from "./features/layout/viewState";
 
@@ -542,4 +542,24 @@ test("the references are read once per change, for the workspace, the header and
   // A change: one read, shown in the header.
   expect(commands.refsList).toHaveBeenCalledTimes(2);
   expect(screen.getByText("feature", { selector: "header p" })).toBeTruthy();
+});
+
+test("the recent list and the dropped-tab notice show paths on one line, with hidden characters as code points; a recent one opens by its place", async () => {
+  commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: ["/work/re\u202Ecent\u200B\n"], dropped: ["/work/go\u202Ene\n"], seq: 1 });
+  commands.repoOpenRecent.mockResolvedValue({ id: 7, name: "recent", path: "/work/recent", head: { Branch: "main" } });
+  render(<App />);
+  const recent = within(await screen.findByRole("list", { name: "Recent repositories" })).getByRole("button");
+  expect(recent.textContent).toBe("/work/re[U+202E]cent[U+200B][U+000A]");
+  expect(screen.getByText("/work/go[U+202E]ne[U+000A] is no longer a repository, so its tab was removed.")).toBeTruthy();
+  fireEvent.click(recent);
+  await waitFor(() => expect(commands.repoOpenRecent).toHaveBeenCalledWith(0));
+});
+
+test("two dropped paths that look the same once cleaned are each announced", async () => {
+  commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: ["/work/a\u202E", "/work/a[U+202E]"], seq: 1 });
+  render(<App />);
+  const { notifications } = await import("./features/notify/store");
+  const said = () => notifications().find((n) => n.message === "/work/a[U+202E] is no longer a repository, so its tab was removed.");
+  // The same words twice raise one notification with a count of 2 (`notify/store.ts`).
+  await waitFor(() => expect(said()?.count).toBe(2));
 });
