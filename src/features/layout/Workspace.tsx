@@ -48,7 +48,7 @@
  * the graph drops (no longer in the history) gives way to HEAD's commit on a clean, idle
  * tree, else to none; HEAD's commit itself is kept until the references read says HEAD moved.
  */
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
 import { commands, type HeadState, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
@@ -73,72 +73,26 @@ import type { Run } from "../graph/run";
 import { ScopeChips } from "../graph/ScopeChips";
 import { SearchBox } from "../graph/SearchBox";
 import { DragChip } from "../drag/DragChip";
-import { dragRefsRead, useDropTarget, type DragSource, type DropAt } from "../drag/drag";
+import { dragRefsRead, useDropTarget } from "../drag/drag";
 import { DropMenu } from "../drag/DropMenu";
 import { loadPriority, usePriority } from "../priority/priority";
-import { PriorityDialog } from "../priority/PriorityDialog";
 import { openCreatePull } from "../pulls/entry";
-import { RebaseDialog } from "../rebase/RebaseDialog";
 import { PreviewLine, WorkingRow } from "../working/WorkingRow";
 import { useWorkingRow, type DropPick } from "../working/useWorkingRow";
-import { headOid, type CommitTarget, type DialogRequest, type Watch, type Workbench } from "../refs/actions";
-import { BranchDialog } from "../refs/BranchDialog";
-import { RefMenu, type RefTarget } from "../refs/RefMenu";
+import { headOid, type DialogRequest, type Watch, type Workbench } from "../refs/actions";
+import { RefMenu } from "../refs/RefMenu";
 import { Menu } from "../menu/Menu";
 import { oneLine } from "../oplog/text";
 import { busyText, toMenuItem } from "../actions/types";
 import { publishAction } from "../github/githubActions";
-import type { SectionHeading, SectionName } from "../refs/RefsPanel";
-import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
-import { RemoteFieldDialog } from "../remotes/RemoteFieldDialog";
-import { RemoveRemoteDialog } from "../remotes/RemoveRemoteDialog";
-import { NewWorktreeDialog } from "../worktrees/NewWorktreeDialog";
-import { flowOf, ready } from "../flow/flow";
+import { RefsPanel, type RefsHandle, type SectionHeading, type SectionName } from "../refs/RefsPanel";
 import { onFinishRequest } from "../flow/finish";
-import { FlowFinishDialog } from "../flow/FlowFinishDialog";
-import { FlowStartDialog } from "../flow/FlowStartDialog";
-import { RemoveWorktreeDialog } from "../worktrees/RemoveWorktreeDialog";
-import { StashDialog, Toolbar, ToolbarShell } from "../remotes/Toolbar";
+import { Toolbar, ToolbarShell } from "../remotes/Toolbar";
 import { BottomPanel } from "./BottomPanel";
 import { saveView, viewOf } from "./viewState";
 import { cancelOp, useRepoOpCancel } from "../remotes/ops";
 import { cancelWrite, useRunningWrite } from "./writeGate";
-
-// Loaded when first opened: neither is part of the first paint.
-const CreatePullDialog = lazy(() => import("../pulls/CreatePullDialog"));
-const PushDialog = lazy(() => import("../remotes/PushDialog").then((m) => ({ default: m.PushDialog })));
-const UpstreamDialog = lazy(() => import("../remotes/UpstreamDialog").then((m) => ({ default: m.UpstreamDialog })));
-const DeleteRemoteBranchDialog = lazy(() => import("../remotes/DeleteRemoteBranchDialog").then((m) => ({ default: m.DeleteRemoteBranchDialog })));
-const PublishDialog = lazy(() => import("../github/NewRepositoryDialog").then((m) => ({ default: m.PublishDialog })));
-const ForkDialog = lazy(() => import("../github/ForkDialog"));
-const FlowSetupDialog = lazy(() => import("../flow/FlowSetupDialog").then((m) => ({ default: m.FlowSetupDialog })));
-const AddRemoteDialog = lazy(() => import("../remotes/AddRemoteDialog"));
-
-type OpenMenu =
-  | { kind: "Ref"; target: RefTarget; x: number; y: number }
-  | { kind: "Commit"; commit: CommitTarget; x: number; y: number }
-  | { kind: "Run"; run: Run; x: number; y: number }
-  | { kind: "Drop"; source: DragSource; at: DropAt; x: number; y: number }
-  /** The REMOTE heading's menu: `Publish to GitHub…`. */
-  | { kind: "RemoteHeading"; x: number; y: number };
-
-/** Whether reference `target` is still in `refs` as it was. */
-function stillThere(target: RefTarget, refs: Refs_Serialize): boolean {
-  switch (target.kind) {
-    case "Local":
-      return refs.locals.some((b) => b.name === target.name);
-    case "Remote":
-      return refs.remotes.some((r) => r.name === target.name);
-    case "RemoteRepo":
-      return refs.remote_names.includes(target.name);
-    case "Tag":
-      return refs.tags.some((t) => t.name === target.name);
-    case "Stash":
-      return refs.stashes[target.index]?.oid === target.oid;
-    case "Worktree":
-      return refs.worktrees.some((w) => w.path === target.path);
-  }
-}
+import { withdrawn, WorkspaceDialogs, type OpenMenu } from "./WorkspaceDialogs";
 
 const MIN_PANE = 140;
 const MAX_PANE = 560;
@@ -277,8 +231,16 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   const [refsShown, setRefsShown] = useState<Refs_Serialize | null>(null);
   // The head line: the newest read given to the app (`onRefs`), else the tab's own head.
   const headShown = onRefs && refsShown ? refsShown.head : head;
-  const [menu, setMenu] = useState<OpenMenu | null>(null);
-  const [dialog, setDialog] = useState<DialogRequest | null>(null);
+  // The menu and the dialog open, in one state: a references read withdraws both in one update.
+  const [{ menu, dialog }, setOpen] = useState<{ menu: OpenMenu | null; dialog: DialogRequest | null }>({ menu: null, dialog: null });
+  const { setMenu, setDialog, closeDialog } = useMemo(
+    () => ({
+      setMenu: (m: OpenMenu | null) => setOpen((o) => (o.menu === m ? o : { ...o, menu: m })),
+      setDialog: (d: DialogRequest | null) => setOpen((o) => (o.dialog === d ? o : { ...o, dialog: d })),
+      closeDialog: () => setOpen((o) => (o.dialog === null ? o : { ...o, dialog: null })),
+    }),
+    [],
+  );
   const priority = usePriority(repoId);
   // The REMOTE heading's menu (right-click, the context-menu key): `Publish to GitHub…`.
   const headings = useMemo<Partial<Record<SectionName, SectionHeading>>>(
@@ -427,33 +389,10 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       w.ctrl.abort();
       watches.current.delete(w);
     }
-    setMenu((m) => {
-      const target = m?.kind === "Ref" ? m.target : m?.kind === "Drop" && m.source.kind === "Ref" ? m.source.target : null;
-      // A drop on a branch goes with that branch too.
-      const onto = m?.kind === "Drop" && m.at.kind === "Branch" ? m.at.name : null;
-      const ontoRemote = m?.kind === "Drop" && m.at.kind === "RemoteBranch" ? m.at.name : null;
-      return (target !== null && !stillThere(target, r)) ||
-        (onto !== null && !r.locals.some((b) => b.name === onto)) ||
-        (ontoRemote !== null && !r.remotes.some((b) => b.name === ontoRemote))
-        ? null
-        : m;
+    setOpen((o) => {
+      const next = withdrawn(o.menu, o.dialog, r);
+      return next.menu === o.menu && next.dialog === o.dialog ? o : next;
     });
-    setDialog((d) => (d?.kind === "RenameBranch" && !r.locals.some((b) => b.name === d.name) ? null : d));
-    // A worktree to remove that is no longer listed (removed elsewhere): its dialog goes.
-    setDialog((d) => (d?.kind === "RemoveWorktree" && !r.worktrees.some((w) => w.path === d.path) ? null : d));
-    // A remote to rename, readdress, remove or fork that is no longer listed (renamed or removed elsewhere): its dialog goes.
-    setDialog((d) => ((d?.kind === "RenameRemote" || d?.kind === "RemoteAddress" || d?.kind === "RemoveRemote") && !r.remote_names.includes(d.name) ? null : d));
-    setDialog((d) => (d?.kind === "ForkGithub" && !r.remote_names.includes(d.remote) ? null : d));
-    // A push or an upstream whose branch is gone: its dialog goes. A remote branch to delete
-    // that is gone or has moved since it was asked about: its dialog goes.
-    const unbornHead = "Unborn" in r.head && r.head.Unborn !== undefined ? r.head.Unborn : null;
-    setDialog((d) => (d?.kind === "Push" && d.local !== unbornHead && !r.locals.some((b) => b.name === d.local) ? null : d));
-    setDialog((d) => (d?.kind === "SetUpstream" && !r.locals.some((b) => b.name === d.branch) ? null : d));
-    setDialog((d) => (d?.kind === "DeleteRemoteBranch" && r.remotes.find((b) => b.name === `${d.remote}/${d.name}`)?.oid !== d.oid ? null : d));
-    // A start once git flow is no longer set up (changed elsewhere): its dialog goes.
-    setDialog((d) => (d?.kind === "FlowStart" && !ready(flowOf(r)) ? null : d));
-    // A finish whose branch is gone (finished, deleted or renamed elsewhere): its dialog goes.
-    setDialog((d) => (d?.kind === "FlowFinish" && !r.locals.some((b) => b.name === d.branch) ? null : d));
   }
 
   // Whether the folder is gone is asked at once, so the panes never wait on the listener.
@@ -752,65 +691,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
         <Menu label="Remote" x={menu.x} y={menu.y} items={[toMenuItem(publishAction(bench, busyText(running)))]} onClose={() => setMenu(null)} />
       )}
       <DragChip repoId={repoId} />
-      {(dialog?.kind === "CreateBranch" || dialog?.kind === "RenameBranch") && (
-        <BranchDialog bench={bench} request={dialog} onClose={() => setDialog(null)} />
-      )}
-      {dialog?.kind === "Stash" && <StashDialog bench={bench} onClose={() => setDialog(null)} />}
-      {dialog?.kind === "AddRemote" && (
-        <Suspense fallback={null}>
-          <AddRemoteDialog
-            bench={bench}
-            taken={refsShown?.remote_names ?? []}
-            onClose={() => setDialog(null)}
-            onFork={(remote) => bench.openDialog({ kind: "ForkGithub", remote })}
-          />
-        </Suspense>
-      )}
-      {dialog?.kind === "NewWorktree" && <NewWorktreeDialog bench={bench} branch={dialog.branch} onClose={() => setDialog(null)} />}
-      {dialog?.kind === "RemoveWorktree" && <RemoveWorktreeDialog bench={bench} path={dialog.path} from={dialog.from} branch={dialog.branch} onClose={() => setDialog(null)} />}
-      {(dialog?.kind === "RenameRemote" || dialog?.kind === "RemoteAddress") && (
-        <RemoteFieldDialog key={`${dialog.kind}:${dialog.name}`} bench={bench} name={dialog.name} what={dialog.kind === "RenameRemote" ? "Rename" : "Address"} onClose={() => setDialog(null)} />
-      )}
-      {dialog?.kind === "RemoveRemote" && <RemoveRemoteDialog key={dialog.name} bench={bench} name={dialog.name} onClose={() => setDialog(null)} />}
-      {dialog?.kind === "Push" && (
-        <Suspense fallback={null}>
-          <PushDialog key={dialog.local} bench={bench} branch={dialog.branch} local={dialog.local} label={dialog.label} onClose={() => setDialog(null)} />
-        </Suspense>
-      )}
-      {dialog?.kind === "SetUpstream" && (
-        <Suspense fallback={null}>
-          <UpstreamDialog key={dialog.branch} bench={bench} branch={dialog.branch} onClose={() => setDialog(null)} />
-        </Suspense>
-      )}
-      {dialog?.kind === "DeleteRemoteBranch" && (
-        <Suspense fallback={null}>
-          <DeleteRemoteBranchDialog key={`${dialog.remote}/${dialog.name}`} bench={bench} remote={dialog.remote} name={dialog.name} oid={dialog.oid} onClose={() => setDialog(null)} />
-        </Suspense>
-      )}
-      {dialog?.kind === "PriorityBranches" && <PriorityDialog repoId={repoId} locals={refsShown?.locals ?? []} onClose={() => setDialog(null)} />}
-      {dialog?.kind === "FlowSetup" && (
-        <Suspense fallback={null}>
-          <FlowSetupDialog bench={bench} onClose={() => setDialog(null)} />
-        </Suspense>
-      )}
-      {dialog?.kind === "FlowStart" && <FlowStartDialog key={dialog.flow} bench={bench} flow={dialog.flow} onClose={() => setDialog(null)} />}
-      {dialog?.kind === "FlowFinish" && <FlowFinishDialog key={dialog.branch} bench={bench} branch={dialog.branch} refs={refsShown} onClose={() => setDialog(null)} />}
-      {dialog?.kind === "RebaseInteractive" && <RebaseDialog bench={bench} from={dialog.from} ontoName={dialog.ontoName} preset={dialog.preset} onClose={() => setDialog(null)} />}
-      {dialog?.kind === "CreatePull" && (
-        <Suspense fallback={null}>
-          <CreatePullDialog bench={bench} prepare={dialog.prepare} target={dialog.target} onClose={() => setDialog(null)} />
-        </Suspense>
-      )}
-      {dialog?.kind === "PublishGithub" && (
-        <Suspense fallback={null}>
-          <PublishDialog bench={bench} name={name} onClose={() => setDialog(null)} />
-        </Suspense>
-      )}
-      {dialog?.kind === "ForkGithub" && (
-        <Suspense fallback={null}>
-          <ForkDialog key={dialog.remote} bench={bench} remote={dialog.remote} onClose={() => setDialog(null)} />
-        </Suspense>
-      )}
+      <WorkspaceDialogs bench={bench} repoId={repoId} name={name} dialog={dialog} refs={refsShown} onClose={closeDialog} />
     </div>
   );
 }
