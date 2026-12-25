@@ -326,8 +326,10 @@ pub(crate) async fn checkout(
             ));
         }
     }
+    // As a remote branch: a local branch literally named `REMOTE/HEAD` is never taken
+    // for it.
     writer
-        .branch_switch(&format!("{remote}/{}", item.head))
+        .remote_branch_switch(&format!("{remote}/{}", item.head))
         .await
 }
 
@@ -1046,6 +1048,22 @@ mod tests {
         );
         assert_eq!(server.seen().len(), 1);
         assert_eq!(a.state.running_ops(), 0);
+    }
+
+    #[test]
+    fn a_local_branch_named_like_the_remote_head_is_not_taken_for_it() {
+        let server = TestServer::start(vec![usual()]);
+        let repos = Repos::new();
+        repos.at(&["branch", "origin/feature", "main"]);
+        let a = app(&repos, true, &server.base);
+        listed(&a, PrFilter::All);
+        rt().block_on(checkout(&a.state, a.id, 128, OP, |_| {}))
+            .unwrap();
+        assert_eq!(repos.current(), "feature");
+        assert_eq!(
+            repos.at(&["rev-parse", "--symbolic-full-name", "feature@{upstream}"]),
+            "refs/remotes/origin/feature"
+        );
     }
 
     #[test]

@@ -30,7 +30,7 @@ use crate::platform::{self, DirIdentity};
 use crate::prompt::{PromptAsker, PromptContext, PromptOperation};
 use crate::read::upstream::{Upstream, validated as upstream_in};
 use crate::read::worktrees;
-use crate::write::branch_ops::check_new_branch_name;
+use crate::write::branch_ops::{check_new_branch_name, write_upstream};
 pub use crate::write::clone_url::{CloneUrl, check_clone_url, clone_folder_name};
 pub use crate::write::github_remote::GithubRemote;
 use crate::write::history_ops::{
@@ -145,6 +145,12 @@ async fn clone_claiming(
     // Refused here, this call removes nothing, not even a folder it just created: another
     // clone that found that folder empty holds it now.
     claim.claim_identity()?;
+    // Dropped before the claim: a clone dropped while it runs (the app shutting down)
+    // leaves no partial folder that would refuse a later clone into it.
+    let mut cleanup = Cleanup {
+        dest: dest.clone(),
+        made: Some(made),
+    };
 
     let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
     args.extend(["clone", "--progress", "--", url.as_str(), dest_arg]);
@@ -178,6 +184,7 @@ async fn clone_claiming(
     let mut err = match result {
         // A finished clone is kept even if it cannot be opened: the error says why.
         Ok(_) => {
+            cleanup.made = None;
             if check_out {
                 crate::write::net::check_out_cloned(runner, &dest, checkout_context, cancel)
                     .await?;
@@ -187,6 +194,7 @@ async fn clone_claiming(
         Err(err) => err,
     };
     let target = dest.clone();
+    cleanup.made = None;
     let removed = tokio::task::spawn_blocking(move || remove_created(&target, made))
         .await
         .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
@@ -203,6 +211,21 @@ async fn clone_claiming(
     // The folder is free again only once the cleanup is done.
     drop(claim);
     Err(err)
+}
+
+/// Removes what a clone made in `dest` ([`remove_created`]) when dropped while armed
+/// (`made` set): for a clone whose future is dropped before it ends.
+struct Cleanup {
+    dest: PathBuf,
+    made: Option<Made>,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if let Some(made) = self.made.take() {
+            let _ = remove_created(&self.dest, made);
+        }
+    }
 }
 
 /// A destination held in [`CLONING`], released when dropped.
@@ -579,9 +602,15 @@ impl RepoWriter {
     /// local branch and its commit: the push is planned afresh (with the same `to`) and
     /// refused, with nothing pushed, when the plan's remote, branch, local branch or that
     /// branch's commit is not those (`The push changed since you confirmed it. Push again to
-    /// see what it does now.`). Those four are only compared: never passed to Git, logged or
-    /// shown. The lease and the confirmed commit are refused before Git runs unless both are
-    /// object ids. A forced push the remote refuses because its branch moved fails as
+    /// see what it does now.`). The remote, the branch and the local branch are only
+    /// compared: never passed to Git, logged or shown. The confirmed commit is what Git is
+    /// told to send (`<commit>:refs/heads/<branch>`), so a commit made from outside after the
+    /// check is not forced over the remote branch; when the push sets the upstream, it is
+    /// written after the push succeeded, as [`RepoWriter::set_upstream`] writes it. If that
+    /// write fails, the push still succeeded and its step is filed as the push that
+    /// happened: the answer is `Some` notice, `Pushed BRANCH to REMOTE, but could not make
+    /// it the upstream.` ([`upstream_not_set`]), and `None` otherwise. The lease
+    /// and the confirmed commit are refused before Git runs unless both are object ids. A forced push the remote refuses because its branch moved fails as
     /// `GitFailed`, never `PushRejected`, so it is not offered again as is.
     ///
     /// `PushRejected` when a push that is not forced is refused because the remote
@@ -596,7 +625,7 @@ impl RepoWriter {
         forced: Option<&ForcedPush>,
         on_progress: impl Fn(Progress) + Send + 'static,
         cancel: &CancelToken,
-    ) -> Result<()> {
+    ) -> Result<Option<CoreError>> {
         let lease = forced.map(|f| f.lease.as_str());
         if let Some(forced) = forced
             && !(is_object_id(&forced.lease) && is_object_id(&forced.source_oid))
@@ -613,7 +642,12 @@ impl RepoWriter {
             },
         };
         self.step_cancellable(spec, cancel, async |turn| {
-            let plan = push_plan(turn, branch, to, cancel).await?;
+            let branch = push_branch(turn.repo(), branch)?;
+            let remotes = remote_names(turn, cancel).await?;
+            let plan = push_plan(turn.repo(), &branch, to, &remotes)?;
+            if let Some(to) = to {
+                check_new_branch_name(turn, &to.name).await?;
+            }
             if let Some(forced) = forced
                 && (forced.remote != plan.remote
                     || forced.branch != plan.branch()
@@ -634,23 +668,44 @@ impl RepoWriter {
             if let Some(lease) = lease {
                 args.push(format!("--force-with-lease={}:{lease}", plan.target));
             }
+            // A forced push sends the commit the person confirmed (checked against the
+            // branch above), never what the branch holds when Git runs: a commit made from
+            // outside in between is not forced over the remote branch. Git sets no upstream
+            // for a commit id: the branch's upstream is written once the push succeeded.
+            let source = match forced {
+                Some(forced) => forced.source_oid.as_str(),
+                None => plan.source.as_str(),
+            };
             args.extend([
                 "--".to_string(),
                 plan.remote.clone(),
-                format!("{}:{}", plan.source, plan.target),
+                format!("{source}:{}", plan.target),
             ]);
             let Some(PushRefused { err, line }) = run_push(
                 turn,
                 args,
                 &plan.remote,
-                (&plan.source, &plan.target),
+                (source, &plan.target),
                 op_id,
                 on_progress,
                 cancel,
             )
             .await?
             else {
-                return Ok(());
+                // The push went through: a failure now is told, never the push's.
+                if forced.is_some()
+                    && plan.sets_upstream
+                    && let Err(e) =
+                        write_upstream(turn, plan.source_branch(), &plan.remote, plan.branch())
+                            .await
+                {
+                    return Ok(Some(upstream_not_set(
+                        plan.source_branch(),
+                        &plan.remote,
+                        e,
+                    )));
+                }
+                return Ok(None);
             };
             let remote_branch = format!(
                 "{}/{}",
@@ -692,16 +747,40 @@ impl RepoWriter {
     /// Where [`RepoWriter::push`] would push `branch` (`None`: the current branch) with
     /// `to` now, and the commit the remote branch was at when this repository last fetched
     /// it. Refused as `push` is (detached HEAD, no commits, no such branch, no upstream and
-    /// no `to`, a `to` that is refused).
+    /// no `to`, a `to` that is refused). Read in-process, without the write turn, so a fetch
+    /// or push running meanwhile does not hold it up and no Git command runs: the remotes
+    /// as the configuration lists them, and `to`'s name checked by [`is_branch_name`]
+    /// (`push` asks Git itself again).
+    ///
+    /// [`is_branch_name`]: crate::is_branch_name
     pub async fn push_target(
         &self,
         branch: Option<&str>,
         to: Option<&PushTo>,
-        cancel: &CancelToken,
+        // Nothing waits, so there is nothing to cancel; kept for the callers.
+        _cancel: &CancelToken,
     ) -> Result<PushTarget> {
-        let turn = self.turn_cancellable(cancel).await?;
-        let plan = push_plan(&turn, branch, to, cancel).await?;
-        let tracking_oid = ref_id(&turn, &plan.tracking, cancel).await?;
+        let repo = self.repo();
+        let branch = push_branch(repo, branch)?;
+        let gix = repo.gix_for_read()?;
+        let remotes = crate::read::refs::remote_names(&gix);
+        let plan = push_plan(repo, &branch, to, &remotes)?;
+        if let Some(to) = to
+            && !crate::is_branch_name(&to.name)
+        {
+            return Err(crate::write::branch_ops::invalid_name(&to.name, None));
+        }
+        // Only a full name: a short one would be looked up as Git abbreviates.
+        let tracking_oid = plan
+            .tracking
+            .starts_with("refs/")
+            .then(|| {
+                gix.try_find_reference(plan.tracking.as_str())
+                    .ok()
+                    .flatten()
+            })
+            .flatten()
+            .and_then(|mut r| r.peel_to_id().ok().map(|id| id.detach().to_string()));
         Ok(PushTarget {
             source: plan.source_branch().to_string(),
             source_oid: plan.source_oid.clone(),
@@ -906,15 +985,21 @@ impl RepoWriter {
             // The first remote: recorded as the active one.
             let active = kept.or_else(|| remotes.is_empty().then(|| name.to_string()));
             if let Some(active) = active {
-                turn.run(GitCmd::new([
+                let mut cmd = GitCmd::new([
                     "config",
                     "--local",
                     "--replace-all",
                     "--",
                     ACTIVE_REMOTE_KEY,
                     active.as_str(),
-                ]))
-                .await?;
+                ]);
+                // A remote configured by hand, outside the name rule: the key only.
+                if !is_remote_name(&active) {
+                    cmd.log_command_as = Some(format!(
+                        "git config --local --replace-all -- {ACTIVE_REMOTE_KEY} <name>"
+                    ));
+                }
+                turn.run(cmd).await?;
             }
             Ok(())
         })
@@ -927,8 +1012,9 @@ impl RepoWriter {
     /// remote` lists (`There is no remote named "NAME".`), and when it starts with `-`
     /// (`The remote "NAME" cannot be used: its name starts with "-".`), and for `.`, which
     /// [`is_usable_remote`] leaves out. A name outside [`is_remote_name`] is not
-    /// kept in the step (whose title is then `Change the active remote`) and, when it
-    /// could hold a secret ([`may_hold_a_secret`]), not quoted in the refusal.
+    /// kept in the step (whose title is then `Change the active remote`) nor in the log
+    /// (`<name>` in its place) and, when it could hold a secret ([`may_hold_a_secret`]),
+    /// not quoted in the refusal.
     pub async fn remote_set_active(&self, name: &str) -> Result<()> {
         let spec = StepSpec {
             kind: StepKind::RemoteSetActive,
@@ -959,16 +1045,22 @@ impl RepoWriter {
                     "The remote \".\" cannot be used: Git reads \".\" as this repository.",
                 ));
             }
-            turn.run(GitCmd::new([
+            let mut cmd = GitCmd::new([
                 "config",
                 "--local",
                 "--replace-all",
                 "--",
                 ACTIVE_REMOTE_KEY,
                 name,
-            ]))
-            .await
-            .map(|_| ())
+            ]);
+            // A name configured by hand that the step does not keep ([`kept_remote`]), so
+            // could hold a secret the scrub does not know: the log names the key only.
+            if !is_remote_name(name) {
+                cmd.log_command_as = Some(format!(
+                    "git config --local --replace-all -- {ACTIVE_REMOTE_KEY} <name>"
+                ));
+            }
+            turn.run(cmd).await.map(|_| ())
         })
         .await
     }
@@ -1157,7 +1249,8 @@ pub struct ForcedPush {
     pub branch: String,
     /// The confirmed [`PushTarget::source`]; only compared with what the push sends now.
     pub source: String,
-    /// The confirmed [`PushTarget::source_oid`]; only compared with what the push sends now.
+    /// The confirmed [`PushTarget::source_oid`]: compared with the branch's commit now, then
+    /// the commit the push sends.
     pub source_oid: String,
 }
 
@@ -1191,19 +1284,14 @@ impl PushPlan {
     }
 }
 
-/// Chooses the remote and branch [`RepoWriter::push`] pushes `branch` to (`None`: the
-/// current branch) with `to`. One rule for every branch: the toolbar's Push is the case of
-/// the current one.
-async fn push_plan(
-    turn: &WriteTurn<'_>,
-    branch: Option<&str>,
-    to: Option<&PushTo>,
-    cancel: &CancelToken,
-) -> Result<PushPlan> {
-    let head = turn.repo().head()?;
-    let branch = match (branch, head) {
+/// The local branch [`RepoWriter::push`] pushes for `branch` (`None`: the current
+/// branch), refused when there is none to push. One rule for every branch: the toolbar's
+/// Push is the case of the current one.
+fn push_branch(repo: &Repo, branch: Option<&str>) -> Result<String> {
+    let head = repo.head()?;
+    Ok(match (branch, head) {
         (Some(name), head) => {
-            let gix = turn.repo().gix_for_read()?;
+            let gix = repo.gix_for_read()?;
             match find_branch(&gix, name) {
                 Ok(_) => name.to_string(),
                 // The current branch, with no commits yet.
@@ -1216,7 +1304,7 @@ async fn push_plan(
             }
         }
         (None, HeadState::Branch(name)) => {
-            let gix = turn.repo().gix_for_read()?;
+            let gix = repo.gix_for_read()?;
             current_push_branch(&gix, &name)?;
             name
         }
@@ -1231,17 +1319,26 @@ async fn push_plan(
                 "The branch {name:?} has no commits yet, so there is nothing to push."
             )));
         }
-    };
-    let remotes = remote_names(turn, cancel).await?;
+    })
+}
+
+/// Chooses the remote and branch [`RepoWriter::push`] pushes local branch `branch` (from
+/// [`push_branch`]) to with `to`, among the configured `remotes`. `to`'s name is the
+/// caller's to check.
+fn push_plan(
+    repo: &Repo,
+    branch: &str,
+    to: Option<&PushTo>,
+    remotes: &[String],
+) -> Result<PushPlan> {
     let (remote, on_remote, sets_upstream) = match to {
         Some(to) => {
-            listed_remote(&remotes, &to.remote)?;
-            check_new_branch_name(turn, &to.name).await?;
+            listed_remote(remotes, &to.remote)?;
             (to.remote.clone(), to.name.clone(), to.set_upstream)
         }
         None => {
-            let gix = turn.repo().gix_for_read()?;
-            match upstream_in(&gix, &branch) {
+            let gix = repo.gix_for_read()?;
+            match upstream_in(&gix, branch) {
                 Some(Upstream::Remote {
                     remote,
                     branch: upstream,
@@ -1254,7 +1351,7 @@ async fn push_plan(
             }
         }
     };
-    let gix = turn.repo().gix_for_read()?;
+    let gix = repo.gix_for_read()?;
     let source = format!("refs/heads/{branch}");
     // Read in-process: no Git command, so nothing for the operation log to keep.
     let source_oid = gix
@@ -1333,8 +1430,9 @@ pub(crate) struct PushRefused {
 /// chosen from the remote's addresses, credentials prompted for as a push, progress paced
 /// to `on_progress`, `cancel` able to stop it. `None` when Git updated the ref. Exit code
 /// 1 failing as `GitFailed` gives [`PushRefused`], with the status line for `pair` read
-/// from standard output and its summary joined to the detail; any other failure is
-/// returned as the error.
+/// from standard output and its summary joined to the detail; any other failure, and a
+/// push GitHub refused the signed-in account ([`PUSH_DENIED`](crate::write::runner::PUSH_DENIED)),
+/// is returned as the error.
 pub(crate) async fn run_push(
     turn: &WriteTurn<'_>,
     args: Vec<String>,
@@ -1366,7 +1464,9 @@ pub(crate) async fn run_push(
         return Ok(None);
     }
     let mut err = turn.failure(&out, &args);
-    if err.kind != ErrorKind::GitFailed {
+    // GitHub refused the account: the ruling's sentence exactly, with nothing of Git's or
+    // the server's, and no caller's words in its place.
+    if err.kind != ErrorKind::GitFailed || out.push_denied {
         return Err(err);
     }
     let line = status_line(&out.stdout, source, target);
@@ -1885,6 +1985,27 @@ pub(crate) async fn remote_names(
         .collect())
 }
 
+/// The notice of a push that succeeded but whose upstream could not be written after it
+/// ([`RepoWriter::push`]): `Pushed BRANCH to REMOTE, but could not make it the upstream.`
+/// (`that remote` for a name that may hold a secret, as the fetch's sentences say), the
+/// failure's own sentence and detail as its detail, its kind and log entry kept.
+pub fn upstream_not_set(branch: &str, remote: &str, e: CoreError) -> CoreError {
+    let remote = if may_hold_a_secret(remote) {
+        "that remote"
+    } else {
+        remote
+    };
+    CoreError {
+        kind: e.kind,
+        message: format!("Pushed {branch} to {remote}, but could not make it the upstream."),
+        detail: Some(match e.detail {
+            Some(detail) => format!("{}\n{detail}", e.message),
+            None => e.message,
+        }),
+        log_entry: e.log_entry,
+    }
+}
+
 /// Every address the remotes `names` fetch from and push to, `url.<base>.insteadOf` and
 /// `pushInsteadOf` applied, read in-process; for choosing whether a command gets the app's
 /// own SSH key (see [`GitCmd::remote_addresses`]). Never shown or logged.
@@ -1900,28 +2021,6 @@ pub(crate) fn remote_addresses(turn: &WriteTurn<'_>, names: &[String]) -> Result
         }
     }
     Ok(out)
-}
-
-/// The commit id reference `full_name` points at now; `None` when it does not exist.
-async fn ref_id(
-    turn: &WriteTurn<'_>,
-    full_name: &str,
-    cancel: &CancelToken,
-) -> Result<Option<String>> {
-    if !full_name.starts_with("refs/") {
-        return Ok(None);
-    }
-    let mut cmd = GitCmd::new([
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        "--end-of-options",
-        full_name,
-    ]);
-    cmd.ok_codes = vec![0, 1];
-    let out = turn.run_cancellable(cmd, cancel).await?;
-    let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    Ok((out.code == 0 && !id.is_empty()).then_some(id))
 }
 
 /// Paces the progress updates of one command; shared with its stderr callback.

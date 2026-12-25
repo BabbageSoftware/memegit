@@ -151,8 +151,9 @@ At the end, delete the throwaway repository on GitHub and `~/memegit-smoke-15`.
     back to `Push and create pull request` with no error notice, no pull request on GitHub,
     and the Operation log's `Create pull request …` entry reading `Cancelled. No pull
     request was created.`; or, when `Creating…` was already showing, `Cancel` disabled and
-    the pull request created. **See** never a pull request created after a `Cancel` pressed
-    while the button still read `Pushing…`.
+    the pull request created. A `Cancel` pressed in the instant after the core began the
+    requests, before the dialog shows `Creating…`, is too late: the pull request is created
+    (an accepted limit, see the design's Known limits).
 
 ## Part 4. Failures
 

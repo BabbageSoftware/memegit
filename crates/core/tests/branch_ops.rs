@@ -164,6 +164,37 @@ async fn switching_to_a_remote_branch_uses_an_existing_local_branch_as_it_is() {
     assert!(!repo.try_git(&["config", "branch.x.remote"]));
 }
 
+/// A local branch literally named `origin/x` is not the remote branch `origin/x`: a switch
+/// to the remote branch takes local `x` (made, tracking it), and a switch to the local
+/// branch of that name still takes that branch.
+#[tokio::test(flavor = "current_thread")]
+async fn a_local_branch_named_like_a_remote_branch_is_not_taken_for_it() {
+    let (_upstream, repo, x) = with_remote();
+    let main = repo.git(&["rev-parse", "main"]);
+    repo.git(&["branch", "--no-track", "origin/x", "main"]);
+    let (writer, _) = repo.writer();
+    writer.remote_branch_switch("origin/x").await.unwrap();
+    assert_eq!(head(&repo), HeadState::Branch("x".into()));
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), x);
+    assert_eq!(repo.git(&["config", "branch.x.merge"]), "refs/heads/x");
+    // Local `x` exists now: taken as it is.
+    writer.branch_switch("main").await.unwrap();
+    writer.remote_branch_switch("origin/x").await.unwrap();
+    assert_eq!(head(&repo), HeadState::Branch("x".into()));
+
+    writer.branch_switch("origin/x").await.unwrap();
+    assert_eq!(head(&repo), HeadState::Branch("origin/x".into()));
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), main);
+
+    // Not a remote branch: refused, even with a local branch of that name.
+    repo.git(&["branch", "--no-track", "origin/y", "main"]);
+    let err = writer.remote_branch_switch("origin/y").await.unwrap_err();
+    assert_eq!(
+        err.message,
+        r#"There is no remote branch named "origin/y"."#
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn checkout_detached_detaches_head_at_the_commit() {
     let (repo, first) = base();

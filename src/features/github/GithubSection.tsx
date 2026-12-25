@@ -31,7 +31,7 @@ import { useEffect, useRef, useState } from "react";
 import { commands, type GithubStatus } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
-import { oneLine } from "../oplog/text";
+import { oneLine, visibleText } from "../oplog/text";
 import { refreshAllPulls } from "../pulls/store";
 import { Row } from "../settings/Row";
 import { tellAccount } from "./account";
@@ -93,6 +93,8 @@ export function GithubSection({ top }: { top: boolean }) {
       (s) => {
         setBusy(false);
         take(s);
+        // Said once: the key is in place, and a file it made is left (the core names it).
+        if (s.key_notice) notifyError({ kind: "Io", message: visibleText(s.key_notice), detail: null, log_entry: null });
         after?.();
       },
       (e) => {

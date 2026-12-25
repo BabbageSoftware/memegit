@@ -223,8 +223,11 @@ async fn log_entries_carry_their_repository_step_and_main_command() {
     assert_eq!(step.main_exit_code, Some(0));
 
     let before = oplog.list().len();
-    // No remote to push to: refused after its helper commands ran.
-    let _ = writer.push_target(None, None, &CancelToken::new()).await;
+    // A command run outside a step.
+    writer
+        .run(memegit_core::write::GitCmd::new(["rev-parse", "HEAD"]))
+        .await
+        .unwrap();
     let helpers = &oplog.list()[before..];
     assert!(!helpers.is_empty());
     for entry in helpers {
@@ -234,7 +237,7 @@ async fn log_entries_carry_their_repository_step_and_main_command() {
             "{entry:?}"
         );
     }
-    assert_eq!(writer.steps().steps.len(), 2, "push_target is not a step");
+    assert_eq!(writer.steps().steps.len(), 2, "a plain run is not a step");
 }
 
 #[tokio::test(flavor = "current_thread")]

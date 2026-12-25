@@ -51,6 +51,13 @@ pub struct GithubStatus {
     /// can be listed. False for a sign-in kept before memegit asked for it, and once
     /// GitHub refuses a listing for want of it. Known without a request.
     pub can_list: bool,
+    /// Said once, by the generate that put the key in place, when it could not remove a
+    /// file it made (`memegit's new SSH key is in place. A leftover file could not be
+    /// removed: PATH. memegit does not use it; you can delete it.`); `None` otherwise. Left
+    /// out when `None`, so a status built by hand may leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub key_notice: Option<String>,
 }
 
 /// The sign-in as the pull request commands need it.
@@ -288,6 +295,7 @@ impl GithubAccount {
                 key_fingerprint: None,
                 notice: None,
                 can_list: false,
+                key_notice: None,
             };
         }
         let cached = {
@@ -313,6 +321,7 @@ impl GithubAccount {
             key_fingerprint: fingerprint,
             notice: state.notice.clone(),
             can_list: state.session.as_ref().is_some_and(|s| s.can_list),
+            key_notice: None,
         }
     }
 
@@ -652,23 +661,26 @@ impl GithubAccount {
         let result = self.generate_with(&dir, &token);
         self.generating.store(false, Ordering::SeqCst);
         self.lock().fingerprint = None;
-        result.map_err(|e| CoreError {
+        let key_notice = result.map_err(|e| CoreError {
             message: hide(&e.message, &[token.expose().to_string()]),
             detail: e.detail.map(|d| hide(&d, &[token.expose().to_string()])),
             ..e
         })?;
-        Ok(self.status())
+        Ok(GithubStatus {
+            key_notice,
+            ..self.status()
+        })
     }
 
     /// Makes a pending pair, adds it, and only then puts it in place as the key (see
-    /// [`key::commit`]): the runner never offers a key GitHub has not accepted. A `201`
+    /// [`key::Pending::commit`]): the runner never offers a key GitHub has not accepted. A `201`
     /// is acceptance, whatever its body.
-    fn generate_with(&self, dir: &Path, token: &Secret) -> Result<()> {
-        let line = key::generate(dir)?;
+    fn generate_with(&self, dir: &Path, token: &Secret) -> Result<Option<String>> {
+        let (pending, line) = key::generate(dir)?;
         match api::add_key(&self.endpoints, token, &key::title(), &line) {
-            Ok(()) => key::commit(dir),
+            Ok(()) => pending.commit(),
             Err(e) => {
-                let _ = key::discard(dir);
+                let _ = pending.discard();
                 if matches!(e, ApiError::Unauthorized) {
                     self.drop_session();
                 }
@@ -869,6 +881,9 @@ impl GithubAccount {
     /// permission (the sign-in is kept as one that cannot list). Only while the sign-in
     /// is still the one the listing used and the listing is current.
     fn refused(&self, id: u32, token: &Secret, can_list: Option<bool>) {
+        // Deciding and storing are one turn, as for a connect's save: a disconnect or a new
+        // connect meanwhile is never written over.
+        let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         let keep = {
             let mut state = self.lock();
             let current = state.listing.as_ref().is_some_and(|l| l.id == id);
@@ -1320,7 +1335,11 @@ mod tests {
             let err = f.account.generate_key().unwrap_err();
             let dir = f.config.join("ssh");
             assert!(!key::private_path(&dir).exists() && !key::public_path(&dir).exists());
-            assert!(!key::pending_private_path(&dir).exists());
+            assert_eq!(
+                std::fs::read_dir(&dir).unwrap().count(),
+                0,
+                "no pending pair is left"
+            );
             assert!(f.account.status().connected);
             assert_eq!(f.account.status().key_fingerprint, None);
             assert_nothing_leaked(&f, &[format!("{err:?}")]);
@@ -2161,6 +2180,60 @@ mod tests {
             *self.value.lock().unwrap() = None;
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_disconnect_while_a_refused_listing_saves_is_never_written_over() {
+        // Signed in with `repo`; the listing finds the token lacks it and saves the sign-in
+        // as one that cannot list: that save is held while the person disconnects.
+        let cannot_list = format!("memegit-github-v2\noctocat\n-\n{TOKEN}");
+        let mut reply = repos_reply("o", "r", 1);
+        reply
+            .headers
+            .push(("X-OAuth-Scopes".into(), "write:public_key".into()));
+        let server = TestServer::start(vec![reply]);
+        let store = GatedStore {
+            value: Arc::new(Mutex::new(Some(format!(
+                "memegit-github-v2\noctocat\nrepo\n{TOKEN}"
+            )))),
+            first: cannot_list.clone(),
+            old: "never saved".into(),
+            release_first: Arc::new(AtomicBool::new(false)),
+            release_old: Arc::new(AtomicBool::new(false)),
+            saving_first: Arc::new(AtomicBool::new(false)),
+            saves: Arc::new(AtomicU32::new(0)),
+        };
+        let account = Arc::new(GithubAccount::with(
+            Endpoints::local(&server.base),
+            "c",
+            Box::new(store.clone()),
+            None,
+            Box::new(|_| {}),
+            Box::new(|_, _| true),
+        ));
+        assert!(account.status().can_list);
+        account.repos_start(false).unwrap();
+        let start = Instant::now();
+        while !store.saving_first.load(Ordering::SeqCst) {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let disconnecting = {
+            let account = account.clone();
+            std::thread::spawn(move || account.disconnect())
+        };
+        // Time for the disconnect to finish, were it not waiting for the save.
+        std::thread::sleep(Duration::from_millis(100));
+        store.release_first.store(true, Ordering::SeqCst);
+        disconnecting.join().unwrap().unwrap();
+        // The held save has run, whichever way.
+        let start = Instant::now();
+        while store.saves.load(Ordering::SeqCst) < 1 {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(store.value.lock().unwrap().clone(), None);
+        assert!(!account.status().connected);
     }
 
     #[test]

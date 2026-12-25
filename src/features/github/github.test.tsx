@@ -87,6 +87,18 @@ test("connected without a key: generate one, then its fingerprint shows", async 
   expect(screen.getByText(FP)).toBeTruthy();
 });
 
+test("a generate that put the key in place but left a file says so once, and shows the key", async () => {
+  const said = "memegit's new SSH key is in place. A leftover file could not be removed: /x/memegit_ed25519.new.1-2. memegit does not use it; you can delete it.";
+  commands.githubStatus.mockResolvedValue(status({ connected: true, login: "octocat" }));
+  commands.githubGenerateKey.mockResolvedValue({ ...status({ connected: true, login: "octocat", key_fingerprint: FP }), key_notice: said });
+  render(<GithubSection top />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Generate an SSH key and add it to GitHub" }));
+  await settle();
+  expect(notices.errors).toEqual([expect.objectContaining({ message: said })]);
+  expect(screen.getByText(FP)).toBeTruthy();
+});
+
 test("a failed generate reports and re-reads the status", async () => {
   commands.githubStatus
     .mockResolvedValueOnce(status({ connected: true, login: "octocat" }))

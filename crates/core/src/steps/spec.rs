@@ -362,6 +362,7 @@ fn summary(message: &str) -> String {
 pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
     ("branch_create", &[StepKind::BranchCreate]),
     ("branch_switch", &[StepKind::Switch]),
+    ("remote_branch_switch", &[StepKind::Switch]),
     ("checkout_detached", &[StepKind::CheckoutDetached]),
     ("branch_rename", &[StepKind::BranchRename]),
     ("branch_delete", &[StepKind::BranchDelete]),

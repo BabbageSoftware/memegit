@@ -253,7 +253,9 @@ export const pullBranchRepo = (repoId: RepoId, branch: string) =>
  * Pushes `branch` of `repoId` (null: its current branch), running under `name`, to `to`
  * (null: its upstream); with `forced`, forced with `--force-with-lease` on its lease, and
  * only to the remote and branch confirmed, from the branch and commit confirmed (the core
- * refuses otherwise). `handled` may take the failure (a rejection, to offer force).
+ * refuses otherwise). `handled` may take the failure (a rejection, to offer force). A push
+ * that went through with what followed it failing answers the core's notice (`Pushed
+ * BRANCH to REMOTE, but could not make it the upstream.`), shown on one line.
  */
 export const pushRepo = (
   repoId: RepoId,
@@ -269,7 +271,10 @@ export const pushRepo = (
     forced ? `Force pushing ${name}` : `Pushing ${name}`,
     (opId) => commands.pushBranch(repoId, branch, to, forced, opId),
     handled,
-  );
+  ).then((r) => {
+    if (r?.ok && r.value) notifyError({ ...r.value, message: oneLine(r.value.message) });
+    return r;
+  });
 
 /**
  * Deletes branch `name` on remote `remote` of `repoId`, leased on `oid`, running under

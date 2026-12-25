@@ -113,6 +113,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::remote::set_upstream,
             commands::remote::unset_upstream,
             commands::remote::delete_remote_branch,
+            commands::remote::remote_branch_switch,
             commands::remote::remote_add,
             commands::remote::remote_set_active,
             commands::remote::remote_rename,
