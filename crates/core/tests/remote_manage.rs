@@ -1179,6 +1179,15 @@ async fn undo_of_a_removal_gives_an_upstream_back_only_to_a_branch_still_there_w
         lines.contains(&"1 local branch gets its upstream back: feat.".to_string()),
         "{lines:?}"
     );
+    // B134: the branches skipped are named, not left out without a word.
+    assert!(
+        lines.contains(
+            &"2 local branches do not get their upstream back, since they are gone or \
+              have another upstream now: gone, main."
+                .to_string()
+        ),
+        "{lines:?}"
+    );
     undo_newest(&writer).await.unwrap();
     assert_eq!(repo.git(&["config", "branch.feat.remote"]), "origin");
     assert_eq!(repo.git(&["config", "branch.main.remote"]), "fork");
