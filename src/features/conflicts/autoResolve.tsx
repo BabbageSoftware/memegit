@@ -34,6 +34,8 @@ import { conflictLabels, type SideLabels } from "./labels";
 /** The labels of the writes, as the write gate shows them. */
 const RESOLVING = "Resolving conflicts automatically";
 const ACCEPTING_ALL = "Accepting the files resolved automatically";
+/** The start of the core's refusal when no operation is stopped (a stash applied with conflicts). */
+const NOTHING_STOPPED = "Conflicts are resolved automatically only while";
 
 /** The stop a run was made at (`drafts.ts`'s number), and what it resolved, per repository. */
 type Ran = { stop: number; resolved: number };
@@ -98,7 +100,7 @@ export function resolveAutomatically(repoId: RepoId, quiet = false): void {
   }
   const stop = stopNumber(repoId);
   gatedWrite(repoId, RESOLVING, (opId) => commands.conflictAutoResolve(repoId, paths, opId), {
-    handled: quiet ? (e) => e.kind === "GitFailed" : undefined,
+    handled: quiet ? (e) => e.kind === "GitFailed" && e.message.startsWith(NOTHING_STOPPED) : undefined,
   }).then((r) => {
     if (r?.ok) setRan(repoId, { stop, resolved: r.value.resolved });
     return readAutoResolved(repoId);

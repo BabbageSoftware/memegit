@@ -246,3 +246,20 @@ test("the conflict banner shows the line under it while an operation is stopped 
   await settle();
   expect(screen.queryByRole("region", { name: "Automatic resolution" })).toBeNull();
 });
+
+test("after a stash's conflicts the core's refusal is not shown; any other failure is", async () => {
+  const { Notices } = await import("../oplog/Notice");
+  render(<Notices />);
+  commands.conflictAutoResolve.mockRejectedValueOnce({
+    kind: "GitFailed",
+    message: "Conflicts are resolved automatically only while a merge, rebase, cherry-pick or revert is stopped.",
+    detail: null,
+  });
+  resolveAutomatically(REPO, true);
+  await settle();
+  expect(screen.queryByText(/only while a merge/)).toBeNull();
+  commands.conflictAutoResolve.mockRejectedValueOnce({ kind: "Io", message: "Could not write a.ts.", detail: null });
+  resolveAutomatically(REPO, true);
+  await settle();
+  expect(screen.getByText("Could not write a.ts.")).toBeTruthy();
+});
