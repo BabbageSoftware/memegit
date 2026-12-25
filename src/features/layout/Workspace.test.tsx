@@ -84,7 +84,7 @@ import { forgetPriority } from "../priority/priority";
 import { Workspace } from "./Workspace";
 import { forgetOpenedForTests } from "../working/useWorkingRow";
 import { loadEditor } from "../diff/editorChunk";
-import { resetAccountForTests, tellAccount } from "../github/account";
+import { resetAccountForTests } from "../github/account";
 
 // The editor chunk loads once before the tests: a test's first `diff-editor` then does not
 // wait on its import within the default second.
@@ -606,7 +606,6 @@ test("Change address… withdrawn while the repository picker is open over it: b
   const listed = (names: string[]) => ({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: names, active_remote: "origin", worktrees: [] });
   commands.refsList.mockResolvedValue(listed(["fork", "origin"]));
   commands.githubStatus.mockResolvedValue({ set_up: true, connected: true, login: "o", key_fingerprint: null, notice: null, can_list: true } as never);
-  tellAccount({ set_up: true, connected: true, login: "o", key_fingerprint: null, notice: null, can_list: true });
   commands.githubReposStart.mockResolvedValue(9);
   commands.githubReposRead.mockResolvedValue({ listing: 9, repos: [{ owner: "o", name: "r", private: false }], total: 1, state: "Loading" });
   commands.githubReposCancel.mockResolvedValue(null);

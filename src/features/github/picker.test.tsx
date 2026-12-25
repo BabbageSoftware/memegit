@@ -216,12 +216,11 @@ test("mounted twice (StrictMode): it follows the listing the core keeps", async 
 test("the button follows the account already known, with no read when it is drawn; picking fills through onPick (B265)", async () => {
   const status = (connected: boolean, canList: boolean) => ({ set_up: true, connected, login: connected ? "o" : null, key_fingerprint: null, notice: null, can_list: canList });
   for (const [known, shown] of [
-    [null, false],
     [status(false, false), false],
     [status(true, true), true],
   ] as const) {
     resetAccountForTests();
-    if (known) tellAccount(known);
+    tellAccount(known);
     commands.githubStatus.mockResolvedValue(known);
     const onPick = vi.fn();
     render(<ChooseFromGithub onPick={onPick} />);
@@ -234,6 +233,7 @@ test("the button follows the account already known, with no read when it is draw
       fireEvent.click(button);
       await settle();
       await settle();
+      // Known: the press opens the picker with no read first.
       fireEvent.doubleClick(screen.getAllByTestId("github-repo")[1]);
       expect(onPick).toHaveBeenCalledWith("git@github.com:octocat/dotfiles.git");
       expect(screen.queryByRole("dialog", { name: "Choose a repository" })).toBeNull();
@@ -254,6 +254,56 @@ test("the button follows the account already known, with no read when it is draw
   fireEvent.keyDown(filter(), { key: "Escape" });
   await settle();
   expect(screen.queryByRole("button", { name: "Choose from GitHub…" })).toBeNull();
+});
+
+test("the account not known: the button shows with no read; a press reads once, busy meanwhile, and opens the picker only when it can list", async () => {
+  const status = (connected: boolean, canList: boolean) => ({ set_up: true, connected, login: connected ? "o" : null, key_fingerprint: null, notice: null, can_list: canList });
+  // Connected and able: one read, then the picker.
+  let answer: (s: unknown) => void = () => {};
+  commands.githubStatus.mockImplementation(() => new Promise((r) => (answer = r)));
+  render(<ChooseFromGithub onPick={() => {}} />);
+  await settle();
+  expect(commands.githubStatus).not.toHaveBeenCalled();
+  const button = screen.getByRole("button", { name: "Choose from GitHub…" }) as HTMLButtonElement;
+  fireEvent.click(button);
+  expect(button.disabled).toBe(true);
+  expect(button.getAttribute("aria-busy")).toBe("true");
+  // Presses while it reads add nothing.
+  fireEvent.click(button);
+  expect(commands.githubStatus).toHaveBeenCalledTimes(1);
+  await act(async () => answer(status(true, true)));
+  await settle();
+  await settle();
+  expect(screen.getByRole("dialog", { name: "Choose a repository" })).toBeTruthy();
+  expect(commands.githubStatus).toHaveBeenCalledTimes(1);
+  cleanup();
+
+  // Not connected, or connected and unable to list: no picker, and the button goes.
+  for (const s of [status(false, false), status(true, false), null]) {
+    vi.clearAllMocks();
+    resetAccountForTests();
+    commands.githubStatus.mockResolvedValue(s);
+    render(<ChooseFromGithub onPick={() => {}} />);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
+    await settle();
+    await settle();
+    expect(commands.githubStatus).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog", { name: "Choose a repository" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Choose from GitHub…" })).toBeNull();
+    cleanup();
+  }
+
+  // A failed read is told, and no picker opens.
+  vi.clearAllMocks();
+  resetAccountForTests();
+  commands.githubStatus.mockRejectedValue({ kind: "Io", message: "The Keychain could not be read.", detail: null });
+  render(<ChooseFromGithub onPick={() => {}} />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
+  await settle();
+  expect(notices.errors).toEqual([{ kind: "Io", message: "The Keychain could not be read.", detail: null }]);
+  expect(screen.queryByRole("dialog", { name: "Choose a repository" })).toBeNull();
 });
 
 test("after a listing fails part-way, the keys pick nothing: no line is shown", async () => {
