@@ -155,8 +155,8 @@ export type GraphHandle = {
    * nothing if the walk completes without it, except when the walk reached it and stopped
    * at its limit before loading it: then a notice says the commit is older than the
    * commits loaded. A commit the graph's scope left out changes the scope to All (once)
-   * and is shown there, with a notice saying so. Scrolling by hand, choosing a row or
-   * another selection cancels it.
+   * and is shown there, with a notice saying so. Scrolling by hand (Space included; not the
+   * tail of a wheel gesture begun before it), choosing a row or another selection cancels it.
    */
   reveal(oid: string): void;
   /**
@@ -250,6 +250,12 @@ const HOVER_MS = 120;
 const CARD_EDGE = 5;
 /** Between the card's pills, as between the row's. */
 const CARD_GAP = 4;
+
+/**
+ * Wheel events closer together than this are one gesture (a trackpad's inertia sends them
+ * about every 16 ms after the fingers lift).
+ */
+const WHEEL_GAP_MS = 150;
 
 /** The row whose card is shown. */
 type HoverTarget = { index: number; oid: string };
@@ -363,7 +369,7 @@ export function GraphCanvas({
         className="absolute inset-0 overflow-x-hidden overflow-y-auto outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-accent"
         onScroll={() => viewRef.current?.scrolled()}
         // Scrolling by hand (wheel or scrollbar) cancels a pending reveal.
-        onWheel={() => viewRef.current?.cancelReveal()}
+        onWheel={() => viewRef.current?.wheeled()}
         onPointerDown={(e: PointerEvent) => {
           // A secondary or a Control-press is a right click: its menu is all it does.
           if (e.button !== 0 || e.ctrlKey) return;
@@ -675,6 +681,11 @@ class GraphView {
   private drawnRow: ((index: number) => GraphRow | undefined) | null = null;
   private drawnCount = 0;
   private drawnStale = false;
+  /** When the last wheel event came, and when the gesture it belongs to began (`performance.now()`). */
+  private lastWheel = -Infinity;
+  private wheelFrom = -Infinity;
+  /** When a reveal or a scope change, which a wheel turned by hand cancels, was last asked for. */
+  private revealedAt = -Infinity;
   private frame = 0;
   private disposed = false;
   private theme: Theme;
@@ -855,6 +866,7 @@ class GraphView {
   }
 
   setScope(scope: GraphScope, failed?: () => void) {
+    this.revealedAt = performance.now();
     // The answer is the graph now in place: a new one in `scope`, or, when something
     // replaced the graph in the same moment, the one before. Either is applied as is.
     commands.graphSetScope(this.id, scope).then(
@@ -980,10 +992,24 @@ class GraphView {
   }
 
   reveal(oid: string) {
+    this.revealedAt = performance.now();
     // A new reveal may change the scope again; the same one still on its way may not.
     if (oid !== this.revealOid) this.widenedFor = null;
     this.revealOid = oid;
     this.locate();
+  }
+
+  /**
+   * A wheel event on the scroller: scrolling by hand cancels a pending reveal, unless it is the
+   * tail of a gesture begun before the reveal was asked for (a trackpad's inertia). Two numbers
+   * compared per event, nothing more.
+   */
+  wheeled() {
+    const now = performance.now();
+    if (now - this.lastWheel > WHEEL_GAP_MS) this.wheelFrom = now;
+    this.lastWheel = now;
+    if (this.wheelFrom < this.revealedAt) return;
+    this.cancelReveal();
   }
 
   cancelReveal() {
@@ -1954,6 +1980,10 @@ class GraphView {
         else this.chooseFetched(index);
         return true;
       }
+      case " ":
+        // Space and Shift+Space scroll the scroller by themselves (not used here), by hand.
+        this.cancelReveal();
+        return false;
       case "PageDown":
         this.cancelReveal();
         s.scrollTop += page;

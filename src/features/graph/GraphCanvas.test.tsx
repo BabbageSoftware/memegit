@@ -588,6 +588,56 @@ test("a pending reveal is cancelled by scrolling by hand, choosing a row, or ano
   }
 });
 
+test("Space and Shift+Space cancel a pending reveal, and let the scroller scroll", async () => {
+  for (const shiftKey of [false, true]) {
+    const onSelect = vi.fn();
+    const handle = createRef<GraphHandle>();
+    commands.graphLen.mockResolvedValue({ generation: 0, known: 1000, complete: false });
+    core.indexOf = () => null;
+    const { unmount } = render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={onSelect} />);
+    await frame();
+    await act(async () => handle.current!.reveal(row(40_000).oid));
+    const scroller = screen.getByLabelText("Commit graph");
+    const used = !fireEvent.keyDown(scroller, { key: " ", shiftKey });
+    expect(used).toBe(false);
+    core.indexOf = plainIndex;
+    await replaceGraph(0, 50_000, false);
+    await frame();
+    expect(onSelect).not.toHaveBeenCalledWith(row(40_000).oid);
+    unmount();
+  }
+});
+
+test("the tail of a wheel gesture begun before a reveal does not cancel it; a new gesture does", async () => {
+  let now = 1000;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const onSelect = vi.fn();
+  const handle = createRef<GraphHandle>();
+  commands.graphLen.mockResolvedValue({ generation: 0, known: 1000, complete: false });
+  core.indexOf = () => null;
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={onSelect} />);
+  await frame();
+  const scroller = screen.getByLabelText("Commit graph");
+  fireEvent.wheel(scroller);
+  now = 1050;
+  await act(async () => handle.current!.reveal(row(40_000).oid));
+  // The trackpad's inertia goes on after the reveal.
+  for (now = 1066; now < 1300; now += 16) fireEvent.wheel(scroller);
+  core.indexOf = plainIndex;
+  await replaceGraph(0, 50_000, false);
+  await frame();
+  expect(onSelect).toHaveBeenCalledWith(row(40_000).oid);
+  // A gesture begun after the reveal cancels the next one.
+  core.indexOf = () => null;
+  await act(async () => handle.current!.reveal(row(45_000).oid));
+  now = 2000;
+  fireEvent.wheel(scroller);
+  core.indexOf = plainIndex;
+  await replaceGraph(0, 60_000, false);
+  await frame();
+  expect(onSelect).not.toHaveBeenCalledWith(row(45_000).oid);
+});
+
 test("the graph's focusable element has a role and a name", async () => {
   render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
   const graph = screen.getByRole("application", { name: "Commit graph" });
