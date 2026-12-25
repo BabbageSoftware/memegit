@@ -158,3 +158,29 @@ fn throttle_flush_with_nothing_held_back_delivers_nothing() {
     throttle.flush();
     assert_eq!(*count.borrow(), 1, "delivered at once, nothing held back");
 }
+
+/// B142: an update held back is delivered once the interval has passed even when no
+/// other update follows, so a quiet stretch does not show a stale value.
+#[test]
+fn a_trailing_throttle_delivers_what_it_held_back_after_a_quiet_stretch() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    let mut throttle = Throttle::trailing(move |p: Progress| sink.lock().unwrap().push(p.percent));
+    let update = |percent| Progress {
+        phase: "Receiving objects".into(),
+        percent: Some(percent),
+    };
+    throttle.push(update(1));
+    throttle.push(update(2));
+    throttle.push(update(3));
+    assert_eq!(*seen.lock().unwrap(), [Some(1)]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while seen.lock().unwrap().len() < 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(*seen.lock().unwrap(), [Some(1), Some(3)]);
+    // Nothing is left for the end, and nothing is delivered twice.
+    throttle.flush();
+    std::thread::sleep(Throttle::<fn(Progress)>::INTERVAL * 2);
+    assert_eq!(*seen.lock().unwrap(), [Some(1), Some(3)]);
+}

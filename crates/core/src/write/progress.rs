@@ -6,6 +6,7 @@
 //! phase in the result is this module's own text, never the line's, so nothing a
 //! server sends (`remote: …`) reaches the interface unparsed.
 
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -69,11 +70,25 @@ pub fn parse_line(line: &str) -> Option<Progress> {
 }
 
 /// Paces progress updates: at most one per [`Throttle::INTERVAL`], and the newest held
-/// back is delivered by [`Throttle::flush`], so the last update is never lost.
+/// back is delivered by [`Throttle::flush`], so the last update is never lost. Made with
+/// [`Throttle::trailing`], it also delivers the newest held back once the interval has
+/// passed when no other update came, so a quiet stretch never shows a stale value.
 pub struct Throttle<F: Fn(Progress)> {
+    paced: Shared<F>,
+    /// Starts the timer that delivers what is held back; `None` without one.
+    arm: Option<fn(&Shared<F>)>,
+}
+
+/// A throttle's state as it and its timer hold it.
+type Shared<F> = Arc<Mutex<Paced<F>>>;
+
+/// A throttle's state, shared with its timer.
+struct Paced<F> {
     deliver: F,
     last_sent: Option<Instant>,
     pending: Option<Progress>,
+    /// A timer is waiting to deliver `pending`.
+    armed: bool,
 }
 
 impl<F: Fn(Progress)> Throttle<F> {
@@ -82,9 +97,13 @@ impl<F: Fn(Progress)> Throttle<F> {
 
     pub fn new(deliver: F) -> Self {
         Self {
-            deliver,
-            last_sent: None,
-            pending: None,
+            paced: Arc::new(Mutex::new(Paced {
+                deliver,
+                last_sent: None,
+                pending: None,
+                armed: false,
+            })),
+            arm: None,
         }
     }
 
@@ -96,23 +115,79 @@ impl<F: Fn(Progress)> Throttle<F> {
 
     /// [`Throttle::push`] at time `now`.
     pub fn push_at(&mut self, update: Progress, now: Instant) {
-        let due = self
+        let mut paced = lock(&self.paced);
+        let due = paced
             .last_sent
             .is_none_or(|sent| now.saturating_duration_since(sent) >= Self::INTERVAL);
         if due {
-            self.pending = None;
-            self.last_sent = Some(now);
-            (self.deliver)(update);
-        } else {
-            self.pending = Some(update);
+            paced.pending = None;
+            paced.last_sent = Some(now);
+            (paced.deliver)(update);
+            return;
+        }
+        paced.pending = Some(update);
+        if let Some(arm) = self.arm
+            && !paced.armed
+        {
+            paced.armed = true;
+            drop(paced);
+            arm(&self.paced);
         }
     }
 
     /// Delivers the update held back, if any. Called when the command ends.
     pub fn flush(&mut self) {
-        if let Some(update) = self.pending.take() {
-            self.last_sent = Some(Instant::now());
-            (self.deliver)(update);
+        let mut paced = lock(&self.paced);
+        if let Some(update) = paced.pending.take() {
+            paced.last_sent = Some(Instant::now());
+            (paced.deliver)(update);
         }
     }
+}
+
+impl<F: Fn(Progress) + Send + 'static> Throttle<F> {
+    /// [`Throttle::new`] that also delivers the update held back once the interval has
+    /// passed, on a short-lived thread, when no other update came first.
+    pub fn trailing(deliver: F) -> Self {
+        Self {
+            arm: Some(arm_timer::<F>),
+            ..Self::new(deliver)
+        }
+    }
+}
+
+/// Starts a thread that delivers what `paced` holds back once its interval has passed.
+fn arm_timer<F: Fn(Progress) + Send + 'static>(paced: &Shared<F>) {
+    let paced_for_timer = paced.clone();
+    let started = std::thread::Builder::new()
+        .name("memegit-progress".into())
+        .spawn(move || {
+            loop {
+                let mut paced = lock(&paced_for_timer);
+                let due = paced
+                    .last_sent
+                    .map_or_else(Instant::now, |sent| sent + Throttle::<F>::INTERVAL);
+                let now = Instant::now();
+                if now < due {
+                    drop(paced);
+                    std::thread::sleep(due - now);
+                    continue;
+                }
+                if let Some(update) = paced.pending.take() {
+                    paced.last_sent = Some(now);
+                    (paced.deliver)(update);
+                }
+                paced.armed = false;
+                return;
+            }
+        });
+    // No thread: the update waits for the next one or for `flush`, as without a timer.
+    if started.is_err() {
+        lock(paced).armed = false;
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // Every change leaves the state consistent, so one left by a panic is usable.
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
