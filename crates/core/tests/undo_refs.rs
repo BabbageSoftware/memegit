@@ -1602,8 +1602,8 @@ async fn a_fast_forward_pull_is_not_refused_after_its_upstream_changed() {
 /// gone; and a timeline read after a write runs the target's planner once, not per read.
 #[tokio::test(flavor = "current_thread")]
 async fn the_listener_hears_once_outside_the_turn_and_reads_do_not_replan() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let repo = based();
     let (writer, _) = repo.writer();
     let writer = Arc::new(writer);
