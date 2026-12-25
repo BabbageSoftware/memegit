@@ -853,6 +853,33 @@ test("a branch dragged from the list onto the working row opens the drop menu, r
   fireEvent.pointerDown(document.body);
 });
 
+test("a references read during a drag that no longer lists the dragged branch ends the drag: a release on the row opens nothing (B70)", async () => {
+  vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+  vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+  vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+  commands.forecast.mockResolvedValue({ Adds: { parents: [oidOf(1), oidOf(300)], joins: 2 } });
+  render(<Workspace repoId={5} onError={() => {}} />);
+  const line = await screen.findByRole("button", { name: "feat/x" });
+  await frame();
+  const workingRow = screen.getByRole("button", { name: /^Working changes/ });
+  workingRow.getBoundingClientRect = () => new DOMRect(200, 50, 600, ROW_HEIGHT);
+  const onRow = { clientX: 300, clientY: 60 };
+  fireEvent.pointerDown(line, { button: 0, clientX: 10, clientY: 200, pointerId: 1 });
+  fireEvent.pointerMove(line, { clientX: 30, clientY: 200, pointerId: 1, buttons: 1 });
+  fireEvent.pointerMove(line, { ...onRow, pointerId: 1, buttons: 1 });
+  await act(async () => {});
+  expect(document.querySelector("[data-drag-chip]")).not.toBeNull();
+  // A pruning fetch elsewhere: the workspace's references read no longer lists feat/x.
+  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, worktrees: [] });
+  await emit("changed", { id: 5, scopes: ["Refs"] });
+  await act(async () => {});
+  expect(document.querySelector("[data-drag-chip]")).toBeNull();
+  fireEvent.pointerUp(line, { ...onRow, pointerId: 1 });
+  await act(async () => {});
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.pointerDown(document.body);
+});
+
 test("with a diff open the working row under it takes no drop: no forecast, no menu", async () => {
   vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
   vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
@@ -1856,6 +1883,25 @@ describe("the working row steps aside (spec, Part 4)", () => {
     }
   });
 
+  test("a palette ask held for the working changes goes when a commit is selected before it is taken (B59)", async () => {
+    const status = held<typeof CLEAN>();
+    commands.status.mockReturnValue(status.promise);
+    await open();
+    // Asked before the commit box is there (the status is still being read): held.
+    act(() => workspaceContext()!.focusCommitBox());
+    await act(async () => {});
+    fireEvent.click(graph(), { clientX: 400, clientY: at(2) });
+    await frame();
+    expect(selected()).toBe(oidOf(2));
+    await act(async () => status.resolve(CLEAN));
+    await act(async () => {});
+    // Much later, back to the working changes by hand: the old ask does not fire.
+    fireEvent.click(screen.getByRole("button", { name: "← Working changes" }));
+    await act(async () => {});
+    expect(screen.getByRole("textbox", { name: "Commit summary" })).toBeTruthy();
+    expect(document.activeElement).not.toBe(screen.getByRole("textbox", { name: "Commit summary" }));
+  });
+
   test("a focused menu entry never shows the row: its sentence is in the heading line, and the live region says it", async () => {
     commands.forecast.mockResolvedValue({ Adds: { parents: [oidOf(0), oidOf(3)], joins: 1 } });
     await open();
@@ -1887,7 +1933,7 @@ describe("the working row steps aside (spec, Part 4)", () => {
     expect(heading.nextElementSibling!.textContent).toBe("");
   });
 
-  test("an open menu holds the row through status flips; it lands once on close and the selection moves at most once", async () => {
+  test("an open menu holds the row and the selection through status flips; both land once on close", async () => {
     commands.status.mockResolvedValue(DIRTY);
     await open();
     expect(selected()).toBeNull();
@@ -1902,11 +1948,15 @@ describe("the working row steps aside (spec, Part 4)", () => {
       expect(rowButton()).not.toBeNull();
       seen.push(selected());
     }
-    expect(seen).toEqual([HEAD, HEAD, HEAD, HEAD, HEAD]);
-    // One read of HEAD, for the one clean arrival with nothing selected.
-    expect(commands.refsList.mock.calls.length - reads).toBe(1);
+    // Nothing moves under the menu, and HEAD is not read while it is open.
+    expect(seen).toEqual([null, null, null, null, null]);
+    expect(commands.refsList.mock.calls.length - reads).toBe(0);
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await act(async () => {});
+    await act(async () => {});
+    // One read of HEAD, for the clean arrival held under the menu.
+    expect(commands.refsList.mock.calls.length - reads).toBe(1);
+    expect(selected()).toBe(HEAD);
     expect(rowButton()).toBeNull();
   });
 
@@ -2080,9 +2130,9 @@ describe("the working row steps aside (spec, Part 4)", () => {
     });
 
     test("a reset that leaves the tree clean, then a file edited later than the window: the new HEAD commit stays selected, the row comes in", async () => {
-      const real = performance.now.bind(performance);
+      const real = Date.now.bind(Date);
       let later = 0;
-      vi.spyOn(performance, "now").mockImplementation(() => real() + later);
+      vi.spyOn(Date, "now").mockImplementation(() => real() + later);
       await open();
       await graphAnswers();
       await refsAnswer();

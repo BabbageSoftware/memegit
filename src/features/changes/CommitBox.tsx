@@ -14,7 +14,7 @@
  * message comes back here, split, if both fields are blank; anything already written
  * stays.
  */
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { commands, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { FIELD_FOCUS } from "../layout/bars";
@@ -64,6 +64,15 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
   amendNow.current = amend;
   const summaryBox = useRef<HTMLInputElement>(null);
   const descriptionBox = useRef<HTMLTextAreaElement>(null);
+  // Where the caret goes once a split paste is rendered: where the pasted text ended.
+  const caret = useRef<{ box: HTMLInputElement | HTMLTextAreaElement | null; at: number } | null>(null);
+  useLayoutEffect(() => {
+    const c = caret.current;
+    if (c === null) return;
+    caret.current = null;
+    c.box?.focus();
+    c.box?.setSelectionRange(c.at, c.at);
+  });
   const tooLongId = useId();
 
   // The palette's Commit… moves focus to the summary; Amend last commit… turns Amend on
@@ -168,8 +177,13 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
             const field = e.currentTarget;
             const at = field.selectionStart ?? field.value.length;
             const to = field.selectionEnd ?? at;
-            const whole = field.value.slice(0, at) + text.replace(/\r\n?/g, "\n") + field.value.slice(to);
-            setDraft({ ...draftNow.current, ...splitMessage(whole) });
+            const tail = field.value.slice(to);
+            const whole = field.value.slice(0, at) + text.replace(/\r\n?/g, "\n") + tail;
+            const split = splitMessage(whole);
+            // What followed the selection ends the last line: the caret goes just before it.
+            const [box, line] = split.description !== "" ? [descriptionBox.current, split.description] : [summaryBox.current, split.summary];
+            caret.current = { box, at: Math.max(0, line.length - tail.trimEnd().length) };
+            setDraft({ ...draftNow.current, ...split });
           }}
           onKeyDown={(e) => {
             // Enter moves on to the description; nothing commits from the keyboard.

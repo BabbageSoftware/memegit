@@ -166,6 +166,18 @@ type Built = {
 /** One step of a folder's depth, added to the section's indent. */
 const INDENT_STEP = 12;
 
+/** A section's indent, in px: every line's `pl-6`. */
+const SECTION_INDENT = 24;
+/** The server's icon on a remote's line, in px: its `size-3.5`. */
+const REMOTE_ICON = 14;
+/** The gap between a line's parts, in px: every line's `gap-2`. */
+const LINE_GAP = 8;
+/**
+ * Where a line under a remote's line (a branch, a folder) starts: under the remote's name,
+ * past the remote line's indent, its server's icon and the gap after the icon.
+ */
+const UNDER_REMOTE_NAME = SECTION_INDENT + REMOTE_ICON + LINE_GAP;
+
 /** The mark of the line a drag is over. */
 const DROP_MARK = "outline-2 -outline-offset-2 outline-accent bg-(--mg-selection)";
 
@@ -320,7 +332,8 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
 
   const press: Press = (target) => (e) => {
     const list = scroller.current;
-    if (list) watchPress(repoId, e.nativeEvent, list, () => ({ kind: "Ref", target }));
+    // A watched press cancels its default, focus included: the line takes the focus itself, as the graph's scroller does.
+    if (list && watchPress(repoId, e.nativeEvent, list, () => ({ kind: "Ref", target })) && e.currentTarget instanceof HTMLElement) e.currentTarget.focus({ preventScroll: true });
   };
   /** Sets the field's text; new text starts with every section open, and the list at its top. */
   function filter(next: string) {
@@ -1022,7 +1035,7 @@ function FolderLine({ line, nested, slot, onFold }: { line: Extract<TreeLine, { 
       aria-expanded={line.open}
       aria-label={`${name}, folder, ${line.count} branches${line.holdsCurrent ? ", holds the current branch" : ""}`}
       style={indent(nested, line.depth)}
-      className={`flex h-full w-full min-w-0 items-center gap-2 pr-3 ${nested ? "pl-9" : "pl-6"} text-left text-fg hover:bg-raised ${line.holdsCurrent ? "font-semibold" : ""}`}
+      className={`flex h-full w-full min-w-0 items-center gap-2 pr-3 ${nested ? "" : "pl-6"} text-left text-fg hover:bg-raised ${line.holdsCurrent ? "font-semibold" : ""}`}
       onClick={onFold}
       onKeyDown={(e) => {
         if ((e.key === "ArrowLeft" && line.open) || (e.key === "ArrowRight" && !line.open)) {
@@ -1039,14 +1052,18 @@ function FolderLine({ line, nested, slot, onFold }: { line: Extract<TreeLine, { 
   );
 }
 
-/** A line's own indent at folder `depth`: one step per level on top of the section's (none at depth 0: the class's). */
+/**
+ * A line's own indent at folder `depth`: one step per level on top of the section's (none at
+ * depth 0: the class's); under a remote's line, on top of `UNDER_REMOTE_NAME`, at every depth.
+ */
 function indent(nested: boolean, depth: number) {
-  return depth === 0 ? undefined : { paddingLeft: (nested ? 36 : 24) + INDENT_STEP * depth };
+  if (nested) return { paddingLeft: UNDER_REMOTE_NAME + INDENT_STEP * depth };
+  return depth === 0 ? undefined : { paddingLeft: SECTION_INDENT + INDENT_STEP * depth };
 }
 
 type ItemProps = {
   current?: boolean;
-  /** A remote branch under its remote's line: indented one step more. */
+  /** A remote branch under its remote's line: starts under the remote's name. */
   nested?: boolean;
   /** How deep in folders the line is: one step of indent each. */
   depth?: number;
@@ -1093,7 +1110,7 @@ function Item({ current, nested, depth = 0, onKeys, onClick, onDoubleClick, onPr
       </div>
     );
   }
-  const className = `flex h-full w-full min-w-0 items-center gap-2 pr-3 ${nested ? "pl-9" : "pl-6"} text-left text-fg ${
+  const className = `flex h-full w-full min-w-0 items-center gap-2 pr-3 ${nested ? "" : "pl-6"} text-left text-fg ${
     current ? "font-semibold" : ""
   }`;
   return onClick ? (

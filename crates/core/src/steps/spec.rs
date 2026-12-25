@@ -252,6 +252,12 @@ pub(crate) fn title(
             StepArgs::PushTag { .. } => "Push a tag".into(),
             _ => format!("Push {b}"),
         },
+        K::MatchUpstreams => match &spec.args {
+            StepArgs::Remote { name } if !name.is_empty() => {
+                format!("Match branches with {name} by name")
+            }
+            _ => "Match branches by name".into(),
+        },
         K::DeleteRemoteBranch => match &spec.args {
             StepArgs::RemoteBranch { remote, name } if !remote.is_empty() && !name.is_empty() => {
                 format!("Delete {remote}/{name}")
@@ -361,6 +367,7 @@ pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
     ("branch_delete", &[StepKind::BranchDelete]),
     ("set_upstream", &[StepKind::SetUpstream]),
     ("unset_upstream", &[StepKind::UnsetUpstream]),
+    ("match_upstreams", &[StepKind::MatchUpstreams]),
     ("commit", &[StepKind::Commit, StepKind::Amend]),
     ("op_continue", &[StepKind::Continue]),
     ("op_skip", &[StepKind::Skip]),
@@ -634,6 +641,24 @@ mod tests {
         assert_eq!(
             t(K::UnsetUpstream, StepArgs::Branch("feat".into())),
             "Remove upstream of feat"
+        );
+        assert_eq!(
+            t(
+                K::MatchUpstreams,
+                StepArgs::Remote {
+                    name: "origin".into()
+                }
+            ),
+            "Match branches with origin by name"
+        );
+        assert_eq!(
+            t(
+                K::MatchUpstreams,
+                StepArgs::Remote {
+                    name: String::new()
+                }
+            ),
+            "Match branches by name"
         );
         assert_eq!(t(K::Push, StepArgs::None), "Push main");
         assert_eq!(t(K::Push, StepArgs::Branch("feat".into())), "Push feat");

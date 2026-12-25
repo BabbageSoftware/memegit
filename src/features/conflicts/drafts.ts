@@ -8,8 +8,12 @@
  *   edits were made, so a reopened editor can tell whether the file changed under them.
  * - live edits: the paths whose editor is open now with unsaved edits, so a Skip or
  *   Abort confirmation can name them too.
- * - saved edits: paths saved from the editor and not yet resolved, so taking a side
- *   over them asks first.
+ * - saved edits: paths saved from the editor and not yet resolved, with the text saved,
+ *   so taking a side over them asks first, also after the file was changed further
+ *   elsewhere. They go when the operation in progress ends outside the app (the status
+ *   shows it going to none: an abort made in a terminal, `operationSeen`), and the editor
+ *   does not count them over a file that holds conflict markers again where the saved
+ *   text had none (a new conflict).
  * - the stop: a number that changes whenever the person ends or moves on from a stop
  *   (Continue, Skip, Abort) or the repository's conflict state is forgotten. An editor
  *   belongs to the stop it was opened in: the working changes key it by this number
@@ -23,7 +27,7 @@ export type Draft = { base: string; text: string };
 
 const drafts = new Map<string, Draft>();
 const live = new Set<string>();
-const saved = new Set<string>();
+const saved = new Map<string, string>();
 const stops = new Map<RepoId, number>();
 const listeners = new Set<() => void>();
 
@@ -49,14 +53,28 @@ export function setLiveEdits(repoId: RepoId, path: string, dirty: boolean): void
   else live.delete(key(repoId, path));
 }
 
-/** Records that `path` was saved from the editor (`true`) or resolved (`false`). */
-export function setSavedEdits(repoId: RepoId, path: string, on: boolean): void {
-  if (on) saved.add(key(repoId, path));
+/** Records that `path` was saved from the editor with `text`, or resolved (`null`). */
+export function setSavedEdits(repoId: RepoId, path: string, text: string | null): void {
+  if (text !== null) saved.set(key(repoId, path), text);
   else saved.delete(key(repoId, path));
 }
 
-export function hasSavedEdits(repoId: RepoId, path: string): boolean {
-  return saved.has(key(repoId, path));
+/** The text last saved from the editor for `path`, while not resolved; undefined when none. */
+export function savedEdits(repoId: RepoId, path: string): string | undefined {
+  return saved.get(key(repoId, path));
+}
+
+/** The operation in progress of `repoId` as each status was last seen. */
+const operations = new Map<RepoId, string | null>();
+
+/**
+ * A status of `repoId` shows `inProgress` (null: none): when it goes from an operation to
+ * none, the operation ended (in a terminal, say) and the saved edits of it go.
+ */
+export function operationSeen(repoId: RepoId, inProgress: string | null): void {
+  const was = operations.get(repoId) ?? null;
+  operations.set(repoId, inProgress);
+  if (was !== null && inProgress === null) for (const k of ofRepo(saved.keys(), repoId)) saved.delete(k);
 }
 
 /** The paths of `repoId` with unsaved edits: kept drafts and open editors, sorted. */
@@ -92,7 +110,8 @@ export function useStopNumber(repoId: RepoId): number {
  * when the repository's tab closes or its folder goes away.
  */
 export function discardAll(repoId: RepoId): void {
-  for (const set of [live, saved]) for (const k of ofRepo(set, repoId)) set.delete(k);
+  for (const k of ofRepo(live, repoId)) live.delete(k);
+  for (const k of ofRepo(saved.keys(), repoId)) saved.delete(k);
   for (const k of ofRepo(drafts.keys(), repoId)) drafts.delete(k);
   stops.set(repoId, stopNumber(repoId) + 1);
   for (const l of [...listeners]) l();
@@ -103,4 +122,5 @@ export function clearDrafts(): void {
   drafts.clear();
   live.clear();
   saved.clear();
+  operations.clear();
 }

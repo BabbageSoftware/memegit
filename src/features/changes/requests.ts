@@ -6,7 +6,10 @@
  * status is still being read), so a request is held until a subscriber of its kind
  * takes it, and is delivered once. At most one request of each kind is held per
  * repository: a newer one replaces it, so two quick asks never queue up. Held requests go when their workspace does
- * (`dropChanges`): a request is never delivered to a later mount of the panel.
+ * (`dropChanges`): a request is never delivered to a later mount of the panel. The asks to
+ * show something (a file's diff, the message, Amend) also go when the selection leaves the
+ * working changes (`dropShowAsks`), so one never fires much later; an undone commit's
+ * message stays until the commit box takes it.
  */
 import type { RepoId } from "../../ipc/bindings";
 
@@ -31,6 +34,13 @@ export function askChanges(repoId: RepoId, request: ChangesRequest): void {
 /** Drops `repoId`'s held requests: its workspace was withdrawn, or the repository is gone. */
 export function dropChanges(repoId: RepoId): void {
   held.delete(repoId);
+}
+
+/** Drops `repoId`'s held asks to show something: the selection left the working changes before they were taken. */
+export function dropShowAsks(repoId: RepoId): void {
+  const rest = (held.get(repoId) ?? []).filter((r) => r.kind === "undoneMessage");
+  if (rest.length > 0) held.set(repoId, rest);
+  else held.delete(repoId);
 }
 
 /** Takes `repoId`'s requests of `kinds`, those held first; returns the function that stops. */
