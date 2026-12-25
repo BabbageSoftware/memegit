@@ -7,6 +7,7 @@
 //! for fetch): `op_cancel` then stops it, ending it as `Cancelled`. Without one the write
 //! cannot be cancelled.
 
+use memegit_core::resolve::{AutoResolveRun, AutoResolved, PutBack};
 use memegit_core::watch::ChangeScope;
 use memegit_core::write::rebase_interactive::RebasePlan;
 use memegit_core::write::{ConflictSide, FastForward, MergeToolOutcome, OpOutcome, ResetMode};
@@ -424,6 +425,67 @@ pub async fn conflict_mark_resolved(
         .run_as_op(op_id.as_deref(), writer.conflict_mark_resolved(&path))
         .await;
     repo_changed(&app, id, vec![ChangeScope::Index]);
+    result
+}
+
+/// Resolves automatically what it can of the conflicted files of the stopped operation:
+/// `paths` (each acted on only when it is, byte for byte, a conflicted path the core lists
+/// now), or every conflicted file. Resolved files are written and stay conflicted until
+/// accepted with [`conflict_mark_resolved`].
+#[tauri::command]
+pub async fn conflict_auto_resolve(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    paths: Option<Vec<String>>,
+    op_id: Option<String>,
+) -> Result<AutoResolveRun, CoreError> {
+    let writer = state.writer(id)?;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.auto_resolve(paths))
+        .await;
+    repo_changed(&app, id, vec![ChangeScope::Worktree]);
+    result
+}
+
+/// The files resolved automatically and not yet accepted, for the conflict view when it
+/// is shown. Reads only, so it tells the interface nothing changed.
+#[tauri::command]
+pub async fn conflict_auto_resolved(
+    state: State<'_, AppState>,
+    id: RepoId,
+) -> Result<Vec<AutoResolved>, CoreError> {
+    let repo = state.repo(id)?;
+    tauri::async_runtime::spawn_blocking(move || memegit_core::resolve::ops::auto_resolved(&repo))
+        .await
+        .map_err(|e| CoreError {
+            kind: ErrorKind::Internal,
+            message: "Reading the files resolved automatically stopped unexpectedly.".into(),
+            detail: Some(e.to_string()),
+            log_entry: None,
+        })?
+}
+
+/// Puts the conflict of `path` (repo-relative) back: its bytes from before it was
+/// resolved automatically. `Changed`, with nothing changed, when the file changed since
+/// and `even_if_changed` is false.
+#[tauri::command]
+pub async fn conflict_auto_put_back(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    path: String,
+    even_if_changed: bool,
+    op_id: Option<String>,
+) -> Result<PutBack, CoreError> {
+    let writer = state.writer(id)?;
+    let result = state
+        .run_as_op(
+            op_id.as_deref(),
+            writer.auto_put_back(&path, even_if_changed),
+        )
+        .await;
+    repo_changed(&app, id, vec![ChangeScope::Worktree]);
     result
 }
 

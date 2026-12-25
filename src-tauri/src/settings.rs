@@ -63,6 +63,11 @@ pub struct Settings {
     /// with no list has no key.
     #[serde(deserialize_with = "priority_lists")]
     pub priority_branches: BTreeMap<String, Vec<String>>,
+    /// Whether the conflicted files of an operation the app ran are resolved
+    /// automatically when it stops (nothing is accepted without a press); on by default,
+    /// and for a file written before the setting existed.
+    #[serde(deserialize_with = "false_or_true")]
+    pub auto_resolve_conflicts: bool,
 }
 
 impl Default for Settings {
@@ -77,6 +82,7 @@ impl Default for Settings {
             pull_mode: PullMode::default(),
             auto_fetch_seconds: DEFAULT_AUTO_FETCH_SECONDS,
             priority_branches: BTreeMap::new(),
+            auto_resolve_conflicts: true,
         }
     }
 }
@@ -178,6 +184,12 @@ fn priority_lists<'de, D: serde::Deserializer<'de>>(
 /// A switch as saved: anything but `true` is off, and the rest of the file is kept.
 fn true_or_false<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
     Ok(serde_json::Value::deserialize(d)? == serde_json::Value::Bool(true))
+}
+
+/// A switch that is on unless saved as `false`; anything else is on, and the rest of the
+/// file is kept.
+fn false_or_true<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(d)? != serde_json::Value::Bool(false))
 }
 
 /// Reads the settings in `dir`, as [`read`] does; defaults when the file cannot be read.
@@ -311,6 +323,7 @@ mod tests {
                 "/r/.git".to_string(),
                 vec!["main".to_string(), "develop".to_string()],
             )]),
+            auto_resolve_conflicts: false,
         };
         save(&dir.path().join("nested"), &s, true).unwrap();
         assert_eq!(load(&dir.path().join("nested")), s);
@@ -389,6 +402,38 @@ mod tests {
         }
         std::fs::write(dir.path().join(FILE), r#"{"theme": "Dark"}"#).unwrap();
         assert_eq!(load(dir.path()).graph_commit_limit, 1000, "missing field");
+    }
+
+    #[test]
+    fn conflicts_are_resolved_automatically_unless_the_settings_say_no() {
+        assert!(Settings::default().auto_resolve_conflicts);
+        let dir = tempfile::tempdir().unwrap();
+        // A file written before the setting existed.
+        std::fs::write(dir.path().join(FILE), r#"{"theme": "Dark"}"#).unwrap();
+        assert!(load(dir.path()).auto_resolve_conflicts, "missing field");
+        for (value, on) in [
+            ("true", true),
+            ("false", false),
+            (r#""false""#, true),
+            ("0", true),
+            ("null", true),
+        ] {
+            std::fs::write(
+                dir.path().join(FILE),
+                format!(r#"{{"auto_resolve_conflicts": {value}, "recent": ["/a"]}}"#),
+            )
+            .unwrap();
+            let s = load(dir.path());
+            assert_eq!(s.auto_resolve_conflicts, on, "{value}");
+            assert_eq!(s.recent, vec!["/a".to_string()], "{value}");
+        }
+        let off = Settings {
+            auto_resolve_conflicts: false,
+            ..Settings::default()
+        };
+        assert!(needs_sync(&Settings::default(), &off));
+        save(dir.path(), &off, true).unwrap();
+        assert_eq!(load(dir.path()), off);
     }
 
     #[test]

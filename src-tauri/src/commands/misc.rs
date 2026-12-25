@@ -31,6 +31,9 @@ pub struct Settings {
     /// Seconds between background fetches of the active tab's repository (10 to 3600);
     /// 0: off.
     pub auto_fetch_seconds: u32,
+    /// Whether the conflicted files of an operation the app ran are resolved
+    /// automatically when it stops; nothing is accepted without a press.
+    pub auto_resolve_conflicts: bool,
 }
 
 /// The current settings, read off the main thread with one take of the session lock.
@@ -48,6 +51,7 @@ fn settings_of(state: &AppState) -> Settings {
         merge_fast_forward: kept.merge_fast_forward,
         pull_mode: kept.pull_mode,
         auto_fetch_seconds: kept.auto_fetch_seconds,
+        auto_resolve_conflicts: kept.auto_resolve_conflicts,
     }
 }
 
@@ -70,6 +74,17 @@ pub async fn settings_set_merge_fast_forward(app: AppHandle, on: bool) -> Result
 #[tauri::command]
 pub async fn settings_set_pull_mode(app: AppHandle, mode: PullMode) -> Result<(), CoreError> {
     off_main(app, move |state| state.set_pull_mode(mode)).await
+}
+
+/// Saves whether the conflicted files of an operation the app ran are resolved
+/// automatically when it stops. The interface reads it from the settings; no command
+/// takes it.
+#[tauri::command]
+pub async fn settings_set_auto_resolve_conflicts(
+    app: AppHandle,
+    on: bool,
+) -> Result<(), CoreError> {
+    off_main(app, move |state| state.set_auto_resolve_conflicts(on)).await
 }
 
 /// Saves `seconds` as the time between background fetches (0: off; anything else is kept

@@ -1555,6 +1555,20 @@ impl AppState {
         Ok(())
     }
 
+    /// Saves whether the conflicted files of an operation the app ran are resolved
+    /// automatically when it stops. Without a settings file (measurement mode) it is kept
+    /// for this run only.
+    pub fn set_auto_resolve_conflicts(&self, on: bool) -> Result<()> {
+        let mut session = self.lock();
+        if session.settings.auto_resolve_conflicts == on {
+            return Ok(());
+        }
+        let mut next = session.settings.clone();
+        next.auto_resolve_conflicts = on;
+        self.keep_settings(&mut session, next)?;
+        Ok(())
+    }
+
     /// How a pull joins the upstream when the person does not choose, from the settings.
     pub fn pull_mode(&self) -> PullMode {
         self.lock().settings.pull_mode

@@ -132,6 +132,12 @@ export const commands = {
 	 */
 	settingsSetAutoFetchSeconds: (seconds: number, options?: InvokeOptions) => __TAURI_INVOKE<number>("settings_set_auto_fetch_seconds", { seconds }, options),
 	/**
+	 * Saves whether the conflicted files of an operation the app ran are resolved
+	 * automatically when it stops. The interface reads it from the settings; no command
+	 * takes it.
+	 */
+	settingsSetAutoResolveConflicts: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_set_auto_resolve_conflicts", { on }, options),
+	/**
 	 * Waits for the login shell's environment lookup to finish, then says why Git runs
 	 * with the environment memegit was started with instead, or `None` when it does not.
 	 * The reason names the shell and what went wrong; it never holds a variable's value.
@@ -292,6 +298,24 @@ export const commands = {
 	conflictTake: (id: RepoId, path: string, side: ConflictSide, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("conflict_take", { id, path, side, opId }, options),
 	/** Resolves the conflicted `path` (repo-relative) with its working-tree content. */
 	conflictMarkResolved: (id: RepoId, path: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("conflict_mark_resolved", { id, path, opId }, options),
+	/**
+	 * Resolves automatically what it can of the conflicted files of the stopped operation:
+	 * `paths` (each acted on only when it is, byte for byte, a conflicted path the core lists
+	 * now), or every conflicted file. Resolved files are written and stay conflicted until
+	 * accepted with [`conflict_mark_resolved`].
+	 */
+	conflictAutoResolve: (id: RepoId, paths: string[] | null, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AutoResolveRun_Serialize>("conflict_auto_resolve", { id, paths, opId }, options),
+	/**
+	 * The files resolved automatically and not yet accepted, for the conflict view when it
+	 * is shown. Reads only, so it tells the interface nothing changed.
+	 */
+	conflictAutoResolved: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<AutoResolved_Serialize[]>("conflict_auto_resolved", { id }, options),
+	/**
+	 * Puts the conflict of `path` (repo-relative) back: its bytes from before it was
+	 * resolved automatically. `Changed`, with nothing changed, when the file changed since
+	 * and `even_if_changed` is false.
+	 */
+	conflictAutoPutBack: (id: RepoId, path: string, evenIfChanged: boolean, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PutBack>("conflict_auto_put_back", { id, path, evenIfChanged, opId }, options),
 	/**
 	 * The text of the working-tree file `path` (repo-relative), exactly as on disk, for
 	 * the conflict editor. Reads only, so it tells the interface nothing changed.
@@ -817,6 +841,85 @@ export type AutoFetchFailed_Deserialize = {
 export type AutoFetchFailed_Serialize = {
 	id: RepoId,
 	error: CoreError_Serialize,
+};
+
+/**  What a run did with one conflicted file. */
+export type AutoFile = AutoFile_Serialize | AutoFile_Deserialize;
+
+/**  What a run did with one conflicted file. */
+export type AutoFile_Deserialize = {
+	path: string,
+	outcome: AutoOutcome_Deserialize,
+};
+
+/**  What a run did with one conflicted file. */
+export type AutoFile_Serialize = {
+	path: string,
+	outcome: AutoOutcome_Serialize,
+};
+
+export type AutoOutcome = AutoOutcome_Serialize | AutoOutcome_Deserialize;
+
+export type AutoOutcome_Deserialize = 
+/**  Written; still conflicted in the index until accepted. */
+({ Resolved: {
+	kept: Kept_Deserialize[],
+} }) & { Left?: never; NotTried?: never } | 
+/**  Tried and left exactly as Git wrote it. */
+({ Left: {
+	reason: LeftReason,
+} }) & { NotTried?: never; Resolved?: never } | 
+/**  Not tried. */
+({ NotTried: {
+	why: NotTried,
+} }) & { Left?: never; Resolved?: never };
+
+export type AutoOutcome_Serialize = 
+/**  Written; still conflicted in the index until accepted. */
+({ Resolved: {
+	kept: Kept_Serialize[],
+} }) & { Left?: never; NotTried?: never } | 
+/**  Tried and left exactly as Git wrote it. */
+({ Left: {
+	reason: LeftReason,
+} }) & { NotTried?: never; Resolved?: never } | 
+/**  Not tried. */
+({ NotTried: {
+	why: NotTried,
+} }) & { Left?: never; Resolved?: never };
+
+/**  What one run did. */
+export type AutoResolveRun = AutoResolveRun_Serialize | AutoResolveRun_Deserialize;
+
+/**  What one run did. */
+export type AutoResolveRun_Deserialize = {
+	/**  Every conflicted file the run looked at, in the index's order. */
+	files: AutoFile_Deserialize[],
+	/**  How many of them it resolved. */
+	resolved: number,
+};
+
+/**  What one run did. */
+export type AutoResolveRun_Serialize = {
+	/**  Every conflicted file the run looked at, in the index's order. */
+	files: AutoFile_Serialize[],
+	/**  How many of them it resolved. */
+	resolved: number,
+};
+
+/**  A file resolved automatically and not yet accepted. */
+export type AutoResolved = AutoResolved_Serialize | AutoResolved_Deserialize;
+
+/**  A file resolved automatically and not yet accepted. */
+export type AutoResolved_Deserialize = {
+	path: string,
+	kept: Kept_Deserialize[],
+};
+
+/**  A file resolved automatically and not yet accepted. */
+export type AutoResolved_Serialize = {
+	path: string,
+	kept: Kept_Serialize[],
 };
 
 /**  What stops Cmd+Z. */
@@ -2199,6 +2302,71 @@ export type Hunk_Serialize = {
 	lines: DiffLine_Serialize[],
 };
 
+/**
+ *  One thing a resolution kept, in the app's own terms: what kind of thing, its name as
+ *  the file has it, and from which side (Git's meaning, as
+ *  [`ConflictSide`](crate::write::ConflictSide); the interface words it).
+ */
+export type Kept = Kept_Serialize | Kept_Deserialize;
+
+/**  The kind of a [`Kept`] thing. */
+export type KeptKind = "Function" | "Method" | "Class" | "Struct" | "Enum" | "Interface" | "Trait" | "Impl" | "Type" | 
+/**  A key of a data file or a property of an object. */
+"Key" | "Variable" | "Import" | "Module" | 
+/**  A member of a class, object or enum both sides changed elsewhere. */
+"Member" | 
+/**  The file's keys as a whole (a data file merged by its keys). */
+"File" | 
+/**  Anything else the library names. */
+"Item";
+
+/**  Which side a [`Kept`] thing came from. */
+export type KeptSide = 
+/**  Git's `ours`. */
+"Ours" | 
+/**  Git's `theirs`. */
+"Theirs" | 
+/**  Both sides' changes, merged. */
+"Both";
+
+/**
+ *  One thing a resolution kept, in the app's own terms: what kind of thing, its name as
+ *  the file has it, and from which side (Git's meaning, as
+ *  [`ConflictSide`](crate::write::ConflictSide); the interface words it).
+ */
+export type Kept_Deserialize = {
+	kind: KeptKind,
+	/**
+	 *  The name from the file (repository text: shown only through the interface's rule
+	 *  for names). Empty for [`KeptKind::File`].
+	 */
+	name: string,
+	side: KeptSide,
+	/**  The side removed it. */
+	removed: boolean,
+	/**  The side renamed it from this name. */
+	renamed_from?: string | null,
+};
+
+/**
+ *  One thing a resolution kept, in the app's own terms: what kind of thing, its name as
+ *  the file has it, and from which side (Git's meaning, as
+ *  [`ConflictSide`](crate::write::ConflictSide); the interface words it).
+ */
+export type Kept_Serialize = {
+	kind: KeptKind,
+	/**
+	 *  The name from the file (repository text: shown only through the interface's rule
+	 *  for names). Empty for [`KeptKind::File`].
+	 */
+	name: string,
+	side: KeptSide,
+	/**  The side removed it. */
+	removed: boolean,
+	/**  The side renamed it from this name. */
+	renamed_from: string | null,
+};
+
 /**  One of the repository's labels. */
 export type Label = Label_Serialize | Label_Deserialize;
 
@@ -2215,6 +2383,39 @@ export type Label_Serialize = {
 	/**  Six hexadecimal digits, as GitHub gave them. */
 	colour: string | null,
 };
+
+/**
+ *  Why a file was left as Git wrote it: one value per rule of the design's "When a
+ *  result is taken", and the reasons a file is not tried at all.
+ */
+export type LeftReason = 
+/**  A version is larger than [`MAX_SIDE_BYTES`]; the library was not called. */
+"TooLarge" | 
+/**  A version is binary or not valid UTF-8. */
+"NotText" | 
+/**  The file's kind has no grammar the app merges and checks with. */
+"NoGrammar" | 
+/**  The library declines the file's kind (it merges worse than Git's line merge). */
+"Declined" | 
+/**  Rule 1: the library found a conflict, warned, or fell back to a line merge. */
+"NotClean" | 
+/**  Rule 2: an input or the output has a line that reads as a conflict marker. */
+"MarkerLine" | 
+/**
+ *  Rule 3: the output's line endings or final newline cannot be made those of the
+ *  working tree's side.
+ */
+"LineEndings" | 
+/**  Rule 4: a side or the output does not parse. */
+"DoesNotParse" | 
+/**  Rule 5: a side changed only whitespace. */
+"WhitespaceOnly" | 
+/**  Rule 6: an enum changed on both sides, or a type with a layout attribute. */
+"EnumOrLayout" | 
+/**  Rule 7: the library panicked (caught). */
+"Panicked" | 
+/**  Rule 7: the run's time limit was reached before or during the merge. */
+"OutOfTime";
 
 /**  What a line in a hunk is. */
 export type LineKind = "Context" | "Add" | "Del";
@@ -2382,6 +2583,24 @@ export type NoPull =
  *  is not a GitHub repository's: `This branch's remote is not a GitHub repository.`
  */
 "NotGithub";
+
+/**  Why a conflicted file was not tried. */
+export type NotTried = 
+/**  Not changed or added on both sides (deleted on one side, say). */
+"NotBothChanged" | 
+/**
+ *  A version is not a regular file (a symbolic link, a submodule), or the working
+ *  tree holds no regular file there inside the repository.
+ */
+"NotAFile" | 
+/**  Resolved automatically earlier at this stop. */
+"AlreadyResolved" | 
+/**  The file changed while it was being resolved; it is left as it is. */
+"Changed" | 
+/**  The run's limit of [`MAX_FILES`] files was reached. */
+"OverLimit" | 
+/**  Its bytes from before could not be kept, so it was not written. */
+"NotKept";
 
 /**  An operation that stopped part way and waits for the person to continue or abort it. */
 export type OpKind = "Merge" | "Rebase" | "CherryPick" | "Revert";
@@ -3193,6 +3412,16 @@ export type PushTo = {
 	set_upstream: boolean,
 };
 
+/**  What putting a conflict back did. */
+export type PutBack = 
+/**  The file holds its bytes from before the resolution again. */
+"Done" | 
+/**
+ *  The file changed since it was resolved; nothing was changed. Asked again with
+ *  `even_if_changed`, it is put back anyway.
+ */
+"Changed";
+
 /**  What happens to one commit. */
 export type RebaseAction = 
 /**  Kept as it is. */
@@ -3941,6 +4170,11 @@ export type Settings = {
 	 *  0: off.
 	 */
 	auto_fetch_seconds: number,
+	/**
+	 *  Whether the conflicted files of an operation the app ran are resolved
+	 *  automatically when it stops; nothing is accepted without a press.
+	 */
+	auto_resolve_conflicts: boolean,
 };
 
 /**  One side of a conflicted file, as the side-by-side view shows it. */
