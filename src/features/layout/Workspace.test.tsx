@@ -747,6 +747,30 @@ test("a failed check of whether the repository is still there is said in place, 
   expect(commands.repoGone).toHaveBeenCalledTimes(2);
 });
 
+test("a RepoGone sent before the listener is in place is not missed: the check runs once it is (B41)", async () => {
+  // The core marks the folder gone, then sends RepoGone; the listener is not in place yet.
+  let goneInCore = false;
+  commands.repoGone.mockImplementation(() => Promise.resolve(goneInCore));
+  let place!: () => void;
+  const placed = new Promise<void>((r) => (place = r));
+  const real = listeners.map;
+  const late = { listen: (cb: Listener) => placed.then(() => event("gone").listen(cb)) };
+  const bindings = await import("../../ipc/bindings");
+  const before = bindings.events.repoGone;
+  (bindings.events as { repoGone: unknown }).repoGone = late;
+  try {
+    render(<Workspace repoId={5} onError={() => {}} />);
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    goneInCore = true;
+    await emit("gone", { id: 5 });
+    expect(real.get("gone") ?? []).toHaveLength(0);
+    await act(async () => place());
+    expect((await screen.findByRole("status")).textContent).toBe("This repository is no longer available.");
+  } finally {
+    (bindings.events as { repoGone: unknown }).repoGone = before;
+  }
+});
+
 test("the gone state says what to do next", async () => {
   render(<Workspace repoId={5} onError={() => {}} />);
   await screen.findByText("feat/x");

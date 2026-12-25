@@ -441,17 +441,32 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     setDialog((d) => (d?.kind === "FlowFinish" && !r.locals.some((b) => b.name === d.branch) ? null : d));
   }
 
+  // Whether the folder is gone is asked once `RepoGone` is listened for, so one sent
+  // between the answer and the listener is not missed.
+  const goneListening = useRef<{ id: RepoId; ready: Promise<void>; resolve: () => void } | null>(null);
+  const goneListeningFor = (id: RepoId) => {
+    if (goneListening.current?.id !== id) {
+      let resolve!: () => void;
+      const ready = new Promise<void>((r) => (resolve = r));
+      goneListening.current = { id, ready, resolve };
+    }
+    return goneListening.current;
+  };
+
   useEffect(() => {
     let current = true;
     setGoneUnknown(false);
-    commands.repoGone(repoId).then(
-      (g) => current && setGone((was) => was || g),
-      (e) => {
-        if (!current) return;
-        setGoneUnknown(true);
-        onError(e);
-      },
-    );
+    goneListeningFor(repoId).ready.then(() => {
+      if (!current) return;
+      commands.repoGone(repoId).then(
+        (g) => current && setGone((was) => was || g),
+        (e) => {
+          if (!current) return;
+          setGoneUnknown(true);
+          onError(e);
+        },
+      );
+    });
     return () => {
       current = false;
     };
@@ -473,7 +488,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
         watches.current.clear();
         setMenu(null);
         setDialog(null);
-      }),
+      }, goneListeningFor(repoId).resolve),
     ];
     return () => stops.forEach((stop) => stop());
   }, [repoId]);
