@@ -1,6 +1,6 @@
 //! The kinds that need both references and files: reset mixed and hard, apply and pop
 //! stash. Their undo is composed of the actions `refs.rs` and `files.rs` build, each with
-//! its own check, in the order the design gives; the one action of its own is the
+//! its own check, in the order each planner below gives; the one action of its own is the
 //! restore of the tracked files an apply or pop changed, checked with
 //! [`files::paths_as_left`].
 //!

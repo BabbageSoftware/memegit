@@ -58,16 +58,28 @@ pub(crate) const ANOTHER_PROGRAM: &str = "another program";
 // For the test that every kind is listed once, which reads kinds by their index.
 #[cfg_attr(test, derive(serde::Deserialize))]
 pub enum StepKind {
+    /// Paths staged (`stage`); undone by putting the index copy back.
     Stage,
+    /// Paths unstaged (`unstage`); undone by putting the index copy back.
     Unstage,
+    /// Lines of one file staged (`stage_lines`); undone by putting the index copy back.
     StageLines,
+    /// Lines of one file unstaged (`unstage_lines`); undone by putting the index copy back.
     UnstageLines,
+    /// A new commit (`commit`); undone by moving the branch back, the changes staged.
     Commit,
+    /// The last commit amended (`commit` with amend); undone by moving the branch back.
     Amend,
+    /// A branch created, and switched to when asked (`branch_create`).
     BranchCreate,
+    /// HEAD switched to a branch (`branch_switch`, `remote_branch_switch`).
     Switch,
+    /// HEAD detached at a commit (`checkout_detached`).
     CheckoutDetached,
+    /// A local branch renamed (`branch_rename`).
     BranchRename,
+    /// A local branch deleted (`branch_delete`, `flow_delete`). Refused when what undo
+    /// needs could not be kept: its confirmation may promise undo.
     BranchDelete,
     /// A branch's upstream set (`set_upstream`).
     SetUpstream,
@@ -76,44 +88,93 @@ pub enum StepKind {
     /// The first remote's branches made the upstreams of the same-named local branches
     /// that had none (`match_upstreams`).
     MatchUpstreams,
+    /// A merge into HEAD's branch (`merge`, `flow_merge`); may stop and leave the merge
+    /// open.
     Merge,
+    /// A pull of HEAD's branch (`pull`); may stop and leave a merge or rebase open.
     Pull,
     // A fast-forward of a branch that is not checked out (`pull_branch`).
+    /// A fast-forward of a branch that is not checked out (`pull_branch`); what was
+    /// fetched stays when it is undone.
     PullBranch,
+    /// A rebase of HEAD's branch, plain or interactive (`rebase`, `rebase_interactive`).
     Rebase,
+    /// One commit or a run of commits cherry-picked (`cherry_pick`, `cherry_pick_run`).
     CherryPick,
+    /// A commit reverted (`revert`).
     Revert,
+    /// A soft reset (`reset`): only the branch moves.
     ResetSoft,
+    /// A mixed reset (`reset`): the branch and the staging area move.
     ResetMixed,
+    /// A hard reset (`reset`): the branch, the staging area and the files move. Its
+    /// confirmation may promise undo, so the write is refused when recording fails (an
+    /// I/O error, or a copy that outgrew the confirmation's promise); a copy over the limit
+    /// without a promise only makes the step not undoable.
     ResetHard,
+    /// Changes discarded (`discard`); the content it overwrites or removes is copied first.
+    /// Refused when that copy could not be kept, only when its confirmation promised undo.
     Discard,
+    /// Changes stashed (`stash_save`).
     StashSave,
+    /// A stash entry applied (`stash_apply`).
     StashApply,
+    /// A stash entry applied and dropped (`stash_pop`).
     StashPop,
+    /// A stash entry dropped (`stash_drop`); undone by storing it again as the newest.
+    /// Refused when what undo needs could not be kept: its confirmation may promise undo.
     StashDrop,
+    /// A conflicted file resolved with our side (`conflict_take`).
     TakeOurs,
+    /// A conflicted file resolved with their side (`conflict_take`).
     TakeTheirs,
+    /// A conflicted file marked resolved (`conflict_mark_resolved`).
     MarkResolved,
+    /// A conflicted file resolved in the external merge tool (`conflict_merge_tool`).
     MergeTool,
+    /// An open operation continued (`op_continue`): joins the operation's open step.
     Continue,
+    /// A commit of an open operation skipped (`op_skip`): joins the operation's open step.
     Skip,
+    /// An open operation aborted (`op_abort`): joins and closes the operation's open step.
     Abort,
+    /// A fetch (`fetch_all`, `fetch_remote`, `pr_fetch`): never undone. A fetch of remotes,
+    /// or one that failed, is filed as nothing to undo; a pull request's head fetched into
+    /// `pr/N` makes or moves that branch, and once it succeeded is filed as
+    /// `FetchedPullRequest`.
     Fetch,
+    /// A push of a branch or a tag (`push`, `push_tag`). Once it succeeded it has left
+    /// this machine and hides the steps below it from Cmd+Z, except a partly undone one,
+    /// whose undo can still be finished. A push that failed is filed as nothing to undo
+    /// and blocks nothing.
     Push,
     /// A branch deleted on a remote (`delete_remote_branch`).
     DeleteRemoteBranch,
+    /// A remote added (`remote_add`); undone by removing it.
     RemoteAdd,
+    /// The active remote chosen (`remote_set_active`): the `memegit.activeRemote` setting.
     RemoteSetActive,
+    /// A remote renamed (`remote_rename`).
     RemoteRename,
+    /// A remote's address changed (`remote_set_address`).
     RemoteSetAddress,
+    /// A remote removed (`remote_remove`). Its confirmation may promise undo, so the write
+    /// is refused when what undo needs could not be kept (an I/O failure); a setting that
+    /// may hold a secret is not a failure: the step is filed as not undoable.
     RemoteRemove,
+    /// A linked worktree added (`worktree_add`).
     WorktreeAdd,
+    /// A linked worktree removed (`worktree_remove`); its uncommitted files do not come
+    /// back on undo.
     WorktreeRemove,
+    /// Git flow set up (`flow_setup`): changed again in the Git flow settings, never
+    /// undone.
     FlowSetup,
     /// An annotated tag (`tag_create`).
     Tag,
     /// A pull request merged on GitHub (`pr_merge_record`): nothing local changes.
     PullRequestMerge,
+    /// An undo, or the finish of a partly undone one (`undo_run`); it cannot be undone.
     Undo,
 }
 
@@ -131,14 +192,16 @@ pub enum CannotUndo {
     /// The operation was aborted.
     Aborted(OpKind),
     /// The operation the step started was ended by another step (or another program).
+    /// `title`: that step's title, or `another program`.
     EndedBy { title: String },
     /// Made while an operation was in progress.
     MadeDuringOperation(OpKind),
     /// A continue, skip or abort of an operation that was not started in the app.
     NotStartedHere(OpKind),
-    /// The content to copy was larger than [`MAX_COPY_BYTES`].
+    /// The content to copy was larger than [`MAX_COPY_BYTES`]. `megabytes`: the bytes
+    /// counted, rounded up to whole MiB (counting stops once past the limit).
     TooLarge { megabytes: u32 },
-    /// The content to copy was more files than [`MAX_COPY_FILES`].
+    /// The content to copy was more files than [`MAX_COPY_FILES`]. `files`: how many.
     TooManyFiles { files: u32 },
     /// Apply or pop on top of uncommitted changes.
     UncommittedChanges,
@@ -177,12 +240,16 @@ pub enum CannotUndo {
 /// Where a step stands.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub enum UndoState {
+    /// It can be undone: Cmd+Z undoes it once it is the target, with no newer step Cmd+Z
+    /// can act on (one that can be undone or finished) and no block above it.
     CanBeUndone,
+    /// Undone by a later `Undo` step; never offered again.
     Undone,
     /// An undo stopped half-way; it can be finished.
     PartlyUndone,
     /// The open step of an operation that stopped and is not finished.
     InProgress(OpKind),
+    /// It cannot be undone, for the reason given; this state never changes back.
     Cannot(CannotUndo),
 }
 
@@ -200,15 +267,20 @@ pub enum Wait {
 /// What stops Cmd+Z.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub enum Block {
+    /// A push: everything before it is published.
     Push,
+    /// The open step of an operation that stopped and is not finished.
     Operation(OpKind),
 }
 
 /// What Cmd+Z means now.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub enum UndoTarget {
+    /// The step Cmd+Z undoes, or whose undo it finishes.
     Step {
+        /// The step's number.
         number: u32,
+        /// The step's title.
         title: String,
         /// The step is partly undone: Cmd+Z finishes its undo.
         finish: bool,
@@ -216,10 +288,14 @@ pub enum UndoTarget {
         /// `None` when the undo would be refused.
         first_command: Option<String>,
     },
+    /// A step that blocks Cmd+Z, with nothing below it that may be finished.
     Blocked {
+        /// The blocking step's number.
         number: u32,
+        /// What it is.
         block: Block,
     },
+    /// No kept step can be undone.
     Nothing {
         /// Older steps were dropped by the limit.
         older: bool,
@@ -229,8 +305,13 @@ pub enum UndoTarget {
 /// One step, as the interface shows it.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq)]
 pub struct StepInfo {
+    /// The step's number in this tab's timeline, counted from 1; never used twice (an
+    /// undo that changed nothing uses up its number without a step).
     pub number: u32,
+    /// What kind of write it is.
     pub kind: StepKind,
+    /// The step's title, made by `spec::title` from its arguments and from where HEAD was
+    /// when it started.
     pub title: String,
     /// Milliseconds since the Unix epoch. A plain TypeScript `number`: never near 2^53.
     #[specta(type = i32)]
@@ -243,34 +324,47 @@ pub struct StepInfo {
     pub main_entry: Option<u32>,
     /// The main command's text, as logged.
     pub main_command: Option<String>,
+    /// The main command's exit code, as logged; `None` when the entry holds none.
     pub main_exit_code: Option<i32>,
+    /// Where the step stands for undo.
     pub undo: UndoState,
+    /// What a step that can be undone or finished waits for when it is not the target (a
+    /// newer step, a push or an open operation above it); `None` for the target and for
+    /// every step in any other state.
     pub waiting: Option<Wait>,
 }
 
 /// A repository's steps, newest first, and what Cmd+Z means.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq)]
 pub struct StepList {
+    /// Every kept step, newest first.
     pub steps: Vec<StepInfo>,
+    /// What Cmd+Z means now, with the first command its undo would run.
     pub target: UndoTarget,
 }
 
 /// One line of what an undo puts back, with the paths it names.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub struct UndoLine {
+    /// The line, in the app's own words.
     pub text: String,
+    /// The paths the line names, listed under it; empty for most lines.
     pub paths: Vec<String>,
 }
 
 /// What undoing the step Cmd+Z means would do, or why it cannot be done.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub struct UndoPlan {
+    /// The step the plan is for; `None` when no step can be undone (nothing to undo, or
+    /// Cmd+Z blocked).
     pub step: Option<u32>,
     /// `Undo: <title>` or `Finish undo: <title>`.
     pub title: Option<String>,
+    /// What the undo puts back, in words; empty when it is refused.
     pub lines: Vec<UndoLine>,
     /// The Git commands, filled in, and the in-process actions in words.
     pub commands: Vec<String>,
+    /// Why the undo cannot be done now; `None` when every check passed.
     pub refusal: Option<String>,
     /// The refusal is of a partly undone step whose checks cannot be captured: the person
     /// may drop it (`undo_drop`).
@@ -310,30 +404,58 @@ pub struct RenamedBranch {
 /// A write a confirmation asks about before it runs.
 #[derive(Deserialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub enum CoverRequest {
+    /// A discard of `paths`, as the confirmation names them. Its promise covers a discard
+    /// of the same paths or of fewer, matched as given (`files::promise_covers`); a folder
+    /// entry may hold more files when the discard runs than when the confirmation asked.
     Discard { paths: Vec<String> },
+    /// A hard reset to the commit whose full id is `oid`. Its promise covers a hard reset
+    /// to that same id only.
     ResetHard { oid: String },
+    /// A write that changes references or settings only: answered undoable unless an
+    /// operation is in progress or undo is not supported here. No write redeems its answer
+    /// (`files::promise_covers` matches only a discard or a hard reset).
     References,
 }
 
 /// Whether the write asked about will be undoable, and if not, why.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub struct Cover {
+    /// The write will be undoable; a yes is kept as a promise for that write.
     pub undoable: bool,
+    /// Why not; `None` when undoable, and when a hard reset will itself be refused (a
+    /// folder holding files where a tracked file was), so there is nothing to promise.
     pub reason: Option<CannotUndo>,
 }
 
 /// One kept step.
 pub(crate) struct Step {
+    /// See `StepInfo::number`.
     pub number: u32,
+    /// What kind of write it is.
     pub kind: StepKind,
+    /// See `StepInfo::title`.
     pub title: String,
+    /// What the step was a call of: the planner reads its arguments.
     pub spec: StepSpec,
+    /// When the step started, in milliseconds since the Unix epoch.
     pub started_ms: i64,
+    /// The wall time of every call in the step, summed.
     pub duration_ms: u32,
+    /// The last call in the step succeeded.
     pub ok: bool,
+    /// The main command's log entry, once one was logged.
     pub main: Option<MainEntry>,
+    /// Where the step stands for undo.
     pub undo: UndoState,
+    /// What the step recorded before its write. Every up-front check of its undo compares
+    /// with the two records; a finish compares with what its guards captured at the stop
+    /// (or, through the late checks, with the records and the undo's own known states).
+    /// None takes the repository as it is when the check runs as its baseline.
     pub before: Arc<Record>,
+    /// What the step recorded after its write: what an undo expects to find. Taken again
+    /// when a continue, skip or abort joins the step, or a commit ends its operation.
+    /// Dropping the last reference to a record deletes its index copy file
+    /// (`files::IndexCopy`).
     pub after: Arc<Record>,
     /// The step depends on unreachable objects that an automatic gc could remove.
     pub holds_gc: bool,
@@ -343,6 +465,7 @@ pub(crate) struct Step {
 }
 
 impl Step {
+    /// Whether Cmd+Z can act on it: it can be undone, or its undo can be finished.
     fn undoable(&self) -> bool {
         matches!(self.undo, UndoState::CanBeUndone | UndoState::PartlyUndone)
     }
@@ -358,6 +481,7 @@ impl Step {
         }
     }
 
+    /// The step as the interface shows it; `waiting`: what it waits for, if anything.
     fn info(&self, waiting: Option<Wait>) -> StepInfo {
         StepInfo {
             number: self.number,
@@ -381,6 +505,8 @@ impl Step {
 /// A repository's steps, oldest first.
 #[derive(Default)]
 pub(crate) struct Timeline {
+    /// The kept steps, oldest first: at most `MAX_STEPS`, except while open or partly
+    /// undone steps, which are never dropped, push the count past it.
     steps: VecDeque<Step>,
     /// The number of the newest step filed (0 before the first).
     last: u32,
@@ -394,10 +520,12 @@ impl Timeline {
         self.last + 1
     }
 
+    /// Step `number`, if it is kept.
     pub(crate) fn get(&self, number: u32) -> Option<&Step> {
         self.steps.iter().find(|s| s.number == number)
     }
 
+    /// Step `number`, to change, if it is kept.
     pub(crate) fn get_mut(&mut self, number: u32) -> Option<&mut Step> {
         self.steps.iter_mut().find(|s| s.number == number)
     }
@@ -416,6 +544,15 @@ impl Timeline {
     /// objects: in normal configurations the reflogs keep them and Git's two-week prune
     /// age covers fresh ones, and should a gc remove one anyway, the undo's check refuses
     /// as "the data is gone" rather than undo part of the step.
+    ///
+    /// What is held is not an object but a setting: while a step with the flag can be
+    /// undone or finished, every Git command this app runs through the repository's write
+    /// turn (`WriteTurn::run_as`) gets `gc.auto=0` and `maintenance.auto=false`. A gc or
+    /// maintenance run by another program, by hand or on Git's own schedule is never held.
+    /// Which kinds set the flag is `refs::holds_gc`. Not among them: the content blobs a
+    /// discard or a conflict step (take ours, take theirs, merge tool) saves, and blobs
+    /// named only by an index copy (stage, unstage, stage or unstage lines, mark resolved,
+    /// stash apply); they rely on Git's prune age alone.
     pub(crate) fn holds_gc(&self) -> bool {
         self.steps.iter().any(|s| s.holds_gc && s.undoable())
     }
@@ -565,8 +702,13 @@ impl Timeline {
 
 /// What a [`RepoWriter`](crate::write::RepoWriter) keeps for its steps.
 pub(crate) struct Steps {
+    /// The timeline: lock it through `Steps::timeline`.
     timeline: Mutex<Timeline>,
+    /// This writer's undo folder (index copies) and the promises confirmations made.
     pub(crate) store: Arc<UndoStore>,
+    /// Called after the timeline changes, never with the timeline lock held; callers free
+    /// the write turn first, except a write refused before it runs, which calls it while
+    /// it still holds the turn. Set once (`RepoWriter::on_steps_changed`).
     listener: OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// The time the newest step's before and after records took.
     last_cost: Mutex<Option<Duration>>,
@@ -579,11 +721,12 @@ pub(crate) struct Steps {
     /// Bumped each time the listener is told the timeline changed.
     generation: std::sync::atomic::AtomicU64,
     /// The target's first command as a timeline read last found it: the generation it was
-    /// found in, the target's number, and the command (B258).
+    /// found in, the target's number, and the command.
     first_command: Mutex<Option<(u64, u32, Option<String>)>>,
 }
 
 impl Steps {
+    /// No steps yet, with an undo folder of this writer's own under `git_dir`.
     pub(crate) fn new(git_dir: &Path) -> Steps {
         Steps {
             timeline: Mutex::new(Timeline::default()),
@@ -600,7 +743,8 @@ impl Steps {
 
     /// The first command of the undo of target step `number`, as shown in the timeline:
     /// found by `find` (which runs the step's planner) once per change of the timeline,
-    /// not on every read (B258). Only shown; the undo itself runs every check again.
+    /// not on every read, so reading the timeline does not run a planner each time. Only
+    /// shown; the undo itself runs every check again.
     pub(crate) fn first_command(
         &self,
         number: u32,
@@ -638,6 +782,8 @@ impl Steps {
         self.timeline.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// See `Timeline::holds_gc`: asked by every Git command run through this
+    /// repository's write turn.
     pub(crate) fn holds_gc(&self) -> bool {
         self.timeline().holds_gc()
     }
@@ -659,7 +805,8 @@ impl Steps {
     }
 
     /// Notes a change made inside a write's turn: the write tells the listener when it
-    /// frees the turn ([`Steps::notify`] there covers it), never while it holds it.
+    /// frees the turn ([`Steps::notify`] there covers it), never while it holds it, except
+    /// a write refused before it runs, which tells it while it still holds the turn.
     pub(crate) fn mark_pending(&self) {
         self.generation
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -673,10 +820,12 @@ impl Steps {
             .swap(false, std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Keeps the time the newest step's records took.
     pub(crate) fn set_last_cost(&self, cost: Duration) {
         *self.last_cost.lock().unwrap_or_else(|e| e.into_inner()) = Some(cost);
     }
 
+    /// Tests and the bench: the time the newest step's records took.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn last_cost(&self) -> Option<Duration> {
         *self.last_cost.lock().unwrap_or_else(|e| e.into_inner())

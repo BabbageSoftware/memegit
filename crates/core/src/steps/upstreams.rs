@@ -105,6 +105,8 @@ pub(super) fn undo_match(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refu
     if set.is_empty() {
         return not_supported();
     }
+    // Each branch is compared with the entries the after-record holds (`left`), never
+    // with the settings as they are now; a branch changed since is left as it is.
     let gix = ctx.repo.gix_for_read().map_err(failed)?;
     let (mut still, mut changed) = (Vec::new(), Vec::new());
     for (branch, left) in set {
