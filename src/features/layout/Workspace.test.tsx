@@ -14,6 +14,8 @@ const commands = vi.hoisted(() => ({
   graphIndexOf: vi.fn(),
   graphRun: vi.fn(),
   repoGone: vi.fn(),
+  // The conflict banner's line of automatic resolution reads its list: empty.
+  conflictAutoResolved: vi.fn(() => Promise.resolve([])),
   commitDetails: vi.fn(),
   diffCommitFile: vi.fn(),
   status: vi.fn(),

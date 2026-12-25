@@ -76,6 +76,7 @@ export function ConflictBanner({ repoId }: Props) {
     <>
       <section
         aria-label="Operation in progress"
+        data-conflict-banner=""
         className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-surface px-3 py-1.5 text-sm"
       >
         <span aria-hidden="true" className="text-warn">

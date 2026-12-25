@@ -7,27 +7,49 @@
  *   on (`afterStop`), or when the person presses `Resolve automatically` in the conflict
  *   banner (shown while no run has been made at this stop). Files with unsaved edits in
  *   the conflict editor, or saved from it and not resolved, are not sent: an automatic
- *   resolution is never written over them.
+ *   resolution is never written over them. Files that failed are told once; the files
+ *   left, and why, are listed under the banner.
  * - The list of files resolved and not accepted (`conflict_auto_resolved`), read when the
- *   banner shows conflicts, when the conflicted files change, and after each of these
- *   writes.
+ *   banner shows (a tab switch shows it again), when the conflicted files change, on each
+ *   change the watcher reports, and after each of these writes. Reads are numbered: an
+ *   older answer never replaces a newer one. The list is cleared when the banner goes (the
+ *   operation ended, or no conflict is left), and when a read fails: a list that is not
+ *   known is never acted on, and the banner says it could not be read.
  * - Under the banner, a line: how many files were resolved, and `Accept all` (those files
- *   only); or `Resolve automatically`.
- * - In the conflict editor of such a file: what was kept from which side, `Accept` (marks
- *   it resolved) and `Put the conflict back` (its bytes from before; asks first when the
- *   file changed since, or when it has unsaved edits, which stay in the editor).
+ *   only, after a question naming them; a file whose sides changed parts side by side is
+ *   left to be accepted on its own); or `Resolve automatically`.
+ * - In the conflict editor of such a file: what was kept from which side, what to check,
+ *   `Accept` and `Put the conflict back` (its bytes from before; asks first when the file
+ *   changed since, or when it has unsaved edits, which stay in the editor).
  *
- * Every write goes through the write gate; nothing is accepted without a press. Names
- * from the file reach the screen only through `oneLine`.
+ * Accepting goes through the core's `conflict_auto_accept`, which accepts a file only while
+ * it holds exactly what was written, and refuses the others in words. Every write goes
+ * through the write gate; nothing is accepted without a press. After each of these writes,
+ * focus lands on a visible control, never on the page. Names from the file reach the screen
+ * only through `oneLine`.
  */
 import { useEffect, useSyncExternalStore } from "react";
-import { commands, type Kept_Serialize, type KeptKind, type OpKind, type RepoId, type Status } from "../../ipc/bindings";
+import {
+  commands,
+  type AutoResolveRun_Serialize,
+  type Kept_Serialize,
+  type KeptKind,
+  type LeftReason,
+  type NotTried,
+  type OpKind,
+  type RepoId,
+  type Status,
+} from "../../ipc/bindings";
+import { toCoreError } from "../../ipc/errors";
+import { onRepoChanged } from "../../ipc/events";
+import { busyText } from "../actions/types";
 import { confirm } from "../confirm/confirm";
 import { currentStatus } from "../changes/statusStore";
 import { gatedWrite } from "../layout/gatedWrite";
 import { useWriteInFlight, writeInFlight } from "../layout/writeGate";
+import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
-import { setAutoResolved, useAutoResolved } from "./autoState";
+import { setAutoResolved, useAutoResolved, type AutoFiles } from "./autoState";
 import { draftPaths, dropDraft, savedEdits, setSavedEdits, stopNumber } from "./drafts";
 import { conflictLabels, type SideLabels } from "./labels";
 
@@ -37,56 +59,157 @@ const ACCEPTING_ALL = "Accepting the files resolved automatically";
 /** The start of the core's refusal when no operation is stopped (a stash applied with conflicts). */
 const NOTHING_STOPPED = "Conflicts are resolved automatically only while";
 
-/** The stop a run was made at (`drafts.ts`'s number), and what it resolved, per repository. */
-type Ran = { stop: number; resolved: number };
+/**
+ * The stop a run was made at (`drafts.ts`'s number), what it resolved, and the files it left
+ * with why, per repository. Kept across a tab switch; a new stop has a new number.
+ */
+type Ran = { stop: number; resolved: number; left: { path: string; why: string }[] };
 const ran = new Map<RepoId, Ran>();
+/** Repositories whose list of files resolved could not be read (cleared by the next good read). */
+const unread = new Set<RepoId>();
 const listeners = new Set<() => void>();
+
+function changed() {
+  for (const l of [...listeners]) l();
+}
 
 function setRan(repoId: RepoId, next: Ran | null) {
   if (next === null) ran.delete(repoId);
   else ran.set(repoId, next);
-  for (const l of [...listeners]) l();
+  changed();
 }
 
-function useRan(repoId: RepoId): Ran | null {
-  return useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => listeners.delete(cb);
-    },
-    () => ran.get(repoId) ?? null,
-  );
+function useStore<T>(read: () => T): T {
+  return useSyncExternalStore((cb) => {
+    listeners.add(cb);
+    return () => listeners.delete(cb);
+  }, read);
 }
 
-/** A call that cannot throw before it is under way (a command missing in a test stand-in rejects instead). */
-const call = <T,>(f: () => Promise<T>): Promise<T> => Promise.resolve().then(f);
+/** The words of why a file was left. */
+const LEFT: Record<LeftReason, string> = {
+  TooLarge: "The file is too large to merge here.",
+  NotText: "The file is not text.",
+  NoGrammar: "Files of this kind are not merged here.",
+  Declined: "Files of this kind merge better line by line.",
+  NotClean: "Both sides changed the same part.",
+  MarkerLine: "The file has a line that reads as a conflict marker.",
+  LineEndings: "The line endings or the end of the file could not be kept.",
+  DoesNotParse: "A version of the file does not parse.",
+  WhitespaceOnly: "One side changed only whitespace.",
+  EnumOrLayout: "Both sides changed an enum or the layout of a type.",
+  Panicked: "The file could not be read as its language.",
+  OutOfTime: "The run ran out of time.",
+  Converted: "Git converts this file when it writes it (line endings, encoding or a filter).",
+  NotTextMerge: "Git does not merge this file as text.",
+  ChangedAfterConflict: "The file was changed after the conflict.",
+  LinesLost: "The result would not keep every change from both sides.",
+  SameValue: "Both sides added a member with the same value.",
+  Generated: "This file is generated.",
+  TooDeep: "The file nests too deeply to merge here.",
+};
+
+/** The words of why a file was not tried (none for a file resolved earlier at this stop). */
+const NOT_TRIED: Record<NotTried, string | null> = {
+  NotBothChanged: "It was not changed on both sides.",
+  NotAFile: "It is not a regular file.",
+  AlreadyResolved: null,
+  Changed: "It changed while it was being resolved.",
+  OverLimit: "The run reached its limit of files.",
+  ReadOnly: "The file is read-only.",
+};
+
+/** At most this many names in one sentence; the rest are counted. */
+const MOST_IN_SENTENCE = 5;
+
+/** "a.ts, b.ts and c.ts", or "a.ts, …, e.ts, and 3 more", each name through `oneLine`. */
+export function names(paths: readonly string[]): string {
+  const shown = paths.slice(0, MOST_IN_SENTENCE).map(oneLine);
+  if (paths.length > MOST_IN_SENTENCE) return `${shown.join(", ")}, and ${paths.length - MOST_IN_SENTENCE} more`;
+  if (shown.length <= 1) return shown.join("");
+  return `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}`;
+}
 
 /** An operation the app ran stopped with conflicts: resolved at once when the setting is on. */
 export function afterStop(repoId: RepoId): void {
-  call(() => commands.settingsGet()).then(
+  commands.settingsGet().then(
     (s) => {
-      if (s?.auto_resolve_conflicts) resolveAutomatically(repoId, true);
+      if (s?.auto_resolve_conflicts) void resolveAutomatically(repoId, true);
     },
-    () => {},
+    (e) => notifyError(toCoreError(e)),
   );
 }
 
-/** Reads the files resolved automatically and not accepted. A failed read leaves the list as it was. */
+/** The number of the newest read of each repository; an answer to an older one is dropped. */
+const reads = new Map<RepoId, number>();
+
+/**
+ * Reads the files resolved automatically and not accepted. A failed read is told, and the
+ * list is cleared (never acted on while not known); the banner then offers to read again.
+ */
 export function readAutoResolved(repoId: RepoId): Promise<void> {
-  return call(() => commands.conflictAutoResolved(repoId)).then(
-    (list) => setAutoResolved(repoId, list ?? []),
-    () => {},
+  const mine = (reads.get(repoId) ?? 0) + 1;
+  reads.set(repoId, mine);
+  const newest = () => reads.get(repoId) === mine;
+  return commands.conflictAutoResolved(repoId).then(
+    (list) => {
+      if (!newest()) return;
+      unread.delete(repoId);
+      setAutoResolved(repoId, list ?? []);
+      changed();
+    },
+    (e) => {
+      if (!newest()) return;
+      unread.add(repoId);
+      setAutoResolved(repoId, []);
+      changed();
+      notifyError(toCoreError(e));
+    },
   );
+}
+
+/** The banner went (the operation ended, or no conflict is left): the list goes, and any read under way is dropped. */
+function forgetList(repoId: RepoId) {
+  reads.set(repoId, (reads.get(repoId) ?? 0) + 1);
+  unread.delete(repoId);
+  setAutoResolved(repoId, []);
+  changed();
+}
+
+/** The files a run left and why, and the files that failed, told once. */
+function takeRun(repoId: RepoId, stop: number, run: AutoResolveRun_Serialize) {
+  const left: Ran["left"] = [];
+  const failed: { path: string; message: string }[] = [];
+  for (const f of run.files) {
+    const o = f.outcome;
+    if (o.Left) left.push({ path: f.path, why: LEFT[o.Left.reason] });
+    else if (o.NotTried) {
+      const why = NOT_TRIED[o.NotTried.why];
+      if (why) left.push({ path: f.path, why });
+    } else if (o.Failed) {
+      failed.push({ path: f.path, message: o.Failed.message });
+      left.push({ path: f.path, why: "Something failed; it is left as Git wrote it." });
+    }
+  }
+  setRan(repoId, { stop, resolved: run.resolved, left });
+  if (failed.length > 0) {
+    const one = failed.length === 1;
+    notifyError({
+      kind: "Io",
+      message: `Automatic resolution failed for ${names(failed.map((f) => f.path))}; ${one ? "it is" : "they are"} left as Git wrote ${one ? "it" : "them"}.`,
+      detail: failed.map((f) => `${oneLine(f.path)}: ${f.message}`).join("\n"),
+    });
+  }
 }
 
 /**
  * The run. `quiet`: started by a stop, not a press; the core's refusal (nothing in progress:
  * a stash applied with conflicts) is then no failure to show.
  */
-export function resolveAutomatically(repoId: RepoId, quiet = false): void {
+export function resolveAutomatically(repoId: RepoId, quiet = false): Promise<void> {
   // Another write still holds the gate (a chain that stopped here goes on, or the person
   // started one): not after a stop, which would only say so; the button stays.
-  if (quiet && writeInFlight(repoId) !== null) return;
+  if (quiet && writeInFlight(repoId) !== null) return Promise.resolve();
   const status = currentStatus(repoId);
   const drafts = new Set(draftPaths(repoId));
   const held = (p: string) => drafts.has(p) || savedEdits(repoId, p) !== undefined;
@@ -94,72 +217,141 @@ export function resolveAutomatically(repoId: RepoId, quiet = false): void {
   // only the others, as the status last listed them.
   let paths: string[] | null = null;
   if (drafts.size > 0 || (status?.conflicted ?? []).some(held)) {
-    if (!status) return;
+    if (!status) return Promise.resolve();
     paths = status.conflicted.filter((p) => !held(p));
-    if (paths.length === 0) return;
+    if (paths.length === 0) return Promise.resolve();
   }
   const stop = stopNumber(repoId);
-  gatedWrite(repoId, RESOLVING, (opId) => commands.conflictAutoResolve(repoId, paths, opId), {
+  return gatedWrite(repoId, RESOLVING, (opId) => commands.conflictAutoResolve(repoId, paths, opId), {
     handled: quiet ? (e) => e.kind === "GitFailed" && e.message.startsWith(NOTHING_STOPPED) : undefined,
   }).then((r) => {
-    if (r?.ok) setRan(repoId, { stop, resolved: r.value.resolved });
+    if (r?.ok) takeRun(repoId, stop, r.value);
     return readAutoResolved(repoId);
   });
 }
 
-function accept(repoId: RepoId, paths: string[], label: string): void {
-  gatedWrite(repoId, label, async (opId) => {
-    for (const path of paths) await commands.conflictMarkResolved(repoId, path, opId);
-  }).then((r) => {
-    // Resolved: what was saved from the editor no longer counts over it.
-    if (r?.ok) for (const path of paths) setSavedEdits(repoId, path, null);
+/** The words of an accept the core refused for `refused`, after accepting `accepted`. */
+export function refusedWords(accepted: readonly string[], refused: readonly string[]): string {
+  const done = accepted.length > 0 ? `Accepted ${names(accepted)}. ` : "";
+  return refused.length === 1
+    ? `${done}${oneLine(refused[0])} was not accepted. The file changed since it was resolved automatically. Open it and check it.`
+    : `${done}${names(refused)} were not accepted. The files changed since they were resolved automatically. Open them and check them.`;
+}
+
+/** Accepts `paths` through the core, which accepts only files still as written. */
+function accept(repoId: RepoId, paths: string[], label: string): Promise<void> {
+  return gatedWrite(repoId, label, (opId) => commands.conflictAutoAccept(repoId, paths, opId)).then((r) => {
+    if (r?.ok) {
+      // Resolved: what was saved from the editor no longer counts over it.
+      for (const path of r.value.accepted) setSavedEdits(repoId, path, null);
+      if (r.value.refused.length > 0) notifyError({ kind: "GitFailed", message: refusedWords(r.value.accepted, r.value.refused), detail: null });
+    }
     return readAutoResolved(repoId);
   });
 }
 
-/** Accepting over unsaved edits asks first: they are not part of the file on disk. */
-function acceptAsking(repoId: RepoId, paths: string[], label: string, title: string, action: string): void {
+/** The sentence about unsaved edits to `edited` among `count` files accepted, or "". */
+function editsDropped(edited: readonly string[], count: number): string {
+  if (edited.length === 0) return "";
+  return ` Your unsaved edits to ${names(edited)} in the conflict editor are not part of ${count === 1 ? "it" : "them"} and are dropped.`;
+}
+
+/** Accepting one file; over unsaved edits it asks first, since they are not part of the file on disk. */
+function acceptOne(repoId: RepoId, path: string): Promise<void> {
+  const label = `Accepting ${path}`;
+  if (!draftPaths(repoId).includes(path)) return accept(repoId, [path], label);
+  return confirm({
+    title: `Accept ${oneLine(path)} as it is on disk?`,
+    body: `It is accepted as on disk.${editsDropped([path], 1)}`,
+    action: "Accept",
+    danger: true,
+  }).then((yes) => {
+    if (!yes) return;
+    dropDraft(repoId, path);
+    return accept(repoId, [path], label);
+  });
+}
+
+/** The files `Accept all` accepts: those with nothing to check. */
+function acceptable(files: AutoFiles): string[] {
+  return files.filter((f) => f.check.length === 0).map((f) => f.path);
+}
+
+/** `Accept all`: always asks first, naming the files it accepts and those it leaves. */
+function acceptAll(repoId: RepoId, files: AutoFiles): Promise<void> {
+  const paths = acceptable(files);
+  if (paths.length === 0) return Promise.resolve();
+  const leaves = files.filter((f) => f.check.length > 0).map((f) => f.path);
   const edited = draftPaths(repoId).filter((p) => paths.includes(p));
-  if (edited.length === 0) return accept(repoId, paths, label);
-  confirm({
-    title,
-    body: `${paths.length === 1 ? "It is" : "They are"} accepted as on disk. Your unsaved edits to ${edited.map(oneLine).join(", ")} in the conflict editor are not part of ${paths.length === 1 ? "it" : "them"} and are dropped.`,
-    action,
+  const left =
+    leaves.length > 0
+      ? ` Left to accept on ${leaves.length === 1 ? "its" : "their"} own, since both sides changed parts that sit side by side: ${names(leaves)}.`
+      : "";
+  return confirm({
+    title: paths.length === 1 ? "Accept the file resolved automatically?" : `Accept the ${paths.length} files resolved automatically?`,
+    body: `Accepted as on disk: ${names(paths)}.${left}${editsDropped(edited, paths.length)}`,
+    action: "Accept all",
     danger: true,
   }).then((yes) => {
     if (!yes) return;
     for (const p of edited) dropDraft(repoId, p);
-    accept(repoId, paths, label);
+    return accept(repoId, paths, ACCEPTING_ALL);
   });
 }
 
+/** What putting a conflict back gives the file. */
+const PUT_BACK_GETS = "gets back what it held before it was resolved automatically, with its conflict markers.";
+
 /** Puts the conflict of `path` back, asking first when the file changed since or has unsaved edits. */
-function putBack(repoId: RepoId, path: string): void {
+function putBack(repoId: RepoId, path: string): Promise<void> {
   const shown = oneLine(path);
   const label = `Putting the conflict back in ${path}`;
-  const send = (anyway: boolean) =>
-    gatedWrite(repoId, label, (opId) => commands.conflictAutoPutBack(repoId, path, anyway, opId)).then((r) => {
+  const send = (anyway: boolean): Promise<void> =>
+    gatedWrite(repoId, label, (opId) => commands.conflictAutoPutBack(repoId, path, anyway, opId)).then(async (r) => {
+      await readAutoResolved(repoId);
       if (r?.ok && r.value === "Changed") {
-        confirm({
+        const yes = await confirm({
           title: `${shown} changed since it was resolved automatically. Put the conflict back anyway?`,
-          body: `${shown} gets back the content Git wrote, with its conflict markers. What it holds now is lost.`,
+          body: `${shown} ${PUT_BACK_GETS} What it holds now is lost.`,
           action: "Put the conflict back",
           danger: true,
-        }).then((yes) => void (yes && send(true)));
+        });
+        if (yes) await send(true);
       }
-      return readAutoResolved(repoId);
     });
-  if (!draftPaths(repoId).includes(path)) return void send(false);
-  confirm({
+  if (!draftPaths(repoId).includes(path)) return send(false);
+  return confirm({
     title: `Put the conflict back in ${shown}?`,
-    body: `${shown} gets back the content Git wrote, with its conflict markers. Your unsaved edits to it in the conflict editor are kept there, and the editor says the file changed on disk.`,
+    body: `${shown} ${PUT_BACK_GETS} Your unsaved edits to it in the conflict editor are kept there, and the editor says the file changed on disk.`,
     action: "Put the conflict back",
     danger: true,
-  }).then((yes) => void (yes && send(false)));
+  }).then((yes) => (yes ? send(false) : undefined));
+}
+
+/**
+ * After one of these writes: when the control pressed is gone (focus fell to the page),
+ * focus lands on the banner's first enabled button, else the banner, else the
+ * operation's own buttons (`Continue`).
+ */
+function keepFocus(): void {
+  setTimeout(() => {
+    const now = document.activeElement;
+    if (now && now !== document.body && now.isConnected) return;
+    const target =
+      document.querySelector<HTMLElement>("[data-auto-banner] button:not(:disabled)") ??
+      document.querySelector<HTMLElement>("[data-auto-banner]") ??
+      document.querySelector<HTMLElement>("[data-conflict-banner] button:not(:disabled)");
+    target?.focus();
+  }, 0);
+}
+
+/** `act`, then focus kept. */
+function andKeepFocus(act: () => Promise<void>): () => void {
+  return () => void act().then(keepFocus, keepFocus);
 }
 
 const BUTTON =
-  "rounded border px-2.5 py-0.5 text-xs font-medium disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent aria-busy:cursor-progress aria-busy:opacity-60";
+  "rounded border px-2.5 py-0.5 text-xs font-medium disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent aria-busy:opacity-60";
 
 /**
  * A button like the working changes' row buttons: disabled while another write runs, saying
@@ -175,7 +367,7 @@ function GateButton({ label, running, mine, title, className, onPress }: { label
       disabled={running !== null && !own}
       aria-busy={own || undefined}
       aria-disabled={own || undefined}
-      title={running !== null ? `Wait for “${running}” to finish` : title}
+      title={busyText(running) ?? title}
       onClick={() => !own && onPress()}
     >
       {label}
@@ -183,54 +375,101 @@ function GateButton({ label, running, mine, title, className, onPress }: { label
   );
 }
 
+/** At most this many files are listed as left; the rest are counted. */
+const MOST_LEFT = 20;
+
 type BannerProps = { repoId: RepoId; status: Status; op: OpKind };
 
 /** The banner's part: the count, `Accept all`, and `Resolve automatically` while no run was made at this stop. */
 export function AutoBanner({ repoId, status }: BannerProps) {
   const files = useAutoResolved(repoId);
-  const lastRun = useRan(repoId);
+  const lastRun = useStore(() => ran.get(repoId) ?? null);
+  const listUnread = useStore(() => unread.has(repoId));
   const running = useWriteInFlight(repoId);
   const conflicted = status.conflicted;
   const key = conflicted.join("\u0000");
 
   // Read when shown and whenever the conflicted files change.
   useEffect(() => {
-    readAutoResolved(repoId);
+    void readAutoResolved(repoId);
   }, [repoId, key]);
-  // Gone with the stop: the next one starts with no run made.
-  useEffect(() => () => setRan(repoId, null), [repoId]);
+  // Read on every change the watcher reports (an edit in another editor, a checkout); the
+  // list goes with the banner (the operation ended, or no conflict is left).
+  useEffect(() => {
+    const stop = onRepoChanged(repoId, () => void readAutoResolved(repoId));
+    return () => {
+      stop();
+      forgetList(repoId);
+    };
+  }, [repoId]);
 
   const shown = files.filter((f) => conflicted.includes(f.path));
   const n = shown.length;
   const total = conflicted.length;
-  const ranHere = lastRun !== null && lastRun.stop === stopNumber(repoId);
+  const ranHere = lastRun !== null && lastRun.stop === stopNumber(repoId) ? lastRun : null;
+  const toAccept = acceptable(shown);
+  const left = ranHere ? ranHere.left.filter((l) => conflicted.includes(l.path)) : [];
   return (
-    <section aria-label="Automatic resolution" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-surface px-3 py-1 text-sm">
-      {n > 0 && (
-        <span className="min-w-0 flex-1">
-          {n} of {total} {total === 1 ? "file" : "files"} {n === 1 ? "was" : "were"} resolved automatically. Look at {n === 1 ? "it" : "them"}, then accept.
-        </span>
+    <section
+      aria-label="Automatic resolution"
+      data-auto-banner=""
+      tabIndex={-1}
+      className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-surface px-3 py-1 text-sm focus:outline-none"
+    >
+      {listUnread ? (
+        <>
+          <span className="min-w-0 flex-1 text-warn">The list of files resolved automatically could not be read.</span>
+          <GateButton
+            label="Read again"
+            running={null}
+            mine=""
+            title="Reads the list of files resolved automatically again"
+            className="border-border hover:bg-bg"
+            onPress={andKeepFocus(() => readAutoResolved(repoId))}
+          />
+        </>
+      ) : (
+        <>
+          {n > 0 && (
+            <span className="min-w-0 flex-1">
+              {n} of {total} {total === 1 ? "file" : "files"} {n === 1 ? "was" : "were"} resolved automatically. Look at {n === 1 ? "it" : "them"}, then accept.
+            </span>
+          )}
+          {n === 0 && ranHere?.resolved === 0 && <span className="min-w-0 flex-1 text-fg-muted">None of the conflicted files could be resolved automatically.</span>}
+          {toAccept.length > 0 && (
+            <GateButton
+              label="Accept all"
+              running={running}
+              mine={ACCEPTING_ALL}
+              title={toAccept.length === 1 ? "Marks the file resolved automatically as resolved; asks first" : `Marks the ${toAccept.length} files resolved automatically as resolved; asks first`}
+              className="border-accent text-accent hover:bg-bg"
+              onPress={andKeepFocus(() => acceptAll(repoId, shown))}
+            />
+          )}
+          {ranHere === null && n === 0 && (
+            <GateButton
+              label="Resolve automatically"
+              running={running}
+              mine={RESOLVING}
+              title="Merges each conflicted file again by function, class and key where it safely can; nothing is accepted until you press Accept"
+              className="border-border hover:bg-bg"
+              onPress={andKeepFocus(() => resolveAutomatically(repoId))}
+            />
+          )}
+        </>
       )}
-      {n === 0 && ranHere && <span className="min-w-0 flex-1 text-fg-muted">None of the conflicted files could be resolved automatically.</span>}
-      {n > 0 && (
-        <GateButton
-          label="Accept all"
-          running={running}
-          mine={ACCEPTING_ALL}
-          title="Marks every file resolved automatically as resolved"
-          className="border-accent text-accent hover:bg-bg"
-          onPress={() => acceptAsking(repoId, shown.map((f) => f.path), ACCEPTING_ALL, "Accept the files resolved automatically?", "Accept all")}
-        />
-      )}
-      {!ranHere && n === 0 && (
-        <GateButton
-          label="Resolve automatically"
-          running={running}
-          mine={RESOLVING}
-          title="Merges each conflicted file again by function, class and key where it safely can; nothing is accepted until you press Accept"
-          className="border-border hover:bg-bg"
-          onPress={() => resolveAutomatically(repoId)}
-        />
+      {left.length > 0 && (
+        <details className="w-full text-xs">
+          <summary className="text-fg-muted">{left.length === 1 ? "Why 1 file was left" : `Why ${left.length} files were left`}</summary>
+          <ul className="mt-0.5 select-text">
+            {left.slice(0, MOST_LEFT).map((l) => (
+              <li key={l.path}>
+                {oneLine(l.path)}: {l.why}
+              </li>
+            ))}
+            {left.length > MOST_LEFT && <li>and {left.length - MOST_LEFT} more</li>}
+          </ul>
+        </details>
       )}
     </section>
   );
@@ -259,15 +498,15 @@ const KIND: Record<KeptKind, string> = {
 /** At most this many things are named; the rest are counted. */
 const MOST_NAMED = 20;
 
-/** "Kept both: function `a` (current branch), function `b` (incoming change)", in the side words of `labels`. */
+/** "Kept both: function “a” (current branch), function “b” (incoming change)", in the side words of `labels`. */
 export function keptLine(kept: readonly Kept_Serialize[], labels: SideLabels): string {
   if (kept.length === 0) return "Kept the changes of both sides.";
   const side = (k: Kept_Serialize) => (k.side === "Both" ? "both sides" : (k.side === "Ours" ? labels.ours : labels.theirs).toLowerCase());
   const thing = (k: Kept_Serialize) => {
     if (k.kind === "File") return KIND.File;
-    const name = `${KIND[k.kind]} \`${oneLine(k.name)}\``;
+    const name = `${KIND[k.kind]} “${oneLine(k.name)}”`;
     if (k.removed) return `removed ${name}`;
-    if (k.renamed_from != null) return `${KIND[k.kind]} \`${oneLine(k.renamed_from)}\` renamed to \`${oneLine(k.name)}\``;
+    if (k.renamed_from != null) return `${KIND[k.kind]} “${oneLine(k.renamed_from)}” renamed to “${oneLine(k.name)}”`;
     return name;
   };
   const both = kept.some((k) => k.side === "Both") || (kept.some((k) => k.side === "Ours") && kept.some((k) => k.side === "Theirs"));
@@ -276,38 +515,49 @@ export function keptLine(kept: readonly Kept_Serialize[], labels: SideLabels): s
   return `${both ? "Kept both" : "Kept"}: ${named.join(", ")}${more}.`;
 }
 
+/** The line about a part to check: both sides changed members of `name` side by side. */
+export function checkLine(name: string): string {
+  return `Both sides changed parts of ${oneLine(name)} that sit side by side. Check that they still fit together.`;
+}
+
 type PanelProps = { repoId: RepoId; path: string; op: OpKind | null };
 
-/** The conflict editor's part for a file resolved automatically: what was kept, `Accept`, `Put the conflict back`. */
+/** The conflict editor's part for a file resolved automatically: what was kept, what to check, `Accept`, `Put the conflict back`. */
 export function AutoPanel({ repoId, path, op }: PanelProps) {
   const files = useAutoResolved(repoId);
   const running = useWriteInFlight(repoId);
   const file = files.find((f) => f.path === path);
   if (!file) return null;
   const labels = conflictLabels(op);
-  const acceptLabel = `Accepting ${path}`;
   return (
     <div role="note" aria-label="Resolved automatically" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-surface px-3 py-1 text-xs">
-      <p className="min-w-0 flex-1">
-        <span className="font-medium">Resolved automatically, not accepted yet.</span> Look at the result, then accept it or put the conflict back.{" "}
-        <span className="select-text text-fg-muted">{keptLine(file.kept, labels)}</span>
-      </p>
+      <div className="min-w-0 flex-1">
+        <p>
+          <span className="font-medium">Resolved automatically, not accepted yet.</span> Look at the result, then accept it or put the conflict back.{" "}
+          <span className="select-text text-fg-muted">{keptLine(file.kept, labels)}</span>
+        </p>
+        {file.check.map((name) => (
+          <p key={name} className="select-text">
+            <span className="font-medium text-warn">Check:</span> {checkLine(name)}
+          </p>
+        ))}
+      </div>
       <span className="flex shrink-0 gap-1.5">
         <GateButton
           label="Accept"
           running={running}
-          mine={acceptLabel}
-          title="Marks this file resolved as it is on disk"
+          mine={`Accepting ${path}`}
+          title="Marks this file resolved as it is on disk, if it still holds what was resolved"
           className="border-accent text-accent hover:bg-raised"
-          onPress={() => acceptAsking(repoId, [path], acceptLabel, `Accept ${oneLine(path)} as it is on disk?`, "Accept")}
+          onPress={andKeepFocus(() => acceptOne(repoId, path))}
         />
         <GateButton
           label="Put the conflict back"
           running={running}
           mine={`Putting the conflict back in ${path}`}
-          title="Gives the file back the content Git wrote, with its conflict markers"
+          title="Gives the file back what it held before it was resolved automatically, with its conflict markers"
           className="border-border hover:bg-raised"
-          onPress={() => putBack(repoId, path)}
+          onPress={andKeepFocus(() => putBack(repoId, path))}
         />
       </span>
     </div>
@@ -317,6 +567,7 @@ export function AutoPanel({ repoId, path, op }: PanelProps) {
 /** Tests only. */
 export function clearAutoRuns(): void {
   ran.clear();
-  for (const l of [...listeners]) l();
+  unread.clear();
+  reads.clear();
+  changed();
 }
-

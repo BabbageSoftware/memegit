@@ -5,11 +5,12 @@
  * `marker_lines_read_as_the_conflict_editor_reads_them` read the same file.
  */
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { hasMarkerLine } from "./blocks";
 
 const samples: { text: string; marker: boolean }[] = JSON.parse(
-  readFileSync(`${process.cwd()}/crates/core/tests/fixtures/auto_resolve/marker_samples.json`, "utf8"),
+  readFileSync(resolve(__dirname, "../../../crates/core/tests/fixtures/auto_resolve/marker_samples.json"), "utf8"),
 );
 
 describe("marker samples shared with the core", () => {

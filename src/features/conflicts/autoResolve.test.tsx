@@ -30,8 +30,11 @@ const A: AutoResolved_Serialize = {
     { kind: "Function", name: "a", side: "Ours", removed: false, renamed_from: null },
     { kind: "Function", name: "b", side: "Theirs", removed: false, renamed_from: null },
   ],
+  check: [],
 };
-const B: AutoResolved_Serialize = { path: "b.json", kept: [{ kind: "Key", name: "x", side: "Both", removed: false, renamed_from: null }] };
+const B: AutoResolved_Serialize = { path: "b.json", kept: [{ kind: "Key", name: "x", side: "Both", removed: false, renamed_from: null }], check: [] };
+/** A file whose sides changed members side by side: accepted only on its own. */
+const C: AutoResolved_Serialize = { path: "c.md", kept: [], check: ["Counter"] };
 
 let stopStatus: (() => void) | null = null;
 async function follow(s: Status) {
@@ -50,6 +53,7 @@ beforeEach(() => {
   commands.conflictAutoResolve.mockResolvedValue({ files: [], resolved: 2 });
   commands.conflictAutoResolved.mockResolvedValue([A, B]);
   commands.conflictMarkResolved.mockResolvedValue(null);
+  commands.conflictAutoAccept.mockImplementation((_id: number, paths: string[]) => Promise.resolve({ accepted: paths, refused: [] }));
   commands.conflictAutoPutBack.mockResolvedValue("Done");
 });
 afterEach(() => {
@@ -99,16 +103,226 @@ test("a run after a stop is not started while another write holds the gate, and 
   await holding;
 });
 
-test("the banner counts the files resolved, and Accept all marks only those resolved", async () => {
-  render(<AutoBanner repoId={REPO} status={status()} op="Merge" />);
+test("the banner counts the files resolved; Accept all asks first, naming them, and accepts them through the core", async () => {
+  render(
+    <>
+      <AutoBanner repoId={REPO} status={status()} op="Merge" />
+      <ConfirmDialog />
+    </>,
+  );
   await settle();
   expect(screen.getByText("2 of 3 files were resolved automatically. Look at them, then accept.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Resolve automatically" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Accept all" }));
+  const all = screen.getByRole("button", { name: "Accept all" });
+  expect(all.getAttribute("title")).toBe("Marks the 2 files resolved automatically as resolved; asks first");
+  fireEvent.click(all);
   await settle();
-  expect(commands.conflictMarkResolved.mock.calls.map((c) => c[1])).toEqual(["a.ts", "b.json"]);
+  expect(screen.getByText("Accept the 2 files resolved automatically?")).toBeTruthy();
+  expect(screen.getByText("Accepted as on disk: a.ts and b.json.")).toBeTruthy();
+  expect(commands.conflictAutoAccept).not.toHaveBeenCalled();
+  passArming();
+  fireEvent.click(screen.getAllByRole("button", { name: "Accept all" }).at(-1)!);
+  await settle();
+  expect(commands.conflictAutoAccept).toHaveBeenCalledExactlyOnceWith(REPO, ["a.ts", "b.json"], expect.any(String));
+  // Never the plain mark-resolved command for a file resolved automatically.
+  expect(commands.conflictMarkResolved).not.toHaveBeenCalled();
   // Read again after the write.
   expect(commands.conflictAutoResolved.mock.calls.length).toBeGreaterThanOrEqual(2);
+});
+
+test("Accept all leaves a file whose sides changed parts side by side, and says so", async () => {
+  commands.conflictAutoResolved.mockResolvedValue([A, C]);
+  render(
+    <>
+      <AutoBanner repoId={REPO} status={status()} op="Merge" />
+      <ConfirmDialog />
+    </>,
+  );
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Accept all" }));
+  await settle();
+  expect(screen.getByText("Accept the file resolved automatically?")).toBeTruthy();
+  expect(
+    screen.getByText("Accepted as on disk: a.ts. Left to accept on its own, since both sides changed parts that sit side by side: c.md."),
+  ).toBeTruthy();
+  passArming();
+  fireEvent.click(screen.getAllByRole("button", { name: "Accept all" }).at(-1)!);
+  await settle();
+  expect(commands.conflictAutoAccept).toHaveBeenCalledExactlyOnceWith(REPO, ["a.ts"], expect.any(String));
+});
+
+test("Accept all names at most five files and counts the rest", async () => {
+  const many = ["f1", "f2", "f3", "f4", "f5", "f6", "f7"].map((p) => ({ ...B, path: p }));
+  commands.conflictAutoResolved.mockResolvedValue(many);
+  render(
+    <>
+      <AutoBanner repoId={REPO} status={status({ conflicted: many.map((f) => f.path) })} op="Merge" />
+      <ConfirmDialog />
+    </>,
+  );
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Accept all" }));
+  await settle();
+  expect(screen.getByText("Accepted as on disk: f1, f2, f3, f4, f5, and 2 more.")).toBeTruthy();
+});
+
+test("after Accept all with a file left, the banner does not say none could be resolved", async () => {
+  await follow(status());
+  render(
+    <>
+      <AutoBanner repoId={REPO} status={status()} op="Merge" />
+      <ConfirmDialog />
+    </>,
+  );
+  await settle();
+  await act(() => resolveAutomatically(REPO));
+  commands.conflictAutoResolved.mockResolvedValue([]);
+  fireEvent.click(screen.getByRole("button", { name: "Accept all" }));
+  await settle();
+  passArming();
+  fireEvent.click(screen.getAllByRole("button", { name: "Accept all" }).at(-1)!);
+  await settle();
+  expect(screen.queryByText("None of the conflicted files could be resolved automatically.")).toBeNull();
+});
+
+test("an accept the core refuses is told, naming the file", async () => {
+  const { Notices } = await import("../oplog/Notice");
+  render(
+    <>
+      <Notices />
+      <AutoPanel repoId={REPO} path="a.ts" op="Merge" />
+    </>,
+  );
+  const { readAutoResolved } = await import("./autoResolve");
+  await act(() => readAutoResolved(REPO));
+  commands.conflictAutoAccept.mockResolvedValueOnce({ accepted: [], refused: ["a.ts"] });
+  fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+  await settle();
+  expect(screen.getByText("a.ts was not accepted. The file changed since it was resolved automatically. Open it and check it.")).toBeTruthy();
+});
+
+test("the list is read again on each change the watcher reports, and goes with the banner", async () => {
+  const { emit } = await import("../../test/bindings");
+  const { unmount } = render(<AutoBanner repoId={REPO} status={status()} op="Merge" />);
+  await settle();
+  const before = commands.conflictAutoResolved.mock.calls.length;
+  commands.conflictAutoResolved.mockResolvedValue([B]);
+  await emit("repoChanged", { id: REPO, scopes: ["Worktree"] });
+  await settle();
+  expect(commands.conflictAutoResolved.mock.calls.length).toBe(before + 1);
+  expect(autoResolvedNow(REPO).map((f) => f.path)).toEqual(["b.json"]);
+  // The operation ended: the banner goes, and the list with it.
+  unmount();
+  expect(autoResolvedNow(REPO)).toEqual([]);
+});
+
+test("an older read that answers last does not replace a newer one", async () => {
+  const { readAutoResolved } = await import("./autoResolve");
+  let first!: (v: unknown) => void;
+  commands.conflictAutoResolved.mockReturnValueOnce(new Promise((r) => (first = r)));
+  commands.conflictAutoResolved.mockResolvedValueOnce([B]);
+  const older = readAutoResolved(REPO);
+  await act(() => readAutoResolved(REPO));
+  await act(async () => {
+    first([A, B]);
+    await older;
+  });
+  expect(autoResolvedNow(REPO).map((f) => f.path)).toEqual(["b.json"]);
+});
+
+test("a failed read is told, clears the list, and the banner offers to read again", async () => {
+  const { Notices } = await import("../oplog/Notice");
+  commands.conflictAutoResolved.mockRejectedValueOnce({ kind: "Io", message: "Could not read the record.", detail: null });
+  render(
+    <>
+      <Notices />
+      <AutoBanner repoId={REPO} status={status()} op="Merge" />
+    </>,
+  );
+  await settle();
+  expect(screen.getByText("Could not read the record.")).toBeTruthy();
+  expect(screen.getByText("The list of files resolved automatically could not be read.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Accept all" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Read again" }));
+  await settle();
+  expect(screen.getByText("2 of 3 files were resolved automatically. Look at them, then accept.")).toBeTruthy();
+});
+
+test("a failed settings read at a stop is told", async () => {
+  const { Notices } = await import("../oplog/Notice");
+  render(<Notices />);
+  commands.settingsGet.mockRejectedValueOnce({ kind: "Io", message: "Could not read the settings.", detail: null });
+  afterStop(REPO);
+  await settle();
+  expect(screen.getByText("Could not read the settings.")).toBeTruthy();
+  expect(commands.conflictAutoResolve).not.toHaveBeenCalled();
+});
+
+test("the files a run left are listed with why, and files that failed are told once", async () => {
+  const { Notices } = await import("../oplog/Notice");
+  commands.conflictAutoResolve.mockResolvedValue({
+    files: [
+      { path: "a.ts", outcome: { Resolved: { kept: [], check: [] } } },
+      { path: "b.json", outcome: { Left: { reason: "Converted" } } },
+      { path: "c.md", outcome: { Failed: { message: "Could not keep the content." } } },
+    ],
+    resolved: 1,
+  });
+  commands.conflictAutoResolved.mockResolvedValue([A]);
+  render(
+    <>
+      <Notices />
+      <AutoBanner repoId={REPO} status={status()} op="Merge" />
+    </>,
+  );
+  await settle();
+  await act(() => resolveAutomatically(REPO));
+  await settle();
+  expect(screen.getByText("Automatic resolution failed for c.md; it is left as Git wrote it.")).toBeTruthy();
+  expect(screen.getByText("Why 2 files were left")).toBeTruthy();
+  expect(screen.getByText("b.json: Git converts this file when it writes it (line endings, encoding or a filter).")).toBeTruthy();
+  expect(screen.getByText("c.md: Something failed; it is left as Git wrote it.")).toBeTruthy();
+});
+
+test("after Accept in the panel the panel goes and focus lands on the banner's button, not the page", async () => {
+  render(
+    <>
+      <AutoBanner repoId={REPO} status={status()} op="Merge" />
+      <AutoPanel repoId={REPO} path="a.ts" op="Merge" />
+    </>,
+  );
+  await settle();
+  const accept = screen.getByRole("button", { name: "Accept" });
+  accept.focus();
+  commands.conflictAutoResolved.mockResolvedValue([B]);
+  fireEvent.click(accept);
+  await settle();
+  await settle();
+  expect(screen.queryByRole("note", { name: "Resolved automatically" })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Accept all" }));
+});
+
+test("a busy title shows the running label on one line", async () => {
+  commands.conflictAutoResolved.mockResolvedValue([]);
+  render(<AutoBanner repoId={REPO} status={status()} op="Merge" />);
+  await settle();
+  let end!: () => void;
+  const holding = gatedWrite(REPO, "Merging a\nb", () => new Promise<void>((r) => (end = r)));
+  await settle();
+  const title = screen.getByRole("button", { name: "Resolve automatically" }).getAttribute("title")!;
+  expect(title).not.toContain("\n");
+  expect(title.startsWith("Wait for “Merging a")).toBe(true);
+  end();
+  await holding;
+});
+
+test("a file with parts to check says so in its panel, with its own mark", async () => {
+  commands.conflictAutoResolved.mockResolvedValue([C]);
+  render(<AutoPanel repoId={REPO} path="c.md" op="Merge" />);
+  const { readAutoResolved } = await import("./autoResolve");
+  await act(() => readAutoResolved(REPO));
+  const note = screen.getByRole("note", { name: "Resolved automatically" });
+  expect(note.textContent).toContain("Check: Both sides changed parts of Counter that sit side by side. Check that they still fit together.");
 });
 
 test("with nothing resolved and no run at this stop, the banner offers Resolve automatically; after a run it says none could be", async () => {
@@ -141,17 +355,17 @@ test("a button whose write cannot run now is disabled and says why, like the ban
 });
 
 test("the kept line names what was kept from which side, in the operation's words", () => {
-  expect(keptLine(A.kept, conflictLabels("Merge"))).toBe("Kept both: function `a` (current branch), function `b` (incoming change).");
-  expect(keptLine(A.kept, conflictLabels("Rebase"))).toBe("Kept both: function `a` (branch being rebased onto), function `b` (your commit).");
+  expect(keptLine(A.kept, conflictLabels("Merge"))).toBe("Kept both: function “a” (current branch), function “b” (incoming change).");
+  expect(keptLine(A.kept, conflictLabels("Rebase"))).toBe("Kept both: function “a” (branch being rebased onto), function “b” (your commit).");
   // A name cannot add lines: it is shown through oneLine.
   const named = keptLine([{ kind: "Key", name: "x\ny", side: "Both", removed: false, renamed_from: null }], conflictLabels("Merge"));
   expect(named).not.toContain("\n");
-  expect(named.startsWith("Kept both: key `x")).toBe(true);
-  expect(keptLine([{ kind: "Method", name: "m", side: "Theirs", removed: true, renamed_from: null }], conflictLabels("Merge"))).toBe("Kept: removed method `m` (incoming change).");
+  expect(named.startsWith("Kept both: key “x")).toBe(true);
+  expect(keptLine([{ kind: "Method", name: "m", side: "Theirs", removed: true, renamed_from: null }], conflictLabels("Merge"))).toBe("Kept: removed method “m” (incoming change).");
   expect(keptLine([], conflictLabels("Merge"))).toBe("Kept the changes of both sides.");
 });
 
-test("the file's panel says what was kept; Accept marks it resolved", async () => {
+test("the file's panel says what was kept; Accept accepts it through the core", async () => {
   render(<AutoPanel repoId={REPO} path="a.ts" op="Merge" />);
   expect(screen.queryByRole("note")).toBeNull();
   await act(async () => {
@@ -160,10 +374,11 @@ test("the file's panel says what was kept; Accept marks it resolved", async () =
   });
   const note = screen.getByRole("note", { name: "Resolved automatically" });
   expect(note.textContent).toContain("Resolved automatically, not accepted yet.");
-  expect(note.textContent).toContain("Kept both: function `a` (current branch), function `b` (incoming change).");
+  expect(note.textContent).toContain("Kept both: function “a” (current branch), function “b” (incoming change).");
   fireEvent.click(screen.getByRole("button", { name: "Accept" }));
   await settle();
-  expect(commands.conflictMarkResolved).toHaveBeenCalledExactlyOnceWith(REPO, "a.ts", expect.any(String));
+  expect(commands.conflictAutoAccept).toHaveBeenCalledExactlyOnceWith(REPO, ["a.ts"], expect.any(String));
+  expect(commands.conflictMarkResolved).not.toHaveBeenCalled();
 });
 
 test("Put the conflict back asks first when the file changed since, then puts it back anyway", async () => {
@@ -220,11 +435,11 @@ test("Accept over unsaved edits asks first, and drops them only when the person 
   fireEvent.click(screen.getByRole("button", { name: "Accept" }));
   await settle();
   expect(screen.getByText("Accept a.ts as it is on disk?")).toBeTruthy();
-  expect(commands.conflictMarkResolved).not.toHaveBeenCalled();
+  expect(commands.conflictAutoAccept).not.toHaveBeenCalled();
   passArming();
   fireEvent.click(screen.getAllByRole("button", { name: "Accept" }).at(-1)!);
   await settle();
-  expect(commands.conflictMarkResolved).toHaveBeenCalledExactlyOnceWith(REPO, "a.ts", expect.any(String));
+  expect(commands.conflictAutoAccept).toHaveBeenCalledExactlyOnceWith(REPO, ["a.ts"], expect.any(String));
   const { getDraft } = await import("./drafts");
   expect(getDraft(REPO, "a.ts")).toBeUndefined();
 });

@@ -57,6 +57,7 @@ import { gatedWrite } from "../layout/gatedWrite";
 import { runningWrite, useWriteInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
+import { busyText } from "../actions/types";
 import { LazyAutoPanel, useAutoResolved } from "./autoState";
 import { dropDraft, getDraft, savedEdits, setDraft, setLiveEdits, setSavedEdits, stopNumber } from "./drafts";
 import { conflictLabels } from "./labels";
@@ -445,7 +446,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
   }
 
   const busy = running !== null;
-  const busyTitle = busy ? `Wait for “${running}” to finish` : undefined;
+  const busyTitle = busyText(running) ?? undefined;
   const button = "rounded border border-border px-2 py-px hover:bg-raised disabled:opacity-50 disabled:hover:bg-transparent";
   const takeButtons = (
     <>
@@ -520,6 +521,10 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
           <>
             <span className="select-text">{phase.reason}</span> It cannot be edited here. {takeHelp} “Mark resolved as it is” stages what the working tree
             holds at this path now (its deletion, if the file is gone).
+          </>
+        ) : auto ? (
+          <>
+            The file holds the automatic resolution, with no conflict markers. {takeHelp}
           </>
         ) : (
           <>

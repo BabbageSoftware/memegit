@@ -21,6 +21,8 @@ const commands = vi.hoisted(() => ({
   graphSearch: vi.fn(),
   diffWorktreeFile: vi.fn(),
   opCancel: vi.fn(),
+  // The conflict banner's line of automatic resolution reads its list: empty.
+  conflictAutoResolved: vi.fn(() => Promise.resolve([])),
   // A menu asks for the forecast of the item with the focus.
   forecast: vi.fn(() => Promise.resolve("Unknown")),
   // The workspace reads the priority branches: none.

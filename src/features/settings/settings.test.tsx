@@ -754,7 +754,7 @@ test("Resolve conflicts automatically shows the saved setting and saves a choice
   const box = screen.getByRole("checkbox", { name: "Resolve conflicts automatically" }) as HTMLInputElement;
   expect(box.checked).toBe(true);
   expect(document.getElementById(box.getAttribute("aria-describedby")!)?.textContent).toBe(
-    "When a merge, rebase, cherry-pick, revert or pull you start here stops with conflicts, each file whose two sides changed different functions, classes or keys is merged again and written. Nothing is accepted until you look at it and press Accept.",
+    "When a merge, rebase, cherry-pick, revert or pull you start here stops with conflicts, each file whose two sides changed different functions, classes or keys is merged again and written, in the languages it knows, where that is safe. Nothing is accepted until you press Accept or Accept all.",
   );
 
   let saved!: () => void;

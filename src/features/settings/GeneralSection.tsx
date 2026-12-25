@@ -245,8 +245,8 @@ export function GeneralSection({ top, fail }: Props) {
         </label>
         <p id={autoHelp} className={HELP}>
           When a merge, rebase, cherry-pick, revert or pull you start here stops with conflicts, each file whose two sides
-          changed different functions, classes or keys is merged again and written. Nothing is accepted until you look at it
-          and press Accept.
+          changed different functions, classes or keys is merged again and written, in the languages it knows, where that
+          is safe. Nothing is accepted until you press Accept or Accept all.
         </p>
       </Row>
     </>

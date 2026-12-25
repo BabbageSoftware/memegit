@@ -13,7 +13,9 @@
  */
 import { lazy, useSyncExternalStore } from "react";
 import type { AutoResolved_Serialize, RepoId } from "../../ipc/bindings";
+import { toCoreError } from "../../ipc/errors";
 import { onConflictStop } from "../layout/gatedWrite";
+import { notifyError } from "../oplog/Notice";
 
 export type AutoFiles = readonly AutoResolved_Serialize[];
 
@@ -51,11 +53,11 @@ export const loadAuto = () => import("./autoResolve");
 export const LazyAutoBanner = lazy(() => loadAuto().then((m) => ({ default: m.AutoBanner })));
 export const LazyAutoPanel = lazy(() => loadAuto().then((m) => ({ default: m.AutoPanel })));
 
-/** An operation the app ran in `repoId` stopped with conflicts. */
+/** An operation the app ran in `repoId` stopped with conflicts. A failed load is told. */
 export function afterStop(repoId: RepoId): void {
   loadAuto().then(
     (m) => m.afterStop(repoId),
-    () => {},
+    (e) => notifyError(toCoreError(e)),
   );
 }
 

@@ -94,7 +94,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
   const [conflict, setConflict] = useState<string | null>(null);
   // The conflicted files resolved automatically and not accepted: their rows say so.
   const auto = useAutoResolved(repoId);
-  const autoPaths = useMemo(() => new Set(auto.map((f) => f.path)), [auto]);
+  const autoPaths = useMemo(() => new Map(auto.map((f) => [f.path, f.check.length > 0])), [auto]);
   const statusNow = useRef<Status | null>(null);
   // Changes after every Continue, Skip or Abort: the conflict editor is per stop.
   const stop = useStopNumber(repoId);
@@ -506,7 +506,12 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
                   {conflict !== path && getDraft(repoId, path) ? (
                     <span className="ml-auto shrink-0 text-xs text-warn">unsaved edits</span>
                   ) : (
-                    autoPaths.has(path) && <span className="ml-auto shrink-0 text-xs text-accent">resolved automatically</span>
+                    autoPaths.has(path) &&
+                    (autoPaths.get(path) ? (
+                      <span className="ml-auto shrink-0 text-xs text-warn">resolved automatically, check it</span>
+                    ) : (
+                      <span className="ml-auto shrink-0 text-xs text-fg-muted">resolved automatically, not accepted</span>
+                    ))
                   )}
                 </button>
               )}
