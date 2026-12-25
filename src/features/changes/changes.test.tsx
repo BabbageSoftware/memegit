@@ -1094,6 +1094,20 @@ test("a pasted text of several lines in the summary, with the description empty,
   await settle();
 });
 
+test("after a pasted text is split, the caret is where the paste ended, not at the end (B126)", async () => {
+  await show();
+  fireEvent.change(summary(), { target: { value: "abcdef" } });
+  summary().focus();
+  (summary() as HTMLInputElement).setSelectionRange(3, 3);
+  expect(paste(summary(), "fix\n\nbody")).toBe(false);
+  expect(summary().value).toBe("abcfix");
+  expect(description().value).toBe("bodydef");
+  expect(document.activeElement).toBe(description());
+  expect((description() as HTMLTextAreaElement).selectionStart).toBe(4);
+  expect((description() as HTMLTextAreaElement).selectionEnd).toBe(4);
+  await settle();
+});
+
 test("a one-line paste into the summary is the browser's own", async () => {
   await show();
   expect(paste(summary(), "fix login")).toBe(true);
