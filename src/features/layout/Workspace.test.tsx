@@ -853,6 +853,33 @@ test("a branch dragged from the list onto the working row opens the drop menu, r
   fireEvent.pointerDown(document.body);
 });
 
+test("a references read during a drag that no longer lists the dragged branch ends the drag: a release on the row opens nothing (B70)", async () => {
+  vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+  vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+  vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+  commands.forecast.mockResolvedValue({ Adds: { parents: [oidOf(1), oidOf(300)], joins: 2 } });
+  render(<Workspace repoId={5} onError={() => {}} />);
+  const line = await screen.findByRole("button", { name: "feat/x" });
+  await frame();
+  const workingRow = screen.getByRole("button", { name: /^Working changes/ });
+  workingRow.getBoundingClientRect = () => new DOMRect(200, 50, 600, ROW_HEIGHT);
+  const onRow = { clientX: 300, clientY: 60 };
+  fireEvent.pointerDown(line, { button: 0, clientX: 10, clientY: 200, pointerId: 1 });
+  fireEvent.pointerMove(line, { clientX: 30, clientY: 200, pointerId: 1, buttons: 1 });
+  fireEvent.pointerMove(line, { ...onRow, pointerId: 1, buttons: 1 });
+  await act(async () => {});
+  expect(document.querySelector("[data-drag-chip]")).not.toBeNull();
+  // A pruning fetch elsewhere: the workspace's references read no longer lists feat/x.
+  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, worktrees: [] });
+  await emit("changed", { id: 5, scopes: ["Refs"] });
+  await act(async () => {});
+  expect(document.querySelector("[data-drag-chip]")).toBeNull();
+  fireEvent.pointerUp(line, { ...onRow, pointerId: 1 });
+  await act(async () => {});
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.pointerDown(document.body);
+});
+
 test("with a diff open the working row under it takes no drop: no forecast, no menu", async () => {
   vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
   vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
