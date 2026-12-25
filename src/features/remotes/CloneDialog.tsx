@@ -36,12 +36,14 @@ type Props = {
  * the authority runs to the first `/`, and its user part ends at the LAST `@` in it (a
  * password may hold `@`). Without `scheme://` (the scp-like `user@host:path`), the user
  * part ends at the last `@` before the first `/`. `info` is null when there is no `@`.
+ * With `query`, the authority after `scheme://` also ends at the first `?` or `#`, as a
+ * URL's does (and as the core's redaction reads it).
  */
-function splitUserInfo(address: string): { head: string; info: string | null; tail: string } {
+function splitUserInfo(address: string, query = false): { head: string; info: string | null; tail: string } {
   const scheme = /^\s*[A-Za-z][A-Za-z0-9+.-]*:\/\//.exec(address);
   const start = scheme ? scheme[0].length : address.length - address.trimStart().length;
-  const slash = address.indexOf("/", start);
-  const end = slash < 0 ? address.length : slash;
+  const stop = address.slice(start).search(scheme && query ? /[/?#]/ : /\//);
+  const end = stop < 0 ? address.length : start + stop;
   const at = address.lastIndexOf("@", end - 1);
   if (at < start) return { head: address, info: null, tail: "" };
   return { head: address.slice(0, start), info: address.slice(start, at), tail: address.slice(at + 1) };
@@ -58,11 +60,17 @@ export function userInfoShape(address: string): "none" | "user" | "password" {
 /**
  * `address` with the password of its user part (everything after the first `:` of
  * `user:password@`) taken out, the user name and the rest kept, so a retry never shows
- * or holds it. A user part that cannot be read with certainty (one holding `?` or `#`,
- * or a `:` in the scp-like form, where Git might read it as the host) is dropped whole.
+ * or holds it. Read first with the authority ending at a `?` or `#` too, so an `@` in a
+ * query is not taken for the user part's end (the host is kept); then as the core reads
+ * it, where a user part that cannot be read with certainty (one holding `?` or `#`, or a
+ * `:` in the scp-like form, where Git might read it as the host) is dropped whole.
  */
 export function withoutPassword(address: string): string {
-  const { head, info, tail } = splitUserInfo(address);
+  return withoutPasswordAt(withoutPasswordAt(address, true), false);
+}
+
+function withoutPasswordAt(address: string, query: boolean): string {
+  const { head, info, tail } = splitUserInfo(address, query);
   if (info === null || !info.includes(":")) return address;
   const scheme = head.includes("://");
   if (!scheme || /[?#]/.test(info)) return head + tail;
