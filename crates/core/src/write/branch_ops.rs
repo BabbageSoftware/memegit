@@ -296,10 +296,12 @@ pub fn match_failed(remote: &str, e: CoreError) -> CoreError {
 }
 
 /// Whether `e`, from [`check_upstream`], is a refusal (the name or remote fails a rule, or
-/// Git said no to the name) rather than a failure to check at all (Git could not be run,
-/// the run was cancelled, a read failed): refusals are `GitFailed`.
+/// Git answered no about the name) rather than a failure to check at all (Git could not be
+/// run, was ended by a signal or exited with a code that is no answer, the run was
+/// cancelled, a read failed): refusals are `GitFailed` and name no log entry, as a failing
+/// Git run's error always does.
 fn is_refusal(e: &CoreError) -> bool {
-    e.kind == ErrorKind::GitFailed
+    e.kind == ErrorKind::GitFailed && e.log_entry.is_none()
 }
 
 /// Refuses making `remote/name` the upstream of local branch `branch` unless `branch` is a
@@ -557,23 +559,35 @@ pub(crate) async fn check_new_branch_name(turn: &WriteTurn<'_>, name: &str) -> R
     check_branch_name(turn, name).await
 }
 
+/// The exit code of `git check-ref-format --branch` for a name it refuses (`fatal:`).
+const REFUSED_NAME: i32 = 128;
+
 /// Refuses `name` unless `git check-ref-format --branch` accepts it unchanged (it
-/// expands `@{-1}` and the like, which are refused) and it does not start with `-`.
+/// expands `@{-1}` and the like, which are refused) and it does not start with `-`. Only
+/// Git's answer about the name (exit code 128, or 1) is a refusal; Git ended by a signal or
+/// with another code fails as the run's own failure.
 pub(crate) async fn check_branch_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
     if name.is_empty() || name.starts_with('-') {
         return Err(invalid_name(name, None));
     }
-    let out = turn
-        .run(GitCmd::new(["check-ref-format", "--branch", name]))
-        .await
-        // Git ran and refused the name; Git not running at all (or a cancel) is said as itself.
-        .map_err(|e| {
-            if e.kind == ErrorKind::GitFailed {
-                invalid_name(name, e.detail)
-            } else {
-                e
-            }
-        })?;
+    let mut cmd = GitCmd::new(["check-ref-format", "--branch", name]);
+    cmd.ok_codes = (0..=255).collect();
+    // Git not running at all (or a cancel) is said as itself.
+    let out = turn.run(cmd).await?;
+    match out.code {
+        0 => {}
+        // Git's answer about the name: it refused it.
+        REFUSED_NAME | 1 => {
+            let detail = turn.runner().redact(&out.stderr);
+            return Err(invalid_name(name, Some(detail)));
+        }
+        // Ended by a signal (-1) or with a code that is no answer about the name: a failure
+        // to check, with its log entry, never a refusal (see `is_refusal`).
+        _ => {
+            let args = ["check-ref-format", "--branch", name].map(String::from);
+            return Err(turn.failure(&out, &args));
+        }
+    }
     let normalized = String::from_utf8_lossy(&out.stdout);
     if normalized.trim_end_matches('\n') != name {
         return Err(invalid_name(name, None));

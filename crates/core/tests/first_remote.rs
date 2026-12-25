@@ -280,6 +280,27 @@ async fn a_check_that_cannot_run_stops_the_match_and_is_reported() {
     assert_eq!(steps(&writer), 0);
 }
 
+/// Git ending by a signal, or with an exit code that is not an answer about the name, while
+/// it checks a branch name: not a refusal. The match stops and says so; nothing is set and
+/// no step is filed.
+#[tokio::test(flavor = "current_thread")]
+async fn a_name_check_that_crashes_stops_the_match_and_is_not_a_refusal() {
+    let (_origin, local) = first_remote();
+    for script in [
+        r#"case "$*" in *"check-ref-format --branch feat") kill -9 $$;; esac"#,
+        r#"case "$*" in *"check-ref-format --branch feat") exit 3;; esac"#,
+    ] {
+        let (writer, _dir) = writer_with_git(&local, script);
+        let err = writer.match_upstreams("origin").await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::GitFailed, "{script}: {err:?}");
+        assert_ne!(err.message, r#""feat" is not a valid branch name."#, "{script}");
+        assert!(err.log_entry.is_some(), "{script}: {err:?}");
+        assert_eq!(upstream(&local, "main"), (None, None), "{script}");
+        assert_eq!(upstream(&local, "feat"), (None, None), "{script}");
+        assert_eq!(steps(&writer), 0, "{script}");
+    }
+}
+
 /// Every branch refused by the checks (here Git refuses every name), or Git listing other
 /// remotes than the look in-process saw: nothing matched, no step filed.
 #[tokio::test(flavor = "current_thread")]
