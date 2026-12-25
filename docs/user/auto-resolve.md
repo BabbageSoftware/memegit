@@ -386,9 +386,11 @@ An accepted file, a file marked resolved in memegit, and a file you took a side 
 copies until the stop ends, so that undoing the accept, the mark or the side taken can offer
 **Put the conflict back** again while the file holds exactly what was written.
 Once a continue, skip or abort you start in memegit has left the stop, every copy of that stop
-is removed; so is it after a commit or any other write in memegit that ends the operation or
+is removed; so is it after a commit or any other action in memegit that ends the operation or
 moves it to another stop.
 A file resolved with the merge tool or outside memegit keeps its copy until then.
 After an operation ended outside memegit, or moved to another stop there, they go the next time
-a run starts, or after the next write in memegit other than staging, taking a side, marking
-resolved or the merge tool.
+a run starts, or after the next continue, skip, abort or other step in memegit (see
+[Undo](undo.md)).
+Some actions do not count, among them staging and unstaging, taking a side, marking resolved
+(Accept included), the merge tool, saving in the conflict editor, and putting a conflict back.

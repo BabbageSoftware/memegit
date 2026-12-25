@@ -19,10 +19,11 @@
 //!
 //! What removes an entry and its saved bytes: putting the conflict back, and a run that
 //! finds the entry of another conflict or changed since. Everything goes with the stop
-//! (`tidy`), once the app writes after it: at the start of each run, after a continue,
-//! skip or abort, and after any other write that is not a staging one, once the
-//! operation ended (in the app or outside it) or moved to another stop. Until then a
-//! record of another stop reads as empty (`load`).
+//! (`tidy`), once the app acts after it: at the start of each run, after a continue,
+//! skip or abort, and after any other step that is not one of the staging kinds, once
+//! the operation ended (in the app or outside it) or moved to another stop. A write that
+//! files no step (a save from the conflict editor, putting a conflict back) does not
+//! tidy. Until then a record of another stop reads as empty (`load`).
 
 use std::path::{Path, PathBuf};
 
