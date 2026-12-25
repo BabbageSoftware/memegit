@@ -224,6 +224,28 @@ fn only_on(
 
 /// The linked worktree whose path is `path`, byte for byte (and UTF-8: a path that is not
 /// is never matched); never the main worktree.
+/// The thread each removal's check before its step read the worktree list on, by the path
+/// it was given: for a test that the read stays off the async runtime (B263).
+static LIST_READS: std::sync::Mutex<Vec<(String, std::thread::ThreadId)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn note_list_read(path: &str) {
+    let mut reads = LIST_READS.lock().unwrap_or_else(|e| e.into_inner());
+    reads.retain(|(p, _)| p != path);
+    reads.push((path.to_string(), std::thread::current().id()));
+}
+
+/// Tests: the thread the last removal of `path` read the worktree list on before its step.
+#[doc(hidden)]
+pub fn removal_list_read_thread(path: &str) -> Option<std::thread::ThreadId> {
+    LIST_READS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(p, _)| p == path)
+        .map(|(_, thread)| *thread)
+}
+
 fn linked_at(gix: &gix::Repository, path: &str) -> Result<Worktree> {
     worktrees::read(gix)
         .into_iter()
@@ -394,7 +416,13 @@ impl RepoWriter {
         // Checked before a step exists, so a step's title and record hold only what the
         // worktree list gives: the path as listed, and the dialog's branch only when it is
         // that worktree's. Checked again in the turn.
-        let listed = linked_at(&self.repo().gix_for_read()?, path)?;
+        // The list is read from disk: on the blocking pool, off the async runtime (B263).
+        let (repo, asked) = (self.repo().clone(), path.to_string());
+        let listed = blocking(move || {
+            note_list_read(&asked);
+            linked_at(&repo.gix_for_read()?, &asked)
+        })
+        .await??;
         if listed.info.branch != confirmed.branch {
             return Err(refused(STALE));
         }

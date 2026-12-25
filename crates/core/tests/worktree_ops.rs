@@ -914,3 +914,20 @@ async fn undo_of_a_removal_says_its_submodules_do_not_come_back() {
         "{plan:?}"
     );
 }
+
+/// B263: the removal's check before its step reads the worktree list off the async
+/// runtime (on the blocking pool), not on the thread that runs the app's tasks.
+#[tokio::test(flavor = "current_thread")]
+async fn the_removal_reads_the_worktree_list_off_the_async_thread() {
+    let t = based();
+    let folder = beside(&t, "wt-off");
+    add_linked(&t, "off", &folder);
+    let w = writer(&t).await;
+    let here = std::thread::current().id();
+    w.worktree_remove(&text(&folder), false, &look(&t, &folder))
+        .await
+        .unwrap();
+    let read_on = worktree_ops::removal_list_read_thread(&text(&folder)).expect("read");
+    assert_ne!(read_on, here, "the list was read on the async thread");
+    assert!(linked(&t).is_empty());
+}
