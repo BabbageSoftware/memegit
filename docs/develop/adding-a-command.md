@@ -176,14 +176,16 @@ pub async fn stage(
 - `repo_changed` is called whether the write succeeded or failed, so the interface reads the real
   state (module comment of `commands/index.rs`).
 
-Not every write takes its operation id this way. The writes that talk to a remote (`fetch_all`,
-`fetch_remote`, `fetch_added_remote`, `pull`, `pull_branch`, `push_branch` and
-`delete_remote_branch` in `commands/remote.rs`, and `push_tag` in `commands/flow.rs`) take a
-required `op_id: String`. They call `state.op_begin(&op_id)` first and pass the operation's
-`cancel_token()` and `op_progress(&app, &op_id)` (which sends `OpProgress` events) to the core
-method, as `fetch_all` does. `write/queue.rs` says such writes "take a token themselves". A few
-writes take no operation id and cannot be cancelled (`set_upstream` and `unset_upstream` in
-`commands/remote.rs`, `undo_drop` in `commands/steps.rs`).
+Not every write takes its operation id this way. The writes that talk to a remote or to GitHub take
+a required operation id: `clone`, `fetch_all`, `fetch_remote`, `fetch_added_remote`, `pull`,
+`pull_branch`, `push_branch` and `delete_remote_branch` in `commands/remote.rs`, `push_tag` in
+`commands/flow.rs`, the pull request create in `commands/pulls.rs`, its checkout and merge in
+`commands/pull_panel.rs`, and the repository create and fork in `commands/github_repos.rs` (the
+calls of `state.op_begin(` in `src-tauri/src/commands/`). They call `state.op_begin` first and pass
+the operation's `cancel_token()` and `op_progress(&app, &op_id)` (which sends `OpProgress` events)
+to the core method, as `fetch_all` does. `write/queue.rs` says such writes "take a token
+themselves". A few writes take no operation id and cannot be cancelled (`set_upstream` and
+`unset_upstream` in `commands/remote.rs`, `undo_drop` in `commands/steps.rs`).
 
 ### 4. The events that make the interface read again
 
@@ -231,16 +233,18 @@ Here `send` is `commands.stage` (or `commands.unstage`).
   `notifyBusy`'s notice ("… is still running. Try again when it has finished.").
 - The label (for example "Staging all files") is what the interface shows while the write runs.
 
-The remote writes go through `repoOp` in `src/features/remotes/ops.ts` instead, which calls
-`gatedWrite` with `track`: `track` registers the operation's progress and its Cancel.
+The fetch, pull and push writes go through `repoOp` in `src/features/remotes/ops.ts` instead,
+which calls `gatedWrite` with `track`: `track` registers the operation's progress and its Cancel.
+The pull request create calls `runWrite` itself (`src/features/pulls/create.ts`); the pull request
+checkout and merge use the dialogs' `write` helper (`PullsSection.tsx`, `MergePullDialog.tsx`).
 
 ### 7. The action: from a button to the call
 
-The interface builds each menu entry, toolbar button, banner button and palette row from one
-`Action` definition (`src/features/actions/types.ts`): "the menus, the toolbar, the conflict banner,
-the tab bar, the running band and the palette all build from these definitions". An `Action` has
-an `id`, a `label`, `disabled` (the reason it cannot run now, or `null`), `danger`, `preview` (the
-`PreviewKey` of the core's write it runs) and `run`.
+The interface builds a write's menu entries, toolbar buttons, banner buttons and palette rows from
+one `Action` definition (`src/features/actions/types.ts`): "the menus, the toolbar, the conflict
+banner, the tab bar, the running band and the palette all build from these definitions". An `Action`
+has an `id`, a `label`, `disabled` (the reason it cannot run now, or `null`), `danger`, `preview`
+(the `PreviewKey` of the core's write it runs) and `run`.
 
 For `stage`, the actions are `stageAllAction` and `unstageAllAction` in
 `src/features/actions/repoActions.ts`. `stageAllAction` has the id `changes.stageAll`, the label
@@ -272,7 +276,10 @@ step redeems in its write turn (`UndoStore::redeem`; see
   `self.step(`, `self.step_cancellable(` or `self.run_step(`;
   `every_public_write_method_is_listed` (`tests/it/preview.rs`) fails when such a `pub async fn`
   is in neither `OPERATIONS` nor `NO_PREVIEW`; `every_kind_has_a_planner_or_a_reason`
-  (`tests/it/steps.rs`) fails on a kind in neither of its two arrays;
+  (`tests/it/steps.rs`) checks that each kind in its first array has a planner and each in its
+  second has none, then compares the count of kinds with a planner with its first array's length:
+  it fails when a kind with a planner is missing from the first array, but a new kind with nothing
+  to undo must be added to the second array by hand, as no test notices it missing;
   `every_kind_is_listed_once_in_declaration_order` (unit test in `steps/engine.rs`) fails when a
   kind is missing from `ALL_KINDS`; `spec.rs`'s unit tests check the titles and `main_keys`.
 - Command layer: no test of its own for `stage`; `bindings_are_current` holds its signature.
@@ -300,13 +307,15 @@ For any new command:
     Git through `history_ops::revision_arg`;
   - a worktree path, a conflicted path, a remote name or a stash entry is acted on only when it is,
     byte for byte, one the core lists inside the same write turn: a remote name one that
-    `git remote` lists, set up in the repository's own settings (`remote_ops::listed_remote`); an
-    existing worktree only by its listed path, never the main worktree, never the one the tab shows
-    (`worktree_ops::linked_at`); a conflicted path one the index lists as conflicted now
+    `git remote` lists, read inside the turn (`remote_ops::listed_remote`), and for a command that
+    changes a remote's settings (rename, change of address, removal) also set up in the
+    repository's own settings and nowhere else (`remote_manage`); an existing worktree only by its
+    listed path, never the main worktree (`worktree_ops::linked_at`), and for its removal never the
+    one the tab shows (`remove_in_turn`); a conflicted path one the index lists as conflicted now
     (`merge_tool_ops`); a stash entry still the listed commit (`stash_ops`). A shape check is not
     enough for these four;
-  - a folder the core writes into is the one the picker returned last in this run
-    (`AppState::check_clone_dest`, `AppState::check_create_folder`);
+  - a folder the core writes into is the one the picker returned last in this run (for a clone, the
+    folder the clone is made inside; `AppState::check_clone_dest`, `AppState::check_create_folder`);
   - the tab's id is looked up with `state.repo` or `state.writer`; an operation id is checked by
     `run_as_op` or `op_begin`.
 - [ ] Names, revisions and addresses go to Git after `--` or `--end-of-options`, and a name starting
@@ -324,16 +333,16 @@ For any new command:
 - [ ] The command in `src-tauri/src/commands/<subject>.rs`, `#[tauri::command]`, with a doc comment.
   A read runs off the main thread: `blocking` in `commands/read.rs`, or `off_thread`
   (`commands/mod.rs`) with the module's own sentence. A local write takes `state.writer(id)` and
-  runs through `run_as_op` with an optional `op_id`; a write that talks to a remote takes a
-  required `op_id`, `state.op_begin`, the operation's cancel token and `op_progress`, as
+  runs through `run_as_op` with an optional `op_id`; a write that talks to a remote or to GitHub
+  takes a required `op_id`, `state.op_begin`, the operation's cancel token and `op_progress`, as
   `fetch_all` does.
 - [ ] A write calls `repo_changed` with the scopes it may have changed, after success and after
   failure.
 - [ ] The command listed in `specta_builder` (`src-tauri/src/lib.rs`); a new event in
   `events::all()`.
 - [ ] `npm run bindings`, and the new `src/ipc/bindings.ts` committed.
-- [ ] The interface calls it as `commands.<name>(…)` and handles the rejection. A write goes
-  through `gatedWrite` (a remote write through `repoOp` in `remotes/ops.ts`). Repository text it
+- [ ] The interface calls it as `commands.<name>(…)` and handles the rejection. A write goes through
+  `gatedWrite` (a fetch, pull or push through `repoOp` in `remotes/ops.ts`). Repository text it
   shows goes through `oneLine` or `visibleText`.
 - [ ] A button or menu entry is an `Action` in `src/features/actions/`, disabled with `busyText`,
   with its `preview` key, placed in the palette and the menus it belongs to, and added to the two
@@ -345,7 +354,7 @@ For any new command:
   `PreviewKey` also goes in `PreviewKey::LISTED` (from which `PreviewKey::ALL` is built; tested by
   `all_is_every_key_once_in_declaration_order`) and gets its template in `PreviewKey::template`.
 - [ ] The documentation: the command in [../reference/commands.md](../reference/commands.md), a new
-  event in `docs/reference/events.md`, and the feature on its page under
+  event in [../reference/events.md](../reference/events.md), and the feature on its page under
   [../user/](../user/index.md).
 
 For a write that is an undo step, also:

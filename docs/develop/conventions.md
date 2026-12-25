@@ -16,7 +16,8 @@ In short:
 - The core has no Tauri dependency and knows nothing of tabs, settings or windows.
 - The command layer holds no Git logic. A command looks the repository up, runs the core's
   function off the main thread, and reports the change. `layers.md` names the one place it runs
-  Git itself: `On GitHub`'s `git init`, through `GitRunner` (`commands/github_repos.rs`).
+  Git itself: `On GitHub`'s `git init`, through `GitRunner` (`init_folder` in `commands/repo.rs`,
+  called by `commands/github_repos.rs`).
 - The interface reaches the system only through the commands in `src/ipc/bindings.ts`. It gets no
   new Tauri capability.
 
@@ -100,12 +101,15 @@ first:
   name or a stash entry from the interface is acted on only when it is, byte for byte, one the core
   lists inside the same write turn ("A path or name is acted on only when it is one the core has
   just listed"); a shape check is not enough for these. A remote name must be one `git remote`
-  lists, set up in the repository's own settings (`remote_ops::listed_remote`, `remote_manage`). An
-  existing worktree is acted on only by its listed path, never the main worktree, never the one the
-  tab shows (`worktree_ops::linked_at`; "Worktree paths"). Other values pass their checks: a
-  repository-relative path `Repo::check_relative`, and `Repo::resolve_inside` before its content is
-  read or written; a commit id `parse_oid`. A folder the core writes into is the one the picker
-  returned ("A folder the core writes into is one a picker returned").
+  lists, read inside the turn (`remote_ops::listed_remote`). A command that changes a remote's
+  settings (rename, change of address, removal) also requires the remote to be set up in the
+  repository's own settings and nowhere else (`remote_manage`). An existing worktree is acted on
+  only by its listed path, never the main worktree (`worktree_ops::linked_at`), and a removal never
+  takes the one the tab shows (`remove_in_turn`; "Worktree paths"). Other values pass their checks:
+  a repository-relative path `Repo::check_relative`, and `Repo::resolve_inside` before its content
+  is read or written; a commit id `parse_oid`. A folder the core writes into is the one the picker
+  returned, or for a clone is made inside it ("A folder the core writes into is one a picker
+  returned").
 - **Nothing secret in the log or in an error.** A password or token is not shown, logged or
   recorded. The GitHub token never goes on a command line, into Git's configuration, into a step
   record or into an event. A secret answer to a credential prompt is registered with the log's
@@ -201,8 +205,8 @@ As the history shows them (`git log --oneline`):
 - `<scope>` is the subject or module touched: `docs(graph)`, `test(core)`, `fix(remotes)`.
   Several scopes are joined with commas: `docs(graph,refs,diff,working)`.
 - The summary says what is now true rather than what was done: "the kept renames are keyed by the
-  trees and bounded". Many subjects in the history also end with a review round or a task id in
-  parentheses; a new commit leaves those out.
+  trees and bounded". Many subjects in the history are a review round (`fix round 2`) or end with
+  task ids in parentheses; a new commit does neither.
 - A body, when there is one, says what changed and why, wrapped short.
 - A branch is merged into `main` with a merge commit whose subject is
   `Merge <branch>: <what the branch did>`.

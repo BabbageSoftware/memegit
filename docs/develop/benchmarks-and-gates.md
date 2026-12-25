@@ -56,20 +56,21 @@ new number, change the constant in the bench program and say why in the commit.
   fixture's objects and adds branches with upstreams. It records which fixture it was made from
   and is made again when that differs.
 - `diff`, `refs`, `runner`, `undo` and `watch` give the Git they start no global or system
-  configuration (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`); `refs`, `runner`, `undo`
-  and `watch` also give it a `HOME` of its own.
+  configuration (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`) and a `HOME` of its own
+  (in `diff`, the `HOME` comes from the one caller of its `git` helper).
 
-**The benches are not isolated as the tests are.** No bench clears the environment: each starts
-Git with your shell's environment plus the variables above, so a `GIT_DIR`, `GIT_WORK_TREE`,
-`GIT_INDEX_FILE`, `GIT_TRACE` or `GIT_SSH_COMMAND` set in the shell reaches it (`diff.rs`,
-`refs.rs`, `watch.rs`, `undo.rs` and `runner.rs` add their variables to the inherited ones;
-`runner.rs` and `undo.rs` start from `std::env::vars()`). `status` runs the shipped status with
-`EnvSource::fixed(std::env::vars().collect())`. `status`, `graph`, `forecast` and the
-`watch_memory` example open the fixture with `Repo::open`, which reads your global Git
-configuration, and `graph` and `forecast` also run plain `git` with no isolation at all
-(`forecast`'s `git` helper, `graph`'s `priority_branches` and the `rev-parse` in
-`make_upstream_fixture`). Run them from a shell with no `GIT_DIR`, `GIT_WORK_TREE`,
-`GIT_INDEX_FILE` or `GIT_TRACE` set, and know that your `~/.gitconfig` is read.
+**The benches are not isolated as the tests are.** No bench builds Git's environment from nothing.
+The benches' own plain `git` calls (in `diff`, `refs`, `watch`, `undo`, `runner`, `graph` and
+`forecast`) inherit your shell's whole environment, with the variables above added where a bench
+sets them. `runner.rs` and `undo.rs` start from `std::env::vars()`, and `status` runs the shipped
+status with `EnvSource::fixed(std::env::vars().collect())`. Git started through the core's runner or
+status read gets the environment the core builds for it
+([../architecture/security.md](../architecture/security.md), "No prompt or editor opens, and the
+environment cannot redirect Git"). `status`, `graph`, `forecast` and the `watch_memory` example open
+the fixture with `Repo::open`, which reads your global Git configuration. `graph` and `forecast`
+also run plain `git` with no isolation at all (`forecast`'s `git` helper, `graph`'s
+`priority_branches` and the `rev-parse` in `make_upstream_fixture`). Run the benches from a shell
+with no Git variables set, and know that your `~/.gitconfig` is read.
 
 ### The memory example
 
@@ -123,7 +124,8 @@ slots".
 `measure-stage.sh` never writes the shared fixture: "The shared fixture is never written." It
 makes the copy with `cp -cR` (a copy-on-write clone) where the volume can, else `cp -R`. Its index
 refresh (`git -C "$copy" update-index -q --refresh`) runs with your shell's environment: a
-`GIT_INDEX_FILE` set there would make it write that file, not the copy's index.
+`GIT_INDEX_FILE` or `GIT_DIR` set there would make it write another index, not the copy's, and it
+reads your `~/.gitconfig`.
 
 `measure-memory.sh`, `measure-scroll.sh` and `measure-stage.sh` take `--self-test`, with no app:
 for `measure-scroll.sh` and `measure-stage.sh` it checks their pass and fail rules on sample files;

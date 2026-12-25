@@ -195,8 +195,8 @@ Some tests are marked `#[ignore]` and do not run in `cargo test --workspace`:
   `tests/it/index_ops.rs`, `read_refs.rs`, `diff.rs`, `refs_timing.rs`); `refs_timing.rs` says to
   run it "on demand with --ignored --nocapture";
 - tests a parent test runs in a child process of its own; their reason names the parent ("run by
-  … in an isolated child", "… in a clean child", "… in a child", or "run only by …"). In the
-  integration tests the parent finds the child's name with `common::test_name`. They are meant to
+  … in an isolated child", "… in a clean child", "… in a child", or "run only by …"). In
+  `tests/it/` the parent finds the child's name with `common::test_name`. They are meant to
   run under their parent, not alone.
 
 ### The feature `test-support`
