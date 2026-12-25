@@ -302,6 +302,21 @@ describe("Remove", () => {
     }
   });
 
+  test("a remote remote.pushDefault names: the dialog says Git removes that setting with it (B178)", async () => {
+    const PUSH_DEFAULT = "Pushes go to this remote by default (remote.pushDefault). Git removes that setting with it.";
+    for (const [over, shown] of [
+      [{ push_default: true }, true],
+      [{ push_default: false }, false],
+      [{}, false],
+    ] as const) {
+      commands.remoteLook.mockResolvedValue(look(over));
+      render(<RemoveRemoteDialog bench={bench} name="upstream" onClose={() => {}} />);
+      await flush();
+      expect(screen.queryByText(PUSH_DEFAULT) !== null).toBe(shown);
+      cleanup();
+    }
+  });
+
   test("the active remote's removal names the next one, or says none is left", async () => {
     commands.remoteLook.mockResolvedValue(look({ active: true, next_active: "origin", tracking: [] }));
     render(<RemoveRemoteDialog bench={bench} name="upstream" onClose={() => {}} />);

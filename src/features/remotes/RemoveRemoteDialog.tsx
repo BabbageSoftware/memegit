@@ -40,6 +40,9 @@ export function trackingLine(names: string[]): string | null {
 /** When it has branches and can be undone: what an undo does not bring back. */
 export const REFLOGS = "An undo puts its branches back, but not their reflogs.";
 
+/** When `remote.pushDefault` names the remote: `git remote remove` removes that setting too. */
+export const PUSH_DEFAULT = "Pushes go to this remote by default (remote.pushDefault). Git removes that setting with it.";
+
 /** The removal's last line when the core says it cannot be undone. */
 export const FINAL = "This cannot be undone.";
 
@@ -94,7 +97,7 @@ export function RemoveRemoteDialog({ bench, name, onClose }: Props) {
 
   const lines =
     look === null ? [] : (
-      [branchesLine(look.branches), trackingLine(look.tracking), activeLine(look), look.undoable && look.branches > 0 ? REFLOGS : null].filter(
+      [branchesLine(look.branches), trackingLine(look.tracking), activeLine(look), look.push_default ? PUSH_DEFAULT : null, look.undoable && look.branches > 0 ? REFLOGS : null].filter(
         (l): l is string => l !== null,
       )
     );
