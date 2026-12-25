@@ -182,17 +182,11 @@ fn run_git_status(
     let group = crate::platform::ChildGroup::adopt_std(&child);
     let stdout = child.stdout.take().map(drain);
     let stderr = child.stderr.take().map(drain);
-    let output = match stdout.map(|rx| rx.recv_timeout(GIT_STATUS_TIMEOUT)) {
-        Some(Ok(bytes)) => bytes,
-        _ => {
+    let output = match waited(stdout.as_ref(), GIT_STATUS_TIMEOUT) {
+        Ok(bytes) => bytes,
+        Err(e) => {
             group.end_std(&mut child, crate::platform::CHILD_TERM_GRACE);
-            return Err(CoreError::new(
-                ErrorKind::GitFailed,
-                format!(
-                    "git status did not finish within {} seconds.",
-                    GIT_STATUS_TIMEOUT.as_secs()
-                ),
-            ));
+            return Err(e);
         }
     };
     let exit = group
@@ -219,6 +213,29 @@ fn run_git_status(
     }
     sort(&mut status);
     Ok(status)
+}
+
+/// What `git status` printed, from [`drain`]'s channel `rx`, waiting up to `timeout`. A
+/// child that does not finish in time and output that could not be read (no pipe, or the
+/// read failed and the channel closed) are told apart.
+fn waited(rx: Option<&mpsc::Receiver<Vec<u8>>>, timeout: Duration) -> Result<Vec<u8>> {
+    let unread = || {
+        CoreError::new(
+            ErrorKind::GitFailed,
+            "Could not read the output of git status.",
+        )
+    };
+    match rx.map(|rx| rx.recv_timeout(timeout)) {
+        Some(Ok(bytes)) => Ok(bytes),
+        Some(Err(mpsc::RecvTimeoutError::Timeout)) => Err(CoreError::new(
+            ErrorKind::GitFailed,
+            format!(
+                "git status did not finish within {} seconds.",
+                timeout.as_secs()
+            ),
+        )),
+        Some(Err(mpsc::RecvTimeoutError::Disconnected)) | None => Err(unread()),
+    }
 }
 
 /// Reads `pipe` to its end on its own thread; the bytes arrive on the returned channel.
@@ -736,6 +753,24 @@ u UU N... 100644 100644 100644 100644 aa bb cc both\0\
         assert_eq!(s.conflicted, ["both"]);
         assert_eq!(s.unstaged[1].path, "dir/");
         assert_eq!(s.unstaged.len(), 2);
+    }
+
+    #[test]
+    fn a_read_failure_and_a_timeout_get_different_sentences() {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        drop(tx);
+        let failed = waited(Some(&rx), Duration::from_secs(10)).unwrap_err();
+        assert_eq!(failed.message, "Could not read the output of git status.");
+        assert_eq!(
+            waited(None, Duration::from_secs(10)).unwrap_err().message,
+            "Could not read the output of git status."
+        );
+        let (_tx, rx) = mpsc::channel::<Vec<u8>>();
+        let late = waited(Some(&rx), Duration::from_millis(10)).unwrap_err();
+        assert_eq!(late.message, "git status did not finish within 0 seconds.");
+        let (tx, rx) = mpsc::channel();
+        tx.send(b"out".to_vec()).unwrap();
+        assert_eq!(waited(Some(&rx), Duration::from_secs(1)).unwrap(), b"out");
     }
 
     #[test]
