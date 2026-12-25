@@ -241,6 +241,16 @@ test("the window losing focus keeps a card with focus in it: it does not leave, 
   expect(screen.queryByRole("status")).toBeNull();
 });
 
+test("each card's Dismiss is described by its own message, so several are told apart (B209)", () => {
+  render(<Toasts />);
+  fail("The push was refused.");
+  fail("The fetch failed.");
+  const described = within(stack())
+    .getAllByRole("button", { name: "Dismiss" })
+    .map((b) => document.getElementById(b.getAttribute("aria-describedby")!)!.textContent);
+  expect(described).toEqual(["The fetch failed.", "The push was refused."]);
+});
+
 test("the startup notices do not leave by themselves; dismissed, they wait in the inbox", async () => {
   commands.shellEnvFallback.mockResolvedValue("shell timed out");
   render(<Toasts />);
