@@ -76,8 +76,11 @@ export function flowSettingsMode(refs: Refs_Serialize | null): boolean {
 type Props = {
   bench: Workbench;
   layout: "dialog" | "section";
-  /** Called once a write has set git flow up, while the form is not gone. */
-  onSaved: () => void;
+  /**
+   * Called once a write has set git flow up, while the form is not gone; `edited` when the
+   * person changed a field while it was being sent.
+   */
+  onSaved: (edited: boolean) => void;
   /** Called on every change the person makes to a field. */
   onEdit?: () => void;
   /** Set by what holds the form when it goes; the form also sets it when it unmounts. */
@@ -107,6 +110,8 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
   // Set once what holds the form is gone: no further write starts, and a refusal is a notice.
   const own = useRef(false);
   const gone = given ?? own;
+  // The person's changes so far, counted: a save says whether one came while it was sent.
+  const editCount = useRef(0);
   useEffect(() => {
     gone.current = false;
     return () => {
@@ -133,6 +138,7 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
     busy !== null || sending || settings.production === "" || settings.development === "" || sameBranch !== null || PREFIXES.some((p) => empty(p.key) !== null);
 
   const set = (key: keyof FlowSettings) => (value: string) => {
+    editCount.current += 1;
     onEdit?.();
     setEdits((f) => ({ ...f, [key]: value }));
   };
@@ -143,6 +149,7 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
     setSending(true);
     setRefusal(null);
     const sent = settings;
+    const editsAtSubmit = editCount.current;
     if (created !== null) {
       // Nothing is created for settings the core would refuse.
       const refused = await commands.flowSetupCheck(bench.repoId, sent).then(
@@ -177,7 +184,7 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
       },
     );
     setSending(false);
-    if (r?.ok && !gone.current) onSaved();
+    if (r?.ok && !gone.current) onSaved(editCount.current !== editsAtSubmit);
   }
 
   const field = "rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent";

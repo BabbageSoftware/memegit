@@ -783,6 +783,26 @@ describe("the Git flow section of the settings", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it("keeps a field changed while the save is in flight, after the read that shows the save", async () => {
+    const save = deferred<null>();
+    commands.flowSetup.mockReturnValue(save.promise);
+    const repo = workbench(1, READY);
+    open(workspace(repo.bench, "memegit"));
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Git flow" }));
+    fireEvent.change(text("Hotfix"), { target: { value: "fix/" } });
+    fireEvent.click(within(section()).getByRole("button", { name: "Save" }));
+    await settle();
+    expect(commands.flowSetup).toHaveBeenCalledOnce();
+    fireEvent.change(text("Feature"), { target: { value: "feat/" } });
+    save.resolve(null);
+    await settle();
+    await settle();
+    await repo.read({ ...READY, flow: { ...FLOW, hotfix: "fix/" } });
+    await settle();
+    expect(values()).toEqual(["main", "develop", "feat/", "release/", "fix/", ""]);
+  });
+
   it("shows the core's refusal under the form, the fields as sent", async () => {
     const refusal = "“-x/” cannot be the prefix of feature branches.";
     commands.flowSetup.mockRejectedValue({ kind: "GitFailed", message: refusal, detail: null, log_entry: null });

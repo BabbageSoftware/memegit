@@ -47,7 +47,8 @@ export function GitFlowSection({ workspace }: { workspace: WorkspaceContext }) {
         key={round}
         bench={bench}
         layout="section"
-        onSaved={() => (saved.current = true)}
+        // A save with a field changed while it was sent does not start the form again: the change stays.
+        onSaved={(edited) => (saved.current = !edited)}
         onEdit={() => (saved.current = false)}
       />
     </div>
