@@ -206,11 +206,57 @@ pub fn load(dir: &Path) -> Settings {
     read(dir).unwrap_or_default()
 }
 
+/// How long ago a leftover temporary file must have been last modified for a launch to
+/// remove it: longer than any save takes, so the file of a save another running copy of
+/// the app has in flight is never taken.
+const LEFTOVER_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Whether `name` is exactly a name `create_temp` makes: `.memegit-`, 12 lowercase hex
+/// digits, `.tmp`.
+fn is_leftover_name(name: &str) -> bool {
+    name.strip_prefix(".memegit-")
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .is_some_and(|hex| {
+            hex.len() == 12 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+/// Removes from `dir` the temporary files saves left when the app was ended between
+/// making one and renaming it: each entry whose name [`is_leftover_name`], that is a
+/// regular file by `symlink_metadata` (a symbolic link is neither followed nor removed),
+/// and that was last modified more than [`LEFTOVER_AGE`] ago. A failure to list the folder,
+/// read an entry or remove it is ignored.
+fn remove_leftovers(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        if !entry.file_name().to_str().is_some_and(is_leftover_name) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let old = meta
+            .modified()
+            .ok()
+            .and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|age| age > LEFTOVER_AGE);
+        if meta.file_type().is_file() && old {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 /// Reads the settings in `dir`. A missing file gives defaults; one that is not settings
 /// (not JSON) is kept as `settings.json.bad` and defaults are used, so a bad file never
 /// stops launch. Any other error (no permission, an I/O error) is returned, and the file
 /// is left as it is: it may hold the person's settings, which a save must not replace.
+/// First removes the old temporary files of saves that never ended ([`remove_leftovers`]).
 pub fn read(dir: &Path) -> std::io::Result<Settings> {
+    remove_leftovers(dir);
     let path = dir.join(FILE);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
@@ -241,8 +287,9 @@ pub fn needs_sync(saved: &Settings, next: &Settings) -> bool {
 }
 
 /// Writes the settings to `dir` atomically: a new, randomly named file in `dir`, created
-/// only if nothing has that name (so a symbolic link is never followed, and two running
-/// copies of the app never write into one file), then renamed over `settings.json`. A
+/// only if nothing has that name (so the new file is never a symbolic link, and two
+/// running copies of the app never write into one file), then renamed over
+/// `settings.json`. `dir` itself is used as it is: a folder that is a link is followed. A
 /// rename replaces the name: when `settings.json` is a symbolic link, the link is replaced
 /// by a plain file and what it pointed to is left as it was. `sync`: the file reaches the
 /// disk (`sync_all`) before the rename. On a failure the new file is removed.
@@ -736,6 +783,89 @@ mod tests {
         assert_eq!(load(dir.path()), s);
         assert_eq!(std::fs::read(&target).unwrap(), br#"{"theme": "Light"}"#);
         assert_eq!(names_in(dir.path()), [FILE]);
+    }
+
+    /// Sets the last-modified time of the file at `path` to `ago` before now.
+    fn modified_ago(path: &Path, ago: std::time::Duration) {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(std::time::SystemTime::now() - ago)
+            .unwrap();
+    }
+
+    #[test]
+    fn reading_removes_old_leftover_temporary_files_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let hours = std::time::Duration::from_secs(2 * 3600);
+        let old = ".memegit-0123456789ab.tmp";
+        let fresh = ".memegit-ba9876543210.tmp";
+        for name in [old, fresh] {
+            std::fs::write(dir.path().join(name), b"{").unwrap();
+        }
+        modified_ago(&dir.path().join(old), hours);
+        // Not the pattern `create_temp` makes: kept however old. (Capital hex digits are
+        // checked by `is_leftover_name`'s own test: this volume may not tell the case apart.)
+        let others = [
+            ".memegit-0123456789gh.tmp",
+            ".memegit-0123456789a.tmp",
+            ".memegit-0123456789abc.tmp",
+            "memegit-0123456789ab.tmp",
+            ".memegit-0123456789ab.tmp.bak",
+            "settings.json.tmp",
+            "notes.txt",
+        ];
+        for name in others {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+            modified_ago(&dir.path().join(name), hours);
+        }
+        // A link with a matching name, to an old file: neither followed nor removed.
+        let target = elsewhere.path().join("target");
+        std::fs::write(&target, b"keep me").unwrap();
+        modified_ago(&target, hours);
+        let link = ".memegit-aaaaaaaaaaaa.tmp";
+        std::os::unix::fs::symlink(&target, dir.path().join(link)).unwrap();
+
+        assert_eq!(read(dir.path()).unwrap(), Settings::default());
+
+        let mut kept: Vec<&str> = [fresh, link].into_iter().chain(others).collect();
+        kept.sort();
+        assert_eq!(names_in(dir.path()), kept);
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep me");
+        assert!(
+            dir.path()
+                .join(link)
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[test]
+    fn a_leftover_name_is_exactly_the_one_create_temp_makes() {
+        assert!(is_leftover_name(".memegit-0123456789ab.tmp"));
+        for name in [
+            ".memegit-0123456789AB.tmp",
+            ".memegit-0123456789gh.tmp",
+            ".memegit-0123456789a.tmp",
+            ".memegit-0123456789abc.tmp",
+            ".memegit-0123456789ab.tmp.bak",
+            "memegit-0123456789ab.tmp",
+            ".memegit-.tmp",
+            "settings.json.tmp",
+        ] {
+            assert!(!is_leftover_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_settings_folder_that_cannot_be_listed_still_reads() {
+        // No folder at all: nothing to list, and the read gives defaults.
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            read(&dir.path().join("missing")).unwrap(),
+            Settings::default()
+        );
     }
 
     #[test]

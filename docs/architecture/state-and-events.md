@@ -104,6 +104,9 @@ repository's priority branches. Every field is listed with its default in
 
 Reading (`settings::read`):
 
+- First, the temporary files of saves that never ended are removed: a regular file (never a link)
+  named exactly `.memegit-<12 lowercase hex digits>.tmp`, last modified more than an hour ago
+  (`remove_leftovers`). A failure to list or remove is ignored.
 - A missing file gives the defaults.
 - A file that is not JSON is kept as `settings.json.bad` and the defaults are used, so a bad file
   never stops launch.
@@ -120,8 +123,9 @@ Reading (`settings::read`):
   uses the defaults and saves nothing. Your settings file is unchanged."
 
 Writing (`settings::save`) is atomic: a new, randomly named file created only if nothing has that
-name (never through a symbolic link, never shared with another running copy), then a rename. With `sync`, the file reaches
-the disk (`sync_all`) before the rename, "so a power loss never leaves an empty file"
+name (so the new file is never a symbolic link, and never shared with another running copy; a
+settings folder that is itself a link is still followed), then a rename. With `sync`, the file
+reaches the disk (`sync_all`) before the rename, "so a power loss never leaves an empty file"
 (`needs_sync`).
 
 When a change is written:

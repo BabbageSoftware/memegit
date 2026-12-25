@@ -12,12 +12,13 @@ its fields, and what is kept elsewhere. How to change a setting is on
   `~/Library/Application Support/com.memegit.app/settings.json`.
 - **Format:** JSON, written pretty-printed (`serde_json::to_vec_pretty`).
 - **How it is written** (`settings::save`): to a new, randomly named file in the same folder
-  (`.memegit-<random>.tmp`, through the core's `create_temp`), created only if nothing has that
-  name, so a symbolic link is never followed and two running copies of the app never write into
-  one file; then renamed over `settings.json`. A failed save removes that file. When
-  `settings.json` is a symbolic link, a read follows it, and a save replaces the link with a plain
-  file and leaves what it pointed to unchanged. The folder is created when missing. Every save reaches the
-  disk (`sync_all`) before the rename, except a save whose only change is the active tab
+  (`.memegit-<12 hex digits>.tmp`, through the core's `create_temp`), created only if nothing has
+  that name, so the new file is never a symbolic link (a link at that name is not followed) and
+  two running copies of the app never write into one file; then renamed over `settings.json`. A
+  failed save removes that file. The folder itself is used as it is: a folder that is a symbolic
+  link is followed. When `settings.json` is a symbolic link, a read follows it, and a save
+  replaces the link with a plain file and leaves what it pointed to unchanged. The folder is
+  created when missing. Every save reaches the disk (`sync_all`) before the rename, except a save whose only change is the active tab
   (`needs_sync`), which is written with the next save or at exit.
 - **When it is written:** a setting changed on the settings screen; a priority list changed,
   by hand, by a branch rename that keeps the branch's place, or by git flow setup; a tab
@@ -28,6 +29,11 @@ its fields, and what is kept elsewhere. How to change a setting is on
   `Your open tabs and recent repositories could not be saved. memegit keeps them for this run
   and tries again the next time a tab opens or closes or a setting changes.`
 - **How it is read** (`settings::read`, once at launch):
+  - First, the temporary files of saves that never ended (the app was ended between making one
+    and renaming it) are removed: each entry of the folder whose name is exactly
+    `.memegit-<12 lowercase hex digits>.tmp`, that is a regular file (a symbolic link is neither
+    followed nor removed), and that was last modified more than an hour ago, so the file of a save
+    another running copy has in flight is never taken. A failure to list or remove is ignored.
   - No file: every default.
   - A file that is not settings (not JSON, or a field of the wrong kind where the table below
     says "whole file"): renamed `settings.json.bad` in the same folder, and every default is
