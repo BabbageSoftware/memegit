@@ -476,7 +476,9 @@ test("the four states of the line and the button", () => {
   cleanup();
   // Not compared (M5): only the line says so; nothing is pushed and the button works.
   renderDialog({ standing: "NotCompared" });
-  expect(screen.getByText("Could not compare the branch with the branch it pushes to.")).toBeTruthy();
+  expect(
+    screen.getByText("Could not compare the branch with the branch it pushes to, so nothing is pushed first. Push the branch yourself if it has new commits."),
+  ).toBeTruthy();
   expect(mainButton().textContent).toBe(text.CREATE);
   expect((mainButton() as HTMLButtonElement).disabled).toBe(false);
   cleanup();
