@@ -1,7 +1,7 @@
 /**
- * The conflict editor in its own chunk (UI-8, late step L4): the working changes do not load
- * its code; opening a conflicted file before that code is in shows the editor once it arrives;
- * a failed load is told once, closes the editor and the next open loads again; once the code
+ * The conflict editor in its own chunk: the working changes do not load its code; opening a
+ * conflicted file before that code is in shows the editor once it arrives; a failed load is
+ * told once, in the editor's own words, closes the editor and the next open loads again; once the code
  * is in (the background load after the first frame) the editor opens at once. Its chunk and
  * the automatic resolution's chunk (`autoState.ts`) do not load each other.
  */
@@ -38,12 +38,15 @@ vi.mock("./autoResolve", async (importOriginal) => {
 
 import { commands, resetBindings } from "../../test/bindings";
 import { ChangesPanel } from "../changes/ChangesPanel";
-import { DIALOG_NOT_LOADED, loadDialogs } from "../layout/lazyDialog";
+import { loadDialogs } from "../layout/lazyDialog";
 import { ConflictBanner } from "./ConflictBanner";
 
 const settle = async () => {
   for (let i = 0; i < 5; i++) await act(async () => new Promise((r) => setTimeout(r, 0)));
 };
+
+/** The editor's own sentence for its code not loading (`ConflictEditor.tsx`). */
+const EDITOR_NOT_LOADED = "The editor could not be loaded.";
 
 const CONFLICTED = { staged: [], unstaged: [], conflicted: ["a.txt"], in_progress: "Merge" };
 
@@ -76,14 +79,14 @@ test("the working changes and the conflict banner do not load the conflict edito
   expect(editor.loads).toBe(0);
 });
 
-test("an editor whose code does not load is told once and closes; the next open loads it, and not the automatic resolution's code", async () => {
+test("an editor whose code does not load is told once, in the editor's words, and closes; the next open loads it, and not the automatic resolution's code", async () => {
   editor.fails = true;
   render(<ChangesPanel repoId={1} />);
   await settle();
   openConflicted();
   await settle();
   expect(editor.loads).toBe(1);
-  expect(shown.filter((e) => e.message === DIALOG_NOT_LOADED)).toHaveLength(1);
+  expect(shown.map((e) => e.message)).toEqual([EDITOR_NOT_LOADED]);
   expect(screen.queryByRole("region", { name: "Resolve a.txt" })).toBeNull();
   expect(commands.fileRead).not.toHaveBeenCalled();
 
@@ -95,7 +98,7 @@ test("an editor whose code does not load is told once and closes; the next open 
   expect(await screen.findByRole("region", { name: "Resolve a.txt" })).toBeTruthy();
   expect(editor.loads).toBe(2);
   expect(commands.fileRead).toHaveBeenCalledWith(1, "a.txt");
-  expect(shown.filter((e) => e.message === DIALOG_NOT_LOADED)).toHaveLength(1);
+  expect(shown.map((e) => e.message)).toEqual([EDITOR_NOT_LOADED]);
   // No file of this repository was resolved automatically: that code stays where it is.
   expect(auto.loads).toBe(autoLoads);
 });

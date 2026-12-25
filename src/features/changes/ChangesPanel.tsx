@@ -65,7 +65,10 @@ import { refreshStatus, subscribeStatus, type FileWrite } from "./statusStore";
 
 // The conflict editor (with its view switch and merge tool button) in its own chunk, loaded in
 // the background after the first frame (`lazyDialog.tsx`); its drafts stay in the launch chunk.
-const ConflictEditor = lazyDialog(() => import("../conflicts/ConflictEditor").then((m) => m.ConflictEditor));
+// A failed load is told in the editor's own words for its code not loading (`ConflictEditor.tsx`).
+const ConflictEditor = lazyDialog(() => import("../conflicts/ConflictEditor").then((m) => m.ConflictEditor), {
+  failed: "The editor could not be loaded.",
+});
 
 type Props = {
   repoId: RepoId;
