@@ -1,3 +1,7 @@
+/**
+ * Tests of the palette's fuzzy matcher (`match.ts`): case folding, word-start and
+ * consecutive bonuses, the best alignment, ties, surrogate pairs and the query limit.
+ */
 import { expect, test } from "vitest";
 import { fuzzyMatch, rankItems } from "./match";
 

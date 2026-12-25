@@ -10,11 +10,21 @@ import { appContext, subscribeContext, workspaceContext, type WorkspaceContext }
 import { notifyError } from "../oplog/Notice";
 import { loadPreviews } from "./previews";
 
+/** Whether the palette is shown now. */
 let open = false;
+/** The workspace the palette acts on: the one shown when it opened, or the one that arrived for the active tab while it was open. Null while closed. */
 let openedOn: WorkspaceContext | null = null;
+/** Stops following context changes; held only while the palette is open. */
 let stopFollowing: (() => void) | null = null;
+/** The renders following `usePaletteOpen`. */
 const listeners = new Set<() => void>();
 
+/**
+ * Opens or closes the palette and tells the listeners. While open it follows the context:
+ * any change of the workspace it acts on closes it, except the active tab's workspace
+ * arriving when none was shown at opening (the tab active then); with no workspace before
+ * and after, a change of the active tab closes it.
+ */
 function set(next: boolean) {
   if (open === next) return;
   open = next;
@@ -45,10 +55,12 @@ export function openPalette(): void {
   set(true);
 }
 
+/** Closes the palette; nothing happens when it is closed. */
 export function closePalette(): void {
   set(false);
 }
 
+/** Whether the palette is open, re-rendering when it opens or closes. */
 export function usePaletteOpen(): boolean {
   return useSyncExternalStore(
     (cb) => {

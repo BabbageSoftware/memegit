@@ -4,14 +4,24 @@
 
 /** Half-open UTF-16 ranges [start, end) of the text, ascending, adjacent ones merged. */
 export type Ranges = ReadonlyArray<readonly [number, number]>;
+/**
+ * One text's match: `score`, higher is better (only comparable between texts matched with
+ * the same query), and `ranges`, the characters matched, for marking.
+ */
 export type Match = { score: number; ranges: Ranges };
+/** The longest query, in code points; the buffers are sized for it. */
 export const MAX_QUERY = 64; // code points; a longer query matches nothing
+/** One ranked item: `item` as given, and its `match`. */
 export type Ranked<T> = { item: T; match: Match };
 
+/** What each matched character adds to the score. */
 const MATCHED = 1;
+/** What a match on a word's first character adds (after a separator, or a lower-to-upper case change). */
 const WORD_START = 6;
+/** What a match right after the previous match adds, beyond having no gap. */
 const CONSECUTIVE = 7;
 // Each unmatched character between the first and last match costs 1.
+/** The table's mark for "no match ends here": far below any score a real match reaches. */
 const NONE = -0x3fffffff;
 
 // Per-text buffers, indexed by code point: the folded code point, its UTF-16 offset, its bonus.
@@ -21,9 +31,13 @@ let bonuses = new Int8Array(256);
 // Best score with query character i matched at text position j, at [i * n + j].
 let table = new Int32Array(MAX_QUERY * 256);
 
+/** The lower-cased code point of each non-ASCII code point met, kept for the session. */
 const foldCache = new Map<number, number>();
+/** The case bits (`UPPER`, `LOWER`) of each non-ASCII code point met, kept for the session. */
 const caseCache = new Map<number, number>();
+/** Case bit: the code point has a different lower-case form. */
 const UPPER = 1;
+/** Case bit: the code point has a different upper-case form. */
 const LOWER = 2;
 
 /** Lower-cases one code point and keeps the first code point of the result (İ folds to i). */
@@ -37,6 +51,7 @@ function fold(cp: number): number {
   return folded;
 }
 
+/** The case bits of one code point, for finding word starts in camelCase. */
 function caseOf(cp: number): number {
   if (cp < 128) return cp >= 65 && cp <= 90 ? UPPER : cp >= 97 && cp <= 122 ? LOWER : 0;
   let c = caseCache.get(cp);
@@ -165,6 +180,11 @@ function ranges(q: Int32Array, n: number, top: number): Ranges {
   return out;
 }
 
+/**
+ * Matches `query` against `text`, ignoring case: null when the query is longer than
+ * `MAX_QUERY` or its characters are not all in the text in order. An empty query matches
+ * with score 0 and no ranges.
+ */
 export function fuzzyMatch(query: string, text: string): Match | null {
   const q = foldQuery(query);
   if (q === null) return null;
