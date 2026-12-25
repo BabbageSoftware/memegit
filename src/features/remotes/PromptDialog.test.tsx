@@ -96,3 +96,48 @@ test("a repeated Enter on a prompt sends nothing; a fresh press sends the answer
   expect(commands.promptAnswer).toHaveBeenCalledExactlyOnceWith(1, "pw");
   expect(field.value).toBe("");
 });
+
+test("an answer the core did not receive brings the prompt back, empty, while the core still waits for it (B28)", async () => {
+  render(<PromptLayer />);
+  await settle();
+  await emit("promptRequested", prompt());
+  const field = screen.getByLabelText("Secret answer") as HTMLInputElement;
+  commands.promptAnswer.mockRejectedValueOnce({ kind: "Internal", message: "The answer could not be delivered.", detail: null });
+  commands.promptCurrent.mockResolvedValue([prompt()]);
+  passArming();
+  await userEvent.type(field, "hunter2{Enter}");
+  await settle();
+  expect(commands.promptAnswer).toHaveBeenCalledExactlyOnceWith(1, "hunter2");
+  expect(shown).toEqual([expect.objectContaining({ message: "The answer could not be delivered." })]);
+  // Shown again, with a new empty field; what was typed is nowhere.
+  const again = screen.getByLabelText("Secret answer") as HTMLInputElement;
+  expect(again.value).toBe("");
+  expect(JSON.stringify(shown)).not.toContain("hunter2");
+  passArming();
+  await userEvent.type(again, "hunter3{Enter}");
+  expect(commands.promptAnswer).toHaveBeenLastCalledWith(1, "hunter3");
+});
+
+test("a failed answer to a prompt the core no longer lists, or withdrew meanwhile, does not bring it back", async () => {
+  render(<PromptLayer />);
+  await settle();
+  await emit("promptRequested", prompt());
+  let fail!: (e: unknown) => void;
+  commands.promptAnswer.mockReturnValueOnce(new Promise((_, rej) => (fail = rej)));
+  passArming();
+  await userEvent.type(screen.getByLabelText("Secret answer"), "pw{Enter}");
+  // Withdrawn while the answer is in flight; the core's list, read before that, still had it.
+  commands.promptCurrent.mockResolvedValue([prompt()]);
+  await emit("promptWithdrawn", { prompt_id: 1 });
+  await act(async () => fail({ kind: "Internal", message: "no", detail: null }));
+  await settle();
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  await emit("promptRequested", prompt({ prompt_id: 2 }));
+  commands.promptAnswer.mockRejectedValueOnce({ kind: "Internal", message: "no", detail: null });
+  commands.promptCurrent.mockResolvedValue([]);
+  passArming();
+  await userEvent.type(screen.getByLabelText("Secret answer"), "pw{Enter}");
+  await settle();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
