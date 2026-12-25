@@ -1,5 +1,12 @@
-//! Reading references, commits and status. Each read runs on a blocking thread with its
-//! own `Repo` handle, so the session lock is held only to look the repository up.
+//! Reading references, commits, diffs, status and the commit graph. A repository read
+//! runs on a blocking thread with its own `Repo` handle, so the session lock is held only
+//! to look the repository up. A graph read takes the tab's graph and reads its store after
+//! every lock of the state is released; `graph_len` answers on the calling thread.
+//!
+//! None of these takes a write turn or files a step. The one file change they make
+//! themselves is `status` removing the app's leftover interactive-rebase folder when no
+//! operation is in progress. Ids and paths from the interface are checked by the core's
+//! reads.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -53,6 +60,7 @@ pub const MAX_MATCHES: usize = 10_000;
 pub struct GraphPage {
     /// The generation of the graph that answered; rows of an older one are stale.
     pub generation: u32,
+    /// The rows from the `start` asked for, in order.
     pub rows: Vec<GraphRow>,
     /// More rows were asked for than one answer holds ([`MAX_PAGE_ROWS`]): `rows` are the
     /// first of them, and the rest are to be asked for from `start + rows.length`. Left
@@ -141,6 +149,7 @@ pub async fn forecast(
     forecast_in(&state, id, kind, rev).await
 }
 
+/// The body of `forecast`, with the fast-forward setting as the app holds it now.
 async fn forecast_in(
     state: &AppState,
     id: RepoId,
@@ -178,6 +187,7 @@ pub async fn rebase_starts(
 }
 
 /// One commit's message, people, parents and changed files. `oid` is a full 40-character id.
+/// The core refuses any other text before reading.
 #[tauri::command]
 pub async fn commit_details(
     state: State<'_, AppState>,
@@ -207,6 +217,7 @@ pub async fn graph_rows(
     graph_rows_in(&state, id, start, end).await
 }
 
+/// The body of `graph_rows`.
 async fn graph_rows_in(
     state: &AppState,
     id: RepoId,
@@ -218,6 +229,7 @@ async fn graph_rows_in(
 }
 
 /// The row of commit `oid` (a full 40-character id) in the current graph, if it is known yet.
+/// Text that is no known id answers with no row; it is not refused.
 #[tauri::command]
 pub async fn graph_index_of(
     state: State<'_, AppState>,
@@ -227,6 +239,7 @@ pub async fn graph_index_of(
     graph_index_of_in(&state, id, oid).await
 }
 
+/// The body of `graph_index_of`.
 async fn graph_index_of_in(
     state: &AppState,
     id: RepoId,
@@ -248,6 +261,7 @@ pub async fn graph_run(
     graph_run_in(&state, id, anchor, to).await
 }
 
+/// The body of `graph_run`.
 async fn graph_run_in(
     state: &AppState,
     id: RepoId,
@@ -268,6 +282,7 @@ pub async fn repo_gone(app: AppHandle, id: RepoId) -> Result<bool, CoreError> {
     repo_gone_in(&app.state::<AppState>(), id)
 }
 
+/// The body of `repo_gone`.
 fn repo_gone_in(state: &AppState, id: RepoId) -> Result<bool, CoreError> {
     state.is_gone(id)
 }
@@ -280,6 +295,7 @@ fn live_graph(state: &AppState, id: RepoId) -> Result<Arc<Graph>, CoreError> {
     state.graph(id)
 }
 
+/// Rows `start..end` of `graph`, at most `MAX_PAGE_ROWS`.
 fn page(graph: &Graph, start: u32, end: u32) -> GraphPage {
     page_within(graph, start, end, MAX_PAGE_ROWS)
 }
@@ -295,6 +311,7 @@ fn page_within(graph: &Graph, start: u32, end: u32, max: u32) -> GraphPage {
     }
 }
 
+/// The rows of `graph` matching `query`, at most `MAX_MATCHES`.
 fn matches(graph: &Graph, query: &str) -> GraphMatches {
     matches_within(graph, query, MAX_MATCHES)
 }
@@ -316,6 +333,7 @@ fn matches_within(graph: &Graph, query: &str, max: usize) -> GraphMatches {
     }
 }
 
+/// The run from `anchor` toward `to` in `graph`, with whether the walk had ended first.
 fn run_of(graph: &Graph, repo: &Repo, anchor: &str, to: &RunTo) -> Result<GraphRun, CoreError> {
     // Read before the run, as `matches` reads before searching: a walk that ends while the
     // run is read is reported as not complete (the interface asks again), never the other
@@ -331,6 +349,7 @@ fn run_of(graph: &Graph, repo: &Repo, anchor: &str, to: &RunTo) -> Result<GraphR
     })
 }
 
+/// Where commit `oid` is in `graph`, and why it has no row when it has none.
 fn index_of(graph: &Graph, oid: &str) -> GraphIndex {
     GraphIndex {
         generation: graph.generation,
@@ -347,10 +366,12 @@ pub async fn graph_len(state: State<'_, AppState>, id: RepoId) -> Result<GraphLe
     graph_len_in(&state, id)
 }
 
+/// The body of `graph_len`.
 fn graph_len_in(state: &AppState, id: RepoId) -> Result<GraphLength, CoreError> {
     Ok(length(&*live_graph(state, id)?))
 }
 
+/// `graph`'s length now, with its generation, scope, limit and e-mail.
 fn length(graph: &Graph) -> GraphLength {
     let len = graph.store.len();
     GraphLength {
@@ -379,6 +400,7 @@ pub async fn graph_set_scope(
     super::repo::off_main(app, move |state| graph_set_scope_in(state, id, scope)).await
 }
 
+/// The body of `graph_set_scope`.
 fn graph_set_scope_in(
     state: &AppState,
     id: RepoId,
@@ -400,6 +422,7 @@ pub async fn graph_search(
     graph_search_in(&state, id, query).await
 }
 
+/// The body of `graph_search`.
 async fn graph_search_in(
     state: &AppState,
     id: RepoId,
@@ -409,7 +432,9 @@ async fn graph_search_in(
     off_thread(READ_STOPPED, move || Ok(matches(&graph, &query))).await
 }
 
-/// One file's diff in commit `oid` against its first parent. `path` is repo-relative.
+/// One file's diff in commit `oid` against its first parent. `path` is repo-relative; the
+/// core checks it by its text (`Repo::check_relative`) and `oid` by its shape before
+/// reading.
 #[tauri::command]
 pub async fn diff_commit_file(
     state: State<'_, AppState>,
@@ -421,7 +446,8 @@ pub async fn diff_commit_file(
     blocking(repo, move |repo| diff::commit_file(&repo, &oid, &path)).await
 }
 
-/// One file's staged (HEAD to index) or unstaged (index to working tree) diff.
+/// One file's staged (HEAD to index) or unstaged (index to working tree) diff. The core
+/// checks `path` by its text (`Repo::check_relative`) before reading.
 #[tauri::command]
 pub async fn diff_worktree_file(
     state: State<'_, AppState>,
@@ -435,7 +461,7 @@ pub async fn diff_worktree_file(
 
 /// Staged, unstaged and conflicted files, and the operation in progress. A repository
 /// that configures a filter driver (Git LFS, say) is read with `git status`, with the
-/// environment `git` children get.
+/// environment `git` children get. Calls for one repository share runs (`StatusRuns`).
 #[tauri::command]
 pub async fn status(
     state: State<'_, AppState>,
@@ -460,6 +486,7 @@ pub type StatusRuns = SharedRuns<Status>;
 /// Runs of a read per repository: one running, and at most one queued behind it that
 /// every caller arriving meanwhile shares. Cheap to clone; clones share the runs.
 pub struct SharedRuns<T> {
+    /// The repositories with a run in progress, each with the run queued behind it.
     queued: Arc<Mutex<Runs<T>>>,
 }
 
@@ -485,14 +512,19 @@ impl<T> Default for SharedRuns<T> {
 
 /// A run waiting for the one before it to end.
 struct Queued<T> {
+    /// Where the queued run stands; its callers wait on `changed` for it to move.
     state: Mutex<QueuedState<T>>,
+    /// Notified when `state` changes.
     changed: Condvar,
 }
 
+/// Where a queued run stands.
 enum QueuedState<T> {
+    /// The run before it is still in progress.
     Waiting,
     /// The run before ended: the caller that queued this run starts it.
     Start,
+    /// The run ended with this result, which every caller that joined it gets.
     Done(Result<T, CoreError>),
 }
 
@@ -578,6 +610,7 @@ fn guarded<T>(read: impl FnOnce() -> Result<T, CoreError>) -> Result<T, CoreErro
     })
 }
 
+/// Locks `mutex`; a lock poisoned by a panic is taken over, not passed on.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }

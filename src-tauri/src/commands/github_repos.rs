@@ -1,4 +1,4 @@
-//! Repositories on GitHub (design, Part 3): the owners a repository can be created for,
+//! Repositories on GitHub: the owners a repository can be created for,
 //! creating one (`On GitHub`, in a new folder) or publishing the open one, forking one,
 //! the repositories related to one, and opening a repository, a branch or a commit on
 //! GitHub.
@@ -6,10 +6,18 @@
 //! Every request to GitHub runs off the main thread and outside every write turn: the
 //! order is always the local checks, then (`On GitHub`) `git init`, then the request, then
 //! the local writes (adding the remote, as the existing step; a publish's push, as the
-//! existing push). The token never leaves the core. What the interface sends is checked
-//! by shape, or compared with what the core reads or holds; the owner and repository of a
-//! remote come only from its address, through the address check. Every failure after
-//! something was made says what exists.
+//! existing push). The token never crosses to the interface: it is lent to the core's
+//! request functions inside `GithubAccount::with_token_noting` (`noted`). What the
+//! interface sends is checked by shape, or compared with what the core reads or holds; the
+//! owner and repository of a remote come only from its address, through the address
+//! check, and every address opened or added is built by the core (`web`). A failure after
+//! something was made says what exists, except on paths where what was made goes unsaid,
+//! among them: a fork GitHub accepted whose answer cannot be read, or whose address
+//! `web::remote_address` refuses, is told as GitHub's refusal (`GitHub did not accept
+//! that.`); a failed look while waiting for the fork (`repos_write::wait_for`) is told as
+//! that failure's sentence; and a create's or fork's request thread that stops
+//! unexpectedly is told as `The command stopped unexpectedly.`, though a folder's
+//! repository, the repository on GitHub or the fork may exist.
 
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -43,7 +51,11 @@ pub struct NewRepo {
     pub publish: Option<Publish>,
     /// One of the owners [`github_owners`] gave.
     pub owner: String,
+    /// The new repository's name: 1 to 100 letters, digits, `.`, `-` and `_`, not `.`,
+    /// `..` or `.git` and not starting with `-` (checked by `repos_write::check_name`).
     pub name: String,
+    /// At most 350 characters, with no control or format character
+    /// (`repos_write::check_description`); empty by default.
     #[serde(default)]
     pub description: String,
     /// Private unless said otherwise.
@@ -51,6 +63,7 @@ pub struct NewRepo {
     pub private: bool,
 }
 
+/// `NewRepo::private` when the interface leaves it out.
 fn private_by_default() -> bool {
     true
 }
@@ -59,7 +72,10 @@ fn private_by_default() -> bool {
 /// the name the form asked for).
 #[derive(Deserialize, specta::Type, Clone, Debug)]
 pub struct Publish {
+    /// The tab of the repository to publish.
     pub id: RepoId,
+    /// The remote to add; refused unless it is a name memegit adds and not taken
+    /// (`repos_write::check_new_remote`).
     pub remote: String,
 }
 
@@ -69,7 +85,9 @@ pub struct Publish {
 pub struct GithubCreated {
     /// The repository `git init` made and opened in a tab (a folder was given).
     pub repo: Option<RepoInfo>,
+    /// The owner the repository was asked for.
     pub owner: String,
+    /// The name the repository was asked for.
     pub name: String,
     /// Whether `owner/name` was created on GitHub.
     pub on_github: bool,
@@ -77,13 +95,17 @@ pub struct GithubCreated {
     pub remote: Option<String>,
     /// Whether the current branch was pushed to it, its upstream set.
     pub pushed: bool,
+    /// The app's sentence saying what exists, when something failed after something was
+    /// made; `None` when nothing did.
     pub notice: Option<String>,
 }
 
 /// The fork made and added.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub struct GithubForked {
+    /// The fork's owner, as GitHub answered it and the core checked its shape.
     pub owner: String,
+    /// The fork's name, as GitHub answered it and the core checked its shape.
     pub name: String,
     /// The remote added for it.
     pub remote: String,
@@ -110,7 +132,7 @@ pub async fn github_owners(app: AppHandle, id: Option<u32>) -> Result<Vec<String
 
 /// Asks for the folder of a repository created `On GitHub` with the native dialog. `None`
 /// when cancelled. The folder returned is the only one [`github_create`] accepts until the
-/// next pick.
+/// next pick; a path that is not valid UTF-8 is refused and not kept.
 #[tauri::command]
 pub async fn github_pick_folder(
     app: AppHandle,
@@ -130,10 +152,21 @@ pub async fn github_pick_folder(
 }
 
 /// Creates the repository `input` describes on GitHub (operation `op_id`, which
-/// `op_cancel` stops before the request or during the push). The error's message is the
-/// sentence to show; once something was made, the outcome carries it instead, except a
-/// publish's push the GitHub sign-in could not answer: an error of the kind `SignInFailed`
-/// whose message says what exists, so the interface can offer `Connect…`.
+/// `op_cancel` stops during `git init`, before the request or during the push). The error's
+/// message is the sentence to show; once something was made, the outcome carries it
+/// instead, except a publish's push the GitHub sign-in could not answer: an error of the
+/// kind `SignInFailed` whose message says what exists, so the interface can offer
+/// `Connect…`.
+///
+/// Refused before anything is made, among other checks: no sign-in or no `repo`
+/// permission, a name or description outside the core's rules, an owner `github_owners`
+/// did not give, a folder that is not the one `github_pick_folder` returned last (or is
+/// missing, or a Git repository already), and not exactly one of `folder` and `publish`.
+/// The request runs outside every write turn and is logged as `Create OWNER/NAME on
+/// GitHub`; the remote is added as an ordinary step, and a publish's upstream and push are
+/// the ordinary steps.
+/// `RepoChanged` is sent for the new tab when a folder was given; a publish's push reports
+/// as a push does.
 #[tauri::command]
 pub async fn github_create(
     app: AppHandle,
@@ -162,6 +195,13 @@ pub async fn github_create(
 /// Forks remote `remote`'s GitHub repository into the account, waits for it (up to 30 s;
 /// operation `op_id`, which `op_cancel` stops) and adds it as remote `name`. The active
 /// remote does not change.
+///
+/// Refused before anything is made, among other checks: no sign-in or no `repo`
+/// permission, a `remote` that is not, byte for byte, a configured remote with a GitHub
+/// address, and a `name` that is not one memegit adds or is taken. The request runs
+/// outside every write turn and is logged as `Fork OWNER/NAME on GitHub`; the remote is
+/// added last, as an ordinary step, so `RepoChanged` is sent only when the fork ended
+/// well.
 #[tauri::command]
 pub async fn github_fork(
     app: AppHandle,
@@ -196,7 +236,9 @@ pub async fn github_related(app: AppHandle, id: RepoId) -> Result<Related> {
 }
 
 /// Opens `what` of repository `id` on GitHub in the browser, the address built by the
-/// core from checked parts.
+/// core from checked parts: a remote's owner and repository only when it is, byte for
+/// byte, a configured remote with a GitHub address; a branch name and a commit id only in
+/// the shapes the core accepts.
 #[tauri::command]
 pub async fn github_open(app: AppHandle, id: RepoId, what: Open) -> Result<()> {
     off_main(app, move |state| open(state, id, &what)).await
@@ -604,6 +646,7 @@ fn problem_error(problem: RepoProblem, owner: &str, name: &str) -> CoreError {
     CoreError::new(kind, repos_write::sentence(problem, owner, name))
 }
 
+/// A refusal with the app's `message`, of kind `Internal`.
 fn refused(message: impl Into<String>) -> CoreError {
     CoreError::new(ErrorKind::Internal, message)
 }
@@ -611,14 +654,20 @@ fn refused(message: impl Into<String>) -> CoreError {
 /// One request's entry in the operation log of repository `id`: its command names only
 /// the owner and repository; its output is empty, the fork's name, or the app's sentence.
 struct Logged<'a> {
+    /// Where the operation log is.
     state: &'a AppState,
+    /// The tab the entry is filed under.
     id: RepoId,
+    /// The entry's command: `Create OWNER/NAME on GitHub` or `Fork OWNER/NAME on GitHub`.
     command: String,
+    /// When the request started, for the entry's duration.
     started: Instant,
+    /// When the request started, in milliseconds since the Unix epoch.
     started_ms: i64,
 }
 
 impl<'a> Logged<'a> {
+    /// Starts timing the request named `command` of tab `id`; nothing is logged yet.
     fn start(state: &'a AppState, id: RepoId, command: String) -> Logged<'a> {
         Logged {
             state,
@@ -631,6 +680,7 @@ impl<'a> Logged<'a> {
         }
     }
 
+    /// Logs the entry with `exit_code` (`Some(0)`: it went well) and `output`.
     fn end(self, exit_code: Option<i32>, output: &str) {
         self.state.log_action(
             self.id,

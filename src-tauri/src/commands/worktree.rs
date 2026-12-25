@@ -1,5 +1,9 @@
 //! Worktrees: the look the removal dialog takes, adding and removing one, opening one in a
 //! tab, and the folder picker of `New worktree…`.
+//!
+//! A worktree path from the interface is acted on only when it is, byte for byte, one the
+//! worktree list gives now: the core checks it for the look and the removal, and
+//! `worktree_open` checks it here.
 
 use std::path::Path;
 
@@ -13,7 +17,8 @@ use crate::events::repo_changed;
 use crate::state::{AppState, RepoId, RepoInfo};
 
 /// What removing the linked worktree at `path` would lose, looked at now: its uncommitted
-/// files and the commits only its branch has. Takes no write turn.
+/// files and the commits only its branch has. Takes no write turn. The core refuses a
+/// `path` that is not, byte for byte, a linked worktree listed now (the main one is not).
 #[tauri::command]
 pub async fn worktree_look(
     state: State<'_, AppState>,
@@ -29,7 +34,9 @@ pub async fn worktree_look(
 }
 
 /// Adds a linked worktree at `folder` with `branch` checked out (made at `start` when
-/// given), as a step; its path, to open in a tab.
+/// given), as a step; its path, to open in a tab. The core refuses a folder that is not a
+/// full path, is inside the repository, or exists and is not empty. Reports the
+/// references as changed, whether it succeeded or not.
 #[tauri::command]
 pub async fn worktree_add(
     app: AppHandle,
@@ -52,7 +59,10 @@ pub async fn worktree_add(
 }
 
 /// Removes the linked worktree at `path`, and its branch when `delete_branch`, as one
-/// step; refused when the worktree changed since `confirmed` was looked at.
+/// step; refused when the worktree changed since `confirmed` was looked at. The core acts
+/// on `path` only when it is, byte for byte, a linked worktree listed now, and deletes
+/// only the branch `confirmed` named. Reports the references as changed, whether it
+/// succeeded or not.
 #[tauri::command]
 pub async fn worktree_remove(
     app: AppHandle,
@@ -75,7 +85,8 @@ pub async fn worktree_remove(
 }
 
 /// Opens the worktree at `path` of tab `id`'s repository in a tab (the tab it is already
-/// open in, if any). Only a path the worktree list gives, byte for byte.
+/// open in, if any). Only a path the worktree list gives, byte for byte; any other is
+/// refused with `That worktree is no longer listed.` Takes no write turn.
 #[tauri::command]
 pub async fn worktree_open(
     app: AppHandle,
@@ -96,7 +107,8 @@ pub async fn worktree_open(
     .await
 }
 
-/// Asks for a new worktree's folder with the native dialog. `None` when cancelled.
+/// Asks for a new worktree's folder with the native dialog. `None` when cancelled; a path that is
+/// not valid UTF-8 is refused. `worktree_add` checks the folder (`worktree_ops::check_folder`).
 #[tauri::command]
 pub async fn worktree_pick_folder(app: AppHandle) -> Result<Option<String>, CoreError> {
     let Some(path) = super::repo::pick_folder(app, "Choose the New Worktree's Folder").await?
