@@ -13,8 +13,10 @@ import { editable, topLayer } from "../layout/layers";
 import { isComposing } from "../palette/shortcut";
 import { requestUndo } from "../steps/store";
 
+/** The parts of a key event the shortcut test reads, so a test can pass a plain object. */
 type Keys = { key: string; metaKey?: boolean; shiftKey?: boolean; ctrlKey?: boolean; altKey?: boolean };
 
+/** Whether the key is Cmd+Z (either case of Z) with no Shift, Ctrl or Option. */
 export function isUndoShortcut(e: Keys): boolean {
   return !!e.metaKey && !e.shiftKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "z";
 }
