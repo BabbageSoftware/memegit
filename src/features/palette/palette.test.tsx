@@ -1332,6 +1332,27 @@ test("the active disabled row shows why at the right, and Enter on it says why",
   expect(optionNamed("Fetch")!.querySelector(".font-mono")!.textContent).toBe("git -c … fetch --all --prune --progress");
 });
 
+test("Enter twice on the same disabled row says why twice: the live region changes each time (B205)", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  act(() => {
+    runWrite(1, "Pushing alpha", () => new Promise<void>((r) => (release = r)));
+  });
+  const region = document.querySelector("[aria-live=polite]")!;
+  key("Enter");
+  expect(live()).toBe("Wait for “Pushing alpha” to finish");
+  const seen: MutationRecord[] = [];
+  const watcher = new MutationObserver((records) => seen.push(...records));
+  watcher.observe(region, { childList: true, characterData: true, subtree: true });
+  key("Enter");
+  await act(async () => {});
+  watcher.disconnect();
+  // The text was taken out and put back.
+  expect(seen.some((r) => r.removedNodes.length > 0 || r.type === "characterData")).toBe(true);
+  expect(live()).toBe("Wait for “Pushing alpha” to finish");
+});
+
 test("the ranking is not run again for arrow keys, the pointer or the count announcement", async () => {
   render(<Harness app={makeApp()} ws={workspace()} />);
   await settle();

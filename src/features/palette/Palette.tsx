@@ -149,7 +149,11 @@ function PaletteDialog() {
   function run(row: Row | undefined) {
     if (!row) return;
     const why = disabledOf(row);
-    if (why !== null) return setLive(why);
+    if (why !== null) {
+      // Emptied first, so the same reason again is a change and is said again.
+      flushSync(() => setLive(""));
+      return setLive(why);
+    }
     switch (row.type) {
       case "action": {
         const entry = row.entry;
