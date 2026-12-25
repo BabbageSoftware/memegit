@@ -80,6 +80,7 @@ pub enum RebaseAction {
 pub struct RebaseLine {
     /// The commit's full id.
     pub id: String,
+    /// What happens to the commit; a `Squash` or `Fixup` needs a kept line below it.
     pub action: RebaseAction,
     /// The new message: on a `Reword` line, and on a line others are squashed into when
     /// the joined message was edited. `None` everywhere else; on a line others are squashed
@@ -103,6 +104,7 @@ impl std::fmt::Debug for RebaseLine {
 /// and the base), and its lines, newest first.
 #[derive(Deserialize, specta::Type, Clone, PartialEq, Eq, Debug)]
 pub struct RebasePlan {
+    /// Where the dialog was opened from; the range is read again from it inside the turn.
     pub from: RebaseFrom,
     /// [`RebaseList::branch`](crate::read::rebase_list::RebaseList::branch) as read.
     pub branch: String,
@@ -110,6 +112,8 @@ pub struct RebasePlan {
     pub tip: String,
     /// [`RebaseList::base`](crate::read::rebase_list::RebaseList::base) as read.
     pub base: Option<String>,
+    /// The dialog's lines, newest first: every commit of the range exactly once, or the
+    /// plan is refused with `CHANGED`.
     pub lines: Vec<RebaseLine>,
 }
 
@@ -133,7 +137,11 @@ const TODO: &str = "todo";
 
 /// The variables the editor commands read.
 const TODO_VAR: &str = "MEMEGIT_REBASE_TODO";
+/// The folder holding one message file per line that gets a new message, named by the
+/// line's commit id; read by `message_editor`.
 const MESSAGES_VAR: &str = "MEMEGIT_REBASE_MESSAGES";
+/// Git's `rebase-merge/done`, whose last line names the command being carried out; read
+/// by `message_editor`.
 const DONE_VAR: &str = "MEMEGIT_REBASE_DONE";
 
 /// Git runs an editor command as `sh -c '<command> "$@"' <command> <file>`.
@@ -246,8 +254,13 @@ impl RepoWriter {
 
 /// The todo list and the messages a run needs, and what it replays onto.
 pub(crate) struct Prepared {
+    /// The commit the range is replayed onto, from the fresh look; `None`: the range starts
+    /// at the root commit (`--root`).
     base: Option<ObjectId>,
+    /// The todo list, oldest first: `pick`, `reword`, `fixup` or `drop` and a full commit
+    /// id per line, nothing from a message.
     todo: String,
+    /// Each new message's exact bytes, by the id of the `reword` line that gets it.
     messages: Vec<(ObjectId, Vec<u8>)>,
 }
 
@@ -734,7 +747,10 @@ fn without_conflict_list(prepared: &[u8]) -> Option<&[u8]> {
 /// a commit that goes were dropped, put back when this is dropped unless the command ran.
 #[derive(Default)]
 pub(crate) struct Finishing {
+    /// The message file written for the stopped line for this run only, removed when the
+    /// command ends.
     message: Option<MessageFile>,
+    /// Git's todo list before the joined `fixup` lines became `drop` lines, when they did.
     todo: Option<TodoBefore>,
     /// The run is steered by the app: its failure is told in the app's words.
     steered: bool,
@@ -745,8 +761,11 @@ pub(crate) struct Finishing {
 
 /// Git's todo list (`path`) as it was (`before`) and as written (`written`).
 struct TodoBefore {
+    /// `rebase-merge/git-rebase-todo`.
     path: PathBuf,
+    /// The list before the app changed it, written back when the command did not run.
     before: String,
+    /// The list as the app wrote it: it is put back only while the file still holds this.
     written: String,
 }
 
@@ -792,7 +811,7 @@ pub const NOT_APPLIED: &str =
 /// Shown when a run the app steers fails and the rebase is still in progress with no
 /// conflicted file (unstaged changes at Continue, an untracked file in the way, a failing
 /// hook, a signing failure). It names those causes and where to see which it was, since
-/// Git's words in the detail are filtered of what may hold a message (B186).
+/// Git's words in the detail are filtered of what may hold a message.
 pub const STOPPED: &str = "Git stopped the rebase: unstaged changes, an untracked file in the way, a hook or signing can stop it. Run git status in the terminal panel to see why. The rebase is still in progress: continue or abort it.";
 /// Shown when Continue at a stop where a hook or signing refused a typed message could
 /// not commit it again.
@@ -808,9 +827,14 @@ pub const FAILED: &str = "Git could not carry out the rebase.";
 /// one with none, or no rebase in progress.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum After {
+    /// A rebase in progress with conflicted files: told as `NOT_APPLIED`.
     Conflicted,
+    /// A rebase in progress with no conflicted file and no refused message: `STOPPED`.
     Stopped,
+    /// A rebase in progress whose stop is a refused message (`Stop::MessageRefused`):
+    /// `MESSAGE_REFUSED`.
     MessageRefused,
+    /// No rebase in progress, or the status could not be read: `FAILED`.
     Ended,
 }
 

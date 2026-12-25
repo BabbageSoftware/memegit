@@ -1,5 +1,12 @@
 //! The environment `git` children start from: the user's login-shell environment,
-//! looked up once in the background, or the inherited one if that fails (§7.2).
+//! looked up once in the background, or the inherited one if that fails. The login
+//! shell's is used so that hooks and tools installed for the shell are found.
+//!
+//! This is only the source: what every child gets on top of it, and what is taken out of
+//! it (among them the variables that redirect Git, those Git sets for its own children,
+//! `LC_ALL`, an inherited prompt socket or token, whatever the command's `env_remove`
+//! names; an inherited `GIT_CONFIG_COUNT` is replaced by a larger count when the command
+//! adds settings), is decided by `child_env` in `runner.rs`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,11 +26,17 @@ const SHELL_SESSION_VARS: [&str; 4] = ["PWD", "OLDPWD", "SHLVL", "_"];
 /// Cheap to clone; every clone sees the same result.
 #[derive(Clone)]
 pub struct EnvSource {
+    /// `None` while the lookup runs; the result once it has finished. A closed channel
+    /// with no result means the lookup thread was lost: the inherited environment is used.
     rx: watch::Receiver<Option<Resolved>>,
 }
 
+/// The finished lookup: the environment children start from, and why it is the inherited
+/// one, when it is.
 #[derive(Clone)]
 struct Resolved {
+    /// The login shell's environment less `SHELL_SESSION_VARS`, the inherited one when
+    /// the lookup failed, or the map given to `EnvSource::fixed`.
     env: Arc<HashMap<String, String>>,
     /// Why the inherited environment is used, if it is.
     fallback: Option<String>,
@@ -68,7 +81,7 @@ impl EnvSource {
         let mut rx = self.rx.clone();
         loop {
             // Closed first, then the value: a lookup that sent its answer and ended between
-            // the two looks is still seen (B133).
+            // the two looks is still seen.
             let closed = rx.has_changed().is_err();
             if let Some(resolved) = rx.borrow_and_update().as_ref() {
                 return resolved.env.clone();
@@ -89,6 +102,9 @@ impl EnvSource {
         self.rx.borrow().as_ref().and_then(|r| r.fallback.clone())
     }
 
+    /// Runs `lookup` on a thread of its own and publishes its result: the environment it
+    /// gave less `SHELL_SESSION_VARS`, or on failure the inherited one with the error's
+    /// message as the reason.
     fn spawn(
         lookup: impl FnOnce() -> crate::Result<HashMap<String, String>> + Send + 'static,
     ) -> EnvSource {

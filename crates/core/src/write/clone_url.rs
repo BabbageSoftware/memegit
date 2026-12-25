@@ -73,9 +73,20 @@ const SCP_NOT_HOSTS: [&str; 7] = ["http", "https", "ssh", "git", "file", "ftp", 
 /// A clone address that passed the gate, as it is handed to Git.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloneUrl {
+    /// The address exactly as Git gets it: scheme in lower case, password removed. It may
+    /// still hold a user name (a token pasted as one included). It is the address in the
+    /// clone's arguments, so Git stores it as `remote.origin.url`, and it is in the clone's
+    /// operation log line and in any of Git's words that quote it. The log and an error's
+    /// text pass through the scrub, which takes the user part out of a word holding `://`
+    /// only: the user of a `user@host:path` address is kept as typed. Two more readers,
+    /// `net_plan`'s target (to choose the sign-in) and the command's `remote_addresses`
+    /// (to choose the SSH key), only compare it and show it nowhere. Credential prompts
+    /// get `CloneUrl::display`, which holds no user name.
     url: String,
     /// Where the path starts in `url` (for `user@host:path`, after the `:`).
     path_start: usize,
+    /// The pasted address held a password, which is not in `url`: Git asks for it through
+    /// the credential prompt.
     password_removed: bool,
 }
 
@@ -115,7 +126,7 @@ impl CloneUrl {
             });
         }
         // `git:repo` is an SSH host alias to Git, but this gate reads `git`, `ssh` and
-        // `file` before `:` as a mistyped URL: say how to write such an alias (B192).
+        // `file` before `:` as a mistyped URL: say how to write such an alias.
         if let Some((head, path)) = input.split_once(':')
             && ["git", "ssh", "file"]
                 .iter()
@@ -168,7 +179,7 @@ impl CloneUrl {
     /// the address's path, without a query or fragment, a trailing `/`, a trailing
     /// `/.git`, or a `.git` ending (`https://host/team/app.git` → `app`, `git@host:app`
     /// → `app`); with no path left, the host without a user name or port
-    /// (`https://host` → `host`, B192). Refused when that is empty, `.`, `..` or `.git`,
+    /// (`https://host` → `host`). Refused when that is empty, `.`, `..` or `.git`,
     /// or contains `/`, `\` or `:`.
     pub fn folder_name(&self) -> Result<String> {
         let path = &self.url[self.path_start..];
@@ -210,7 +221,7 @@ impl CloneUrl {
 /// zero-width and joiner characters, bidirectional marks, embeddings, overrides and
 /// isolates, invisible operators, the byte order mark, interlinear annotation and tag
 /// characters; and the line and paragraph separators (U+2028, U+2029: categories Zl and
-/// Zp), which break a line as a line break does (B195).
+/// Zp), which break a line as a line break does.
 pub(crate) fn is_format_char(c: char) -> bool {
     matches!(c,
         '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{8e2}'

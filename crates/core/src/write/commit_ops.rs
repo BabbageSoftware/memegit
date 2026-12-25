@@ -1,4 +1,9 @@
 //! Making a commit from the index, or amending the last one.
+//!
+//! The message reaches Git on standard input (`git commit -F -`), never as an argument.
+//! The commit and the reading of its id happen in one write turn, so no other write of the
+//! app's comes between them (a `post-commit` hook runs inside the command, and HEAD is
+//! read after it).
 
 use crate::steps::StepKind;
 use crate::steps::spec::{StepArgs, StepSpec};
@@ -102,6 +107,8 @@ fn head_id(repo: &crate::Repo) -> Result<String> {
     Ok(id.to_string())
 }
 
+/// The refusal for a message that is empty, before Git runs or after Git's clean-up left
+/// nothing.
 fn empty_message() -> CoreError {
     CoreError::new(
         ErrorKind::Internal,

@@ -5,7 +5,9 @@
 //! after `--end-of-options`, so none can be read as an option. Nothing here discards
 //! local changes: Git refuses a switch that would overwrite them. Each method holds one
 //! write turn for its checks and its command. A branch checked out in another worktree is
-//! refused, in words, before Git runs: switching to it, or deleting it.
+//! refused, in words, before Git runs: switching to it, or deleting it. The upstream
+//! writes pass the branch after `--`, and use a remote only when it is, byte for byte, one
+//! `git remote` listed in the same turn (`listed_remote`).
 
 use crate::read::refs::upstream_settings;
 use crate::steps::StepKind;
@@ -623,7 +625,7 @@ pub(crate) fn has_ref(repo: &Repo, full_name: &str) -> bool {
 
 /// Whether the reference `full_name` exists, as [`has_ref`], but a repository that cannot
 /// be opened is its open error and a reference that cannot be read is `unreadable`'s:
-/// neither is taken for a missing reference (B182).
+/// neither is taken for a missing reference.
 fn ref_exists(
     repo: &Repo,
     full_name: &str,
@@ -659,6 +661,9 @@ pub(crate) fn local_name_for_remote<'a>(repo: &Repo, name: &'a str) -> &'a str {
     }
 }
 
+/// The refusal of `name` as a branch name: `GitFailed` with no log entry (so
+/// `is_refusal` counts it as a refusal), with Git's redacted answer as `detail` when Git
+/// gave one.
 pub(crate) fn invalid_name(name: &str, detail: Option<String>) -> CoreError {
     CoreError {
         kind: ErrorKind::GitFailed,

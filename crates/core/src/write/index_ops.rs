@@ -4,6 +4,11 @@
 //! Paths are always literal (`GIT_LITERAL_PATHSPECS=1`): a file named `*.txt`, `:(top)x`
 //! or `--force` is that one file. Where the command can read them, paths go through
 //! standard input, NUL-separated, so any number fit.
+//!
+//! Every path from the interface is checked to lie inside the repository
+//! (`Repo::check_relative`) before Git runs. `discard` plans inside its write turn and
+//! deletes nothing when any one path fails its checks; line staging proves its patch, and
+//! checks the index afterwards, putting the entry back when it is not what was proven.
 
 use crate::steps::StepKind;
 use crate::steps::spec::{StepArgs, StepSpec};
@@ -61,7 +66,7 @@ impl RepoWriter {
         self.step(spec, async |turn| {
             // `restore` needs HEAD; `reset` also works on an unborn branch, but refreshes the
             // whole index afterwards, which costs tens of milliseconds in a large repository.
-            // HEAD as the step's record read it moments ago in this turn (B268).
+            // HEAD as the step's record read it moments ago in this turn.
             let unborn = match crate::steps::scope::current().and_then(|s| s.unborn()) {
                 Some(unborn) => unborn,
                 None => matches!(
@@ -278,7 +283,12 @@ async fn keep_or_put_back(
 
 /// A proven patch for one file's lines.
 struct LinePatch {
+    /// The file's path, checked to lie inside the repository. It reaches Git named in the
+    /// patch's headers (on standard input); after `--` for `update-index --force-remove`
+    /// and `add --intent-to-add`; and inside the `--cacheinfo` value (`MODE,ID,PATH`) when
+    /// the entry is put back.
     path: String,
+    /// The patch `git apply --cached` reads on standard input, proven to give `expected`.
     text: String,
     /// The index entry before the patch, to put back if the result is wrong.
     before: Option<IndexEntry>,
@@ -381,7 +391,9 @@ fn line_patch(
 /// One unconflicted index entry.
 #[derive(Clone, Copy)]
 struct IndexEntry {
+    /// The entry's mode bits (`100644`, `100755`, …), as `--cacheinfo` writes them back.
     mode: u32,
+    /// The blob the entry stages.
     id: ObjectId,
     /// Marked `git add --intent-to-add`: tracked, with nothing staged yet.
     intent_to_add: bool,
@@ -434,6 +446,8 @@ fn new_file_mode(repo: &Repo, gix: &gix::Repository, diff: &FileDiff) -> Result<
 /// What `discard` will do, every path already checked.
 #[derive(Debug)]
 struct DiscardPlan {
+    /// Tracked files (and submodules) returned to their index content by `git restore
+    /// --worktree`.
     tracked: Vec<String>,
     /// Untracked files and symbolic links.
     files: Vec<String>,
@@ -441,6 +455,10 @@ struct DiscardPlan {
     folders: Vec<String>,
 }
 
+/// Sorts `paths` into what `discard` does with each, checking every one first: refused
+/// as a whole, with nothing discarded, when one is outside the repository, unreadable, a
+/// tracked file now a folder, a submodule now a file, inside something that is no longer
+/// a folder, a separate repository, or neither tracked nor present.
 fn plan_discard(repo: &Repo, paths: &[String]) -> Result<DiscardPlan> {
     let gix = repo.gix_for_read()?;
     let index = if gix.index_path().exists() {
@@ -529,6 +547,8 @@ fn plan_discard(repo: &Repo, paths: &[String]) -> Result<DiscardPlan> {
 
 /// What the working tree holds at a path, found without following any symbolic link.
 enum OnDisk {
+    /// Nothing at the path, or a folder on the way is missing; no file or symbolic link
+    /// stands in the way.
     Missing,
     /// A folder on the way is a file or a symbolic link (Git never looks beyond one).
     Blocked,
@@ -577,6 +597,7 @@ fn from_stdin(args: &[&str], paths: &[String]) -> GitCmd {
     cmd
 }
 
+/// `cmd` with every pathspec read as a literal path (`LITERAL`).
 fn literal(mut cmd: GitCmd) -> GitCmd {
     cmd.extra_env.push((LITERAL.0.into(), LITERAL.1.into()));
     cmd
