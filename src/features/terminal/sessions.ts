@@ -30,6 +30,13 @@ export type Sink = { write: (bytes: Uint8Array, done: () => void) => void };
 export const ACK_BATCH = 64 * 1024;
 export const ACK_DELAY_MS = 16;
 
+/**
+ * How long a session whose write the core refused (it has ended) waits for its exit
+ * marker before the panel says it has ended: the core sends none when it ends a session
+ * itself (the repository went, the tab was replaced).
+ */
+export const MARKER_WAIT_MS = 1000;
+
 export type Status = "idle" | "starting" | "open" | "exited" | "failed";
 
 type Entry = {
@@ -196,6 +203,10 @@ function flush(repoId: RepoId) {
       if (!taken && now.term === term) {
         now.accepting = false;
         now.pending = [];
+        // No marker after a while: the core ended it with none; the panel says it ended.
+        setTimeout(() => {
+          if (entries.get(repoId)?.term === term) update(repoId, { status: "exited", term: null });
+        }, MARKER_WAIT_MS);
         return;
       }
       flush(repoId);
