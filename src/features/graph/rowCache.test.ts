@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import type { GraphPage, GraphRow } from "../../ipc/bindings";
-import { createRowCache, MAX_IN_FLIGHT, MAX_PAGES, PAGE_SIZE, REQUEST_TIMEOUT_MS, RETRY_MS } from "./rowCache";
+import { createRowCache, MAX_IN_FLIGHT, MAX_LEFT, MAX_PAGES, PAGE_SIZE, REQUEST_TIMEOUT_MS, RETRY_MS } from "./rowCache";
 
 function row(index: number, tag = "a"): GraphRow {
   return {
@@ -441,4 +441,59 @@ test("pages the view has left give their slots to the page in view: it is asked 
   expect(cache.get(20)).toBeDefined();
   expect(ranges(fetch)).toEqual([]);
   expect(pending).toHaveLength(0);
+});
+
+test("at most MAX_LEFT reads for pages left behind give up their slots: with that many out, the page in view waits for a slot (B268)", () => {
+  const { fetch } = manualFetch();
+  const cache = createRowCache(1, fetch);
+  cache.setKnown(100_000);
+  cache.setGeneration(0);
+  cache.ensure(0, 3 * PAGE_SIZE);
+  expect(fetch).toHaveBeenCalledTimes(MAX_IN_FLIGHT);
+  for (let jump = 1; jump <= MAX_LEFT; jump++) {
+    fetch.mockClear();
+    cache.ensure(jump * 50 * PAGE_SIZE + 10, jump * 50 * PAGE_SIZE + 40);
+    expect(ranges(fetch)).toEqual([[jump * 50 * PAGE_SIZE, (jump * 50 + 1) * PAGE_SIZE]]);
+  }
+  // A third jump: MAX_LEFT reads are already out beside the slots.
+  fetch.mockClear();
+  const far = (MAX_LEFT + 1) * 50 * PAGE_SIZE;
+  cache.ensure(far + 10, far + 40);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("a reply frees only its own read's slot: a late reply of a left read that timed out leaves the new read of its page holding its slot (B268)", async () => {
+  vi.useFakeTimers();
+  try {
+    const answers = new Map<number, ((p: GraphPage) => void)[]>();
+    const fetch = vi.fn(
+      (_id: number, start: number) =>
+        new Promise<GraphPage>((resolve) => {
+          const list = answers.get(start) ?? [];
+          list.push(resolve);
+          answers.set(start, list);
+        }),
+    );
+    const answer = (p: number, k = 0) => answers.get(p * PAGE_SIZE)![k](page(Array.from({ length: PAGE_SIZE }, (_, i) => row(p * PAGE_SIZE + i))));
+    const cache = createRowCache(1, fetch);
+    cache.setKnown(100_000);
+    cache.setGeneration(0);
+    cache.ensure(0, 3 * PAGE_SIZE); // pages 0..3, every slot
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS - 2000);
+    cache.ensure(50 * PAGE_SIZE + 10, 50 * PAGE_SIZE + 40); // page 0 left; 50 asked
+    for (const p of [1, 2, 3]) answer(p);
+    await vi.advanceTimersByTimeAsync(0); // 51 and 49 asked: slots 50, 51, 49
+    await vi.advanceTimersByTimeAsync(2000); // page 0's left read times out
+    // A wide view: page 0 asked again (the 4th slot), 4 and 5 take the slots of 50 and 51.
+    fetch.mockClear();
+    cache.ensure(0, 6 * PAGE_SIZE);
+    expect(ranges(fetch).map(([s]) => s / PAGE_SIZE)).toEqual([0, 4, 5]);
+    fetch.mockClear();
+    // The first read of page 0 answers late: it frees no slot, so the look-ahead page waits.
+    answer(0, 0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
