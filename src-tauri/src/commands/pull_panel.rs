@@ -423,8 +423,9 @@ async fn merge_request(
         return Err(refusal(ErrorKind::Internal, "This is a draft."));
     }
     if !methods.contains(&method) {
+        // The kind GitHub's own refusal of it has (below).
         return Err(refusal(
-            ErrorKind::Internal,
+            ErrorKind::Io,
             pull_merge::sentence(MergeProblem::NotAllowed, number),
         ));
     }
@@ -1261,9 +1262,11 @@ mod tests {
             refused(9, MergeMethod::Merge, &oid('a')).message,
             "This is a draft."
         );
+        // B158: one kind for this sentence, before the request as after it.
+        let not_allowed = refused(128, MergeMethod::Squash, &oid('a'));
         assert_eq!(
-            refused(128, MergeMethod::Squash, &oid('a')).message,
-            "GitHub did not allow this merge."
+            (not_allowed.kind, not_allowed.message.as_str()),
+            (ErrorKind::Io, "GitHub did not allow this merge.")
         );
         let moved = refused(128, MergeMethod::Merge, &oid('b'));
         assert_eq!(
