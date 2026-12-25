@@ -487,7 +487,7 @@ fn run(
     shared: &Shared,
     mode: Mode,
     options: &GraphOptions,
-    on_progress: impl Fn(GraphLen),
+    on_progress: impl Fn(GraphLen) + Send,
 ) {
     run_with(repo, shared, mode, options, on_progress, Lanes::default());
 }
@@ -498,14 +498,26 @@ fn run_with(
     shared: &Shared,
     mode: Mode,
     options: &GraphOptions,
-    on_progress: impl Fn(GraphLen),
+    on_progress: impl Fn(GraphLen) + Send,
     lanes: Lanes,
 ) {
-    let mut reporter = Reporter {
-        shared,
-        on_progress,
-        last: None,
-    };
+    let trail = Trail::new(on_progress);
+    // The trailing report's timer, if one starts, ends with the walk's reports.
+    std::thread::scope(|scope| {
+        let mut reporter = Reporter::new(shared, &trail, scope);
+        walk_and_complete(repo, shared, mode, options, lanes, &mut reporter);
+    });
+}
+
+/// The body of [`run_with`]: walks, completes the store, then makes the last report.
+fn walk_and_complete<F: Fn(GraphLen) + Send>(
+    repo: &Repo,
+    shared: &Shared,
+    mode: Mode,
+    options: &GraphOptions,
+    lanes: Lanes,
+    reporter: &mut Reporter<'_, '_, F>,
+) {
     let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
         // A handle of the walk's own, so the pack and index pages the walk reads are
         // unmapped (and leave resident memory) when it ends.
@@ -515,8 +527,8 @@ fn run_with(
         };
         let mut walk = Walk::new(gix, shared, mode, options);
         walk.lanes = lanes;
-        let result = walk.run(&mut reporter);
-        walk.publish(&mut reporter, false);
+        let result = walk.run(reporter);
+        walk.publish(reporter, false);
         let ended = result.is_err();
         let result = match walk.problem.take() {
             Some(problem) if result.is_ok() => Err(problem),
@@ -581,24 +593,137 @@ fn run_with(
     reporter.finish(len);
 }
 
-/// Calls the progress callback at most once per [`REPORT_EVERY`].
-struct Reporter<'a, F> {
-    shared: &'a Shared,
-    on_progress: F,
-    last: Option<Instant>,
+/// The progress callback and its pacing, shared by the walk and the trailing report's
+/// timer: every call of the callback is made under its lock.
+struct Trail<F> {
+    state: std::sync::Mutex<TrailState<F>>,
+    /// Wakes the timer: a report held back, or the reports ended.
+    wake: std::sync::Condvar,
 }
 
-impl<F: Fn(GraphLen)> Reporter<'_, F> {
-    fn progress(&mut self, len: GraphLen) {
-        if self.last.is_none_or(|t| t.elapsed() >= REPORT_EVERY) {
-            self.last = Some(Instant::now());
-            (self.on_progress)(len);
+struct TrailState<F> {
+    on_progress: F,
+    /// When the callback was last called.
+    last: Option<Instant>,
+    /// The newest report held back by the pacing, not delivered yet.
+    held: Option<GraphLen>,
+    /// Set once the walk's reports end (its last report, or the walk stopped): the timer
+    /// delivers nothing more and ends.
+    done: bool,
+}
+
+impl<F: Fn(GraphLen) + Send> Trail<F> {
+    fn new(on_progress: F) -> Self {
+        Trail {
+            state: std::sync::Mutex::new(TrailState {
+                on_progress,
+                last: None,
+                held: None,
+                done: false,
+            }),
+            wake: std::sync::Condvar::new(),
         }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, TrailState<F>> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The trailing report's timer: delivers a report held back once [`REPORT_EVERY`] has
+    /// passed since the last call, when no other came first; never while the store is
+    /// dropped. Wakes only for a report held back.
+    fn run_timer(&self, shared: &Shared) {
+        let mut state = self.lock();
+        loop {
+            if state.done {
+                return;
+            }
+            let Some(len) = state.held else {
+                state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
+                continue;
+            };
+            let due = state.last.map_or_else(Instant::now, |t| t + REPORT_EVERY);
+            let now = Instant::now();
+            if now < due {
+                state = self
+                    .wake
+                    .wait_timeout(state, due - now)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+                continue;
+            }
+            state.held = None;
+            if !shared.stop.load(Ordering::Relaxed) {
+                state.last = Some(now);
+                (state.on_progress)(len);
+            }
+        }
+    }
+}
+
+/// Calls the progress callback at most once per [`REPORT_EVERY`]; a report held back is
+/// delivered when the interval has passed and no other came (a quiet stretch of the walk
+/// never shows a stale count), by a timer thread started at the first report held back.
+struct Reporter<'scope, 'env, F> {
+    shared: &'env Shared,
+    trail: &'env Trail<F>,
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    /// Whether the timer has been started (or could not be).
+    timer: bool,
+}
+
+impl<'scope, 'env, F: Fn(GraphLen) + Send> Reporter<'scope, 'env, F> {
+    fn new(
+        shared: &'env Shared,
+        trail: &'env Trail<F>,
+        scope: &'scope std::thread::Scope<'scope, 'env>,
+    ) -> Self {
+        Reporter {
+            shared,
+            trail,
+            scope,
+            timer: false,
+        }
+    }
+
+    fn progress(&mut self, len: GraphLen) {
+        let mut state = self.trail.lock();
+        if state.done {
+            return;
+        }
+        if state.last.is_none_or(|t| t.elapsed() >= REPORT_EVERY) {
+            state.last = Some(Instant::now());
+            state.held = None;
+            (state.on_progress)(len);
+            return;
+        }
+        state.held = Some(len);
+        drop(state);
+        if !self.timer {
+            self.timer = true;
+            let (trail, shared) = (self.trail, self.shared);
+            // Without a timer a report held back waits for the next one, as before.
+            let _ = std::thread::Builder::new()
+                .name("memegit-graph-report".into())
+                .spawn_scoped(self.scope, move || trail.run_timer(shared));
+        }
+        self.trail.wake.notify_all();
+    }
+
+    /// Ends the reports held back: the timer delivers nothing more.
+    fn end_trailing(&self) -> Option<Instant> {
+        let mut state = self.trail.lock();
+        state.done = true;
+        state.held = None;
+        let last = state.last;
+        drop(state);
+        self.trail.wake.notify_all();
+        last
     }
 
     /// The final report: waits out the rest of the interval rather than skipping it.
     fn finish(&mut self, len: GraphLen) {
-        if let Some(last) = self.last {
+        if let Some(last) = self.end_trailing() {
             let due = last + REPORT_EVERY;
             while Instant::now() < due {
                 if self.shared.stop.load(Ordering::Relaxed) {
@@ -608,8 +733,20 @@ impl<F: Fn(GraphLen)> Reporter<'_, F> {
             }
         }
         if !self.shared.stop.load(Ordering::Relaxed) {
-            (self.on_progress)(len);
+            (self.trail.lock().on_progress)(len);
         }
+    }
+}
+
+impl<F> Drop for Reporter<'_, '_, F> {
+    /// A walk that stopped before its last report: the timer ends.
+    fn drop(&mut self) {
+        self.trail
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .done = true;
+        self.trail.wake.notify_all();
     }
 }
 
@@ -746,7 +883,10 @@ impl<'a> Walk<'a> {
         self.shared.stop.load(Ordering::Relaxed)
     }
 
-    fn run<F: Fn(GraphLen)>(&mut self, reporter: &mut Reporter<'_, F>) -> crate::Result<()> {
+    fn run<F: Fn(GraphLen) + Send>(
+        &mut self,
+        reporter: &mut Reporter<'_, '_, F>,
+    ) -> crate::Result<()> {
         let tips = self.tips();
         for tip in tips {
             if self.stopped() {
@@ -965,7 +1105,11 @@ impl<'a> Walk<'a> {
 
     /// Shares the placed rows with readers. While the walk goes on, the last row placed is
     /// held back: its lines depend on the row after it.
-    fn publish<F: Fn(GraphLen)>(&mut self, reporter: &mut Reporter<'_, F>, report: bool) {
+    fn publish<F: Fn(GraphLen) + Send>(
+        &mut self,
+        reporter: &mut Reporter<'_, '_, F>,
+        report: bool,
+    ) {
         let len = self.share_rows();
         if report && len.known > 0 && !self.stopped() {
             reporter.progress(len);
@@ -1626,6 +1770,41 @@ mod tests {
         let error = store.error().expect("the lane limit is reported");
         assert!(error.message.contains("side by side"), "{}", error.message);
         assert_eq!(store.index_of(&store.rows(1, 2)[0].oid), Some(1));
+    }
+
+    /// A report held back by the pacing is delivered once the interval has passed, when
+    /// the walk goes quiet; the last report still comes last.
+    #[test]
+    fn a_report_held_back_is_delivered_after_a_quiet_stretch() {
+        let shared = Shared {
+            data: RwLock::new(Data::default()),
+            stop: AtomicBool::new(false),
+        };
+        let seen = std::sync::Mutex::new(Vec::<u32>::new());
+        let len = |known| GraphLen {
+            known,
+            complete: false,
+            truncated: false,
+        };
+        let trail = Trail::new(|l: GraphLen| seen.lock().unwrap().push(l.known));
+        std::thread::scope(|scope| {
+            let mut reporter = Reporter::new(&shared, &trail, scope);
+            reporter.progress(len(1));
+            reporter.progress(len(2));
+            reporter.progress(len(3));
+            // A quiet stretch: no report for three intervals.
+            std::thread::sleep(REPORT_EVERY * 3);
+            assert_eq!(*seen.lock().unwrap(), [1, 3], "the held report never came");
+            // Past the interval: delivered at once; then one held, replaced by the last.
+            reporter.progress(len(4));
+            reporter.progress(len(5));
+            reporter.finish(GraphLen {
+                known: 6,
+                complete: true,
+                truncated: false,
+            });
+        });
+        assert_eq!(*seen.lock().unwrap(), [1, 3, 4, 6]);
     }
 
     #[test]
