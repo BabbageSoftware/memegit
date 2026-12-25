@@ -71,3 +71,7 @@ harness = false
 [[bench]]
 name = "forecast"
 harness = false
+
+[[bench]]
+name = "auto_resolve"
+harness = false
