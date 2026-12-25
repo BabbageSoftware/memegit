@@ -76,6 +76,53 @@ fn members_added_on_both_sides_with_the_same_value_leave_the_file() {
     assert!(matches!(v, Verdict::Resolved { .. }), "{v:?}");
 }
 
+/// One parent, ours adding `ours`, theirs adding `theirs` after `first`, in `path`'s
+/// language: (path, base, ours, theirs).
+fn one_member_each(path: &str, head: &str, first: &str, ours: &str, theirs: &str, tail: &str) -> [String; 4] {
+    [
+        path.to_owned(),
+        format!("{head}{first}{tail}"),
+        format!("{head}{first}{ours}{tail}"),
+        format!("{head}{first}{theirs}{tail}"),
+    ]
+}
+
+const PY_ENUM: &str = "from enum import Enum\n\n\nclass Color(Enum):\n";
+const GO_CONST: &str = "package kind\n\nconst (\n";
+const TS_OBJECT: &str = "export const Codes = {\n";
+
+/// The same value written with a comment, a type annotation or another spelling.
+fn same_value_spelled_otherwise() -> Vec<[String; 4]> {
+    vec![
+        one_member_each("colors.py", PY_ENUM, "    RED = 1\n", "    GREEN = 2  # green\n", "    BLUE = 2  # blue\n", ""),
+        one_member_each("colors.py", PY_ENUM, "    RED = 1\n", "    GREEN: int = 2\n", "    BLUE: int = 2\n", ""),
+        one_member_each("colors.py", PY_ENUM, "    RED = 1\n", "    GREEN = 0x2\n", "    BLUE = 2\n", ""),
+        one_member_each("colors.py", PY_ENUM, "    RED = 1\n", "    GREEN = 1_000\n", "    BLUE = 0o1750  # also a thousand\n", ""),
+        one_member_each("colors.py", PY_ENUM, "    RED = 'r'\n", "    GREEN = 'g'\n", "    BLUE = \"g\"\n", ""),
+        one_member_each("codes.ts", TS_OBJECT, "  A: 1,\n", "  B: 2, // two\n", "  C: 2, /* also two */\n", "};\n"),
+        one_member_each("codes.ts", TS_OBJECT, "  A: 1,\n", "  B: 0b10,\n", "  C: 2,\n", "};\n"),
+        one_member_each("kind.go", GO_CONST, "\tA = 1 // a\n", "\tB = 2 // b\n", "\tC = 2 // c\n", ")\n"),
+    ]
+}
+
+#[test]
+fn the_same_value_is_seen_through_comments_annotations_and_spellings() {
+    for [path, base, ours, theirs] in same_value_spelled_otherwise() {
+        let v = verdict(&path, &base, &ours, &theirs);
+        assert!(matches!(v, Verdict::Left { .. }), "{path}\n{ours}\n{theirs}\n{v:?}");
+        println!("SPELLED {path}: {v:?}");
+    }
+    // Different values, each with its own comment, are merged.
+    let [path, base, ours, theirs] =
+        one_member_each("colors.py", PY_ENUM, "    RED = 1\n", "    GREEN = 2  # same words\n", "    BLUE = 3  # same words\n", "");
+    let v = verdict(&path, &base, &ours, &theirs);
+    assert!(matches!(v, Verdict::Resolved { .. }), "{v:?}");
+    let [path, base, ours, theirs] =
+        one_member_each("codes.ts", TS_OBJECT, "  A: 1,\n", "  B: 2, // b\n", "  C: 3, // c\n", "};\n");
+    let v = verdict(&path, &base, &ours, &theirs);
+    assert!(matches!(v, Verdict::Resolved { .. }), "{v:?}");
+}
+
 #[test]
 fn lock_files_and_generated_files_are_never_tried() {
     let json = (

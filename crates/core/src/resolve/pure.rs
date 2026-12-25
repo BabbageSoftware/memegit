@@ -149,6 +149,13 @@ pub enum LeftReason {
     Generated,
     /// A version nests brackets or indentation deeper than [`MAX_DEPTH`].
     TooDeep,
+    /// A `.gitattributes` file is among the conflicted files: the attributes that decide
+    /// how Git converts and merges each file cannot be trusted while it holds markers, so
+    /// no file is tried.
+    AttributesConflicted,
+    /// The Git found does not know `merge-file --object-id` or `--diff-algorithm` (older
+    /// than 2.43), which the check that a file still holds Git's merge needs.
+    GitTooOld,
 }
 
 /// One thing a resolution kept, in the app's own terms: what kind of thing, its name as
@@ -530,36 +537,140 @@ pub fn lines_kept([b, o, t]: [&str; 3], result: &str) -> bool {
     })
 }
 
-/// `name = value` or `name: value` where the value is a number or a quoted string, on one
-/// line (trailing `,` or `;` aside); the name and the value.
-fn literal_member(line: &str) -> Option<(&str, &str)> {
-    let line = line.trim();
+/// A member's value as rule 8 compares it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Value {
+    /// An integer in any base, `_` separators aside.
+    Number(i128),
+    /// A quoted string's contents, whatever the quote.
+    Text(String),
+    /// Anything else (a call, an expression), whitespace collapsed.
+    Other(String),
+}
+
+/// `line` up to a comment that starts outside quotes (`#`, `//`, `/*`).
+fn without_comment(line: &str) -> &str {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut chars = line.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        let next = chars.peek().map(|&(_, n)| n);
+        match c {
+            '"' | '\'' | '`' => quote = Some(c),
+            '#' => return &line[..i],
+            '/' if matches!(next, Some('/' | '*')) => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+/// The first byte offset of one of `targets` outside quotes in `text`.
+fn find_unquoted(text: &str, targets: &[char]) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+        } else if matches!(c, '"' | '\'' | '`') {
+            quote = Some(c);
+        } else if targets.contains(&c) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// `value` reduced for comparison: an integer by its number, a string by its contents,
+/// anything else by its text with whitespace collapsed; `None` when empty.
+fn reduce_value(value: &str) -> Option<Value> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let (negative, digits) = match value.strip_prefix('-') {
+        Some(rest) => (true, rest.trim_start()),
+        None => (false, value),
+    };
+    let plain: String = digits.chars().filter(|&c| c != '_').collect();
+    let lower = plain.to_ascii_lowercase();
+    let parsed = if let Some(hex) = lower.strip_prefix("0x") {
+        i128::from_str_radix(hex, 16).ok()
+    } else if let Some(oct) = lower.strip_prefix("0o") {
+        i128::from_str_radix(oct, 8).ok()
+    } else if let Some(bin) = lower.strip_prefix("0b") {
+        i128::from_str_radix(bin, 2).ok()
+    } else if lower.len() > 1 && lower.starts_with('0') {
+        // `0755`: octal in some languages, an error in others; compared as written.
+        None
+    } else if !lower.is_empty() && lower.bytes().all(|b| b.is_ascii_digit()) {
+        lower.parse::<i128>().ok()
+    } else {
+        None
+    };
+    if let Some(n) = parsed {
+        return Some(Value::Number(if negative { -n } else { n }));
+    }
+    for q in ['"', '\'', '`'] {
+        if value.len() >= 2
+            && value.starts_with(q)
+            && value.ends_with(q)
+            && !value[1..value.len() - 1].contains(q)
+        {
+            return Some(Value::Text(value[1..value.len() - 1].to_owned()));
+        }
+    }
+    Some(Value::Other(
+        value.split_whitespace().collect::<Vec<_>>().join(" "),
+    ))
+}
+
+/// `name = value`, `name: value` or `name: Type = value` on one line, a trailing comment
+/// (`#`, `//`, `/* … */`) and one trailing `,` or `;` aside: the name and the value as
+/// rule 8 compares it (after a `:` alone, only a number or a string).
+fn literal_member(line: &str) -> Option<(&str, Value)> {
+    let line = without_comment(line).trim();
     let line = line
         .strip_suffix(',')
         .or_else(|| line.strip_suffix(';'))
         .unwrap_or(line)
         .trim_end();
-    let at = line.find(['=', ':'])?;
+    let at = find_unquoted(line, &['=', ':'])?;
     let (name, rest) = (line[..at].trim(), &line[at + 1..]);
     if rest.starts_with(['=', ':', '>']) || name.is_empty() || name.ends_with(['!', '<', '>']) {
         return None;
     }
-    let value = rest.trim();
-    let number = value
-        .strip_prefix('-')
-        .unwrap_or(value)
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_digit())
-        && value
-            .chars()
-            .skip(1)
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
-    let string = value.len() >= 2
-        && ['"', '\'', '`'].iter().any(|q| {
-            value.starts_with(*q) && value.ends_with(*q) && !value[1..value.len() - 1].contains(*q)
-        });
-    (number || string).then_some((name, value))
+    // `name: Type = value`: the value is after the `=`. After a `:` alone the text may be
+    // a type (a struct's field, an interface's member), so only a number or a string
+    // counts there; after a `=` any value does.
+    let (rest, assigned) = if line[at..].starts_with(':') {
+        match find_unquoted(rest, &['=']) {
+            Some(eq) if !rest[eq + 1..].starts_with(['=', '>']) => (&rest[eq + 1..], true),
+            _ => (rest, false),
+        }
+    } else {
+        (rest, true)
+    };
+    match reduce_value(rest)? {
+        Value::Other(_) if !assigned => None,
+        value => Some((name, value)),
+    }
 }
 
 /// The leading whitespace of `line`, in characters.
@@ -575,7 +686,7 @@ fn same_value([b, o, t]: [&str; 3], result: &str) -> bool {
     let n = |c: &HashMap<&str, i64>, l: &str| c.get(l).copied().unwrap_or(0);
     let lines: Vec<&str> = result.split('\n').collect();
     // Per parent line: the members each side added, as (name, value).
-    let mut added: HashMap<usize, [Vec<(&str, &str)>; 2]> = HashMap::new();
+    let mut added: HashMap<usize, [Vec<(&str, Value)>; 2]> = HashMap::new();
     for (i, line) in lines.iter().enumerate() {
         let key = counted(line);
         let side = match (n(&co, key) > n(&cb, key), n(&ct, key) > n(&cb, key)) {
