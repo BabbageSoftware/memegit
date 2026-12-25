@@ -13,7 +13,6 @@ use crate::steps::{
     UndoDone, UndoLine, UndoPlan, UndoState, UndoTarget, files, mixed, refs, scope,
 };
 use crate::write::history_ops::op_name;
-use crate::write::preview::PreviewKey;
 use crate::write::runner::display_command;
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, Repo, Result};
@@ -84,12 +83,10 @@ impl From<CoreError> for WorkFailed {
 
 /// How an action runs.
 #[derive(Clone)]
-#[allow(dead_code)] // built by the planners of Tasks 3–5
 pub(crate) enum ActionRun {
     /// A Git command, run and logged like every other; `literal` reads every pathspec as
     /// a literal path (`GIT_LITERAL_PATHSPECS=1`).
     Git {
-        key: PreviewKey,
         args: Vec<String>,
         stdin: Option<Vec<u8>>,
         literal: bool,
@@ -129,7 +126,6 @@ impl Action {
 }
 
 /// Why an undo cannot go ahead.
-#[allow(dead_code)] // `Moved` is built by the planners of Tasks 3–5
 pub(crate) enum Refusal {
     /// Something moved since the step: the sentence says what.
     Moved(String),
@@ -139,7 +135,6 @@ pub(crate) enum Refusal {
 
 /// What a planner answers: the lines the dialog shows, the actions in order, the saved
 /// data the undo uses (logged before the first action), and an undone commit's message.
-#[allow(dead_code)] // built by the planners of Tasks 3–5
 pub(crate) struct Planned {
     pub lines: Vec<UndoLine>,
     pub actions: Vec<Action>,
@@ -148,10 +143,8 @@ pub(crate) struct Planned {
 }
 
 /// What a planner gets: the step to undo, as recorded.
-#[allow(dead_code)] // read by the planners of Tasks 3–5
 pub(crate) struct PlanCtx<'a> {
     pub repo: &'a Repo,
-    pub number: u32,
     pub spec: &'a StepSpec,
     pub title: &'a str,
     pub before: &'a Record,
@@ -281,7 +274,6 @@ pub fn kinds_with_a_planner() -> Vec<StepKind> {
 }
 
 /// `paths` joined with `, `; more than five: the first five, then `and 12 more`.
-#[allow(dead_code)] // used by the planners of Tasks 3–5
 pub(crate) fn cut_list(paths: &[String]) -> String {
     const SHOWN: usize = 5;
     if paths.len() <= SHOWN {
@@ -436,7 +428,6 @@ impl Targeted {
     fn ctx<'a>(&'a self, repo: &'a Repo) -> PlanCtx<'a> {
         PlanCtx {
             repo,
-            number: self.number,
             spec: &self.spec,
             title: &self.title,
             before: &self.before,

@@ -19,7 +19,6 @@ use crate::steps::refs::{
     no_branch_settings, not_supported, nothing_to_check, planned, ref_at,
 };
 use crate::steps::spec::StepArgs;
-use crate::write::preview::PreviewKey;
 
 /// The worktree listed at `path`, byte for byte, as a step records it.
 pub(crate) fn listed(gix: &gix::Repository, path: &str) -> Option<WorktreeRecord> {
@@ -132,23 +131,14 @@ pub(super) fn undo_add(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusa
         worktree_as_left(folder.clone(), Some(branch.clone()), *head),
         worktree_clean(folder.clone()),
     ]);
-    let mut actions = vec![action(
-        git(
-            PreviewKey::WorktreeRemove,
-            &["worktree", "remove", "--", folder],
-        ),
-        checks,
-    )];
+    let mut actions = vec![action(git(&["worktree", "remove", "--", folder]), checks)];
     // Ignored files are not refused by `git worktree remove`: they go with the folder.
     let mut lines = vec![line(format!(
         "Removes the worktree at {folder}, with everything in it."
     ))];
     if *created {
         actions.push(action(
-            git(
-                PreviewKey::BranchDeleteForce,
-                &["branch", "-D", "--end-of-options", branch],
-            ),
+            git(&["branch", "-D", "--end-of-options", branch]),
             nothing_to_check(),
         ));
         lines.push(line(format!("Deletes the branch {branch}.")));
@@ -191,17 +181,14 @@ pub(super) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
                 checks.push(no_branch_settings(name.clone()));
             }
             actions.push(action(
-                git(
-                    PreviewKey::BranchCreate,
-                    &["branch", "--end-of-options", name, &id.to_string()],
-                ),
+                git(&["branch", "--end-of-options", name, &id.to_string()]),
                 all(checks),
             ));
             for (key, value) in &ctx.before.refs.branch_config {
                 // A setting written without a value means `true`.
                 let value = value.as_deref().unwrap_or("true");
                 actions.push(action(
-                    git(PreviewKey::UndoConfigAdd, &["config", "--add", key, value]),
+                    git(&["config", "--add", key, value]),
                     nothing_to_check(),
                 ));
             }
@@ -216,14 +203,8 @@ pub(super) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
         None => notes.push(format!("worktree {path}: {head}")),
     }
     let add = match branch {
-        Some(name) => git(
-            PreviewKey::WorktreeAdd,
-            &["worktree", "add", "--", path, name],
-        ),
-        None => git(
-            PreviewKey::UndoWorktreeAddDetach,
-            &["worktree", "add", "--detach", "--", path, &head.to_string()],
-        ),
+        Some(name) => git(&["worktree", "add", "--", path, name]),
+        None => git(&["worktree", "add", "--detach", "--", path, &head.to_string()]),
     };
     // The add's checks run with every other check, before the first action.
     actions.push(action(add, all(add_checks)));

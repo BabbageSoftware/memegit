@@ -26,7 +26,6 @@ use crate::steps::record::{HeadRecord, Recorded};
 use crate::steps::spec::{StepArgs, StepSpec, rev};
 use crate::steps::{CannotUndo, StepKind, UndoLine};
 use crate::write::branch_ops::local_name_for_remote;
-use crate::write::preview::PreviewKey;
 use crate::write::remote_ops::{
     ACTIVE_REMOTE_KEY, CheckedOut, checked_out, choose_active_remote, is_remote_name,
 };
@@ -611,9 +610,8 @@ pub(super) fn action(run: ActionRun, check: Shared) -> Action {
     }
 }
 
-pub(super) fn git(key: PreviewKey, args: &[&str]) -> ActionRun {
+pub(super) fn git(args: &[&str]) -> ActionRun {
     ActionRun::Git {
-        key,
         args: args.iter().map(|a| a.to_string()).collect(),
         stdin: None,
         literal: false,
@@ -1244,42 +1242,33 @@ fn move_head(ctx: &PlanCtx<'_>) -> std::result::Result<(ActionRun, Shared), Refu
     match (&ctx.before.head, &ctx.after.head) {
         (HeadRecord::Unborn(was), HeadRecord::Branch { name, id }) if was == name => {
             let full = format!("refs/heads/{name}");
-            let run = git(
-                PreviewKey::UndoDeleteFirstCommit,
-                &["update-ref", "-m", &reason, "-d", &full, &id.to_string()],
-            );
+            let run = git(&["update-ref", "-m", &reason, "-d", &full, &id.to_string()]);
             Ok((run, ref_at(full, Some(*id))))
         }
         (HeadRecord::Branch { name: was, id: old }, HeadRecord::Branch { name, id: new })
             if was == name =>
         {
             let full = format!("refs/heads/{name}");
-            let run = git(
-                PreviewKey::UndoMoveBranch,
-                &[
-                    "update-ref",
-                    "-m",
-                    &reason,
-                    &full,
-                    &old.to_string(),
-                    &new.to_string(),
-                ],
-            );
+            let run = git(&[
+                "update-ref",
+                "-m",
+                &reason,
+                &full,
+                &old.to_string(),
+                &new.to_string(),
+            ]);
             Ok((run, all(vec![ref_at(full, Some(*new)), data(vec![*old])])))
         }
         (HeadRecord::Detached(old), HeadRecord::Detached(new)) => {
-            let run = git(
-                PreviewKey::UndoMoveDetached,
-                &[
-                    "update-ref",
-                    "--no-deref",
-                    "-m",
-                    &reason,
-                    "HEAD",
-                    &old.to_string(),
-                    &new.to_string(),
-                ],
-            );
+            let run = git(&[
+                "update-ref",
+                "--no-deref",
+                "-m",
+                &reason,
+                "HEAD",
+                &old.to_string(),
+                &new.to_string(),
+            ]);
             Ok((run, all(vec![head_at(*new), data(vec![*old])])))
         }
         _ => Err(Refusal::Cannot(CannotUndo::NotSupported)),
@@ -1289,7 +1278,6 @@ fn move_head(ctx: &PlanCtx<'_>) -> std::result::Result<(ActionRun, Shared), Refu
 /// HEAD's branch (or detached HEAD) back from `after` to `before` with `update-ref` (`-d`
 /// when `before` is unborn); its check: the reference is at after, and the commit it goes
 /// back to exists. Reason `memegit: undo <title>`.
-#[allow(dead_code)] // used by Task 5 (`mixed.rs`)
 pub(crate) fn move_head_back(ctx: &PlanCtx<'_>) -> std::result::Result<Action, Refusal> {
     move_head(ctx).map(|(run, check)| action(run, check))
 }
@@ -1305,17 +1293,14 @@ fn reset_keep(ctx: &PlanCtx<'_>) -> std::result::Result<(ActionRun, Shared), Ref
         (HeadRecord::Detached(old), HeadRecord::Detached(new)) => (*old, head_at(*new)),
         _ => return Err(Refusal::Cannot(CannotUndo::NotSupported)),
     };
-    let run = git(
-        PreviewKey::UndoResetKeep,
-        &[
-            "reset",
-            "--quiet",
-            "--keep",
-            "--end-of-options",
-            &target.to_string(),
-            "--",
-        ],
-    );
+    let run = git(&[
+        "reset",
+        "--quiet",
+        "--keep",
+        "--end-of-options",
+        &target.to_string(),
+        "--",
+    ]);
     let check = all(vec![
         at,
         data(vec![target]),
@@ -1327,7 +1312,6 @@ fn reset_keep(ctx: &PlanCtx<'_>) -> std::result::Result<(ActionRun, Shared), Ref
 /// `git reset --quiet --keep --end-of-options <before> --`; checks: HEAD's branch at
 /// after, the commit exists, nothing in the way (paths the move would create, untracked
 /// or ignored on disk).
-#[allow(dead_code)] // used by Task 5 (`mixed.rs`)
 pub(crate) fn reset_keep_back(ctx: &PlanCtx<'_>) -> std::result::Result<Action, Refusal> {
     reset_keep(ctx).map(|(run, check)| action(run, check))
 }
@@ -1335,15 +1319,12 @@ pub(crate) fn reset_keep_back(ctx: &PlanCtx<'_>) -> std::result::Result<Action, 
 /// `git stash store --message=<message> <commit>`; check: `refs/stash` is at `expected`
 /// (None: absent); data exists (the commit, its parents and their trees).
 pub(crate) fn stash_store(commit: ObjectId, message: &str, expected: Option<ObjectId>) -> Action {
-    let run = git(
-        PreviewKey::UndoStashStore,
-        &[
-            "stash",
-            "store",
-            &format!("--message={message}"),
-            &commit.to_string(),
-        ],
-    );
+    let run = git(&[
+        "stash",
+        "store",
+        &format!("--message={message}"),
+        &commit.to_string(),
+    ]);
     action(run, all(vec![stash_at(expected), stash_data(commit)]))
 }
 
@@ -1480,17 +1461,14 @@ fn undo_operation(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
             if was == now {
                 continue;
             }
-            let run = git(
-                PreviewKey::UndoMoveBranch,
-                &[
-                    "update-ref",
-                    "-m",
-                    &reason,
-                    full,
-                    &was.to_string(),
-                    &now.to_string(),
-                ],
-            );
+            let run = git(&[
+                "update-ref",
+                "-m",
+                &reason,
+                full,
+                &was.to_string(),
+                &now.to_string(),
+            ]);
             actions.push(action(
                 run,
                 all(vec![ref_at(full.clone(), Some(now)), data(vec![was])]),
@@ -1526,18 +1504,15 @@ fn undo_pull_branch(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> 
         return not_supported();
     }
     // `--no-deref`: never the branch a symbolic reference names.
-    let run = git(
-        PreviewKey::PullBranchMove,
-        &[
-            "update-ref",
-            "--no-deref",
-            "-m",
-            &reason(ctx),
-            &full,
-            &was.to_string(),
-            &now.to_string(),
-        ],
-    );
+    let run = git(&[
+        "update-ref",
+        "--no-deref",
+        "-m",
+        &reason(ctx),
+        &full,
+        &was.to_string(),
+        &now.to_string(),
+    ]);
     let check = all(vec![
         not_symbolic(full.clone()),
         ref_at(full.clone(), Some(now)),
@@ -1597,16 +1572,13 @@ fn not_checked_out(full: String) -> Shared {
 fn switch_back(ctx: &PlanCtx<'_>) -> std::result::Result<(Action, UndoLine), Refusal> {
     match &ctx.before.head {
         HeadRecord::Branch { name, .. } => {
-            let run = git(
-                PreviewKey::UndoSwitch,
-                &[
-                    "switch",
-                    "--no-overwrite-ignore",
-                    "--no-guess",
-                    "--end-of-options",
-                    name,
-                ],
-            );
+            let run = git(&[
+                "switch",
+                "--no-overwrite-ignore",
+                "--no-guess",
+                "--end-of-options",
+                name,
+            ]);
             let check = nothing_in_the_way(Goal::Branch(format!("refs/heads/{name}")));
             Ok((
                 action(run, check),
@@ -1614,16 +1586,13 @@ fn switch_back(ctx: &PlanCtx<'_>) -> std::result::Result<(Action, UndoLine), Ref
             ))
         }
         HeadRecord::Detached(id) => {
-            let run = git(
-                PreviewKey::UndoSwitchDetach,
-                &[
-                    "switch",
-                    "--no-overwrite-ignore",
-                    "--detach",
-                    "--end-of-options",
-                    &id.to_string(),
-                ],
-            );
+            let run = git(&[
+                "switch",
+                "--no-overwrite-ignore",
+                "--detach",
+                "--end-of-options",
+                &id.to_string(),
+            ]);
             let check = all(vec![data(vec![*id]), nothing_in_the_way(Goal::Commit(*id))]);
             Ok((
                 action(run, check),
@@ -1636,10 +1605,7 @@ fn switch_back(ctx: &PlanCtx<'_>) -> std::result::Result<(Action, UndoLine), Ref
 
 /// `git branch -D <name>`, checked at the value the step left.
 fn delete_branch(name: &str, expected: ObjectId) -> Action {
-    let run = git(
-        PreviewKey::BranchDeleteForce,
-        &["branch", "-D", "--end-of-options", name],
-    );
+    let run = git(&["branch", "-D", "--end-of-options", name]);
     action(run, ref_at(format!("refs/heads/{name}"), Some(expected)))
 }
 
@@ -1674,10 +1640,7 @@ fn undo_tag(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         return not_supported();
     };
     let reason = reason(ctx);
-    let run = git(
-        PreviewKey::UndoTagDelete,
-        &["update-ref", "-m", &reason, "-d", &full, &made.to_string()],
-    );
+    let run = git(&["update-ref", "-m", &reason, "-d", &full, &made.to_string()]);
     let actions = vec![action(run, ref_at(full, Some(made)))];
     Ok(planned(
         vec![line(format!("Deletes the tag {name}."))],
@@ -1717,10 +1680,7 @@ fn undo_rename(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         ref_at(new_full.clone(), ctx.after.refs.value(&new_full)),
         ref_at(format!("refs/heads/{old}"), None),
     ]);
-    let run = git(
-        PreviewKey::BranchRename,
-        &["branch", "--move", "--end-of-options", new, old],
-    );
+    let run = git(&["branch", "--move", "--end-of-options", new, old]);
     Ok(planned(
         vec![line(format!("Renames {new} back to {old}."))],
         vec![action(run, check)],
@@ -1736,10 +1696,7 @@ fn undo_delete(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     let Some(id) = ctx.before.refs.value(&full) else {
         return not_supported();
     };
-    let run = git(
-        PreviewKey::BranchCreate,
-        &["branch", "--end-of-options", name, &id.to_string()],
-    );
+    let run = git(&["branch", "--end-of-options", name, &id.to_string()]);
     let mut checks = vec![ref_at(full, None), data(vec![id])];
     if !ctx.before.refs.branch_config.is_empty() {
         checks.push(no_branch_settings(name.clone()));
@@ -1748,7 +1705,7 @@ fn undo_delete(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     for (key, value) in &ctx.before.refs.branch_config {
         // A setting written without a value means `true`.
         let value = value.as_deref().unwrap_or("true");
-        let run = git(PreviewKey::UndoConfigAdd, &["config", "--add", key, value]);
+        let run = git(&["config", "--add", key, value]);
         actions.push(action(run, nothing_to_check()));
     }
     Ok(Planned {
@@ -1812,20 +1769,14 @@ fn undo_remote_add(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         [Some(kept)] if before != after && kept != name => Some(kept.clone()),
         _ => None,
     };
-    let remove = git(
-        PreviewKey::UndoRemoteRemove,
-        &["remote", "remove", "--", name],
-    );
+    let remove = git(&["remote", "remove", "--", name]);
     let remove_checks = vec![
         remote_settings_at(name.clone(), ctx.after.refs.remote_config.clone()),
         no_remote_branches(name.clone()),
         not_an_upstream(name.clone()),
     ];
     if let Some(kept) = kept {
-        let unset = git(
-            PreviewKey::UndoActiveRemoteUnset,
-            &["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY],
-        );
+        let unset = git(&["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY]);
         actions.push(action(unset, active_remote_at(after.clone())));
         lines.push(line(format!("{kept} stays the active remote.")));
     } else {
@@ -1836,10 +1787,7 @@ fn undo_remote_add(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         // naming the removed remote. The remote's own checks first: a remote gone since
         // says so, not the key.
         if before != after && after.as_slice() == [Some(name.clone())] {
-            let unset = git(
-                PreviewKey::UndoActiveRemoteUnset,
-                &["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY],
-            );
+            let unset = git(&["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY]);
             let mut checks = remove_checks.clone();
             checks.push(active_remote_at(after.clone()));
             actions.push(action(unset, all(checks)));
@@ -1896,10 +1844,7 @@ fn undo_remote_set_active(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
     ];
     let (run, text) = match ctx.before.refs.active_remote.as_slice() {
         [] => (
-            git(
-                PreviewKey::UndoActiveRemoteUnset,
-                &["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY],
-            ),
+            git(&["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY]),
             "Removes the choice of active remote: the active remote is then origin, or the \
              first remote by name."
                 .to_string(),
@@ -1912,17 +1857,14 @@ fn undo_remote_set_active(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
                 )
             }));
             (
-                git(
-                    PreviewKey::RemoteSetActive,
-                    &[
-                        "config",
-                        "--local",
-                        "--replace-all",
-                        "--",
-                        ACTIVE_REMOTE_KEY,
-                        earlier,
-                    ],
-                ),
+                git(&[
+                    "config",
+                    "--local",
+                    "--replace-all",
+                    "--",
+                    ACTIVE_REMOTE_KEY,
+                    earlier,
+                ]),
                 format!("Makes {earlier} the active remote again."),
             )
         }
@@ -1952,18 +1894,12 @@ fn undo_upstream(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     for (key, _) in after {
         if !unset.contains(&key.as_str()) {
             unset.push(key);
-            runs.push(git(
-                PreviewKey::UndoConfigUnset,
-                &["config", "--local", "--unset-all", "--", key],
-            ));
+            runs.push(git(&["config", "--local", "--unset-all", "--", key]));
         }
     }
     for (key, value) in before {
         let value = value.as_deref().unwrap_or_default();
-        runs.push(git(
-            PreviewKey::UndoRemoteConfigAdd,
-            &["config", "--local", "--add", "--", key, value],
-        ));
+        runs.push(git(&["config", "--local", "--add", "--", key, value]));
     }
     let mut actions = Vec::new();
     for (i, run) in runs.into_iter().enumerate() {
@@ -2022,10 +1958,7 @@ fn undo_stash(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         stash_data(made),
         stash_paths_as_left(made),
     ]);
-    let run = git(
-        PreviewKey::UndoStashPop,
-        &["stash", "pop", "--index", "stash@{0}"],
-    );
+    let run = git(&["stash", "pop", "--index", "stash@{0}"]);
     Ok(planned(
         vec![line(
             "Puts the stashed changes back and removes the stash entry.",

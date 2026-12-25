@@ -53,7 +53,6 @@ pub(crate) struct FilesRecord {
     /// After: every path the step wrote, deleted or created, as it is now.
     pub paths: Vec<(String, PathState)>,
     /// Apply/pop: the changed paths that the before index holds.
-    #[allow(dead_code)] // read by Task 5; allow, never expect
     pub tracked_before: Vec<String>,
     /// Before: the folders that did not exist above a path saved as absent, so undo removes
     /// the folders the step created along with its files.
@@ -2605,7 +2604,6 @@ mod tests {
         let step = timeline.get(number).expect("the step is kept");
         let ctx = PlanCtx {
             repo: writer.repo(),
-            number,
             spec: &step.spec,
             title: &step.title,
             before: &step.before,

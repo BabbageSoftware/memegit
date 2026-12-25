@@ -17,7 +17,6 @@ use crate::steps::files::{self, PathState, SavedKind};
 use crate::steps::record::HeadRecord;
 use crate::steps::spec::StepArgs;
 use crate::steps::{CannotUndo, StepKind, UndoLine, refs};
-use crate::write::preview::PreviewKey;
 
 /// The stash's reference.
 const STASH: &str = "refs/stash";
@@ -246,7 +245,6 @@ fn restore(ctx: &PlanCtx<'_>, paths: &[String]) -> Action {
     }
     Action {
         run: ActionRun::Git {
-            key: PreviewKey::DiscardTracked,
             args: [
                 "restore",
                 "--worktree",
