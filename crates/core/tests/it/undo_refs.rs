@@ -559,10 +559,12 @@ pub(crate) fn scp_with_password() -> String {
     )
 }
 
-/// A writer like [`TestRepo::writer`] whose operation log also hands every entry it adds
+/// A writer like [`TestRepo::writer_with_env`] (its Git sees the clean environment plus
+/// `extra`, as the app's Git sees the login shell's) whose operation log also hands every entry it adds
 /// to the returned list, as the log's event does for the interface.
 pub(crate) fn writer_hearing(
     repo: &TestRepo,
+    extra: &[(&str, &str)],
 ) -> (
     RepoWriter,
     std::sync::Arc<memegit_core::oplog::OpLog>,
@@ -577,7 +579,7 @@ pub(crate) fn writer_hearing(
     let git = memegit_core::platform::locate_git().expect("locate git");
     let runner = memegit_core::write::GitRunner::new(
         git,
-        memegit_core::write::EnvSource::fixed(repo.clean_env()),
+        memegit_core::write::EnvSource::fixed(repo.clean_env_with(extra)),
         oplog.clone(),
         None,
         None,
@@ -654,7 +656,7 @@ async fn delete_undo_never_shows_a_value_it_writes_back() {
     repo.git(&["config", "--add", "branch.feat.description", &token]);
     repo.git(&["config", "--add", "branch.feat.pushRemote", &scp]);
     let before = branch_entries(&repo, "feat");
-    let (writer, oplog, heard) = writer_hearing(&repo);
+    let (writer, oplog, heard) = writer_hearing(&repo, &[]);
     writer.branch_delete("feat", true).await.unwrap();
     let hidden = |shown: &str, place: &str| {
         assert!(!shown.contains(&token), "{place}: {shown}");
@@ -727,6 +729,45 @@ async fn delete_undo_puts_back_repeated_empty_and_multi_line_values_as_git_store
     assert_undone(&writer, 1);
 }
 
+/// sec-undo fix round 1 (M-4): values Git must quote or escape in the file (leading and
+/// trailing spaces, a tab, `#`, `;`, double quotes, a backslash), and an inline comment and
+/// a continued line read by Git, come back byte for byte as Git reads them.
+#[tokio::test(flavor = "current_thread")]
+async fn delete_undo_puts_back_values_git_quotes_and_escapes_byte_for_byte() {
+    let repo = based();
+    repo.git(&["branch", "feat"]);
+    for value in [
+        "  two spaces before and after  ",
+        "a\ttab",
+        "hash # and semi ; inside",
+        "#leading hash",
+        "say \"hi\"",
+        "back\\slash \\n not a newline",
+        " \t\"#;\\ all at once ; ",
+    ] {
+        repo.git(&["config", "--add", "branch.feat.note", value]);
+    }
+    // Written by hand: an inline comment after an unquoted value, and a continued line.
+    let config = repo.path().join(".git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("[branch \"feat\"]\n\tcommented = kept ; dropped\n\tcontinued = one \\\n two\n");
+    std::fs::write(&config, text).unwrap();
+    let before = branch_entries(&repo, "feat");
+    assert!(
+        String::from_utf8_lossy(&before).contains("branch.feat.commented\nkept\0"),
+        "{}",
+        String::from_utf8_lossy(&before)
+    );
+    let (writer, _) = repo.writer();
+    writer.branch_delete("feat", true).await.unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&branch_entries(&repo, "feat")),
+        String::from_utf8_lossy(&before)
+    );
+    assert_undone(&writer, 1);
+}
+
 /// sec-undo: a branch whose name holds a `"` and a `.` is written back into its own section
 /// only: Git escapes the `"` in the section header, and reads the variable after the key's
 /// last dot, which is the captured one (the planner refuses any other key).
@@ -780,23 +821,72 @@ async fn delete_undo_of_a_branch_named_with_a_bracket_refuses_before_writing() {
     assert!(!repo.try_git(&["rev-parse", "--verify", "-q", "refs/heads/q]z"]));
 }
 
-/// sec-undo: with `GIT_CONFIG` naming another file in Git's environment, the write-back
-/// never lands there (`--local`): Git refuses, and the undo stops before writing the value
-/// anywhere but the repository's own file.
+/// sec-undo: with `GIT_CONFIG` naming another file in the environment the app hands on, the
+/// runner removes it (as it removes `GIT_DIR`): the settings go back into the repository's
+/// own file, the undo completes, and the other file is untouched.
 #[tokio::test(flavor = "current_thread")]
 async fn delete_undo_writes_settings_only_to_the_repositorys_own_file() {
     let repo = based();
     let elsewhere = repo.path().parent().unwrap().join("pointed-config");
+    std::fs::write(&elsewhere, b"[core]\n\tbare = false\n").unwrap();
     repo.git(&["branch", "feat"]);
     repo.git(&["config", "branch.feat.description", "the feature"]);
     let (writer, _) = repo.writer_with_env(&[("GIT_CONFIG", elsewhere.to_str().unwrap())]);
     writer.branch_delete("feat", true).await.unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_undone(&writer, 1);
+    assert_eq!(
+        repo.git(&["config", "--local", "branch.feat.description"]),
+        "the feature"
+    );
+    assert_eq!(
+        std::fs::read(&elsewhere).unwrap(),
+        b"[core]\n\tbare = false\n"
+    );
+}
+
+/// Git's tracing, switched on in the environment the app hands on (the sign-in's worst
+/// case): each of these prints the command's whole argument list on standard error.
+pub(crate) const TRACING: [(&str, &str); 3] = [
+    ("GIT_TRACE", "1"),
+    ("GIT_TRACE2", "1"),
+    ("GIT_TRACE2_EVENT", "1"),
+];
+
+/// sec-undo fix round 1 (I-1): with Git's tracing on in the environment the app hands on,
+/// a deleted branch's value it writes back is in none of the log entries' commands and
+/// outputs, the plan, or the half-way error's message and detail: the runner switches
+/// Git's tracing off for every run.
+#[tokio::test(flavor = "current_thread")]
+async fn delete_undo_keeps_a_value_out_of_gits_trace() {
+    let repo = based();
+    let token = token_word();
+    repo.git(&["branch", "feat"]);
+    repo.git(&["config", "--add", "branch.feat.description", &token]);
+    let before = branch_entries(&repo, "feat");
+    let (writer, oplog, heard) = writer_hearing(&repo, &TRACING);
+    writer.branch_delete("feat", true).await.unwrap();
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None, "{plan:?}");
+    assert!(!format!("{plan:?}").contains(&token), "{plan:?}");
+
+    let lock = repo.path().join(".git/config.lock");
+    std::fs::write(&lock, b"").unwrap();
     let err = undo_newest(&writer).await.unwrap_err();
     assert!(
         err.message.starts_with("The undo stopped half-way"),
         "{err:?}"
     );
-    assert!(!elsewhere.exists(), "the setting went to GIT_CONFIG's file");
+    assert!(!err.message.contains(&token), "{}", err.message);
+    let detail = err.detail.clone().unwrap_or_default();
+    assert!(!detail.contains(&token), "{detail}");
+    std::fs::remove_file(&lock).unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(branch_entries(&repo, "feat"), before);
+    for entry in oplog.list().iter().chain(heard.lock().unwrap().iter()) {
+        assert!(!entry.command.contains(&token), "{}", entry.command);
+        assert!(!entry.output.contains(&token), "{}", entry.output);
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

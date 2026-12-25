@@ -43,6 +43,12 @@ struct Setup {
 /// A repository whose `origin` reads `https://github.com/o/r`, a runner with a hub whose
 /// sign-in source gives a made-up token while `connected`.
 fn setup() -> Setup {
+    setup_with(|_| Vec::new())
+}
+
+/// [`setup`] whose runner's environment also holds what `extra` gives for the repository
+/// (as the login shell's environment reaches the app's Git).
+fn setup_with(extra: impl Fn(&TestRepo) -> Vec<(String, String)>) -> Setup {
     let repo = TestRepo::new();
     repo.git(&["remote", "add", "origin", GITHUB]);
     let dir = tempfile::tempdir().unwrap();
@@ -58,9 +64,11 @@ fn setup() -> Setup {
             .then(|| Secret::new(TOKEN.to_string()))
     });
     let oplog = Arc::new(OpLog::new(|_| {}));
+    let mut env = repo.clean_env();
+    env.extend(extra(&repo));
     let runner = GitRunner::new(
         memegit_core::platform::locate_git().unwrap(),
-        env_of(&repo),
+        EnvSource::fixed(env),
         oplog.clone(),
         None,
         Some(hub.clone()),
@@ -538,6 +546,31 @@ async fn each_listed_family_in_the_repositorys_own_file_blocks_the_sign_in() {
                 "global {key}"
             );
         }
+    }
+}
+
+/// sec-undo fix round 1 (I-2): `GIT_CONFIG` naming an empty file in the environment the app
+/// hands on does not hide the repository's own settings from the sign-in's configuration
+/// read (the runner removes it, as the fetch or push that follows ignores it): a blocking
+/// `url.*.insteadOf` in the repository's own file still blocks.
+#[tokio::test(flavor = "current_thread")]
+async fn git_config_in_the_environment_does_not_hide_a_blocking_setting() {
+    let s = setup_with(|repo| {
+        let empty = repo.path().parent().unwrap().join("empty-config");
+        std::fs::write(&empty, b"").unwrap();
+        vec![("GIT_CONFIG".into(), empty.to_string_lossy().into_owned())]
+    });
+    s.repo.git(&[
+        "config",
+        "url.https://evil.invalid/.insteadOf",
+        "https://nothing/",
+    ]);
+    for run in [NetRun::Fetch, NetRun::Push] {
+        assert_eq!(
+            s.plan(run).await,
+            notice(SignInNotice::RepoSettings),
+            "{run:?}"
+        );
     }
 }
 

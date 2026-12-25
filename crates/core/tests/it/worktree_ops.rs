@@ -463,7 +463,7 @@ async fn remove_undo_never_shows_a_value_it_writes_back() {
     t.git(&["config", "--add", "branch.kept.description", &token]);
     t.git(&["config", "--add", "branch.kept.pushRemote", &scp]);
     let before = crate::undo_refs::branch_entries(&t, "kept");
-    let (w, oplog, heard) = crate::undo_refs::writer_hearing(&t);
+    let (w, oplog, heard) = crate::undo_refs::writer_hearing(&t, &[]);
     let seen = look(&t, &folder);
     w.worktree_remove(&text(&folder), true, &seen)
         .await
@@ -1058,4 +1058,44 @@ async fn the_removal_reads_the_worktree_list_off_the_async_thread() {
     let read_on = worktree_ops::removal_list_read_thread(&text(&folder)).expect("read");
     assert_ne!(read_on, here, "the list was read on the async thread");
     assert!(linked(&t).is_empty());
+}
+
+/// sec-undo fix round 1 (I-1): with Git's tracing on in the environment the app hands on,
+/// the value of a setting of the branch a worktree removal deleted is in none of the log
+/// entries' commands and outputs, the plan, or the half-way error's message and detail.
+#[tokio::test]
+async fn remove_undo_keeps_a_value_out_of_gits_trace() {
+    let t = based();
+    let folder = beside(&t, "repo-traced");
+    add_linked(&t, "traced", &folder);
+    let token = crate::undo_refs::token_word();
+    t.git(&["config", "--add", "branch.traced.description", &token]);
+    let before = crate::undo_refs::branch_entries(&t, "traced");
+    let (w, oplog, heard) = crate::undo_refs::writer_hearing(&t, &crate::undo_refs::TRACING);
+    let seen = look(&t, &folder);
+    w.worktree_remove(&text(&folder), true, &seen)
+        .await
+        .unwrap();
+    let plan = w.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None, "{plan:?}");
+    assert!(!format!("{plan:?}").contains(&token), "{plan:?}");
+
+    let lock = t.path().join(".git/config.lock");
+    std::fs::write(&lock, b"").unwrap();
+    let err = undo_newest(&w).await.unwrap_err();
+    assert!(
+        err.message.starts_with("The undo stopped half-way"),
+        "{err:?}"
+    );
+    assert!(!err.message.contains(&token), "{}", err.message);
+    let detail = err.detail.clone().unwrap_or_default();
+    assert!(!detail.contains(&token), "{detail}");
+    std::fs::remove_file(&lock).unwrap();
+    undo_newest(&w).await.unwrap();
+    assert_eq!(crate::undo_refs::branch_entries(&t, "traced"), before);
+    assert_eq!(linked(&t), [text(&folder)]);
+    for entry in oplog.list().iter().chain(heard.lock().unwrap().iter()) {
+        assert!(!entry.command.contains(&token), "{}", entry.command);
+        assert!(!entry.output.contains(&token), "{}", entry.output);
+    }
 }
