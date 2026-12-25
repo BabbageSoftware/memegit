@@ -554,3 +554,12 @@ test("the recent list and the dropped-tab notice show paths on one line, with hi
   fireEvent.click(recent);
   await waitFor(() => expect(commands.repoOpenRecent).toHaveBeenCalledWith(0));
 });
+
+test("two dropped paths that look the same once cleaned are each announced", async () => {
+  commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: ["/work/a\u202E", "/work/a[U+202E]"], seq: 1 });
+  render(<App />);
+  const { notifications } = await import("./features/notify/store");
+  const said = () => notifications().find((n) => n.message === "/work/a[U+202E] is no longer a repository, so its tab was removed.");
+  // The same words twice raise one notification with a count of 2 (`notify/store.ts`).
+  await waitFor(() => expect(said()?.count).toBe(2));
+});
