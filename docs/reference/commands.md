@@ -103,12 +103,15 @@ These writes do not report their change themselves:
 
 - `prCheckout`: neither the command nor the core calls `events::repo_changed`. The file watcher
   reports the fetch and the switch (changes under `refs/`, to `HEAD` and to `config` count as
-  `Refs`), after its 100 ms quiet time.
+  `Refs`) once the file system has been quiet for 100 ms (`QUIET`), or after 500 ms of continuous
+  changes (`MAX_WAIT`).
 - `undoDrop`: nothing on disk changes; the timeline change arrives as `StepsChanged`.
 - `githubFork` that failed or was cancelled: the remote is added last, so nothing changed.
 - `githubCreate` publishing an open repository that stops before its push: the remote added (and
   any upstream set) reaches the screen through the watcher, which counts `config` as `Refs`.
 - `prMerge`, and `prCreate` without a push: nothing local changes.
+- `clone` and `repoInitDialog`: neither calls `events::repo_changed`. Each opens the new repository
+  in a new tab (`AppState::open`, `AppState::init`), which builds its own graph.
 
 ## Repository and tabs
 
@@ -467,8 +470,8 @@ Refusals and checks:
   settings; memegit changes only this repository's.`)
   ([writes.md](../architecture/writes.md#remote_manage)). `remoteLook` checks nothing and runs no
   Git: it reads in-process, and a name that is not a remote gets an empty look.
-- Several remote-name refusals have a second form without the name, used for a name that may hold
-  a secret (`There is no remote with that name.`, `That remote cannot be used: …`).
+- Several remote-name refusals have a second form without the name, used for a name that may hold a
+  secret (`There is no remote with that name.`, `That remote cannot be used: …`).
 - `pull` refuses a detached HEAD, a branch with no valid upstream (`NAME has no upstream. Set one
   from its menu.`) and an operation in progress. `pullBranch` finds `refs/heads/BRANCH` before any
   Git command sees the name and refuses a branch checked out in another worktree, and a branch that
@@ -490,10 +493,12 @@ Refusals and checks:
   does not repeat the address
   ([security.md](../architecture/security.md#which-addresses-are-accepted)). `remoteAdd` refuses a
   name outside the rule (`"NAME" is not a valid remote name: use letters, digits, ".", "_" and
-  "-".`, or `That is not a valid remote name: …` for a name that may hold a secret) and a name in
-  use, in any letter case (`A remote named "NAME" already exists.`). `remoteRename` refuses `The
-  name is unchanged.`, a new name that differs only in letter case, a fetch setting written by hand,
-  and branches already under `refs/remotes/NEW/`. `remoteSetAddress` refuses `The address is
+  "-".`, or `That is not a valid remote name: …` for a name that may hold a secret). It refuses the
+  name of an existing remote with `A remote named "NAME" already exists.`, and a name that differs
+  from one only in letter case with `A remote named "NAME" already exists; names that differ only in
+  letter case would share its branches.`, NAME being the existing remote. `remoteRename` refuses
+  `The name is unchanged.`, a new name that differs only in letter case, a fetch setting written by
+  hand, and branches already under `refs/remotes/NEW/`. `remoteSetAddress` refuses `The address is
   unchanged.` and a remote with more than one address.
 - `remoteRemove` takes the look again in the turn and refuses when it differs: `The remote changed
   since you confirmed. Open the dialog again.` It also refuses when a branch tracking the remote has
