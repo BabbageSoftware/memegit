@@ -165,13 +165,19 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         _ => None,
     };
 
-    let worktrees = worktrees::list(&gix);
+    let read = worktrees::read(&gix);
+    // Where a branch is checked out, as Git counts it: on a worktree's HEAD, or being
+    // rebased there (`worktrees::holding`'s rule).
     let elsewhere = |branch: &str| {
-        worktrees
-            .iter()
-            .find(|w| !w.is_current && w.branch.as_deref() == Some(branch))
-            .map(|w| w.path.clone())
+        read.iter()
+            .find(|w| {
+                !w.info.is_current
+                    && (w.info.branch.as_deref() == Some(branch)
+                        || w.rebasing.as_deref() == Some(branch))
+            })
+            .map(|w| w.info.path.clone())
     };
+    let worktrees: Vec<WorktreeInfo> = read.iter().map(|w| w.info.clone()).collect();
     let remote_names = remote_names(&gix);
     let cache = gix.commit_graph_if_enabled().ok().flatten();
     let mut graph = gix.revision_graph::<Commit<u8>>(cache.as_ref());
