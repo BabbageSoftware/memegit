@@ -32,6 +32,7 @@ import { remoteOf } from "../refs/remoteOf";
 import { pushWithForceOffer } from "../remotes/push";
 import { oneLine } from "../oplog/text";
 import { notifyInfo } from "../oplog/Notice";
+import type { WriteResult } from "../layout/writeGate";
 
 /** The drop menu's actions, in its order. */
 const REF_PAIR = ["ref.merge", "ref.rebase"];
@@ -100,7 +101,7 @@ const stillInProgress = (message: string) => message.endsWith("still in progress
 function switchFirst(bench: Workbench, source: DragSource, busy: string | null, b: string): Action[] {
   if (!(bench.refs()?.locals.some((l) => l.name === b) ?? false)) return [];
   /** `second` runs under `secondLabel`, the label its write carries. */
-  const entry = (id: string, label: string, why: string | null, secondLabel: string, second: () => Promise<{ ok: boolean } | null>): Action => ({
+  const entry = (id: string, label: string, why: string | null, secondLabel: string, second: () => Promise<WriteResult<unknown> | null>): Action => ({
     kind: "run",
     id,
     label,
