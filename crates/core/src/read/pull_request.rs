@@ -125,9 +125,11 @@ pub struct PullHome {
 /// GitHub repository's.
 pub fn pull_home(repo: &Repo) -> Result<Option<PullHome>> {
     let gix = repo.gix_for_read()?;
+    // The branch HEAD is on before its first commit counts as the branch: its upstream's
+    // remote, as the interface's rule (`pullsRemote`) reads it.
     let branch = match crate::repo::head_state(&gix)? {
-        HeadState::Branch(branch) => Some(branch),
-        _ => None,
+        HeadState::Branch(branch) | HeadState::Unborn(branch) => Some(branch),
+        HeadState::Detached(_) => None,
     };
     let Some(remote) = home_remote(repo, branch.as_deref())? else {
         return Ok(None);
@@ -950,6 +952,19 @@ mod tests {
         // A detached HEAD: the active remote.
         git(&dir, &["switch", "-q", "--detach"]);
         assert_eq!(home(&dir).unwrap().remote, "origin");
+        // The branch HEAD is on before its first commit: its upstream's remote too.
+        git(&dir, &["switch", "-q", "--orphan", "fresh"]);
+        git(&dir, &["config", "branch.fresh.remote", "fork"]);
+        git(&dir, &["config", "branch.fresh.merge", "refs/heads/fresh"]);
+        git(
+            &dir,
+            &["remote", "set-url", "fork", "git@github.com:me/r.git"],
+        );
+        assert_eq!(home(&dir).unwrap().remote, "fork");
+        git(
+            &dir,
+            &["remote", "set-url", "fork", "https://example.com/me/r"],
+        );
         // An upstream whose remote is gone counts as none: the active remote.
         git(&dir, &["switch", "-q", "main"]);
         git(&dir, &["config", "branch.main.remote", "gone"]);
