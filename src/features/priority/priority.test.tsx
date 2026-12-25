@@ -1,3 +1,7 @@
+/**
+ * Tests of the priority branches: the store (`priority.ts`) with its reads and saves, also
+ * when presses come faster than the core answers, and the dialog (`PriorityDialog.tsx`).
+ */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
