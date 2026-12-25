@@ -26,7 +26,7 @@ test("check.sh runs every step the serial check ran, in the same order within ea
     const body = new RegExp(`^${half}_half\\(\\) \\{\\n([^}]*)^\\}`, "m").exec(text)?.[1] ?? "";
     return [...body.matchAll(new RegExp(`^\\s*step ${half} (.+)$`, "gm"))].map((m) => m[1].trim());
   };
-  expect(steps("web")).toEqual(["tsc --noEmit", "vitest run", "vite build", "scripts/check-bundle.sh"]);
+  expect(steps("web")).toEqual(["tsc --noEmit", "node scripts/check-comments.mjs", "vitest run", "vite build", "scripts/check-bundle.sh"]);
   expect(steps("rust")).toEqual([
     "cargo fmt --check",
     "cargo clippy --workspace --all-targets -- -D warnings",
