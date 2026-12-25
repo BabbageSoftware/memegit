@@ -13,7 +13,7 @@
 //!   ([`RepoWriter::try_background_turn`]).
 //! - It leaves a line in the operation log only when a remote's fetch changed a reference
 //!   or failed, marked automatic; the first failure may replace the line of the failure
-//!   before it. Every failure has its line, one that happens before `git fetch` runs
+//!   before it, unless that line was another remote's. Every failure has its line, one that happens before `git fetch` runs
 //!   included. One remote failing does not stop the others; the outcome is the first
 //!   failure, else a change, else no change.
 //! - It never runs for long: a remote's fetch still running after [`LIMIT`] is stopped and
@@ -81,7 +81,18 @@ impl RepoWriter {
         let Some(turn) = self.try_background_turn(&own) else {
             return BackgroundFetch::Busy;
         };
-        let run = fetch_in(&turn, replaces);
+        // Whose line `replaces` is, when this writer logged it: a failure of another
+        // remote leaves it in place.
+        let replaced = replaces.and_then(|seq| {
+            self.fetch_lines
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .find(|(line, _)| *line == seq)
+                .map(|(_, owner)| owner.clone())
+        });
+        let mut lines = Vec::new();
+        let run = fetch_in(&turn, replaces, replaced, &mut lines);
         let outcome = tokio::select! {
             outcome = run => outcome,
             _ = cancel.cancelled() => {
@@ -89,6 +100,7 @@ impl RepoWriter {
                 return BackgroundFetch::Cancelled;
             }
         };
+        *self.fetch_lines.lock().unwrap_or_else(|e| e.into_inner()) = lines;
         if own.is_cancelled() || cancel.is_cancelled() {
             return BackgroundFetch::Cancelled;
         }
@@ -97,9 +109,16 @@ impl RepoWriter {
 }
 
 /// The body of [`RepoWriter::background_fetch`], within its turn: every remote that may
-/// reach Git, one fetch each. Every failure leaves one automatic log line; the first
-/// replaces `replaces`.
-async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetch {
+/// reach Git, one fetch each. Every failure leaves one automatic log line, added to
+/// `lines` with its remote; the first that may replaces `replaces`: a failure before any
+/// remote's fetch always may, a remote's when `replaced` (whose line `replaces` is, when
+/// known) is not another remote's.
+async fn fetch_in(
+    turn: &WriteTurn<'_>,
+    replaces: Option<u64>,
+    replaced: Option<Option<String>>,
+    lines: &mut Vec<(u64, Option<String>)>,
+) -> BackgroundFetch {
     let mut base: Vec<String> = NO_PROGRAM_TRANSPORTS
         .iter()
         .map(|a| a.to_string())
@@ -109,7 +128,15 @@ async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetc
         Ok(remotes) if remotes.is_empty() => return BackgroundFetch::NoRemote,
         Ok(remotes) => remotes,
         Err(e) if e.kind == ErrorKind::Cancelled => return BackgroundFetch::Cancelled,
-        Err(e) => return failed_early(turn, &base, replaces, epoch_ms(), Instant::now(), e),
+        Err(e) => {
+            let failed = failed_early(turn, &base, replaces, epoch_ms(), Instant::now(), e);
+            if let BackgroundFetch::Failed(e) = &failed
+                && let Some(line) = e.log_entry
+            {
+                lines.push((line, None));
+            }
+            return failed;
+        }
     };
     let mut replaces = replaces;
     let mut failure = None;
@@ -117,13 +144,24 @@ async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetc
     // The references as the last remote's fetch left them: the next one's "before".
     let mut refs = None;
     for remote in &remotes {
-        let (outcome, after) = fetch_one_in(turn, remote, replaces, refs.take()).await;
+        // Another remote's line is never replaced (B172).
+        let mine = match &replaced {
+            Some(Some(owner)) => owner == remote,
+            _ => true,
+        };
+        let replacing = replaces.filter(|_| mine);
+        let (outcome, after) = fetch_one_in(turn, remote, replacing, refs.take()).await;
         refs = after;
         match outcome {
             BackgroundFetch::Cancelled => return BackgroundFetch::Cancelled,
-            // Only the first line logged replaces the line before it.
+            // Only the first line that may replaces the line before it.
             BackgroundFetch::Failed(e) => {
-                replaces = None;
+                if let Some(line) = e.log_entry {
+                    lines.push((line, Some(remote.clone())));
+                }
+                if mine {
+                    replaces = None;
+                }
                 // One failure for the whole fetch (one step of the streak): the first, or
                 // the first sign-in failure, so its notice can offer `Connect…`.
                 let first_sign_in = e.kind == ErrorKind::SignInFailed
@@ -135,7 +173,9 @@ async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetc
                 }
             }
             BackgroundFetch::Changed { log_entry } => {
-                replaces = None;
+                if mine {
+                    replaces = None;
+                }
                 changed = Some(log_entry);
             }
             _ => {}
