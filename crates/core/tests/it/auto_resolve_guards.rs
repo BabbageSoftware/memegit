@@ -1,6 +1,6 @@
-//! The guards of fix round 1 that need no repository, on the pure function with the real
-//! library: a member added by each side with the same value, lock and generated files,
-//! deep nesting, YAML no longer tried, and the sibling advisory carried on a resolved file.
+//! Guards that need no repository, on the pure function with the real library: a member
+//! added by each side with the same value, lock and generated files, deep nesting, YAML not
+//! tried, and the sibling advisory carried on a resolved file.
 
 use memegit_core::resolve::{LeftReason, Verdict, resolve};
 

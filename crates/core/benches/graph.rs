@@ -15,7 +15,7 @@
 //!   < 25 MB for `start` and for `start_exact` (largest of their fresh-process samples).
 //!
 //! Every store is started with the fixture's size as its commit limit, so it holds the
-//! whole fixture, as before the limit existed.
+//! whole fixture.
 //!
 //! The narrower scopes are held to the same gates, each in fresh-process samples at the
 //! same limit: `Mine` for one of the fixture's six authors ([`MINE_EMAIL`]), streaming

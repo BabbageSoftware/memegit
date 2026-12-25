@@ -7,15 +7,17 @@ publish.workspace = true
 
 [lib]
 # The library's own test harness does not take `--gate`: `cargo bench -- --gate` runs
-# only the three bench programs.
+# only the bench programs (each `[[bench]]` below).
 bench = false
 # No doc tests exist (`cargo test --doc` ran 0): rustdoc is not run on every test run.
 # A doc test added later needs this removed.
 doctest = false
 
 [features]
-# The local test server and `Endpoints::local`, for the app crate's tests only (a
-# dev-dependency there); never enabled in a build of the app.
+# Test seams (among them the local test server and `Endpoints::local`, call counters and
+# forced failures), turned on by the dev-dependencies of this crate's own tests, of
+# `memegit-askpass` and of the app crate; not in a build of the app, which takes no
+# dev-dependency.
 test-support = []
 
 [dependencies]
@@ -35,7 +37,7 @@ ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 # through the workspace's `[patch.crates-io]` (see vendor/README.md); exactly this version.
 weave-core = "=0.7.0"
 # Its parser (the parse cache is cleared after each run) and, for the check that a merged
-# JSON, TOML or YAML file still parses, the parsers it already links.
+# JSON or TOML file still parses, the parsers it already links.
 # Without its default features (36 grammars, libgit2, rayon, memory mapping): only what
 # weave-core asks for (see vendor/README.md).
 sem-core = { version = "=0.29.0", default-features = false, features = ["grammar-core"] }
