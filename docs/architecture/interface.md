@@ -100,7 +100,10 @@ the dialogs.
   notification cards) is left alone.
 - Keys are handled at document level, in the capture phase, while a layer is open, so Escape and
   the Tab trap work even with focus fallen to the page. A capture listener on the window sees a
-  key before the layer stack does (`drag/drag.ts`, `graph/hoverCard.tsx`, `graph/sweep.ts`).
+  key before the layer stack does (`drag/drag.ts`, `graph/hoverCard.tsx`, `graph/sweep.ts`). So
+  does a capture listener on the document added before the first layer opened: the notification
+  popover and the inbox listen so (`notify/Popover.tsx`, `notify/Inbox.tsx`), though each closes
+  when a layer opens.
 - When a layer closes, focus goes back to what had it when the layer opened, if that is still in
   the page and not inert. A layer may forbid returning focus into a text field (the credential
   prompt, closed without the person's answer).
@@ -199,7 +202,7 @@ repository's write gate (`layout/writeGate.ts`):
 - Every write gets a fresh operation id (`crypto.randomUUID`). A write whose command takes it can
   be asked to stop (`cancelWrite` sends `op_cancel`). Setting and removing an upstream and
   dropping an undo step send commands that take no id (`set_upstream`, `unset_upstream` in
-  `commands/remote.rs`, `undo_drop` in `commands/steps.rs`): for them Cancel changes nothing, and
+  `commands/remote.rs`, `undo_drop` in `commands/steps.rs`): for them Cancel stops nothing, and
   the write ends as it would have. Cancel is not a write and stays available.
 - Three creations have no gate because no tab exists for them yet: the clone (`remotes/ops.ts`,
   through `track`), `git init` (`New repository`'s `Local only`, which calls `repoInitDialog`

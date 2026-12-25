@@ -145,7 +145,8 @@ helpers for bare repositories and clones, hooks, and local HTTP listeners on 127
 
 The rule for the core's integration tests, the askpass tests, the app crate's tests, the fixtures
 tool and its test: each Git they start gets an environment built from nothing, not from the test
-process's environment. The list is in
+process's environment (for the app crate's tests, with the limit given below under
+`test_git.rs`). The list is in
 `crates/core/tests/common/clean_git_env.rs`, one function, `clean_git_env(home, global_config)`:
 
 | Variable | Value |
@@ -205,7 +206,10 @@ repositories reading this process's environment, as the app does". A test that o
 through `AppState::open` reaches `Repo::open` (`src-tauri/src/state.rs`; `open_saved` and the check
 for lost tabs call it too), and `Repo::open` reads the developer's system, global and XDG Git
 configuration in-process (`Repo::open_isolated`, which reads none of them, is what some tests in
-`state.rs` and `commands/read.rs` call when they open a repository themselves).
+`state.rs` and `commands/read.rs` call when they open a repository themselves). The rule covers
+the Git the helpers start and the environment a test hands the writer, not every Git the app's
+code starts: a test that makes its `AppState` with `platform::locate_git()` runs
+`git --version` with the test process's environment.
 
 ### Ignored tests
 

@@ -144,7 +144,7 @@ On the working changes row, ↓ moves to the graph (`working/WorkingRow.tsx`).
 
 | Keys | Where | What it does |
 | --- | --- | --- |
-| ↩ | the summary field | Moves to the description. No shortcut commits: only the Commit button does, by a click, or by Space or ↩ while the button has focus (`changes/CommitBox.tsx`). |
+| ↩ | the summary field | Moves to the description. No shortcut commits: only the Commit button (**Amend** when amending) does, by a click, or by Space or ↩ while the button has focus (`changes/CommitBox.tsx`). |
 
 ## Conflicts
 
@@ -207,7 +207,8 @@ While the terminal has the focus (`terminal/XtermHost.tsx`):
   ⌘⇥, ⌘⌦, ⌘Home, ⌘End and ⌘ with a function key to the shell, encoded as it encodes those
   keys (`@xterm/xterm`, `Keyboard.ts`), and they stop there. It sends nothing for ⌘ with a
   letter or an arrow (⌘A selects all); those reach the window, where ⌘Z does not open the
-  undo dialog while the terminal has the focus. Whether macOS lets ⌘⇥ reach the terminal was
+  undo dialog while the terminal has the focus. ⌘V still pastes through the Edit menu: the
+  pasted text reaches the shell as input. Whether macOS lets ⌘⇥ reach the terminal was
   not checked.
 
 | Keys | What it does |

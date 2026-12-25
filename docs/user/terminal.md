@@ -26,7 +26,8 @@ memegit keeps only two ⌘ combinations from the shell:
 Other ⌘ combinations can reach the shell, among them ⌘ with Return, Backspace, Delete, Home, End
 or a function key.
 So ⌘Return runs the line you typed, as Return does.
-⌘ with a letter, a digit or an arrow sends nothing to the shell.
+⌘ with a letter, a digit or an arrow sends no key to the shell.
+⌘V still pastes: the pasted text reaches the shell as if you typed it.
 
 ⌘A selects everything in the terminal.
 ⌘Z does not open the undo dialog while the terminal has the focus.
