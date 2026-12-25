@@ -1,3 +1,7 @@
+// The app as a whole with the core mocked: the startup check and its failures, tabs (opening,
+// switching, closing, and what a closed tab's stores forget), the session's notices, the
+// question before closing a tab that would lose something, and the references read once per
+// change for the workspace, the header and the status bar.
 import { headOidFromRefs } from "./test/headOid";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
