@@ -6,7 +6,7 @@
 //! phase in the result is this module's own text, never the line's, so nothing a
 //! server sends (`remote: …`) reaches the interface unparsed.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -72,23 +72,33 @@ pub fn parse_line(line: &str) -> Option<Progress> {
 /// Paces progress updates: at most one per [`Throttle::INTERVAL`], and the newest held
 /// back is delivered by [`Throttle::flush`], so the last update is never lost. Made with
 /// [`Throttle::trailing`], it also delivers the newest held back once the interval has
-/// passed when no other update came, so a quiet stretch never shows a stale value.
+/// passed when no other update came, so a quiet stretch never shows a stale value: one
+/// timer thread per throttle, started at the first update held back and ended when the
+/// throttle is dropped.
 pub struct Throttle<F: Fn(Progress)> {
     paced: Shared<F>,
-    /// Starts the timer that delivers what is held back; `None` without one.
-    arm: Option<fn(&Shared<F>)>,
+    /// Starts the timer thread; `None` without one.
+    arm: Option<StartTimer<F>>,
+    /// The timer thread, once started.
+    timer: Option<std::thread::JoinHandle<()>>,
 }
 
-/// A throttle's state as it and its timer hold it.
-type Shared<F> = Arc<Mutex<Paced<F>>>;
+/// Starts a throttle's timer thread ([`start_timer`]).
+type StartTimer<F> = fn(&Shared<F>) -> Option<std::thread::JoinHandle<()>>;
+
+/// A throttle's state as it and its timer hold it; the condition variable wakes the timer
+/// when an update is held back or the throttle is dropped.
+type Shared<F> = Arc<(Mutex<Paced<F>>, Condvar)>;
 
 /// A throttle's state, shared with its timer.
 struct Paced<F> {
     deliver: F,
     last_sent: Option<Instant>,
     pending: Option<Progress>,
-    /// A timer is waiting to deliver `pending`.
-    armed: bool,
+    /// The throttle was dropped: the timer ends.
+    closed: bool,
+    /// Timer threads started: at most one.
+    timers_started: usize,
 }
 
 impl<F: Fn(Progress)> Throttle<F> {
@@ -97,13 +107,18 @@ impl<F: Fn(Progress)> Throttle<F> {
 
     pub fn new(deliver: F) -> Self {
         Self {
-            paced: Arc::new(Mutex::new(Paced {
-                deliver,
-                last_sent: None,
-                pending: None,
-                armed: false,
-            })),
+            paced: Arc::new((
+                Mutex::new(Paced {
+                    deliver,
+                    last_sent: None,
+                    pending: None,
+                    closed: false,
+                    timers_started: 0,
+                }),
+                Condvar::new(),
+            )),
             arm: None,
+            timer: None,
         }
     }
 
@@ -115,7 +130,8 @@ impl<F: Fn(Progress)> Throttle<F> {
 
     /// [`Throttle::push`] at time `now`.
     pub fn push_at(&mut self, update: Progress, now: Instant) {
-        let mut paced = lock(&self.paced);
+        let (state, wake) = &*self.paced;
+        let mut paced = lock(state);
         let due = paced
             .last_sent
             .is_none_or(|sent| now.saturating_duration_since(sent) >= Self::INTERVAL);
@@ -125,66 +141,94 @@ impl<F: Fn(Progress)> Throttle<F> {
             (paced.deliver)(update);
             return;
         }
-        paced.pending = Some(update);
-        if let Some(arm) = self.arm
-            && !paced.armed
-        {
-            paced.armed = true;
+        let was_empty = paced.pending.replace(update).is_none();
+        let Some(arm) = self.arm else {
+            return;
+        };
+        if paced.timers_started == 0 {
+            paced.timers_started = 1;
             drop(paced);
-            arm(&self.paced);
+            self.timer = arm(&self.paced);
+        } else if was_empty {
+            wake.notify_one();
         }
     }
 
     /// Delivers the update held back, if any. Called when the command ends.
     pub fn flush(&mut self) {
-        let mut paced = lock(&self.paced);
+        let mut paced = lock(&self.paced.0);
         if let Some(update) = paced.pending.take() {
             paced.last_sent = Some(Instant::now());
             (paced.deliver)(update);
+        }
+    }
+
+    /// How many timer threads this throttle has started: 0 or 1.
+    #[doc(hidden)]
+    pub fn timers_started(&self) -> usize {
+        lock(&self.paced.0).timers_started
+    }
+}
+
+impl<F: Fn(Progress)> Drop for Throttle<F> {
+    fn drop(&mut self) {
+        lock(&self.paced.0).closed = true;
+        self.paced.1.notify_all();
+        if let Some(timer) = self.timer.take() {
+            let _ = timer.join();
         }
     }
 }
 
 impl<F: Fn(Progress) + Send + 'static> Throttle<F> {
     /// [`Throttle::new`] that also delivers the update held back once the interval has
-    /// passed, on a short-lived thread, when no other update came first.
+    /// passed, from a timer thread of its own, when no other update came first.
     pub fn trailing(deliver: F) -> Self {
-        Self {
-            arm: Some(arm_timer::<F>),
-            ..Self::new(deliver)
-        }
+        let mut throttle = Self::new(deliver);
+        throttle.arm = Some(start_timer::<F>);
+        throttle
     }
 }
 
-/// Starts a thread that delivers what `paced` holds back once its interval has passed.
-fn arm_timer<F: Fn(Progress) + Send + 'static>(paced: &Shared<F>) {
-    let paced_for_timer = paced.clone();
-    let started = std::thread::Builder::new()
+/// Starts the timer thread of `paced`: until the throttle is dropped, it waits for an
+/// update held back and delivers it once its interval has passed, unless it was replaced
+/// by a delivery first. Never wakes while nothing is held back. `None` when no thread
+/// could start: an update then waits for the next one or for `flush`.
+fn start_timer<F: Fn(Progress) + Send + 'static>(
+    paced: &Shared<F>,
+) -> Option<std::thread::JoinHandle<()>> {
+    let shared = paced.clone();
+    std::thread::Builder::new()
         .name("memegit-progress".into())
         .spawn(move || {
+            let (state, wake) = &*shared;
+            let mut paced = lock(state);
             loop {
-                let mut paced = lock(&paced_for_timer);
+                if paced.closed {
+                    return;
+                }
+                if paced.pending.is_none() {
+                    paced = wake.wait(paced).unwrap_or_else(|e| e.into_inner());
+                    continue;
+                }
+                let now = Instant::now();
                 let due = paced
                     .last_sent
-                    .map_or_else(Instant::now, |sent| sent + Throttle::<F>::INTERVAL);
-                let now = Instant::now();
+                    .map_or(now, |sent| sent + Throttle::<F>::INTERVAL);
                 if now < due {
-                    drop(paced);
-                    std::thread::sleep(due - now);
+                    paced = wake
+                        .wait_timeout(paced, due - now)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
                     continue;
                 }
                 if let Some(update) = paced.pending.take() {
                     paced.last_sent = Some(now);
                     (paced.deliver)(update);
                 }
-                paced.armed = false;
-                return;
             }
-        });
-    // No thread: the update waits for the next one or for `flush`, as without a timer.
-    if started.is_err() {
-        lock(paced).armed = false;
-    }
+        })
+        .ok()
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
