@@ -99,11 +99,11 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function open() {
+async function open(op: "Merge" | "Rebase" = "Merge") {
   render(
     <>
       <Notices />
-      <ConflictEditor repoId={1} path="a.txt" op="Merge" onClose={() => {}} />
+      <ConflictEditor repoId={1} path="a.txt" op={op} onClose={() => {}} />
       <ConfirmDialog />
     </>,
   );
@@ -140,6 +140,18 @@ test("with no merge tool in Git's settings there is no Open in button", async ()
   fireEvent.click(screen.getByRole("button", { name: "Side by side" }));
   await settle();
   expect(within(bar()).queryByRole("button", { name: /^Open in/ })).toBeNull();
+});
+
+test("the button's title says which side the tool's LOCAL and REMOTE are, in the editor's words (B188)", async () => {
+  await open("Rebase");
+  expect(within(bar()).getByRole("button", { name: "Open in opendiff" }).title).toBe(
+    "Runs git mergetool on a.txt only. In the tool, LOCAL is “Branch being rebased onto” and REMOTE is “Your commit”.",
+  );
+  cleanup();
+  await open("Merge");
+  expect(within(bar()).getByRole("button", { name: "Open in opendiff" }).title).toBe(
+    "Runs git mergetool on a.txt only. In the tool, LOCAL is “Current branch” and REMOTE is “Incoming change”.",
+  );
 });
 
 test("Open in TOOL runs the tool on the file, waits with Stop, and reads the file again after", async () => {

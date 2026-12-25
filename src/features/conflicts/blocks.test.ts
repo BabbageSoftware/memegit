@@ -276,3 +276,97 @@ test("the actions read with the editor's side names, so a rebase reads different
     "Take both, your commit first",
   ]);
 });
+
+/** `locateBlocks` as it was before B267: every place tried by a scan outward over the side. */
+function locateByScan(sideLines: readonly string[], lines: readonly string[], blocks: readonly Block[], side: "ours" | "theirs") {
+  const bareLine = (l: string) => (l.endsWith("\r") ? l.slice(0, -1) : l);
+  const plain = sideLines.map(bareLine);
+  let floor = 0;
+  let previousEnd = -1;
+  let previousSideEnd = 0;
+  return blocks.map((block, k) => {
+    const part = sections(lines, block)[side].map(bareLine);
+    const gap = block.start - previousEnd - 1;
+    const expected = previousSideEnd + gap;
+    const before = gap > 0 ? bareLine(lines[block.start - 1]) : null;
+    const next = blocks[k + 1];
+    const after = block.end + 1 < lines.length && (!next || next.start > block.end + 1) ? bareLine(lines[block.end + 1]) : null;
+    const fits = (p: number) => {
+      if (p < floor || p + part.length > plain.length) return false;
+      for (let i = 0; i < part.length; i++) if (plain[p + i] !== part[i]) return false;
+      if (before !== null && (p === 0 || plain[p - 1] !== before)) return false;
+      if (after !== null && plain[p + part.length] !== after) return false;
+      return true;
+    };
+    let at = -1;
+    const placeable = part.length > 0 || before !== null || after !== null;
+    if (placeable && fits(expected)) at = expected;
+    else if (placeable) {
+      for (let d = 1; expected - d >= floor || expected + d <= plain.length; d++) {
+        const down = fits(expected - d);
+        const up = fits(expected + d);
+        if (down && up) break;
+        if (down || up) {
+          at = down ? expected - d : expected + d;
+          break;
+        }
+      }
+    }
+    previousEnd = block.end;
+    if (at < 0) {
+      previousSideEnd = Math.min(plain.length, Math.max(floor, expected) + part.length);
+      return null;
+    }
+    floor = previousSideEnd = at + part.length;
+    return { from: at, to: at + part.length };
+  });
+}
+
+test("blocks are located where the scan over the whole side located them, on many made-up files (B267)", () => {
+  // A small alphabet, so lines repeat and parts have several places, near and far.
+  let seed = 7;
+  const next = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648), seed % n);
+  const word = () => ["a", "b", "}", "", "x\r"][next(5)];
+  for (let run = 0; run < 3000; run++) {
+    const result: string[] = [];
+    const blocksWanted = 1 + next(3);
+    for (let b = 0; b < blocksWanted; b++) {
+      for (let i = next(3); i > 0; i--) result.push(word());
+      result.push("<<<<<<< HEAD");
+      for (let i = next(3); i > 0; i--) result.push(word());
+      result.push("=======");
+      for (let i = next(3); i > 0; i--) result.push(word());
+      result.push(">>>>>>> b");
+    }
+    for (let i = next(3); i > 0; i--) result.push(word());
+    const blocks = parseBlocks(result);
+    const sideLines = Array.from({ length: next(12) }, word);
+    for (const side of ["ours", "theirs"] as const) {
+      expect(locateBlocks(sideLines, result, blocks, side), JSON.stringify({ result, sideLines, side })).toEqual(locateByScan(sideLines, result, blocks, side));
+    }
+  }
+});
+
+test("an edit in the result reads none of the side's lines again: they are indexed once (B267)", () => {
+  const side = Array.from({ length: 5000 }, (_, i) => `line ${i}`);
+  let reads = 0;
+  const counted = new Proxy(side, {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  // A block whose part was edited by hand: found nowhere.
+  const result = ["line 10", "<<<<<<< HEAD", "line 11, edited", "=======", "yours", ">>>>>>> b", "line 12"];
+  expect(locateBlocks(counted, result, parseBlocks(result), "ours")).toEqual([null]);
+  expect(reads).toBe(5000);
+  // Typed again: still nowhere, and no line of the side read.
+  const typed = [...result.slice(0, 2), "line 11, edited more", ...result.slice(3)];
+  reads = 0;
+  expect(locateBlocks(counted, typed, parseBlocks(typed), "ours")).toEqual([null]);
+  expect(reads).toBe(0);
+  // Put back as it was: found, still reading nothing.
+  const back = [...result.slice(0, 2), "line 11", ...result.slice(3)];
+  expect(locateBlocks(counted, back, parseBlocks(back), "ours")).toEqual([{ from: 11, to: 12 }]);
+  expect(reads).toBe(0);
+});

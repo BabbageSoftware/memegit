@@ -40,6 +40,11 @@ export type Notification = {
   /** The operation log entry of the failed command, when one ran. */
   logEntry: number | null;
   action: NoticeAction | null;
+  /**
+   * A second offer, shown after `action`: a clone that failed as `SignInFailed` offers
+   * `Connect…` and still its "Edit and try again…", so the address is not typed again.
+   */
+  also: NoticeAction | null;
   /** The repository it is about, when known (its action's), and that tab's name then. */
   repoId: RepoId | null;
   repoName: string | null;
@@ -53,6 +58,11 @@ export type Notification = {
   /** Whether its card leaves by itself (information, except the startup notices). */
   leaves: boolean;
   /**
+   * Whether it is about its repository's view (the graph's information): its card shows
+   * only while that repository's tab is the active one.
+   */
+  whileShown: boolean;
+  /**
    * Whether the status bar may show it in place of the last step's receipt; false for an
    * auto fetch failure, which the status bar says in words of its own.
    */
@@ -65,17 +75,21 @@ export type NewNotification = {
   detail: string | null;
   logEntry?: number | null;
   action?: NoticeAction | null;
+  also?: NoticeAction | null;
   /** The repository it is about when no action names one (it is then named as its tab is). */
   repoId?: RepoId | null;
   /** Default: information leaves, an error stays. */
   leaves?: boolean;
   /** Default: true. */
   inStatusBar?: boolean;
+  /** Default: false. With `repoId`: its card shows only while that tab is the active one. */
+  whileShown?: boolean;
 };
 
 let list: Notification[] = [];
 let nextId = 1;
 let names: ReadonlyMap<RepoId, string> = new Map();
+let activeRepo: RepoId | null = null;
 const listeners = new Set<() => void>();
 
 function set(next: Notification[]) {
@@ -102,12 +116,25 @@ export function setRepoNames(next: ReadonlyMap<RepoId, string>): void {
   names = next;
 }
 
+/**
+ * Repository `id`'s tab is the active one now: the cards about another repository's view
+ * (`whileShown`) go; those notifications stay in the inbox.
+ */
+export function setActiveRepo(id: RepoId | null): void {
+  activeRepo = id;
+  update((n) => n.card && n.whileShown && n.repoId !== id, (n) => ({ ...n, card: false }));
+}
+
 /** Adds `n`, or raises the same one again while it is unread; returns its id. */
 export function addNotification(n: NewNotification): number {
   const logEntry = n.logEntry ?? null;
   const action = n.action ?? null;
+  const also = n.also ?? null;
   const at = Date.now();
-  const repoId = action?.repoId ?? n.repoId ?? null;
+  const repoId = action?.repoId ?? also?.repoId ?? n.repoId ?? null;
+  const whileShown = (n.whileShown ?? false) && repoId !== null;
+  // About a view not shown now: kept for the inbox, no card.
+  const card = !whileShown || repoId === activeRepo;
   // About another repository, it is another notification, even in the same words.
   const same = list.find((o) => o.unread && o.kind === n.kind && o.message === n.message && o.detail === n.detail && o.repoId === repoId);
   if (same) {
@@ -115,9 +142,10 @@ export function addNotification(n: NewNotification): number {
       ...same,
       logEntry: logEntry ?? same.logEntry,
       action: action ?? same.action,
+      also: action === null ? same.also : also,
       at,
       count: same.count + 1,
-      card: true,
+      card: card || same.card,
     };
     set([raised, ...list.filter((o) => o !== same)]);
     return same.id;
@@ -129,13 +157,15 @@ export function addNotification(n: NewNotification): number {
     detail: n.detail,
     logEntry,
     action,
+    also,
     repoId,
     repoName: repoId === null ? null : (names.get(repoId) ?? null),
     at,
     count: 1,
     unread: true,
-    card: true,
+    card,
     leaves: n.leaves ?? n.kind === "info",
+    whileShown,
     inStatusBar: n.inStatusBar ?? true,
   };
   set(bounded([added, ...list]));
@@ -204,30 +234,58 @@ export function markRead(id: number): void {
 
 /** Whether a notification still offers `action` (the same object). */
 export function hasAction(action: NoticeAction): boolean {
-  return list.some((n) => n.action === action);
+  return list.some((n) => n.action === action || n.also === action);
 }
+
+/** `n` without the offers `gone` picks; its card goes too once it was pressed (`card`) and no offer is left. */
+function without(n: Notification, gone: (a: NoticeAction) => boolean, card: boolean): Notification {
+  const action = n.action !== null && gone(n.action) ? null : n.action;
+  const also = n.also !== null && gone(n.also) ? null : n.also;
+  return { ...n, action, also, card: card && action === null && also === null ? false : n.card };
+}
+
+const offers = (n: Notification, pick: (a: NoticeAction) => boolean) => (n.action !== null && pick(n.action)) || (n.also !== null && pick(n.also));
 
 /** `action`'s offer no longer holds: its button goes from every view. */
 export function withdrawAction(action: NoticeAction): void {
-  update((n) => n.action === action, (n) => ({ ...n, action: null }));
+  const pick = (a: NoticeAction) => a === action;
+  update((n) => offers(n, pick), (n) => without(n, pick, false));
+}
+
+/**
+ * Every offer `pick` picks is done, as if pressed: its button goes, and a card left with no
+ * offer goes too (connected through one notice's `Connect…`, every `Connect…` ends).
+ */
+export function endActions(pick: (a: NoticeAction) => boolean): void {
+  update((n) => offers(n, pick), (n) => without(n, pick, true));
 }
 
 /** Repository `repoId`'s tab has gone: the buttons acting on it go. */
 export function forgetRepo(repoId: RepoId): void {
-  update((n) => n.action?.repoId === repoId, (n) => ({ ...n, action: null }));
+  const pick = (a: NoticeAction) => a.repoId === repoId;
+  update((n) => offers(n, pick), (n) => without(n, pick, false));
 }
 
-/** Notification `id`'s action is done (its `dismiss`): its button and its card go. */
-export function takeAction(id: number): void {
-  update((n) => n.id === id, (n) => ({ ...n, action: null, card: false }));
+/**
+ * Notification `id`'s action is done (its `dismiss`): its button goes, and its card with it
+ * unless another offer is still on it.
+ */
+export function takeAction(id: number, which: "action" | "also" = "action"): void {
+  update(
+    (n) => n.id === id,
+    (n) => {
+      const left = which === "action" ? n.also : n.action;
+      return { ...n, [which]: null, card: left === null ? false : n.card };
+    },
+  );
 }
 
-/** Runs notification `id`'s action once, with the `dismiss` that ends its offer. */
-export function runAction(id: number): void {
-  const action = list.find((n) => n.id === id)?.action;
+/** Runs notification `id`'s action (or its second offer) once, with the `dismiss` that ends that offer. */
+export function runAction(id: number, which: "action" | "also" = "action"): void {
+  const action = list.find((n) => n.id === id)?.[which];
   if (!action) return;
   action.run(() => {
     // Only the offer that was pressed: a newer one raised on the same notification stays.
-    if (list.some((n) => n.id === id && n.action === action)) takeAction(id);
+    if (list.some((n) => n.id === id && n[which] === action)) takeAction(id, which);
   });
 }

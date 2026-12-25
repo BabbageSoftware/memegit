@@ -12,17 +12,20 @@
  * settings name another tool now.
  */
 import { useEffect, useState } from "react";
-import { commands, type RepoId } from "../../ipc/bindings";
+import { commands, type OpKind, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { gatedWrite } from "../layout/gatedWrite";
 import { cancelWrite, useRunningWrite } from "../layout/writeGate";
 import { notifyError, notifyInfo } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
+import { conflictLabels } from "./labels";
 
 type Props = {
   repoId: RepoId;
   /** The conflicted file, repo-relative. */
   path: string;
+  /** The operation in progress, which names the sides (`labels.ts`); null for none. */
+  op: OpKind | null;
   /** Whether the editor holds unsaved edits now. */
   edited: () => boolean;
   /** Asks a question bound to the editor's lifetime; true when the person goes on. */
@@ -38,7 +41,16 @@ export const waitingFor = (tool: string) => `Waiting for ${oneLine(tool)}…`;
 /** The write gate's label while the tool is open on `path`: what other writes wait for. */
 export const editingIn = (path: string, tool: string) => `Editing ${oneLine(path)} in ${oneLine(tool)}`;
 
-export function MergeToolButton({ repoId, path, edited, ask, onNote, className }: Props) {
+/**
+ * Which side the tool's LOCAL and REMOTE are, in the editor's words: Git's LOCAL is `Ours`
+ * and REMOTE `Theirs`, so at a rebase LOCAL is the branch being rebased onto.
+ */
+export const toolSides = (op: OpKind | null) => {
+  const labels = conflictLabels(op);
+  return `In the tool, LOCAL is “${labels.ours}” and REMOTE is “${labels.theirs}”.`;
+};
+
+export function MergeToolButton({ repoId, path, op, edited, ask, onNote, className }: Props) {
   const [tool, setTool] = useState<string | null>(null);
   const running = useRunningWrite(repoId);
 
@@ -104,7 +116,7 @@ export function MergeToolButton({ repoId, path, edited, ask, onNote, className }
 
   const busy = running !== null;
   return (
-    <button className={className} disabled={busy} title={busy ? `Wait for “${running.label}” to finish` : `Runs git mergetool on ${file} only`} onClick={open}>
+    <button className={className} disabled={busy} title={busy ? `Wait for “${running.label}” to finish` : `Runs git mergetool on ${file} only. ${toolSides(op)}`} onClick={open}>
       Open in {name}
     </button>
   );

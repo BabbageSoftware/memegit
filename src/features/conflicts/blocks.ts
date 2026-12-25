@@ -224,6 +224,39 @@ export function applyToText(text: string, block: Block, action: BlockAction): st
   return text.slice(0, edit.from) + edit.insert.join(separator) + text.slice(edit.to);
 }
 
+/** One side's lines without a `\r` at their end, and where each line is (in order). */
+type SideIndex = { plain: string[]; at: Map<string, number[]> };
+
+/** Built once per side's lines (they do not change while the editor is open), not on every edit. */
+const sideIndexes = new WeakMap<readonly string[], SideIndex>();
+
+function sideIndex(sideLines: readonly string[]): SideIndex {
+  let index = sideIndexes.get(sideLines);
+  if (index) return index;
+  const plain = sideLines.map(bare);
+  const at = new Map<string, number[]>();
+  plain.forEach((line, i) => {
+    const list = at.get(line);
+    if (list) list.push(i);
+    else at.set(line, [i]);
+  });
+  index = { plain, at };
+  sideIndexes.set(sideLines, index);
+  return index;
+}
+
+/** The first index of sorted `list` whose value is at least `value`. */
+function firstAtLeast(list: readonly number[], value: number): number {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid] < value) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /** Lines `[from, to)` of one side's text; `from === to` marks a place between two lines. */
 export type Located = { from: number; to: number };
 
@@ -241,10 +274,12 @@ const bare = (line: string) => (line.endsWith("\r") ? line.slice(0, -1) : line);
  * nearer the expected one are tried first, outward; two that fit at the same distance
  * are not chosen between. A part that fits nowhere, or an empty part with no line
  * around it to place it by, is `null`: its place cannot be determined. A `\r` at a
- * line's end is ignored, since the index holds a side as stored.
+ * line's end is ignored, since the index holds a side as stored. The places tried are
+ * only those where the part's first line is, from an index of the side's lines made once
+ * for them: an edit in the result does not scan the whole side again.
  */
 export function locateBlocks(sideLines: readonly string[], lines: readonly string[], blocks: readonly Block[], side: "ours" | "theirs"): (Located | null)[] {
-  const plain = sideLines.map(bare);
+  const { plain, at: where } = sideIndex(sideLines);
   // Where the previous located block's part ends in the side; the search never goes before it.
   let floor = 0;
   // The previous block's end in the result and its part's end in the side (found or expected).
@@ -269,15 +304,32 @@ export function locateBlocks(sideLines: readonly string[], lines: readonly strin
     const placeable = part.length > 0 || before !== null || after !== null;
     if (placeable && fits(expected)) at = expected;
     else if (placeable) {
-      for (let d = 1; expected - d >= floor || expected + d <= plain.length; d++) {
-        const down = fits(expected - d);
-        const up = fits(expected + d);
-        if (down && up) break; // two equally near: not guessed
-        if (down || up) {
-          at = down ? expected - d : expected + d;
+      // Only the places where the part's first line is (or the line just around an empty
+      // part) can fit: looked up in the side's index, not by a scan of the whole side.
+      const shift = part.length > 0 ? 0 : before !== null ? 1 : 0;
+      const places = where.get(part.length > 0 ? part[0] : (before ?? after)!) ?? [];
+      // The nearest place that fits below `expected`, and the nearest above it.
+      let i = firstAtLeast(places, expected - shift);
+      let up = -1;
+      for (let j = i; j < places.length; j++) {
+        const p = places[j] + shift;
+        if (p !== expected && fits(p)) {
+          up = p;
           break;
         }
       }
+      let down = -1;
+      for (i = i - 1; i >= 0; i--) {
+        const p = places[i] + shift;
+        if (p < floor) break;
+        if (p !== expected && fits(p)) {
+          down = p;
+          break;
+        }
+      }
+      // Two equally near: not guessed.
+      if (down >= 0 && up >= 0) at = expected - down < up - expected ? down : up - expected < expected - down ? up : -1;
+      else at = down >= 0 ? down : up;
     }
     previousEnd = block.end;
     if (at < 0) {

@@ -124,6 +124,12 @@ export function write<T>(
   return gatedWrite(bench.repoId, label, call, { handled });
 }
 
+/** The confirmations whose cover is being asked, by repository and title: the ask's number and when. */
+const asking = new Map<string, { n: number; at: number }>();
+let asked = 0;
+/** How long a question may be out before the same one asks again (checked when asked; no timer). */
+const ASK_AGAIN_MS = 5000;
+
 /**
  * Asks `options` while `still` holds; true only when confirmed for the same subject.
  * Whether the write can be undone is asked of the core first, with `cover`: what the
@@ -135,9 +141,18 @@ function confirmWhile(
   cover: CoverRequest,
   options: { title: string; body: string | ((undoable: boolean) => string); action: string },
 ) {
+  // The same question asked again while its cover is out asks nothing more, unless it
+  // has been out for ASK_AGAIN_MS: then it is asked again, and the older answer opens nothing.
+  const key = `${bench.repoId}\n${options.title}`;
+  const out = asking.get(key);
+  if (out && Date.now() - out.at < ASK_AGAIN_MS) return Promise.resolve(false);
+  const n = ++asked;
+  asking.set(key, { n, at: Date.now() });
   const watch = bench.watch(still);
   return askCover(bench.repoId, cover)
     .then((undo) => {
+      if (asking.get(key)?.n !== n) return false;
+      asking.delete(key);
       const body = typeof options.body === "string" ? options.body : options.body(undo.kind === "undoable");
       return confirm({ ...options, body, danger: true, undo, signal: watch.signal });
     })
