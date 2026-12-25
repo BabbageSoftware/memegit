@@ -2,7 +2,6 @@
 //! looked up once in the background, or the inherited one if that fails (§7.2).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,7 +37,8 @@ impl EnvSource {
     }
 
     /// [`EnvSource::start`] with a given shell and time limit.
-    pub fn from_shell(shell: impl Into<PathBuf>, timeout: Duration) -> EnvSource {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_shell(shell: impl Into<std::path::PathBuf>, timeout: Duration) -> EnvSource {
         let shell = shell.into();
         Self::spawn(move || platform::login_shell_env_from(&shell, timeout))
     }

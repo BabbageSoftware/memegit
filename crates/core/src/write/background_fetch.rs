@@ -401,6 +401,7 @@ async fn listed_remotes(turn: &WriteTurn<'_>) -> Result<Vec<String>> {
         .collect())
 }
 
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// How many reference snapshots this thread took: what [`snapshots_taken`] reads.
     static SNAPSHOTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -409,12 +410,14 @@ thread_local! {
 /// How many times this thread has read every reference for a background fetch: for tests
 /// of how many reads a fetch costs (a single-threaded runtime polls it on one thread).
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn snapshots_taken() -> usize {
     SNAPSHOTS.with(std::cell::Cell::get)
 }
 
 /// Every reference of the repository now, read in-process.
 fn snapshot(turn: &WriteTurn<'_>) -> Result<RefSnapshot> {
+    #[cfg(any(test, feature = "test-support"))]
     SNAPSHOTS.with(|n| n.set(n.get() + 1));
     let unreadable = |e: &dyn std::fmt::Display| CoreError {
         kind: ErrorKind::Io,
