@@ -747,7 +747,7 @@ test("a failed check of whether the repository is still there is said in place, 
   expect(commands.repoGone).toHaveBeenCalledTimes(2);
 });
 
-test("a RepoGone sent before the listener is in place is not missed: the check runs once it is (B41)", async () => {
+test("a RepoGone sent before the listener is in place is not missed: the check is asked at once and again once it listens (B41)", async () => {
   // The core marks the folder gone, then sends RepoGone; the listener is not in place yet.
   let goneInCore = false;
   commands.repoGone.mockImplementation(() => Promise.resolve(goneInCore));
@@ -761,6 +761,8 @@ test("a RepoGone sent before the listener is in place is not missed: the check r
   try {
     render(<Workspace repoId={5} onError={() => {}} />);
     await act(async () => new Promise((r) => setTimeout(r, 0)));
+    // Asked at once: the panes do not wait for the listener.
+    expect(commands.repoGone).toHaveBeenCalledTimes(1);
     goneInCore = true;
     await emit("gone", { id: 5 });
     expect(real.get("gone") ?? []).toHaveLength(0);

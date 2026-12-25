@@ -441,14 +441,21 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     setDialog((d) => (d?.kind === "FlowFinish" && !r.locals.some((b) => b.name === d.branch) ? null : d));
   }
 
-  // Whether the folder is gone is asked once `RepoGone` is listened for, so one sent
-  // between the answer and the listener is not missed.
-  const goneListening = useRef<{ id: RepoId; ready: Promise<void>; resolve: () => void } | null>(null);
+  // Whether the folder is gone is asked at once, so the panes never wait on the listener.
+  // An answer "not gone" to a question sent before `RepoGone` was listened for is asked
+  // once more when it is: a `RepoGone` sent in between is not missed. The second question
+  // is off the paint path (the panes show on the first answer).
+  const goneListening = useRef<{ id: RepoId; ready: Promise<void>; resolve: () => void; done: boolean } | null>(null);
   const goneListeningFor = (id: RepoId) => {
     if (goneListening.current?.id !== id) {
       let resolve!: () => void;
       const ready = new Promise<void>((r) => (resolve = r));
-      goneListening.current = { id, ready, resolve };
+      const entry = { id, ready, done: false, resolve: () => {} };
+      entry.resolve = () => {
+        entry.done = true;
+        resolve();
+      };
+      goneListening.current = entry;
     }
     return goneListening.current;
   };
@@ -456,17 +463,28 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   useEffect(() => {
     let current = true;
     setGoneUnknown(false);
-    goneListeningFor(repoId).ready.then(() => {
-      if (!current) return;
+    const listening = goneListeningFor(repoId);
+    const ask = () =>
       commands.repoGone(repoId).then(
-        (g) => current && setGone((was) => was || g),
+        (g) => {
+          if (current) setGone((was) => was || g);
+          return g;
+        },
         (e) => {
-          if (!current) return;
-          setGoneUnknown(true);
-          onError(e);
+          if (current) {
+            setGoneUnknown(true);
+            onError(e);
+          }
+          return null;
         },
       );
-    });
+    const early = !listening.done;
+    const first = ask();
+    if (early) {
+      Promise.all([first, listening.ready]).then(([g]) => {
+        if (current && g === false) void ask();
+      });
+    }
     return () => {
       current = false;
     };
