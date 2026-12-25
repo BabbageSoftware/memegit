@@ -74,8 +74,12 @@ const SCP_NOT_HOSTS: [&str; 7] = ["http", "https", "ssh", "git", "file", "ftp", 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloneUrl {
     /// The address exactly as Git gets it: scheme in lower case, password removed. It may
-    /// still hold a user name (a token pasted as one included), so it is shown only
-    /// through `CloneUrl::display`.
+    /// still hold a user name (a token pasted as one included). It is the address in the
+    /// clone's arguments, so Git stores it as `remote.origin.url`, and it is in the clone's
+    /// operation log line and in any of Git's words that quote it. The log and an error's
+    /// text pass through the scrub, which takes the user part out of a word holding `://`
+    /// only: the user of a `user@host:path` address is kept as typed. Credential prompts
+    /// get `CloneUrl::display`, which holds no user name.
     url: String,
     /// Where the path starts in `url` (for `user@host:path`, after the `:`).
     path_start: usize,

@@ -3,8 +3,10 @@
 //! shell's is used so that hooks and tools installed for the shell are found.
 //!
 //! This is only the source: what every child gets on top of it, and what is taken out of
-//! it (variables that redirect Git, those Git sets for its own children, `LC_ALL`, an
-//! inherited prompt socket or token), is decided by `child_env` in `runner.rs`.
+//! it (among them the variables that redirect Git, those Git sets for its own children,
+//! `LC_ALL`, an inherited prompt socket or token, whatever the command's `env_remove`
+//! names; an inherited `GIT_CONFIG_COUNT` is replaced by a larger count when the command
+//! adds settings), is decided by `child_env` in `runner.rs`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -33,7 +35,8 @@ pub struct EnvSource {
 /// one, when it is.
 #[derive(Clone)]
 struct Resolved {
-    /// The login shell's environment less `SHELL_SESSION_VARS`, or the inherited one.
+    /// The login shell's environment less `SHELL_SESSION_VARS`, the inherited one when
+    /// the lookup failed, or the map given to `EnvSource::fixed`.
     env: Arc<HashMap<String, String>>,
     /// Why the inherited environment is used, if it is.
     fallback: Option<String>,

@@ -1,8 +1,9 @@
 //! Making a commit from the index, or amending the last one.
 //!
 //! The message reaches Git on standard input (`git commit -F -`), never as an argument.
-//! The commit and the reading of its id happen in one write turn, so the id returned is
-//! the commit this call made.
+//! The commit and the reading of its id happen in one write turn, so no other write of the
+//! app's comes between them (a `post-commit` hook runs inside the command, and HEAD is
+//! read after it).
 
 use crate::steps::StepKind;
 use crate::steps::spec::{StepArgs, StepSpec};

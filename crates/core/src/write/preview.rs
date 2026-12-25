@@ -70,7 +70,8 @@ pub enum PreviewKey {
     /// A branch's upstream removed.
     UpstreamUnset,
     // `FastForward::Never` and `FastForward::WhenPossible`.
-    /// A merge that always makes a merge commit (`--no-ff`).
+    /// A merge that never fast-forwards (`--no-ff`): a merge commit, unless there is
+    /// nothing to merge.
     Merge,
     /// A merge that fast-forwards when it can (`--ff`); also a pull's merge in that mode.
     MergeFastForward,
@@ -187,7 +188,8 @@ pub enum PreviewKey {
     RemoteAdd,
     /// Undo: the remote the step added removed.
     UndoRemoteRemove,
-    /// The active remote written to `memegit.activeRemote`.
+    /// The active remote written to `memegit.activeRemote` (also by a rename, and by an
+    /// undo).
     RemoteSetActive,
     /// `memegit.activeRemote` removed (a removal of the active remote, or an undo).
     UndoActiveRemoteUnset,
@@ -204,11 +206,12 @@ pub enum PreviewKey {
     UndoWorktreeAddDetach,
     /// The fetch of one branch's upstream, for a pull of a branch not checked out.
     PullBranchFetch,
-    /// A branch not checked out moved to the commit pulled, only from the commit it was at.
+    /// A branch not checked out moved to the commit pulled, only from the commit it was at
+    /// (also an undo).
     PullBranchMove,
-    /// A remote renamed.
+    /// A remote renamed (also an undo).
     RemoteRename,
-    /// A remote's address changed.
+    /// A remote's address changed (also an undo).
     RemoteSetAddress,
     /// A remote removed.
     RemoteRemove,
@@ -524,7 +527,7 @@ impl PreviewKey {
 /// A key and its template, as the interface reads them.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq)]
 pub struct PreviewTemplate {
-    /// The write variant.
+    /// The write variant: the key the interface asks for a preview by.
     pub key: PreviewKey,
     /// Its template: `PreviewKey::template`.
     pub template: String,

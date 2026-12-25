@@ -283,7 +283,10 @@ async fn keep_or_put_back(
 
 /// A proven patch for one file's lines.
 struct LinePatch {
-    /// The file's path, checked to lie inside the repository; passed to Git after `--`.
+    /// The file's path, checked to lie inside the repository. It reaches Git named in the
+    /// patch's headers (on standard input); after `--` for `update-index --force-remove`
+    /// and `add --intent-to-add`; and inside the `--cacheinfo` value (`MODE,ID,PATH`) when
+    /// the entry is put back.
     path: String,
     /// The patch `git apply --cached` reads on standard input, proven to give `expected`.
     text: String,
@@ -544,7 +547,8 @@ fn plan_discard(repo: &Repo, paths: &[String]) -> Result<DiscardPlan> {
 
 /// What the working tree holds at a path, found without following any symbolic link.
 enum OnDisk {
-    /// Nothing at the path, and every folder on the way is a real folder.
+    /// Nothing at the path, or a folder on the way is missing; no file or symbolic link
+    /// stands in the way.
     Missing,
     /// A folder on the way is a file or a symbolic link (Git never looks beyond one).
     Blocked,

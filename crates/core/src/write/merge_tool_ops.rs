@@ -492,12 +492,14 @@ struct Temporaries {
     /// The file, in the working tree, and its text and permissions before the run.
     file: PathBuf,
     /// With `mergetool.writeToTemp` only, and only for a regular file: its text and
-    /// permissions before the run, written back when a stop leaves no file.
+    /// permissions before the run, written back when the clean-up (`remove_all`, after a
+    /// run Git did not clean up after, or at quit) leaves no file.
     kept: Option<(Vec<u8>, std::fs::Permissions)>,
     /// Its folder, and the names in it before the run.
     folder: PathBuf,
     /// The names in `folder` before the run: a name not among them may be a copy of the
-    /// run's; nothing that was there before is ever removed.
+    /// run's; nothing else that was there before is removed (the file itself is replaced
+    /// by Git's backup of it when the file is missing or was cut short).
     before: HashSet<OsString>,
     /// The file name's stem and extension, as `git mergetool` splits it.
     stem: String,

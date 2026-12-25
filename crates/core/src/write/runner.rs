@@ -112,9 +112,9 @@ fn sign_in_rejected(exit_code: Option<i32>, stderr: &str) -> bool {
 /// that inherited its pipes and keeps them open.
 const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(1);
 
-/// The longest line of standard error held for the line callback; a longer one is not
-/// delivered at all, since a piece of it could end inside a secret that redaction would
-/// then miss.
+/// The length at which a line of standard error is dropped for the line callback: a line
+/// of this many bytes or more is not delivered at all, since a piece of it could end inside
+/// a secret that redaction would then miss.
 const MAX_LINE_BYTES: usize = 64 * 1024;
 
 /// How much of standard error is kept for [`GitOutput::stderr`] and the log: the first
@@ -318,8 +318,9 @@ pub struct GitRunner {
     /// The environment every child starts from (see `child_env` for what is removed and
     /// set on top of it).
     env: EnvSource,
-    /// The operation log: every command not marked `unlogged` is recorded here, and its
-    /// redactions are applied to whatever the runner shows or emits.
+    /// The operation log: every command not marked `unlogged` is recorded here. Its
+    /// redactions are applied to the log, to the lines the runner hands the line callback
+    /// and to the errors it builds; `GitOutput` is returned raw, for the caller to redact.
     oplog: Arc<OpLog>,
     /// The program Git and SSH ask for a credential: the prompt helper, or the program
     /// that answers nothing when the helper is missing.
@@ -1661,7 +1662,8 @@ fn spawn_error(cwd: &Path, git: &Path, e: std::io::Error) -> CoreError {
 /// otherwise Git's own `fatal:` or `error:` line.
 ///
 /// With no such line, the last non-empty line of standard error (which may be a hook's);
-/// with no line at all, the exit code. Callers pass `stderr` redacted.
+/// with no line at all, the exit code, or that there was none. Callers pass `stderr`
+/// redacted.
 fn failure_message(args: &[String], exit_code: Option<i32>, stderr: &str) -> String {
     if stderr.contains("index.lock") {
         return "Git could not lock the index: the file index.lock exists. Another Git \

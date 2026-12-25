@@ -57,7 +57,7 @@ impl FastForward {
 /// How an operation that can stop part way ended.
 #[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OpOutcome {
-    /// Git ran to the end: nothing is left in progress (also when there was nothing to do).
+    /// Git's command succeeded (also when there was nothing to do).
     Done,
     /// Git stopped with at least one conflicted path; the status shows what is left.
     Conflicts,

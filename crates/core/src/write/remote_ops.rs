@@ -8,10 +8,9 @@
 //! Every command here that talks to a server (clone, fetch, the fetch of a pull, push,
 //! deleting a remote branch) runs with `-c protocol.ext.allow=never -c
 //! protocol.fd.allow=never` (`NO_PROGRAM_TRANSPORTS`), so neither a pasted address nor
-//! one stored in a repository's configuration (or a
-//! submodule's) can reach Git's program-running transports. Names read from the
-//! repository (branches, remotes) are passed after `--` or inside full refspecs, so
-//! none can be read as an option.
+//! one stored in a repository's configuration (or a submodule's) can reach Git's
+//! program-running transports. Names read from the repository (branches, remotes) are
+//! passed after `--` or inside full refspecs, so none can be read as an option.
 //!
 //! The methods on [`RepoWriter`] hold one write turn for their checks, their command and
 //! the reading of the outcome. Inside that turn only the list of remotes is read with
