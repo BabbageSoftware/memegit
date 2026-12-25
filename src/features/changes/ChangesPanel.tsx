@@ -95,6 +95,10 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
   // Changes after every Continue, Skip or Abort: the conflict editor is per stop.
   const stop = useStopNumber(repoId);
   const [lineBusy, setLineBusy] = useState(false);
+  // The paths whose Discard is asking the core whether it can be undone: that button shows
+  // it is busy, and pressing it again asks nothing more.
+  const [asking, setAsking] = useState<ReadonlySet<string>>(() => new Set());
+  const askingNow = useRef(new Set<string>());
   const scroller = useRef<HTMLDivElement>(null);
   // The file whose diff was open when this tab was last shown: opened again once listed.
   const restore = useRef(viewOf(repoId).changesFile);
@@ -337,7 +341,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
   }
 
   function discard(f: FileChange) {
-    if (!status || !alive.current) return;
+    if (!status || !alive.current || askingNow.current.has(f.path)) return;
     const life = lifetime.current;
     const withdraw = new AbortController();
     const pending: PendingDiscard = { file: f, staged: isStaged(status, f.path), withdraw };
@@ -346,8 +350,17 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
     pendingDiscards.current.add(pending);
     // Whether it can be undone is asked now, for exactly the path the discard is given.
     const asked = status;
+    const asks = (on: boolean) => {
+      if (on) askingNow.current.add(f.path);
+      else askingNow.current.delete(f.path);
+      setAsking(new Set(askingNow.current));
+    };
+    asks(true);
     askCover(repoId, { Discard: { paths: [f.path] } })
-      .then((undo) => confirm({ ...discardWording(f, asked, undo.kind === "undoable"), undo, signal: withdraw.signal }))
+      .then((undo) => {
+        asks(false);
+        return confirm({ ...discardWording(f, asked, undo.kind === "undoable"), undo, signal: withdraw.signal });
+      })
       .then((yes) => {
         life.signal.removeEventListener("abort", stopFollowing);
         pendingDiscards.current.delete(pending);
@@ -479,7 +492,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
               chosen={current?.side === "Unstaged" && current.path === f.path}
               onOpen={() => show({ side: "Unstaged", path: f.path })}
             >
-              <RowButton label={`Discard ${f.path}`} disabled={writing} onClick={() => discard(f)}>
+              <RowButton label={`Discard ${f.path}`} disabled={writing} busy={asking.has(f.path) ? ASKING_COVER : null} onClick={() => discard(f)}>
                 ↺
               </RowButton>
               <RowButton
@@ -696,24 +709,31 @@ function FileRow({ file, intentToAdd, chosen, onOpen, children }: FileRowProps) 
   );
 }
 
+/** A Discard's tip while the core is asked whether it can be undone. */
+const ASKING_COVER = "Checking whether this can be undone…";
+
 type RowButtonProps = {
   label: string;
   disabled: boolean;
+  /** Why it is busy (its tip then), or null: busy, it stays focusable and does nothing. */
+  busy?: string | null;
   onClick: () => void;
   /** Marks the Stage button for the measurement script. */
   stagePath?: string;
   children: React.ReactNode;
 };
 
-function RowButton({ label, disabled, onClick, stagePath, children }: RowButtonProps) {
+function RowButton({ label, disabled, busy = null, onClick, stagePath, children }: RowButtonProps) {
   return (
     <button
       aria-label={label}
-      title={label}
+      title={busy ?? label}
       data-stage-path={stagePath}
       disabled={disabled}
-      className="w-6 rounded font-mono text-fg-muted hover:bg-surface hover:text-fg disabled:opacity-40 disabled:hover:bg-transparent"
-      onClick={onClick}
+      aria-busy={busy !== null || undefined}
+      aria-disabled={busy !== null || undefined}
+      className="w-6 rounded font-mono text-fg-muted hover:bg-surface hover:text-fg disabled:opacity-40 disabled:hover:bg-transparent aria-busy:cursor-progress aria-busy:opacity-40"
+      onClick={busy === null ? onClick : undefined}
     >
       {children}
     </button>

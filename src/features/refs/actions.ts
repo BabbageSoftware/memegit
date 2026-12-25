@@ -124,6 +124,9 @@ export function write<T>(
   return gatedWrite(bench.repoId, label, call, { handled });
 }
 
+/** The confirmations whose cover is being asked, by repository and title. */
+const asking = new Set<string>();
+
 /**
  * Asks `options` while `still` holds; true only when confirmed for the same subject.
  * Whether the write can be undone is asked of the core first, with `cover`: what the
@@ -135,9 +138,14 @@ function confirmWhile(
   cover: CoverRequest,
   options: { title: string; body: string | ((undoable: boolean) => string); action: string },
 ) {
+  // The same question asked again while its cover is out asks nothing more.
+  const key = `${bench.repoId}\n${options.title}`;
+  if (asking.has(key)) return Promise.resolve(false);
+  asking.add(key);
   const watch = bench.watch(still);
   return askCover(bench.repoId, cover)
     .then((undo) => {
+      asking.delete(key);
       const body = typeof options.body === "string" ? options.body : options.body(undo.kind === "undoable");
       return confirm({ ...options, body, danger: true, undo, signal: watch.signal });
     })

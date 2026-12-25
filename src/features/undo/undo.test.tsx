@@ -750,6 +750,31 @@ test("confirmations say they can be undone, or why not", async () => {
   expect(commands.reset).toHaveBeenCalledWith(1, oid("d"), "Hard", expect.any(String));
 });
 
+test("the same confirmation asked again while its undoCover is out asks nothing more (B99)", async () => {
+  confirms();
+  const commit = { oid: oid("d"), summary: "Fix it", isMerge: false };
+  const cover = deferred<{ undoable: boolean; reason: null }>();
+  commands.undoCover.mockReturnValueOnce(cover.promise);
+  void reset(bench, commit, "Hard");
+  let second: unknown = "pending";
+  void reset(bench, commit, "Hard").then((r) => (second = r));
+  await settle();
+  expect(commands.undoCover).toHaveBeenCalledTimes(1);
+  // The second ends at once, writing nothing.
+  expect(second).toBeUndefined();
+  cover.resolve({ undoable: true, reason: null });
+  await settle();
+  expect(screen.getAllByRole("alertdialog")).toHaveLength(1);
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+  await settle();
+  // Answered: asked again, it asks again.
+  void reset(bench, commit, "Hard");
+  await settle();
+  expect(commands.undoCover).toHaveBeenCalledTimes(2);
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+  await settle();
+});
+
 test("force delete and drop stash ask undoCover with References; abort's confirmation still says This cannot be undone.", async () => {
   confirms();
   void stashDrop(bench, 0, oid("c"), "WIP on main: tidy");
@@ -826,6 +851,41 @@ test("a discard asks undoCover with the path it then discards, just before its c
   fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));
   await settle();
   expect(commands.discard).toHaveBeenCalledWith(1, ["b.txt"], expect.any(String));
+});
+
+test("while undoCover is asked, the Discard pressed shows it is busy and a second press asks nothing more (B99)", async () => {
+  commands.status.mockResolvedValue(STATUS);
+  const cover = deferred<{ undoable: boolean; reason: null }>();
+  commands.undoCover.mockReturnValueOnce(cover.promise);
+  render(
+    <>
+      <Notices />
+      <ChangesPanel repoId={1} />
+      <ConfirmDialog />
+    </>,
+  );
+  await settle();
+  const button = () => screen.getByRole("button", { name: "Discard b.txt" });
+  fireEvent.click(button());
+  await settle();
+  // Busy, said and shown; still focusable (no native disabled).
+  expect(button().getAttribute("aria-busy")).toBe("true");
+  expect(button().getAttribute("aria-disabled")).toBe("true");
+  expect((button() as HTMLButtonElement).disabled).toBe(false);
+  expect(button().title).toBe("Checking whether this can be undone…");
+  fireEvent.click(button());
+  await settle();
+  expect(commands.undoCover).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  // The answer: one confirmation, and the button is itself again.
+  cover.resolve({ undoable: true, reason: null });
+  await settle();
+  expect(screen.getAllByRole("alertdialog")).toHaveLength(1);
+  expect(button().getAttribute("aria-busy")).toBeNull();
+  expect(button().getAttribute("aria-disabled")).toBeNull();
+  expect(button().title).toBe("Discard b.txt");
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+  await settle();
 });
 
 test("the core's refusal to discard without its copy is shown as a write error", async () => {
