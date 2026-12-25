@@ -78,7 +78,9 @@ pub struct CloneUrl {
     /// clone's arguments, so Git stores it as `remote.origin.url`, and it is in the clone's
     /// operation log line and in any of Git's words that quote it. The log and an error's
     /// text pass through the scrub, which takes the user part out of a word holding `://`
-    /// only: the user of a `user@host:path` address is kept as typed. Credential prompts
+    /// only: the user of a `user@host:path` address is kept as typed. Two more readers,
+    /// `net_plan`'s target (to choose the sign-in) and the command's `remote_addresses`
+    /// (to choose the SSH key), only compare it and show it nowhere. Credential prompts
     /// get `CloneUrl::display`, which holds no user name.
     url: String,
     /// Where the path starts in `url` (for `user@host:path`, after the `:`).

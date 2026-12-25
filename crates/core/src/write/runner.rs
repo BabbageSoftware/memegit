@@ -320,7 +320,9 @@ pub struct GitRunner {
     env: EnvSource,
     /// The operation log: every command not marked `unlogged` is recorded here. Its
     /// redactions are applied to the log, to the lines the runner hands the line callback
-    /// and to the errors it builds; `GitOutput` is returned raw, for the caller to redact.
+    /// and to the errors it builds from Git's output (`GitRunner::failure`; not
+    /// `spawn_error`'s folder path and OS error); `GitOutput` is returned raw, for the
+    /// caller to redact.
     oplog: Arc<OpLog>,
     /// The program Git and SSH ask for a credential: the prompt helper, or the program
     /// that answers nothing when the helper is missing.
