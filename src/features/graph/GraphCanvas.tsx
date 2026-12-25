@@ -1019,6 +1019,8 @@ class GraphView {
     const oid = this.revealOid ?? (this.selectedIndex < 0 ? this.selectedOid : null);
     if (!oid) return;
     this.locating = true;
+    // An answer of no row given while the walk ran says nothing once it has ended.
+    const walking = !this.complete;
     commands.graphIndexOf(this.id, oid).then(
       ({ generation, index, past_limit, outside_scope }) => {
         this.locating = false;
@@ -1063,6 +1065,10 @@ class GraphView {
             // leaves the commit out (another scope was chosen meanwhile): the reveal ends.
             this.endWidenedReveal(oid);
           }
+        } else if (this.complete && walking) {
+          // Asked while the walk ran, answered after the view heard it end: the answer may
+          // predate the end. Asked again; the next answer decides.
+          return this.locate();
         } else if (this.complete) {
           // The walk is over and the commit is not in this graph. A reference to show
           // changes nothing; the selection, if it was this commit, is gone. A commit the

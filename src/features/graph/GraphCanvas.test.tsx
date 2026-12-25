@@ -405,6 +405,26 @@ test("a selected commit that is gone after a new generation is deselected", asyn
   expect(onSelect).toHaveBeenCalledWith(null);
 });
 
+test("an answer of no row computed while the walk ran, arriving after the walk completed, is asked again: the selection stays", async () => {
+  const onSelect = vi.fn();
+  render(<GraphCanvas repoId={3} selectedOid={row(2).oid} onSelect={onSelect} />);
+  await frame();
+  await frame();
+  core = { generation: 1, rowAt: (i) => (i === 700 ? row(2) : row(i + 1000)), indexOf: (oid) => (oid === row(2).oid ? 700 : null) };
+  // The first answer was computed while the walk had not reached the commit; it arrives late.
+  let late!: () => void;
+  commands.graphIndexOf.mockImplementationOnce(
+    () => new Promise((resolve) => (late = () => resolve({ generation: 1, index: null, past_limit: false, outside_scope: false }))),
+  );
+  await replaceGraph(1, 600, false);
+  await replaceGraph(1, 100_000, true);
+  await act(async () => late());
+  await frame();
+  await frame();
+  expect(onSelect).not.toHaveBeenCalledWith(null);
+  expect(liveText()).toContain("summary 2");
+});
+
 test("reveal scrolls to a commit, waiting for the walk to reach it", async () => {
   const handle = createRef<GraphHandle>();
   commands.graphLen.mockResolvedValue({ generation: 0, known: 1000, complete: false });
