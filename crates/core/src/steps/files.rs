@@ -909,15 +909,22 @@ fn state_now(workdir: &Path, hash: gix::hash::Kind, rel: &str) -> Result<Now> {
         if !(meta.is_file() || meta.file_type().is_symlink()) {
             return Ok(Now::Other);
         }
-        let (bytes, kind) = read_raw(&full, &meta).map_err(failed)?;
+        let (bytes, kind) = read_raw(&full, &meta, None).map_err(failed)?;
         let id = blob_id(hash, &bytes)?;
         return Ok(Now::State(PathState::Present { kind, id }));
     }
     Ok(Now::State(PathState::Absent))
 }
 
-/// The raw bytes at `full` (a link: its target text) and their kind.
-fn read_raw(full: &Path, meta: &std::fs::Metadata) -> std::io::Result<(Vec<u8>, SavedKind)> {
+/// The raw bytes at `full` (a link: its target text) and their kind; `meta` is what an
+/// earlier look found there. A file is opened without following a link and checked again
+/// on the open handle, so one swapped for a link or a FIFO since is not followed; with a
+/// `bound`, at most one byte past it is read (the caller sees the file grew past it).
+fn read_raw(
+    full: &Path,
+    meta: &std::fs::Metadata,
+    bound: Option<u64>,
+) -> std::io::Result<(Vec<u8>, SavedKind)> {
     if meta.file_type().is_symlink() {
         let target = std::fs::read_link(full)?;
         let bytes = gix::path::into_bstr(target)
@@ -926,7 +933,19 @@ fn read_raw(full: &Path, meta: &std::fs::Metadata) -> std::io::Result<(Vec<u8>, 
             .into();
         return Ok((bytes, SavedKind::Link));
     }
-    let bytes = std::fs::read(full)?;
+    let file = platform::open_no_follow(full)?;
+    let opened = file.metadata()?;
+    if !opened.is_file() {
+        return Err(std::io::Error::other("no longer a regular file"));
+    }
+    let expected = opened
+        .len()
+        .min(bound.map_or(u64::MAX, |b| b.saturating_add(1)));
+    let mut bytes = Vec::with_capacity(usize::try_from(expected).unwrap_or(0));
+    match bound {
+        Some(bound) => file.take(bound.saturating_add(1)).read_to_end(&mut bytes)?,
+        None => (&file).read_to_end(&mut bytes)?,
+    };
     let kind = match platform::is_executable(full) {
         true => SavedKind::Executable,
         false => SavedKind::File,
@@ -1711,7 +1730,8 @@ fn save_content(
         let keep_failed = |e: &dyn std::fmt::Display| {
             io_error(format!("Could not keep a copy of {path:?} for undo."), e)
         };
-        let (bytes, kind) = read_raw(&full, &meta).map_err(|e| keep_failed(&e))?;
+        let (bytes, kind) =
+            read_raw(&full, &meta, Some(limit - read)).map_err(|e| keep_failed(&e))?;
         read += bytes.len() as u64;
         if read > limit {
             return Ok(Content::TooLarge(read));
@@ -2340,6 +2360,26 @@ mod tests {
             "a.txt\nb.txt"
         );
         assert!(!dir.join(".git/index.lock").exists());
+    }
+
+    /// B93: a file swapped for a link after it was looked at is not followed, and the
+    /// read stops one byte past its bound.
+    #[test]
+    fn a_raw_read_follows_no_link_and_stops_past_its_bound() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        write(&dir, "f.txt", b"small\n");
+        write(&dir, "elsewhere.txt", b"not this file\n");
+        let meta = std::fs::symlink_metadata(dir.join("f.txt")).unwrap();
+        std::fs::remove_file(dir.join("f.txt")).unwrap();
+        platform::make_symlink(b"elsewhere.txt", &dir.join("f.txt")).unwrap();
+        assert!(read_raw(&dir.join("f.txt"), &meta, None).is_err());
+
+        write(&dir, "g.txt", b"small\n");
+        let meta = std::fs::symlink_metadata(dir.join("g.txt")).unwrap();
+        write(&dir, "g.txt", &[7u8; 4096]);
+        let (bytes, _) = read_raw(&dir.join("g.txt"), &meta, Some(100)).unwrap();
+        assert_eq!(bytes.len(), 101);
     }
 
     #[tokio::test]
