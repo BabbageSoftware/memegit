@@ -209,6 +209,8 @@ test("the tab list holds only tabs; arrows move between them and Delete closes o
   // The pointer's close buttons are still there.
   fireEvent.click(screen.getByTitle("Close gamma"));
   expect(onClose).toHaveBeenLastCalledWith(3);
+  // Its name is its title: the palette's row for the same close says the same words.
+  expect(screen.getByTitle("Close gamma").getAttribute("aria-label")).toBe("Close gamma");
 });
 
 test("closing the active tab activates its neighbour", async () => {

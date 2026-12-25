@@ -1,6 +1,6 @@
 import type { KeyboardEvent } from "react";
 import type { RepoId, RepoInfo } from "../../ipc/bindings";
-import { tabBarActions } from "../actions/appActions";
+import { closeTabAction, tabBarActions } from "../actions/appActions";
 import { BellIcon, RepoIcon, SearchIcon, SettingsIcon } from "../icons/icons";
 import { INBOX_TOGGLE, toggleInbox, useInboxOpen } from "../notify/Inbox";
 import { useNotifications } from "../notify/store";
@@ -59,6 +59,8 @@ export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit, on
       <div role="tablist" aria-label="Open repositories" className="flex min-w-0 items-stretch overflow-x-auto">
         {tabs.map((t, i) => {
           const active = t.id === activeId;
+          // The ×: the palette's close of the same tab, in the same words.
+          const close = closeTabAction(t.id, t.name, onClose);
           return (
             <div
               key={t.id}
@@ -80,12 +82,12 @@ export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit, on
                 <span className="truncate">{t.name}</span>
               </button>
               <button
-                aria-label={`Close ${t.name}`}
+                aria-label={close.label}
                 aria-hidden="true"
                 tabIndex={-1}
-                title={`Close ${t.name}`}
+                title={close.label}
                 className="px-2 py-1 hover:text-fg"
-                onClick={() => onClose(t.id)}
+                onClick={close.run}
               >
                 ×
               </button>

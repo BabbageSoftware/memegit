@@ -217,6 +217,13 @@ test("paletteActions lists the fixed order first", () => {
   ]);
 });
 
+test("the palette closes the active tab with the words of its ×", () => {
+  const close = byLabel(paletteActions(app, workspace()), "Close alpha") as Action;
+  expect([close.id, close.disabled, close.preview]).toEqual(["repo.close", null, null]);
+  close.run();
+  expect(app.closeTab).toHaveBeenCalledWith(1);
+});
+
 test("with no workspace only the app actions are listed", () => {
   expect(labels(paletteActions(app, null))).toEqual(["Open a repository…", "New repository…", "Clone a repository…", "Settings", "Show notifications"]);
 });
