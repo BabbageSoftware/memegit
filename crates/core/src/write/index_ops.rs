@@ -169,24 +169,32 @@ async fn apply_lines(
     let (path, stamp, selection) = (path.to_owned(), stamp.to_owned(), selection.to_vec());
     let patch = blocking(move || line_patch(&repo, &path, &stamp, &selection, reverse)).await?;
 
-    let mut args = vec![
-        "apply",
-        "--cached",
-        "--whitespace=nowarn",
-        "--no-ignore-whitespace",
-    ];
-    if reverse {
-        args.push("--reverse");
-    }
-    let mut cmd = GitCmd::new(args.into_iter().chain(["-"]));
-    cmd.stdin = Some(patch.text.into_bytes());
+    // Every line of a deleted file staged, or of an added file unstaged: the entry goes,
+    // as the whole-file stage or unstage would do; a patch would leave an empty file.
+    let cmd = if patch.removes {
+        GitCmd::new(["update-index", "--force-remove", "--", patch.path.as_str()])
+    } else {
+        let mut args = vec![
+            "apply",
+            "--cached",
+            "--whitespace=nowarn",
+            "--no-ignore-whitespace",
+        ];
+        if reverse {
+            args.push("--reverse");
+        }
+        let mut cmd = GitCmd::new(args.into_iter().chain(["-"]));
+        cmd.stdin = Some(patch.text.into_bytes());
+        cmd
+    };
     // Git's own reason, if it refuses: the patch itself was proven exact.
     turn.run(cmd).await?;
 
     keep_or_put_back(turn, &patch.path, patch.before, patch.expected).await
 }
 
-/// Keeps the index entry for `path` if its blob is `expected`; otherwise puts `before` back
+/// Keeps the index entry for `path` if its blob is `expected` (no entry, for `None`);
+/// otherwise puts `before` back
 /// (removes the entry when there was none) and fails. Never expected to put anything
 /// back: this is the guard that keeps a wrong index from staying. The command that puts
 /// the entry back is recorded in the operation log like every other.
@@ -194,12 +202,12 @@ async fn keep_or_put_back(
     turn: &WriteTurn<'_>,
     path: &str,
     before: Option<IndexEntry>,
-    expected: ObjectId,
+    expected: Option<ObjectId>,
 ) -> Result<()> {
     let repo = turn.repo().clone();
     let owned = path.to_owned();
     let now = blocking(move || index_entry(&repo, &owned)).await?;
-    if now.map(|e| e.id) == Some(expected) {
+    if now.map(|e| e.id) == expected {
         return Ok(());
     }
     let restore = match before {
@@ -241,8 +249,11 @@ struct LinePatch {
     text: String,
     /// The index entry before the patch, to put back if the result is wrong.
     before: Option<IndexEntry>,
-    /// The blob id the index entry must have afterwards.
-    expected: ObjectId,
+    /// The blob id the index entry must have afterwards; `None` when the entry goes.
+    expected: Option<ObjectId>,
+    /// True when the selection is the whole of a deleted file (staging) or of an added
+    /// file (unstaging): the entry is removed instead of a patch applied.
+    removes: bool,
 }
 
 /// Reads `path`'s diff now, checks it is the one the lines were chosen from, builds the
@@ -305,11 +316,22 @@ fn line_patch(
     if before.map(|e| e.id) != read_id {
         return Err(changed());
     }
+    let whole_file = if reverse {
+        ChangeKind::Added
+    } else {
+        ChangeKind::Deleted
+    };
+    let removes = diff.kind == whole_file && patch::selects_every_change(&diff, selection);
     Ok(LinePatch {
         path: path.to_owned(),
         text,
         before,
-        expected: diff::blob_id(hash, &expected)?,
+        expected: if removes {
+            None
+        } else {
+            Some(diff::blob_id(hash, &expected)?)
+        },
+        removes,
     })
 }
 

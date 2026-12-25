@@ -341,6 +341,41 @@ async fn unstage_lines_reverses_stage_lines() {
     assert_eq!(repo.read("f.txt"), changed.as_bytes());
 }
 
+/// B5: every line of a file deleted in the working tree, staged by lines, stages the
+/// deletion, not an empty file; every line of an added file, unstaged by lines, removes
+/// its entry, not leaves an empty one.
+#[tokio::test]
+async fn every_line_of_a_deleted_or_added_file_stages_or_unstages_the_whole_file() {
+    let repo = TestRepo::new();
+    repo.write("gone.txt", numbered(1..=3).as_bytes());
+    repo.commit("init");
+    std::fs::remove_file(repo.path().join("gone.txt")).unwrap();
+    repo.write("new.txt", numbered(1..=2).as_bytes());
+    repo.git(&["add", "new.txt"]);
+    let (writer, _) = repo.writer();
+
+    let d = unstaged(&repo, "gone.txt");
+    writer
+        .stage_lines("gone.txt", &d.stamp, &[whole_hunk(&d, 0)])
+        .await
+        .unwrap();
+    let s = staged(&repo, "new.txt");
+    writer
+        .unstage_lines("new.txt", &s.stamp, &[whole_hunk(&s, 0)])
+        .await
+        .unwrap();
+
+    let (staged, unstaged) = changes(&repo);
+    assert_eq!(staged, [("gone.txt".to_string(), ChangeKind::Deleted)]);
+    assert_eq!(unstaged, [("new.txt".to_string(), ChangeKind::Untracked)]);
+    assert!(
+        repo.git(&["ls-files", "--", "gone.txt", "new.txt"])
+            .trim()
+            .is_empty()
+    );
+    assert_eq!(repo.read("new.txt"), numbered(1..=2).as_bytes());
+}
+
 #[tokio::test]
 async fn partial_stage_of_a_new_untracked_file() {
     let repo = TestRepo::new();
