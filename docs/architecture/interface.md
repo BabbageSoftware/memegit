@@ -322,12 +322,11 @@ How to run the whole check is in [../develop/index.md](../develop/index.md).
 - After a write the interface reads the real state; it predicts nothing but the status store's early
   move.
 - A name from a repository put in a sentence goes through `oneLine`; every multi-line text through
-  `visibleText`. This is a rule for new code. The code keeps it in most places (menu labels, the
-  close question, the Cancel button's label), but not everywhere: among the exceptions, the busy
-  notice (`notifyBusy`, `layout/gatedWrite.ts`), the two notices of the drop menu's two-step entries
-  (`actions/pairActions.ts`) and the dropped-tab notice (`App.tsx`) put a name in raw, so only the
-  card's `visibleText` cleans it, and it keeps line breaks. No repository text is rendered as
-  markup.
+  `visibleText`, with each name inside it through `oneLine`. This is a rule for new code. The code
+  keeps it in the places checked (menu labels, the close question, the Cancel button's label, the
+  busy notice, the notices of the drop menu's two-step entries, the dropped-tab notice and the
+  recent list, the tab bar, the working changes, the diff, the conflict banner and editor); not
+  every place in the interface has been traced. No repository text is rendered as markup.
 - A rarely used dialog is a lazy dialog. CodeMirror and xterm.js are imported only behind their
   chunk modules. The initial bundle stays under the limit `scripts/check-bundle.sh` checks.
 - Every colour comes from a theme variable.
