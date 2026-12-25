@@ -17,6 +17,9 @@
  * A button that opens and closes a menu carries `MENU_TOGGLE` and has the focus when it
  * opens it: a press on that button is not a press outside its own menu, so its click closes
  * the menu (as `POPOVER_TOGGLE` does for the popover). For any other menu it is outside.
+ *
+ * Item labels go through `oneLine`; an item's title (its tooltip) and the menu's own
+ * accessible name are shown as the caller gives them.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { subscribeLayers, topLayer } from "../layout/layers";
@@ -25,10 +28,14 @@ import { oneLine } from "../oplog/text";
 /** The attribute of a button that toggles a menu: a press on it does not close the menu as outside. */
 export const MENU_TOGGLE = "data-mg-menu-toggle";
 
+/** One entry of a menu, or a separator line between entries. */
 export type MenuItem =
   | {
+      /** The entry's text; shown through `oneLine`, as it may hold a name from the repository. */
       label: string;
+      /** Runs when the entry is chosen, after the menu has closed and focus has gone back. */
       onSelect: () => void;
+      /** Shown, but cannot be focused or chosen. */
       disabled?: boolean;
       /** Why it is disabled, or what it does. */
       title?: string;
@@ -39,16 +46,23 @@ export type MenuItem =
     }
   | "separator";
 
+/** A menu's props. */
 type Props = {
+  /** The menu's accessible name. */
   label: string;
+  /** Where it opens, in window pixels; moved left or up to stay inside the window. */
   x: number;
+  /** See `x`. */
   y: number;
+  /** Its entries, as built when it opened. */
   items: MenuItem[];
+  /** Called when it closes, for any reason, an entry chosen included; the owner unmounts it. */
   onClose: () => void;
   /** An item received the focus; `index` is its index in `items`. */
   onItemFocus?: (index: number) => void;
 };
 
+/** A context menu at (`x`, `y`) listing `items`; see the file's comment for its keys and when it closes. */
 export function Menu({ label, x, y, items, onClose, onItemFocus }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const [at, setAt] = useState({ x, y });

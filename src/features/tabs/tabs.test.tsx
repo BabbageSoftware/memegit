@@ -1,3 +1,8 @@
+/**
+ * Tests of the tab bar and the app's tabs: restored tabs and the active one, the icons and
+ * corner buttons, the keys of the tab list, closing a tab, a repository dropped at restore,
+ * and the tabs and recent list the core returns.
+ */
 import { headOidFromRefs } from "../../test/headOid";
 import { StrictMode } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";

@@ -24,9 +24,11 @@ import { insideRepository, openWorktree, suggestedFolder } from "./worktrees";
 import { isRefusal } from "../actions/refusal";
 
 type Props = {
+  /** The repository the worktree is added to. */
   bench: Workbench;
   /** An existing local branch to check out, chosen where the dialog was asked for. */
   branch?: string;
+  /** Closes the dialog: on Cancel, or once the worktree is added. */
   onClose: () => void;
 };
 
@@ -54,6 +56,12 @@ function starts(refs: Refs_Serialize | null): { value: string; label: string }[]
   return out;
 }
 
+/**
+ * The new worktree dialog. Its one write, `worktree_add`, goes through the write gate
+ * (`write`); `Choose…` asks the core for the native folder picker. Branch names in the lists
+ * go through `oneLine` and the lines under the fields through `visibleText`; the folder
+ * field holds the suggested path as built from the listed one, as it is.
+ */
 export function NewWorktreeDialog({ bench, branch, onClose }: Props) {
   const refs = bench.refs();
   const free = freeBranches(refs);

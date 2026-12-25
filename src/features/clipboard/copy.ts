@@ -1,5 +1,6 @@
 /**
- * Copying text to the clipboard from an action (the run menu's `Copy N commit ids`).
+ * Copying text to the clipboard from an action (among them the run menu's `Copy N commit
+ * ids` and a pull request row's copy of its number).
  * When the clipboard refuses, one error notice says what to do instead.
  */
 import { notifyError } from "../oplog/Notice";
