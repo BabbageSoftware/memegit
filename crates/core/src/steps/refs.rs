@@ -1996,15 +1996,8 @@ mod tests {
 
     /// `git args` in `dir` with no user or system config; returns trimmed stdout.
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
+        let out = crate::test_env::git(dir)
             .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            // No file of the developer's: `~/.config/git/ignore` and `attributes` too.
-            .env("HOME", dir)
-            .env("XDG_CONFIG_HOME", dir.join(".no-config"))
-            .env("GIT_ALLOW_PROTOCOL", "file")
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "Test")
@@ -2035,10 +2028,7 @@ mod tests {
         git(&theirs, &["commit", "-q", "-m", "theirs"]);
         git(&theirs, &["push", "-q", "origin", "main"]);
 
-        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
-        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
+        let env = crate::test_env::git_env(&ours);
         let runner = GitRunner::new(
             platform::locate_git().unwrap(),
             EnvSource::fixed(env),
@@ -2046,7 +2036,7 @@ mod tests {
             None,
             None,
         );
-        let writer = RepoWriter::new(Repo::open(&ours).unwrap(), Arc::new(runner), 1);
+        let writer = RepoWriter::new(Repo::open_isolated(&ours).unwrap(), Arc::new(runner), 1);
         let pulled = writer
             .pull(None, PullMode::FfIfPossible, |_| {}, &CancelToken::new())
             .await

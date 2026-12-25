@@ -812,17 +812,14 @@ u UU N... 100644 100644 100644 100644 aa bb cc both\0\
     #[test]
     fn a_status_read_opens_one_handle() {
         let dir = tempfile::tempdir().unwrap();
-        let ok = Command::new("git")
+        let ok = crate::test_env::git(dir.path())
             .args(["init", "-q"])
-            .current_dir(dir.path())
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .status()
             .unwrap()
             .success();
         assert!(ok);
         std::fs::write(dir.path().join("a.txt"), "a\n").unwrap();
-        let repo = Repo::open(dir.path()).unwrap();
+        let repo = Repo::open_isolated(dir.path()).unwrap();
         let git = GitStatus {
             git: crate::platform::locate_git().unwrap(),
             env: EnvSource::fixed(HashMap::new()),

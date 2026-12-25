@@ -2142,23 +2142,13 @@ mod tests {
 
     /// `git args` in `dir` with no user or system config.
     fn git(dir: &Path, args: &[&str]) {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_ALLOW_PROTOCOL", "file")
-            .output()
-            .unwrap();
+        let out = crate::test_env::git(dir).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}");
     }
 
-    /// A runner with no user or system config.
-    fn runner() -> GitRunner {
-        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
-        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
+    /// A runner with no user or system config, `home` its children's home.
+    fn runner(home: &Path) -> GitRunner {
+        let env = crate::test_env::git_env(home);
         let oplog = Arc::new(OpLog::new(|_| {}));
         GitRunner::new(
             platform::locate_git().unwrap(),
@@ -2310,7 +2300,7 @@ mod tests {
         std::fs::create_dir(base.join("sub")).unwrap();
         let dest = base.join("repo");
         let other = base.join("sub/../repo");
-        let runner = runner();
+        let runner = runner(&base);
         let second = std::cell::RefCell::new(None);
 
         let first = run(clone_claiming(

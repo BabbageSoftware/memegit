@@ -750,12 +750,8 @@ mod tests {
         let dir = root.path().canonicalize().unwrap();
         let git = |args: &[&str], input: &[u8]| {
             use std::io::Write;
-            let mut child = std::process::Command::new("git")
+            let mut child = crate::test_env::git(&dir)
                 .args(args)
-                .current_dir(&dir)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_ALLOW_PROTOCOL", "file")
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .spawn()
@@ -773,7 +769,7 @@ mod tests {
             .map(|n| format!("100644 {blob} {n}\tc.txt\n"))
             .collect();
         git(&["update-index", "--index-info"], entries.as_bytes());
-        (root, Repo::open(&dir).unwrap())
+        (root, Repo::open_isolated(&dir).unwrap())
     }
 
     #[test]

@@ -1192,14 +1192,7 @@ mod tests {
 
     /// `git args` in `dir` with no user or system config; returns trimmed stdout.
     fn git(dir: &std::path::Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_ALLOW_PROTOCOL", "file")
-            .output()
-            .unwrap();
+        let out = crate::test_env::git(dir).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}");
         String::from_utf8_lossy(&out.stdout).trim_end().to_string()
     }
@@ -1226,7 +1219,7 @@ mod tests {
         );
         git(&dir, &["branch", "feat"]);
         let id = gix::ObjectId::from_hex(git(&dir, &["rev-parse", "HEAD"]).as_bytes()).unwrap();
-        let repo = Repo::open(&dir).unwrap();
+        let repo = Repo::open_isolated(&dir).unwrap();
         // A create-and-switch to `feat` whose undo switched back to `main` and then
         // stopped before `git branch -D feat`.
         let mut t = Targeted {
@@ -1297,9 +1290,7 @@ mod tests {
             ],
         );
         std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
-        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
+        let env = crate::test_env::git_env(&dir);
         let runner = GitRunner::new(
             crate::platform::locate_git().unwrap(),
             EnvSource::fixed(env),
@@ -1307,7 +1298,7 @@ mod tests {
             None,
             None,
         );
-        let writer = RepoWriter::new(Repo::open(&dir).unwrap(), Arc::new(runner), 1);
+        let writer = RepoWriter::new(Repo::open_isolated(&dir).unwrap(), Arc::new(runner), 1);
         writer.stage(&["a.txt".into()]).await.unwrap();
         writer
     }

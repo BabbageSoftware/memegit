@@ -593,14 +593,7 @@ mod tests {
 
     /// `git args` in `dir` with no user or system config; returns trimmed stdout.
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_ALLOW_PROTOCOL", "file")
-            .output()
-            .unwrap();
+        let out = crate::test_env::git(dir).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}");
         String::from_utf8_lossy(&out.stdout).trim_end().to_string()
     }
@@ -613,9 +606,7 @@ mod tests {
         let dir = root.path().canonicalize().unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);
         std::fs::write(dir.join("a.txt"), "a\n").unwrap();
-        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
+        let env = crate::test_env::git_env(&dir);
         let runner = GitRunner::new(
             platform::locate_git().unwrap(),
             EnvSource::fixed(env),
@@ -623,7 +614,7 @@ mod tests {
             None,
             None,
         );
-        let writer = RepoWriter::new(Repo::open(&dir).unwrap(), Arc::new(runner), 1);
+        let writer = RepoWriter::new(Repo::open_isolated(&dir).unwrap(), Arc::new(runner), 1);
         writer.steps.store.panic_after_for_tests();
         writer.stage(&["a.txt".into()]).await.unwrap();
         assert_eq!(git(&dir, &["diff", "--cached", "--name-only"]), "a.txt");
@@ -658,10 +649,7 @@ mod tests {
         git(&dir, &["switch", "-q", "main"]);
         commit("main\n", "main change");
 
-        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
-        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
+        let env = crate::test_env::git_env(&dir);
         let oplog = Arc::new(OpLog::new(|_| {}));
         let runner = GitRunner::new(
             platform::locate_git().unwrap(),
@@ -670,7 +658,7 @@ mod tests {
             None,
             None,
         );
-        let writer = RepoWriter::new(Repo::open(&dir).unwrap(), Arc::new(runner), 1);
+        let writer = RepoWriter::new(Repo::open_isolated(&dir).unwrap(), Arc::new(runner), 1);
         assert_eq!(
             writer.merge("other", FastForward::Never).await.unwrap(),
             OpOutcome::Conflicts

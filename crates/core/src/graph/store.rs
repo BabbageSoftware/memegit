@@ -1730,7 +1730,7 @@ mod tests {
             &["commit", "-q", "--allow-empty", "-m", "a"],
             1_700_000_000,
         );
-        let repo = Repo::open(dir.path()).unwrap();
+        let repo = Repo::open_isolated(dir.path()).unwrap();
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = calls.clone();
         let store = GraphStore::spawn_with(
@@ -1762,19 +1762,15 @@ mod tests {
                 message.len()
             ));
         }
-        let mut child = std::process::Command::new("git")
+        let mut child = crate::test_env::git(dir.path())
             .args(["fast-import", "--quiet"])
-            .current_dir(dir.path())
-            .env("HOME", dir.path())
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
         std::io::Write::write_all(child.stdin.as_mut().unwrap(), stream.as_bytes()).unwrap();
         drop(child.stdin.take());
         assert!(child.wait().unwrap().success());
-        let repo = Repo::open(dir.path()).unwrap();
+        let repo = Repo::open_isolated(dir.path()).unwrap();
         let store = GraphStore::start(&repo, GraphOptions::all(100_000), |_| {});
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while !store.len().complete {
@@ -1809,7 +1805,7 @@ mod tests {
     /// Runs `git args` in `dir` with a fixed identity and both dates at `seconds`.
     fn git(dir: &std::path::Path, args: &[&str], seconds: i64) {
         let date = format!("{seconds} +0000");
-        let out = std::process::Command::new("git")
+        let out = crate::test_env::git(dir)
             .args([
                 "-c",
                 "commit.gpgsign=false",
@@ -1817,10 +1813,6 @@ mod tests {
                 "init.defaultBranch=main",
             ])
             .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_ALLOW_PROTOCOL", "file")
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "Test")
@@ -1862,7 +1854,7 @@ mod tests {
         let mut lanes = Lanes::default();
         lanes.limit = Some(2);
         run_with(
-            &Repo::open(path).unwrap(),
+            &Repo::open_isolated(path).unwrap(),
             &shared,
             Mode::Exact,
             &GraphOptions::all(100),

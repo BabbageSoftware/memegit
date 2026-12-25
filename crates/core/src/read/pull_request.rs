@@ -461,15 +461,7 @@ mod tests {
 
     /// `git args` in `dir` with no user or system configuration; returns trimmed stdout.
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("HOME", dir)
-            .env("GIT_ALLOW_PROTOCOL", "file")
-            .output()
-            .unwrap();
+        let out = crate::test_env::git(dir).args(args).output().unwrap();
         assert!(
             out.status.success(),
             "git {args:?}: {}",
@@ -888,7 +880,7 @@ mod tests {
             checks.tracking("feature").as_deref(),
             Some("refs/remotes/mirror/feature")
         );
-        let repo = Repo::open(&dir).unwrap();
+        let repo = Repo::open_isolated(&dir).unwrap();
         assert_eq!(
             remote_branch_of(&repo, "origin", "feature")
                 .unwrap()
@@ -1040,7 +1032,7 @@ mod tests {
     #[test]
     fn pull_requests_belong_to_the_upstreams_remote_else_the_active_one() {
         let (_root, dir, bare) = fixture();
-        let home = |dir: &Path| pull_home(&Repo::open(dir).unwrap()).unwrap();
+        let home = |dir: &Path| pull_home(&Repo::open_isolated(dir).unwrap()).unwrap();
         // No upstream: the active remote (the only one).
         assert_eq!(
             home(&dir),
@@ -1112,7 +1104,7 @@ mod tests {
     #[test]
     fn the_home_repository_is_read_on_one_handle() {
         let (_root, dir, bare) = fixture();
-        let repo = Repo::open(&dir).unwrap();
+        let repo = Repo::open_isolated(&dir).unwrap();
         let opened = || crate::repo::HANDLES_OPENED.with(|n| n.get());
         let count = |read: &dyn Fn()| {
             let before = opened();
