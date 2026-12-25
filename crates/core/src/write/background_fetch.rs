@@ -144,7 +144,7 @@ async fn fetch_in(
     // The references as the last remote's fetch left them: the next one's "before".
     let mut refs = None;
     for remote in &remotes {
-        // Another remote's line is never replaced (B172).
+        // Another remote's line is never replaced.
         let mine = match &replaced {
             Some(Some(owner)) => owner == remote,
             _ => true,
@@ -350,7 +350,7 @@ const HEARD_LINES: usize = 20;
 
 /// A fetch stopped at [`LIMIT`], having heard Git's last lines `heard` (redacted): the
 /// words its log line `entry` keeps (Git's lines, else [`timed_out_words`]), and its
-/// error. A sign-in run's error is the app's sentence alone, with nothing of Git's (B196);
+/// error. A sign-in run's error is the app's sentence alone, with nothing of Git's;
 /// any other carries the logged words as its detail.
 fn stopped_at_limit(sign_in: bool, heard: &VecDeque<String>, entry: u64) -> (String, CoreError) {
     let said = heard

@@ -13,7 +13,10 @@ use crate::{CoreError, ErrorKind, Result};
 /// can be chosen.
 #[derive(Deserialize, specta::Type, Clone, PartialEq, Debug)]
 pub struct LineSelection {
+    /// The hunk's index in the diff's hunks; one that does not exist is refused.
     pub hunk: u32,
+    /// Indexes into that hunk's lines; an index that does not exist, or a context line,
+    /// is refused.
     pub lines: Vec<u32>,
 }
 
@@ -299,6 +302,8 @@ fn hunk_header(line: &[u8]) -> Option<(usize, usize, usize, usize)> {
     Some((a, b, c, d))
 }
 
+/// The line ending the patch and the expected bytes give a line that gains one: CRLF in a
+/// file whose diff says it uses CRLF, else LF.
 fn terminator(crlf: bool) -> &'static str {
     if crlf { "\r\n" } else { "\n" }
 }
@@ -408,6 +413,8 @@ fn position(start: u32, count: u32) -> i64 {
     i64::from(start) - i64::from(count > 0)
 }
 
+/// The start number a hunk header writes for a side at 0-based `position` with `count`
+/// lines: the inverse of [`position`].
 fn header_start(position: i64, count: i64) -> i64 {
     position + i64::from(count > 0)
 }

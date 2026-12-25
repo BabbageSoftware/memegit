@@ -75,7 +75,7 @@ impl GithubRemote {
         }
         // `git@github.com:-o/r`: the clone gate does not take it for an SSH address, and
         // its sentence would list the forms, this one among them. Another `x:-y` is of no
-        // GitHub form: the forms sentence, from below (B180).
+        // GitHub form: the forms sentence, from below.
         if !input.contains("://")
             && let Some((head, path)) = input.split_once(':')
             && path.starts_with('-')

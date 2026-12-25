@@ -130,6 +130,8 @@ fn push_default_names(gix: &gix::Repository, name: &str) -> Result<bool> {
 /// What a remote-tracking reference points at.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RefTarget {
+    /// A direct reference, by the object it points at: counted as one of the remote's
+    /// branches in the look.
     Id(ObjectId),
     /// A symbolic reference, by the full name it points at.
     Symbolic(String),
@@ -481,7 +483,7 @@ impl RepoWriter {
         };
         self.step(spec, async |turn| {
             let remotes = remote_names(turn, &CancelToken::new()).await?;
-            // One handle for every check in this turn (B262).
+            // One handle for every check in this turn.
             let gix = crate::write::history_ops::check_handle(turn.repo())?;
             configured_in(&gix, remotes, name)?;
             if look_at(turn.repo(), &gix, name)? != *confirmed {

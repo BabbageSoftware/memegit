@@ -238,6 +238,7 @@ async fn is_ancestor(turn: &WriteTurn<'_>, ancestor: ObjectId, of: ObjectId) -> 
 /// Whether [`check`] requires the development branch to exist.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Development {
+    /// Set up writes the settings: the development branch must be a local branch now.
     MustExist,
     /// The interface creates it when the check passes.
     MayBeMissing,
