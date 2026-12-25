@@ -37,12 +37,25 @@ pub struct GraphLength {
     pub email: Option<String>,
 }
 
+/// The most rows one `graph_rows` answer holds: laying out rows holds the graph's read
+/// lock, and costs more the more lines are alive. Five of the interface's pages.
+pub const MAX_PAGE_ROWS: u32 = 1_000;
+
+/// The most matches one `graph_search` answer holds.
+pub const MAX_MATCHES: usize = 10_000;
+
 /// Rows of one generation of a repository's commit graph.
 #[derive(Serialize, specta::Type, Clone, Debug)]
 pub struct GraphPage {
     /// The generation of the graph that answered; rows of an older one are stale.
     pub generation: u32,
     pub rows: Vec<GraphRow>,
+    /// More rows were asked for than one answer holds ([`MAX_PAGE_ROWS`]): `rows` are the
+    /// first of them, and the rest are to be asked for from `start + rows.length`. Left
+    /// out when false.
+    #[specta(optional)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub capped: bool,
 }
 
 /// Where a commit is in one generation of a repository's commit graph.
@@ -92,6 +105,12 @@ pub struct GraphMatches {
     pub searched: u32,
     /// Matching rows, ascending.
     pub rows: Vec<u32>,
+    /// The search stopped at the most matches one answer holds ([`MAX_MATCHES`]): only
+    /// the first `searched` rows were searched, and later ones may match too. Left out
+    /// when false.
+    #[specta(optional)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub capped: bool,
     /// The scope of the graph searched: its rows are the commits searched.
     pub scope: GraphScope,
     /// The commit limit the graph searched was built with: the N a cut history names.
@@ -257,21 +276,36 @@ fn live_graph(state: &AppState, id: RepoId) -> Result<Arc<Graph>, CoreError> {
 }
 
 fn page(graph: &Graph, start: u32, end: u32) -> GraphPage {
+    page_within(graph, start, end, MAX_PAGE_ROWS)
+}
+
+/// [`page`], at most `max` rows.
+fn page_within(graph: &Graph, start: u32, end: u32, max: u32) -> GraphPage {
+    let held = end.min(start.saturating_add(max));
+    let rows = graph.store.rows(start, held);
     GraphPage {
         generation: graph.generation,
-        rows: graph.store.rows(start, end),
+        capped: held < end && rows.len() as u32 == max,
+        rows,
     }
 }
 
 fn matches(graph: &Graph, query: &str) -> GraphMatches {
+    matches_within(graph, query, MAX_MATCHES)
+}
+
+/// [`matches`], at most `max` matching rows.
+fn matches_within(graph: &Graph, query: &str, max: usize) -> GraphMatches {
     // Read before searching: a walk complete then has every row in the search.
     let len = graph.store.len();
+    let found = graph.store.search_capped(query, max);
     GraphMatches {
         generation: graph.generation,
         complete: len.complete,
         truncated: len.complete && len.truncated,
-        searched: len.known,
-        rows: graph.store.search(query),
+        searched: found.searched,
+        rows: found.rows,
+        capped: found.capped,
         scope: graph.scope,
         limit: graph.limit,
     }
@@ -844,11 +878,45 @@ mod tests {
                 truncated: false,
                 searched: 3,
                 rows: vec![0, 2],
+                capped: false,
                 scope: GraphScope::All,
                 limit: 1000,
             }
         );
         assert!(matches(&graph, "").rows.is_empty());
+    }
+
+    #[test]
+    fn a_search_stopped_at_its_most_matches_says_so_and_how_far_it_searched() {
+        let msgs = ["fix one", "fix two", "add three", "fix four", "add five"];
+        let (_dir, graph, _oids) = graph_of(2, &msgs);
+        // Newest first: rows 1, 3 and 4 match.
+        let found = matches_within(&graph, "fix", 2);
+        assert_eq!(found.rows, vec![1, 3]);
+        assert!(found.capped, "told it stopped, not a short answer");
+        assert_eq!(
+            found.searched, 4,
+            "rows after the second match were not searched"
+        );
+        let all = matches_within(&graph, "fix", 3);
+        assert_eq!(
+            (all.rows, all.capped, all.searched),
+            (vec![1, 3, 4], false, 5)
+        );
+        let json = serde_json::to_value(matches_within(&graph, "fix", 9)).unwrap();
+        assert!(json.get("capped").is_none(), "left out when false");
+    }
+
+    #[test]
+    fn a_page_asked_for_past_its_most_rows_says_so() {
+        let (_dir, graph, _oids) = graph_of(1, &["a", "b", "c", "d", "e"]);
+        let held = page_within(&graph, 1, 5, 2);
+        assert_eq!(held.rows.len(), 2);
+        assert!(held.capped, "the rest is to be asked for, not missing");
+        let whole = page_within(&graph, 1, 5, 4);
+        assert_eq!((whole.rows.len(), whole.capped), (4, false));
+        let past_end = page_within(&graph, 3, 50, 4);
+        assert_eq!((past_end.rows.len(), past_end.capped), (2, false));
     }
 
     #[test]
@@ -862,6 +930,7 @@ mod tests {
                 truncated: true,
                 searched: 2,
                 rows: vec![0],
+                capped: false,
                 scope: GraphScope::All,
                 limit: 2,
             }
@@ -1022,6 +1091,7 @@ mod tests {
                 truncated: false,
                 searched: 2,
                 rows: vec![1],
+                capped: false,
                 scope: GraphScope::CurrentBranch,
                 limit: 1000,
             }

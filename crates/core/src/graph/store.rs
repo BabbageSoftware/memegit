@@ -403,7 +403,34 @@ impl GraphStore {
     /// (ignoring case), or whose id starts with `query` when it is at least four
     /// hexadecimal digits. Searches the rows known so far.
     pub fn search(&self, query: &str) -> Vec<u32> {
-        search::search(&read(&self.shared), query)
+        self.search_capped(query, usize::MAX).rows
+    }
+
+    /// [`GraphStore::search`], at most `max` matches. The rows known when it starts are
+    /// searched a slice at a time, the read lock held for one slice only, so the walk
+    /// goes on publishing meanwhile (rows already known never change).
+    pub fn search_capped(&self, query: &str, max: usize) -> Matches {
+        let known = self.len().known as usize;
+        let mut search = search::Search::new(query);
+        let mut rows = Vec::new();
+        let mut start = 0;
+        while start < known {
+            let end = (start + search::SLICE).min(known);
+            let stopped = search.slice(&read(&self.shared), start..end, &mut rows, max);
+            if let Some(row) = stopped {
+                return Matches {
+                    rows,
+                    searched: row as u32,
+                    capped: true,
+                };
+            }
+            start = end;
+        }
+        Matches {
+            rows,
+            searched: known as u32,
+            capped: false,
+        }
     }
 
     /// Whether the streaming walk found commit times so far out of order that it placed
@@ -422,6 +449,18 @@ impl GraphStore {
     pub fn heap_bytes(&self) -> usize {
         read(&self.shared).heap_bytes()
     }
+}
+
+/// What [`GraphStore::search_capped`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Matches {
+    /// Matching rows, ascending.
+    pub rows: Vec<u32>,
+    /// Rows searched, from the first: all the rows known when the search started, or,
+    /// when `capped`, those up to where it stopped.
+    pub searched: u32,
+    /// It stopped at the most matches it gives; rows after `searched` were not searched.
+    pub capped: bool,
 }
 
 impl Drop for GraphStore {

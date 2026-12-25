@@ -56,14 +56,14 @@ export const commands = {
 	/** The commits of the current branch an interactive rebase can start from, newest first. */
 	rebaseStarts: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<RebaseStart[]>("rebase_starts", { id }, options),
 	/** Graph rows `start..end`, clamped to the rows known, with the generation they belong to. */
-	graphRows: (id: RepoId, start: number, end: number, options?: InvokeOptions) => __TAURI_INVOKE<GraphPage>("graph_rows", { id, start, end }, options),
+	graphRows: (id: RepoId, start: number, end: number, options?: InvokeOptions) => __TAURI_INVOKE<GraphPage_Serialize>("graph_rows", { id, start, end }, options),
 	/** How many graph rows are known, whether the walk is complete, and the graph's generation. */
 	graphLen: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<GraphLength_Serialize>("graph_len", { id }, options),
 	/**
 	 * Rows, ascending, whose message or author contains `query` (ignoring case), or whose
 	 * id starts with it (4 or more hexadecimal digits), with the generation they belong to.
 	 */
-	graphSearch: (id: RepoId, query: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphMatches>("graph_search", { id, query }, options),
+	graphSearch: (id: RepoId, query: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphMatches_Serialize>("graph_search", { id, query }, options),
 	/** The row of commit `oid` (a full 40-character id) in the current graph, if it is known yet. */
 	graphIndexOf: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphIndex_Serialize>("graph_index_of", { id, oid }, options),
 	/**
@@ -1965,7 +1965,10 @@ export type GraphLength_Serialize = {
 };
 
 /**  The rows of one generation of a repository's commit graph that match a search. */
-export type GraphMatches = {
+export type GraphMatches = GraphMatches_Serialize | GraphMatches_Deserialize;
+
+/**  The rows of one generation of a repository's commit graph that match a search. */
+export type GraphMatches_Deserialize = {
 	/**  The generation of the graph that answered; rows of an older one are stale. */
 	generation: number,
 	/**
@@ -1982,6 +1985,42 @@ export type GraphMatches = {
 	searched: number,
 	/**  Matching rows, ascending. */
 	rows: number[],
+	/**
+	 *  The search stopped at the most matches one answer holds ([`MAX_MATCHES`]): only
+	 *  the first `searched` rows were searched, and later ones may match too. Left out
+	 *  when false.
+	 */
+	capped?: boolean,
+	/**  The scope of the graph searched: its rows are the commits searched. */
+	scope: GraphScope,
+	/**  The commit limit the graph searched was built with: the N a cut history names. */
+	limit: number,
+};
+
+/**  The rows of one generation of a repository's commit graph that match a search. */
+export type GraphMatches_Serialize = {
+	/**  The generation of the graph that answered; rows of an older one are stale. */
+	generation: number,
+	/**
+	 *  Whether the walk was complete before the search: if not, rows it adds later
+	 *  were not searched.
+	 */
+	complete: boolean,
+	/**
+	 *  The graph stopped at the commit limit with older history left: only its newest
+	 *  `searched` commits were searched.
+	 */
+	truncated: boolean,
+	/**  Rows searched. */
+	searched: number,
+	/**  Matching rows, ascending. */
+	rows: number[],
+	/**
+	 *  The search stopped at the most matches one answer holds ([`MAX_MATCHES`]): only
+	 *  the first `searched` rows were searched, and later ones may match too. Left out
+	 *  when false.
+	 */
+	capped?: boolean,
 	/**  The scope of the graph searched: its rows are the commits searched. */
 	scope: GraphScope,
 	/**  The commit limit the graph searched was built with: the N a cut history names. */
@@ -1989,10 +2028,32 @@ export type GraphMatches = {
 };
 
 /**  Rows of one generation of a repository's commit graph. */
-export type GraphPage = {
+export type GraphPage = GraphPage_Serialize | GraphPage_Deserialize;
+
+/**  Rows of one generation of a repository's commit graph. */
+export type GraphPage_Deserialize = {
 	/**  The generation of the graph that answered; rows of an older one are stale. */
 	generation: number,
 	rows: GraphRow[],
+	/**
+	 *  More rows were asked for than one answer holds ([`MAX_PAGE_ROWS`]): `rows` are the
+	 *  first of them, and the rest are to be asked for from `start + rows.length`. Left
+	 *  out when false.
+	 */
+	capped?: boolean,
+};
+
+/**  Rows of one generation of a repository's commit graph. */
+export type GraphPage_Serialize = {
+	/**  The generation of the graph that answered; rows of an older one are stale. */
+	generation: number,
+	rows: GraphRow[],
+	/**
+	 *  More rows were asked for than one answer holds ([`MAX_PAGE_ROWS`]): `rows` are the
+	 *  first of them, and the rest are to be asked for from `start + rows.length`. Left
+	 *  out when false.
+	 */
+	capped?: boolean,
 };
 
 /**
