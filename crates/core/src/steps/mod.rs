@@ -240,8 +240,8 @@ pub enum CannotUndo {
 /// Where a step stands.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub enum UndoState {
-    /// It can be undone: Cmd+Z undoes it once it is the target (no newer step that can be
-    /// undone, and no block above it).
+    /// It can be undone: Cmd+Z undoes it once it is the target, with no newer step Cmd+Z
+    /// can act on (one that can be undone or finished) and no block above it.
     CanBeUndone,
     /// Undone by a later `Undo` step; never offered again.
     Undone,
@@ -328,8 +328,9 @@ pub struct StepInfo {
     pub main_exit_code: Option<i32>,
     /// Where the step stands for undo.
     pub undo: UndoState,
-    /// Why a step that can be undone is not the target; `None` for the target and for
-    /// every step Cmd+Z cannot act on.
+    /// What a step that can be undone or finished waits for when it is not the target (a
+    /// newer step, a push or an open operation above it); `None` for the target and for
+    /// every step in any other state.
     pub waiting: Option<Wait>,
 }
 
@@ -705,8 +706,9 @@ pub(crate) struct Steps {
     timeline: Mutex<Timeline>,
     /// This writer's undo folder (index copies) and the promises confirmations made.
     pub(crate) store: Arc<UndoStore>,
-    /// Called after the timeline changes, by callers that hold no lock; set once
-    /// (`RepoWriter::on_steps_changed`).
+    /// Called after the timeline changes, never with the timeline lock held; callers free
+    /// the write turn first, except a write refused before it runs, which calls it while
+    /// it still holds the turn. Set once (`RepoWriter::on_steps_changed`).
     listener: OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// The time the newest step's before and after records took.
     last_cost: Mutex<Option<Duration>>,
@@ -803,7 +805,8 @@ impl Steps {
     }
 
     /// Notes a change made inside a write's turn: the write tells the listener when it
-    /// frees the turn ([`Steps::notify`] there covers it), never while it holds it.
+    /// frees the turn ([`Steps::notify`] there covers it), never while it holds it, except
+    /// a write refused before it runs, which tells it while it still holds the turn.
     pub(crate) fn mark_pending(&self) {
         self.generation
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
