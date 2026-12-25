@@ -53,7 +53,7 @@ beforeEach(() => {
   commands.conflictAutoResolve.mockResolvedValue({ files: [], resolved: 2 });
   commands.conflictAutoResolved.mockResolvedValue([A, B]);
   commands.conflictMarkResolved.mockResolvedValue(null);
-  commands.conflictAutoAccept.mockImplementation((_id: number, paths: string[]) => Promise.resolve({ accepted: paths, refused: [] }));
+  commands.conflictAutoAccept.mockImplementation((_id: number, paths: string[]) => Promise.resolve({ accepted: paths, changed: [], not_conflicted: [], failed: [] }));
   commands.conflictAutoPutBack.mockResolvedValue("Done");
 });
 afterEach(() => {
@@ -118,7 +118,7 @@ test("the banner counts the files resolved; Accept all asks first, naming them, 
   fireEvent.click(all);
   await settle();
   expect(screen.getByText("Accept the 2 files resolved automatically?")).toBeTruthy();
-  expect(screen.getByText("Accepted as on disk: a.ts and b.json.")).toBeTruthy();
+  expect(screen.getByText("These will be accepted as they are on disk: a.ts and b.json.")).toBeTruthy();
   expect(commands.conflictAutoAccept).not.toHaveBeenCalled();
   passArming();
   fireEvent.click(screen.getAllByRole("button", { name: "Accept all" }).at(-1)!);
@@ -143,7 +143,7 @@ test("Accept all leaves a file whose sides changed parts side by side, and says 
   await settle();
   expect(screen.getByText("Accept the file resolved automatically?")).toBeTruthy();
   expect(
-    screen.getByText("Accepted as on disk: a.ts. Left to accept on its own, since both sides changed parts that sit side by side: c.md."),
+    screen.getByText("This will be accepted as it is on disk: a.ts. Left to accept on its own, since both sides changed parts that sit side by side: c.md."),
   ).toBeTruthy();
   passArming();
   fireEvent.click(screen.getAllByRole("button", { name: "Accept all" }).at(-1)!);
@@ -163,7 +163,7 @@ test("Accept all names at most five files and counts the rest", async () => {
   await settle();
   fireEvent.click(screen.getByRole("button", { name: "Accept all" }));
   await settle();
-  expect(screen.getByText("Accepted as on disk: f1, f2, f3, f4, f5, and 2 more.")).toBeTruthy();
+  expect(screen.getByText("These will be accepted as they are on disk: f1, f2, f3, f4, f5, and 2 more.")).toBeTruthy();
 });
 
 test("after Accept all with a file left, the banner does not say none could be resolved", async () => {
@@ -195,10 +195,185 @@ test("an accept the core refuses is told, naming the file", async () => {
   );
   const { readAutoResolved } = await import("./autoResolve");
   await act(() => readAutoResolved(REPO));
-  commands.conflictAutoAccept.mockResolvedValueOnce({ accepted: [], refused: ["a.ts"] });
+  commands.conflictAutoAccept.mockResolvedValueOnce({ accepted: [], changed: ["a.ts"], not_conflicted: [], failed: [] });
   fireEvent.click(screen.getByRole("button", { name: "Accept" }));
   await settle();
   expect(screen.getByText("a.ts was not accepted. The file changed since it was resolved automatically. Open it and check it.")).toBeTruthy();
+});
+
+test("Accept all tells each group not accepted in its own words", async () => {
+  const { Notices } = await import("../oplog/Notice");
+  render(
+    <>
+      <Notices />
+      <AutoBanner repoId={REPO} status={status()} op="Merge" />
+      <ConfirmDialog />
+    </>,
+  );
+  await settle();
+  commands.conflictAutoAccept.mockResolvedValueOnce({
+    accepted: ["a.ts"],
+    changed: [],
+    not_conflicted: ["b.json"],
+    failed: [],
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Accept all" }));
+  await settle();
+  passArming();
+  fireEvent.click(screen.getAllByRole("button", { name: "Accept all" }).at(-1)!);
+  await settle();
+  expect(screen.getByText("Accepted a.ts. b.json was not accepted. The file is no longer in conflict.")).toBeTruthy();
+});
+
+test("an accept that failed for a file is told as a failure, not as a change", async () => {
+  const { Notices } = await import("../oplog/Notice");
+  render(
+    <>
+      <Notices />
+      <AutoPanel repoId={REPO} path="a.ts" op="Merge" />
+    </>,
+  );
+  const { readAutoResolved } = await import("./autoResolve");
+  await act(() => readAutoResolved(REPO));
+  commands.conflictAutoAccept.mockResolvedValueOnce({
+    accepted: [],
+    changed: [],
+    not_conflicted: [],
+    failed: [{ path: "a.ts", message: "Could not read the index." }],
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+  await settle();
+  expect(screen.getByText("a.ts could not be accepted.")).toBeTruthy();
+  expect(screen.queryByText(/changed since it was resolved/)).toBeNull();
+});
+
+test("a run whose operation ended outside the app is forgotten: a later stop offers Resolve automatically again", async () => {
+  const { ConflictBanner } = await import("./ConflictBanner");
+  const { emit } = await import("../../test/bindings");
+  commands.conflictAutoResolved.mockResolvedValue([]);
+  commands.conflictAutoResolve.mockResolvedValue({
+    files: [{ path: "a.ts", outcome: { Left: { reason: "TooLarge" } } }],
+    resolved: 0,
+  });
+  commands.status.mockResolvedValue(status());
+  render(<ConflictBanner repoId={REPO} />);
+  for (let i = 0; i < 3; i++) await settle();
+  await act(() => resolveAutomatically(REPO));
+  await settle();
+  expect(screen.getByText("None of the conflicted files could be resolved automatically.")).toBeTruthy();
+  // Ended in a terminal: the status shows no operation.
+  commands.status.mockResolvedValue(status({ in_progress: null, conflicted: [] }));
+  await emit("repoChanged", { id: REPO, scopes: ["Index"] });
+  for (let i = 0; i < 3; i++) await settle();
+  expect(screen.queryByRole("region", { name: "Automatic resolution" })).toBeNull();
+  // A new operation stops at the same stop number.
+  commands.status.mockResolvedValue(status());
+  await emit("repoChanged", { id: REPO, scopes: ["Index"] });
+  for (let i = 0; i < 3; i++) await settle();
+  expect(screen.getByRole("button", { name: "Resolve automatically" })).toBeTruthy();
+  expect(screen.queryByText("None of the conflicted files could be resolved automatically.")).toBeNull();
+  expect(screen.queryByText(/files? (was|were) left/)).toBeNull();
+});
+
+test("a run is forgotten when a different operation starts", async () => {
+  const { ConflictBanner } = await import("./ConflictBanner");
+  const { emit } = await import("../../test/bindings");
+  commands.conflictAutoResolved.mockResolvedValue([]);
+  commands.conflictAutoResolve.mockResolvedValue({ files: [], resolved: 0 });
+  commands.status.mockResolvedValue(status());
+  render(<ConflictBanner repoId={REPO} />);
+  for (let i = 0; i < 3; i++) await settle();
+  await act(() => resolveAutomatically(REPO));
+  await settle();
+  expect(screen.getByText("None of the conflicted files could be resolved automatically.")).toBeTruthy();
+  commands.status.mockResolvedValue(status({ in_progress: "Rebase" }));
+  await emit("repoChanged", { id: REPO, scopes: ["Index"] });
+  for (let i = 0; i < 3; i++) await settle();
+  expect(screen.getByRole("button", { name: "Resolve automatically" })).toBeTruthy();
+  expect(screen.queryByText("None of the conflicted files could be resolved automatically.")).toBeNull();
+});
+
+test("a failed load of the conflict tools is told once in the app's words, and the next need loads again", async () => {
+  const { Notices } = await import("../oplog/Notice");
+  const { LazyAutoBanner, setAutoImportForTests } = await import("./autoState");
+  const { Suspense } = await import("react");
+  const real = () => import("./autoResolve");
+  let first = true;
+  setAutoImportForTests(() => {
+    if (first) {
+      first = false;
+      return Promise.reject(new TypeError("Failed to fetch dynamically imported module"));
+    }
+    return real();
+  });
+  try {
+    const banner = () => (
+      <Suspense fallback={null}>
+        <LazyAutoBanner repoId={REPO} status={status()} op="Merge" />
+      </Suspense>
+    );
+    render(<Notices />);
+    const { unmount } = render(banner());
+    for (let i = 0; i < 3; i++) await settle();
+    expect(screen.getAllByText("The conflict tools could not be loaded.")).toHaveLength(1);
+    expect(screen.queryByRole("region", { name: "Automatic resolution" })).toBeNull();
+    unmount();
+    render(banner());
+    for (let i = 0; i < 3; i++) await settle();
+    expect(screen.getByRole("region", { name: "Automatic resolution" })).toBeTruthy();
+    expect(screen.getAllByText("The conflict tools could not be loaded.")).toHaveLength(1);
+  } finally {
+    setAutoImportForTests(real);
+  }
+});
+
+test("when the banner has nothing left to act on it goes, and focus lands on the next control of the stop", async () => {
+  render(
+    <>
+      <div data-conflict-banner="">
+        <button type="button" data-stop-next="" disabled>
+          Continue
+        </button>
+        <button type="button">Abort</button>
+      </div>
+      <button type="button" data-conflict-row="">
+        c.md
+      </button>
+      <AutoBanner repoId={REPO} status={status()} op="Merge" />
+      <ConfirmDialog />
+    </>,
+  );
+  await settle();
+  await act(() => resolveAutomatically(REPO));
+  commands.conflictAutoResolved.mockResolvedValue([]);
+  fireEvent.click(screen.getByRole("button", { name: "Accept all" }));
+  await settle();
+  passArming();
+  fireEvent.click(screen.getAllByRole("button", { name: "Accept all" }).at(-1)!);
+  for (let i = 0; i < 3; i++) await settle();
+  // Nothing left: no empty band.
+  expect(screen.queryByRole("region", { name: "Automatic resolution" })).toBeNull();
+  // Continue is disabled (files are left), so the first conflicted row, never Abort.
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "c.md" }));
+});
+
+test("a file left by the library is told plainly; the attributes and Git version reasons have their own words", async () => {
+  commands.conflictAutoResolve.mockResolvedValue({
+    files: [
+      { path: "a.ts", outcome: { Left: { reason: "NotClean" } } },
+      { path: "b.json", outcome: { Left: { reason: "AttributesConflicted" } } },
+      { path: "c.md", outcome: { Left: { reason: "GitTooOld" } } },
+    ],
+    resolved: 0,
+  });
+  commands.conflictAutoResolved.mockResolvedValue([]);
+  render(<AutoBanner repoId={REPO} status={status()} op="Merge" />);
+  await settle();
+  await act(() => resolveAutomatically(REPO));
+  await settle();
+  expect(screen.getByText("a.ts: This file could not be resolved automatically.")).toBeTruthy();
+  expect(screen.getByText("b.json: Git’s attributes file is in conflict. Resolve it first.")).toBeTruthy();
+  expect(screen.getByText("c.md: Automatic resolution needs Git 2.43 or newer.")).toBeTruthy();
 });
 
 test("the list is read again on each change the watcher reports, and goes with the banner", async () => {
@@ -395,6 +570,11 @@ test("Put the conflict back asks first when the file changed since, then puts it
   await settle();
   expect(commands.conflictAutoPutBack).toHaveBeenCalledExactlyOnceWith(REPO, "a.ts", false, expect.any(String));
   expect(screen.getByText("a.ts changed since it was resolved automatically. Put the conflict back anyway?")).toBeTruthy();
+  expect(
+    screen.getByText(
+      "a.ts gets back what it held before it was resolved automatically, with its conflict markers. Your changes to it since then will be lost.",
+    ),
+  ).toBeTruthy();
   passArming();
   fireEvent.click(screen.getAllByRole("button", { name: "Put the conflict back" }).at(-1)!);
   await settle();

@@ -812,7 +812,7 @@ test("a file resolved automatically: its row says so, the real editor shows its 
   // The editor's note says the file has no markers now.
   expect(editor.textContent).toContain("The file holds the automatic resolution, with no conflict markers.");
 
-  commands.conflictAutoAccept.mockResolvedValue({ accepted: ["a.txt"], refused: [] });
+  commands.conflictAutoAccept.mockResolvedValue({ accepted: ["a.txt"], changed: [], not_conflicted: [], failed: [] });
   commands.conflictAutoResolved.mockResolvedValue([{ path: "b.txt", kept: [], check: ["Counter"] }]);
   accept.focus();
   fireEvent.click(accept);
@@ -824,5 +824,8 @@ test("a file resolved automatically: its row says so, the real editor shows its 
   const focused = document.activeElement as HTMLElement;
   expect(focused).not.toBe(document.body);
   expect(focused.isConnected).toBe(true);
-  expect(focused.closest("[data-auto-banner], [data-conflict-banner]")).not.toBeNull();
+  // The banner has no enabled button (b.txt is to be checked) and Continue waits for b.txt:
+  // focus lands on the first conflicted file's row, a control that shows its focus.
+  expect(focused.matches("[data-conflict-row]")).toBe(true);
+  expect(focused.textContent).toContain("a.txt");
 });

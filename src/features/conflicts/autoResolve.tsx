@@ -31,6 +31,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import {
   commands,
+  type AutoAccept,
   type AutoResolveRun_Serialize,
   type Kept_Serialize,
   type KeptKind,
@@ -50,7 +51,7 @@ import { useWriteInFlight, writeInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { setAutoResolved, useAutoResolved, type AutoFiles } from "./autoState";
-import { draftPaths, dropDraft, savedEdits, setSavedEdits, stopNumber } from "./drafts";
+import { draftPaths, dropDraft, operationNumber, savedEdits, setSavedEdits, stopNumber, useOperationNumber } from "./drafts";
 import { conflictLabels, type SideLabels } from "./labels";
 
 /** The labels of the writes, as the write gate shows them. */
@@ -60,10 +61,11 @@ const ACCEPTING_ALL = "Accepting the files resolved automatically";
 const NOTHING_STOPPED = "Conflicts are resolved automatically only while";
 
 /**
- * The stop a run was made at (`drafts.ts`'s number), what it resolved, and the files it left
- * with why, per repository. Kept across a tab switch; a new stop has a new number.
+ * The stop and the operation a run was made at (`drafts.ts`'s numbers), what it resolved,
+ * and the files it left with why, per repository. Kept across a tab switch; a new stop, and
+ * an operation seen to end or give way to another, has a new number.
  */
-type Ran = { stop: number; resolved: number; left: { path: string; why: string }[] };
+type Ran = { stop: number; op: number; resolved: number; left: { path: string; why: string }[] };
 const ran = new Map<RepoId, Ran>();
 /** Repositories whose list of files resolved could not be read (cleared by the next good read). */
 const unread = new Set<RepoId>();
@@ -92,7 +94,8 @@ const LEFT: Record<LeftReason, string> = {
   NotText: "The file is not text.",
   NoGrammar: "Files of this kind are not merged here.",
   Declined: "Files of this kind merge better line by line.",
-  NotClean: "Both sides changed the same part.",
+  // The core says NotClean for more than one cause; the interface cannot tell which.
+  NotClean: "This file could not be resolved automatically.",
   MarkerLine: "The file has a line that reads as a conflict marker.",
   LineEndings: "The line endings or the end of the file could not be kept.",
   DoesNotParse: "A version of the file does not parse.",
@@ -107,6 +110,8 @@ const LEFT: Record<LeftReason, string> = {
   SameValue: "Both sides added a member with the same value.",
   Generated: "This file is generated.",
   TooDeep: "The file nests too deeply to merge here.",
+  AttributesConflicted: "Git’s attributes file is in conflict. Resolve it first.",
+  GitTooOld: "Automatic resolution needs Git 2.43 or newer.",
 };
 
 /** The words of why a file was not tried (none for a file resolved earlier at this stop). */
@@ -177,7 +182,7 @@ function forgetList(repoId: RepoId) {
 }
 
 /** The files a run left and why, and the files that failed, told once. */
-function takeRun(repoId: RepoId, stop: number, run: AutoResolveRun_Serialize) {
+function takeRun(repoId: RepoId, [stop, op]: [number, number], run: AutoResolveRun_Serialize) {
   const left: Ran["left"] = [];
   const failed: { path: string; message: string }[] = [];
   for (const f of run.files) {
@@ -191,7 +196,7 @@ function takeRun(repoId: RepoId, stop: number, run: AutoResolveRun_Serialize) {
       left.push({ path: f.path, why: "Something failed; it is left as Git wrote it." });
     }
   }
-  setRan(repoId, { stop, resolved: run.resolved, left });
+  setRan(repoId, { stop, op, resolved: run.resolved, left });
   if (failed.length > 0) {
     const one = failed.length === 1;
     notifyError({
@@ -221,7 +226,7 @@ export function resolveAutomatically(repoId: RepoId, quiet = false): Promise<voi
     paths = status.conflicted.filter((p) => !held(p));
     if (paths.length === 0) return Promise.resolve();
   }
-  const stop = stopNumber(repoId);
+  const stop: [number, number] = [stopNumber(repoId), operationNumber(repoId)];
   return gatedWrite(repoId, RESOLVING, (opId) => commands.conflictAutoResolve(repoId, paths, opId), {
     handled: quiet ? (e) => e.kind === "GitFailed" && e.message.startsWith(NOTHING_STOPPED) : undefined,
   }).then((r) => {
@@ -230,12 +235,22 @@ export function resolveAutomatically(repoId: RepoId, quiet = false): Promise<voi
   });
 }
 
-/** The words of an accept the core refused for `refused`, after accepting `accepted`. */
-export function refusedWords(accepted: readonly string[], refused: readonly string[]): string {
-  const done = accepted.length > 0 ? `Accepted ${names(accepted)}. ` : "";
-  return refused.length === 1
-    ? `${done}${oneLine(refused[0])} was not accepted. The file changed since it was resolved automatically. Open it and check it.`
-    : `${done}${names(refused)} were not accepted. The files changed since they were resolved automatically. Open them and check them.`;
+/**
+ * The words of an accept that did not accept every file, each group not accepted in its own
+ * sentence; `null` when every file was accepted.
+ */
+export function notAcceptedWords(answer: AutoAccept): string | null {
+  const { accepted, changed, not_conflicted, failed } = answer;
+  if (changed.length + not_conflicted.length + failed.length === 0) return null;
+  const parts = accepted.length > 0 ? [`Accepted ${names(accepted)}.`] : [];
+  if (changed.length === 1)
+    parts.push(`${oneLine(changed[0])} was not accepted. The file changed since it was resolved automatically. Open it and check it.`);
+  else if (changed.length > 1)
+    parts.push(`${names(changed)} were not accepted. The files changed since they were resolved automatically. Open them and check them.`);
+  if (not_conflicted.length === 1) parts.push(`${oneLine(not_conflicted[0])} was not accepted. The file is no longer in conflict.`);
+  else if (not_conflicted.length > 1) parts.push(`${names(not_conflicted)} were not accepted. The files are no longer in conflict.`);
+  for (const f of failed) parts.push(`${oneLine(f.path)} could not be accepted.`);
+  return parts.join(" ");
 }
 
 /** Accepts `paths` through the core, which accepts only files still as written. */
@@ -244,7 +259,15 @@ function accept(repoId: RepoId, paths: string[], label: string): Promise<void> {
     if (r?.ok) {
       // Resolved: what was saved from the editor no longer counts over it.
       for (const path of r.value.accepted) setSavedEdits(repoId, path, null);
-      if (r.value.refused.length > 0) notifyError({ kind: "GitFailed", message: refusedWords(r.value.accepted, r.value.refused), detail: null });
+      const words = notAcceptedWords(r.value);
+      if (words) {
+        const failed = r.value.failed;
+        notifyError({
+          kind: "GitFailed",
+          message: words,
+          detail: failed.length > 0 ? failed.map((f) => `${oneLine(f.path)}: ${f.message}`).join("\n") : null,
+        });
+      }
     }
     return readAutoResolved(repoId);
   });
@@ -253,7 +276,7 @@ function accept(repoId: RepoId, paths: string[], label: string): Promise<void> {
 /** The sentence about unsaved edits to `edited` among `count` files accepted, or "". */
 function editsDropped(edited: readonly string[], count: number): string {
   if (edited.length === 0) return "";
-  return ` Your unsaved edits to ${names(edited)} in the conflict editor are not part of ${count === 1 ? "it" : "them"} and are dropped.`;
+  return ` Your unsaved edits to ${names(edited)} in the conflict editor are not part of ${count === 1 ? "it" : "them"} and will be dropped.`;
 }
 
 /** Accepting one file; over unsaved edits it asks first, since they are not part of the file on disk. */
@@ -262,7 +285,7 @@ function acceptOne(repoId: RepoId, path: string): Promise<void> {
   if (!draftPaths(repoId).includes(path)) return accept(repoId, [path], label);
   return confirm({
     title: `Accept ${oneLine(path)} as it is on disk?`,
-    body: `It is accepted as on disk.${editsDropped([path], 1)}`,
+    body: `It will be accepted as it is on disk.${editsDropped([path], 1)}`,
     action: "Accept",
     danger: true,
   }).then((yes) => {
@@ -287,9 +310,11 @@ function acceptAll(repoId: RepoId, files: AutoFiles): Promise<void> {
     leaves.length > 0
       ? ` Left to accept on ${leaves.length === 1 ? "its" : "their"} own, since both sides changed parts that sit side by side: ${names(leaves)}.`
       : "";
+  const accepts =
+    paths.length === 1 ? `This will be accepted as it is on disk: ${names(paths)}.` : `These will be accepted as they are on disk: ${names(paths)}.`;
   return confirm({
     title: paths.length === 1 ? "Accept the file resolved automatically?" : `Accept the ${paths.length} files resolved automatically?`,
-    body: `Accepted as on disk: ${names(paths)}.${left}${editsDropped(edited, paths.length)}`,
+    body: `${accepts}${left}${editsDropped(edited, paths.length)}`,
     action: "Accept all",
     danger: true,
   }).then((yes) => {
@@ -312,7 +337,7 @@ function putBack(repoId: RepoId, path: string): Promise<void> {
       if (r?.ok && r.value === "Changed") {
         const yes = await confirm({
           title: `${shown} changed since it was resolved automatically. Put the conflict back anyway?`,
-          body: `${shown} ${PUT_BACK_GETS} What it holds now is lost.`,
+          body: `${shown} ${PUT_BACK_GETS} Your changes to it since then will be lost.`,
           action: "Put the conflict back",
           danger: true,
         });
@@ -330,8 +355,8 @@ function putBack(repoId: RepoId, path: string): Promise<void> {
 
 /**
  * After one of these writes: when the control pressed is gone (focus fell to the page),
- * focus lands on the banner's first enabled button, else the banner, else the
- * operation's own buttons (`Continue`).
+ * focus lands on the banner's first enabled button, else the operation's `Continue` when
+ * enabled, else the first conflicted file's row: always a control that shows its focus.
  */
 function keepFocus(): void {
   setTimeout(() => {
@@ -339,8 +364,8 @@ function keepFocus(): void {
     if (now && now !== document.body && now.isConnected) return;
     const target =
       document.querySelector<HTMLElement>("[data-auto-banner] button:not(:disabled)") ??
-      document.querySelector<HTMLElement>("[data-auto-banner]") ??
-      document.querySelector<HTMLElement>("[data-conflict-banner] button:not(:disabled)");
+      document.querySelector<HTMLElement>("[data-conflict-banner] [data-stop-next]:not(:disabled)") ??
+      document.querySelector<HTMLElement>("[data-conflict-row]");
     target?.focus();
   }, 0);
 }
@@ -386,6 +411,7 @@ export function AutoBanner({ repoId, status }: BannerProps) {
   const lastRun = useStore(() => ran.get(repoId) ?? null);
   const listUnread = useStore(() => unread.has(repoId));
   const running = useWriteInFlight(repoId);
+  const operation = useOperationNumber(repoId);
   const conflicted = status.conflicted;
   const key = conflicted.join("\u0000");
 
@@ -406,15 +432,18 @@ export function AutoBanner({ repoId, status }: BannerProps) {
   const shown = files.filter((f) => conflicted.includes(f.path));
   const n = shown.length;
   const total = conflicted.length;
-  const ranHere = lastRun !== null && lastRun.stop === stopNumber(repoId) ? lastRun : null;
+  // A run counts only at its own stop of its own operation: an operation that ended (in a
+  // terminal, say) or gave way to another takes its run with it.
+  const ranHere = lastRun !== null && lastRun.stop === stopNumber(repoId) && lastRun.op === operation ? lastRun : null;
   const toAccept = acceptable(shown);
   const left = ranHere ? ranHere.left.filter((l) => conflicted.includes(l.path)) : [];
+  // Nothing to say or to press: no band at all.
+  if (!listUnread && n === 0 && ranHere !== null && ranHere.resolved > 0 && left.length === 0) return null;
   return (
     <section
       aria-label="Automatic resolution"
       data-auto-banner=""
-      tabIndex={-1}
-      className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-surface px-3 py-1 text-sm outline-none"
+      className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-surface px-3 py-1 text-sm"
     >
       {listUnread ? (
         <>

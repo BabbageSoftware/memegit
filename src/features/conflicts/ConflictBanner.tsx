@@ -95,6 +95,7 @@ export function ConflictBanner({ repoId }: Props) {
         {cont && abort && (
           <div className="flex shrink-0 gap-1.5">
             <button
+              data-stop-next=""
               className={`${button} border-accent text-accent hover:bg-bg`}
               disabled={cont.disabled !== null}
               title={cont.disabled ?? cont.title}

@@ -27,6 +27,10 @@ const commands = vi.hoisted(() => ({
   shellEnvFallback: vi.fn(() => Promise.resolve(null)),
   promptHelperMissing: vi.fn(() => Promise.resolve(null)),
   status: vi.fn(),
+  // A pull that stops with conflicts: the setting to resolve them at once is off, and the
+  // banner reads the files resolved automatically (none).
+  settingsGet: vi.fn(() => Promise.resolve({ auto_resolve_conflicts: false })),
+  conflictAutoResolved: vi.fn(() => Promise.resolve([])),
   // The app around the clone dialog.
   appVersion: vi.fn(),
   startupCheck: vi.fn(),

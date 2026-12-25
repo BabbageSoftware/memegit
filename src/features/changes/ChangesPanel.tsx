@@ -494,6 +494,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
               rowClassName="flex items-center hover:bg-raised"
               row={(path) => (
                 <button
+                  data-conflict-row=""
                   aria-current={conflict === path ? "true" : undefined}
                   title={`Resolve ${path}`}
                   className="flex h-full min-w-0 flex-1 items-center gap-2 pr-3 pl-3 text-left aria-[current=true]:text-accent"

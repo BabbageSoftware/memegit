@@ -66,15 +66,27 @@ export function savedEdits(repoId: RepoId, path: string): string | undefined {
 
 /** The operation in progress of `repoId` as each status was last seen. */
 const operations = new Map<RepoId, string | null>();
+/** How many operations of `repoId` were seen to end (or give way to another), however ended. */
+const ended = new Map<RepoId, number>();
 
 /**
  * A status of `repoId` shows `inProgress` (null: none): when it goes from an operation to
- * none, the operation ended (in a terminal, say) and the saved edits of it go.
+ * none, the operation ended (in a terminal, say) and the saved edits of it go. Going to none
+ * or to another operation counts as an end (`operationNumber`).
  */
 export function operationSeen(repoId: RepoId, inProgress: string | null): void {
   const was = operations.get(repoId) ?? null;
   operations.set(repoId, inProgress);
   if (was !== null && inProgress === null) for (const k of ofRepo(saved.keys(), repoId)) saved.delete(k);
+  if (was !== null && inProgress !== was) {
+    ended.set(repoId, operationNumber(repoId) + 1);
+    for (const l of [...listeners]) l();
+  }
+}
+
+/** The number of the operation of `repoId`: a new one after each operation seen to end. */
+export function operationNumber(repoId: RepoId): number {
+  return ended.get(repoId) ?? 0;
 }
 
 /** The paths of `repoId` with unsaved edits: kept drafts and open editors, sorted. */
@@ -91,6 +103,17 @@ export function storedDraftPaths(repoId: RepoId): string[] {
 /** The current stop of `repoId`. */
 export function stopNumber(repoId: RepoId): number {
   return stops.get(repoId) ?? 0;
+}
+
+/** `operationNumber`, re-rendering when it changes. */
+export function useOperationNumber(repoId: RepoId): number {
+  return useSyncExternalStore(
+    (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    () => operationNumber(repoId),
+  );
 }
 
 /** `stopNumber`, re-rendering when it changes. */
@@ -123,4 +146,5 @@ export function clearDrafts(): void {
   live.clear();
   saved.clear();
   operations.clear();
+  ended.clear();
 }

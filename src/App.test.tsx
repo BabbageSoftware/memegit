@@ -34,6 +34,8 @@ const commands = vi.hoisted(() => ({
   status: vi.fn(),
   fileRead: vi.fn(),
   mergeToolName: vi.fn(() => Promise.resolve(null)),
+  // The conflict banner reads the files resolved automatically: none.
+  conflictAutoResolved: vi.fn(() => Promise.resolve([])),
   // A finish's first step.
   branchSwitch: vi.fn(),
   // The chips after the branch's name: one open pull request.
