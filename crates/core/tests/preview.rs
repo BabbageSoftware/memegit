@@ -84,6 +84,8 @@ const TESTED: &[PreviewKey] = &[
     // finishing_operations_run_their_templates_for_each_kind
     PreviewKey::MergeContinue,
     PreviewKey::RebaseContinue,
+    // the_amend_continue_runs_first_at_a_refused_stop_has_its_template
+    PreviewKey::RebaseContinueAmend,
     PreviewKey::CherryPickContinue,
     PreviewKey::RevertContinue,
     PreviewKey::RebaseSkip,
@@ -1158,4 +1160,44 @@ fn every_public_write_method_is_listed() {
         found, listed,
         "OPERATIONS or NO_PREVIEW names a method that is gone"
     );
+}
+
+/// B187: Continue at a stop where a hook refused the typed message first commits that
+/// message again; that amend has a template of its own, so a preview can list it.
+#[tokio::test(flavor = "current_thread")]
+async fn the_amend_continue_runs_first_at_a_refused_stop_has_its_template() {
+    let repo = TestRepo::new();
+    repo.write("base.txt", b"base\n");
+    repo.commit("base");
+    repo.write("one.txt", b"one\n");
+    let one = repo.commit("one");
+    repo.write("two.txt", b"two\n");
+    repo.commit("two");
+    common::write_executable(
+        &repo.path().join(".git/hooks/commit-msg"),
+        "#!/bin/sh\ntest -e \"$(git rev-parse --git-dir)/accept\" || exit 1\n",
+    );
+    let from = RebaseFrom::Commit(one.clone());
+    let list = rebase_list(&repo.repo(), &from).unwrap();
+    let plan = RebasePlan {
+        from: from.clone(),
+        branch: list.branch.clone(),
+        tip: list.tip.clone(),
+        base: list.base.clone(),
+        lines: list
+            .commits
+            .iter()
+            .map(|c| RebaseLine {
+                id: c.id.clone(),
+                action: RebaseAction::Reword,
+                message: Some("typed\n".into()),
+            })
+            .collect(),
+    };
+    let (writer, oplog) = repo.writer();
+    assert!(writer.rebase_interactive(&plan).await.is_err());
+    std::fs::write(repo.path().join(".git/accept"), "").unwrap();
+    assert_logged(&oplog, PreviewKey::RebaseInteractive);
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
+    assert_logged(&oplog, PreviewKey::RebaseContinueAmend);
 }

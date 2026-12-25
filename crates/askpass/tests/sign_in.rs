@@ -716,6 +716,25 @@ fn a_push_github_refuses_for_want_of_permission_points_to_a_fork_not_to_connecti
     assert_ne!(err.message, PUSH_DENIED);
 }
 
+/// B149: an answered push that exits 1 (a hook, or the server, printed the words) is not a
+/// refused credential: Git's own failure, not the sign-in notice.
+#[test]
+fn an_answered_push_exiting_1_with_the_words_in_a_hooks_line_is_not_a_refused_sign_in() {
+    let s = setup(&[]);
+    let plan = block_on(s.stand_in(NetRun::Push));
+    let alias = "alias.t=!f() { printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill > /dev/null; \
+         echo 'remote: Authentication failed for the deploy step' >&2; \
+         echo 'error: failed to push some refs' >&2; exit 1; }; f";
+    let err = block_on(s.run_in(
+        s.repo.path(),
+        plan.apply(GitCmd::new(["-c", alias, "t"])),
+        PromptOperation::Push,
+    ))
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert_ne!(err.message, SIGN_IN_FAILED);
+}
+
 #[test]
 fn a_later_question_refused_after_the_answer_leaves_a_failure_to_git() {
     // Answered, then a child's question refused, then a failure that is not GitHub

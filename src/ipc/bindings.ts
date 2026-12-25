@@ -965,7 +965,8 @@ export type CannotUndo =
 "NoCopy" | 
 /**
  *  A remote's address (or another of its settings) held a password or a token, so it
- *  was not kept: a change of address or a removal of the remote.
+ *  was not kept: a change of address or a removal of the remote. Said in words that do
+ *  not name the address, since the secret may be in any setting.
  */
 "AddressHeldPassword" | 
 /**
@@ -2759,7 +2760,12 @@ export type PrRefresh_Serialize = {
  *  One variant of a write operation: where the core chooses between commands, each
  *  choice is its own key.
  */
-export type PreviewKey = "Fetch" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "DeleteRemoteBranch" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "UpstreamSet" | "UpstreamConfig" | "UpstreamUnset" | "Merge" | "MergeFastForward" | "MergeFastForwardOnly" | "Rebase" | "RebaseInteractive" | "RebaseInteractiveRoot" | "CherryPick" | "CherryPickRun" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "MergeTool" | "MergeToolNoBackup" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoConfigUnset" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "UndoRemoteConfigAdd" | "UndoRefsCreate" | "UndoSymbolicRef" | "FlowConfig" | "TagCreate" | "PushTag" | "UndoTagDelete" | 
+export type PreviewKey = "Fetch" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "DeleteRemoteBranch" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "UpstreamSet" | "UpstreamConfig" | "UpstreamUnset" | "Merge" | "MergeFastForward" | "MergeFastForwardOnly" | "Rebase" | "RebaseInteractive" | "RebaseInteractiveRoot" | "CherryPick" | "CherryPickRun" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | 
+/**
+ *  Continue at a stop where a hook or signing refused the typed message: this amend of
+ *  the message runs first, then [`PreviewKey::RebaseContinue`] (B187).
+ */
+"RebaseContinueAmend" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "MergeTool" | "MergeToolNoBackup" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoConfigUnset" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "UndoRemoteConfigAdd" | "UndoRefsCreate" | "UndoSymbolicRef" | "FlowConfig" | "TagCreate" | "PushTag" | "UndoTagDelete" | 
 /**  The second run of a clone the GitHub sign-in answers: its files checked out. */
 "CloneCheckout" | "PrFetchHead";
 
@@ -3548,6 +3554,12 @@ export type RemoteLook_Deserialize = {
 	 */
 	undoable: boolean,
 	/**
+	 *  The repository's own `remote.pushDefault` names it, byte for byte (as the undo's
+	 *  record decides, see [`kept_settings`](crate::steps::remotes::kept_settings)): Git
+	 *  removes that setting with it. The value is only compared, never shown or passed on.
+	 */
+	push_default?: boolean,
+	/**
 	 *  Identifies the set of references that go, to tell a different set with the same
 	 *  count. Compared only within one run of the app (look, then the press).
 	 */
@@ -3584,6 +3596,12 @@ export type RemoteLook_Serialize = {
 	 *  text, and for a name outside memegit's name rule. The dialog then says so.
 	 */
 	undoable: boolean,
+	/**
+	 *  The repository's own `remote.pushDefault` names it, byte for byte (as the undo's
+	 *  record decides, see [`kept_settings`](crate::steps::remotes::kept_settings)): Git
+	 *  removes that setting with it. The value is only compared, never shown or passed on.
+	 */
+	push_default?: boolean,
 	/**
 	 *  Identifies the set of references that go, to tell a different set with the same
 	 *  count. Compared only within one run of the app (look, then the press).

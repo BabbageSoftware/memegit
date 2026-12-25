@@ -699,6 +699,24 @@ fn clone_url_scp_form_without_a_user_is_an_ssh_alias() {
     }
 }
 
+/// B192 (a): an SSH host alias named git, ssh or file reads as a URL's start in the form
+/// host:path; the refusal says to write it as ssh://, not the generic forms sentence.
+#[test]
+fn an_ssh_alias_named_like_a_scheme_is_pointed_to_ssh_urls() {
+    for url in ["git:team/repo.git", "ssh:repo", "FILE:x/y"] {
+        let err = check_clone_url(url).expect_err(url);
+        assert_eq!(
+            err.message,
+            "This address cannot be cloned: an SSH host alias named git, ssh or file reads as \
+             the start of a URL in the form host:path. Write it as ssh://ALIAS/path.",
+            "{url}"
+        );
+    }
+    // A mistyped URL keeps the forms sentence.
+    let err = check_clone_url("https:/host/x").unwrap_err();
+    assert!(err.message.contains("[user@]host:path"), "{err:?}");
+}
+
 #[test]
 fn clone_folder_name_comes_from_the_last_part_of_the_address() {
     let cases = [
@@ -711,14 +729,16 @@ fn clone_folder_name_comes_from_the_last_part_of_the_address() {
         ("git@github.com:team/site.git", "site"),
         ("git@host:solo", "solo"),
         ("file:///Users/me/repos/lib.git", "lib"),
+        // B192 (b): no path, so Git names the folder after the host, without a user or port.
+        ("https://example.com", "example.com"),
+        ("https://example.com/", "example.com"),
+        ("https://example.com/.git", "example.com"),
+        ("ssh://git@example.com:2222", "example.com"),
     ];
     for (url, name) in cases {
         assert_eq!(clone_folder_name(url).unwrap(), name, "{url:?}");
     }
     for url in [
-        "https://example.com",
-        "https://example.com/",
-        "https://example.com/.git",
         "https://example.com/team/..",
         "https://example.com/team/.",
         "git@host:..",
@@ -1774,4 +1794,42 @@ async fn pull_into_a_clone_of_an_empty_repository_takes_the_first_commit() {
         ours.repo().head().unwrap(),
         HeadState::Branch("main".into())
     );
+}
+
+/// B151: a branch whose reference cannot be read is reported as a read failure, never as
+/// "has no commits yet" or "no such branch".
+#[tokio::test(flavor = "current_thread")]
+async fn a_branch_that_cannot_be_read_is_a_read_failure_not_no_commits() {
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    local.git(&["branch", "side"]);
+    std::fs::write(
+        local.path().join(".git/refs/heads/side"),
+        b"not a reference\n",
+    )
+    .unwrap();
+    let (writer, oplog) = local.clean_writer();
+    let to = PushTo {
+        remote: "origin".into(),
+        name: "side".into(),
+        set_upstream: true,
+    };
+    let err = writer
+        .push(
+            None,
+            Some("side"),
+            Some(&to),
+            None,
+            ignore(),
+            &CancelToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(!err.message.contains("no commits yet"), "{err:?}");
+    assert!(!err.message.contains("There is no such branch"), "{err:?}");
+    assert_eq!(
+        err.message,
+        "The branch \"side\" could not be read, so nothing was done. Try again."
+    );
+    assert!(oplog.list().iter().all(|e| !e.command.contains(" push ")));
 }

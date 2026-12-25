@@ -1597,3 +1597,45 @@ async fn a_fast_forward_pull_is_not_refused_after_its_upstream_changed() {
     undo_newest(&writer).await.unwrap();
     assert_eq!(repo.git(&["rev-parse", "main"]), main);
 }
+
+/// B258: the listener is told once, after the turn is free, when an undo finds its data
+/// gone; and a timeline read after a write runs the target's planner once, not per read.
+#[tokio::test(flavor = "current_thread")]
+async fn the_listener_hears_once_outside_the_turn_and_reads_do_not_replan() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let repo = based();
+    let (writer, _) = repo.clean_writer();
+    let writer = Arc::new(writer);
+    writer.branch_create("kept", "main", false).await.unwrap();
+    repo.write("a.txt", b"stashed\n");
+    repo.git(&["stash", "push", "-q"]);
+    let entry = repo.git(&["rev-parse", "stash@{0}"]);
+    writer.stash_drop(0, &entry).await.unwrap();
+    // Reads after a write: the planner runs for the first, not for the others.
+    let runs = writer.planner_runs();
+    for _ in 0..3 {
+        writer.steps();
+    }
+    assert_eq!(writer.planner_runs() - runs, 1);
+
+    repo.git(&["reflog", "expire", "--expire-unreachable=now", "--all"]);
+    repo.git(&["gc", "-q", "--prune=now"]);
+    let heard = Arc::new(AtomicUsize::new(0));
+    let in_turn = Arc::new(AtomicBool::new(false));
+    let weak = Arc::downgrade(&writer);
+    let (count, held) = (heard.clone(), in_turn.clone());
+    writer.on_steps_changed(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        if weak.upgrade().is_some_and(|w| w.turn_held()) {
+            held.store(true, Ordering::SeqCst);
+        }
+    });
+    let err = undo_newest(&writer).await.unwrap_err();
+    assert_eq!(err.message, DATA_GONE);
+    assert_eq!(heard.load(Ordering::SeqCst), 1, "told once");
+    assert!(
+        !in_turn.load(Ordering::SeqCst),
+        "told after the turn is free"
+    );
+}

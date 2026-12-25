@@ -256,6 +256,63 @@ async fn the_look_counts_changed_files_and_commits_on_no_other_branch() {
     assert_eq!(look(&t, &folder).commits, 0);
 }
 
+/// B153: commits another worktree's detached HEAD still reaches are not lost with this one.
+#[tokio::test]
+async fn the_look_does_not_count_commits_another_worktrees_detached_head_reaches() {
+    let t = based();
+    let folder = beside(&t, "wt");
+    add_linked(&t, "feature", &folder);
+    in_worktree(&t, &folder, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    in_worktree(&t, &folder, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    assert_eq!(look(&t, &folder).commits, 2);
+    // A second worktree with its HEAD detached at the first worktree's tip.
+    let other = beside(&t, "wt-other");
+    t.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        &text(&other),
+        "feature",
+    ]);
+    assert_eq!(look(&t, &folder).commits, 0);
+}
+
+/// A worktree whose folder is gone (prunable) does not keep commits: a prune drops its
+/// HEAD, so the look still counts what only it and the removed worktree reach.
+#[tokio::test]
+async fn a_missing_worktrees_head_does_not_hide_commits_from_the_look() {
+    let t = based();
+    let folder = beside(&t, "wt");
+    add_linked(&t, "feature", &folder);
+    in_worktree(&t, &folder, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    in_worktree(&t, &folder, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    let gone = beside(&t, "wt-gone");
+    t.git(&["worktree", "add", "-q", "--detach", &text(&gone), "feature"]);
+    assert_eq!(look(&t, &folder).commits, 0);
+    std::fs::remove_dir_all(&gone).unwrap();
+    assert_eq!(look(&t, &folder).commits, 2);
+}
+
+/// B153: a worktree gix cannot open gets the app's sentence, never Git's raw refusal.
+#[tokio::test]
+async fn a_worktree_that_cannot_be_opened_gets_the_apps_sentence() {
+    let t = based();
+    let folder = beside(&t, "wt");
+    add_linked(&t, "feature", &folder);
+    std::fs::write(
+        folder.join(".git"),
+        b"gitdir: /nowhere/memegit-not-a-repo\n",
+    )
+    .unwrap();
+    let err = worktree_ops::look(&t.repo(), &status_reader(), &text(&folder)).unwrap_err();
+    assert!(
+        err.message.starts_with("Could not open the worktree at ") && err.message.ends_with("wt."),
+        "{err:?}"
+    );
+    assert!(!err.message.contains("fatal"), "{err:?}");
+}
+
 #[tokio::test]
 async fn the_look_at_a_path_that_is_not_a_linked_worktree_is_refused() {
     let t = based();
@@ -872,4 +929,21 @@ async fn undo_of_a_removal_says_its_submodules_do_not_come_back() {
             .any(|l| l.text == "1 submodule checked out in it does not come back."),
         "{plan:?}"
     );
+}
+
+/// B263: the removal's check before its step reads the worktree list off the async
+/// runtime (on the blocking pool), not on the thread that runs the app's tasks.
+#[tokio::test(flavor = "current_thread")]
+async fn the_removal_reads_the_worktree_list_off_the_async_thread() {
+    let t = based();
+    let folder = beside(&t, "wt-off");
+    add_linked(&t, "off", &folder);
+    let w = t.clean_writer().0;
+    let here = std::thread::current().id();
+    w.worktree_remove(&text(&folder), false, &look(&t, &folder))
+        .await
+        .unwrap();
+    let read_on = worktree_ops::removal_list_read_thread(&text(&folder)).expect("read");
+    assert_ne!(read_on, here, "the list was read on the async thread");
+    assert!(linked(&t).is_empty());
 }

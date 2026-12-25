@@ -324,7 +324,7 @@ pub(crate) fn unsupported(repo: &Repo) -> Result<bool> {
     Ok(unsupported_in(&gix))
 }
 
-fn unsupported_in(gix: &gix::Repository) -> bool {
+pub(crate) fn unsupported_in(gix: &gix::Repository) -> bool {
     let config = gix.config_snapshot();
     if config.boolean("core.sparseCheckout") == Some(true)
         || config.boolean("core.splitIndex") == Some(true)
@@ -352,6 +352,9 @@ pub(crate) struct Before {
     pub unsupported: bool,
     /// Why recording failed, if it did.
     pub failed: Option<CoreError>,
+    /// A hard reset's read of the changed tracked paths, for its check in the same turn
+    /// (see [`files::record_before`]).
+    pub tracked: Option<std::collections::BTreeSet<String>>,
 }
 
 impl Before {
@@ -363,6 +366,7 @@ impl Before {
             holds_gc: false,
             unsupported: false,
             failed: Some(e),
+            tracked: None,
         }
     }
 }
@@ -392,15 +396,31 @@ pub(crate) fn before(
             holds_gc: false,
             unsupported,
             failed: None,
+            tracked: None,
         };
     }
+    // A discard or hard reset while an operation is stopped cannot be undone, and its
+    // confirmation said so: nothing is copied for it (B257).
+    let copies =
+        !(in_progress.is_some() && matches!(spec.kind, StepKind::Discard | StepKind::ResetHard));
     let kept = refs::record(spec, &head, repo).and_then(|refs| {
         store.ensure()?;
-        let files = files::record_before(spec, number, repo, store, promised)?;
+        let files = if copies {
+            files::record_before(spec, number, repo, store, promised)?
+        } else {
+            (
+                Recorded {
+                    record: files::FilesRecord::default(),
+                    cannot: None,
+                    holds_gc: false,
+                },
+                None,
+            )
+        };
         Ok((refs, files))
     });
     match kept {
-        Ok((refs, files)) => Before {
+        Ok((refs, (files, tracked))) => Before {
             cannot: refs.cannot.or(files.cannot),
             holds_gc: refs.holds_gc || files.holds_gc,
             record: Record {
@@ -411,6 +431,7 @@ pub(crate) fn before(
             },
             unsupported,
             failed: None,
+            tracked,
         },
         Err(e) => Before {
             record: Record::generic(head, in_progress),
@@ -418,6 +439,7 @@ pub(crate) fn before(
             holds_gc: false,
             unsupported,
             failed: Some(e),
+            tracked: None,
         },
     }
 }

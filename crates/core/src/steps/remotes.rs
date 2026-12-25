@@ -582,6 +582,25 @@ pub(crate) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
             cut_list(&branches)
         ))),
     }
+    // The branches whose upstream is not put back (gone, or with another upstream now) are
+    // named too, never left out without a word (B134).
+    let skipped: Vec<String> = branch_names(&kept.upstreams)
+        .into_iter()
+        .filter(|b| !branches.contains(b))
+        .collect();
+    match skipped.len() {
+        0 => {}
+        1 => lines.push(line(format!(
+            "1 local branch does not get its upstream back, since it is gone or has another \
+             upstream now: {}.",
+            skipped[0]
+        ))),
+        n => lines.push(line(format!(
+            "{n} local branches do not get their upstream back, since they are gone or have \
+             another upstream now: {}.",
+            cut_list(&skipped)
+        ))),
+    }
     // Every action's check runs up front, before the first action: the checks ride on the
     // first one.
     let mut runs = runs.into_iter();

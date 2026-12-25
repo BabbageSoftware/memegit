@@ -61,6 +61,12 @@ pub struct RemoteLook {
     /// the remote, or one Git removes with it, may hold a password or token or is not
     /// text, and for a name outside memegit's name rule. The dialog then says so.
     pub undoable: bool,
+    /// The repository's own `remote.pushDefault` names it, byte for byte (as the undo's
+    /// record decides, see [`kept_settings`](crate::steps::remotes::kept_settings)): Git
+    /// removes that setting with it. The value is only compared, never shown or passed on.
+    #[serde(default)]
+    #[specta(optional)]
+    pub push_default: bool,
     /// Identifies the set of references that go, to tell a different set with the same
     /// count. Compared only within one run of the app (look, then the press).
     pub digest: String,
@@ -69,11 +75,11 @@ pub struct RemoteLook {
 /// Looks at remote `name` (byte for byte as configured): what removing it takes away.
 /// In-process reads only; takes no write turn.
 pub fn look(repo: &Repo, name: &str) -> Result<RemoteLook> {
-    look_at(repo, name)
+    look_at(repo, &repo.gix_for_read()?, name)
 }
 
-fn look_at(repo: &Repo, name: &str) -> Result<RemoteLook> {
-    let gix = &repo.gix_for_read()?;
+/// [`look`], through the handle `gix` of `repo`.
+fn look_at(repo: &Repo, gix: &gix::Repository, name: &str) -> Result<RemoteLook> {
     use std::hash::{Hash, Hasher};
     let removed = removed_refs(gix, name)?;
     let branches = removed
@@ -101,10 +107,24 @@ fn look_at(repo: &Repo, name: &str) -> Result<RemoteLook> {
         // press: none in this repository now (an operation in progress, a sparse checkout
         // or split index), and what its record could not keep. A record that cannot be
         // made at the press refuses the removal instead.
-        undoable: crate::steps::engine::no_undo_here(repo)?.is_none()
+        undoable: crate::steps::engine::no_undo_here_in(repo, gix).is_none()
             && crate::steps::remotes::kept_settings(gix, name)?.is_ok(),
+        push_default: push_default_names(gix, name)?,
         digest: format!("{}:{:016x}", names.len(), hasher.finish()),
     })
+}
+
+/// Whether a `remote.pushDefault` of the repository's own configuration names remote
+/// `name`, byte for byte (a value that is text), as `git remote remove` and the undo's
+/// record ([`kept_settings`](crate::steps::remotes::kept_settings)) take it.
+fn push_default_names(gix: &gix::Repository, name: &str) -> Result<bool> {
+    Ok(local_config(gix, |section, sub| {
+        section.eq_ignore_ascii_case(b"remote") && sub.is_none()
+    })?
+    .iter()
+    .any(|s| {
+        s.var.eq_ignore_ascii_case("pushdefault") && s.text && s.value.as_deref() == Some(name)
+    }))
 }
 
 /// What a remote-tracking reference points at.
@@ -253,6 +273,12 @@ pub(crate) fn shown(name: &str) -> String {
 /// configuration file and nowhere else; the configured remotes, from `git remote`.
 async fn configured(turn: &WriteTurn<'_>, name: &str) -> Result<Vec<String>> {
     let remotes = remote_names(turn, &CancelToken::new()).await?;
+    configured_in(&turn.repo().gix_for_read()?, remotes, name)
+}
+
+/// [`configured`], given the configured `remotes` (from `git remote`) and reading the
+/// settings through the handle `gix`.
+fn configured_in(gix: &gix::Repository, remotes: Vec<String>, name: &str) -> Result<Vec<String>> {
     let secret = may_hold_a_secret(name);
     if !remotes.iter().any(|r| r == name) {
         return Err(refused(if secret {
@@ -268,7 +294,6 @@ async fn configured(turn: &WriteTurn<'_>, name: &str) -> Result<Vec<String>> {
             format!("The remote {name:?} cannot be used: its name starts with \"-\".")
         }));
     }
-    let gix = turn.repo().gix_for_read()?;
     let config = gix.config_snapshot();
     let (mut own, mut elsewhere) = (false, false);
     if let Some(sections) = config
@@ -447,9 +472,11 @@ impl RepoWriter {
             },
         };
         self.step(spec, async |turn| {
-            configured(turn, name).await?;
-            let gix = turn.repo().gix_for_read()?;
-            if look_at(turn.repo(), name)? != *confirmed {
+            let remotes = remote_names(turn, &CancelToken::new()).await?;
+            // One handle for every check in this turn (B262).
+            let gix = crate::write::history_ops::check_handle(turn.repo())?;
+            configured_in(&gix, remotes, name)?;
+            if look_at(turn.repo(), &gix, name)? != *confirmed {
                 return Err(refused(STALE));
             }
             let settings = local_config(&gix, |section, sub| {

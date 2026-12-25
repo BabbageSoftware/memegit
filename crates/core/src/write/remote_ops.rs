@@ -240,6 +240,12 @@ impl Claim {
     /// Also holds the identity of the folder at `dest`, which exists now; refused when
     /// another clone holds it, and when `dest` is no longer a folder (replaced since it
     /// was prepared). Holds nothing more where the platform gives no identity.
+    ///
+    /// A known limit (B192): an identity is a device and inode, held while that clone
+    /// runs. Should its folder be deleted meanwhile and the volume give the same inode to
+    /// a new folder, a clone into that new folder is refused as "already running" until
+    /// the first clone ends. That takes a deletion during a clone and an inode reused at
+    /// once; nothing is lost, and the refusal ends with the first clone.
     fn claim_identity(&mut self) -> Result<()> {
         let entry = match platform::dir_identity(&self.dest) {
             DirIdentity::Folder(device, inode) => Held::Dir(device, inode),
@@ -642,9 +648,12 @@ impl RepoWriter {
             },
         };
         self.step_cancellable(spec, cancel, async |turn| {
-            let branch = push_branch(turn.repo(), branch)?;
+            // One handle for the branch and the destination, in this turn (B262).
+            let gix = crate::write::history_ops::check_handle(turn.repo())?;
+            let branch = push_branch(&gix, branch)?;
             let remotes = remote_names(turn, cancel).await?;
-            let plan = push_plan(turn.repo(), &branch, to, &remotes)?;
+            let plan = push_plan(&gix, &branch, to, &remotes)?;
+            drop(gix);
             if let Some(to) = to {
                 check_new_branch_name(turn, &to.name).await?;
             }
@@ -761,10 +770,11 @@ impl RepoWriter {
         _cancel: &CancelToken,
     ) -> Result<PushTarget> {
         let repo = self.repo();
-        let branch = push_branch(repo, branch)?;
-        let gix = repo.gix_for_read()?;
+        // One handle for every read the choice makes (B262).
+        let gix = crate::write::history_ops::check_handle(repo)?;
+        let branch = push_branch(&gix, branch)?;
         let remotes = crate::read::refs::remote_names(&gix);
-        let plan = push_plan(repo, &branch, to, &remotes)?;
+        let plan = push_plan(&gix, &branch, to, &remotes)?;
         if let Some(to) = to
             && !crate::is_branch_name(&to.name)
         {
@@ -1287,12 +1297,11 @@ impl PushPlan {
 /// The local branch [`RepoWriter::push`] pushes for `branch` (`None`: the current
 /// branch), refused when there is none to push. One rule for every branch: the toolbar's
 /// Push is the case of the current one.
-fn push_branch(repo: &Repo, branch: Option<&str>) -> Result<String> {
-    let head = repo.head()?;
+fn push_branch(gix: &gix::Repository, branch: Option<&str>) -> Result<String> {
+    let head = crate::repo::head_state(gix)?;
     Ok(match (branch, head) {
         (Some(name), head) => {
-            let gix = repo.gix_for_read()?;
-            match find_branch(&gix, name) {
+            match find_branch(gix, name) {
                 Ok(_) => name.to_string(),
                 // The current branch, with no commits yet.
                 Err(_) if head == HeadState::Unborn(name.to_string()) => {
@@ -1304,8 +1313,7 @@ fn push_branch(repo: &Repo, branch: Option<&str>) -> Result<String> {
             }
         }
         (None, HeadState::Branch(name)) => {
-            let gix = repo.gix_for_read()?;
-            current_push_branch(&gix, &name)?;
+            current_push_branch(gix, &name)?;
             name
         }
         (None, HeadState::Detached(_)) => {
@@ -1326,7 +1334,7 @@ fn push_branch(repo: &Repo, branch: Option<&str>) -> Result<String> {
 /// [`push_branch`]) to with `to`, among the configured `remotes`. `to`'s name is the
 /// caller's to check.
 fn push_plan(
-    repo: &Repo,
+    gix: &gix::Repository,
     branch: &str,
     to: Option<&PushTo>,
     remotes: &[String],
@@ -1336,36 +1344,34 @@ fn push_plan(
             listed_remote(remotes, &to.remote)?;
             (to.remote.clone(), to.name.clone(), to.set_upstream)
         }
-        None => {
-            let gix = repo.gix_for_read()?;
-            match upstream_in(&gix, branch) {
-                Some(Upstream::Remote {
-                    remote,
-                    branch: upstream,
-                }) if remotes.contains(&remote) => (remote, upstream, false),
-                _ => {
-                    return Err(refused(format!(
-                        "{branch} has no upstream. Choose where to push it."
-                    )));
-                }
+        None => match upstream_in(gix, branch) {
+            Some(Upstream::Remote {
+                remote,
+                branch: upstream,
+            }) if remotes.contains(&remote) => (remote, upstream, false),
+            _ => {
+                return Err(refused(format!(
+                    "{branch} has no upstream. Choose where to push it."
+                )));
             }
-        }
+        },
     };
-    let gix = repo.gix_for_read()?;
     let source = format!("refs/heads/{branch}");
     // Read in-process: no Git command, so nothing for the operation log to keep.
     let source_oid = gix
         .try_find_reference(source.as_str())
-        .ok()
-        .flatten()
-        .and_then(|mut r| r.peel_to_id().ok().map(|id| id.detach().to_string()))
+        .map_err(|_| branch_unreadable(branch))?
         .ok_or_else(|| {
             refused(format!(
                 "The branch {branch:?} has no commits yet, so there is nothing to push."
             ))
-        })?;
+        })?
+        .peel_to_id()
+        .map_err(|_| branch_unreadable(branch))?
+        .detach()
+        .to_string();
     let target = format!("refs/heads/{on_remote}");
-    let tracking = tracking_ref(&gix, &remote, &target);
+    let tracking = tracking_ref(gix, &remote, &target);
     Ok(PushPlan {
         remote,
         source,
@@ -1757,6 +1763,14 @@ fn no_upstream(branch: &str) -> CoreError {
     refused(format!("{branch} has no upstream. Set one from its menu."))
 }
 
+/// The refusal for a local branch `name` whose reference could not be read (a damaged
+/// file, a read error): a read failure, not a missing branch or one with no commits (B151).
+pub(crate) fn branch_unreadable(name: &str) -> CoreError {
+    refused(format!(
+        "The branch {name:?} could not be read, so nothing was done. Try again."
+    ))
+}
+
 /// Local branch `name`, as the interface names it: its full name `refs/heads/<name>` and
 /// its commit, read in-process. Refused when that is not a valid reference name or there
 /// is no such branch (`There is no such branch now: it may have been renamed or
@@ -1772,8 +1786,7 @@ pub(crate) fn find_branch(gix: &gix::Repository, name: &str) -> Result<(String, 
     }
     let mut found = gix
         .try_find_reference(full.as_str())
-        .ok()
-        .flatten()
+        .map_err(|_| branch_unreadable(name))?
         .ok_or_else(gone)?;
     // A symbolic reference: Git would read and move the branch it names, which can be the
     // one checked out.
@@ -2068,7 +2081,7 @@ fn prepare_destination(dest: &Path) -> Result<Made> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // Fails when the parent is missing, or when something appeared meanwhile.
             std::fs::create_dir(dest).map_err(|e| match e.kind() {
-                std::io::ErrorKind::AlreadyExists => not_free(dest),
+                std::io::ErrorKind::AlreadyExists => already_there(dest),
                 _ => io(
                     format!("Could not create the folder {}.", dest.display()),
                     e,
@@ -2106,6 +2119,18 @@ fn not_free(dest: &Path) -> CoreError {
     ))
 }
 
+/// The refusal for a destination that could not be made because something is there that
+/// the look before did not find: made meanwhile, or a name the volume takes as the same
+/// one (differing only in letter case or accents). Whether it is empty is not known, so
+/// it does not say "not empty" (B192).
+fn already_there(dest: &Path) -> CoreError {
+    refused(format!(
+        "{} cannot be made: something with that name, or a name that differs only in letter \
+         case or accents, is already there. Choose another folder.",
+        dest.display()
+    ))
+}
+
 /// Removes what a failed clone into `dest` left, as recorded by `made`. Does nothing
 /// when `dest` is no longer a real folder (replaced by a link, for example).
 fn remove_created(dest: &Path, made: Made) -> std::io::Result<()> {
@@ -2136,6 +2161,19 @@ mod tests {
     use super::*;
 
     use crate::oplog::OpLog;
+
+    /// B192 (c): a folder that could not be made because something the look did not find
+    /// is there is not said to be "not empty".
+    #[test]
+    fn a_destination_found_taken_at_creation_is_not_said_to_be_not_empty() {
+        let said = already_there(Path::new("/x/Repo")).message;
+        assert!(!said.contains("not empty"), "{said}");
+        assert_eq!(
+            said,
+            "/x/Repo cannot be made: something with that name, or a name that differs only \
+             in letter case or accents, is already there. Choose another folder."
+        );
+    }
     use crate::write::EnvSource;
 
     /// `git args` in `dir` with no user or system config.

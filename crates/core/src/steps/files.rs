@@ -142,21 +142,29 @@ fn io_error(message: String, e: impl std::fmt::Display) -> CoreError {
 
 /// Records, before the write of step `number`, what `spec`'s kind can change in the index
 /// and the working tree.
+///
+/// With it, for a hard reset, the tracked paths the status lists as changed, as read for
+/// its copy set: the check before the reset ([`folder_where_a_tracked_file_was_given`])
+/// uses that read, made in the same turn, instead of reading again (B257).
 pub(crate) fn record_before(
     spec: &StepSpec,
     number: u32,
     repo: &Repo,
     store: &UndoStore,
     promised: bool,
-) -> Result<Recorded<FilesRecord>> {
+) -> Result<(Recorded<FilesRecord>, Option<BTreeSet<String>>)> {
     let mut record = FilesRecord::default();
     let mut cannot = None;
+    let mut tracked_read = None;
     if !copies_index(spec.kind) {
-        return Ok(Recorded {
-            record,
-            cannot,
-            holds_gc: false,
-        });
+        return Ok((
+            Recorded {
+                record,
+                cannot,
+                holds_gc: false,
+            },
+            None,
+        ));
     }
     let gix = repo.gix_for_read()?;
     if matches!(spec.kind, StepKind::StashApply | StepKind::StashPop) && uncommitted(repo)? {
@@ -169,7 +177,11 @@ pub(crate) fn record_before(
         }
         (StepKind::Discard, StepArgs::Paths(paths)) => Some(discard_copy_set(repo, &gix, paths)?),
         (StepKind::ResetHard, StepArgs::Reset { oid }) => Some(match target_commit(&gix, oid) {
-            Some(target) => hard_reset_copy_set(repo, target)?,
+            Some(target) => {
+                let tracked = changes(repo)?.tracked;
+                tracked_read = Some(tracked.clone());
+                hard_reset_copy_set_from(repo, target, tracked)?
+            }
             // Not a commit: the reset itself refuses.
             None => Vec::new(),
         }),
@@ -192,6 +204,7 @@ pub(crate) fn record_before(
         _ => None,
     };
     if let Some(paths) = set {
+        count("copies", repo.git_dir());
         let limits = (store.limit(), store.file_limit());
         match save_content(repo, &gix, &paths, limits)? {
             Content::Saved(saved) => {
@@ -223,11 +236,14 @@ pub(crate) fn record_before(
             }
         }
     }
-    Ok(Recorded {
-        record,
-        cannot,
-        holds_gc: false,
-    })
+    Ok((
+        Recorded {
+            record,
+            cannot,
+            holds_gc: false,
+        },
+        tracked_read,
+    ))
 }
 
 /// Records, after the write of step `number`, what the check at undo compares with.
@@ -1791,6 +1807,19 @@ pub(crate) fn folder_where_a_tracked_file_was(repo: &Repo) -> Result<Option<Stri
     folder_where_a_tracked_file_was_among(repo, changes(repo)?.tracked)
 }
 
+/// [`folder_where_a_tracked_file_was`], given the tracked paths the status listed when
+/// they were read in this same turn (the hard reset's record, [`record_before`]); read
+/// now when not given.
+pub(crate) fn folder_where_a_tracked_file_was_given(
+    repo: &Repo,
+    tracked: Option<BTreeSet<String>>,
+) -> Result<Option<String>> {
+    match tracked {
+        Some(tracked) => folder_where_a_tracked_file_was_among(repo, tracked),
+        None => folder_where_a_tracked_file_was(repo),
+    }
+}
+
 /// [`folder_where_a_tracked_file_was`], given the tracked paths the status lists.
 fn folder_where_a_tracked_file_was_among(
     repo: &Repo,
@@ -2251,6 +2280,61 @@ fn hard_reset_copy_set_from(
     Ok(set.into_iter().collect())
 }
 
+/// What [`changes`] reads and what [`record_before`] copies, counted per repository (by
+/// its git directory, canonical): for tests of how much a write costs.
+#[cfg(any(test, feature = "test-support"))]
+static COUNTS: std::sync::Mutex<Vec<(&str, PathBuf, usize)>> = std::sync::Mutex::new(Vec::new());
+
+/// Counts one `what` (`"changes"`, `"copies"`) for the repository at `git_dir`. Only in
+/// test builds: the app counts nothing.
+#[cfg(not(any(test, feature = "test-support")))]
+fn count(_what: &'static str, _git_dir: &Path) {}
+
+/// Counts one `what` (`"changes"`, `"copies"`) for the repository at `git_dir`.
+#[cfg(any(test, feature = "test-support"))]
+fn count(what: &'static str, git_dir: &Path) {
+    let key = git_dir
+        .canonicalize()
+        .unwrap_or_else(|_| git_dir.to_path_buf());
+    let mut counts = COUNTS.lock().unwrap_or_else(|e| e.into_inner());
+    match counts
+        .iter_mut()
+        .find(|(w, dir, _)| *w == what && *dir == key)
+    {
+        Some((_, _, n)) => *n += 1,
+        None => counts.push((what, key, 1)),
+    }
+}
+
+/// Tests: how many times, in this process, the changes of the repository whose git
+/// directory is `git_dir` were read for steps (their copy sets and checks).
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn changes_reads(git_dir: &Path) -> usize {
+    counted("changes", git_dir)
+}
+
+/// Tests: how many times, in this process, a step's record copied files of the
+/// repository whose git directory is `git_dir` (one per step that copied).
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn content_copies(git_dir: &Path) -> usize {
+    counted("copies", git_dir)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn counted(what: &str, git_dir: &Path) -> usize {
+    let key = git_dir
+        .canonicalize()
+        .unwrap_or_else(|_| git_dir.to_path_buf());
+    COUNTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(w, dir, _)| *w == what && *dir == key)
+        .map_or(0, |(_, _, n)| *n)
+}
+
 /// What has changed in the working tree and the index, for a copy set.
 struct Changes {
     /// Tracked paths with a staged or unstaged change or a conflict, with the old path of
@@ -2264,6 +2348,7 @@ struct Changes {
 /// configures a filter driver (whose program must not run inside memegit) is read by
 /// [`changes_by_times`] instead, which lists more than changed, never less.
 fn changes(repo: &Repo) -> Result<Changes> {
+    count("changes", repo.git_dir());
     if status_route(repo)? == StatusRoute::Git {
         return changes_by_times(repo);
     }
