@@ -27,7 +27,7 @@ import { commands, type CoreError, type GithubRepo, type GithubStatus } from "..
 import { toCoreError } from "../../ipc/errors";
 import { tellAccount, useKnownAccount } from "../github/account";
 import { hasGithubRemote, isGithubRemote } from "../github/githubActions";
-import { CANNOT_LIST, NOT_SET_UP } from "../github/GithubSection";
+import { CANNOT_LIST, NOT_SET_UP } from "../github/sentences";
 import { originTaken, remoteNameProblem } from "../github/NewRepositoryDialog";
 import { RepoList, type Taken } from "../github/RepoList";
 import { notifyError } from "../oplog/Notice";

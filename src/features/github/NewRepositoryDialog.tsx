@@ -33,7 +33,7 @@ import { write, type Workbench } from "../refs/actions";
 import { newOpId } from "../remotes/ops";
 import { tellAccount } from "./account";
 import { ConnectDialog } from "./ConnectDialog";
-import { NOT_SET_UP } from "./GithubSection";
+import { NOT_SET_UP } from "./sentences";
 
 export const NAME_EMPTY = "Give the repository a name.";
 export const NAME_CHARS = 'Use only letters, digits, ".", "-" and "_".';
