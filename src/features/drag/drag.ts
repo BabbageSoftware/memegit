@@ -58,6 +58,7 @@ import { headName, short, type CommitTarget, type Workbench } from "../refs/acti
 import type { RefTarget } from "../refs/RefMenu";
 import type { Run } from "../graph/run";
 
+/** What is dragged, as captured at the press: a reference, a commit or a run, by name and commit ids. */
 export type DragSource = { kind: "Ref"; target: RefTarget } | { kind: "Commit"; commit: CommitTarget } | { kind: "Run"; run: Run };
 
 /** X for a source: the reference's short name, the commit id's first 7 characters, or `N commits` for a run. */
@@ -82,6 +83,7 @@ export type DropAt = { kind: "Working" } | { kind: "Branch"; name: string; curre
 export type DropTarget = {
   /** For the pair's actions and the current branch's name. */
   bench: Workbench;
+  /** The working row's element; null while it is not in the document. */
   row: () => HTMLElement | null;
   /** Something was dropped on `at` at a point in the window, and the pair has actions. */
   drop: (source: DragSource, at: DropAt, x: number, y: number) => void;
@@ -102,6 +104,7 @@ export type DropSurface = { hit: (x: number, y: number) => DropAt | null };
  * drop's own last ask. Null when no drag is under way: asked afresh each time.
  */
 let inertSeen: Map<Element, boolean> | null = null;
+/** During a drag, what forgets `inertSeen` when anything turns inert or live; null otherwise. */
 let inertWatch: MutationObserver | null = null;
 
 /** Whether `el` is inside an inert part of the window (under an open diff or a dialog): what every surface checks. */
@@ -115,7 +118,9 @@ export function inertNow(el: Element): boolean {
   return inert;
 }
 
+/** Each repository's drop target (its working row and drop handling), as its workspace registered it. */
 const targets = new Map<RepoId, DropTarget>();
+/** Each repository's surfaces that show names, in the order they registered (the order they are asked in). */
 const surfaces = new Map<RepoId, DropSurface[]>();
 
 /** Makes `target` the drop target of `repoId`; returns the function that removes it. */
@@ -166,6 +171,7 @@ export function dropAt(repoId: RepoId, x: number, y: number): DropAt | null {
   return null;
 }
 
+/** The working row as a drop target: one object, compared by kind. */
 const WORKING: DropAt = { kind: "Working" };
 
 /** Whether two answers name the same target: kind and name. */
@@ -198,7 +204,9 @@ const ghostly = (at: DropAt | null) => at !== null && (at.kind === "Working" || 
 
 /** A drag as the working row, the names and the chip draw it. */
 export type Drag = {
+  /** The repository the drag is in. */
   repoId: RepoId;
+  /** What is dragged. */
   source: DragSource;
   /** X, on one line. */
   name: string;
@@ -210,9 +218,12 @@ export type Drag = {
   over: DropAt | null;
 };
 
+/** The drag under way, in any repository; null when there is none. Replaced, never changed in place. */
 let drag: Drag | null = null;
+/** What follows the drag (`subscribeDrag`). */
 const listeners = new Set<() => void>();
 
+/** Sets the drag and tells every follower: only when it starts, changes target or offer, or ends. */
 function setDrag(next: Drag | null) {
   drag = next;
   for (const l of [...listeners]) l();
@@ -243,8 +254,10 @@ export function useDragOffers(repoId: RepoId): boolean {
 
 /** The chip, while it is in the document; it is moved by its style. */
 let chip: HTMLElement | null = null;
+/** The pointer's last position in the window during a press: where the chip is and where the surfaces are asked again. */
 let pointer = { x: 0, y: 0 };
 
+/** Moves the chip to 12 px right of and below the pointer, by its style: no render. */
 function placeChip() {
   if (chip) chip.style.transform = `translate(${pointer.x + 12}px, ${pointer.y + 12}px)`;
 }
@@ -270,6 +283,7 @@ type Press = {
   stop: () => void;
 };
 
+/** The press being watched; null when none. */
 let press: Press | null = null;
 
 /**
@@ -345,6 +359,7 @@ export function watchPress(repoId: RepoId, e: PointerEvent, capture: Element, so
   return true;
 }
 
+/** A move of press `p`'s pointer: past `THRESHOLD` it becomes a drag; during a drag the surfaces are asked, then the chip is placed. */
 function moved(p: Press, e: PointerEvent) {
   pointer = { x: e.clientX, y: e.clientY };
   if (p.started === null) {
@@ -383,6 +398,10 @@ export function redoDropTarget(repoId: RepoId): void {
   retarget(p, d, dropAt(repoId, pointer.x, pointer.y));
 }
 
+/**
+ * Press `p` becomes a drag: the pointer captured, the body's text selection off, inert parts
+ * remembered and watched, and the drag set, with the names it shows put through `oneLine`.
+ */
 function start(p: Press) {
   try {
     p.capture.setPointerCapture(p.pointerId);
@@ -476,7 +495,9 @@ export function dragRefsRead(repoId: RepoId, refs: Refs_Serialize): void {
   if (ghostly(over) !== ghostly(d.over)) showGhost(repoId, ghostly(over) ? (firstEnabled(p) ?? null) : null);
 }
 
+/** Stops the click-stopping under way (`swallowNextClick`); null when none. */
 let unswallow: (() => void) | null = null;
+/** Stops the wait for a release (`swallowAfterRelease`); null when none. */
 let unwait: (() => void) | null = null;
 
 /** Starts stopping the next click once `pointerId` is released; the next press ends the wait. */

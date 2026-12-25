@@ -8,6 +8,7 @@ import { useId } from "react";
 import { CAPPED, selectedText, type Run } from "../graph/run";
 import { formatTime } from "./CommitDetails";
 
+/** The details of `run`: its heading (with the cap's sentence when it stopped there) and one line per commit. */
 export function RunDetails({ run }: { run: Run }) {
   const heading = useId();
   return (

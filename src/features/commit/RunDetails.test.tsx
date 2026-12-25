@@ -1,3 +1,7 @@
+/**
+ * Tests of a selected run's details (`RunDetails.tsx`): the heading, one line per commit, what
+ * can be copied, the cap's sentence, and nothing more.
+ */
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { RunCommit } from "../../ipc/bindings";

@@ -1,3 +1,8 @@
+/**
+ * Tests of the sidebar's folders (`tree.ts`): where folders stand and how they sort (by
+ * bytes), empty parts, folds, the current branch inside a folded folder, and one pass over
+ * many names.
+ */
 import { describe, expect, test } from "vitest";
 import { foldersOf, type FoldKey, type TreeLine } from "./tree";
 

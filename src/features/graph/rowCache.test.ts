@@ -1,3 +1,7 @@
+/**
+ * Tests of the graph's row cache (`rowCache.ts`) with a stand-in fetch: pages asked for once,
+ * look-ahead, generations, slots and timeouts, retries, short pages and the bound on pages kept.
+ */
 import { expect, test, vi } from "vitest";
 import type { GraphPage, GraphRow } from "../../ipc/bindings";
 import { createRowCache, MAX_IN_FLIGHT, MAX_LEFT, MAX_PAGES, PAGE_SIZE, REQUEST_TIMEOUT_MS, RETRY_MS } from "./rowCache";

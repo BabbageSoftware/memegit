@@ -15,13 +15,17 @@ import { topLayer } from "../layout/layers";
  */
 export type CentreShown = { close: () => void; waiting: string | null } | null;
 
+/** What a panel hands the bar over its open diff. */
 type Props = {
+  /** The file's path, shown as text and as its tip. */
   path: string;
   /** What is compared, or that it is loading; absent when there is nothing to say. */
   sentence?: string;
+  /** `Close diff` was pressed. */
   onClose: () => void;
 };
 
+/** The bar: the path, the sentence (muted, cut first when room is short) and `Close diff`. */
 export function DiffBar({ path, sentence, onClose }: Props) {
   return (
     <div

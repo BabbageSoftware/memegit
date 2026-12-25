@@ -1,5 +1,5 @@
 /**
- * Commit search over the graph (§7.6). The core searches messages, authors and ids;
+ * Commit search over the graph. The core searches messages, authors and ids;
  * this box sends the query {@link SEARCH_PAUSE_MS} after typing stops and keeps only
  * the matching row numbers of the graph that answered.
  *
@@ -39,8 +39,11 @@ import { commitCount, searchWhere } from "./limitText";
 /** How long typing must pause before the query is sent. */
 export const SEARCH_PAUSE_MS = 150;
 
+/** What the workspace hands the search bar. */
 type Props = {
+  /** The tab whose graph is searched. */
   repoId: RepoId;
+  /** The graph a chosen match is shown in (`showRow`) and Escape gives the focus back to. */
   graph: RefObject<GraphHandle | null>;
   /** Receives the query box, for the palette's Search commits. */
   inputRef?: Ref<HTMLInputElement>;
@@ -48,8 +51,10 @@ type Props = {
   before?: ReactNode;
 };
 
+/** An answer taken: the core's matches, the query they answer, and the match reached (-1: none yet). */
 type Found = GraphMatches & { query: string; at: number };
 
+/** The search bar above the graph: `before`, the query box and the count, said in a live region. */
 export function SearchBox({ repoId, graph, inputRef, before }: Props) {
   const [query, setQueryState] = useState(() => viewOf(repoId).query);
   const setQuery = (q: string) => {
@@ -183,6 +188,7 @@ function describe(f: Found): string {
   return f.truncated && !f.capped ? `${count} in the newest ${commitCount(f.searched)} commits` : count;
 }
 
+/** The number of matches, or which one is reached of how many, "+" when it is a lower bound. */
 function counted(f: Found): string {
   const n = f.rows.length;
   const more = f.complete && !f.capped ? "" : "+";

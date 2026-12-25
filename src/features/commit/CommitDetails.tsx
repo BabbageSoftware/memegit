@@ -17,9 +17,13 @@ import { FileList } from "../changes/FileList";
 import { closeOnEscape, DiffBar, type CentreShown } from "../diff/DiffBar";
 import { DiffView } from "../diff/DiffView";
 
+/** What the workspace hands the details of the selected commit. */
 type Props = {
+  /** The repository the commit is in. */
   repoId: RepoId;
+  /** The selected commit's full id; a new one reads its details again, and drops the diff shown. */
   oid: string;
+  /** Reading the details or a diff failed. */
   onError: (e: unknown) => void;
   /** Where the diff is shown; below the files when absent. */
   diffHost?: HTMLElement | null;
@@ -32,6 +36,10 @@ type Loaded = { oid: string; details: Details | null };
 /** `diff` is null while it is read; `failed` when reading it failed. */
 type Shown = { oid: string; path: string; diff: FileDiff | null; failed?: boolean };
 
+/**
+ * The details of commit `oid` (see the file's header): its header, its changed files, and the
+ * diff of the file chosen, reopened when this tab was last showing one of this commit's files.
+ */
 export function CommitDetails({ repoId, oid, onError, diffHost, onDiffOpen }: Props) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   // A failed read is for that request only: once the selection moves, the commit chosen again

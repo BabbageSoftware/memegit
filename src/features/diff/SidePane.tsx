@@ -19,34 +19,47 @@ import { useEffect, useMemo, useRef } from "react";
 import type { ConflictSides } from "../../ipc/bindings";
 import { actionLabel, type Block, type Located, locateBlocks } from "../conflicts/blocks";
 
+/** What one upper pane is given. */
 export type SidePaneProps = {
   /** The side's text. */
   text: string;
+  /** Which side the pane shows. */
   side: "ours" | "theirs";
   /** The side names (`labels.ts`); this side's is the pane's accessible name. */
   labels: { ours: string; theirs: string };
   /** The result's blocks, and its lines they were found in. */
   blocks: readonly Block[];
+  /** The result's lines as they are now, read only when the located blocks are worked out again. */
   lines: () => readonly string[];
   /** Changes when the result's text changed since: the marks are worked out again. */
   revision: number;
   /** The button beside a block: `Take ▸` on the left, `◂ Take` on the right. */
   take: string;
+  /** `Take` beside block `index` was pressed. */
   onTake: (index: number) => void;
+  /** The cursor moved onto block `index`'s lines in this pane (a click or a key). */
   onChoose: (index: number) => void;
   /** The block chosen last, and where: this pane scrolls to it when it was chosen elsewhere. */
   chosen: { index: number; from: string; seq: number } | null;
 };
 
+/** What the two upper panes are given; each callback is told which side it came from. */
 export type SidePanesProps = {
   /** The two sides as read; a sentence when reading them failed; null while they are read. */
   sides: ConflictSides | string | null;
+  /** The side names (`labels.ts`): each pane's heading and accessible name. */
   labels: { ours: string; theirs: string };
+  /** The result's blocks. */
   blocks: readonly Block[];
+  /** The result's lines as they are now. */
   lines: () => readonly string[];
+  /** Changes when the result's text changed. */
   revision: number;
+  /** `Take` beside block `index` in `side`'s pane was pressed. */
   onTake: (index: number, side: "ours" | "theirs") => void;
+  /** Block `index` was chosen in `side`'s pane. */
   onChoose: (index: number, side: "ours" | "theirs") => void;
+  /** The block chosen last, and where. */
   chosen: SidePaneProps["chosen"];
 };
 
@@ -86,15 +99,23 @@ export function SidePanes({ sides, labels, blocks, lines, revision, onTake, onCh
   );
 }
 
+/** What a pane marks: where each block of the result is in this side (null: not found), and the `Take` button's text and accessible name. */
 type Marks = { located: (Located | null)[]; take: string; takeName: string };
 
+/** Hands a pane's view new marks, when the blocks, the result or the side's text change. */
 const setMarks = StateEffect.define<Marks>();
 
+/** The marks in force in a pane's view; changed only by `setMarks`. */
 const marksField = StateField.define<Marks>({
   create: () => ({ located: [], take: "", takeName: "" }),
   update: (marks, tr) => tr.effects.reduce((m, e) => (e.is(setMarks) ? e.value : m), marks),
 });
 
+/**
+ * One side's text in a read-only CodeMirror view, its located blocks marked and each with
+ * `Take`. The view is built again only when the text or the label changes; new marks are
+ * dispatched into it, and only a new choice made elsewhere scrolls it.
+ */
 export default function SidePane({ text, side, labels, blocks, lines, revision, take, onTake, onChoose, chosen }: SidePaneProps) {
   const label = labels[side];
   // What the button does, for its accessible name: `Take current branch`.
@@ -160,6 +181,7 @@ export default function SidePane({ text, side, labels, blocks, lines, revision, 
 
 /** The `Take` line above each located block. */
 class TakeLine extends WidgetType {
+  /** The `Take` line of located block `index`: the button's text, its accessible name, and what a press does. */
   constructor(
     readonly index: number,
     readonly take: string,
@@ -168,9 +190,11 @@ class TakeLine extends WidgetType {
   ) {
     super();
   }
+  /** Equal for the same block, text and name: CodeMirror then keeps the drawn line. */
   eq(other: WidgetType) {
     return other instanceof TakeLine && other.index === this.index && other.take === this.take && other.name === this.name;
   }
+  /** The line with its one button. */
   toDOM() {
     const row = document.createElement("div");
     row.className = "mg-take-line";
@@ -184,11 +208,13 @@ class TakeLine extends WidgetType {
     row.append(button);
     return row;
   }
+  /** The editor ignores every event inside the line: they are its button's. */
   ignoreEvent() {
     return true;
   }
 }
 
+/** A `Take` line above each located block (below the last line for a part at the very end of the side). */
 function takeLines(state: EditorState, onTake: (index: number) => void): DecorationSet {
   const { located, take, takeName } = state.field(marksField);
   const builder = new RangeSetBuilder<Decoration>();
@@ -202,6 +228,7 @@ function takeLines(state: EditorState, onTake: (index: number) => void): Decorat
   return builder.finish();
 }
 
+/** The tint of a located block's line, made once. */
 const markedLine = Decoration.line({ class: "mg-side-block" });
 
 /** The located blocks' lines in view, marked. */
@@ -218,6 +245,7 @@ const markedLines = ViewPlugin.fromClass(
   { decorations: (p) => p.decorations },
 );
 
+/** The located blocks' lines among the lines in view only. */
 function marked(view: EditorView): DecorationSet {
   const builder = new RangeSetBuilder<Decoration>();
   const { located } = view.state.field(marksField);
@@ -238,6 +266,7 @@ function marked(view: EditorView): DecorationSet {
   return builder.finish();
 }
 
+/** A pane's look, from the theme's variables, as the diff editor's. */
 const paneTheme = EditorView.theme({
   "&": { height: "100%", backgroundColor: "var(--mg-bg)", color: "var(--mg-fg)", fontSize: "12px" },
   "&.cm-focused": { outline: "none" },

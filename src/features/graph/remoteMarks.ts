@@ -36,6 +36,10 @@ export type BranchMarks = {
   spoken: string;
 };
 
+/**
+ * What every pill of one references read carries about remotes (`pillMarks`): built once per
+ * read, looked up by name while drawing, compared with the read before (`sameMarks`).
+ */
 export type PillMarks = {
   /** Local branch → the marks its pill carries: only counterparts on the same commit id as the branch. */
   local: ReadonlyMap<string, BranchMarks>;
@@ -145,6 +149,7 @@ export function marksRoom(marks: BranchMarks, text: { width(s: string): number }
 /** The prepared paths, made on first use. */
 const prepared = new Map<HostKind, Path2D>();
 
+/** The prepared path of `kind`'s mark: made once per kind, on first use, then reused by every frame. */
 function pathOf(kind: HostKind): Path2D {
   let path = prepared.get(kind);
   if (path === undefined) {
@@ -208,6 +213,7 @@ export function sameMarks(a: PillMarks | null, b: PillMarks | null): boolean {
   );
 }
 
+/** Whether two maps have the same keys, each with values `same` judges equal. */
 function sameMap<T>(a: ReadonlyMap<string, T>, b: ReadonlyMap<string, T>, same: (x: T, y: T) => boolean): boolean {
   if (a.size !== b.size) return false;
   for (const [key, x] of a) {
@@ -217,10 +223,12 @@ function sameMap<T>(a: ReadonlyMap<string, T>, b: ReadonlyMap<string, T>, same: 
   return true;
 }
 
+/** Whether two lists hold the same items, by identity, in the same order. */
 function sameList<T>(a: readonly T[], b: readonly T[]): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
 }
 
+/** Whether two branches' marks draw and say the same, field by field. */
 function sameBranchMarks(a: BranchMarks, b: BranchMarks): boolean {
   return a.more === b.more && a.total === b.total && a.spoken === b.spoken && sameList(a.kinds, b.kinds) && sameList(a.where, b.where);
 }

@@ -32,6 +32,7 @@ import { useActiveRefs } from "./activeRefs";
 import { branchSpoken, branchText } from "./head";
 import { middleCut, RECEIPT_MAX_CHARS, stepReceipt } from "./receipt";
 
+/** The status bar's fixed height, as a class: one line whatever it holds. */
 export const STATUS_BAR_HEIGHT = "h-6";
 
 /**
@@ -74,6 +75,11 @@ export function ActiveStatusBar({ repoId, head }: { repoId: RepoId | null; head:
   return <StatusBar repoId={repoId} head={shown ? shown.refs.head : head} refs={shown?.refs ?? null} />;
 }
 
+/**
+ * The status bar (see the file's header) for tab `repoId` (null: no repository), with `head`
+ * and the references `refs` it was read with (null: not read). Text from Git, a step or an
+ * error is shown through `oneLine` or `visibleText`.
+ */
 export function StatusBar({ repoId, head, refs }: { repoId: RepoId | null; head: HeadState | null | undefined; refs: Refs_Serialize | null }) {
   const steps = useSteps(repoId);
   const all = useNotifications();

@@ -1,3 +1,7 @@
+/**
+ * Tests of what the interface says about the commit limit and the graph's scope
+ * (`limitText.ts`): the end line, Mine with no rows, search counts and the fixed sentences.
+ */
 import { expect, test } from "vitest";
 import { commitsHeading, endLine, NO_EMAIL, noneMine, olderThanLoaded, SCOPES, searchWhere, SHOWING_ALL } from "./limitText";
 

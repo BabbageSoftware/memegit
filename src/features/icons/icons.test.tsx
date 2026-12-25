@@ -1,3 +1,7 @@
+/**
+ * Tests of the app's own icon set (`icons.tsx`): what it exports, how every icon is drawn,
+ * and that no two draw the same thing.
+ */
 import { render } from "@testing-library/react";
 import { expect, test } from "vitest";
 import * as icons from "./icons";

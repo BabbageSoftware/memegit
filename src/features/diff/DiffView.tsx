@@ -16,9 +16,12 @@ import { LazyDiffEditor as DiffEditor, loadedEditor, loadEditor } from "./editor
 import { selectionForHunk, selectionFromRange } from "./selection";
 import { toDocument } from "./toDocument";
 
+/** What a diff offers: only showing it, or staging or unstaging its selected lines and hunks. */
 export type DiffMode = "view" | "stage" | "unstage";
 
+/** What a panel hands the diff of one file. */
 type Props = {
+  /** The file's diff, as the core read it. */
   diff: FileDiff;
   /** `view` (the default) only shows; `stage` and `unstage` offer the selected lines. */
   mode?: DiffMode;
@@ -38,6 +41,11 @@ function lineStagingRefusal(diff: FileDiff, mode: DiffMode, lines: number): stri
   return null;
 }
 
+/**
+ * The diff of one file: a header with its path (and old path when renamed), CRLF, and the
+ * line staging button or why line staging cannot be used; a notice; then the editor, once its
+ * code is loaded. A selection belongs to the diff it was made in: a new diff starts with none.
+ */
 export function DiffView({ diff, mode = "view", onApply, busy = false }: Props) {
   const doc = useMemo(() => toDocument(diff), [diff]);
   const hasLines = doc.lineMeta.length > 0;

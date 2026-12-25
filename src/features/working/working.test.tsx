@@ -1,3 +1,7 @@
+/**
+ * Tests of the working row's words (`workingText.ts`) and of the row itself (`WorkingRow.tsx`):
+ * its name and summary, choosing it, its keys, its height, ghosts and drops.
+ */
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ChangeKind, FileChange, Refs_Serialize, Status } from "../../ipc/bindings";

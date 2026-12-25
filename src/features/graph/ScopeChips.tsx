@@ -21,6 +21,10 @@ import type { GraphScope } from "../../ipc/bindings";
 import type { GraphInfo } from "./GraphCanvas";
 import { NO_EMAIL, SCOPES } from "./limitText";
 
+/**
+ * `info`: the scope, limit and e-mail of the graph in place, as the core reports them (null
+ * before the first report); `onChoose`: asks the graph for a scope.
+ */
 type Props = { info: GraphInfo | null; onChoose: (scope: GraphScope) => void };
 
 // No `outline-none`: in Tailwind 4 it sets `--tw-outline-style: none`, which `outline-2`
@@ -30,8 +34,10 @@ const CHIP =
   "shrink-0 rounded border px-2 py-0.5 text-xs focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-accent aria-disabled:opacity-50";
 // Marked by more than colour: a filled background, a heavier border and heavier text.
 const ON = "border-accent bg-surface font-semibold text-fg ring-1 ring-accent";
+// An unchecked chip: muted until hovered.
 const OFF = "border-border text-fg-muted hover:text-fg";
 
+/** The radio group of the three scopes, checked as `info` says, and Mine's hidden reason when Git has no `user.email`. */
 export function ScopeChips({ info, onChoose }: Props) {
   const chips = useRef<(HTMLButtonElement | null)[]>([]);
   const whyId = useId();

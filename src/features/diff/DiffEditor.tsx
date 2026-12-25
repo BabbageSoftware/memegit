@@ -33,8 +33,11 @@ import type { BlockAction } from "../conflicts/blocks";
 import { conflictBlocks, conflictsField, type ConflictHooks, moveToBlock, revealBlock, takeBlock } from "./conflictBlocks";
 import type { LineMeta } from "./toDocument";
 
+/** What `DiffView` hands the diff editor. */
 type Props = {
+  /** The document: one line per diff line (`toDocument`). */
   text: string;
+  /** Each document line's meta, index for index: numbers, sign, colour, hunk. */
   lineMeta: LineMeta[];
   /** The editor's accessible name. */
   label?: string;
@@ -47,16 +50,24 @@ type Props = {
   hunks?: HunkHeaders;
 };
 
+/** The hunks' header lines and what their buttons do. */
 export type HunkHeaders = {
   /** Each hunk's header text, in hunk order. */
   headers: string[];
   /** The button's label: "Stage hunk". */
   action: string;
+  /** A hunk's button was pressed (not while `busy`): act on hunk `hunk`. */
   onHunk: (hunk: number) => void;
   /** The button waits. */
   busy: boolean;
 };
 
+/**
+ * The read-only diff of one file in a CodeMirror view: old and new line numbers, signs, line
+ * colours, a spoken kind per changed line, and the hunks' headers when given. The view is built
+ * again when the document, its meta, the label, whether it is selectable or the headers change;
+ * a change of `busy` only enables or disables the hunk buttons in place.
+ */
 export default function DiffEditor({ text, lineMeta, label = "Diff", onSelectionChange, hunks }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const report = useRef(onSelectionChange);
@@ -126,13 +137,17 @@ function selectionReporter(report: (fromLine: number, toLine: number) => void) {
   });
 }
 
+/** A gutter marker that is only text (a line number or a sign); equal markers are not redrawn. */
 class TextMarker extends GutterMarker {
+  /** A marker showing `text`. */
   constructor(readonly text: string) {
     super();
   }
+  /** Equal when the text is: CodeMirror then keeps the drawn marker. */
   eq(other: GutterMarker) {
     return other instanceof TextMarker && other.text === this.text;
   }
+  /** The marker's text node. */
   toDOM() {
     return document.createTextNode(this.text);
   }
@@ -157,8 +172,10 @@ function numberGutter(className: string, lineMeta: LineMeta[], number: (m: LineM
   });
 }
 
+/** Each line kind's sign in the sign gutter. */
 const SIGNS: Record<LineMeta["kind"], string> = { Add: "+", Del: "−", Context: "" };
 
+/** The gutter of `+` and `−` signs; a context line has none. Markers are made only for lines in view. */
 function signGutter(lineMeta: LineMeta[]) {
   return gutter({
     class: "mg-sign",
@@ -170,6 +187,7 @@ function signGutter(lineMeta: LineMeta[]) {
   });
 }
 
+/** One line decoration per set of classes, made once and shared by every line and every diff. */
 const lineDecorationCache = new Map<string, Decoration>();
 
 /**
@@ -178,12 +196,15 @@ const lineDecorationCache = new Map<string, Decoration>();
  * leaves it out.
  */
 class SpokenKind extends WidgetType {
+  /** The words said before the line's text. */
   constructor(readonly text: string) {
     super();
   }
+  /** Equal when the words are: CodeMirror then keeps the drawn widget. */
   eq(other: SpokenKind) {
     return other.text === this.text;
   }
+  /** A visually hidden span holding the words. */
   toDOM() {
     const span = document.createElement("span");
     span.className = "sr-only";
@@ -191,6 +212,7 @@ class SpokenKind extends WidgetType {
     return span;
   }
 }
+/** The spoken kind of an added and a deleted line, made once. */
 const SPOKEN: Partial<Record<LineMeta["kind"], Decoration>> = {
   Add: Decoration.widget({ widget: new SpokenKind("Added line: "), side: -1 }),
   Del: Decoration.widget({ widget: new SpokenKind("Deleted line: "), side: -1 }),
@@ -220,6 +242,7 @@ function lineDecorations(doc: Text, lineMeta: LineMeta[]): DecorationSet {
 
 /** One hunk's header: its text and a button acting on the whole hunk. */
 class HunkHeader extends WidgetType {
+  /** The header of hunk `hunk`: its words, its button's label, and the hunks' state read when the button is pressed. */
   constructor(
     readonly hunk: number,
     readonly text: string,
@@ -228,9 +251,11 @@ class HunkHeader extends WidgetType {
   ) {
     super();
   }
+  /** Equal for the same hunk, words and label: CodeMirror then keeps the drawn header (its button reads `state` when pressed). */
   eq(other: WidgetType) {
     return other instanceof HunkHeader && other.hunk === this.hunk && other.text === this.text && other.action === this.action;
   }
+  /** The header's row: its words, then its button, disabled while `busy`. */
   toDOM() {
     const row = document.createElement("div");
     row.className = "mg-hunk-header";
@@ -250,6 +275,7 @@ class HunkHeader extends WidgetType {
     row.append(text, button);
     return row;
   }
+  /** The editor ignores every event inside the header: they are its button's. */
   ignoreEvent() {
     return true;
   }
@@ -346,6 +372,7 @@ export type TextHandle = {
   revealBlock(index: number): void;
 };
 
+/** What the conflict editor hands its text editor. */
 type TextEditorProps = {
   /** The text to start from: the file, or unsaved edits made earlier. */
   initial: string;
@@ -357,6 +384,7 @@ type TextEditorProps = {
   onDirty: (dirty: boolean) => void;
   /** Called with the text as edited when the editor goes away. */
   onUnmount?: (text: string) => void;
+  /** Receives what the conflict editor can ask of the editor. */
   handle: Ref<TextHandle>;
   /** Conflict blocks: a line of actions above each, and the handle's block commands. */
   conflicts?: ConflictHooks;
@@ -434,7 +462,9 @@ export function TextEditor({ initial, base, label, onDirty, onUnmount, handle, c
   return <div ref={host} className="h-full" />;
 }
 
+/** A line that looks like a conflict marker: seven `<`, `=`, `>` or `|`, then whitespace or the end. */
 const MARKER = /^(<{7}|={7}|>{7}|\|{7})(\s|$)/;
+/** The decoration of a marker line, made once. */
 const markerLine = Decoration.line({ class: "mg-marker" });
 
 /** Marks the lines in view that look like conflict markers. */
@@ -451,6 +481,7 @@ const markerLines = ViewPlugin.fromClass(
   { decorations: (p) => p.decorations },
 );
 
+/** The marker lines among the lines in view only: never the whole document. */
 function markers(view: EditorView): DecorationSet {
   const builder = new RangeSetBuilder<Decoration>();
   for (const { from, to } of view.visibleRanges) {
@@ -463,6 +494,7 @@ function markers(view: EditorView): DecorationSet {
   return builder.finish();
 }
 
+/** The text editor's additions to `diffTheme`: its line padding and the marker lines' tint. */
 const textTheme = EditorView.theme({
   ".cm-line": { padding: "0 12px 0 6px" },
   ".mg-marker": { backgroundColor: "color-mix(in srgb, var(--mg-accent) 18%, transparent)", fontWeight: "600" },

@@ -17,6 +17,7 @@ import { EditorSelection, type EditorState, type Extension, RangeSetBuilder, Sta
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import { actionLabel, BLOCK_ACTIONS, blockAt, type Block, type BlockAction, blockEdit, type Conflicts, parseConflicts } from "../conflicts/blocks";
 
+/** What the conflict editor hears from, and tells, its text editor's blocks; read through a ref, so a new callback rebuilds nothing. */
 export type ConflictHooks = {
   /** The side names (`labels.ts`). */
   labels: { ours: string; theirs: string };
@@ -46,6 +47,7 @@ export const conflictsField = StateField.define<Conflicts>({
 /** The field's blocks. */
 export const blocksOf = (state: EditorState): readonly Block[] => state.field(conflictsField).blocks;
 
+/** Whether two lists of blocks have the same marker lines, block for block. */
 function sameBlocks(a: readonly Block[], b: readonly Block[]): boolean {
   return a.length === b.length && a.every((x, i) => x.start === b[i].start && x.base === b[i].base && x.separator === b[i].separator && x.end === b[i].end);
 }
@@ -111,6 +113,7 @@ export function revealBlock(view: EditorView, index: number, select: boolean): v
 
 /** The line of actions above a block. */
 class ActionLine extends WidgetType {
+  /** The action line of block `index` of `count`, with the side names its buttons say. */
   constructor(
     readonly index: number,
     readonly count: number,
@@ -118,9 +121,11 @@ class ActionLine extends WidgetType {
   ) {
     super();
   }
+  /** Equal for the same place, count and the same names object: CodeMirror then keeps the drawn line. */
   eq(other: WidgetType) {
     return other instanceof ActionLine && other.index === this.index && other.count === this.count && other.labels === this.labels;
   }
+  /** The line's group of buttons; a press finds its block from where the line is drawn then. */
   toDOM(view: EditorView) {
     const row = document.createElement("div");
     row.className = "mg-block-actions";
@@ -143,13 +148,17 @@ class ActionLine extends WidgetType {
     });
     return row;
   }
+  /** The editor ignores every event inside the line: they are its buttons'. */
   ignoreEvent() {
     return true;
   }
 }
 
+/** The tint of a line on our side of a block, made once. */
 const oursLine = Decoration.line({ class: "mg-ours" });
+/** The tint of a line of the base (between `|||||||` and `=======`), made once. */
 const baseLine = Decoration.line({ class: "mg-base" });
+/** The tint of a line on their side of a block, made once. */
 const theirsLine = Decoration.line({ class: "mg-theirs" });
 
 /** The side lines of the blocks in view, tinted. */
@@ -166,6 +175,7 @@ const sideTint = ViewPlugin.fromClass(
   { decorations: (p) => p.decorations },
 );
 
+/** The tinted side lines among the lines in view (marker lines are not tinted). */
 function tint(view: EditorView): DecorationSet {
   const builder = new RangeSetBuilder<Decoration>();
   const blocks = blocksOf(view.state);
@@ -214,6 +224,7 @@ export function conflictBlocks(hooks: { current: ConflictHooks }): Extension {
   return [conflictsField, actionLines, sideTint, report, blockTheme];
 }
 
+/** The blocks' look: the three sides' tints and the action lines, from the theme's variables. */
 const blockTheme = EditorView.theme({
   ".mg-ours": { backgroundColor: "color-mix(in srgb, var(--mg-diff-add) 70%, transparent)" },
   ".mg-base": { backgroundColor: "color-mix(in srgb, var(--mg-fg-muted) 10%, transparent)" },

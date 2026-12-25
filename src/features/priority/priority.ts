@@ -26,8 +26,10 @@ import { notifyError } from "../oplog/Notice";
 /** The most names a list holds. */
 export const MAX_PRIORITY = 16;
 
+/** No names: one frozen array, so a tab with no list always gives the same value (no render). */
 const NONE: readonly string[] = Object.freeze([]);
 
+/** One tab's list: what is shown, what the core confirmed, and the asks counted. */
 type Entry = {
   /** What is shown: the newest save's list while it runs, else the confirmed list. */
   list: readonly string[];
@@ -41,9 +43,12 @@ type Entry = {
   running: number;
 };
 
+/** Each open tab's list; dropped when the tab closes, so an answer after that is ignored. */
 const entries = new Map<RepoId, Entry>();
+/** What follows the lists (`usePriority`). */
 const listeners = new Set<() => void>();
 
+/** Tells every follower that a list changed; a copy is walked, so one may unsubscribe meanwhile. */
 function tell() {
   for (const l of [...listeners]) l();
 }
@@ -53,6 +58,7 @@ function same(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((name, i) => name === b[i]);
 }
 
+/** `repoId`'s entry, made when there is none. */
 function entryOf(repoId: RepoId): Entry {
   let e = entries.get(repoId);
   if (!e) entries.set(repoId, (e = { list: NONE, confirmed: NONE, asked: 0, applied: 0, running: 0 }));
@@ -130,6 +136,7 @@ export function forgetPriority(repoId: RepoId): void {
   if (entries.delete(repoId)) tell();
 }
 
+/** Follows every change of any list, for `useSyncExternalStore`; returns the unsubscribe. */
 function subscribe(cb: () => void): () => void {
   listeners.add(cb);
   return () => void listeners.delete(cb);

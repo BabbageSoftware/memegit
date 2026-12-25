@@ -1,3 +1,7 @@
+/**
+ * Tests of the conflict blocks in the text editor (`conflictBlocks.ts`): the action lines and
+ * their words, an action as one undo step, the handle's block commands, and CRLF endings.
+ */
 import { act, cleanup, render } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { createRef } from "react";

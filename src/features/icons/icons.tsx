@@ -6,8 +6,10 @@
 import type { ReactNode } from "react";
 import { SERVER_GLYPH } from "./hostPaths";
 
+/** What every icon takes: classes for its size and colour (its stroke is `currentColor`). */
 type IconProps = { className?: string };
 
+/** The frame every icon draws in: a 16 px grid, a 1.5 px round stroke in `currentColor`, hidden from assistive technology. */
 function Svg({ className, children }: IconProps & { children: ReactNode }) {
   return (
     <svg
@@ -200,6 +202,7 @@ export function SearchIcon({ className }: IconProps) {
   );
 }
 
+/** A chevron pointing right: for example a folded section, folder or remote, or a separator between names in the toolbar. */
 export function ChevronRightIcon({ className }: IconProps) {
   return (
     <Svg className={className}>
@@ -208,6 +211,7 @@ export function ChevronRightIcon({ className }: IconProps) {
   );
 }
 
+/** A chevron pointing down: for example an open section, folder or remote, or a menu button's marker. */
 export function ChevronDownIcon({ className }: IconProps) {
   return (
     <Svg className={className}>
@@ -236,6 +240,7 @@ export function ArrowDownIcon({ className }: IconProps) {
   );
 }
 
+/** A cross: close, or take off a list. */
 export function CloseIcon({ className }: IconProps) {
   return (
     <Svg className={className}>

@@ -1,3 +1,8 @@
+/**
+ * Tests of the commit search bar (`SearchBox.tsx`) against stand-in core commands: the pause
+ * before asking, answers of replaced graphs and superseded queries, moving between matches,
+ * and the count's wording.
+ */
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { resetViews } from "../layout/viewState";

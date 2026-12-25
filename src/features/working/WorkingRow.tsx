@@ -40,9 +40,11 @@ import { LANE_0_X, ROW_HEIGHT } from "../graph/draw";
 import { SECOND_BAR } from "../layout/bars";
 import { nameOf, summaryOf, workingParts } from "./workingText";
 
+/** The ring's diameter, in px: a commit dot's ring, a little larger. */
 const RING = 9;
 /** The ring's left edge and the text's start, from the branch column's right edge. */
 const RING_LEFT = `calc(var(--mg-refs-col, 0px) + ${LANE_0_X - RING / 2}px)`;
+/** Where the text starts: 12 px right of the ring. */
 const TEXT_LEFT = `calc(var(--mg-refs-col, 0px) + ${LANE_0_X + RING / 2 + 12}px)`;
 
 /** The outcome's name in lower case: "nothing", "moves", "adds", "copies", "moot", "unknown". */
@@ -60,18 +62,23 @@ const ROW =
 /** The outline while a drag is on the row. */
 const DROP_OVER = "outline-2 outline-solid -outline-offset-2 outline-accent";
 
+/** What the workspace hands the working row. */
 type Props = {
+  /** The repository whose working tree the row stands for. */
   repoId: RepoId;
   /** No commit is selected. */
   selected: boolean;
   /** The row is in the layout (default true); when not, only its live region is rendered. */
   shown?: boolean;
+  /** The row was chosen: show the working changes. */
   onChoose: () => void;
   /** Down was pressed on the row. */
   onDown: () => void;
+  /** Receives the row's button: Up from the graph's top row focuses it, and drops are found on it. */
   ref?: Ref<HTMLButtonElement>;
 };
 
+/** The working row (see the file's header) and its live region. A change of its status, ghost or drag renders it alone, not its owner; it also renders whenever its owner does. */
 export function WorkingRow({ repoId, selected, shown = true, onChoose, onDown, ref }: Props) {
   const status = useStatus(repoId);
   // Worked out once a render, for the name and the summary.

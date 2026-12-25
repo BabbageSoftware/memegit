@@ -23,19 +23,23 @@ import { useRef, type CSSProperties, type PointerEvent, type ReactNode } from "r
 import { SECOND_BAR } from "../layout/bars";
 import { AUTHOR_WIDTH, DATE_WIDTH, GRAPH_MIN, PAD, REFS_MAX, REFS_MIN } from "./draw";
 
+/** What the workspace hands the heading line. */
 type Props = {
   /** The branch column's width. */
   refsWidth: number;
+  /** The divider moved: the branch column's new width, rounded and kept between `REFS_MIN` and `REFS_MAX`. */
   onRefsWidth: (width: number) => void;
   /** Over the captions, under the divider. */
   preview?: ReactNode;
 };
 
+/** Every caption: placed absolutely in the line, cut with an ellipsis when its column is narrow. */
 const CAPTION = "absolute top-0 bottom-0 truncate";
 /** Author's and date's captions: hidden while the section says the graph draws neither. */
 const META = `${CAPTION} in-data-[meta=off]:hidden`;
 /** Where the author's and the date's columns start, from the right edge, as the graph draws them. */
 const AUTHOR_FROM_RIGHT = PAD + DATE_WIDTH + PAD + AUTHOR_WIDTH;
+/** Where the date's column starts, from the right edge, as the graph draws it. */
 const DATE_FROM_RIGHT = PAD + DATE_WIDTH;
 /** The graph column's width, until the graph reports it. */
 const GRAPH_COL = `var(--mg-graph-col, ${GRAPH_MIN}px)`;
@@ -50,6 +54,7 @@ const MESSAGE = `${CAPTION} right-(--mg-message-right) in-data-[meta=off]:right-
  */
 const GRAB = 5;
 
+/** The captions, `preview` over them, and the branch column's divider (a vertical separator reachable by Tab). */
 export function GraphHeader({ refsWidth, onRefsWidth, preview }: Props) {
   const drag = useRef<{ x: number; width: number } | null>(null);
   const set = (width: number) => onRefsWidth(Math.min(REFS_MAX, Math.max(REFS_MIN, Math.round(width))));

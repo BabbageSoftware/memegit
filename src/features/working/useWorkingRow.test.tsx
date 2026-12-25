@@ -1,3 +1,8 @@
+/**
+ * Tests of the workspace's side of the working row (`useWorkingRow.ts`): the moments that move
+ * the selection to HEAD's commit, with no references read, held under a menu or a tab left,
+ * and the window after a drop.
+ */
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Refs_Serialize, Status } from "../../ipc/bindings";

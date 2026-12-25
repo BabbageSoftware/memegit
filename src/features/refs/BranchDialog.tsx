@@ -16,10 +16,13 @@ import { oneLine } from "../oplog/text";
 import { useWriteInFlight } from "../layout/writeGate";
 import { write, type DialogRequest, type Workbench } from "./actions";
 
+/** What a dialog that asks for a name is given. */
 type NameDialogProps = {
+  /** The dialog's heading, rendered as text; a name from the repository goes into it through `oneLine`. */
   title: string;
   /** The text field's label. */
   label: string;
+  /** The field's starting text, selected when the dialog opens (empty by default). */
   initial?: string;
   /** The submit button's label. */
   action: string;
@@ -33,9 +36,16 @@ type NameDialogProps = {
   busy: string | null;
   /** Called with the trimmed value; resolves true to close the dialog. */
   onSubmit: (value: string, option: boolean) => Promise<boolean>;
+  /** Closes the dialog: Cancel, Escape, or a submit that resolved true. */
   onClose: () => void;
 };
 
+/**
+ * A modal form with one text field, an optional checkbox and note, Cancel and the submit
+ * button. Submitting is blocked while `busy`, while a submit is on its way, and (unless
+ * `optional`) while the trimmed value is empty; the dialog stays open until `onSubmit`
+ * resolves true.
+ */
 export function NameDialog({ title, label, initial = "", action, optional, option, note, busy, onSubmit, onClose }: NameDialogProps) {
   const [value, setValue] = useState(initial);
   const [checked, setChecked] = useState(option?.checked ?? false);
@@ -119,6 +129,7 @@ export function NameDialog({ title, label, initial = "", action, optional, optio
   );
 }
 
+/** What the branch dialog is given: the workbench, the request (create or rename), and how to close it. */
 type BranchDialogProps = {
   bench: Workbench;
   request: Extract<DialogRequest, { kind: "CreateBranch" | "RenameBranch" }>;

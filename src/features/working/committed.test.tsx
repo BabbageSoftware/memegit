@@ -1,6 +1,6 @@
 /**
  * A commit from the commit box tells the working row HEAD's new id from the core's answer, so
- * the "committed" moment reads no references (B247).
+ * the "committed" moment reads no references.
  */
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";

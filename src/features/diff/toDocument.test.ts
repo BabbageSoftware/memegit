@@ -1,3 +1,6 @@
+/**
+ * Tests of turning a file diff into an editor document (`toDocument.ts`).
+ */
 import { expect, test } from "vitest";
 import type { DiffLine_Serialize, FileDiff_Serialize } from "../../ipc/bindings";
 import { toDocument } from "./toDocument";

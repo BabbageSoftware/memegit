@@ -1,3 +1,8 @@
+/**
+ * Tests of the selected commit's details (`CommitDetails.tsx`) against stand-in core
+ * commands: files and diffs, answers for an older selection dropped, failures, the diff's
+ * host and bar, Escape, many files, and the header's text.
+ */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { resetViews } from "../layout/viewState";
