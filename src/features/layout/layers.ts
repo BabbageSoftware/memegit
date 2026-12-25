@@ -159,6 +159,9 @@ function onKeyDown(e: KeyboardEvent) {
     return;
   }
   if (top.hooks.onKey?.(e)) return;
+  // A key of an input method's composition is the input method's: Escape cancels the
+  // composition, not the dialog, and Tab stays where it is.
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === "Escape") {
     e.preventDefault();
     e.stopPropagation();

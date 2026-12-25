@@ -134,3 +134,49 @@ test("a hold released while its write is in flight frees the gate when that writ
   await r;
   expect(writeInFlight(13)).toBeNull();
 });
+
+test("a Cancel pinned to a write that has ended does not cancel the write running now (B25)", async () => {
+  let finish!: () => void;
+  const first = gatedWrite(14, "Committing", () => new Promise<null>((r) => (finish = () => r(null))));
+  const drawn = runningWrite(14)!.opId;
+  finish();
+  await first;
+  let fail!: (e: unknown) => void;
+  const second = gatedWrite(14, "Merging", () => new Promise<null>((_, rej) => (fail = rej)));
+  commands.opCancel.mockClear();
+  cancelWrite(14, () => {}, drawn);
+  expect(commands.opCancel).not.toHaveBeenCalled();
+  expect(runningWrite(14)?.cancelling).toBe(false);
+  // Pinned to the write running now, it cancels it.
+  cancelWrite(14, () => {}, runningWrite(14)!.opId);
+  expect(commands.opCancel).toHaveBeenCalledTimes(1);
+  fail({ kind: "Cancelled", message: "cancelled", detail: null });
+  await second;
+});
+
+test("a Cancel pinned to one write of a hold cancels the chain while it runs a later write", async () => {
+  const hold = holdWrites(15, "Switching to main")!;
+  const drawn = runningWrite(15)!.opId;
+  await gatedWrite(15, "Switching to main", () => Promise.resolve(null), { hold });
+  commands.opCancel.mockClear();
+  cancelWrite(15, () => {}, drawn);
+  expect(commands.opCancel).toHaveBeenCalledTimes(1);
+  const next = vi.fn(() => Promise.resolve(null));
+  expect(await gatedWrite(15, "Merging", next, { hold })).toEqual({ ok: false, error: expect.objectContaining({ kind: "Cancelled" }) });
+  expect(next).not.toHaveBeenCalled();
+  hold.release();
+});
+
+test("a second click on the same action while it runs is refused without a notice: the band shows it running (B146)", async () => {
+  let finish!: () => void;
+  const first = gatedWrite(16, "Fetching origin", () => new Promise<null>((r) => (finish = () => r(null))));
+  const op = vi.fn(() => Promise.resolve(null));
+  expect(await gatedWrite(16, "Fetching origin", op)).toBeNull();
+  expect(op).not.toHaveBeenCalled();
+  expect(shown).toEqual([]);
+  // Another action is still told what runs.
+  expect(await gatedWrite(16, "Pushing main", op)).toBeNull();
+  expect(shown).toEqual([expect.objectContaining({ kind: "Busy", message: expect.stringContaining("Fetching origin is still running") })]);
+  finish();
+  await first;
+});

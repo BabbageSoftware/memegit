@@ -1,10 +1,12 @@
 /**
  * Whether the palette is open. It acts on the workspace shown when it opened, so it
  * closes when the active workspace's context changes (another tab, the tab closed, the
- * repository gone); the app's context changing on each render leaves it open.
+ * repository gone); the app's context changing on each render leaves it open. Opened
+ * while the active tab's workspace is not shown yet (its check runs), that workspace's
+ * context arriving is no change: the palette then acts on it.
  */
 import { useSyncExternalStore } from "react";
-import { subscribeContext, workspaceContext, type WorkspaceContext } from "../actions/context";
+import { appContext, subscribeContext, workspaceContext, type WorkspaceContext } from "../actions/context";
 import { notifyError } from "../oplog/Notice";
 import { loadPreviews } from "./previews";
 
@@ -20,8 +22,16 @@ function set(next: boolean) {
   stopFollowing = null;
   if (open) {
     openedOn = workspaceContext();
+    const tab = appContext()?.activeId ?? null;
     stopFollowing = subscribeContext(() => {
-      if (workspaceContext() !== openedOn) set(false);
+      const now = workspaceContext();
+      if (now === openedOn) return;
+      if (openedOn === null && now === null) {
+        if ((appContext()?.activeId ?? null) !== tab) set(false);
+        return;
+      }
+      if (openedOn === null && now !== null && tab !== null && now.bench.repoId === tab) openedOn = now;
+      else set(false);
     });
   } else {
     openedOn = null;

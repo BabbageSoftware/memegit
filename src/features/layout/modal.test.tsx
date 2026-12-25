@@ -282,3 +282,18 @@ test("while a layer is open the toast is docked in the top band, which no dialog
   await settle();
   expect(list().dataset.placement).toBe("corner");
 });
+
+test("Escape or Tab during an input method's composition is left to it: the dialog stays, with what was typed (B62)", () => {
+  const onClose = vi.fn();
+  render(<Name onClose={onClose} />);
+  const field = screen.getByLabelText("Branch name") as HTMLInputElement;
+  fireEvent.change(field, { target: { value: "にほ" } });
+  fireEvent.keyDown(field, { key: "Escape", isComposing: true });
+  fireEvent.keyDown(field, { key: "Escape", keyCode: 229 });
+  fireEvent.keyDown(field, { key: "Tab", isComposing: true });
+  expect(onClose).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(field);
+  expect(field.value).toBe("にほ");
+  fireEvent.keyDown(field, { key: "Escape" });
+  expect(onClose).toHaveBeenCalledTimes(1);
+});

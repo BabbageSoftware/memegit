@@ -27,6 +27,11 @@ export const MAX_PAGES = 6;
 export const MAX_IN_FLIGHT = 4;
 /** After a page fails, it is not asked for again for this long. */
 export const RETRY_MS = 1000;
+/**
+ * A request with no answer after this long gives its slot back, so slow answers never
+ * block every slot; its page rests as a failed one does. A late answer is still taken.
+ */
+export const REQUEST_TIMEOUT_MS = 5000;
 
 export type FetchRows = (id: RepoId, start: number, end: number) => Promise<GraphPage>;
 
@@ -42,7 +47,7 @@ export type RowCacheOptions = {
   onNewerGeneration?: (generation: number) => void;
 };
 
-/** The rows to draw for a range: all from one generation. */
+/** The rows to draw for a range: all from one generation, whatever the cache does after. */
 export type RowView = {
   row: (index: number) => GraphRow | undefined;
   /** The rows are the previous generation's, kept until the current one's arrive. */
@@ -91,6 +96,8 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
   /** The previous generation's pages, while they may still be drawn. */
   let stale: Map<number, Page> | null = null;
   const inFlight = new Set<number>();
+  /** Pages asked for again at once in this epoch after an answer from an older graph. */
+  const askedAgain = new Set<number>();
   /** Pages that failed, until they may be asked for again. */
   const resting = new Map<number, ReturnType<typeof setTimeout>>();
   let generation = -1;
@@ -124,16 +131,49 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
     }
   }
 
+  /** The page rests: not asked for again for {@link RETRY_MS}, then the owner may redraw. */
+  function rest(page: number) {
+    resting.set(
+      page,
+      setTimeout(() => {
+        resting.delete(page);
+        pump();
+        options.onRows?.();
+      }, RETRY_MS),
+    );
+  }
+
   function request(page: number) {
     inFlight.add(page);
     const asked = epoch;
     const start = page * PAGE_SIZE;
+    // One timer per request, none per frame: no answer in time gives the slot back.
+    const late = setTimeout(() => {
+      if (disposed || asked !== epoch || !inFlight.has(page)) return;
+      inFlight.delete(page);
+      if (!resting.has(page)) rest(page);
+      pump();
+    }, REQUEST_TIMEOUT_MS);
     fetch(id, start, start + PAGE_SIZE).then(
       (reply) => {
+        clearTimeout(late);
         if (disposed) return;
         if (asked === epoch) inFlight.delete(page);
-        // Rows of a replaced graph. Not asked for again here: the next `ensure` will.
-        if (reply.generation < generation) return;
+        // Rows of a replaced graph. A request sent before the cache moved held no slot of this
+        // epoch, and the move asked for its page again. One sent after: the core answered from a
+        // graph older than the one it said is in place (its progress came before the graph was
+        // installed). The page is asked for again at once, once per generation; dropped again,
+        // it rests as a failed one does, asked again after the backoff (the owner redraws then),
+        // so this never loops.
+        if (reply.generation < generation) {
+          if (asked === epoch) {
+            if (askedAgain.has(page)) {
+              if (!resting.has(page)) rest(page);
+            } else askedAgain.add(page);
+            pump();
+          }
+          return;
+        }
         if (reply.generation > generation) {
           moveTo(reply.generation);
           options.onNewerGeneration?.(reply.generation);
@@ -148,16 +188,10 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
         options.onRows?.();
       },
       (e) => {
+        clearTimeout(late);
         if (disposed || asked !== epoch) return;
         inFlight.delete(page);
-        resting.set(
-          page,
-          setTimeout(() => {
-            resting.delete(page);
-            pump();
-            options.onRows?.();
-          }, RETRY_MS),
-        );
+        if (!resting.has(page)) rest(page);
         if (!reported) {
           reported = true;
           options.onError?.(e);
@@ -225,6 +259,7 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
   function restart() {
     epoch++;
     inFlight.clear();
+    askedAgain.clear();
     clearResting();
     reported = false;
   }
@@ -253,7 +288,10 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
       }
       // The current generation is drawn from now on: the old rows are no longer needed.
       if (current) stale = null;
-      return { row: (i) => rowIn(pages, i), stale: false, covered: current };
+      // Held as they are now: a view kept after the cache moves on still answers with the
+      // rows it was made from, never with another generation's at the same number.
+      const now = pages;
+      return { row: (i) => rowIn(now, i), stale: false, covered: current };
     },
     ensure,
     generation: () => generation,

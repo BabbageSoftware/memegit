@@ -35,7 +35,8 @@ export type WriteHold = {
   release(): void;
 };
 
-type Hold = WriteHold & { inFlight: boolean };
+/** `ops`: the operation ids the hold has shown as running, its own and each of its writes'. */
+type Hold = WriteHold & { inFlight: boolean; ops: Set<string> };
 
 type Gate = { running: RunningWrite | null; hold: Hold | null; listeners: Set<() => void> };
 
@@ -70,12 +71,15 @@ export function useRunningWrite(repoId: RepoId): RunningWrite | null {
 
 /**
  * Asks the core to stop the write running in `repoId` (once). The write then ends as
- * `Cancelled`; a failure to ask is passed to `onError`.
+ * `Cancelled`; a failure to ask is passed to `onError`. With `opId` (the write a Cancel
+ * button was drawn for), only that write, or a later one of the same hold, is stopped:
+ * a write that started after it ended is left running.
  */
-export function cancelWrite(repoId: RepoId, onError: (e: unknown) => void = () => {}): void {
+export function cancelWrite(repoId: RepoId, onError: (e: unknown) => void = () => {}, opId?: string): void {
   const g = gates.get(repoId);
   const r = g?.running;
   if (!g || !r || r.cancelling) return;
+  if (opId !== undefined && opId !== r.opId && !(g.hold?.ops.has(opId) ?? false)) return;
   set(g, { ...r, cancelling: true });
   commands.opCancel(r.opId).then(undefined, onError);
 }
@@ -101,6 +105,7 @@ export function holdWrites(repoId: RepoId, label: string): WriteHold | null {
   const hold: Hold = {
     repoId,
     inFlight: false,
+    ops: new Set(),
     release() {
       if (g.hold !== hold) return;
       g.hold = null;
@@ -109,7 +114,9 @@ export function holdWrites(repoId: RepoId, label: string): WriteHold | null {
     },
   };
   g.hold = hold;
-  set(g, { label, opId: crypto.randomUUID(), cancelling: false });
+  const opId = crypto.randomUUID();
+  hold.ops.add(opId);
+  set(g, { label, opId, cancelling: false });
   return hold;
 }
 
@@ -130,7 +137,10 @@ export function runWrite<T>(repoId: RepoId, label: string, op: (opId: string) =>
   }
   const opId = crypto.randomUUID();
   set(g, { label, opId, cancelling: false });
-  if (mine !== null) mine.inFlight = true;
+  if (mine !== null) {
+    mine.inFlight = true;
+    mine.ops.add(opId);
+  }
   let started: Promise<T>;
   try {
     started = op(opId);

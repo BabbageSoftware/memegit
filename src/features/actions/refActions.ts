@@ -207,7 +207,7 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
   if (target.kind === "Remote") {
     // The core switches to the local branch of that name (the part after the remote's
     // name) when there is one, and creates one that tracks it otherwise.
-    const local = name.slice(name.indexOf("/") + 1);
+    const local = localNameFor(name, refs?.remote_names ?? []);
     const hasLocal = refs?.locals.some((b) => b.name === local) ?? false;
     return [
       w({
@@ -345,6 +345,17 @@ function worktreeEntries(bench: Workbench, target: WorktreeTarget, busy: string 
 }
 
 /**
+ * The local branch a switch to remote branch `name` uses, as the core takes it
+ * (`local_name_for_remote`): the part after the longest of `remotes` it starts with,
+ * followed by `/` and more; else the part after its first `/`.
+ */
+function localNameFor(name: string, remotes: readonly string[]): string {
+  let owner: string | null = null;
+  for (const r of remotes) if (name.length > r.length + 1 && name.startsWith(`${r}/`) && (owner === null || r.length > owner.length)) owner = r;
+  return owner !== null ? name.slice(owner.length + 1) : name.slice(name.indexOf("/") + 1);
+}
+
+/**
  * A double-click on a remote's own line runs its menu's `remote.setActive`: nothing on the
  * active remote, whose entry is disabled.
  *
@@ -354,13 +365,15 @@ function worktreeEntries(bench: Workbench, target: WorktreeTarget, busy: string 
  * current one (`origin/main` while on `main`: the switch would land where it is, and
  * record a step that does nothing; the menu keeps its entry). The entry is built as if no
  * write ran, so while one does its write gate refuses and says which write is running, as
- * the menu's switch does when run then.
+ * the menu's switch does when run then. True when something ran (the graph's hover card
+ * hides only then).
  */
-export function switchOnDoubleClick(bench: Workbench, target: RefTarget): void {
+export function switchOnDoubleClick(bench: Workbench, target: RefTarget): boolean {
   // A worktree opens in a tab (the one it is open in, if any); this tab's own does nothing.
   if (target.kind === "Worktree") {
-    if (!target.isCurrent && !target.missing) openWorktree(bench.repoId, target.path);
-    return;
+    if (target.isCurrent || target.missing) return false;
+    openWorktree(bench.repoId, target.path);
+    return true;
   }
   // A branch checked out in another worktree: its worktree's tab, in place of a checkout.
   if (target.kind === "Local" && !target.isHead) {
@@ -368,18 +381,21 @@ export function switchOnDoubleClick(bench: Workbench, target: RefTarget): void {
     const elsewhere = refs?.locals.find((b) => b.name === target.name)?.worktree ?? null;
     if (elsewhere !== null) {
       // As its menu's Open its worktree: not for a folder that is gone.
-      if (!worktreeAt(refs, elsewhere)?.missing) openWorktree(bench.repoId, elsewhere);
-      return;
+      if (worktreeAt(refs, elsewhere)?.missing) return false;
+      openWorktree(bench.repoId, elsewhere);
+      return true;
     }
   }
   // The local branch a remote branch switches to is the part after the remote's name; on
   // an unborn branch the switch is not a no-op (it makes the branch), so only a branch counts.
   const head = bench.refs()?.head;
   const current = head && "Branch" in head && head.Branch !== undefined ? head.Branch : null;
-  if (target.kind === "Remote" && target.name.slice(target.name.indexOf("/") + 1) === current) return;
+  if (target.kind === "Remote" && localNameFor(target.name, bench.refs()?.remote_names ?? []) === current) return false;
   const id = target.kind === "RemoteRepo" ? "remote.setActive" : "ref.switch";
   const item = refMenuEntries(bench, target, null).find((e): e is Action => e !== "separator" && e.id === id);
-  if (item && !item.disabled) item.run();
+  if (!item || item.disabled) return false;
+  item.run();
+  return true;
 }
 
 /**

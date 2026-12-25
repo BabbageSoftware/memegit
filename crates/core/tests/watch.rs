@@ -436,3 +436,59 @@ fn a_fetch_that_brings_nothing_in_a_linked_worktree_is_no_references_change_anyw
         );
     }
 }
+
+/// B89: a change to a tracked file inside an ignored folder refreshes the status, as
+/// `git status` shows it; untracked files there still wake nothing.
+#[test]
+fn a_tracked_file_in_an_ignored_folder_wakes_the_status() {
+    let t = TestRepo::new();
+    t.write("vendor/kept.txt", b"one\n");
+    t.commit("tracked");
+    t.write(".gitignore", b"vendor/\n");
+    t.commit("ignore");
+    let calls = Calls::default();
+    let _watcher = calls.watch(&t);
+
+    t.write("vendor/untracked.txt", b"x");
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(calls.all(), Vec::<Vec<ChangeScope>>::new());
+
+    t.write("vendor/kept.txt", b"two\n");
+    assert!(calls.wait_for(ChangeScope::Worktree), "{:?}", calls.all());
+}
+
+/// B90: in a linked worktree, a change to the common directory's `info/exclude` is a
+/// working tree change and resets the remembered ignore answers.
+#[test]
+fn a_linked_worktree_sees_the_common_info_exclude_change() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.commit("first");
+    let linked = t.path().parent().unwrap().join("linked");
+    t.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "feature",
+        linked.to_str().unwrap(),
+    ]);
+    let calls = Calls::default();
+    let _watcher = watch_path(&calls, &linked);
+
+    // Seen, so the ignore rules are read and remembered.
+    std::fs::write(linked.join("first.tmp"), b"x").unwrap();
+    assert!(calls.wait_for(ChangeScope::Worktree), "{:?}", calls.all());
+    std::thread::sleep(Duration::from_millis(300));
+    calls.0.lock().unwrap().clear();
+
+    std::fs::create_dir_all(t.path().join(".git/info")).unwrap();
+    std::fs::write(t.path().join(".git/info/exclude"), b"*.tmp\n").unwrap();
+    assert!(calls.wait_for(ChangeScope::Worktree), "{:?}", calls.all());
+    std::thread::sleep(Duration::from_millis(300));
+    calls.0.lock().unwrap().clear();
+
+    std::fs::write(linked.join("second.tmp"), b"x").unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(calls.all(), Vec::<Vec<ChangeScope>>::new());
+}

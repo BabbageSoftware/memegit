@@ -3,7 +3,7 @@
  * draw this. It shows the mark of its kind (a cross for an error, a dot for information),
  * the message, how many times it was raised while unread, Git's output in three lines with
  * `Show more` / `Show less`, `Show in operation log` when a command ran, the notification's
- * own action, and `Dismiss`. Whether the output is cut is measured after layout
+ * own action, and `Dismiss` (described by the message). Whether the output is cut is measured after layout
  * (`measure.ts`), again when the text or the card's width changes, so wrapped lines count
  * as the toast, the popover and the inbox (each its own width) draw them.
  *
@@ -13,7 +13,7 @@
  * Git's output can contain anything: message and detail are shown as text only, through
  * `visibleText`, never as HTML.
  */
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { commands } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { CloseIcon, ErrorMarkIcon, InfoMarkIcon } from "../icons/icons";
@@ -56,6 +56,7 @@ export function Card({ n, live, look, onDismiss, beforeAction, header }: Props) 
   const [cut, setCut] = useState(false);
   const pre = useRef<HTMLPreElement>(null);
   const error = n.kind === "error";
+  const messageId = useId();
 
   // Collapsed, the output is clamped to three lines: whether that cuts it is measured.
   useLayoutEffect(() => {
@@ -78,7 +79,7 @@ export function Card({ n, live, look, onDismiss, beforeAction, header }: Props) 
       <div className="min-w-0 flex-1">
         {header}
         <div className="flex items-start gap-2">
-          <p className={`max-h-24 min-w-0 flex-1 select-text overflow-y-auto break-words whitespace-pre-wrap ${error ? "text-danger" : "text-fg"}`}>
+          <p id={messageId} className={`max-h-24 min-w-0 flex-1 select-text overflow-y-auto break-words whitespace-pre-wrap ${error ? "text-danger" : "text-fg"}`}>
             {visibleText(n.message)}
           </p>
           {n.count > 1 && <span className="shrink-0 text-xs text-fg-muted">×{n.count}</span>}
@@ -126,6 +127,8 @@ export function Card({ n, live, look, onDismiss, beforeAction, header }: Props) 
       <button
         type="button"
         aria-label="Dismiss"
+        // Several cards each have one: the message says which notification it dismisses.
+        aria-describedby={messageId}
         title="Dismiss"
         className="shrink-0 rounded p-0.5 text-fg-muted hover:bg-bg hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
         onClick={onDismiss}

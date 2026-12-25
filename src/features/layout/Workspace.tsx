@@ -57,7 +57,7 @@ import { backAction, backOffered } from "../actions/appActions";
 import { useProvideWorkspace, type WorkspaceContext } from "../actions/context";
 import { switchOnDoubleClick } from "../actions/refActions";
 import { cancelAction } from "../actions/repoActions";
-import { askChanges, dropChanges } from "../changes/requests";
+import { askChanges, dropChanges, dropShowAsks } from "../changes/requests";
 import { currentStatus } from "../changes/statusStore";
 import { ChangesPanel } from "../changes/ChangesPanel";
 import { CommitDetails } from "../commit/CommitDetails";
@@ -73,7 +73,7 @@ import type { Run } from "../graph/run";
 import { ScopeChips } from "../graph/ScopeChips";
 import { SearchBox } from "../graph/SearchBox";
 import { DragChip } from "../drag/DragChip";
-import { useDropTarget, type DragSource, type DropAt } from "../drag/drag";
+import { dragRefsRead, useDropTarget, type DragSource, type DropAt } from "../drag/drag";
 import { DropMenu } from "../drag/DropMenu";
 import { loadPriority, usePriority } from "../priority/priority";
 import { PriorityDialog } from "../priority/PriorityDialog";
@@ -174,12 +174,14 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   const dropTo = (head: string | null) => {
     const pick = row.afterDrop(head);
     setSelectedOid(pick);
-    dropPick.current = pick === null ? null : { oid: pick, at: performance.now() };
+    dropPick.current = pick === null ? null : { oid: pick, at: Date.now() };
   };
   /** Selects one commit (or none); a run that commit does not anchor goes. */
   const setSelectedOid = (oid: string | null) => {
     keptDrop.current = null;
     dropPick.current = null;
+    // A palette ask not yet taken by the working changes never fires later (`requests.ts`).
+    if (oid !== null) dropShowAsks(repoId);
     saveView(repoId, { selectedOid: oid });
     setSelected(oid);
     if (runNow.current !== null && runNow.current.anchor !== oid) {
@@ -284,7 +286,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   const cancelling = (write?.cancelling ?? false) || (tracked?.cancelling ?? false);
   function cancelRunning() {
     if (tracked) cancelOp(tracked.opId);
-    else cancelWrite(repoId, onError);
+    else if (write) cancelWrite(repoId, onError, write.opId);
   }
   const cancelNow = useRef(cancelRunning);
   cancelNow.current = cancelRunning;
@@ -403,6 +405,8 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   function takeRefs(r: Refs_Serialize) {
     refsNow.current = r;
     setRefsShown(r);
+    // A drag under way is decided again on this read (`drag.ts`).
+    dragRefsRead(repoId, r);
     // The graph dropped HEAD's commit before this read: if HEAD has moved, the drop stands.
     const kept = keptDrop.current;
     if (kept !== null && kept === selectedNow.current && kept !== headOid(r)) dropTo(headOid(r));
@@ -441,17 +445,50 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     setDialog((d) => (d?.kind === "FlowFinish" && !r.locals.some((b) => b.name === d.branch) ? null : d));
   }
 
+  // Whether the folder is gone is asked at once, so the panes never wait on the listener.
+  // An answer "not gone" to a question sent before `RepoGone` was listened for is asked
+  // once more when it is: a `RepoGone` sent in between is not missed. The second question
+  // is off the paint path (the panes show on the first answer).
+  const goneListening = useRef<{ id: RepoId; ready: Promise<void>; resolve: () => void; done: boolean } | null>(null);
+  const goneListeningFor = (id: RepoId) => {
+    if (goneListening.current?.id !== id) {
+      let resolve!: () => void;
+      const ready = new Promise<void>((r) => (resolve = r));
+      const entry = { id, ready, done: false, resolve: () => {} };
+      entry.resolve = () => {
+        entry.done = true;
+        resolve();
+      };
+      goneListening.current = entry;
+    }
+    return goneListening.current;
+  };
+
   useEffect(() => {
     let current = true;
     setGoneUnknown(false);
-    commands.repoGone(repoId).then(
-      (g) => current && setGone((was) => was || g),
-      (e) => {
-        if (!current) return;
-        setGoneUnknown(true);
-        onError(e);
-      },
-    );
+    const listening = goneListeningFor(repoId);
+    const ask = () =>
+      commands.repoGone(repoId).then(
+        (g) => {
+          if (current) setGone((was) => was || g);
+          return g;
+        },
+        (e) => {
+          if (current) {
+            setGoneUnknown(true);
+            onError(e);
+          }
+          return null;
+        },
+      );
+    const early = !listening.done;
+    const first = ask();
+    if (early) {
+      Promise.all([first, listening.ready]).then(([g]) => {
+        if (current && g === false) void ask();
+      });
+    }
     return () => {
       current = false;
     };
@@ -473,7 +510,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
         watches.current.clear();
         setMenu(null);
         setDialog(null);
-      }),
+      }, goneListeningFor(repoId).resolve),
     ];
     return () => stops.forEach((stop) => stop());
   }, [repoId]);

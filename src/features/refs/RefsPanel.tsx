@@ -332,7 +332,8 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
 
   const press: Press = (target) => (e) => {
     const list = scroller.current;
-    if (list) watchPress(repoId, e.nativeEvent, list, () => ({ kind: "Ref", target }));
+    // A watched press cancels its default, focus included: the line takes the focus itself, as the graph's scroller does.
+    if (list && watchPress(repoId, e.nativeEvent, list, () => ({ kind: "Ref", target })) && e.currentTarget instanceof HTMLElement) e.currentTarget.focus({ preventScroll: true });
   };
   /** Sets the field's text; new text starts with every section open, and the list at its top. */
   function filter(next: string) {

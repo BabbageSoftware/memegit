@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
-import type { ChangeKind, FileChange, Status } from "../../ipc/bindings";
+import { commands } from "../../ipc/bindings";
+import type { ChangeKind, FileChange, Status, Status_Serialize } from "../../ipc/bindings";
 
 vi.mock("../../ipc/bindings", () => ({
   commands: {
@@ -13,7 +14,7 @@ vi.mock("../../ipc/bindings", () => ({
   events: { stepsChanged: { listen: () => Promise.resolve(() => {}) }, repoChanged: { listen: () => Promise.resolve(() => {}) }, repoGone: { listen: () => Promise.resolve(() => {}) } },
 }));
 
-import { earlyStatus } from "./statusStore";
+import { currentStatus, earlyStatus, moveEarly, refreshStatus, statusReads, subscribeStatus } from "./statusStore";
 
 const f = (path: string, kind: ChangeKind, old_path: string | null = null): FileChange => ({ path, old_path, kind });
 const st = (staged: FileChange[], unstaged: FileChange[], conflicted: string[] = []): Status => ({
@@ -186,5 +187,36 @@ describe("earlyStatus: several files at once", () => {
     const before = st([], [f("a.txt", "Modified")]);
     const s = earlyStatus(before, "stage", ["a.txt"]);
     expect(s).toEqual(st([f("a.txt", "Modified")], []));
+  });
+});
+
+describe("moveEarly", () => {
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  test("moves nothing once a read started after the write has answered (B128)", async () => {
+    const before = st([], [f("m.txt", "Modified")]);
+    // After `stage m.txt`, the file was deleted: the read after the write says so.
+    const after = st([f("m.txt", "Modified")], [f("m.txt", "Deleted")]);
+    vi.mocked(commands.status).mockResolvedValueOnce(before as Status_Serialize);
+    const stop = subscribeStatus(41, { status: () => {} });
+    await settle();
+    expect(currentStatus(41)).toEqual(before);
+    const since = statusReads(41);
+    vi.mocked(commands.status).mockResolvedValueOnce(after as Status_Serialize);
+    refreshStatus(41);
+    await settle();
+    moveEarly(41, "stage", ["m.txt"], since);
+    expect(currentStatus(41)).toEqual(after);
+    stop();
+  });
+
+  test("moves the rows of a status read before the write", async () => {
+    vi.mocked(commands.status).mockResolvedValueOnce(st([], [f("m.txt", "Modified")]) as Status_Serialize);
+    const stop = subscribeStatus(42, { status: () => {} });
+    await settle();
+    const since = statusReads(42);
+    moveEarly(42, "stage", ["m.txt"], since);
+    expect(currentStatus(42)).toEqual(st([f("m.txt", "Modified")], []));
+    stop();
   });
 });

@@ -11,6 +11,10 @@
  * its file changed) is withdrawn by aborting `signal`: it leaves the queue, or closes if
  * it is open, and settles `false`. Once withdrawn it can no longer be answered, not even
  * by a press already on its way.
+ *
+ * The same confirmation (same title, body and action) asked again while it waits or is
+ * open, as a quick second click on Discard asks it, is not queued twice: the second
+ * settles `false` at once, and the first stands.
  */
 
 /**
@@ -77,6 +81,8 @@ function changed() {
 export function confirm(options: ConfirmOptions): Promise<boolean> {
   const { signal } = options;
   if (signal?.aborted) return Promise.resolve(false);
+  const same = (o: ConfirmOptions) => o.title === options.title && o.body === options.body && o.action === options.action;
+  if (queue.some((r) => same(r.options))) return Promise.resolve(false);
   return new Promise((resolve) => {
     const withdraw = () => {
       if (!queue.includes(request)) return;

@@ -99,8 +99,9 @@ const SIGN_IN_REJECTED: [&str; 2] = ["Authentication failed", "returned error: 4
 /// that inherited its pipes and keeps them open.
 const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(1);
 
-/// The longest line of standard error held for the line callback; a longer one is
-/// delivered in pieces of this size.
+/// The longest line of standard error held for the line callback; a longer one is not
+/// delivered at all, since a piece of it could end inside a secret that redaction would
+/// then miss (B11).
 const MAX_LINE_BYTES: usize = 64 * 1024;
 
 /// How much of standard error is kept for [`GitOutput::stderr`] and the log: the first
@@ -1265,7 +1266,9 @@ struct ChildIo {
 impl ChildIo {
     /// Feeds stdin, collects stdout and stderr, and waits for the exit; returns the
     /// exit code (`None`: ended by a signal), stdout and stderr. Output still
-    /// arriving [`DRAIN_AFTER_EXIT`] after the exit is not waited for.
+    /// arriving [`DRAIN_AFTER_EXIT`] after the exit is not waited for. With a group, the
+    /// child is reaped only after that drain, so a cancel during it can still end the
+    /// processes it left running (B34).
     async fn run(
         mut self,
         child: &mut Child,
@@ -1276,38 +1279,44 @@ impl ChildIo {
         let mut lines = LineSplitter::new(on_line);
         let (mut out_open, mut err_open) = (true, true);
         let mut written = 0;
-        let mut exited: Option<Option<i32>> = None;
+        let mut exited = false;
         let drain_deadline = tokio::time::sleep(Duration::MAX);
         tokio::pin!(drain_deadline);
         let mut chunk = [0u8; 8192];
-        while out_open || err_open || exited.is_none() {
-            tokio::select! {
-                n = write_some(&mut self.stdin, written), if self.stdin.is_some() => match n {
-                    Some(n) => written += n,
-                    None => self.stdin = None,
-                },
-                n = self.stdout.read_buf(&mut out), if out_open => {
-                    out_open = matches!(n, Ok(1..));
-                }
-                n = self.stderr.read(&mut chunk), if err_open => match n {
-                    Ok(n @ 1..) => {
-                        err.push(&chunk[..n]);
-                        lines.push(&chunk[..n]);
+        {
+            // One watch for the whole loop: with a group it holds a blocking thread.
+            let exit_watch = exited_unreaped(child, group);
+            tokio::pin!(exit_watch);
+            while out_open || err_open || !exited {
+                tokio::select! {
+                    n = write_some(&mut self.stdin, written), if self.stdin.is_some() => match n {
+                        Some(n) => written += n,
+                        None => self.stdin = None,
+                    },
+                    n = self.stdout.read_buf(&mut out), if out_open => {
+                        out_open = matches!(n, Ok(1..));
                     }
-                    _ => err_open = false,
-                },
-                exit = wait_for(child, group), if exited.is_none() => {
-                    // A failed wait means the child is gone already, code unknown.
-                    exited = Some(exit.ok().and_then(|s| s.code()));
-                    drain_deadline
-                        .as_mut()
-                        .reset(tokio::time::Instant::now() + DRAIN_AFTER_EXIT);
+                    n = self.stderr.read(&mut chunk), if err_open => match n {
+                        Ok(n @ 1..) => {
+                            err.push(&chunk[..n]);
+                            lines.push(&chunk[..n]);
+                        }
+                        _ => err_open = false,
+                    },
+                    () = &mut exit_watch, if !exited => {
+                        exited = true;
+                        drain_deadline
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + DRAIN_AFTER_EXIT);
+                    }
+                    () = &mut drain_deadline, if exited => break,
                 }
-                () = &mut drain_deadline, if exited.is_some() => break,
             }
         }
         lines.finish();
-        (exited.flatten(), out, err.into_string())
+        // A failed wait means the child is gone already, code unknown.
+        let code = wait_for(child, group).await.ok().and_then(|s| s.code());
+        (code, out, err.into_string())
     }
 }
 
@@ -1328,6 +1337,8 @@ async fn write_some(stdin: &mut Option<(ChildStdin, Vec<u8>)>, written: usize) -
 struct LineSplitter {
     on_line: Option<LineCallback>,
     pending: Vec<u8>,
+    /// True while the rest of a line longer than [`MAX_LINE_BYTES`] is skipped.
+    skipping: bool,
 }
 
 impl LineSplitter {
@@ -1335,6 +1346,7 @@ impl LineSplitter {
         Self {
             on_line,
             pending: Vec::new(),
+            skipping: false,
         }
     }
 
@@ -1348,11 +1360,13 @@ impl LineSplitter {
                     on_line(&String::from_utf8_lossy(&self.pending));
                     self.pending.clear();
                 }
-            } else {
+                self.skipping = false;
+            } else if !self.skipping {
                 self.pending.push(b);
                 if self.pending.len() >= MAX_LINE_BYTES {
-                    on_line(&String::from_utf8_lossy(&self.pending));
+                    // Too long to be a line the callback reads: none of it is delivered.
                     self.pending.clear();
+                    self.skipping = true;
                 }
             }
         }
@@ -1369,13 +1383,18 @@ impl LineSplitter {
 }
 
 /// Standard error as kept: the first [`STDERR_HEAD_BYTES`], and the last
-/// [`STDERR_TAIL_BYTES`] of the rest.
+/// [`STDERR_TAIL_BYTES`] of the rest; where bytes are cut, the partial lines on both sides
+/// of the cut go too, so a secret or a URL (neither holds a line end) is kept whole or not
+/// at all, and redaction, which runs on the kept text, sees the whole of it (B11).
 struct CappedBytes {
     head: Vec<u8>,
     /// Trimmed to its last [`STDERR_TAIL_BYTES`] whenever it grows to twice that.
     tail: Vec<u8>,
     /// Bytes dropped from the front of `tail` so far.
     dropped: u64,
+    /// The first and the last byte dropped, once any was: whether the lines on both sides
+    /// of the cut are whole.
+    dropped_ends: Option<(u8, u8)>,
 }
 
 impl CappedBytes {
@@ -1384,6 +1403,7 @@ impl CappedBytes {
             head: Vec::new(),
             tail: Vec::new(),
             dropped: 0,
+            dropped_ends: None,
         }
     }
 
@@ -1401,6 +1421,10 @@ impl CappedBytes {
 
     fn trim(&mut self) {
         let excess = self.tail.len().saturating_sub(STDERR_TAIL_BYTES);
+        if excess > 0 {
+            let first = self.dropped_ends.map_or(self.tail[0], |(first, _)| first);
+            self.dropped_ends = Some((first, self.tail[excess - 1]));
+        }
         self.tail.drain(..excess);
         self.dropped += excess as u64;
     }
@@ -1408,6 +1432,25 @@ impl CappedBytes {
     /// The kept text, with one note where bytes were cut.
     fn into_string(mut self) -> String {
         self.trim();
+        if let Some((first, last)) = self.dropped_ends {
+            let line_end = |b: &u8| *b == b'\n' || *b == b'\r';
+            let head_keep = if line_end(&first) {
+                self.head.len()
+            } else {
+                self.head.iter().rposition(line_end).map_or(0, |i| i + 1)
+            };
+            let tail_from = if line_end(&last) {
+                0
+            } else {
+                self.tail
+                    .iter()
+                    .position(line_end)
+                    .map_or(self.tail.len(), |i| i + 1)
+            };
+            self.dropped += (self.head.len() - head_keep + tail_from) as u64;
+            self.head.truncate(head_keep);
+            self.tail.drain(..tail_from);
+        }
         let mut text = String::from_utf8_lossy(&self.head).into_owned();
         if self.dropped > 0 {
             text.push_str(&format!(
@@ -1421,6 +1464,17 @@ impl CappedBytes {
 }
 
 /// Waits for `child` and reaps it, through `group` when it is registered.
+/// Returns once `child` has exited: with a group, without reaping it
+/// ([`platform::ChildGroup::exited`]); without one (it has no process id), reaped.
+async fn exited_unreaped(child: &mut Child, group: Option<&platform::ChildGroup>) {
+    match group {
+        Some(group) => group.exited().await,
+        None => {
+            let _ = child.wait().await;
+        }
+    }
+}
+
 async fn wait_for(
     child: &mut Child,
     group: Option<&platform::ChildGroup>,
@@ -2060,32 +2114,26 @@ mod tests {
     }
 
     #[test]
-    fn a_line_without_an_end_is_delivered_in_64_kib_pieces() {
+    fn a_line_longer_than_64_kib_is_not_delivered() {
+        // B11: a piece of a long line could end inside a secret, and redaction would then
+        // miss what is left of it; so a line that outgrows the limit is not delivered.
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = seen.clone();
-        let mut lines =
-            LineSplitter::new(Some(Box::new(move |l| sink.lock().unwrap().push(l.len()))));
-        let chunk = vec![b'x'; 10_000];
-        for _ in 0..20 {
-            lines.push(&chunk);
+        let mut lines = LineSplitter::new(Some(Box::new(move |l| {
+            sink.lock().unwrap().push(l.to_string())
+        })));
+        let mut long = vec![b'x'; MAX_LINE_BYTES - 10];
+        long.extend_from_slice(b"https://me:hunter2@example.com/r");
+        long.extend_from_slice(&[b'y'; 100_000]);
+        for chunk in long.chunks(10_000) {
+            lines.push(chunk);
         }
-        assert_eq!(
-            *seen.lock().unwrap(),
-            [MAX_LINE_BYTES, MAX_LINE_BYTES, MAX_LINE_BYTES]
-        );
+        assert!(seen.lock().unwrap().is_empty());
         assert!(lines.pending.len() < MAX_LINE_BYTES);
-        lines.push(b"\nnext");
+        lines.push(b" still the long line\nnext\r");
+        lines.push(b"last");
         lines.finish();
-        assert_eq!(
-            *seen.lock().unwrap(),
-            [
-                MAX_LINE_BYTES,
-                MAX_LINE_BYTES,
-                MAX_LINE_BYTES,
-                200_000 - 3 * MAX_LINE_BYTES,
-                4
-            ]
-        );
+        assert_eq!(*seen.lock().unwrap(), ["next", "last"]);
     }
 
     #[test]
@@ -2094,26 +2142,69 @@ mod tests {
         small.push(b"fatal: x\n");
         assert_eq!(small.into_string(), "fatal: x\n");
 
+        // Lines of 1 KiB; the cut falls between lines, so nothing more goes.
+        let line = |c: u8| {
+            let mut l = vec![c; 1023];
+            l.push(b'\n');
+            l
+        };
         let mut big = CappedBytes::new();
-        big.push(&vec![b'h'; STDERR_HEAD_BYTES]);
-        for _ in 0..5 {
-            big.push(&vec![b'm'; 1024 * 1024]);
+        for _ in 0..STDERR_HEAD_BYTES / 1024 {
+            big.push(&line(b'h'));
         }
-        big.push(&vec![b't'; STDERR_TAIL_BYTES - 9]);
+        for _ in 0..5 * 1024 {
+            big.push(&line(b'm'));
+        }
+        for _ in 0..STDERR_TAIL_BYTES / 1024 - 1 {
+            big.push(&line(b't'));
+        }
+        big.push(&[b't'; 1015]);
         big.push(b"fatal: x\n");
-        let total = STDERR_HEAD_BYTES + 5 * 1024 * 1024 + STDERR_TAIL_BYTES;
         let text = big.into_string();
-        let cut = total - STDERR_HEAD_BYTES - STDERR_TAIL_BYTES;
+        let cut = 5 * 1024 * 1024;
         let note = format!("\n[memegit: {cut} bytes of Git's output were cut here]\n");
         assert_eq!(text.matches("were cut here").count(), 1);
-        assert!(text.starts_with(&"h".repeat(STDERR_HEAD_BYTES)));
+        assert!(text.starts_with(&String::from_utf8(line(b'h')).unwrap()));
         assert!(text[STDERR_HEAD_BYTES..].starts_with(&note));
-        assert!(text.ends_with(&format!("{}fatal: x\n", "t".repeat(STDERR_TAIL_BYTES - 9))));
+        assert!(text.ends_with(&format!("{}fatal: x\n", "t".repeat(1015))));
         assert_eq!(
             text.len(),
             STDERR_HEAD_BYTES + note.len() + STDERR_TAIL_BYTES
         );
     }
+
+    #[test]
+    fn kept_stderr_is_cut_only_at_line_ends_so_a_secret_across_a_cut_is_redacted() {
+        // B11: a URL with credentials, and a registered secret, each straddling one of the
+        // two cuts. The partial lines at the cuts go, so redaction sees no half secret.
+        let url = b"https://me:hunter2@example.com/r";
+        let mut big = CappedBytes::new();
+        big.push(b"first line\n");
+        big.push(&vec![b'h'; STDERR_HEAD_BYTES - 11 - 10]);
+        big.push(url);
+        big.push(b"\n");
+        big.push(&vec![b'm'; 3 * 1024 * 1024]);
+        // The tail kept starts 12 bytes into this secret.
+        big.push(b"token-b11-registered-secret\n");
+        big.push(&vec![b't'; STDERR_TAIL_BYTES - 26]);
+        big.push(b"\nfatal: x\n");
+        let text = big.into_string();
+        let shown = scrub_for_test(&text, "token-b11-registered-secret");
+        for part in ["me:", "hunter", "unter2", "secret", "registered", "b11"] {
+            assert!(!shown.contains(part), "{part} reached the text");
+        }
+        assert!(shown.starts_with("first line\n\n[memegit: "));
+        assert!(shown.ends_with("\nfatal: x\n"));
+        assert_eq!(shown.matches("were cut here").count(), 1);
+    }
+
+    /// `text` as the log and an error show it, with `secret` registered.
+    fn scrub_for_test(text: &str, secret: &str) -> String {
+        let log = crate::oplog::OpLog::new(|_| {});
+        log.add_redaction(secret.to_string());
+        log.redact(text)
+    }
+
     #[test]
     fn the_identity_survives_the_shell_and_ssh_with_a_space_in_its_path() {
         let key =
