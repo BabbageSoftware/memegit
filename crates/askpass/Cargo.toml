@@ -9,6 +9,8 @@ publish.workspace = true
 [[bin]]
 name = "memegit-askpass"
 path = "src/main.rs"
+# No unit tests in the binary; the tests in tests/ still build it (CARGO_BIN_EXE_*).
+test = false
 
 [dev-dependencies]
 # The test seams (forced eligibility, an expected question for a local listener).
