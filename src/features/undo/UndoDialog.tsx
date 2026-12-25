@@ -30,7 +30,8 @@ import { Modal } from "../layout/Modal";
 import { notifyError, notifyInfo } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { isComposing } from "../palette/shortcut";
-import { onUndoRequest, type UndoPlan } from "../steps/store";
+import { onUndoRequest, stepsOf, type UndoPlan } from "../steps/store";
+import { refusalText } from "../steps/words";
 import { closeTabOf } from "../worktrees/worktrees";
 
 /** The core's refusal of a drop that would give up more than its confirmation named
@@ -225,7 +226,7 @@ function Dialog({ id, plan, onClose, onReplan }: { id: RepoId; plan: UndoPlan; o
               ))}
             </ul>
           )}
-          {plan.refusal !== null && <p className="break-words">{oneLine(plan.refusal)}</p>}
+          {plan.refusal !== null && <p className="break-words">{oneLine(refusalText(plan.refusal, stepsOf(id)))}</p>}
           <div className="flex justify-end gap-2">
             {step === null ? (
               <>
