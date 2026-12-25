@@ -401,6 +401,19 @@ fn plan_discard(repo: &Repo, paths: &[String]) -> Result<DiscardPlan> {
         let disk = on_disk(repo.workdir(), name);
         match (tracked && !is_folder, disk) {
             (true, OnDisk::Folder) if submodule => plan.tracked.push(name.to_owned()),
+            // Git's restore would put an empty folder in its place.
+            (true, OnDisk::Other) if submodule => {
+                return refuse(format!(
+                    "{path:?} is a submodule but is now a file or a symbolic link; memegit \
+                     does not replace it. Nothing was discarded."
+                ));
+            }
+            (_, OnDisk::Unreadable) => {
+                return refuse(format!(
+                    "memegit could not look at {path:?} (no permission, or the disk could \
+                     not be read). Nothing was discarded."
+                ));
+            }
             // Restoring would first delete what is there, or write through it.
             (true, OnDisk::Folder) => {
                 return refuse(format!(
@@ -451,16 +464,19 @@ enum OnDisk {
     Folder,
     /// A file, symbolic link or other entry.
     Other,
+    /// The entry, or a folder on the way, could not be looked at (no permission, a read
+    /// error): never taken as missing.
+    Unreadable,
 }
 
-/// The shared no-follow walk ([`diff::tree_entry_at`]); an entry that cannot be looked at
-/// counts as missing.
+/// The shared no-follow walk ([`diff::tree_entry_at`]).
 fn on_disk(workdir: &Path, rel: &str) -> OnDisk {
     match diff::tree_entry_at(workdir, rel) {
         Ok(TreeEntry::Found(meta)) if meta.file_type().is_dir() => OnDisk::Folder,
         Ok(TreeEntry::Found(_)) => OnDisk::Other,
         Ok(TreeEntry::Blocked) => OnDisk::Blocked,
-        Ok(TreeEntry::Missing) | Err(_) => OnDisk::Missing,
+        Ok(TreeEntry::Missing) => OnDisk::Missing,
+        Err(_) => OnDisk::Unreadable,
     }
 }
 
