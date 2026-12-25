@@ -1,6 +1,7 @@
 # Layers
 
-memegit is built in layers. Each layer may call the one below it and never the one above. This page
+memegit is built in layers. A layer calls only the layers below it. The command layer reaches the
+interface only through events and channels, never by a call. This page
 says what each layer holds, what it may and may not do, what crosses between them, which threads
 run what, and how the app starts.
 
@@ -11,7 +12,8 @@ From the top:
 1. `src/`: the interface, React 19 and TypeScript in the window's webview.
 2. `src-tauri/src/`: the command layer, the Tauri 2 app crate `memegit`.
 3. `crates/core/`: the Git core, the library `memegit-core`.
-4. Git itself, run as a child process for every write.
+4. Git itself, run as a child process for every write a command asks for, and for the status of a
+   repository that configures a filter driver.
 
 Beside them sit two programs: `crates/askpass/` (`memegit-askpass`, shipped inside the app) and
 `crates/fixtures/` (`memegit-fixtures`, a build tool, never shipped).
@@ -20,8 +22,9 @@ The Rust workspace is the root `Cargo.toml`, with members `src-tauri` and `crate
 
 ### `src/`: the interface
 
-Everything the person sees. It knows a repository only by its `RepoId` and through the commands in
-`src/ipc/bindings.ts`.
+Everything the person sees. Commands about an open repository take its `RepoId`. A path is passed
+only to open or make one: `clone`'s destination, `worktree_add`'s folder and `worktree_open`'s path.
+Every command is in `src/ipc/bindings.ts`.
 
 It may:
 
@@ -39,7 +42,7 @@ It may not:
 - predict the result of a write. After a write it reads the real state again. The one exception is
   the status store's early move of a whole-file stage or unstage (`moveEarly`), replaced by the
   read that follows.
-- keep its own copy of the tabs. The core owns them.
+- change the tabs itself. The core owns them; `App.tsx` shows the last session answer it applied.
 
 ### `src-tauri/src/`: the command layer
 
@@ -55,7 +58,9 @@ commands (`state.rs`), and sends events. It owns everything that is about the ap
 
 Commands live in `src-tauri/src/commands/`, one module per subject (`repo`, `read`, `index`,
 `history`, `remote`, `worktree`, `flow`, `steps`, `terminal`, `priority`, `pulls`, `pull_panel`,
-`github`, `github_repos`, `auto_fetch`, `misc`). `lib.rs` lists every command in `specta_builder`.
+`github`, `github_repos`, `auto_fetch`, `misc`). Three live elsewhere: `app_version` in `lib.rs`,
+and `measure_mark` and `measure_config` in `measure.rs`. `lib.rs` lists every command in
+`specta_builder`.
 
 It may:
 
@@ -66,9 +71,13 @@ It may not:
 
 - hold Git logic. A command looks the repository up, runs the core's function off the main thread,
   and reports the change.
-- read a repository or start a graph while one of its locks is held (see the lock order in
+- read a repository or start a graph while one of its locks is held. The one exception is
+  `sync_watchers`: it starts each new watcher, which opens the repository once and spawns its
+  thread, while holding the `watchers` lock (see the lock order in
   [state-and-events.md](state-and-events.md)).
-- block the main thread. Every command that reads or writes a repository runs on a blocking thread.
+- block the main thread. Every read, and every command that works on the session or the settings
+  file, runs on a blocking thread. A write runs as an async task on the async runtime (see
+  "Threads" below).
 
 ### `crates/core/`: the Git core
 
@@ -78,12 +87,12 @@ without a window.
 | Module | What |
 | --- | --- |
 | `repo.rs` | `Repo`: opening a repository, the paths, a fresh `gix` handle per read |
-| `read/` | every read, in-process with `gix` ([reads.md](reads.md)) |
+| `read/` | the reads, in-process with `gix`; status may run `git` ([reads.md](reads.md)) |
 | `graph/` | the commit graph ([graph.md](graph.md)) |
 | `watch.rs` | the file watcher ([watcher.md](watcher.md)) |
-| `write/` | every change to a repository, through real `git` ([writes.md](writes.md)) |
+| `write/` | the writes, through real `git` and the write queue ([writes.md](writes.md)) |
 | `steps/` | the timeline of steps and their undo ([undo.md](undo.md)) |
-| `oplog.rs` | the operation log of every Git command run |
+| `oplog.rs` | the operation log of the Git commands `GitRunner::run` ran |
 | `prompt/` | the credential prompt hub and its socket |
 | `github/` | the GitHub sign-in and requests ([github.md](github.md)) |
 | `terminal.rs` | the embedded terminal's pseudo-terminal |
@@ -93,16 +102,27 @@ without a window.
 It may:
 
 - read repositories in-process with `gix`;
-- run `git` as a child, only through `GitRunner` (`write/runner.rs`): an explicit argument vector
-  and working directory, never a shell, a fixed environment so no prompt or editor opens,
-  cancellable, logged;
+- run `git` as a child. A write's commands go through `GitRunner::run` (`write/runner.rs`): an
+  explicit argument vector and working directory, never a shell, a fixed environment so no prompt
+  or editor opens, cancellable, logged. Four other places start `git`, each with an argument
+  vector and no shell, none logged: `git --version` at launch (`platform::locate_git`),
+  `git init` for a new repository before it has a tab or a queue (`Repo::init`), `git status` for
+  a repository with a filter driver (`read/status.rs`), and `GitRunner::probe`, which asks Git
+  for a configuration value the way a run would read it;
 - talk to GitHub's two fixed hosts, only in `github/`.
 
 It may not:
 
 - depend on Tauri, or know about tabs, settings or the interface;
-- write a repository in-process. Every change runs real `git` through the repository's write queue
-  (`RepoWriter`, `write/queue.rs`: one at a time, in the order they arrived).
+- change a repository's references, index or configuration in-process. Such a change runs real `git`
+  through the repository's write queue (`RepoWriter`, `write/queue.rs`: one at a time, in the order
+  they arrived). The exceptions are the writes that make a repository, which has no queue yet:
+  `clone` (`write/remote_ops.rs`) and `git init` (`Repo::init`). Inside a write turn the core writes
+  these files itself: an edited conflict file saved to the working tree (`write/conflict_ops.rs`),
+  the interactive rebase's folder in the git directory (`write/rebase_interactive.rs`), and undo's
+  saved content and index copy (`steps/files.rs`: blobs written to the object store, the index put
+  in place through `index.lock`; see [undo.md](undo.md)). A status read removes the interactive
+  rebase's leftover folder (`forget_leftover`; see [reads.md](reads.md)).
 - start a program a repository's configuration names while reading (no filters, no text conversion
   in reads; see [reads.md](reads.md)).
 
@@ -156,12 +176,15 @@ The Rust doc comments become the TypeScript doc comments, so a command's contrac
 ### Types that cross
 
 - `RepoId` is a number. The interface never names a repository by path after opening it.
-- Commit ids are 40-character hexadecimal strings. Commands that take one check it.
+- Commit ids are full 40-character hexadecimal strings. The reads and writes that take one refuse
+  any other text (`parse_oid` in `read/commits.rs`). The graph store's lookups (`graph_index_of`)
+  answer "not found" instead.
 - Repository text (names, messages, paths, author names) is a `String`, decoded lossily from Git's
   bytes. The interface shows it through `visibleText` or `oneLine` (see
   [interface.md](interface.md)).
 - 64-bit numbers that cannot reach 2^53 are typed as TypeScript `number` with a `#[specta(type =
-  …)]` override (the bindings refuse `usize` and `u64` otherwise). `CoreError.log_entry` is one.
+  …)]` override, because the bindings refuse 64-bit integers and `usize` otherwise.
+  `CoreError.log_entry` and `GraphRow.time` are two; the value is still sent whole.
 - A type whose serialized form differs from its input form appears twice in the bindings, the
   output one with a `_Serialize` suffix (`RepoInfo_Serialize`, `Refs_Serialize`).
 
@@ -175,8 +198,8 @@ a `CoreError`; anything that is not one becomes `Internal`. Every call follows o
 
 ### Off the main thread
 
-Tauri runs commands on its async runtime. A command that touches a repository, the session, or the
-settings file moves the work to a blocking thread:
+Tauri runs `async` commands on its async runtime. Every read, and every command that works on the
+session or the settings file, moves its work to a blocking thread:
 
 - `off_thread(message, f)` (`commands/mod.rs`) runs `f` with `tauri::async_runtime::spawn_blocking`.
   A panic becomes an `Internal` error with `message` and the panic as detail.
@@ -186,18 +209,34 @@ settings file moves the work to a blocking thread:
   on a blocking thread with its own Repo handle, so the session lock is held only to look the
   repository up."
 
-### Long-lived threads
+Three exceptions answer on the async runtime without a blocking thread: `graph_len` reads only a
+store's length, `repo_gone` reads only the gone set, and every write command. A write takes the
+repository's `RepoWriter` (`AppState::writer`, which locks `session`, `writers` and `gone` briefly),
+then awaits its turn in the queue and its `git` child there (`commands/index.rs`). No command
+touches a repository on the main thread.
+
+### Threads of their own
+
+Every thread the app's code names (`memegit-…`), plus two unnamed ones worth knowing. Short helper
+threads without a name (such as the login shell lookup's output reader) are left out.
 
 | Thread | Started by | Does |
 | --- | --- | --- |
-| the git lookup | `run` in `lib.rs` | finds Git and runs `git --version` while the window is made |
+| the git lookup (unnamed) | `run` in `lib.rs` | finds Git and runs `git --version` while the window is made |
+| `memegit-shell-env` | `EnvSource::start` | reads the login shell's environment once, for `git` children |
+| `memegit-shell-end` | `end_shell` (`platform/mod.rs`), when a login shell lookup or a terminal's shell is ended | ends the shell's process group or session after its grace period, so the caller does not wait |
 | `memegit-watch` | each `Watcher` | coalesces file events ([watcher.md](watcher.md)) |
 | `memegit-graph` | each `GraphStore` | walks history and lays it out ([graph.md](graph.md)) |
 | `memegit-graph-report` | a graph whose report was held back | delivers the held-back progress report |
-| the login shell lookup | `EnvSource::start` | reads the login shell's environment once, for `git` children |
+| `memegit-progress` | the pacing of Git's progress lines (`write/progress.rs`) | delivers an update held back by the pacing |
 | `memegit-prompt-accept`, `memegit-prompt-conn`, `memegit-prompt-events` | `PromptService::start` | accept and serve the askpass helper's connections, and send prompt events |
-| the auto fetch timer | `setup`, on the async runtime | fetches the active tab in the background |
-| `memegit-term-read`, `memegit-term-deliver`, `memegit-term-exit` | each terminal session | read the pseudo-terminal, pass bytes to the channel, watch for the shell's exit |
+| `memegit-github-connect`, `memegit-github-repos` | the GitHub account (`github/account.rs`) | run a sign-in, and list the account's repositories |
+| `memegit-term-read`, `memegit-term-deliver`, `memegit-term-exit` | each terminal session (`terminal.rs`) | read the pseudo-terminal, hand the output to the session's callbacks, watch for the shell's exit |
+| `memegit-term-pump` | `term_open` (`commands/terminal.rs`) | joins the queued output into messages and sends them on the channel within `OUTPUT_WINDOW` |
+| the measurement timeout (unnamed) | `measure::start_timeout`, measurement mode only | ends the run at `TIMEOUT` = 30 s |
+
+The auto fetch timer is not a thread: it is one async task spawned by `setup` on the async runtime
+(`auto_fetch.rs`).
 
 ### The session lock and the order of locks
 
@@ -216,11 +255,14 @@ and while it waits the session stays free for reads.
 
 1. It spawns the git lookup thread (`platform::locate_git`) so `git --version` runs while Tauri
    makes the window and webview.
-2. Tauri builds the app with the invoke handler from `specta_builder` and the event registry.
-3. `setup` waits for the git lookup (`git_found`). A lookup that panicked counts as Git not found.
-4. It parses the measurement arguments (`--measure` and friends; a bad argument exits with code 2).
+2. It parses the measurement arguments (`measure::parse_args`). A bad argument exits with code 2
+   before any window exists.
+3. Tauri builds the app with the dialog plugin and the invoke handler from `specta_builder`.
+4. `setup` mounts the events (`mount_events`), then waits for the git lookup (`git_found`). A lookup
+   that panicked counts as Git not found.
 5. It makes `AppState`: `AppState::new(app_config_dir, git)` reads the settings file; measurement
-   mode uses `AppState::without_settings`, which reads and writes none.
+   mode uses `AppState::without_settings`, which reads and writes none. In measurement mode,
+   `--commits` sets the graph's commit limit for this run only (`set_graph_commit_limit`).
 6. It applies the saved theme to the window (`app.set_theme`) before the webview paints, so a dark
    setting never flashes light.
 7. It starts the credential prompt service in a private folder of the temporary directory and hands
@@ -230,15 +272,23 @@ and while it waits the session stays free for reads.
 9. It installs the watcher factory (`set_watcher`), the graph progress listener
    (`on_graph_progress`) and the steps listener (`on_steps_changed`).
 10. It makes the auto fetch timer, hooks it to session changes (`on_session_changed`) and spawns it.
-    The timer does nothing until the window is first shown, and pauses while it is hidden.
+    The timer does nothing until the window is first shown, and pauses while it is hidden. In
+    measurement mode its interval is 0: it is off.
 11. It puts the state in Tauri's managed state (`app.manage(state)`) before any repository opens.
+12. It hands the prompt hub the sign-in's token source (`use_sign_in`). The token is read from the
+    sign-in only when Git asks.
+13. In measurement mode with `--repo`, it opens that repository (`state.open`) and starts the
+    measurement timeout.
+14. It manages `StatusRuns` and `MeasureState`.
 
-Nothing in `setup` opens a repository, reads the Keychain, or contacts a host. The saved tabs are
+Outside measurement mode, nothing in `setup` opens a repository, reads the Keychain, or contacts a
+host. With `--measure … --repo <path>`, `setup` opens that one repository itself. The saved tabs are
 opened by the interface's first `session_restore` call, on a blocking thread. The GitHub sign-in is
 made the first time the interface asks about it.
 
-In the webview, `src/main.tsx` reads the settings once, starts the theme, the previews, the auto
-fetch listener and the merge-not-recorded listener, and renders `Root`. `App` asks `startup_check`
+In the webview, `src/main.tsx` reads the settings once for the theme and the merge fast-forward
+and pull settings (`startTheme`, `startFastForward`), loads the previews, starts the auto fetch
+listener and the merge-not-recorded listener, and renders `Root`. `App` asks `startup_check`
 first: with no usable Git it shows one of "memegit cannot find Git", "memegit needs Git 2.35 or
 newer" or "memegit could not start", with a Retry button. Then it calls `session_restore`.
 `Root` marks the first frame (`markFirstFrame`), which lets the background fetch start, and
@@ -253,10 +303,14 @@ prompt service.
 
 - The core has no Tauri dependency. Anything about tabs, settings or windows stays in the command
   layer.
-- Every write runs real `git` through `GitRunner` and the repository's write queue.
-- No command touches a repository on the main thread.
+- Every write a command asks for runs inside the repository's write queue, its Git commands
+  through `GitRunner::run`. The core's own file writes (named above) happen inside a write turn.
+  The writes that make a repository run before it has a queue: `clone` (through `GitRunner`, with
+  no queue) and `git init` (`Repo::init`).
+- No command touches a repository on the main thread. Reads and session or settings work run on a
+  blocking thread; writes run as async tasks.
 - A new command or event is listed in `specta_builder`; the bindings are regenerated with
   `npm run bindings` and committed. The `bindings_are_current` test fails otherwise.
 - The interface gets no new Tauri capability. It reaches the system only through commands.
-- Nothing at launch opens a repository before the window shows, reads the Keychain, or contacts
-  a host.
+- Outside measurement mode, nothing at launch opens a repository before the window shows, reads
+  the Keychain, or contacts a host.

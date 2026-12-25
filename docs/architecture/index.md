@@ -7,18 +7,22 @@ is the whole app on one page. Each section links to the page that goes deeper.
 ## Processes
 
 **The app.** One macOS process, `memegit`. Its main thread runs the window and the webview. Tauri's
-async runtime takes the commands the interface sends, and moves every one that touches a repository,
-the session or the settings file to a blocking thread. Long-lived threads of its own watch each open
-repository's folders, walk each tab's history, serve the credential prompt socket, and run the
-embedded terminals. Reads of a repository run in-process with `gix`.
+async runtime takes the commands the interface sends. Reads and the commands that work on the
+session or the settings file move to a blocking thread; writes run as async tasks that wait for
+their turn in the repository's write queue. No command touches a repository on the main thread.
+Long-lived threads of its own watch each open repository's folders, walk each tab's history, serve
+the credential prompt socket, and run the embedded terminals. Reads of a repository run in-process
+with `gix`.
 
 **The webview.** The interface's JavaScript runs in the system's web view inside the app's window.
 It has no file, shell, network or dialog access of its own (`src-tauri/capabilities/default.json`);
 it reaches everything through the app's commands and hears back through events.
 
-**Git.** Every change to a repository is a real `git` child process, started by the core with an
-explicit argument vector, no shell, and an environment where no prompt or editor can open. Git also
-reads the status of a repository that configures a filter driver.
+**Git.** Every change to a repository's references, index, configuration or working tree that a
+command asks for is a real `git` child process, started by the core with an explicit argument
+vector, no shell, and an environment where no prompt or editor can open. The exceptions are the
+core's own file writes, named under the last rule below. Git also reads the status of a repository
+that configures a filter driver.
 
 **The prompt helper.** When Git or SSH needs a username, password or passphrase, they run
 `memegit-askpass`, shipped inside the app. It asks the running app over a private socket and prints
@@ -38,8 +42,8 @@ Git logic.
 every read, the commit graph, the file watcher, every write through the write queue, the steps and
 their undo, the operation log, the prompt hub, the GitHub sign-in, and the terminal.
 
-**`crates/askpass` (`memegit-askpass`).** The prompt helper. Standard library only, so it stays
-small and links nothing of the core.
+**`crates/askpass` (`memegit-askpass`).** The prompt helper. "Started by Git and SSH many times:
+standard library only" (`crates/askpass/Cargo.toml`); it links nothing of the core.
 
 **`crates/fixtures` (`memegit-fixtures`).** A build tool that writes the benchmark repositories
 every speed gate measures against. Never shipped.
@@ -92,27 +96,35 @@ Elsewhere:
 
 ## The rules that shape everything
 
-**Nothing at launch that can wait.** `setup` opens no repository, reads no Keychain, and contacts
-no host. Git is looked up while the window is made. The GitHub sign-in is made the first time the
+**Nothing at launch that can wait.** Outside measurement mode, `setup` opens no repository, reads no
+Keychain, and contacts no host. In measurement mode with `--repo`, `setup` opens that one repository
+itself. Git is looked up while the window is made. The GitHub sign-in is made the first time the
 interface asks about it, "so the Keychain is not read before the first window". The background fetch
-waits for the first frame. Rarely used dialogs, the diff editor and the terminal load their code
-only when first needed, or in the background after the first graph rows. See
-[layers.md](layers.md).
+waits for the first frame. Rarely used dialogs load their code in the background after the first
+frame and the first graph rows, or when first opened. The diff editor and the terminal load their
+code only when first shown. See [layers.md](layers.md).
 
 **Nothing per frame that a change could compute once.** The graph draws one canvas the size of the
 viewport, from a small window of row pages. Text widths, dates, counts and remote marks are worked
-out once and kept. The core never holds more than the newest commits up to the limit, and builds
-rows only for the range asked for. See [graph.md](graph.md).
+out once and kept. The core holds at most the newest commits up to the limit, and builds rows
+only for the range asked for. See [graph.md](graph.md).
 
 **Nothing per keystroke or per event that a pause could coalesce.** The commit search waits for a
 pause in typing, and only the newest answer counts. The watcher turns a storm of file events into at
-most a few callbacks. Status reads never overlap, in the interface or in the core. A burst of
+most a few callbacks. Status reads of one repository never overlap, in the interface or in the
+core. A burst of
 reference changes starts at most two graphs. See [watcher.md](watcher.md) and
 [state-and-events.md](state-and-events.md).
 
-**Only Git writes, only through the queue, only through the gate.** Reads are in-process and never
-write. Every change to a repository is a real `git` command, run by the core's `GitRunner` through
-that repository's write queue, one at a time. In the interface, every write passes the repository's
-write gate, so two never run at once and every one can be cancelled. After a write the interface
-reads the real state; it does not predict it. See [writes.md](writes.md) and
+**Git writes, through the queue, through the gate.** Reads are in-process and change no index,
+reference or object. The one file a read removes is the app's own leftover interactive-rebase folder
+in the git directory (`forget_leftover`, after a status read). A change a command asks for runs as
+real `git` through the core's `GitRunner`, inside that repository's write queue, one at a time; a
+clone and `git init` run before the repository has a queue. Inside its write turn the core also
+writes some files itself: an edited conflict file saved to the working tree, the interactive
+rebase's own folder in the git directory, and undo, which writes saved content back as blobs and
+puts an index copy in place through `index.lock`. In the interface, every write to a repository
+passes that repository's write gate, so two never run at once from the interface, and every one can
+be cancelled. After a write the interface reads the real state; the one prediction is the status
+store's early move of a whole-file stage or unstage. See [writes.md](writes.md) and
 [interface.md](interface.md).
