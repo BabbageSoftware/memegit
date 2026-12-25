@@ -31,9 +31,14 @@ use crate::{CoreError, ErrorKind, Repo, Result};
 /// An operation that stopped part way and waits for the person to continue or abort it.
 #[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OpKind {
+    /// `MERGE_HEAD` is there.
     Merge,
+    /// `rebase-merge` is there, or `rebase-apply` without `applying` (with `applying` it is
+    /// `git am`, which is none of these).
     Rebase,
+    /// `CHERRY_PICK_HEAD` is there, or a stopped sequence of picks.
     CherryPick,
+    /// `REVERT_HEAD` is there, or a stopped sequence of reverts.
     Revert,
 }
 
@@ -48,6 +53,7 @@ pub struct Status {
     pub unstaged: Vec<FileChange>,
     /// Paths with unresolved conflicts, each once. They appear in no other list.
     pub conflicted: Vec<String>,
+    /// The operation half done, from its marker files in the git directory.
     pub in_progress: Option<OpKind>,
     /// While a rebase is stopped, the commit it stopped at and how many it replays, as
     /// Git's own files say; `None` otherwise. Optional to the interface's type only, so a
@@ -62,7 +68,9 @@ pub struct Status {
 /// each line once (a joined or dropped one too).
 #[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct RebaseStep {
+    /// The commit it stopped at, 1-based (Git's `msgnum` or `next`).
     pub number: u32,
+    /// How many it replays (Git's `end` or `last`); never below `number`.
     pub total: u32,
     /// Whether skipping the commit it stopped at also drops the commits joined into it
     /// (an interactive rebase the app started only).
@@ -88,7 +96,9 @@ const GIT_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 /// when `git status` runs).
 #[derive(Clone)]
 pub struct GitStatus {
+    /// The Git memegit runs.
     pub git: GitLocation,
+    /// The environment for `git` children: waited for only when `git status` runs.
     pub env: EnvSource,
 }
 
@@ -343,6 +353,8 @@ fn push_xy(status: &mut Status, xy: &[u8], path: &[u8], old: Option<&[u8]>) {
     }
 }
 
+/// The change one porcelain status letter stands for; `None` for `.` (no change) and any
+/// letter not listed.
 fn porcelain_kind(code: u8) -> Option<ChangeKind> {
     Some(match code {
         b'M' => ChangeKind::Modified,
@@ -355,6 +367,7 @@ fn porcelain_kind(code: u8) -> Option<ChangeKind> {
     })
 }
 
+/// A `FileChange` from raw porcelain paths, decoded lossily.
 fn change(path: &[u8], old: Option<&[u8]>, kind: ChangeKind) -> FileChange {
     FileChange {
         path: lossy(path.as_bstr()),
@@ -424,6 +437,7 @@ const WALKERS: usize = 6;
 /// The most pathspecs the walks get in all; past it, fewer walks share the work.
 const MAX_PATTERNS: usize = 256;
 
+/// The error of an in-process status read that failed.
 fn failed(e: &dyn std::fmt::Display) -> CoreError {
     read_error("Could not read the status.", e)
 }
@@ -677,6 +691,7 @@ fn kind_of(mode: gix::index::entry::Mode) -> gix::index::entry::Mode {
     mode & (Mode::SYMLINK | Mode::COMMIT | Mode::DIR)
 }
 
+/// A `FileChange` from raw repository paths, decoded lossily.
 fn file(path: &BStr, old: Option<&BStr>, kind: ChangeKind) -> FileChange {
     FileChange {
         path: lossy(path),
@@ -762,6 +777,7 @@ fn sequencer_in_progress(git_dir: &Path) -> Option<OpKind> {
     }
 }
 
+/// Puts every list in path order, and each conflicted path once, as `Status` promises.
 fn sort(status: &mut Status) {
     status.staged.sort_by(|a, b| a.path.cmp(&b.path));
     status.unstaged.sort_by(|a, b| a.path.cmp(&b.path));

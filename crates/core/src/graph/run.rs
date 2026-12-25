@@ -174,9 +174,13 @@ fn up(
 /// Rows `lo..=hi` of a store, read once: their ids, mapped back to rows, their colours,
 /// and their first parents as they are read from the repository.
 struct Window {
+    /// The first row held; index `i` of each list is row `lo + i`.
     lo: usize,
+    /// Each row's commit id.
     oids: Vec<ObjectId>,
+    /// Each row's line colour.
     colors: Vec<u16>,
+    /// Each id held, mapped to its row.
     rows: HashMap<ObjectId, usize>,
     /// Per row: `None` until read, then its commit's first parent.
     parents: Vec<Option<Option<ObjectId>>>,
@@ -242,6 +246,7 @@ fn first_parent(gix: &gix::Repository, id: ObjectId) -> Result<Option<ObjectId>>
     Ok(commit.parent_ids().next().map(|p| p.detach()))
 }
 
+/// Row `row` as a run shows it, from the store alone.
 fn commit(data: &Data, row: usize) -> RunCommit {
     RunCommit {
         oid: data.oid(row).to_string(),

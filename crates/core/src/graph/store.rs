@@ -62,6 +62,7 @@ use crate::{CoreError, ErrorKind, Repo};
 const REPORT_EVERY: Duration = Duration::from_millis(100);
 /// Rows the walk places before it shares them; fewer for the first screenful.
 const PUBLISH_ROWS: usize = 1024;
+/// Rows the walk places before its first share, so the first screenful shows soon.
 const FIRST_PUBLISH_ROWS: usize = 128;
 /// Longest the walk keeps placed rows to itself.
 const PUBLISH_EVERY: Duration = Duration::from_millis(20);
@@ -69,30 +70,48 @@ const PUBLISH_EVERY: Duration = Duration::from_millis(20);
 /// The commit graph of one repository, as its references were when [`GraphStore::start`]
 /// was called. Dropping the store stops its walk.
 pub struct GraphStore {
+    /// The rows and the stop flag, shared with the walk thread.
     shared: Arc<Shared>,
+    /// The walk thread, unparked on drop so a wait before its last report ends at once;
+    /// `None` when it could not be started.
     walker: Option<Thread>,
     /// The scope the store was started in.
     scope: GraphScope,
 }
 
+/// What the store and its walk thread share.
 struct Shared {
+    /// The rows. Readers hold the read lock for one call (or one search slice); the walk
+    /// takes the write lock only briefly: to set the labels, to add placed rows, and to
+    /// complete the store.
     data: RwLock<Data>,
+    /// Set when the store is dropped: the walk stops at its next look and reports nothing
+    /// more.
     stop: AtomicBool,
 }
 
 /// A commit author.
 pub(super) struct Person {
+    /// The name as the commit gives it, decoded lossily: repository text, which may hold
+    /// any character and is passed on as it is.
     pub name: Box<str>,
+    /// The e-mail as the commit gives it, decoded lossily.
     pub email: Box<str>,
 }
 
 /// Everything readers see. Rows `0..len.known` are final; the walk appends behind them.
 #[derive(Default)]
 pub(super) struct Data {
+    /// Each row's lane decisions; lanes and edges are rebuilt from it only for the rows
+    /// asked for.
     log: Log,
+    /// Each commit's id, in column order (see `rows_to_nodes`).
     pub oids: Column<ObjectId>,
+    /// Each commit's author time, in column order.
     times: Column<i64>,
+    /// Each commit's author, as a number into `people`, in column order.
     pub authors: Column<u32>,
+    /// Every distinct author met, by number: only appended to, so a number never changes.
     pub people: Vec<Person>,
     /// Every row's raw message.
     messages: Packed<u8>,
@@ -102,8 +121,12 @@ pub(super) struct Data {
     rows_to_nodes: Vec<u32>,
     /// Row numbers sorted by id; filled when the walk completes.
     by_oid: Vec<u32>,
+    /// The references pointing at each commit, read once before the walk starts and never
+    /// updated: a store shows the references as they were when it started.
     labels: HashMap<ObjectId, Vec<RefLabel>>,
+    /// Rows known, and whether the walk ended; what readers may read is bounded by it.
     pub len: GraphLen,
+    /// Why the walk ended early, or the first problem it went on past.
     error: Option<CoreError>,
     /// `error` ended the walk (the rows after it were never placed); false for a problem
     /// the walk went on past (a reference to a missing commit, skipped).
@@ -133,10 +156,12 @@ impl Data {
         }
     }
 
+    /// Row `row`'s commit id.
     pub fn oid(&self, row: usize) -> ObjectId {
         self.oids[self.at(row)]
     }
 
+    /// Row `row`'s author, as a number into `people`.
     pub fn author(&self, row: usize) -> u32 {
         self.authors[self.at(row)]
     }
@@ -240,6 +265,7 @@ impl GraphStore {
         Self::spawn(repo, Mode::Exact, options, on_progress)
     }
 
+    /// `GraphStore::spawn_with`, the walk on a new thread named `memegit-graph`.
     fn spawn(
         repo: &Repo,
         mode: Mode,
@@ -315,6 +341,10 @@ impl GraphStore {
     }
 
     /// Rows `start..end`, clamped to the rows known.
+    ///
+    /// Rows below `known` never change, so a row read once stays true for this store. Only
+    /// the rows asked for are built: their lanes and edges are replayed from the nearest
+    /// checkpoint at or below `start` (at most 255 rows more), under one hold of the read lock.
     pub fn rows(&self, start: u32, end: u32) -> Vec<GraphRow> {
         let data = read(&self.shared);
         let end = end.min(data.len.known);
@@ -513,10 +543,12 @@ fn row_of(data: &Data, id: ObjectId) -> Option<usize> {
     (row < known).then_some(row)
 }
 
+/// Locks the rows for reading, also after a thread panicked holding the lock.
 fn read(shared: &Shared) -> RwLockReadGuard<'_, Data> {
     shared.data.read().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Locks the rows for writing, also after a thread panicked holding the lock.
 fn write(shared: &Shared) -> RwLockWriteGuard<'_, Data> {
     shared.data.write().unwrap_or_else(|e| e.into_inner())
 }
@@ -653,12 +685,15 @@ fn walk_and_complete<F: Fn(GraphLen) + Send>(
 /// The progress callback and its pacing, shared by the walk and the trailing report's
 /// timer: every call of the callback is made under its lock.
 struct Trail<F> {
+    /// The callback and its pacing, locked for every call of the callback.
     state: std::sync::Mutex<TrailState<F>>,
     /// Wakes the timer: a report held back, or the reports ended.
     wake: std::sync::Condvar,
 }
 
+/// What `Trail` keeps under its lock.
 struct TrailState<F> {
+    /// The caller's progress callback.
     on_progress: F,
     /// When the callback was last called.
     last: Option<Instant>,
@@ -670,6 +705,7 @@ struct TrailState<F> {
 }
 
 impl<F: Fn(GraphLen) + Send> Trail<F> {
+    /// Nothing reported yet, nothing held back.
     fn new(on_progress: F) -> Self {
         Trail {
             state: std::sync::Mutex::new(TrailState {
@@ -682,6 +718,7 @@ impl<F: Fn(GraphLen) + Send> Trail<F> {
         }
     }
 
+    /// Locks the state, also after a thread panicked holding it.
     fn lock(&self) -> std::sync::MutexGuard<'_, TrailState<F>> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -722,14 +759,18 @@ impl<F: Fn(GraphLen) + Send> Trail<F> {
 /// delivered when the interval has passed and no other came (a quiet stretch of the walk
 /// never shows a stale count), by a timer thread started at the first report held back.
 struct Reporter<'scope, 'env, F> {
+    /// For the stop flag: nothing is reported once the store is dropped.
     shared: &'env Shared,
+    /// The callback and its pacing, shared with the timer.
     trail: &'env Trail<F>,
+    /// Where the timer thread is started, so it ends before the walk thread does.
     scope: &'scope std::thread::Scope<'scope, 'env>,
     /// Whether the timer has been started (or could not be).
     timer: bool,
 }
 
 impl<'scope, 'env, F: Fn(GraphLen) + Send> Reporter<'scope, 'env, F> {
+    /// A reporter whose timer is not started yet.
     fn new(
         shared: &'env Shared,
         trail: &'env Trail<F>,
@@ -743,6 +784,9 @@ impl<'scope, 'env, F: Fn(GraphLen) + Send> Reporter<'scope, 'env, F> {
         }
     }
 
+    /// Reports `len` now if `REPORT_EVERY` has passed since the last call, else holds it
+    /// back for the timer (replacing any report held back), starting the timer the first
+    /// time.
     fn progress(&mut self, len: GraphLen) {
         let mut state = self.trail.lock();
         if state.done {
@@ -814,37 +858,58 @@ enum Status {
     Queued,
     /// Taken from the queue in the current same-time group; waiting to be placed.
     Taken,
+    /// Given its row (or, in `Mine`, counted as placed without one).
     Placed,
 }
 
 /// A reached commit, held until it is placed.
 struct Pending {
+    /// The commit's id.
     oid: ObjectId,
+    /// Its parent ids as read (none at a shallow boundary); emptied when it is taken.
     parents: Vec<ObjectId>,
+    /// Its parents' walk nodes, set when it is taken: without repeats, without itself, and
+    /// without a parent already placed.
     parent_nodes: Vec<u32>,
+    /// Whether the commit object names more than one parent.
     is_merge: bool,
+    /// Its author, as a number into the people met.
     author: u32,
+    /// Author time.
     time: i64,
     /// Committer time, as read.
     committed: i64,
+    /// The raw message, moved into the store when the commit is placed.
     message: Vec<u8>,
 }
 
 /// Rows placed but not yet shared with readers.
 #[derive(Default)]
 struct Chunk {
+    /// The placed rows' lane decisions.
     log: Log,
+    /// The placed rows' ids.
     oids: Vec<ObjectId>,
+    /// The placed rows' author times.
     times: Vec<i64>,
+    /// The placed rows' authors, as numbers into the people met.
     authors: Vec<u32>,
+    /// People first met since the last share, in number order.
     people: Vec<Person>,
+    /// The placed rows' raw messages, one after another.
     messages: Vec<u8>,
+    /// Where each placed row's message ends in `messages`.
     message_ends: Vec<usize>,
 }
 
+/// One walk of the history, on the walk thread: what it has reached, what waits to be
+/// placed, and the rows not yet shared.
 struct Walk<'a> {
+    /// The walk's own handle: the pack and index pages it maps go when the walk ends.
     gix: gix::Repository,
+    /// The store's rows and stop flag.
     shared: &'a Shared,
+    /// Streaming or exact.
     mode: Mode,
     /// Commits the store may hold.
     limit: usize,
@@ -868,30 +933,46 @@ struct Walk<'a> {
     nodes: gix::hashtable::HashMap<ObjectId, u32>,
     /// Committer time, lowered to a child's when the child is older.
     times: Vec<i64>,
+    /// Per walk node: queued, taken or placed.
     status: Vec<Status>,
+    /// Commits reached and not placed yet, by walk node, with what was read of them.
     pending: HashMap<u32, Pending>,
+    /// Queued nodes by committer time (as lowered), newest first, then the lowest node. A
+    /// node whose time is lowered is pushed again; the older entry is skipped when popped.
     queue: BinaryHeap<(i64, Reverse<u32>)>,
     /// Commits taken with the same time, in the order taken.
     group: Vec<u32>,
+    /// The committer time of the commits in `group`.
     group_time: i64,
+    /// Which lane waits for which commit, as the rows are placed.
     lanes: Lanes,
     /// Priority branches: local branch short names, most significant first.
     priority: Vec<String>,
     /// Which walk node is on which priority line.
     lines: Lines,
+    /// Each person met, keyed by their name, a NUL byte and their e-mail: their number.
     people: HashMap<Vec<u8>, u32>,
+    /// Scratch for building a key of `people`, reused for every commit.
     person_key: Vec<u8>,
+    /// The commits at a shallow clone's boundary: their parents are never looked up.
     shallow: HashSet<ObjectId>,
+    /// Scratch for a commit object's bytes, reused for every read.
     buf: Vec<u8>,
+    /// Rows placed and not shared yet.
     chunk: Chunk,
+    /// Rows placed so far.
     placed: usize,
+    /// `placed` at the last share: zero until the first.
     published: usize,
+    /// When rows were last shared. Once `PUBLISH_EVERY` has passed, the rows placed are
+    /// shared at the next end of a same-time group; the last row placed stays held back.
     last_publish: Instant,
     /// The first problem that did not stop the walk.
     problem: Option<CoreError>,
 }
 
 impl<'a> Walk<'a> {
+    /// A walk of `options` that has reached nothing yet; reads only the shallow boundary.
     fn new(gix: gix::Repository, shared: &'a Shared, mode: Mode, options: &GraphOptions) -> Self {
         let shallow = match gix.shallow_commits() {
             Ok(Some(commits)) => commits.iter().copied().collect(),
@@ -936,10 +1017,16 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// Whether the store was dropped: asked at every commit taken and every reference read.
     fn stopped(&self) -> bool {
         self.shared.stop.load(Ordering::Relaxed)
     }
 
+    /// Reaches the references' commits, then walks: the streaming walk takes and places
+    /// commits a same-time group at a time, sharing rows every `PUBLISH_ROWS` (fewer for
+    /// the first) or `PUBLISH_EVERY`; the exact walk goes to `Walk::run_exact`. Ends early
+    /// when the store is dropped, when the order is found wrong, at a read error, or when
+    /// the lanes run out.
     fn run<F: Fn(GraphLen) + Send>(
         &mut self,
         reporter: &mut Reporter<'_, '_, F>,
@@ -1152,6 +1239,8 @@ impl<'a> Walk<'a> {
         result
     }
 
+    /// Rows placed before a share: `FIRST_PUBLISH_ROWS` until the first, then
+    /// `PUBLISH_ROWS`.
     fn publish_threshold(&self) -> usize {
         if self.published == 0 {
             FIRST_PUBLISH_ROWS
@@ -1546,7 +1635,7 @@ impl<'a> Walk<'a> {
 }
 
 /// The commit the upstream of local branch `branch` points at, as push and pull read the
-/// upstream (validated, design constraint 3: [`validated`](crate::read::upstream::validated)):
+/// upstream (validated as [`validated`](crate::read::upstream::validated) does):
 /// `refs/heads/NAME` for an upstream in this repository (`branch.<name>.remote` is `.`),
 /// otherwise the remote branch's remote-tracking reference ([`tracking_ref`]). `None` when
 /// no valid upstream is configured (a short or repeated `merge` value, a remote not
@@ -1572,8 +1661,11 @@ pub(super) fn upstream_of(
 
 /// Why a commit could not be reached.
 enum Reach {
+    /// The object is not in the repository.
     Missing,
+    /// The object is there and is not a commit.
     NotACommit,
+    /// Reading or parsing the object failed.
     Failed(CoreError),
 }
 
@@ -1581,9 +1673,11 @@ enum Reach {
 struct Header {
     /// Committer time.
     committed: i64,
+    /// The author, as a number into the people met.
     author: u32,
     /// Author time.
     time: i64,
+    /// Whether the commit object names more than one parent.
     is_merge: bool,
 }
 
@@ -1591,11 +1685,17 @@ struct Header {
 /// keeps, plus what ordering needs until it is done.
 #[derive(Default)]
 struct Reached {
+    /// Each commit's id; becomes the store's column.
     oids: Column<ObjectId>,
+    /// Each commit's author time; becomes the store's column.
     times: Column<i64>,
+    /// Each commit's author number; becomes the store's column.
     authors: Column<u32>,
+    /// Each commit's raw message (empty for one `Mine` hides); becomes the store's column.
     messages: Packed<u8>,
+    /// Each commit's committer time as read, for the order only.
     committed: Column<i64>,
+    /// Whether each commit is a merge, for placing the rows (the log keeps it).
     merges: Column<bool>,
 }
 
@@ -1672,6 +1772,7 @@ fn lay_out_exact(
     Some((log, order, Ok(())))
 }
 
+/// The error a walk ends with when the lanes run out.
 fn too_many_lanes(_: TooManyLanes) -> CoreError {
     CoreError::new(
         ErrorKind::Internal,
@@ -1679,6 +1780,7 @@ fn too_many_lanes(_: TooManyLanes) -> CoreError {
     )
 }
 
+/// The error for a commit whose parent `parent` is an object that is not a commit.
 fn not_a_commit(child: ObjectId, parent: ObjectId) -> CoreError {
     CoreError::new(
         ErrorKind::Io,
@@ -1686,6 +1788,7 @@ fn not_a_commit(child: ObjectId, parent: ObjectId) -> CoreError {
     )
 }
 
+/// The error for commit `id` missing from the repository.
 fn missing(id: ObjectId) -> CoreError {
     CoreError::new(
         ErrorKind::Io,

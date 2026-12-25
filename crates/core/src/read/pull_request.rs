@@ -70,6 +70,7 @@ pub struct PrPrepare {
     /// The branch a push of `branch` goes to on `remote`: its upstream there, else the
     /// same name.
     pub remote_branch: String,
+    /// How `branch` stands against the repository's copy of `remote_branch`.
     pub standing: Standing,
     /// `remote`'s branches as the repository has them, short names (without
     /// `REMOTE/`), without `remote_branch` and the remote's `HEAD` pointer, sorted by name.
@@ -86,6 +87,7 @@ pub struct PrPrepare {
 pub struct PrContext {
     /// The owner and repository on GitHub, from `remote`'s address.
     pub repo: GithubRepo,
+    /// What the dialog is sent.
     pub prepare: PrPrepare,
 }
 
@@ -114,7 +116,7 @@ pub fn pr_context(repo: &Repo) -> Result<std::result::Result<PrContext, NoPull>>
     context_of(&repo.gix_for_read()?)
 }
 
-/// The repository pull requests belong to (design, Part 1): the home remote of the
+/// The repository pull requests belong to: the home remote of the
 /// current branch ([`home_remote`](super::upstream::home_remote): its upstream's remote,
 /// else the active remote), when that remote's address is a GitHub repository's.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -297,7 +299,10 @@ fn tracked(gix: &gix::Repository, tracking: &str) -> Option<ObjectId> {
 /// repository, where the remote's fetch refspec keeps it ([`tracking_ref`], as delete and
 /// set-upstream find it), each folder listed once, on the first name asked about there.
 struct Targets<'a> {
+    /// The repository whose references are listed.
     gix: &'a gix::Repository,
+    /// The remote whose branches are asked about, by name: only used to find where its
+    /// fetch refspec keeps them.
     remote: String,
     /// By folder (the full name of this repository's copy of a branch, up to its last
     /// `/`): the full names in it that are not symbolic references, as Git lists them.
@@ -305,6 +310,7 @@ struct Targets<'a> {
 }
 
 impl<'a> Targets<'a> {
+    /// Nothing listed yet: each folder is listed on the first name asked about in it.
     fn new(gix: &'a gix::Repository, remote: &str) -> Self {
         Targets {
             gix,

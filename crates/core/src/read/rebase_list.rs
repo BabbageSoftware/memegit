@@ -180,9 +180,13 @@ fn first_line(message: &gix::bstr::BStr) -> String {
 /// commits, newest first.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Look {
+    /// The short name of the branch HEAD is on.
     pub branch: String,
+    /// HEAD's commit.
     pub tip: ObjectId,
+    /// The commit the range stops at (not in it); `None` when the range reaches a root.
     pub base: Option<ObjectId>,
+    /// The commits in the range, newest first.
     pub ids: Vec<ObjectId>,
 }
 

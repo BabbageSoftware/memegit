@@ -35,16 +35,23 @@ const CHUNK_BYTES: usize = 64;
 
 /// A deleted file that reappears, possibly edited, at `to`.
 pub(crate) struct Rename {
+    /// The deleted path, as the tree stores it: repository bytes, not decoded.
     pub from: BString,
+    /// The deleted file's blob.
     pub from_id: ObjectId,
+    /// The deleted file's mode.
     pub from_mode: EntryMode,
+    /// The added path, as the tree stores it.
     pub to: BString,
 }
 
 /// One side of a possible rename.
 struct Candidate<'a> {
+    /// Its path in the tree diff.
     path: &'a BString,
+    /// Its blob.
     id: ObjectId,
+    /// Its mode: a file is paired only with a file, a link only with a link.
     mode: EntryMode,
 }
 
@@ -162,6 +169,7 @@ fn class(mode: EntryMode) -> EntryKind {
     }
 }
 
+/// `len` flags, set for each index in `used`.
 fn mark(len: usize, used: impl Iterator<Item = usize>) -> Vec<bool> {
     let mut marks = vec![false; len];
     for i in used {

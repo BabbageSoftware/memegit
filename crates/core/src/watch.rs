@@ -53,17 +53,28 @@ pub const MAX_WAIT: Duration = Duration::from_millis(500);
 /// Watches one repository until dropped. Dropping it stops the file system stream and
 /// the thread that reports changes.
 pub struct Watcher {
+    /// The file system stream; dropped first on drop, before `Stop` is sent, so the stream
+    /// ends before the thread.
     events: Option<notify::RecommendedWatcher>,
+    /// Sends `Stop` to the reporting thread on drop.
     stop: mpsc::Sender<Message>,
+    /// The reporting thread, joined on drop unless the drop runs on that thread itself
+    /// (from a callback).
     thread: Option<JoinHandle<()>>,
 }
 
+/// What the reporting thread receives: one message per file system event (access events
+/// are dropped first), so the thread does all classifying and the stream's callback only
+/// forwards.
 enum Message {
     /// Paths that changed; `rescan` when the system lost track and everything may have.
     Changed {
+        /// The event's paths, absolute; empty when the stream reported a failure.
         paths: Vec<PathBuf>,
+        /// Every scope is reported, whatever `paths` holds.
         rescan: bool,
     },
+    /// The watcher or feed was dropped: the thread returns without a last callback.
     Stop,
 }
 
@@ -154,7 +165,9 @@ pub fn feed(repo: &Repo, on_change: impl Fn(Vec<ChangeScope>) + Send + 'static) 
 /// Tests and benches: see [`feed`]. Dropping it stops the thread.
 #[cfg(any(test, feature = "test-support"))]
 pub struct Feed {
+    /// Where `Feed::send` puts its events, as the file system stream would.
     tx: mpsc::Sender<Message>,
+    /// The reporting thread, joined on drop.
     thread: Option<JoinHandle<()>>,
 }
 
@@ -218,7 +231,7 @@ fn report(
     let mut nested = nested_worktrees(gix.as_ref(), repo);
     let mut pending: Vec<ChangeScope> = Vec::new();
     // `pending` holds `Worktree`: the burst's callback no longer depends on whether
-    // another working-tree path is ignored, so that is not looked up (CORE-1).
+    // another working-tree path is ignored, so that is not looked up.
     let mut worktree_pending = false;
     // When the current burst started and when its last event arrived.
     let mut burst: Option<(Instant, Instant)> = None;
@@ -417,10 +430,14 @@ struct Ignores<'repo> {
     /// Ignore rules as of the last [`Ignores::forget`]; `None` until first needed, or
     /// when they could not be read (then nothing counts as ignored).
     stack: Option<gix::AttributeStack<'repo>>,
+    /// Each folder looked up (relative to the working tree) and whether it is ignored;
+    /// files are never kept here. Cleared by `Ignores::forget`, and grows with the folders
+    /// events name until then.
     folders: HashMap<PathBuf, bool>,
 }
 
 impl<'repo> Ignores<'repo> {
+    /// Nothing read yet: the rules are read on the first lookup.
     fn new(gix: Option<&'repo gix::Repository>) -> Self {
         Self {
             gix,
@@ -435,6 +452,10 @@ impl<'repo> Ignores<'repo> {
         self.folders.clear();
     }
 
+    /// Whether `path` (absolute) or one of its folders matches the ignore rules. Folders
+    /// are looked up from the top and remembered, so a burst inside one ignored folder
+    /// costs one map lookup per event after the first; the file itself is not remembered.
+    /// False for a path outside `workdir`.
     fn is_ignored(&mut self, workdir: &Path, path: &Path) -> bool {
         let Ok(rel) = path.strip_prefix(workdir) else {
             return false;
@@ -463,6 +484,8 @@ impl<'repo> Ignores<'repo> {
         false
     }
 
+    /// One match of `rel` against the ignore rules, reading the rules first when they are
+    /// not held. The only place a match is made, and counted for tests.
     fn excluded(&mut self, rel: &Path, is_dir: bool) -> bool {
         #[cfg(any(test, feature = "test-support"))]
         EXCLUDED.with(|n| n.set(n.get() + 1));
@@ -493,10 +516,13 @@ impl<'repo> Ignores<'repo> {
 struct Tracked<'repo> {
     /// `None` when the repository could not be opened: then nothing counts as tracked.
     gix: Option<&'repo gix::Repository>,
+    /// The index as read on the first question since the last `Tracked::forget`; `None`
+    /// before that, or when it could not be read (then nothing counts as tracked).
     index: Option<gix::worktree::Index>,
 }
 
 impl<'repo> Tracked<'repo> {
+    /// Nothing read yet: the index is read on the first question.
     fn new(gix: Option<&'repo gix::Repository>) -> Self {
         Self { gix, index: None }
     }
@@ -506,6 +532,9 @@ impl<'repo> Tracked<'repo> {
         self.index = None;
     }
 
+    /// Whether the index holds `path` (absolute) as a file, or holds a file inside it as a
+    /// folder. False for a path outside `workdir`, the working tree itself, or a path that
+    /// is not UTF-8.
     fn holds(&mut self, workdir: &Path, path: &Path) -> bool {
         let Ok(rel) = path.strip_prefix(workdir) else {
             return false;
@@ -527,6 +556,7 @@ impl<'repo> Tracked<'repo> {
     }
 }
 
+/// An `Io` error saying `path` could not be watched, with the reason as its detail.
 fn watch_error(path: &Path, e: impl std::fmt::Display) -> CoreError {
     CoreError {
         kind: ErrorKind::Io,

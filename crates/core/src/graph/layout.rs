@@ -31,7 +31,9 @@ const BLOCK: usize = 4096;
 
 /// An append-only column of values in blocks of [`BLOCK`].
 pub(super) struct Column<T> {
+    /// Full blocks, then the last one; each allocated at `BLOCK` values and never grown.
     blocks: Vec<Vec<T>>,
+    /// Values pushed.
     len: usize,
 }
 
@@ -45,10 +47,12 @@ impl<T> Default for Column<T> {
 }
 
 impl<T> Column<T> {
+    /// Values pushed.
     pub fn len(&self) -> usize {
         self.len
     }
 
+    /// Appends `value`, opening a new block when the last is full: no value is ever moved.
     pub fn push(&mut self, value: T) {
         if self.len.is_multiple_of(BLOCK) {
             self.blocks.push(Vec::with_capacity(BLOCK));
@@ -59,6 +63,7 @@ impl<T> Column<T> {
         }
     }
 
+    /// Heap bytes held, counting every block at its full size.
     pub fn heap_bytes(&self) -> usize {
         self.blocks.len() * (BLOCK * size_of::<T>() + size_of::<Vec<T>>())
     }
@@ -74,6 +79,7 @@ impl<T> Index<usize> for Column<T> {
 /// An append-only list of variable-length runs, one per row, kept per block of
 /// [`BLOCK`] rows; a block's buffer is trimmed to size when the block is full.
 pub(super) struct Packed<T> {
+    /// Per block of `BLOCK` rows: every row's run, one after another.
     blocks: Vec<Vec<T>>,
     /// Where each row's run ends in its block.
     ends: Column<u32>,
@@ -89,10 +95,12 @@ impl<T> Default for Packed<T> {
 }
 
 impl<T: Copy> Packed<T> {
+    /// Rows pushed.
     pub fn len(&self) -> usize {
         self.ends.len()
     }
 
+    /// Appends one row's `run`; the full block before a new one is trimmed to size first.
     pub fn push(&mut self, run: &[T]) {
         let row = self.ends.len();
         if row.is_multiple_of(BLOCK) {
@@ -107,6 +115,7 @@ impl<T: Copy> Packed<T> {
         }
     }
 
+    /// Row `row`'s run. `row` must be below `len`.
     pub fn get(&self, row: usize) -> &[T] {
         let block = &self.blocks[row / BLOCK];
         let start = match row % BLOCK {
@@ -116,12 +125,14 @@ impl<T: Copy> Packed<T> {
         &block[start..self.ends[row] as usize]
     }
 
+    /// Trims the last block to size, once nothing more will be pushed.
     pub fn shrink_to_fit(&mut self) {
         if let Some(last) = self.blocks.last_mut() {
             last.shrink_to_fit();
         }
     }
 
+    /// Heap bytes held, by the blocks' capacity.
     pub fn heap_bytes(&self) -> usize {
         self.blocks
             .iter()
@@ -149,9 +160,12 @@ const NEW: u16 = 2;
 #[derive(Debug)]
 pub(super) struct TooManyLanes;
 
+/// What every row keeps whatever its parents: four bytes.
 #[derive(Clone, Copy)]
 struct RowRecord {
+    /// The lane the commit's dot sits in.
     lane: u16,
+    /// Its line's colour number.
     color: u16,
 }
 
@@ -159,7 +173,9 @@ struct RowRecord {
 /// `[n, ended lanes × n, parents | MERGE, (CONTINUE | JOIN k | NEW k c) × parents]`.
 #[derive(Default)]
 pub(super) struct Log {
+    /// Per row: its lane and colour.
     rows: Column<RowRecord>,
+    /// Per row: its words, as above.
     ops: Packed<u16>,
     /// Checkpoint `i`: the lane colours (or `FREE`) at the top of row `i * CHECKPOINT`.
     checkpoints: Packed<u16>,
@@ -167,27 +183,41 @@ pub(super) struct Log {
 
 /// One row's lane, colour and lines, as [`Log::layout`] rebuilds them.
 pub(super) struct Placed {
+    /// The lane the commit's dot sits in.
     pub lane: u16,
+    /// Its line's colour number.
     pub color: u16,
+    /// Whether the commit has more than one parent.
     pub is_merge: bool,
+    /// The lines toward the next row, as `GraphRow::edges` orders them.
     pub edges: Vec<Edge>,
 }
 
+/// How one parent's line leaves a row, decoded from its words.
 enum Out {
+    /// In the commit's own lane, in its colour.
     Continue,
+    /// Into this lane, which already waits for the parent.
     Join(u16),
+    /// Into this lane (the first number), a new line of this colour (the second).
     New(u16, u16),
 }
 
 /// One row's words, split.
 struct Ops<'a> {
+    /// Lanes that waited for this commit and end at it.
     ended: &'a [u16],
+    /// Whether the commit has more than one parent.
     is_merge: bool,
+    /// How many parents have a line from this row (in `Mine`, the hidden first parent has
+    /// none).
     parents: usize,
+    /// The parents' words, `CONTINUE`, `JOIN k` or `NEW k c` each.
     outs: &'a [u16],
 }
 
 impl Ops<'_> {
+    /// Each parent's line, in parent order; stops early at a malformed word.
     fn outs(&self) -> impl Iterator<Item = Out> + '_ {
         let mut words = self.outs;
         (0..self.parents).map_while(move |_| {
@@ -222,6 +252,7 @@ impl Log {
         *chunk = Log::default();
     }
 
+    /// Trims the last blocks to size once the walk has ended.
     pub fn shrink_to_fit(&mut self) {
         self.ops.shrink_to_fit();
         self.checkpoints.shrink_to_fit();
@@ -242,6 +273,7 @@ impl Log {
         self.ops_of(row).is_merge
     }
 
+    /// Row `row`'s words, split into their parts. Reads only that row.
     fn ops_of(&self, row: usize) -> Ops<'_> {
         let words = self.ops.get(row);
         let ended = usize::from(words[0]);
@@ -338,11 +370,16 @@ impl Log {
 pub(super) struct Lanes {
     /// Per lane: the commit (walk node number) it waits for, and its line's colour.
     slots: Vec<Option<(u32, u16)>>,
+    /// The colour the next new line takes; colours count up, wrapping past `u16::MAX`.
     next_color: u16,
+    /// Rows placed so far: a checkpoint is written every `CHECKPOINT` of them.
     placed: usize,
     /// Lanes `0..reserved` are kept for priority lines.
     reserved: usize,
+    /// Scratch: the lanes ending at the row being placed, reused for every row.
     ended: Vec<u16>,
+    /// Scratch: a checkpoint's or a row's words before they go to the log, reused for every
+    /// row.
     words: Vec<u16>,
     /// Lanes allowed, lowered by tests to reach the limit with a small history.
     #[cfg(test)]
@@ -476,6 +513,7 @@ impl Lanes {
         Ok(self.slots.len() - 1)
     }
 
+    /// The next colour number, for a line that starts.
     fn new_color(&mut self) -> u16 {
         let color = self.next_color;
         self.next_color = self.next_color.wrapping_add(1);

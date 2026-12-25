@@ -11,9 +11,12 @@ use crate::{CoreError, ErrorKind, Result};
 /// [`Repo::gix_for_read`] hands out a `gix::Repository` of its own for one read.
 #[derive(Clone)]
 pub struct Repo {
+    /// Shared by every clone; nothing in it changes after the repository is opened.
     inner: Arc<Inner>,
 }
 
+/// What opening the repository settled once. The paths are canonical, so `resolve_inside`
+/// can compare a canonicalized path against them as a prefix.
 struct Inner {
     /// The repository as discovered, kept only for the options it was opened with, so that
     /// [`Repo::gix_for_read`] opens it again the same way. Never used to read objects: its
@@ -39,8 +42,9 @@ pub enum HeadState {
     Unborn(String),
 }
 
-/// Environment for a `git` child that must never wait on a person. The askpass
-/// variables join these once the askpass helper exists.
+/// Environment for a `git` child that must never wait on a person: no terminal prompt, no
+/// editor, Git's messages in English. Used where a child is started outside the write
+/// runner, which sets these itself along with its askpass variables.
 pub(crate) const NO_PROMPT_ENV: [(&str, &str); 6] = [
     ("GIT_TERMINAL_PROMPT", "0"),
     ("SSH_ASKPASS_REQUIRE", "force"),
@@ -317,10 +321,12 @@ fn is_dot_git(name: &std::ffi::OsStr) -> bool {
     name.eq_ignore_ascii_case(".git")
 }
 
+/// `path` with every symlink resolved; `Io` naming the path when it cannot be.
 fn canonical(path: &Path) -> Result<PathBuf> {
     path.canonicalize().map_err(|e| io_error(path, e))
 }
 
+/// An `Io` error that names `path`, with the system's reason as its detail.
 fn io_error(path: &Path, e: std::io::Error) -> CoreError {
     CoreError {
         kind: ErrorKind::Io,
