@@ -768,11 +768,21 @@ fn put_index_back_checked(
     // Late: the entries as the step left them; for the put-back that failed, also as the
     // saved staging area it puts back.
     let (b, a, p) = (before.clone(), after.clone(), passed.clone());
+    let reset = ResetRan::of(ctx);
     let late: LateCheck = Arc::new(move |repo: &Repo, ran: bool| {
         let now = index_now(repo).map_err(Refusal::Failed)?;
         let left = read_copy(repo, a.as_deref())?;
         let matches = same_entries(now.as_deref(), left.as_deref())
-            || (ran && same_entries(now.as_deref(), read_copy(repo, b.as_deref())?.as_deref()));
+            || (ran && same_entries(now.as_deref(), read_copy(repo, b.as_deref())?.as_deref()))
+            || match &reset {
+                Some(reset) => match reset.ran(repo)? {
+                    Some(commit) => {
+                        same_entries(now.as_deref(), tree_index(repo, commit)?.as_deref())
+                    }
+                    None => false,
+                },
+                None => false,
+            };
         if !matches {
             return Err(Refusal::Moved(STAGING_CHANGED.into()));
         }
@@ -796,6 +806,28 @@ fn put_index_back_checked(
             check: late,
         }),
     })
+}
+
+/// The index `commit`'s tree makes (as `reset --keep` to it leaves the entries); none
+/// for no commit.
+fn tree_index(
+    repo: &Repo,
+    commit: Option<ObjectId>,
+) -> std::result::Result<Option<gix::index::File>, Refusal> {
+    let Some(commit) = commit else {
+        return Ok(None);
+    };
+    let unreadable =
+        |e: &dyn std::fmt::Display| Refusal::Failed(io_error("Could not read a commit.".into(), e));
+    let gix = repo.gix_for_read().map_err(Refusal::Failed)?;
+    let tree = gix
+        .find_commit(commit)
+        .map_err(|e| unreadable(&e))?
+        .tree_id()
+        .map_err(|e| unreadable(&e))?;
+    gix.index_from_tree(&tree)
+        .map(Some)
+        .map_err(|e| unreadable(&e))
 }
 
 /// The objects the saved index (at `before`) names beyond `against` still exist.
@@ -1007,13 +1039,16 @@ fn compare(repo: &Repo, expected: &[(String, Expected)]) -> std::result::Result<
         expected
             .iter()
             .map(|(path, want)| (path, std::slice::from_ref(want))),
+        &|_, _| Ok(false),
     )
 }
 
-/// [`compare`], each path passing when it is as any one of its expected states.
+/// [`compare`], each path passing when it is as any one of its expected states, or when
+/// `also` accepts what is there now.
 fn compare_any<'a>(
     repo: &Repo,
     expected: impl IntoIterator<Item = (&'a String, &'a [Expected])>,
+    also: &dyn Fn(&str, &Now) -> std::result::Result<bool, Refusal>,
 ) -> std::result::Result<(), Refusal> {
     let hash = repo.gix_for_read().map_err(Refusal::Failed)?.object_hash();
     let (mut in_way, mut changed) = (Vec::new(), Vec::new());
@@ -1028,7 +1063,7 @@ fn compare_any<'a>(
             block(link);
             continue;
         }
-        if wants.iter().any(|want| Some(recorded(&now)) == *want) {
+        if wants.iter().any(|want| Some(recorded(&now)) == *want) || also(path, &now)? {
             continue;
         }
         match now {
@@ -1082,13 +1117,83 @@ pub(crate) fn paths_late(ctx: &PlanCtx<'_>, paths: &[String]) -> Late {
         .zip(put_back(ctx, paths))
         .map(|((path, left), back)| (path, [left, back]))
         .collect();
+    let reset = ResetRan::of(ctx);
     let check: LateCheck = Arc::new(move |repo: &Repo, ran: bool| {
         let wants = if ran { 2 } else { 1 };
-        compare_any(repo, either.iter().map(|(path, w)| (path, &w[..wants])))
+        let commit = match &reset {
+            Some(reset) => reset.ran(repo)?,
+            None => None,
+        };
+        compare_any(
+            repo,
+            either.iter().map(|(path, w)| (path, &w[..wants])),
+            &|path, now| match commit {
+                Some(commit) => as_reset_left(repo, commit, path, now),
+                None => Ok(false),
+            },
+        )
     });
     Late {
         reads: Reads::Files,
         check,
+    }
+}
+
+/// In a hard-reset undo, the commit its own `reset --keep` went back to: while HEAD is
+/// where it was before the step, that reset ran, and what it left (each path as that
+/// commit has it, the index as its tree) is a third state a stuck finish accepts besides
+/// the after-record and the saved before-state. Never the state as it is now.
+#[derive(Clone)]
+struct ResetRan {
+    head: HeadRecord,
+    commit: Option<ObjectId>,
+}
+
+impl ResetRan {
+    fn of(ctx: &PlanCtx<'_>) -> Option<ResetRan> {
+        if ctx.spec.kind != StepKind::ResetHard {
+            return None;
+        }
+        let commit = match &ctx.before.head {
+            HeadRecord::Branch { id, .. } | HeadRecord::Detached(id) => Some(*id),
+            HeadRecord::Unborn(_) => None,
+        };
+        Some(ResetRan {
+            head: ctx.before.head.clone(),
+            commit,
+        })
+    }
+
+    /// `Some(commit)` (`Some(None)`: unborn, no tree) when HEAD is where it was before
+    /// the step, so the undo's reset ran.
+    fn ran(&self, repo: &Repo) -> std::result::Result<Option<Option<ObjectId>>, Refusal> {
+        let now = HeadRecord::read(repo).map_err(Refusal::Failed)?;
+        Ok((now == self.head).then_some(self.commit))
+    }
+}
+
+/// Whether `now` at `path` is as `commit`'s tree has it (absent where it has nothing), a
+/// file compared as Git would store it.
+fn as_reset_left(
+    repo: &Repo,
+    commit: Option<ObjectId>,
+    path: &str,
+    now: &Now,
+) -> std::result::Result<bool, Refusal> {
+    let gix = repo.gix_for_read().map_err(Refusal::Failed)?;
+    let entry = match commit {
+        Some(commit) => blob_at(&gix, commit, path)?,
+        None => None,
+    };
+    match (now, entry) {
+        (Now::State(PathState::Absent), None) => Ok(true),
+        (Now::State(PathState::Present { kind, id }), Some((mode, blob))) => {
+            Ok(same_kind(*kind, mode)
+                && (*id == blob
+                    || (*kind != SavedKind::Link
+                        && converted_is_one_of(repo, &gix, path, &[blob])?)))
+        }
+        _ => Ok(false),
     }
 }
 
@@ -1171,33 +1276,34 @@ pub(crate) fn write_content_back(
         false => copy_of(&ctx.after.files.index)?,
     };
     let Late { check: either, .. } = paths_late(ctx, &paths);
-    // Never ran: as the planner checks. Failed: each path as left or as written back; a
-    // folder still there holds only what the after index tracks.
-    let kept = ids.clone();
+    // Late, never ran: as left, or as the undo's own reset left it; failed: also as
+    // written back. A folder still there holds only what the after index tracks.
+    let folders = Arc::new(folders);
+    let (kept, held, index) = (ids.clone(), folders.clone(), after_index.clone());
     let late: LateCheck = Arc::new(move |repo: &Repo, ran: bool| {
         blobs_exist(repo, &kept)?;
-        let folders: Vec<String> = match ran {
-            false => {
-                as_left(repo)?;
-                folders.clone()
-            }
-            true => {
-                either(repo, true)?;
-                folders
-                    .iter()
-                    .filter(|folder| repo.workdir().join(folder).is_dir())
-                    .cloned()
-                    .collect()
-            }
-        };
+        either(repo, ran)?;
+        let still: Vec<String> = held
+            .iter()
+            .filter(|folder| repo.workdir().join(folder).is_dir())
+            .cloned()
+            .collect();
+        if still.is_empty() {
+            return Ok(());
+        }
+        let tracked = read_copy(repo, index.as_deref())?;
+        folders_hold_only_tracked(repo, &still, tracked.as_deref())
+    });
+    let kept = ids.clone();
+    let check: Check = Box::new(move |repo: &Repo| {
+        blobs_exist(repo, &kept)?;
+        as_left(repo)?;
         if folders.is_empty() {
             return Ok(());
         }
         let tracked = read_copy(repo, after_index.as_deref())?;
         folders_hold_only_tracked(repo, &folders, tracked.as_deref())
     });
-    let planned = late.clone();
-    let check: Check = Box::new(move |repo: &Repo| planned(repo, false));
     let guard: Guard = Arc::new(move |repo: &Repo| {
         let inner = emptied_or_as_now(repo, &paths)?;
         let ids = ids.clone();
@@ -2470,6 +2576,8 @@ mod tests {
 
     /// The planned actions of step `number`'s undo.
     fn planned(writer: &RepoWriter, number: u32) -> Planned {
+        let kind = writer.steps.timeline().get(number).unwrap().kind;
+        let plan = crate::steps::engine::planner(kind).expect("a planner");
         let Ok(planned) = with_ctx(writer, number, plan) else {
             panic!("the undo plans");
         };
@@ -2595,6 +2703,78 @@ mod tests {
             writer.steps.timeline().get(1).unwrap().undo,
             crate::steps::UndoState::Undone
         );
+    }
+
+    /// Step 1 is a hard reset from `B` (a.txt `a-B`, d.txt `d-B`) to `T` (`a-T`, `d-T`),
+    /// with `a.txt` changed to `mine` and staged and `d.txt` deleted, so the reset created
+    /// d.txt. Its undo's own `reset --keep` back to `B` has run, and it stopped at the
+    /// next action with no guard able to capture. Returns `B`.
+    async fn hard_reset_stuck_after_its_reset(dir: &Path, writer: &RepoWriter) -> String {
+        write(dir, "a.txt", b"a-B\n");
+        write(dir, "d.txt", b"d-B\n");
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "B"]);
+        write(dir, "a.txt", b"a-T\n");
+        write(dir, "d.txt", b"d-T\n");
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "T"]);
+        let target = git(dir, &["rev-parse", "HEAD"]);
+        git(dir, &["reset", "-q", "--hard", "HEAD~1"]);
+        let back = git(dir, &["rev-parse", "HEAD"]);
+        write(dir, "a.txt", b"mine\n");
+        git(dir, &["add", "a.txt"]);
+        std::fs::remove_file(dir.join("d.txt")).unwrap();
+        writer.reset(&target, ResetMode::Hard).await.unwrap();
+
+        let planned = planned(writer, 1);
+        let shown: Vec<String> = planned.actions.iter().map(Action::shown).collect();
+        assert!(
+            shown[0].starts_with("git reset --quiet --keep"),
+            "{shown:?}"
+        );
+        assert!(
+            shown
+                .iter()
+                .any(|a| a.contains("removes 1 file the step created")),
+            "{shown:?}"
+        );
+        git(dir, &["reset", "-q", "--keep", &back]);
+        let rest = planned.actions.into_iter().skip(1).collect();
+        stopped(writer, 1, planned.lines, rest, true);
+        back
+    }
+
+    /// N1: a stuck hard-reset finish accepts what the undo's own `reset --keep` left (a
+    /// dirty file that differs between the commits, a file the reset created), and
+    /// finishes.
+    #[tokio::test]
+    async fn a_stuck_hard_reset_finish_accepts_what_its_own_reset_left() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, writer) = repo_and_writer(&root);
+        hard_reset_stuck_after_its_reset(&dir, &writer).await;
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"a-B\n");
+        assert_eq!(std::fs::read(dir.join("d.txt")).unwrap(), b"d-B\n");
+
+        let plan = writer.undo_plan().await.unwrap();
+        assert_eq!(plan.refusal, None);
+        writer.undo_run(1).await.unwrap();
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"mine\n");
+        assert!(!dir.join("d.txt").exists());
+        assert_eq!(git(&dir, &["diff", "--cached", "--name-only"]), "a.txt");
+    }
+
+    /// N1: a real edit after the stop is still refused, and nothing changes.
+    #[tokio::test]
+    async fn a_stuck_hard_reset_finish_refuses_an_edit_made_after_the_stop() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, writer) = repo_and_writer(&root);
+        hard_reset_stuck_after_its_reset(&dir, &writer).await;
+        write(&dir, "a.txt", b"edited\n");
+        let index = std::fs::read(dir.join(".git/index")).unwrap();
+
+        finish_refuses(&writer, "These files changed after this step: a.txt.").await;
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"edited\n");
+        assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
     }
 
     /// I1: a `git add` between a later put-back's check and its lock stops the undo
