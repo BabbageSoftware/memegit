@@ -44,6 +44,11 @@ export const commands = {
 	/** One commit's message, people, parents and changed files. `oid` is a full 40-character id. */
 	commitDetails: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<CommitDetails_Serialize>("commit_details", { id, oid }, options),
 	/**
+	 * The commit HEAD is at in repository `id`, as 40 hexadecimal digits; `None` when its
+	 * branch has no commits yet. One look at HEAD, on a blocking thread.
+	 */
+	headOid: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("head_oid", { id }, options),
+	/**
 	 * The commits an interactive rebase from `from` would rewrite, for its dialog; read on
 	 * demand, in-process, without the write turn.
 	 */

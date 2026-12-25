@@ -11,6 +11,20 @@ use serde::Serialize;
 use super::{lossy, read_error, renames};
 use crate::{CoreError, ErrorKind, Repo, Result};
 
+/// The commit HEAD is at, as 40 hexadecimal digits; `None` when its branch has no commits
+/// yet (HEAD names a branch that does not exist). One look at HEAD: it lists nothing and
+/// starts no Git process.
+pub fn head_oid(repo: &Repo) -> Result<Option<String>> {
+    let gix = repo.gix_for_read()?;
+    let mut head = gix
+        .head()
+        .map_err(|e| read_error("Could not read HEAD.", e))?;
+    let id = head
+        .try_peel_to_id_in_place()
+        .map_err(|e| read_error("Could not read the commit HEAD is at.", e))?;
+    Ok(id.map(|id| id.to_string()))
+}
+
 /// The author or committer of a commit.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
 pub struct Person {

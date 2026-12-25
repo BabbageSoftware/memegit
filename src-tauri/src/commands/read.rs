@@ -165,6 +165,14 @@ pub async fn commit_details(
     blocking(repo, move |repo| commits::details(&repo, &oid)).await
 }
 
+/// The commit HEAD is at in repository `id`, as 40 hexadecimal digits; `None` when its
+/// branch has no commits yet. One look at HEAD, on a blocking thread.
+#[tauri::command]
+pub async fn head_oid(state: State<'_, AppState>, id: RepoId) -> Result<Option<String>, CoreError> {
+    let repo = state.repo(id)?;
+    blocking(repo, |repo| commits::head_oid(&repo)).await
+}
+
 /// Graph rows `start..end`, clamped to the rows known, with the generation they belong to.
 #[tauri::command]
 pub async fn graph_rows(
