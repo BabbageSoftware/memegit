@@ -653,3 +653,36 @@ describe("relativeTime", () => {
     expect(built).toBe(0);
   });
 });
+
+test("a row's summary, author and label names are drawn with hidden characters and line breaks as code points", () => {
+  const texts: string[] = [];
+  const r: GraphRow = { ...row([local("ma\u202Ein\u200B"), tag("v\n1")]), summary: "Fi\u202Ex\u200B\nit", author: "A\u202Ena\n" };
+  drawGraph({
+    ctx: recordingCtx(texts, Infinity),
+    width: 1200,
+    height: ROW_HEIGHT,
+    dpr: 1,
+    scrollTop: 0,
+    rowCount: 1,
+    row: () => r,
+    selectedOid: null,
+    run: null,
+    theme: { bg: "", fg: "", muted: "", accent: "", selection: "", lanes: [""], font: "13px x" },
+    lanes: 1,
+    now: 0,
+    text: new TextFitter(),
+    ghost: null,
+    refsWidth: 400,
+    current: null,
+    target: null,
+  });
+  expect(texts).toEqual(expect.arrayContaining(["ma[U+202E]in[U+200B]", "v[U+000A]1", "Fi[U+202E]x[U+200B][U+000A]it", "A[U+202E]na[U+000A]"]));
+  expect(texts.join("")).not.toMatch(/[\u202E\u200B\n]/);
+  // The labels as the row holds them stay as the core listed them.
+  expect(r.refs[0].name).toBe("ma\u202Ein\u200B");
+});
+
+test("the current branch's ticked pill shows its name's hidden characters as code points; the name kept for comparing stays as listed", () => {
+  const current = currentBranch("ma\u202Ein\n");
+  expect(current).toEqual({ name: "ma\u202Ein\n", text: "✓ ma[U+202E]in[U+000A]" });
+});

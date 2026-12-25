@@ -2881,6 +2881,20 @@ describe("hovering the branch column", () => {
     expect(pills().map((p) => p.textContent)).toEqual([`Worktree at /r/${LONG}, on feature`, "dev"]);
   });
 
+  test("a label's name in the card shows hidden characters and line breaks as code points", async () => {
+    const name = `${LONG}\u202E\u200B\n`;
+    core.rowAt = (i) => (i === 3 ? { ...row(3), refs: [{ name, kind: "Local" }] } : row(i));
+    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} onRefMenu={onRefMenu} refs={() => refsOf("main")} refsWidth={160} />);
+    await frame();
+    await frame();
+    await frame();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    move(40, at(3));
+    await wait(120);
+    expect(pills().map((p) => p.textContent)).toEqual([`${LONG}[U+202E][U+200B][U+000A]`]);
+    expect(pills()[0].dataset.name).toBe(`${LONG}[U+202E][U+200B][U+000A]`);
+  });
+
   test("the main worktree's pill in the card says Main worktree at PATH, seen from a linked worktree's tab", async () => {
     const main = { path: `/r/${LONG}`, name: LONG, branch: "main", head: row(3).oid, is_main: true, is_current: false, locked: false, missing: false };
     core.rowAt = (i) => (i === 3 ? { ...row(3), refs: [{ name: `/r/${LONG}`, kind: "Worktree" }, { name: "dev", kind: "Local" }] } : row(i));
@@ -4212,4 +4226,13 @@ describe("a run of commits", () => {
     expect(onRunMenu).toHaveBeenCalledTimes(2);
     expect(onMenu).not.toHaveBeenCalled();
   });
+});
+
+test("the selected commit's summary is announced with hidden characters and line breaks as code points", async () => {
+  core.rowAt = (i) => (i === 5 ? { ...row(5), summary: "Fi\u202Ex\u200B\nit" } : row(i));
+  render(<GraphCanvas repoId={3} selectedOid={row(5).oid} onSelect={() => {}} />);
+  await frame();
+  await frame();
+  await frame();
+  expect(liveText()).toBe("Fi[U+202E]x[U+200B][U+000A]it");
 });
