@@ -1455,3 +1455,41 @@ async fn a_refused_add_remote_changes_nothing_and_cannot_be_undone() {
     undo_newest(&writer).await.unwrap();
     assert_eq!(repo.git(&["remote"]), "");
 }
+
+/// B155: an earlier upstream that is not text, or that holds a password, is not kept, and
+/// the upstream step says so in the upstream's words, not the remote's.
+#[tokio::test(flavor = "current_thread")]
+async fn an_earlier_upstream_not_kept_is_said_in_the_upstreams_words() {
+    let origin = TestRepo::new_bare();
+    let seed = TestRepo::clone_from(&origin);
+    seed.write("a.txt", b"base\n");
+    seed.commit("base");
+    seed.git(&["push", "-q", "origin", "main"]);
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["branch", "feat", "main"]);
+    let (writer, _) = local.writer();
+
+    local.git(&[
+        "config",
+        "branch.feat.remote",
+        "https://someone:made-up@example.invalid/r.git",
+    ]);
+    local.git(&["config", "branch.feat.merge", "refs/heads/main"]);
+    writer.set_upstream("feat", "origin", "main").await.unwrap();
+    assert_eq!(
+        newest(&writer).undo,
+        UndoState::Cannot(CannotUndo::UpstreamNotKept)
+    );
+
+    local.git(&["config", "--unset-all", "branch.feat.remote"]);
+    local.git(&["config", "--unset-all", "branch.feat.merge"]);
+    let config = local.path().join(".git/config");
+    let mut bytes = std::fs::read(&config).unwrap();
+    bytes.extend_from_slice(b"[branch \"feat\"]\n\tremote = origin\n\tmerge = refs/heads/\xff\n");
+    std::fs::write(&config, bytes).unwrap();
+    writer.unset_upstream("feat").await.unwrap();
+    assert_eq!(
+        newest(&writer).undo,
+        UndoState::Cannot(CannotUndo::UpstreamNotKept)
+    );
+}

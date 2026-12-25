@@ -423,17 +423,15 @@ pub(super) fn upstream_config(
         if var != "remote" && var != "merge" {
             continue;
         }
-        if !setting.text {
-            return Ok(Err(CannotUndo::SettingNotText));
-        }
-        if setting
-            .value
-            .as_deref()
-            .is_some_and(crate::write::remote_address::holds_secret)
+        // Not text, holding a password, or outside the shape rule: the upstream's own
+        // reason in each case, not a remote's.
+        if !setting.text
+            || setting
+                .value
+                .as_deref()
+                .is_some_and(crate::write::remote_address::holds_secret)
+            || !upstream_value_passes(&var, setting.value.as_deref())
         {
-            return Ok(Err(CannotUndo::AddressHeldPassword));
-        }
-        if !upstream_value_passes(&var, setting.value.as_deref()) {
             return Ok(Err(CannotUndo::UpstreamNotKept));
         }
         kept.push((format!("branch.{name}.{var}"), setting.value));
