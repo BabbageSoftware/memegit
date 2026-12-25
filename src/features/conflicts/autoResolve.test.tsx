@@ -263,3 +263,23 @@ test("after a stash's conflicts the core's refusal is not shown; any other failu
   await settle();
   expect(screen.getByText("Could not write a.ts.")).toBeTruthy();
 });
+
+test("a button whose own write runs stays focusable and busy, and a second press sends nothing", async () => {
+  commands.conflictAutoResolved.mockResolvedValue([]);
+  let end!: (v: unknown) => void;
+  commands.conflictAutoResolve.mockReturnValueOnce(new Promise((r) => (end = r)));
+  render(<AutoBanner repoId={REPO} status={status()} op="Merge" />);
+  await settle();
+  const button = screen.getByRole("button", { name: "Resolve automatically" }) as HTMLButtonElement;
+  button.focus();
+  fireEvent.click(button);
+  await settle();
+  expect(button.disabled).toBe(false);
+  expect(button.getAttribute("aria-busy")).toBe("true");
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  expect(document.activeElement).toBe(button);
+  fireEvent.click(button);
+  await settle();
+  expect(commands.conflictAutoResolve).toHaveBeenCalledTimes(1);
+  await act(async () => end({ files: [], resolved: 0 }));
+});

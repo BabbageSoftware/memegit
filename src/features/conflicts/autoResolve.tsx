@@ -158,18 +158,25 @@ function putBack(repoId: RepoId, path: string): void {
   }).then((yes) => void (yes && send(false)));
 }
 
-const BUTTON = "rounded border px-2.5 py-0.5 text-xs font-medium disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent aria-busy:cursor-progress";
+const BUTTON =
+  "rounded border px-2.5 py-0.5 text-xs font-medium disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent aria-busy:cursor-progress aria-busy:opacity-60";
 
-/** A button like the banner's: disabled while another write runs, saying which; `aria-busy` while its own runs. */
+/**
+ * A button like the working changes' row buttons: disabled while another write runs, saying
+ * which; while its own write runs it is busy (`aria-busy`, `aria-disabled`) and stays
+ * focusable, so focus stays where the press left it.
+ */
 function GateButton({ label, running, mine, title, className, onPress }: { label: string; running: string | null; mine: string; title: string; className: string; onPress: () => void }) {
+  const own = running === mine;
   return (
     <button
       type="button"
       className={`${BUTTON} ${className}`}
-      disabled={running !== null}
-      aria-busy={running === mine || undefined}
+      disabled={running !== null && !own}
+      aria-busy={own || undefined}
+      aria-disabled={own || undefined}
       title={running !== null ? `Wait for “${running}” to finish` : title}
-      onClick={onPress}
+      onClick={() => !own && onPress()}
     >
       {label}
     </button>
