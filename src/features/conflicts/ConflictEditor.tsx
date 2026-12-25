@@ -54,7 +54,7 @@ import { gatedWrite } from "../layout/gatedWrite";
 import { runningWrite, useWriteInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
-import { dropDraft, getDraft, hasSavedEdits, setDraft, setLiveEdits, setSavedEdits, stopNumber } from "./drafts";
+import { dropDraft, getDraft, savedEdits, setDraft, setLiveEdits, setSavedEdits, stopNumber } from "./drafts";
 import { conflictLabels } from "./labels";
 import { MergeToolButton } from "./MergeToolButton";
 import { ViewSwitch } from "./ViewSwitch";
@@ -386,9 +386,12 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
    */
   function take(side: ConflictSide) {
     const name = side === "Ours" ? labels.ours : labels.theirs;
-    // Saved edits count while the file is what was saved: the text the editor holds as read
-    // (when it shows the file), else any.
-    const edited = dirtyNow.current || hasSavedEdits(repoId, path, phase.k === "text" ? baseNow.current : undefined);
+    // Saved edits count, also after the file was changed further elsewhere; not over a file
+    // that holds conflict markers again where the saved text had none (a new conflict).
+    const kept = savedEdits(repoId, path);
+    const marker = loadedEditor()?.hasMarkerLine;
+    const conflictedAgain = kept !== undefined && phase.k === "text" && marker !== undefined && marker(baseNow.current) && !marker(kept);
+    const edited = dirtyNow.current || (kept !== undefined && !conflictedAgain);
     const base = baseNow.current;
     const disk: Promise<"same" | "changed" | "failed"> =
       phase.k !== "text"

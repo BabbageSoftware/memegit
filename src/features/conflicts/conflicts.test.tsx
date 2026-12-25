@@ -467,10 +467,49 @@ test("after an abort and a restart done in a terminal, taking a side does not cl
   await settle();
   expect(commands.fileWrite).toHaveBeenCalled();
   // In a terminal: the merge is aborted and started again; the file has a new conflict.
-  commands.fileRead.mockResolvedValue("conflicted again\n");
+  const again = "<<<<<<< HEAD\nmine again\n=======\ntheirs again\n>>>>>>> feat\n";
+  commands.fileRead.mockResolvedValue(again);
   await emitChanged(["Worktree", "Index"]);
-  expect(box().value).toBe("conflicted again\n");
+  expect(box().value).toBe(again);
   commands.conflictTake.mockResolvedValue(null);
+  fireEvent.click(screen.getByRole("button", { name: "Take Current branch" }));
+  await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(commands.conflictTake).toHaveBeenCalledWith(1, "a.txt", "Ours", expect.any(String));
+});
+
+test("a hand resolution saved here and changed further elsewhere: taking a side still asks first", async () => {
+  await showEditor("conflicted\n");
+  fireEvent.change(box(), { target: { value: "saved here\n" } });
+  commands.fileRead.mockResolvedValue("conflicted\n");
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await settle();
+  await settle();
+  // Finished in another editor: the file changes further; the editor, unedited, reads it.
+  commands.fileRead.mockResolvedValue("saved here, finished elsewhere\n");
+  await emitChanged(["Worktree"]);
+  expect(box().value).toBe("saved here, finished elsewhere\n");
+  commands.conflictTake.mockResolvedValue(null);
+  fireEvent.click(screen.getByRole("button", { name: "Take Current branch" }));
+  await settle();
+  expect(screen.getByRole("alertdialog").textContent).toContain("The edits you made to it are lost.");
+  expect(commands.conflictTake).not.toHaveBeenCalled();
+});
+
+test("an operation that ends outside the app takes its saved edits with it: a new one's Take does not ask about them", async () => {
+  await showResolving("Merge", "conflicted\n");
+  fireEvent.change(box(), { target: { value: "saved here\n" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await settle();
+  await settle();
+  expect(commands.fileWrite).toHaveBeenCalled();
+  // Aborted in a terminal: the status shows no operation.
+  commands.status.mockResolvedValue(status());
+  await emitChanged(["Refs", "Index", "Worktree"]);
+  cleanup();
+  // Started again, the file conflicted with no marker lines (one side deleted it, say).
+  commands.conflictTake.mockResolvedValue(null);
+  await showResolving("Merge", "saved here\n");
   fireEvent.click(screen.getByRole("button", { name: "Take Current branch" }));
   await settle();
   expect(screen.queryByRole("alertdialog")).toBeNull();
