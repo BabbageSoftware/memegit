@@ -2101,7 +2101,7 @@ fn changes_by_times(repo: &Repo) -> Result<Changes> {
 
 /// Whether the file at `path` may differ from `entry`, judged by what `lstat` gives: any
 /// stat field the index holds differs (kind, executable bit, size, mtime, ctime, inode,
-/// device, owner, group, each truncated to 32 bits as Git writes it), or the file is not
+/// owner, group, each truncated to 32 bits as Git writes it), or the file is not
 /// older than the index. A nanosecond field of 0 in the index means its writer kept none,
 /// so it is not compared. Never misses a change Git's stat check would see.
 fn differs_by_times(
@@ -2132,7 +2132,8 @@ fn differs_by_times(
         || time_differs(&stat.mtime, meta.mtime(), meta.mtime_nsec())
         || time_differs(&stat.ctime, meta.ctime(), meta.ctime_nsec())
         || meta.ino() as u32 != stat.ino
-        || meta.dev() as u32 != stat.dev
+        // The device is not compared: Git compares it only when built with USE_STDEV, and a
+        // remount would mark every entry changed.
         || meta.uid() != stat.uid
         || meta.gid() != stat.gid
         // Written in the same second as the index, or later: Git cannot tell either.
@@ -2393,6 +2394,30 @@ mod tests {
         write(&dir, "g.txt", &[7u8; 4096]);
         let (bytes, _) = read_raw(&dir.join("g.txt"), &meta, Some(100)).unwrap();
         assert_eq!(bytes.len(), 101);
+    }
+
+    /// B95: a new device number (a remount) alone does not mark an entry changed; Git
+    /// compares it only when built with USE_STDEV.
+    #[test]
+    fn a_new_device_number_alone_is_not_a_change() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        write(&dir, "a.txt", b"a\n");
+        git(&dir, &["add", "a.txt"]);
+        let index = gix::index::File::at(
+            dir.join(".git/index"),
+            gix::hash::Kind::Sha1,
+            true,
+            Default::default(),
+        )
+        .unwrap();
+        let mut entry = index.entries()[0].clone();
+        assert!(!differs_by_times(&dir, "a.txt", &entry, u64::MAX));
+        entry.stat.dev ^= 1;
+        assert!(!differs_by_times(&dir, "a.txt", &entry, u64::MAX));
+        entry.stat.ino ^= 1;
+        assert!(differs_by_times(&dir, "a.txt", &entry, u64::MAX));
     }
 
     #[tokio::test]
