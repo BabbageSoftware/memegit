@@ -264,6 +264,7 @@ describe("Remove", () => {
     expect([...dialog.querySelectorAll(`#${CSS.escape(dialog.getAttribute("aria-describedby")!)} p`)].map((p) => p.textContent)).toEqual([
       "Its 4 branches leave the list. Nothing on the server is touched.",
       "2 local branches lose their upstream: main, feature/login.",
+      "An undo puts its branches back, but not their reflogs.",
     ]);
     expect(document.getElementById(dialog.getAttribute("aria-describedby")!)!.classList).toContain("select-text");
     expect(document.activeElement).toBe(button("Cancel"));
@@ -284,6 +285,21 @@ describe("Remove", () => {
     render(<RemoveRemoteDialog bench={bench} name="upstream" onClose={() => {}} />);
     await flush();
     expect(screen.queryByText("This cannot be undone.")).toBeNull();
+  });
+
+  test("the reflogs line: only with branches and when it can be undone (B178)", async () => {
+    const REFLOGS = "An undo puts its branches back, but not their reflogs.";
+    for (const [over, shown] of [
+      [{}, true],
+      [{ branches: 0 }, false],
+      [{ undoable: false }, false],
+    ] as const) {
+      commands.remoteLook.mockResolvedValue(look(over));
+      render(<RemoveRemoteDialog bench={bench} name="upstream" onClose={() => {}} />);
+      await flush();
+      expect(screen.queryByText(REFLOGS) !== null).toBe(shown);
+      cleanup();
+    }
   });
 
   test("the active remote's removal names the next one, or says none is left", async () => {
