@@ -143,8 +143,8 @@ branch `main` with a test identity and commit signing off. `repo()` opens it thr
 helpers for bare repositories and clones, hooks, and local HTTP listeners on 127.0.0.1.
 
 The rule for the core's tests, the askpass tests and the fixtures tool: every Git they start gets
-an environment built from nothing, never from the test process's environment. The list is in `crates/core/tests/common/clean_git_env.rs`, one function,
-`clean_git_env(home, global_config)`:
+an environment built from nothing, never from the test process's environment. The list is in
+`crates/core/tests/common/clean_git_env.rs`, one function, `clean_git_env(home, global_config)`:
 
 | Variable | Value |
 | --- | --- |

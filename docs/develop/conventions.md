@@ -72,9 +72,9 @@ are the app's own") says where it does.
 - A comment on an item says what it is for, what it promises, and why it is built so when the
   reason is not plain from the code.
 - Plain words, short sentences. Name the function or file a reader should look at in backticks.
-- A comment describes the code as it is. It says nothing of how the code came to be (no "used to",
-  no "now"), and carries no ticket or task ids. Some comments in the code still carry ids (for
-  example `APP-3` in the root `Cargo.toml`); do not add more.
+- A comment describes the code as it is. It says nothing of how the code came to be (no "used
+  to", no "was changed to"), and carries no ticket or task ids. Some comments in the code still
+  carry ids (for example `APP-3` in the root `Cargo.toml`); do not add more.
 
 ## Security rules a change keeps
 
@@ -104,7 +104,8 @@ first:
   `fillText`, never as markup ([../architecture/interface.md](../architecture/interface.md),
   "Showing repository text").
 - **A write goes through the gate and the queue.** In the interface through `gatedWrite`; in the
-  core through the repository's `RepoWriter` ([../architecture/writes.md](../architecture/writes.md)).
+  core through the repository's `RepoWriter`
+  ([../architecture/writes.md](../architecture/writes.md)).
 - **No check is weakened.** A confirmation, a re-check inside a write turn, a redaction or an
   undo's check stays as strong as it is.
 
