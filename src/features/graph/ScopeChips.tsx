@@ -12,8 +12,9 @@
  * `aria-description`, which is not yet in a published ARIA standard); before the graph
  * reports, none is checked and none can be chosen. The arrows skip it, but a click on it
  * still asks: the core reads `user.email` again and builds Mine only with one. Once its
- * tip has been shown, coming back to the window asks for the graph's scope again, so the
- * core reads `user.email` again (never on a timer).
+ * tip has been shown (the pointer on Mine, or focus in the group), coming back to the
+ * window asks for the graph's scope again, so the core reads `user.email` again (never on
+ * a timer).
  */
 import { useEffect, useId, useRef, type KeyboardEvent } from "react";
 import type { GraphScope } from "../../ipc/bindings";
@@ -78,7 +79,14 @@ export function ScopeChips({ info, onChoose }: Props) {
 
   return (
     <>
-      <div role="radiogroup" aria-label="Commits shown" className="flex shrink-0 items-center gap-1">
+      <div
+        role="radiogroup"
+        aria-label="Commits shown"
+        className="flex shrink-0 items-center gap-1"
+        // Reached by keyboard or a screen reader, the group shows Mine unavailable and says
+        // why: the tip is shown, as on hover.
+        onFocus={noEmail ? () => void (told.current = true) : undefined}
+      >
         {SCOPES.map(({ scope, label }, i) => {
           const on = i === checkedAt;
           const off = !available(scope);

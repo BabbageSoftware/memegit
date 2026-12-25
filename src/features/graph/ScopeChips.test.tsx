@@ -142,6 +142,17 @@ test("B73: back in the window after Mine's tip said to set user.email, the graph
   expect(onChoose).toHaveBeenCalledTimes(2);
 });
 
+test("review minor 3: focus on the chips (keyboard, screen reader) counts as the tip shown, as hover does", () => {
+  for (const name of ["Mine", "All"]) {
+    const onChoose = vi.fn();
+    render(<ScopeChips info={info("All", null)} onChoose={onChoose} />);
+    chip(name).focus();
+    fireEvent.focus(window);
+    expect(onChoose).toHaveBeenLastCalledWith("All");
+    cleanup();
+  }
+});
+
 test("before the graph reports, no chip is checked and none can be chosen", () => {
   const onChoose = vi.fn();
   render(<ScopeChips info={null} onChoose={onChoose} />);
