@@ -98,7 +98,9 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
   // The paths whose Discard is asking the core whether it can be undone: that button shows
   // it is busy, and pressing it again asks nothing more.
   const [asking, setAsking] = useState<ReadonlySet<string>>(() => new Set());
-  const askingNow = useRef(new Set<string>());
+  // Each path's question out now: its number (an answer to an older one is dropped) and when it was asked.
+  const askingNow = useRef(new Map<string, { n: number; at: number }>());
+  const asks = useRef(0);
   const scroller = useRef<HTMLDivElement>(null);
   // The file whose diff was open when this tab was last shown: opened again once listed.
   const restore = useRef(viewOf(repoId).changesFile);
@@ -368,7 +370,11 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
   }
 
   function discard(f: FileChange) {
-    if (!status || !alive.current || askingNow.current.has(f.path)) return;
+    if (!status || !alive.current) return;
+    // A question out for this file: a press waits for it, unless it has been out for
+    // ASK_AGAIN_MS; then it is asked again and the older answer is dropped when it comes.
+    const out = askingNow.current.get(f.path);
+    if (out && Date.now() - out.at < ASK_AGAIN_MS) return;
     const life = lifetime.current;
     const withdraw = new AbortController();
     const pending: PendingDiscard = { file: f, staged: isStaged(status, f.path), withdraw };
@@ -377,15 +383,15 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
     pendingDiscards.current.add(pending);
     // Whether it can be undone is asked now, for exactly the path the discard is given.
     const asked = status;
-    const asks = (on: boolean) => {
-      if (on) askingNow.current.add(f.path);
-      else askingNow.current.delete(f.path);
-      setAsking(new Set(askingNow.current));
-    };
-    asks(true);
+    const n = ++asks.current;
+    askingNow.current.set(f.path, { n, at: Date.now() });
+    setAsking(new Set(askingNow.current.keys()));
     askCover(repoId, { Discard: { paths: [f.path] } })
       .then((undo) => {
-        asks(false);
+        // Asked again since: this answer opens nothing.
+        if (askingNow.current.get(f.path)?.n !== n) return false;
+        askingNow.current.delete(f.path);
+        setAsking(new Set(askingNow.current.keys()));
         return confirm({ ...discardWording(f, asked, undo.kind === "undoable"), undo, signal: withdraw.signal });
       })
       .then((yes) => {
@@ -736,13 +742,16 @@ function FileRow({ file, intentToAdd, chosen, onOpen, children }: FileRowProps) 
   );
 }
 
+/** How long a Discard's question may be out before a press asks it again (checked at the press; no timer). */
+export const ASK_AGAIN_MS = 5000;
+
 /** A Discard's tip while the core is asked whether it can be undone. */
 const ASKING_COVER = "Checking whether this can be undone…";
 
 type RowButtonProps = {
   label: string;
   disabled: boolean;
-  /** Why it is busy (its tip then), or null: busy, it stays focusable and does nothing. */
+  /** Why it is busy (its tip then), or null: busy, it stays focusable. */
   busy?: string | null;
   onClick: () => void;
   /** Marks the Stage button for the measurement script. */
@@ -760,7 +769,8 @@ function RowButton({ label, disabled, busy = null, onClick, stagePath, children 
       aria-busy={busy !== null || undefined}
       aria-disabled={busy !== null || undefined}
       className="w-6 rounded font-mono text-fg-muted hover:bg-surface hover:text-fg disabled:opacity-40 disabled:hover:bg-transparent aria-busy:cursor-progress aria-busy:opacity-40"
-      onClick={busy === null ? onClick : undefined}
+      // Busy, a press still reaches `onClick`, which decides (a question out too long is asked again).
+      onClick={onClick}
     >
       {children}
     </button>

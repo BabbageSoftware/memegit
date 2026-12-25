@@ -775,6 +775,42 @@ test("the same confirmation asked again while its undoCover is out asks nothing 
   await settle();
 });
 
+test("a confirmation whose undoCover never answers is not stuck: asked after 5 s it asks again, and the late first answer opens nothing (B99)", async () => {
+  confirms();
+  const commit = { oid: oid("e"), summary: "Hung", isMerge: false };
+  const first = deferred<{ undoable: boolean; reason: null }>();
+  const second = deferred<{ undoable: boolean; reason: null }>();
+  commands.undoCover.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const real = Date.now.bind(Date);
+  let later = 0;
+  const now = vi.spyOn(Date, "now").mockImplementation(() => real() + later);
+  try {
+    let one: unknown = "pending";
+    void reset(bench, commit, "Hard").then((r) => (one = r));
+    later = 4_900;
+    let early: unknown = "pending";
+    void reset(bench, commit, "Hard").then((r) => (early = r));
+    await settle();
+    expect(commands.undoCover).toHaveBeenCalledTimes(1);
+    expect(early).toBeUndefined();
+    later = 5_100;
+    void reset(bench, commit, "Hard");
+    await settle();
+    expect(commands.undoCover).toHaveBeenCalledTimes(2);
+    first.resolve({ undoable: true, reason: null });
+    await settle();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(one).toBeUndefined();
+    second.resolve({ undoable: true, reason: null });
+    await settle();
+    expect(screen.getAllByRole("alertdialog")).toHaveLength(1);
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+    await settle();
+  } finally {
+    now.mockRestore();
+  }
+});
+
 test("force delete and drop stash ask undoCover with References; abort's confirmation still says This cannot be undone.", async () => {
   confirms();
   void stashDrop(bench, 0, oid("c"), "WIP on main: tidy");
@@ -886,6 +922,54 @@ test("while undoCover is asked, the Discard pressed shows it is busy and a secon
   expect(button().title).toBe("Discard b.txt");
   fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
   await settle();
+});
+
+test("a Discard whose undoCover never answers is not stuck: a press after 5 s asks again, and the late first answer opens nothing (B99)", async () => {
+  commands.status.mockResolvedValue(STATUS);
+  const first = deferred<{ undoable: boolean; reason: null }>();
+  const second = deferred<{ undoable: boolean; reason: null }>();
+  commands.undoCover.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const real = Date.now.bind(Date);
+  let later = 0;
+  const now = vi.spyOn(Date, "now").mockImplementation(() => real() + later);
+  try {
+    render(
+      <>
+        <Notices />
+        <ChangesPanel repoId={1} />
+        <ConfirmDialog />
+      </>,
+    );
+    await settle();
+    const button = () => screen.getByRole("button", { name: "Discard b.txt" });
+    fireEvent.click(button());
+    await settle();
+    // Before 5 s: still ignored.
+    later = 4_900;
+    fireEvent.click(button());
+    await settle();
+    expect(commands.undoCover).toHaveBeenCalledTimes(1);
+    // After 5 s: asked again, busy again.
+    later = 5_100;
+    fireEvent.click(button());
+    await settle();
+    expect(commands.undoCover).toHaveBeenCalledTimes(2);
+    expect(button().getAttribute("aria-busy")).toBe("true");
+    // The late first answer opens nothing and leaves the button busy.
+    first.resolve({ undoable: true, reason: null });
+    await settle();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(button().getAttribute("aria-busy")).toBe("true");
+    second.resolve({ undoable: true, reason: null });
+    await settle();
+    expect(screen.getAllByRole("alertdialog")).toHaveLength(1);
+    expect(button().getAttribute("aria-busy")).toBeNull();
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+    await settle();
+    expect(commands.discard).not.toHaveBeenCalled();
+  } finally {
+    now.mockRestore();
+  }
 });
 
 test("the core's refusal to discard without its copy is shown as a write error", async () => {
