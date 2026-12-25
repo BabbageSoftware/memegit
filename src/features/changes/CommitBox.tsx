@@ -21,6 +21,7 @@ import { FIELD_FOCUS } from "../layout/bars";
 import { notifyError } from "../oplog/Notice";
 import { joinMessage, splitMessage } from "./message";
 import { onChangesRequest } from "./requests";
+import { tellCommitted } from "../working/committed";
 
 /** The summary's length Git's tools show in full; past it the counter turns red. */
 const SUMMARY_LIMIT = 72;
@@ -139,7 +140,8 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
     const o = sent.original;
     const message =
       o && o.summary === sent.summary && o.description === sent.description ? o.message : joinMessage(sent.summary, sent.description);
-    write((opId) => commands.commit(repoId, message, amend, opId)).then((ok) => {
+    // The new commit's id is told on success: the working row takes HEAD from it, reading no references.
+    write((opId) => commands.commit(repoId, message, amend, opId).then((oid) => (tellCommitted(repoId, oid), oid))).then((ok) => {
       if (!ok) return;
       const now = draftNow.current;
       if (now.summary === sent.summary && now.description === sent.description) setDraft(EMPTY);

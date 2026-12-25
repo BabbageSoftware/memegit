@@ -13,8 +13,8 @@
  *   on every return to its tab), with HEAD as the first references read gives it; a tab left
  *   before that read gets the move when it is shown again;
  * - the status going from files to none;
- * - a commit or an amend succeeding, as the core's timeline says (a step newer than the
- *   newest seen before, of kind `Commit` or `Amend`, that succeeded).
+ * - a commit or an amend from the commit box succeeding, with HEAD's id from the core's
+ *   answer to it (`committed.ts`): no references are read for it.
  * - the graph dropping the selected commit, no longer in the history (`afterDrop`, which the
  *   workspace calls with HEAD as the references just read give it): HEAD's commit on a
  *   clean, idle tree, else none. That status may be older than the drop (a `reset --soft`
@@ -22,7 +22,7 @@
  *   if it has files or an operation, unless the person has selected something meanwhile
  *   (`dropPick`). A drop before the first status selects none, and the first status decides
  *   as a first status does.
- * For the middle two HEAD is read again from the core when the moment comes, so a commit made
+ * For the status going clean HEAD is read again from the core when the moment comes, so a commit made
  * just before is never missed for a references read still on its way. One read at a time
  * (one unanswered for `LOST_READ_MS` is taken as lost); its answer moves the selection only
  * if the tree is still clean and idle with nothing selected, so a status that flips many
@@ -35,7 +35,7 @@ import { commands, type RepoId, type Refs_Serialize, type Status } from "../../i
 import { subscribeStatus } from "../changes/statusStore";
 import { useDragOffers } from "../drag/drag";
 import { headOid } from "../refs/actions";
-import { followSteps } from "../steps/store";
+import { followCommitted } from "./committed";
 import { atRest, leavesForHead, rowShown, type LeaveMoment, type RowFacts } from "./shown";
 
 /** Repositories whose first status has been taken while the app runs (a repository id is never reused). */
@@ -142,7 +142,7 @@ export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, sel
   const askNumber = useRef(0);
   // A moment that came, or whose read answered, while a menu was open: it is decided when the
   // menu closes, so the selection never moves under a menu.
-  const heldMoment = useRef<LeaveMoment | null>(null);
+  const heldMoment = useRef<{ moment: LeaveMoment; head?: string } | null>(null);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -152,12 +152,17 @@ export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, sel
       if (heldMoment.current !== null) firstPending.add(repoId);
     };
   }, []);
-  const leave = (moment: LeaveMoment) => {
+  // `head`: HEAD's id when the moment brings it (a commit's answer): nothing is read then.
+  const leave = (moment: LeaveMoment, head?: string) => {
     if (menuNow.current) {
-      heldMoment.current = moment;
+      heldMoment.current = { moment, head };
       return;
     }
     if (!atRest(factsNow.current)) return;
+    if (head !== undefined) {
+      if (leavesForHead(factsNow.current, moment, head)) selectNow.current(head);
+      return;
+    }
     if (asking.current !== null && Date.now() - asking.current < LOST_READ_MS) return;
     asking.current = Date.now();
     const mine = ++askNumber.current;
@@ -167,7 +172,7 @@ export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, sel
         asking.current = null;
         if (!alive.current) return;
         if (menuNow.current) {
-          heldMoment.current = moment;
+          heldMoment.current = { moment };
           return;
         }
         const oid = headOid(now);
@@ -185,9 +190,9 @@ export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, sel
   // The menu closed: a moment held under it is decided now.
   useEffect(() => {
     if (menuOpen || heldMoment.current === null) return;
-    const moment = heldMoment.current;
+    const { moment, head } = heldMoment.current;
     heldMoment.current = null;
-    leaveNow.current(moment);
+    leaveNow.current(moment, head);
   }, [menuOpen]);
 
   // The status: its facts set as state (React renders only when they change), the status
@@ -232,22 +237,10 @@ export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, sel
     if (leavesForHead(factsNow.current, "firstStatus", oid)) selectNow.current(oid!);
   }, [statusRead, refs, menuOpen, repoId]);
 
-  // A commit or an amend that succeeded: any step newer than the newest seen before.
-  // The first list read is where counting starts (0: no step yet). Followed, not rendered.
-  const newestSeen = useRef<number | null>(null);
+  // A commit or an amend from the box that succeeded: HEAD's id comes with it.
   useEffect(() => {
     if (!active) return;
-    return followSteps(repoId, (steps) => {
-      const newest = steps.steps[0];
-      const before = newestSeen.current;
-      newestSeen.current = newest?.number ?? 0;
-      if (before === null) return;
-      // Newest first: the steps newer than `before` lead the list.
-      for (const step of steps.steps) {
-        if (step.number <= before) break;
-        if ((step.kind === "Commit" || step.kind === "Amend") && step.ok) return leaveNow.current("committed");
-      }
-    });
+    return followCommitted(repoId, (oid) => leaveNow.current("committed", oid));
   }, [active, repoId]);
 
   const afterDrop = useRef((head: string | null) => {
