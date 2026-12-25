@@ -200,10 +200,11 @@ Some tests are marked `#[ignore]` and do not run in `cargo test --workspace`:
 `crates/core/Cargo.toml` declares `test-support = []`. Code under
 `#[cfg(any(test, feature = "test-support"))]` or `#[cfg(feature = "test-support")]` is compiled
 only into test and bench builds: the local GitHub test server and `Endpoints::local`, test-only
-counters (the watcher's, for example), and seams such as `GitRunner::force_sign_in_for_tests`. It is turned on as a
-dev-dependency by the app crate, by the askpass crate ("The test seams (forced eligibility, an
-expected question for a local listener)"), and by the core for its own integration tests ("read the
-test-only counters"). The manifest's comment: "never enabled in a build of the app".
+counters (the watcher's, for example), and seams such as `GitRunner::force_sign_in_for_tests`.
+It is turned on as a dev-dependency by the app crate, by the askpass crate ("The test seams
+(forced eligibility, an expected question for a local listener)"), and by the core for its own
+integration tests ("read the test-only counters"). The manifest's comment: "never enabled in a
+build of the app".
 
 ### Unit tests and the other crates
 
