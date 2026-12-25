@@ -757,15 +757,30 @@ function drawWorktreeMark(ctx: CanvasRenderingContext2D, colour: string, x: numb
   ctx.stroke();
 }
 
+/** `0s`…`59s`, `0m`…`59m`, `0h`…`23h` and `0d`…`27d`, built once (as `COUNTS`), not per row per frame. */
+const counted = (n: number, unit: string) => Array.from({ length: n }, (_, i) => `${i}${unit}`);
+const SECONDS = counted(60, "s");
+const MINUTES = counted(60, "m");
+const HOURS = counted(24, "h");
+const DAYS = counted(28, "d");
+/** The dates of rows older than four weeks, made once per time, not per frame; cleared past 1,000 and with the fitter's caches. */
+const dates = new Map<number, string>();
+
 /** "45s", "12m", "3h", "6d"; older than four weeks, the date. */
 export function relativeTime(time: number, now: number): string {
   const s = Math.max(0, now - time);
-  if (s < 60) return `${Math.floor(s)}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m`;
-  if (s < 86_400) return `${Math.floor(s / 3600)}h`;
-  if (s < 28 * 86_400) return `${Math.floor(s / 86_400)}d`;
-  const d = new Date(time * 1000);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  if (s < 60) return SECONDS[Math.floor(s)];
+  if (s < 3600) return MINUTES[Math.floor(s / 60)];
+  if (s < 86_400) return HOURS[Math.floor(s / 3600)];
+  if (s < 28 * 86_400) return DAYS[Math.floor(s / 86_400)];
+  let date = dates.get(time);
+  if (date === undefined) {
+    if (dates.size > 1000) dates.clear();
+    const d = new Date(time * 1000);
+    date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    dates.set(time, date);
+  }
+  return date;
 }
 
 const graphemes = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
@@ -803,6 +818,7 @@ export class TextFitter {
   clear() {
     this.widths.clear();
     this.fitted.clear();
+    dates.clear();
   }
 
   width(s: string): number {
