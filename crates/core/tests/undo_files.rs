@@ -817,10 +817,10 @@ async fn a_promise_holds_for_one_write_only() {
     );
 }
 
-/// A file that cannot be read: the confirmation is told beforehand that the discard cannot
-/// be undone, and the refusal names the file.
+/// B38: a file that cannot be read: the confirmation is told beforehand that the discard
+/// cannot be undone, and the discard then goes ahead, filed as not undoable.
 #[tokio::test(flavor = "current_thread")]
-async fn a_file_that_cannot_be_read_is_not_promised_and_the_refusal_names_it() {
+async fn a_file_that_cannot_be_read_is_not_promised_and_its_discard_goes_ahead() {
     let repo = TestRepo::new();
     repo.write("a.txt", b"a\n");
     repo.commit("base");
@@ -831,10 +831,10 @@ async fn a_file_that_cannot_be_read_is_not_promised_and_the_refusal_names_it() {
         paths: paths(&["secret.bin"]),
     };
     let cover = writer.undo_cover(request).await.unwrap();
-    let before = repo.git(&["status", "--porcelain"]);
-    let err = writer.discard(&paths(&["secret.bin"])).await.unwrap_err();
-    let after = repo.git(&["status", "--porcelain"]);
-    chmod(&repo.path().join("secret.bin"), "644");
+    let discarded = writer.discard(&paths(&["secret.bin"])).await;
+    if repo.path().join("secret.bin").exists() {
+        chmod(&repo.path().join("secret.bin"), "644");
+    }
     assert_eq!(
         cover,
         Cover {
@@ -842,6 +842,29 @@ async fn a_file_that_cannot_be_read_is_not_promised_and_the_refusal_names_it() {
             reason: Some(CannotUndo::NoCopy),
         }
     );
+    discarded.unwrap();
+    assert!(!repo.path().join("secret.bin").exists());
+    assert_eq!(newest(&writer).undo, UndoState::Cannot(CannotUndo::NoCopy));
+}
+
+/// A file that became unreadable after its confirmation promised undo: the discard is
+/// refused, and the refusal names the file.
+#[tokio::test(flavor = "current_thread")]
+async fn a_promised_discard_of_a_file_that_became_unreadable_is_refused_and_names_it() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("base");
+    repo.write("secret.bin", b"cannot be read\n");
+    let (writer, _) = repo.writer();
+    let request = CoverRequest::Discard {
+        paths: paths(&["secret.bin"]),
+    };
+    assert!(writer.undo_cover(request).await.unwrap().undoable);
+    chmod(&repo.path().join("secret.bin"), "000");
+    let before = repo.git(&["status", "--porcelain"]);
+    let err = writer.discard(&paths(&["secret.bin"])).await.unwrap_err();
+    let after = repo.git(&["status", "--porcelain"]);
+    chmod(&repo.path().join("secret.bin"), "644");
     assert!(err.message.starts_with(NO_RECORD), "{err:?}");
     assert!(err.message.contains("secret.bin"), "{err:?}");
     assert_eq!(after, before);

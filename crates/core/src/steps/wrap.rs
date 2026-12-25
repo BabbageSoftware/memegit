@@ -375,12 +375,13 @@ impl RepoWriter {
 }
 
 /// Why a write is refused before it runs, if it is: what undo needs could not be kept
-/// for a kind whose confirmation may have promised undo, or a promised write would not be
+/// for a kind whose confirmation may have promised undo (a discard only when it did: its
+/// confirmation otherwise said it cannot be undone), or a promised write would not be
 /// undoable after all (an operation stopped, or undo became unsupported, after the
 /// confirmation).
 fn refusal(kind: StepKind, promised: bool, before: &Before) -> Option<CoreError> {
     if let Some(cause) = &before.failed {
-        if !refuses_without_record(kind) {
+        if !refuses_without_record(kind) || (kind == StepKind::Discard && !promised) {
             return None;
         }
         let detail = match &cause.detail {
