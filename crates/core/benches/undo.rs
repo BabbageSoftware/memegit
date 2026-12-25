@@ -20,7 +20,8 @@
 //! - `commit step record`: `last_record_cost` after a commit of one staged file.
 //!
 //! Git runs with no configuration but the copy's own (`GIT_CONFIG_GLOBAL=/dev/null`,
-//! `GIT_CONFIG_NOSYSTEM=1`), a `HOME` inside the copy's folder and a fixed identity.
+//! `GIT_CONFIG_NOSYSTEM=1`), a `HOME` and `XDG_CONFIG_HOME` of its own and a fixed
+//! identity; the in-process reads open the copy with `Repo::open_isolated`.
 //!
 //! With `--gate` it exits 1 unless every median is under its gate.
 //!
@@ -79,7 +80,9 @@ fn main() {
     env.extend(isolation.iter().cloned());
     let oplog = Arc::new(OpLog::new(|_| {}));
     let runner = GitRunner::new(git, EnvSource::fixed(env), oplog, None, None);
-    let repo = Repo::open(&copy.0).expect("open the copy");
+    // Only the copy's own configuration in-process too: a global `filter.lfs.*` would
+    // send the status, the records and the checks down the Git route.
+    let repo = Repo::open_isolated(&copy.0).expect("open the copy");
     let writer = RepoWriter::new(repo, Arc::new(runner), 1);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -260,6 +263,10 @@ fn isolation(home: &Path) -> Vec<(String, String)> {
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
         .collect();
     vars.push(("HOME".into(), home.display().to_string()));
+    vars.push((
+        "XDG_CONFIG_HOME".into(),
+        home.join("no-config").display().to_string(),
+    ));
     vars
 }
 
