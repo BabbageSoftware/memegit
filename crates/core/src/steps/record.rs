@@ -534,7 +534,7 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "a\n").unwrap();
         git(&dir, &["add", "a.txt"]);
         git(&dir, &["commit", "-q", "-m", "base"]);
-        let repo = Repo::open(&dir).unwrap();
+        let repo = Repo::open_isolated(&dir).unwrap();
         let store = UndoStore::new(repo.git_dir());
         let opened = || crate::repo::HANDLES_OPENED.with(|n| n.get());
 

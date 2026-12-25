@@ -1999,6 +1999,9 @@ mod tests {
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            // No file of the developer's: `~/.config/git/ignore` and `attributes` too.
+            .env("HOME", dir)
+            .env("XDG_CONFIG_HOME", dir.join(".no-config"))
             .env("GIT_ALLOW_PROTOCOL", "file")
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
@@ -2070,7 +2073,7 @@ mod tests {
         let dir = root.path().canonicalize().unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);
         std::fs::write(dir.join("a.txt"), "a\n").unwrap();
-        let repo = Repo::open(&dir).unwrap();
+        let repo = Repo::open_isolated(&dir).unwrap();
         let opened = || crate::repo::HANDLES_OPENED.with(|n| n.get());
         let before = opened();
         let status = super::current_status(&repo, &plain_git_status())
@@ -2154,7 +2157,7 @@ mod tests {
             .set_modified(later)
             .unwrap();
 
-        let repo = Repo::open(&dir).unwrap();
+        let repo = Repo::open_isolated(&dir).unwrap();
         let git = GitStatus {
             git: platform::locate_git().unwrap(),
             env: EnvSource::fixed(env.clone()),

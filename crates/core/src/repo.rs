@@ -55,7 +55,26 @@ impl Repo {
     ///
     /// `NotARepo` when no repository contains `path`; `BareRepo` when it has no working tree.
     pub fn open(path: &Path) -> Result<Repo> {
-        let sync = gix::ThreadSafeRepository::discover(path).map_err(|e| CoreError {
+        Repo::opened(path, gix::ThreadSafeRepository::discover(path))
+    }
+
+    /// Tests and benches: [`Repo::open`] reading no configuration but the repository's own
+    /// (no system, global or XDG file, no environment), so the developer's configuration
+    /// cannot change what a test or bench reads in-process.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_isolated(path: &Path) -> Result<Repo> {
+        let found = gix::ThreadSafeRepository::discover_opts(path, Default::default(), |_, _| {
+            gix::open::Options::isolated()
+        });
+        Repo::opened(path, found)
+    }
+
+    /// The repository [`Repo::open`] found at `path`, or why there is none.
+    fn opened(
+        path: &Path,
+        found: std::result::Result<gix::ThreadSafeRepository, impl std::fmt::Display>,
+    ) -> Result<Repo> {
+        let sync = found.map_err(|e| CoreError {
             kind: ErrorKind::NotARepo,
             message: format!("{} is not a Git repository.", path.display()),
             detail: Some(e.to_string()),

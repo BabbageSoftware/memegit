@@ -641,6 +641,9 @@ mod tests {
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            // No file of the developer's: `~/.config/git/ignore` and `attributes` too.
+            .env("HOME", dir)
+            .env("XDG_CONFIG_HOME", dir.join(".no-config"))
             .env("GIT_ALLOW_PROTOCOL", "file")
             .output()
             .unwrap();
@@ -842,7 +845,7 @@ mod tests {
         git(&dir, &["add", "f.txt"]);
         std::fs::write(dir.join("f.txt"), "a\nB\n").unwrap();
         std::fs::write(dir.join("new.txt"), "new\n").unwrap();
-        let repo = Repo::open(&dir).unwrap();
+        let repo = Repo::open_isolated(&dir).unwrap();
         let opened = || crate::repo::HANDLES_OPENED.with(|n| n.get());
         for path in ["f.txt", "new.txt"] {
             let d = diff::worktree_file(&repo, path, WorktreeSide::Unstaged).unwrap();

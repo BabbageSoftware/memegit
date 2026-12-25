@@ -557,7 +557,7 @@ mod tests {
             .success();
         assert!(ok);
         std::fs::write(dir.join(".gitignore"), "*.log\n").unwrap();
-        let repo = Repo::open(&dir).unwrap();
+        let repo = Repo::open_isolated(&dir).unwrap();
         let (tx, rx) = mpsc::channel();
         let feed = feed(&repo, move |scopes| {
             let _ = tx.send((scopes, excluded_calls()));

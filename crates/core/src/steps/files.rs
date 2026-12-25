@@ -2562,6 +2562,9 @@ mod tests {
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            // No file of the developer's: `~/.config/git/ignore` and `attributes` too.
+            .env("HOME", dir)
+            .env("XDG_CONFIG_HOME", dir.join(".no-config"))
             .env("GIT_ALLOW_PROTOCOL", "file")
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
@@ -2588,6 +2591,11 @@ mod tests {
         env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
         env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
         env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
+        env.insert("HOME".into(), dir.display().to_string());
+        env.insert(
+            "XDG_CONFIG_HOME".into(),
+            dir.join(".no-config").display().to_string(),
+        );
         let runner = GitRunner::new(
             platform::locate_git().unwrap(),
             EnvSource::fixed(env),
@@ -3158,11 +3166,14 @@ mod tests {
     #[test]
     fn a_changes_read_opens_one_handle() {
         let root = tempfile::tempdir().unwrap();
-        let (dir, writer) = repo_and_writer(&root);
+        let (dir, _writer) = repo_and_writer(&root);
         write(&dir, "a.txt", b"a\n");
+        // Read with the repository's own configuration only: a global `filter.lfs.*`
+        // would send the read down the Git route.
+        let repo = Repo::open_isolated(&dir).unwrap();
         let opened = || crate::repo::HANDLES_OPENED.with(|n| n.get());
         let before = opened();
-        let read = changes(writer.repo()).unwrap();
+        let read = changes(&repo).unwrap();
         assert_eq!(read.untracked, ["a.txt"]);
         assert_eq!(opened() - before, 1);
     }
