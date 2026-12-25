@@ -1,0 +1,555 @@
+# Automatic conflict resolution
+
+When a merge, rebase, cherry-pick or revert stops with conflicts, the core can merge each
+conflicted file again, by function, class and key, from the three versions in the index. It
+uses the vendored `weave-core` library behind a set of guards, writes only the files every guard
+accepts, and leaves the rest exactly as Git wrote them. A file it wrote stays conflicted in the
+index until the person accepts it.
+
+The code:
+
+- `crates/core/src/resolve/pure.rs`: the merge and its guards. Three texts and a path in, a
+  `Verdict` out; no file system, no Git, no environment.
+- `crates/core/src/resolve/ops.rs`: the run, the read, accept and put back, on the repository's
+  writer; every question to Git and every write.
+- `crates/core/src/resolve/store.rs`: what a run keeps under the git directory.
+- `crates/core/src/write/conflict_ops.rs`: the safe file write it shares with the conflict editor
+  (`save_file_as`), the accept it shares with `conflict_mark_resolved` (`mark_resolved_in`), and
+  the clean-up calls in continue, skip, abort and take.
+- `src-tauri/src/commands/history.rs` (`conflict_auto_*`), `src-tauri/src/commands/misc.rs` and
+  `src-tauri/src/settings.rs` (the setting).
+- `src/features/conflicts/autoState.ts` (on the first screen) and `autoResolve.tsx` (loaded on
+  first use), with the marks in `changes/ChangesPanel.tsx` and the panel slot in
+  `conflicts/ConflictEditor.tsx`.
+
+Nothing of it runs at launch, in the status read or in the references read (`resolve/mod.rs`).
+The library's statics (`REGISTRY` in `pure.rs`, the library's own parser registry) are built on
+the first resolve.
+
+## One run, from the interface to the files
+
+1. **The trigger.** `gatedWrite` (`src/features/layout/gatedWrite.ts`) calls its
+   `onConflictStop` listener when a write answers `Conflicts`. `autoState.ts` sets that listener
+   when it loads with the first screen. So only a write the app ran can start an automatic run:
+   never a launch, a repository opened already stopped, or an operation started in a terminal.
+2. **The setting.** `afterStop` in `autoResolve.tsx` loads the lazy module, reads
+   `settings_get` at that stop, and runs only when `auto_resolve_conflicts` is true. A failed
+   settings read is shown.
+3. **What is sent.** `resolveAutomatically` does nothing when another write holds the gate (for
+   an automatic run only). It leaves out every path with a draft or live edits in the conflict
+   editor (`draftPaths`) and every path saved from the editor and not resolved (`savedEdits`):
+   then it sends the other conflicted paths of the last status, and nothing at all when none is
+   left or no status is known. With no such path it sends `null`: every conflicted file.
+4. **The write gate.** The run goes through `gatedWrite` with the label `Resolving conflicts
+   automatically`. For an automatic run, the core's refusal when nothing is stopped (a stash
+   applied with conflicts answers `Conflicts` too) is taken quietly (`handled`: kind `GitFailed`,
+   message starting `Conflicts are resolved automatically only while`). Any other failure is
+   shown.
+5. **The command.** `conflict_auto_resolve(id, paths, op_id)` runs
+   `RepoWriter::auto_resolve(paths)` under `AppState::run_as_op`, then reports `Worktree`.
+6. **The turn.** `auto_resolve` takes one write turn for the whole run. It is not a step: a
+   stopped operation files its steps as not undoable, and a run's undo is the saved bytes (see
+   [Undo](#undo)). Inside the turn, `run`:
+   1. `store::tidy`: removes the store left by an operation that ended elsewhere;
+   2. refuses, with `Conflicts are resolved automatically only while a merge, rebase,
+      cherry-pick or revert is stopped.`, when `read::status::in_progress` finds no operation;
+   3. lists the conflicted paths from the index (`conflicted_paths`, in index order, each once;
+      a path that is not UTF-8 is left out, since the interface could not name it back);
+   4. keeps the paths asked for that are, byte for byte, in that list;
+   5. loads the record and sets its stop (`store::stop_id`);
+   6. tries each path in turn (`try_file`, below), then removes the store when the record is
+      empty;
+   7. empties the library's parse cache, on every way out (the `ClearCache` drop guard);
+   8. writes one line to the operation log:
+      `Resolved N of M conflicted files automatically; none is accepted yet.`
+7. **The answer.** `AutoResolveRun { files, resolved }`: one `AutoFile { path, outcome }` per
+   path looked at. `AutoOutcome` is `Resolved { kept, check }`, `Left { reason: LeftReason }`,
+   `NotTried { why: NotTried }`, or `Failed { message }` (the app's own sentence).
+8. **The interface.** `takeRun` keeps the run per repository, with the stop and operation numbers
+   it was made at (`drafts.ts`), maps each reason to its sentence (`LEFT`, `NOT_TRIED`), and
+   tells the failed files once in one notice. Then `readAutoResolved` reads the list.
+
+### One file (`try_file`)
+
+In this order; the first that applies decides:
+
+| Step | Leaves the file as | Counts against the file limit |
+| --- | --- | --- |
+| the index's three stages of the path (`stages_now`) cannot be read | `Failed` | no |
+| a record entry of this path, of this conflict and still holding what was written | `NotTried::AlreadyResolved` | no |
+| (an entry of another conflict, or changed since: removed, with its saved bytes, and the file tried again) | | |
+| the name alone (`pure::kind_tried`): a lock or generated name, a declined ending, an ending with no checked grammar | `Generated`, `Declined`, `NoGrammar` | no |
+| ours or theirs missing (`candidate`) | `NotTried::NotBothChanged` | no |
+| a stage that is not a regular or executable file; no regular working file reached through no symbolic link, or one over the 8 MiB reading limit (`working_bytes`) | `NotTried::NotAFile` | no |
+| a version over `MAX_SIDE_BYTES`, seen in its object header without reading it | `TooLarge` | yes |
+| `git check-attr` (below) | `NotTextMerge`, `Generated`, `Converted` | yes |
+| `git cat-file --filters` of ours or theirs differs from the stored blob | `Converted` | yes |
+| `git merge-file` of the stages differs from the working file | `ChangedAfterConflict` | yes |
+| `git merge-file` exits 129 | `GitTooOld` | yes |
+| `pure::resolve_within` on the blocking pool | its `Verdict` | yes |
+| the result's byte order mark or final newline differ from the working file's (`same_frame`) | `LineEndings` | yes |
+| the write (below) | `Resolved`, `NotTried::Changed`, `NotTried::ReadOnly`, `Failed` | yes |
+
+A Git command or an object read that fails makes the file `Failed`, with the app's sentence; the
+run goes on with the next file.
+
+Before `try_file`, `run` itself leaves a file:
+
+- `AttributesConflicted`, every file, while any conflicted path's last component is
+  `.gitattributes` (computed from the whole conflicted list, before the paths asked for are
+  kept): the attributes that decide how each file is converted and merged cannot be trusted
+  while that file holds markers. No Git command runs for any file.
+- `GitTooOld`, every file after the first file left so.
+- `NotTried::OverLimit`, once `MAX_FILES` (200) files counted against the limit.
+- `OutOfTime`, once `TIME_LIMIT` (5 s) has passed. The limit is soft: a file already in the
+  library when it passes runs to its end (the library cannot be stopped part way) and is then
+  left as `OutOfTime`.
+
+### Pure and not pure
+
+`pure.rs` reads nothing and writes nothing: the path's extension picks the grammar, and nothing
+is read from the path. Everything that touches Git or the disk is in `ops.rs` and `store.rs`:
+the index and object reads (in-process, through `gix`), the four Git commands, the store, and the
+working file's write. The Git commands run in the run's turn through the turn's runner, unlogged
+(`GitCmd::unlogged`), with prompts refused (`Prompts::Refuse`), each path after `--` or in
+`--path=`.
+
+## The guards
+
+### What Git is asked before a write
+
+Git's own answer decides whether the merged text may be written as it is (`ops.rs` module
+comment).
+
+- **`git check-attr -z merge text diff binary linguist-generated filter working-tree-encoding
+  conflict-marker-size -- <path>`** (`attributes`, `parse_attributes`):
+  - `merge` anything but unspecified, `set` or `text` (unset, or a driver's name), `text` or
+    `diff` unset, or `binary` set: `NotTextMerge`. Git does not merge the file as text.
+  - `linguist-generated` set and not `false`: `Generated`.
+  - `filter` or `working-tree-encoding` set: `Converted`. What is written differs from what is
+    stored, or what is staged from what is written.
+  - `conflict-marker-size`, a whole number above 0, else 7: the marker size for the next check.
+- **`git cat-file --filters --path=<path> <blob>`** for ours and theirs (`converted`): when the
+  bytes differ from the stored blob, Git converts the file when it writes it (line endings, an
+  encoding, a filter), and the merged text, which is in the stored form, cannot be written as it
+  is: `Converted`.
+- **`git merge-file -p -q --object-id --diff-algorithm=histogram --marker-size=<n> <ours> <base>
+  <theirs>`** (`git_left`): Git's own three-way merge of the stages. The code's comment says
+  `merge-file` reads the repository's conflict style, and that histogram is the diff the `ort`
+  merges use. Exit codes 0 to 127 are a conflict count; 129 is the usage exit of a Git that does
+  not know an option, "older than 2.43": `GitTooOld`. For a file added on both sides the base is
+  an empty blob, made with `git hash-object -w --stdin` from no input. `same_conflict` then
+  compares the answer with the working file after each marker line (a run of exactly the marker
+  size of `<`, `|`, `=` or `>`, alone or followed by a space and a label) is cut to its marker
+  characters and line ending: the labels differ (Git names HEAD and commits, `merge-file` blob
+  ids). Any other difference means the file was changed after the conflict, by hand or by another
+  tool: `ChangedAfterConflict`.
+
+With an older Git, the first `merge-file` answers 129 and every later file is left as
+`GitTooOld` without being tried (`git_too_old` in `run`).
+
+### The size caps
+
+- `MAX_SIDE_BYTES` = 300 KiB per version (`pure.rs`). Its comment: "A 900 KB file costs the
+  library about a second and 0.4 GB; 300 KiB stays near a tenth of a second." The run sees it in
+  the object header (`find_header`) before reading a blob; `resolve_within` checks it again.
+- The working file is read through `working_bytes` up to `MAX_DIFF_BYTES` (8 MiB), the app's
+  reading limit; a larger one is `NotAFile`.
+- `MAX_FILES` = 200 files counted per run and `TIME_LIMIT` = 5 s (`ops.rs`).
+- `MAX_DEPTH` = 256: a version nested deeper in `(`, `[`, `{`, or with a line indented by more
+  than 512 spaces or tabs, is `TooDeep`, left before the library sees it, since a stack overflow
+  cannot be caught.
+- The record is read up to 8 MiB (`MAX_RECORD_BYTES`, "far above 200 entries").
+
+### Inside `resolve_within`
+
+Before the library is called, in this order: `TooLarge`; `NotText` (a NUL byte where Git looks
+for one, `read::diff::is_binary`, or not UTF-8); `Generated` by name or by `@generated` or
+`DO NOT EDIT` in the first five lines of a version; `Declined` (an ending in
+`weave_core::DECLINED_EXTENSIONS`) or `NoGrammar` (an ending not in `EXTENSIONS`); `MarkerLine`
+on any input; `WhitespaceOnly`; `TooDeep`; `OutOfTime` (the run's deadline, asked through the
+`expired` closure).
+
+The library then runs `weave_core::entity_merge_fmt` with plain Git-style markers (length 7,
+not enhanced) and `Host::default()`, a host that grants nothing: no line merge in a process, no
+attribute reader. `validate_merge`, which reads files, is never called. `judge` then applies the
+rules that look at the answer, in this order; the first that fails is the reason:
+
+1. **Clean** (`NotClean`): no conflict, no warning, no fall-back to a line merge, and no audit
+   row that is a conflict or a settling by the library's own rules that drops one side's text.
+   The library's `SiblingCoChange` finding (a class, object or enum both sides changed at
+   different members) is "advisory, never a warning" in the library's words: it does not leave
+   the file, and its parents become the file's `check` list. A `RuleSettled` answer counts as
+   clean only when every rule it names is in `KEEPS_BOTH` (`D0 agreement`, the three `D1` rules,
+   the four `D3` union rules); the `D4` and `D6` rules keep one side's layout over the other's
+   text.
+2. **Both sides parse** (`DoesNotParse`). Checked after the merge so the rule stands alone: a
+   side that does not parse leaves the file even when the merged text parses.
+3. **No marker line in the output** (`MarkerLine`).
+4. **Line endings** (`LineEndings`, `line_endings`): the output must use the line endings of the
+   first of ours, theirs and base that has a line break; mixed endings there leave the file. A
+   final newline ours lacks is taken off; one ours has and the output lacks is not added.
+5. **The output parses** (`DoesNotParse`): a tree with no error node for code
+   (`extract_entities_with_tree`, `has_error`; no tree at all counts as not parsing),
+   `serde_json` for JSON, `toml::Table` for TOML.
+6. **Enums and layouts** (`EnumOrLayout`, `enum_or_layout`): an enum both sides changed
+   differently, or, when any version contains `#[repr(`, a struct, union, enum or class both
+   sides changed differently.
+7. **The same value** (`SameValue`, below).
+8. **Every line kept** (`LinesLost`, `lines_kept`), last, since it trusts nothing the library
+   said.
+
+After `judge`, `resolve_within` asks the deadline again: a merge that ended past it is
+`OutOfTime`. A panic anywhere in the library or the judge is `Panicked`.
+
+The numbering in the comments of `pure.rs` differs from this order: the module comment numbers
+the guards as the design does (rule 8 the same value, rule 9 the line count), and `LeftReason`'s
+comments call the line count "Rule 8".
+
+### The marker scan
+
+`has_marker_line` reads a marker line as the conflict editor does (`hasMarkerLine` in
+`src/features/conflicts/blocks.ts`): a run of seven or more of one of `<`, `|`, `=`, `>` at the
+start of a line, alone or followed by a space or a tab, holding no line break (one closing `\r`
+allowed). Lines are split on `\r\n` when the text has one, otherwise on `\n`. Both readings are
+pinned to one sample file, `crates/core/tests/fixtures/auto_resolve/marker_samples.json`, read by
+`marker_lines_read_as_the_conflict_editor_reads_them` (Rust) and `markerSamples.test.ts`
+(TypeScript). Why: a file that holds a marker-like line before the merge would be written with
+one the editor then reads as a conflict, or the merge's own markers could pass as text.
+
+### The line count
+
+`lines_kept`: for every distinct line, the result must hold it `ours + theirs - base` times; when
+both sides made the same change to its count, it may hold it once or twice that change. A line
+is compared with trailing whitespace and one trailing `,` taken off; leading whitespace is kept,
+since indentation is meaning in Python. Blank lines are not counted: "a merge may lay out the
+space between what it joins differently, and a blank line carries no meaning". A side's change
+dropped, a re-indent dropped, text invented or doubled all fail it.
+
+What it cannot see: the order of lines, and where a line sits; blank lines; trailing whitespace;
+one trailing comma.
+
+### The same-value rule
+
+`same_value`: in the result, a line ours added and a line theirs added under the same parent
+(the nearest line above with less indentation) that assign the same literal value to different
+names leave the file. Lines at the top of a file have no parent and are not looked at.
+`literal_member` reads `name = value`, `name: value` and `name: Type = value`, after a comment
+outside quotes (`#`, `//`, `/*`) and one trailing `,` or `;` are taken off. `reduce_value`
+compares an integer by its number (an optional `-`, `_` separators, `0x`, `0o`, `0b` or decimal;
+a multi-digit literal starting with `0` stays text), a quoted string by its contents whatever the
+quote, and anything else by its text with whitespace collapsed. After a lone `:` only a number
+or a string counts, since the text may be a type (a struct field, an interface member).
+
+Its limits, both ways:
+
+- It leaves some correct merges: any value after `=` counts, so two Python enum members `=
+  auto()`, two attributes both `= None` under one `__init__`, or two `const a = {` lines in one
+  function leave the file; so do two fields both defaulting to `0`.
+- It misses some equal values: `2.0` against `2`, `1 << 1` against `2`, Rust suffixes (`2u8`), a
+  triple-quoted or escaped-quote string against a plain one, and a TypeScript private field
+  (`#a = 2`), whose whole line reads as a comment. Rust and TypeScript enums are covered by the
+  enum rule whatever their spelling.
+
+### The thread and its stack
+
+`on_own_thread` runs the library and every parse of the sides and the result on a scoped thread
+named `memegit-auto-resolve` with a `STACK_BYTES` (64 MiB) stack, inside `catch_unwind`. A panic
+or a thread that cannot start is `Panicked`. The run itself calls `resolve_within` through
+`tokio::task::spawn_blocking`, so the async runtime's threads never parse. A stack overflow
+cannot be caught, which is why `TooDeep` is decided before the library sees a version.
+`a_bracket_free_operator_chain_at_the_size_cap_fits_the_stack` runs a chain of `a + a + …` as
+long as the size cap allows, in TypeScript and Python, on the 64 MiB stack and on a quarter of
+it.
+
+### Why `panic = "unwind"` stays
+
+The root `Cargo.toml` keeps `panic = "unwind"` in `[profile.release]`, and its comment lists
+automatic conflict resolution among the code that catches a library's panic with
+`catch_unwind`. With `"abort"`, a panic in the library would end the app instead of leaving one
+file as `Panicked`.
+
+### The write
+
+`write` in `ops.rs`, in the run's turn, for a resolved file:
+
+1. The entry (path, the three stage blob ids, the hash of the text, `kept`, `check`) is added to
+   the record.
+2. `store::save_original` writes the working file's bytes as the run read them, then `store::persist` writes the record. Each goes through `write_new`: a new randomly
+   named file beside the target, created only if nothing has that name (a symbolic link
+   included), synced to the disk, then renamed over the target. So the saved bytes and the record
+   are on the disk before the working file is replaced.
+3. `save_file_as(repo, path, text, Some(start), sync: true, person: true)`: the same safe write
+   as a save from the conflict editor. It checks the path, opens the file without following a
+   link, refuses a read-only file as it refuses a person's save, writes only while the file still
+   holds `start`, and replaces it with a synced new file renamed over it, keeping its permissions,
+   extended attributes and ACL.
+4. On any failure the entry and its saved bytes go again (the store with the last entry) and the
+   file is as it was: `NotTried::Changed` when the file changed meanwhile (`FileChanged`),
+   `NotTried::ReadOnly` when it is read-only, `Failed` otherwise. A failure to save the bytes or
+   the record is `Could not keep the content of "PATH" from before it was resolved automatically,
+   so it was not written.`
+
+## The record of a run
+
+`store.rs` keeps, under the git directory, `memegit/auto-resolve/`:
+
+- `<hash of the path>.orig`: the bytes each written file held before (`original_path`). The name
+  comes from a hash of the path (Git's blob id of the path's bytes), never from the record.
+- `record.json`: `Record { stop, files: [Entry] }`.
+  - `stop`: `stop_id`, a hash of the operation in progress, HEAD's commit, Git's record of how far
+    it is (`rebase-merge/done`, `rebase-apply/next`, `sequencer/todo`, `CHERRY_PICK_HEAD`,
+    `REVERT_HEAD`, through `conflict_ops::stop_identity`) and `MERGE_HEAD`.
+  - each `Entry`: `path`; `stages`, the base, ours and theirs blob ids of the conflict it was
+    written for; `written`, the hash of the bytes written; `kept`; `check`.
+
+The record is untrusted input:
+
+- A record that cannot be opened without following a link, is not a regular file, is over
+  8 MiB, or does not parse is an empty one; so is a record of another stop (`load`).
+- An entry that does not parse is dropped, not the whole record (`readable_entries`), and is gone
+  from the next record written.
+- An entry is used only while the index's three stage ids are the ones it was written for and the
+  working file's hash is `written` (`current`). An entry of another conflict is removed and never
+  used.
+- A path in it is acted on only when it is, byte for byte, a conflicted path the core has just
+  listed (the callers check).
+
+When it is forgotten:
+
+- one entry and its saved bytes: when the file is accepted (`mark_resolved_in`), when a side is
+  taken (`conflict_take`), when `conflict_mark_resolved` marks it, after a put back, and when a
+  run finds the entry stale;
+- the whole folder: with the last entry; at the end of a run whose record is empty; and through
+  `tidy`, when no operation is in progress or the record belongs to another stop. `tidy` runs at
+  the start of each run and after Git's continue, skip and abort in `op_continue`, `op_skip` and
+  `op_abort`.
+
+Folder writes are not watched: the file watcher reports nothing for paths under `memegit/` in
+the git directory (`classify_git` in `watch.rs`).
+
+## The read
+
+`conflict_auto_resolved(id)` calls `resolve::ops::auto_resolved` on the blocking pool. It returns
+the files resolved automatically and not accepted: recorded for this conflict, still conflicted,
+and still holding the bytes written. It writes and removes nothing. When the folder does not
+exist, or no operation is in progress, it answers an empty list without reading the record.
+An entry that cannot be checked is left out without failing the others.
+
+The interface reads it (`readAutoResolved`) when the banner's line mounts (a tab switch mounts it
+again), when the conflicted paths change, on every `RepoChanged` of the repository, and after each
+of the feature's writes. Reads are numbered: an older answer never replaces a newer one. When a
+read fails, the list is cleared (a list not known is never acted on) and the line says `The list
+of files resolved automatically could not be read.` with **Read again**. The list goes when the
+banner's line unmounts.
+
+## Accept
+
+`conflict_auto_accept(id, paths, op_id)` runs `RepoWriter::auto_accept(paths)`. Each path is its
+own `MarkResolved` step, the step `conflict_mark_resolved` files. Inside that step's turn,
+`written_state` checks, in order:
+
+1. `check_relative` on the path;
+2. the index's stages: none left is `NotConflicted`;
+3. the record's entry: none is `Changed`;
+4. `current`: the stage ids are the entry's and the working file hashes to `written`; otherwise
+   `Changed`.
+
+Only a file that passes all four reaches `mark_resolved_in`: `git update-index --add --remove --
+<path>`, then the entry and its saved bytes are forgotten. The answer, `AutoAccept`, puts each
+path in one group: `accepted`, `changed` (changed since, recorded for another conflict, or never
+resolved automatically), `not_conflicted`, or `failed` (`AcceptFailed { path, message }`). A
+failure for one path stops nothing.
+
+The interface calls it for one file (**Accept**, with a question only over unsaved edits) or for
+**Accept all**, which always asks and sends only the files whose `check` list is empty.
+`notAcceptedWords` gives each group not accepted its own sentence.
+
+Between the hash check and `git update-index`, which reads the file again from the disk, another
+program's save to the file is what Git stages: the check and the stage are two reads of the
+file.
+
+## Undo
+
+A run is not a step, and the accept steps are filed while an operation is stopped, so they are
+`MadeDuringOperation`: `Cannot be undone: made while a <operation> was in progress.`
+([undo.md](undo.md)). The way back is the saved bytes.
+
+`conflict_auto_put_back(id, path, even_if_changed, op_id)` runs `RepoWriter::auto_put_back` in
+one write turn, on the blocking pool (`put_back`):
+
+1. `check_relative`;
+2. no entry for the path, or the path not conflicted: refused, `"PATH" was not resolved
+   automatically, so there is no conflict to put back.`;
+3. an entry of another conflict: forgotten, and refused with the same sentence;
+4. no saved bytes: `"PATH" cannot be put back: its content from before it was resolved
+   automatically was not found.`;
+5. the working file no longer hashes to `written` and `even_if_changed` is false: answers
+   `PutBack::Changed`, with nothing changed;
+6. otherwise the saved bytes are written with `save_file_as` (only while the file holds what was
+   just read, synced), the entry is forgotten, and the answer is `PutBack::Done`.
+
+The interface asks before putting back over unsaved edits, and asks again on `Changed` before
+sending `even_if_changed: true`.
+
+## Cancelling
+
+`conflict_auto_resolve`, `conflict_auto_accept` and `conflict_auto_put_back` take an `opId`.
+
+- A cancel while the command waits for the write turn fails it as `Cancelled`.
+- During a run, a cancel kills the Git command running, and the token stays fired, so each later
+  Git command of the run fails at once. `try_file` takes each such failure as that file's
+  `Failed`, with `The Git command was cancelled.`; files left before any Git command keep their
+  own reasons. The run itself answers normally, and the interface tells the failed files in its
+  one notice.
+- During an accept, each later path's turn or `git update-index` is cancelled and lands in
+  `failed`.
+
+## The setting
+
+`Settings::auto_resolve_conflicts` (`src-tauri/src/settings.rs`), on by default and read through
+`false_or_true`: only a saved `false` turns it off, so a settings file written before the field
+existed reads as on. `settings_set_auto_resolve_conflicts(on)` saves it
+(`AppState::set_auto_resolve_conflicts`); `settings_get` returns it. No command takes it: the
+interface reads it at each stop. See [../reference/settings.md](../reference/settings.md).
+
+## The interface
+
+- `autoState.ts` is on the first screen. It keeps the list per repository (`useAutoResolved`),
+  sets the stop listener, and loads `autoResolve.tsx` on first need (`loadAuto`). A failed load is
+  told once, `The conflict tools could not be loaded.`, and the next need loads again
+  (`LazyAutoBanner`, `LazyAutoPanel`).
+- The banner's line (`AutoBanner`) is mounted by `ConflictBanner` only while an operation is in
+  progress with conflicted files. A run counts there only at its own stop of its own operation
+  (`stopNumber`, `operationNumber` in `drafts.ts`).
+- After each of the feature's writes, when the pressed control is gone, focus goes to the line's
+  first enabled button, else to the banner's Continue when enabled (`[data-stop-next]`), else to
+  the first conflicted row (`[data-conflict-row]`) (`keepFocus`).
+- Names from the file (paths, the names in `kept` and `check`) reach the screen only through
+  `oneLine`. The kinds and sides are the app's own (`KeptKind`, `KeptSide`), worded by the
+  interface; no text of the library reaches the screen.
+
+## The vendored library
+
+| Crate | Version | Licence (manifest) |
+| --- | --- | --- |
+| `weave-core` | 0.7.0 | MIT OR Apache-2.0 |
+| `sem-core` | 0.29.0 | MIT OR Apache-2.0 |
+
+Both are copied whole under `vendor/` at the versions on crates.io and used through
+`[patch.crates-io]` in the root `Cargo.toml`. `crates/core/Cargo.toml` asks for `weave-core =
+"=0.7.0"` and for `sem-core = "=0.29.0"` with no default features and `grammar-core` (for the
+parse check and the cache clear). Why vendored: so that four changes can be made
+(`vendor/README.md`). Each is marked in the source with a comment starting `memegit:`
+(`grep -rn "memegit:" vendor/`):
+
+1. **Core grammars only.** `vendor/weave-core/Cargo.toml` asks `sem-core` for `grammar-core`
+   (TypeScript, TSX, JavaScript, Python, Go, Rust, Java and the built-in data formats) in place of
+   `["git", "parallel", "grammar-all", "mmap"]`, which link 36 grammars plus libgit2, rayon and
+   memmap2. `vendor/sem-core/Cargo.toml` gets a `[lints.rust]` table allowing `dead_code` and
+   `unused_imports`, which that subset would otherwise warn about.
+2. **A fixed parse cache.** `vendor/sem-core/src/parser/cache.rs` `config()` returns a constant:
+   in memory only, capped at 32 MiB (`MEMEGIT_CAPACITY_BYTES`), no disk folder. The published
+   version read `SEM_PARSE_CACHE*`, `XDG_CACHE_HOME` and `HOME`, and could write to a folder on
+   disk.
+3. **No debug environment reads.** `WEAVE_DEBUG_ELEMENTS` in `vendor/weave-core/src/elements.rs`
+   and `SEM_FASTPATH` in `vendor/sem-core/src/parser/fast_extractor.rs` are removed.
+4. **No on-disk facts store.** `ciborium` is optional in `vendor/sem-core/Cargo.toml`, behind a
+   `facts-store` feature memegit does not turn on; `parser/facts_store.rs` gets a stand-in whose
+   loads miss and saves fail. Its crates are Apache-2.0 only.
+
+The copies carry `LICENSE-MIT` and `LICENSE-APACHE`, written in the repository (the published
+packages ship none); memegit uses the crates under MIT. The crates they bring into `Cargo.lock`
+are listed with their licences in `THIRD-PARTY-NOTICES.md`. The licence texts are not shipped
+inside the app bundle: `tauri.conf.json` names no resources.
+
+The root `Cargo.toml` comment above `[patch.crates-io]` still says "three changes"; the fourth is
+the facts store.
+
+How to update the crates: [../develop/building.md](../develop/building.md#vendored-crates-and-patches).
+
+## Tests
+
+- **`pure.rs` unit tests** (`cargo test -p memegit-core --lib resolve`): each rule on answers made
+  by hand, the `KEEPS_BOTH` rules, the advisory's `check`, the kinds, and the stack test.
+  `ops.rs` has unit tests for the marker cut, the `check-attr` reading and `same_frame`.
+- **`crates/core/tests/it/auto_resolve.rs`**: the pure function on every fixture case. Each case
+  is a folder under `crates/core/tests/fixtures/auto_resolve/<case>/` with five files: `base`,
+  `ours`, `theirs`, `weave` (the library's own answer) and `path` (the file's path, which picks
+  the grammar). `RESOLVED` lists the cases written with the library's answer byte for byte;
+  `LEFT` lists the others with their reason. `the_table_of_every_case` prints every case's
+  outcome (`--nocapture`). Of the 49 cases, 20 are resolved (the 19 in `RESOLVED` and
+  `f_no_final_newline`, which has its own test).
+- **`auto_resolve_guards.rs`**: the same-value rule, generated files, depth, YAML, the advisory.
+- **`auto_resolve_git.rs`**: real stops; every question to Git; and
+  `gits_own_merge_matches_the_working_file_of_every_trial_case`, which puts every fixture case in
+  one repository and stops it by a merge, a rebase and a cherry-pick in each conflict style
+  (unset, `diff3`, `zdiff3`).
+- **`auto_resolve_write.rs`** and **`auto_resolve_accept.rs`**: the run's writes, the record,
+  accept, put back, clean-up, the limits.
+- **`crates/core/tests/auto_resolve_cache.rs`** is a test program of its own: the library's parse
+  cache is one per process, and it checks that a run leaves it empty, which another test running
+  in parallel in the `it` program could fill meanwhile.
+- **Interface**: `autoResolve.test.tsx`, `markerSamples.test.ts`, and the integration test in
+  `conflicts.test.tsx`.
+
+Add a case: a new folder with the five files, then its name in `RESOLVED` or `LEFT`. The table
+test and the Git match test read every folder. See
+[../develop/adding-a-language.md](../develop/adding-a-language.md).
+
+### The test hooks
+
+Under `#[cfg(any(test, feature = "test-support"))]`:
+
+- `pure::hooks`: `library_calls` (how many times this thread called the library), `panic_on`
+  (a path whose merge panics), `cache_entries` (the parse cache's size);
+- `ops::hooks`: `set_limits` (other file and time limits for one repository), `set_old_git`
+  (adds `--memegit-test-unknown-option` to `merge-file`, which every Git answers with the usage
+  exit).
+
+`test-support` is turned on only by `crates/core`'s own dev-dependency on itself and by
+`src-tauri/Cargo.toml`'s `[dev-dependencies]`. With the workspace's `resolver = "3"`, a
+dev-dependency's features do not reach a normal build, so a release build of the app holds none
+of these hooks.
+
+## The bench
+
+`crates/core/benches/auto_resolve.rs` times `resolve::resolve` (guards included) on a
+TypeScript file of 200 lines and one of 3,000, ours adding a function at the end and theirs
+changing one in the middle. The first call of the process is timed alone (it builds the
+registry and the parsers). Each size is then the median of 21 calls after 2 warm-ups, with the
+parse cache emptied before each call, as a run empties it.
+
+```sh
+cargo bench -p memegit-core --bench auto_resolve -- --gate
+```
+
+With `--gate` it exits non-zero unless the 200-line median is under 20 ms and the 3,000-line
+median under 150 ms.
+
+## Known limits
+
+- **One tab notices an outside end.** An operation is seen to end only by the mounted banner
+  (`followOp` feeds `operationSeen`), and only the active tab's `Workspace` is mounted. When an
+  operation of another tab is ended outside the app and a new one of the same kind stops before
+  the tab is shown again, the old run still counts there: **Resolve automatically** is hidden,
+  and the line shows nothing or `None of the conflicted files could be resolved automatically.`
+  The same happens when the end and the new stop fall between two status reads.
+- **Whole-run reasons per file.** `AttributesConflicted` and `GitTooOld` are repeated for each
+  file in the list of files left.
+- **Focus after the last accept.** When the last file is accepted and Continue becomes enabled,
+  `keepFocus` can put focus on Continue, which for a merge continues without a question.
+- **The same-value rule** leaves some correct merges and misses some equal values (above).
+- **The line count** cannot see order, blank lines, trailing whitespace or one trailing comma
+  (above).
+- **An empty blob.** For a file added on both sides, `git hash-object -w --stdin` writes the
+  empty blob into the object store.
+- **Accept's window.** A save by another program between `written_state` and `git update-index`
+  is what Git stages.
+- **`NotClean` has several causes** (a conflict, a warning, a line merge, a settling that drops a
+  side); the interface says one sentence for all of them.
+- **A cancel does not end a run as `Cancelled`**: the files after it fail one by one (see
+  [Cancelling](#cancelling)).
+- **Licence texts** are in `vendor/` and listed in `THIRD-PARTY-NOTICES.md`, not shipped inside
+  the app bundle.
+- **The soft time limit**: a file already in the library when 5 s pass runs to its end.

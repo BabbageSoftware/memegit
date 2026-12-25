@@ -297,10 +297,10 @@ Where it is not asked:
   deletes, the record keeps every `branch.<name>.*` entry of the repository's file
   (`refs::kept_branch_config`). Only `remote` and `merge` are tested, by the shape rule alone; an
   upstream that fails it is left out. Every other entry (`pushRemote`, `description`, …) is kept
-  as it is (a value that is not text is written back with each invalid byte replaced by
-  U+FFFD; an entry written without a value comes back as `KEY = true`, which for a string key
-  such as `pushRemote` changes its meaning), and the
-  undo writes it back with `git config --local --add -- KEY VALUE`, one per entry in file order
+  as it is (a value that is not text is written back with each invalid sequence, one or more
+  bytes, replaced by U+FFFD; an entry written without a value comes back as `KEY = true`, which
+  for a string key such as `pushRemote` changes its meaning), and the undo writes it back with
+  `git config --local --add -- KEY VALUE`, one per entry in file order
   (`refs::branch_settings_back`, used by `refs.rs` `undo_delete` and `worktrees.rs`
   `undo_remove`). Like a remote's setting, it goes through `put_back`: the log, the plan and
   any error show the value as `<value>`, the key only. A key that is not `branch.<name>.<var>`
