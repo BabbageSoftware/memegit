@@ -660,6 +660,32 @@ test("the repository group follows the active tab: its name, through oneLine, an
   expect(screen.getByRole("heading", { level: 2, name: "General" })).toBeTruthy();
 });
 
+test("a tab renamed while the settings are open: the name under This repository follows", async () => {
+  // As the app has it: the dialog drawn before the workspace, whose context reads the name
+  // the workspace was last drawn with.
+  const ctx = { ...workspace(1, "app") };
+  let nameNow = "app";
+  Object.defineProperty(ctx, "name", { get: () => nameNow });
+  function Tab({ name }: { name: string }) {
+    nameNow = name;
+    return null;
+  }
+  const app = (name: string) => (
+    <>
+      <Active ctx={ctx} />
+      <SettingsDialog onClose={() => {}} />
+      <Tab name={name} />
+    </>
+  );
+  const { rerender } = render(app("app"));
+  await settle();
+  expect(within(navigation()).getByText("app")).toBeTruthy();
+  rerender(app("renamed\tapp"));
+  await settle();
+  expect(within(navigation()).queryByText("app")).toBeNull();
+  expect(within(navigation()).getByText("renamed[U+0009]app")).toBeTruthy();
+});
+
 test("the repository group gone while its entry or its form has the focus: General is shown and its entry has the focus", async () => {
   const shownWith = (ctx: WorkspaceContext | null) => (
     <>

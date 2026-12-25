@@ -65,6 +65,13 @@ export function SettingsDialog({ onClose, onError }: Props) {
   const repositoryId = useId();
   // The active tab's workspace, while its repository's own view is shown.
   const workspace = useSyncExternalStore(subscribeContext, workspaceContext);
+  // The tab's name, a getter on the context that tells no one of a rename. A rename draws the
+  // app again, this dialog before the workspace takes the new name: so it is read again once
+  // everything is drawn, and drawn again (before paint) only when it changed.
+  const [tabName, setTabName] = useState(() => workspace?.name ?? "");
+  useLayoutEffect(() => {
+    if (workspace !== null && workspace.name !== tabName) setTabName(workspace.name);
+  });
   // Read when mounted (no side effect in render); the ask is spent once opened.
   const [chosen, setChosen] = useState<SettingsSection>(() => settingsSectionAsked() ?? "General");
   useEffect(() => settingsSectionOpened(), []);
@@ -132,7 +139,7 @@ export function SettingsDialog({ onClose, onError }: Props) {
                 <p id={repositoryId} className={GROUP}>
                   This repository
                 </p>
-                <p className="truncate px-2 pb-1 font-medium">{oneLine(workspace.name)}</p>
+                <p className="truncate px-2 pb-1 font-medium">{oneLine(tabName)}</p>
                 <ul aria-labelledby={repositoryId} className="flex flex-col gap-0.5">
                   {entry(GIT_FLOW)}
                 </ul>
