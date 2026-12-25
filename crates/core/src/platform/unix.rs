@@ -109,6 +109,13 @@ pub(super) fn lead_own_group(cmd: &mut tokio::process::Command) {
     unsafe { cmd.pre_exec(new_session) };
 }
 
+/// Makes a child run without the async runtime the leader of a new process group, so
+/// [`kill_group`] reaches it and everything it starts. `process_group`, not a new session
+/// through `pre_exec`: std then still starts it with `posix_spawn`, not `fork` + `exec`.
+pub(super) fn lead_own_group_std(cmd: &mut std::process::Command) {
+    cmd.process_group(0);
+}
+
 /// Sends `SIGKILL` to every process in the group led by `pid`.
 pub(super) fn kill_group(pid: u32) {
     signal_group(pid, libc::SIGKILL);
@@ -251,6 +258,72 @@ impl PtyFd {
             _ => self.0.read(buf).map(Some),
         }
     }
+
+    /// Waits for something to read, with no time limit, or until `wake` is readable (a
+    /// byte from [`wake_pipe`]'s other end, which is read and dropped): `Ok(None)` when
+    /// woken. `Ok(0)` or an error once the other side has closed.
+    pub(super) fn read_or_woken(
+        &mut self,
+        buf: &mut [u8],
+        wake: &std::fs::File,
+    ) -> io::Result<Option<usize>> {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        let mut polls = [
+            libc::pollfd {
+                fd: self.0.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: wake.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        // SAFETY: two `pollfd`s we own; -1 waits with no time limit.
+        if unsafe { libc::poll(polls.as_mut_ptr(), 2, -1) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        if polls[1].revents != 0 {
+            let mut drop_it = [0u8; 16];
+            let _ = (&*wake).read(&mut drop_it);
+            return Ok(None);
+        }
+        if polls[0].revents != 0 {
+            return self.0.read(buf).map(Some);
+        }
+        Ok(None)
+    }
+}
+
+/// A pipe whose read end a reader polls beside its terminal ([`PtyFd::read_or_woken`]) and
+/// whose write end wakes it; both ends non-blocking and closed in children.
+pub(super) fn wake_pipe() -> io::Result<(std::fs::File, std::fs::File)> {
+    use std::os::fd::FromRawFd;
+    let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: plain system call filling `fds`, which we own.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: both descriptors were just opened and nothing else owns them.
+    let (read, write) = unsafe {
+        (
+            std::fs::File::from_raw_fd(fds[0]),
+            std::fs::File::from_raw_fd(fds[1]),
+        )
+    };
+    for fd in fds {
+        // SAFETY: plain system calls on descriptors we own.
+        let ok = unsafe {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) != -1
+                && libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) != -1
+        };
+        if !ok {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok((read, write))
 }
 
 impl io::Write for PtyFd {
@@ -280,6 +353,23 @@ pub(super) fn child_exited(pid: u32) -> io::Result<bool> {
     })?;
     // With WNOHANG, a child still running leaves `info` zeroed.
     Ok(info.si_signo != 0)
+}
+
+/// Blocks until the child `pid` of this process has exited, without reaping it (see
+/// [`child_exited`]). Returns at once with an error when `pid` is no child to wait for
+/// (it has been reaped already).
+pub(super) fn wait_child_exited(pid: u32) -> io::Result<()> {
+    let id = libc::id_t::try_from(pid).map_err(io::Error::other)?;
+    // SAFETY: `siginfo_t` is plain data; all-zero is a valid value.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    retry_interrupted(|| {
+        // SAFETY: plain system call writing into `info`, which we own.
+        if unsafe { libc::waitid(libc::P_PID, id, &mut info, libc::WEXITED | libc::WNOWAIT) } == -1
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })
 }
 
 /// Whether process `pid` exists: signal 0 reaches it, or it exists but belongs to
@@ -442,6 +532,43 @@ pub(super) fn random_bytes(buf: &mut [u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::io;
+
+    /// B132, review: the terminal reader's wait has no timer: it returns for output or
+    /// for a wake, never on its own.
+    #[test]
+    fn read_or_woken_waits_without_a_timer_until_output_or_a_wake() {
+        use std::io::Write;
+        let (out_read, out_write) = super::wake_pipe().unwrap();
+        let (wake_read, wake_write) = super::wake_pipe().unwrap();
+        let mut reader = super::PtyFd(out_read);
+        let mut buf = [0u8; 16];
+
+        let waker = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            (&wake_write).write_all(&[1]).unwrap();
+            wake_write
+        });
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            reader.read_or_woken(&mut buf, &wake_read),
+            Ok(None)
+        ));
+        assert!(started.elapsed() >= std::time::Duration::from_millis(350));
+        let wake_write = waker.join().unwrap();
+
+        (&out_write).write_all(b"hi").unwrap();
+        assert!(matches!(
+            reader.read_or_woken(&mut buf, &wake_read),
+            Ok(Some(2))
+        ));
+        // The wake was used up: the next wait sees only the closed output.
+        drop(out_write);
+        assert!(matches!(
+            reader.read_or_woken(&mut buf, &wake_read),
+            Ok(Some(0))
+        ));
+        drop(wake_write);
+    }
 
     #[test]
     fn an_interrupted_call_is_made_again_and_a_real_error_is_returned() {

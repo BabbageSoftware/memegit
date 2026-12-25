@@ -36,7 +36,7 @@ pub mod repos_write;
 pub mod test_server;
 pub mod web;
 
-pub use account::{ConnectStatus, GithubAccount, GithubStatus};
+pub use account::{ConnectShown, ConnectStatus, GithubAccount, GithubStatus};
 pub use http::Endpoints;
 pub use repos::{ListProblem, ListState, ListedRepo, RepoPage};
 

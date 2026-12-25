@@ -209,6 +209,19 @@ test("refetches status on every RepoChanged of its repository, Refs included", a
   expect(commands.status).toHaveBeenCalledTimes(3);
 });
 
+test("while the chosen diff is read, a status says so, for a screen reader too (B200)", async () => {
+  commands.diffWorktreeFile.mockReturnValue(new Promise(() => {}));
+  await show();
+  // The region is there, empty, before any diff is read: a change inside it is announced.
+  const region = document.querySelector<HTMLElement>("[data-diff-loading]")!;
+  expect(region.getAttribute("aria-live")).toBe("polite");
+  expect(region.textContent).toBe("");
+  fireEvent.click(screen.getByText("b.txt"));
+  await settle();
+  expect(document.querySelector("[data-diff-loading]")).toBe(region);
+  expect(region.textContent).toBe("Loading diff…");
+});
+
 test("a Refs-only change does not read the chosen diff again", async () => {
   commands.diffWorktreeFile.mockResolvedValue(diff("b.txt", "s1"));
   await show();
@@ -1091,6 +1104,20 @@ test("a pasted text of several lines in the summary, with the description empty,
   expect(paste(summary(), "fix login\r\n\r\nThe token expired\ntoo early.\n")).toBe(false);
   expect(summary().value).toBe("fix login");
   expect(description().value).toBe("The token expired\ntoo early.");
+  await settle();
+});
+
+test("after a pasted text is split, the caret is where the paste ended, not at the end (B126)", async () => {
+  await show();
+  fireEvent.change(summary(), { target: { value: "abcdef" } });
+  summary().focus();
+  (summary() as HTMLInputElement).setSelectionRange(3, 3);
+  expect(paste(summary(), "fix\n\nbody")).toBe(false);
+  expect(summary().value).toBe("abcfix");
+  expect(description().value).toBe("bodydef");
+  expect(document.activeElement).toBe(description());
+  expect((description() as HTMLTextAreaElement).selectionStart).toBe(4);
+  expect((description() as HTMLTextAreaElement).selectionEnd).toBe(4);
   await settle();
 });
 

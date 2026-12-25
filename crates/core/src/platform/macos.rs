@@ -36,6 +36,35 @@ pub(super) fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs:
         .open(path)
 }
 
+/// [`super::writable`]: `access(2)` with `W_OK`.
+pub(super) fn writable(path: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `path` is a NUL-terminated string that lives for the call.
+    unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
+}
+
+/// [`super::copy_attributes`]: `fcopyfile` with the extended attributes and the ACL only.
+pub(super) fn copy_attributes(from: &std::fs::File, to: &std::fs::File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: both descriptors are open for the length of the call; no state is passed.
+    let done = unsafe {
+        libc::fcopyfile(
+            from.as_raw_fd(),
+            to.as_raw_fd(),
+            std::ptr::null_mut(),
+            libc::COPYFILE_XATTR | libc::COPYFILE_ACL,
+        )
+    };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 /// Every process id in the system, from `proc_listallpids`; empty if it fails.
 pub(super) fn all_pids() -> Vec<libc::pid_t> {
     // SAFETY: with no buffer it only counts.

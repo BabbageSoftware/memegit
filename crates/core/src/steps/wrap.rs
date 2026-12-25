@@ -128,7 +128,9 @@ impl RepoWriter {
         self.run_step(spec, turn, body).await
     }
 
-    async fn run_step<T>(
+    /// [`RepoWriter::step`] in `turn`, a turn already taken: for a write that decides from
+    /// a look inside the turn whether there is a step at all.
+    pub(crate) async fn run_step<T>(
         &self,
         mut spec: StepSpec,
         turn: WriteTurn<'_>,

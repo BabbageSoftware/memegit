@@ -640,3 +640,79 @@ fn a_repository_without_a_filter_driver_is_read_in_process() {
         status::StatusRoute::Git
     );
 }
+
+/// B10: a failed `git status` shows Git's output only redacted: no URL credentials and no
+/// registered secret, on both the plain and the runner's route.
+#[test]
+fn a_failed_git_status_shows_git_s_output_without_a_password_or_token() {
+    let t = filtered("", true);
+    let bin = program(
+        &t,
+        "leaky",
+        "echo 'cannot reach https://me:hunter2@example.com/x with b10-registered-token' >&2\nexit 1",
+    );
+    t.git(&[
+        "config",
+        "filter.probe.clean",
+        bin.join("leaky").to_str().unwrap(),
+    ]);
+    memegit_core::oplog::OpLog::new(|_| {}).add_redaction("b10-registered-token".into());
+    let repo = t.repo();
+    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+    env.extend(t.isolation_env());
+    let routed = status::GitStatus {
+        git: locate_git().unwrap(),
+        env: memegit_core::write::EnvSource::fixed(env),
+    };
+    for err in [
+        status::status_with_git(&repo, &locate_git().unwrap()).unwrap_err(),
+        status::status(&repo, &routed).unwrap_err(),
+    ] {
+        let detail = err.detail.expect("Git's output is the detail");
+        assert!(detail.contains("example.com/x"), "{detail}");
+        assert!(!detail.contains("hunter2"), "{detail}");
+        assert!(!detail.contains("me:"), "{detail}");
+        assert!(!detail.contains("b10-registered-token"), "{detail}");
+    }
+}
+
+/// B35: a `git status` that does not finish in time is ended with everything it started:
+/// a hung filter driver does not survive it.
+#[test]
+fn a_hung_filter_driver_is_ended_with_git_status() {
+    let t = filtered("", true);
+    let pid_file = t.path().parent().unwrap().join("filter.pid");
+    let bin = program(
+        &t,
+        "hangs",
+        &format!("echo $$ > '{}'\nexec sleep 60", pid_file.display()),
+    );
+    t.git(&[
+        "config",
+        "filter.probe.clean",
+        bin.join("hangs").to_str().unwrap(),
+    ]);
+    let err = status::status_with_git(&t.repo(), &locate_git().unwrap()).unwrap_err();
+    assert!(err.message.contains("did not finish"), "{err:?}");
+    let pid = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .to_string();
+    let alive = |pid: &str| {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&out.stdout);
+        out.status.success() && !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while alive(&pid) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let survived = alive(&pid);
+    if survived {
+        let _ = std::process::Command::new("kill").arg(&pid).status();
+    }
+    assert!(!survived, "the filter driver survived git status");
+}

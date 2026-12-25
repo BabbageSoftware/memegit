@@ -7,7 +7,7 @@
 //! key's fingerprint.
 
 use memegit_core::CoreError;
-use memegit_core::github::{ConnectStatus, GithubStatus, RepoPage};
+use memegit_core::github::{ConnectShown, ConnectStatus, GithubStatus, RepoPage};
 use tauri::{AppHandle, State};
 
 use super::repo::off_main;
@@ -48,7 +48,28 @@ pub fn github_connect_cancel(state: State<'_, AppState>, connect: u32) {
 /// Opens `https://github.com/login/device` in the default browser; no other address.
 #[tauri::command]
 pub async fn github_open_device_page(app: AppHandle) -> Result<(), CoreError> {
-    off_main(app, |_| memegit_core::platform::github::open_device_page()).await
+    off_main(app, |state| (state.device_page().open)()).await
+}
+
+/// Connect `connect` has its code on show: the first call for it puts the user code on the
+/// clipboard and opens GitHub's device page in the browser, and says whether each worked;
+/// a later call for the same connect does neither and answers the same. `None` while
+/// `connect` is not the current connect or has no code. The interface sends only the
+/// connect's id: the code comes from the core.
+#[tauri::command]
+pub async fn github_connect_show(
+    app: AppHandle,
+    connect: u32,
+) -> Result<Option<ConnectShown>, CoreError> {
+    off_main(app, move |state| Ok(connect_show(state, connect))).await
+}
+
+/// The body of [`github_connect_show`].
+fn connect_show(state: &AppState, connect: u32) -> Option<ConnectShown> {
+    let page = state.device_page();
+    state
+        .github()
+        .connect_show(connect, page.open, |code| (page.copy)(code))
 }
 
 /// Makes the app's SSH key and adds it to the account; on failure no key is left.
@@ -101,4 +122,74 @@ pub fn github_repos_read(state: State<'_, AppState>, from: u32) -> RepoPage {
 #[tauri::command]
 pub fn github_repos_cancel(state: State<'_, AppState>, listing: u32) {
     state.github().repos_cancel(listing);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
+
+    use memegit_core::github::test_server::{Reply, TestServer};
+    use memegit_core::github::{Endpoints, MemoryStore};
+
+    use super::*;
+    use crate::state::DevicePage;
+
+    static OPENED: AtomicU32 = AtomicU32::new(0);
+    static COPIED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// The app starts without a browser or a pasteboard in tests: both refuse.
+    #[test]
+    fn tests_start_with_no_browser_and_no_clipboard() {
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let page = state.device_page();
+        assert!((page.open)().is_err());
+        assert!((page.copy)("WDJB-MJHT").is_err());
+    }
+
+    /// The first ask for a connect with its code copies the user code and opens the page;
+    /// asking again does neither and answers the same.
+    #[test]
+    fn a_connect_with_its_code_is_opened_and_copied_once() {
+        let server = TestServer::start(vec![Reply::json(
+            200,
+            r#"{"device_code":"3584d83530557fdd1f46af8289938c8ef79f9dc5","user_code":"WDJB-MJHT","expires_in":900,"interval":5}"#,
+        )]);
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        state.use_github_store(
+            Endpoints::local(&server.base),
+            "client",
+            Box::new(MemoryStore::default()),
+        );
+        state.use_device_page(DevicePage {
+            open: || {
+                OPENED.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+            copy: |code| {
+                COPIED.lock().unwrap().push(code.to_string());
+                Err(CoreError::new(memegit_core::ErrorKind::Io, "no pasteboard"))
+            },
+        });
+        let connect = state.github().connect_start().unwrap();
+        let start = Instant::now();
+        while !matches!(
+            state.github().connect_status(),
+            ConnectStatus::Waiting { .. }
+        ) {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let shown = ConnectShown {
+            opened: true,
+            copied: false,
+        };
+        assert_eq!(connect_show(&state, connect), Some(shown));
+        assert_eq!(connect_show(&state, connect), Some(shown));
+        assert_eq!(OPENED.load(Ordering::SeqCst), 1);
+        assert_eq!(*COPIED.lock().unwrap(), ["WDJB-MJHT"]);
+        state.github().connect_cancel(Some(connect));
+        assert_eq!(connect_show(&state, connect), None);
+    }
 }

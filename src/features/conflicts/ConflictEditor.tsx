@@ -54,7 +54,7 @@ import { gatedWrite } from "../layout/gatedWrite";
 import { runningWrite, useWriteInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
-import { dropDraft, getDraft, hasSavedEdits, setDraft, setLiveEdits, setSavedEdits, stopNumber } from "./drafts";
+import { dropDraft, getDraft, savedEdits, setDraft, setLiveEdits, setSavedEdits, stopNumber } from "./drafts";
 import { conflictLabels } from "./labels";
 import { MergeToolButton } from "./MergeToolButton";
 import { ViewSwitch } from "./ViewSwitch";
@@ -330,6 +330,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
       .then((yes) => {
         if (!yes || !current()) return end();
         let written = false;
+        let marked = false;
         let abandoned = false;
         let changedMeanwhile = false;
         readRequest.current++;
@@ -347,7 +348,10 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
           }
           written = true;
           // Cancelled while the file was written: it is saved, but not marked resolved.
-          if (markResolved && !runningWrite(repoId)?.cancelling) await commands.conflictMarkResolved(repoId, path, opId);
+          if (markResolved && !runningWrite(repoId)?.cancelling) {
+            await commands.conflictMarkResolved(repoId, path, opId);
+            marked = true;
+          }
         }).then((r) => {
           end();
           // Reads that may have started before the write ended are not used.
@@ -356,11 +360,12 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
           if (written) {
             baseNow.current = text;
             markDiskChanged(false);
-            setSavedEdits(repoId, path, true);
+            setSavedEdits(repoId, path, text);
             if (alive.current) editor.current?.saved(text);
           }
-          if (r?.ok && !abandoned && markResolved) {
-            setSavedEdits(repoId, path, false);
+          // A mark skipped by a Cancel leaves the file saved and not resolved.
+          if (r?.ok && marked) {
+            setSavedEdits(repoId, path, null);
             dropDraft(repoId, path);
           }
           // Refused because the file changed after the check: the text stays in the editor
@@ -381,7 +386,12 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
    */
   function take(side: ConflictSide) {
     const name = side === "Ours" ? labels.ours : labels.theirs;
-    const edited = dirtyNow.current || hasSavedEdits(repoId, path);
+    // Saved edits count, also after the file was changed further elsewhere; not over a file
+    // that holds conflict markers again where the saved text had none (a new conflict).
+    const kept = savedEdits(repoId, path);
+    const marker = loadedEditor()?.hasMarkerLine;
+    const conflictedAgain = kept !== undefined && phase.k === "text" && marker !== undefined && marker(baseNow.current) && !marker(kept);
+    const edited = dirtyNow.current || (kept !== undefined && !conflictedAgain);
     const base = baseNow.current;
     const disk: Promise<"same" | "changed" | "failed"> =
       phase.k !== "text"
@@ -418,7 +428,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
         if (!r?.ok) return;
         dirtyNow.current = false;
         setLiveEdits(repoId, path, false);
-        setSavedEdits(repoId, path, false);
+        setSavedEdits(repoId, path, null);
         dropDraft(repoId, path);
       });
     });

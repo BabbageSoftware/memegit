@@ -2,7 +2,9 @@
 //! Both the commit panel's file list and a commit's file diff use this, so they agree.
 //!
 //! Exact renames (the same content under a new path) are always found. Renames with edits
-//! are found at Git's default 50% similarity, but only when the work stays small: each blob
+//! (regular files only: a symbolic link is matched exactly, as Git does) are found at Git's
+//! default 50% similarity, with a CR before a LF not counted in text, as Git does, but only
+//! when the work stays small: each blob
 //! compared must be at most [`MAX_DIFF_BYTES`] by its object header, and a commit whose
 //! remaining candidates exceed [`MAX_RENAME_PAIRS`], [`MAX_RENAME_BYTES`] or
 //! [`MAX_RENAME_LOOKUPS`] gets no similarity search: its files stay Added and Deleted.
@@ -165,7 +167,9 @@ fn similar_pairs(
     let mut candidates = Vec::new();
     for &(d, d_size) in &del_sizes {
         for &(a, a_size) in &add_sizes {
-            if class(deleted[d].mode) == class(added[a].mode)
+            // A symbolic link is renamed only when exact, as in Git.
+            if class(deleted[d].mode) == EntryKind::Blob
+                && class(added[a].mode) == EntryKind::Blob
                 && 2 * d_size.min(a_size) >= d_size.max(a_size)
             {
                 candidates.push((d, a, d_size.max(a_size)));
@@ -243,25 +247,43 @@ fn similar_pairs(
     Ok(pairs)
 }
 
-/// How many bytes of each distinct chunk `data` holds.
-fn chunks(data: &[u8]) -> HashMap<&[u8], u64> {
-    let mut out: HashMap<&[u8], u64> = HashMap::new();
+/// A chunk of content: its bytes up to its line end, and whether it ends a line.
+type Chunk<'a> = (&'a [u8], bool);
+
+/// How many bytes of each distinct chunk `data` holds. In text (no NUL in the first 8000
+/// bytes, Git's test), a CR right before a LF is not counted and not part of the chunk, as
+/// Git does, so a file whose line endings changed still matches.
+fn chunks(data: &[u8]) -> HashMap<Chunk<'_>, u64> {
+    let text = !data[..data.len().min(8000)].contains(&0);
+    let mut out: HashMap<Chunk<'_>, u64> = HashMap::new();
     let mut rest = data;
     while !rest.is_empty() {
-        let window = &rest[..rest.len().min(CHUNK_BYTES)];
-        let len = window
-            .iter()
-            .position(|&b| b == b'\n')
-            .map_or(window.len(), |i| i + 1);
+        let (mut len, mut counted) = (0, 0u64);
+        while len < rest.len() && counted < CHUNK_BYTES as u64 {
+            let byte = rest[len];
+            len += 1;
+            if text && byte == b'\r' && rest.get(len) == Some(&b'\n') {
+                continue;
+            }
+            counted += 1;
+            if byte == b'\n' {
+                break;
+            }
+        }
         let (chunk, tail) = rest.split_at(len);
-        *out.entry(chunk).or_default() += len as u64;
+        let key = match chunk.strip_suffix(b"\n") {
+            Some(body) if text => (body.strip_suffix(b"\r").unwrap_or(body), true),
+            Some(body) => (body, true),
+            None => (chunk, false),
+        };
+        *out.entry(key).or_default() += counted;
         rest = tail;
     }
     out
 }
 
 /// Bytes the two contents have in common, chunk by chunk.
-fn common_bytes(a: &HashMap<&[u8], u64>, b: &HashMap<&[u8], u64>) -> u64 {
+fn common_bytes(a: &HashMap<Chunk<'_>, u64>, b: &HashMap<Chunk<'_>, u64>) -> u64 {
     let (small, large) = if a.len() <= b.len() { (a, b) } else { (b, a) };
     small
         .iter()
@@ -277,9 +299,20 @@ mod tests {
     fn chunks_end_at_newlines_or_64_bytes() {
         let data = [b"ab\n".as_slice(), &[b'x'; 70], b"\nab\n"].concat();
         let c = chunks(&data);
-        assert_eq!(c[b"ab\n".as_slice()], 6);
-        assert_eq!(c[[b'x'; 64].as_slice()], 64);
-        assert_eq!(c[b"xxxxxx\n".as_slice()], 7);
+        assert_eq!(c[&(b"ab".as_slice(), true)], 6);
+        assert_eq!(c[&([b'x'; 64].as_slice(), false)], 64);
+        assert_eq!(c[&(b"xxxxxx".as_slice(), true)], 7);
+    }
+
+    #[test]
+    fn a_cr_before_a_lf_is_not_counted_in_text() {
+        let line = [&[b'y'; 63][..], b"\r\n"].concat();
+        let c = chunks(&line);
+        assert_eq!(c[&([b'y'; 63].as_slice(), true)], 64);
+        assert_eq!(c, chunks(&[&[b'y'; 63][..], b"\n"].concat()));
+        // Not in binary content.
+        let binary = chunks(b"\0a\r\n");
+        assert_eq!(binary[&(b"\0a\r".as_slice(), true)], 4);
     }
 
     #[test]

@@ -19,7 +19,7 @@ use serde::Deserialize;
 use crate::read::diff::{self, MAX_DIFF_BYTES, TreeEntry};
 use crate::read::status::{OpKind, Status};
 use crate::write::history_ops::{
-    OpOutcome, after_failure, op_name, read_status, refused, run_may_stop,
+    OpOutcome, after_failure, op_name, read_status, refused, run_may_stop, still_in_progress,
 };
 use crate::write::rebase_interactive;
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
@@ -38,6 +38,12 @@ pub enum ConflictSide {
 /// Why Continue of a rebase did not go on: Git refused over changes to tracked files it was
 /// not given (the two lines of [`GIT_UNSTAGED`] on standard output).
 pub const UNSTAGED: &str = "Stage your changes or discard them, then continue.";
+
+/// Why Continue of a rebase the app started did not run: a hook or signing refused the typed
+/// message of a commit Git made, and something is staged. Continue commits the message only;
+/// Git's own continue would then make a second commit, for the staged change, with that
+/// same message.
+pub const STAGED_AT_REFUSED_MESSAGE: &str = "Continue tries again only the message you typed, not the changes you staged. Stash them first, then continue.";
 
 /// What Git prints on standard output when it refuses to continue a rebase over changes to
 /// tracked files it was not given (`git rebase --continue`, before anything else; changes
@@ -102,6 +108,23 @@ async fn continue_rebase(turn: &WriteTurn<'_>, mut cmd: GitCmd) -> Result<OpOutc
     after_failure(turn, err).await
 }
 
+/// Whether Git's own check before `git rebase --continue` finds changes to tracked files it
+/// was not given: a diff of the working tree against the index, submodules left out as Git
+/// leaves them, the index not written.
+async fn unstaged_now(turn: &WriteTurn<'_>) -> Result<bool> {
+    let mut cmd = GitCmd::new([
+        "diff",
+        "--quiet",
+        "--ignore-submodules",
+        "--no-ext-diff",
+        "--no-textconv",
+    ]);
+    cmd.ok_codes = vec![0, 1];
+    cmd.extra_env
+        .push(("GIT_OPTIONAL_LOCKS".into(), "0".into()));
+    Ok(turn.run(cmd).await?.code == 1)
+}
+
 impl RepoWriter {
     /// Continues the operation in progress (`git merge|rebase|cherry-pick|revert
     /// --continue`), keeping the message Git prepared. Refused, with nothing run, when
@@ -116,6 +139,7 @@ impl RepoWriter {
     ///   is run and the answer is `ConfirmDrop`;
     /// - when a hook or signing refused the typed message of a commit Git made, that
     ///   message is committed again first; refused again, [`rebase_interactive::MESSAGE_REFUSED`].
+    ///   With something staged there, nothing is run: [`STAGED_AT_REFUSED_MESSAGE`].
     ///
     /// When Git refuses over unstaged changes, the error says [`UNSTAGED`] and the todo
     /// list is as it was.
@@ -141,12 +165,24 @@ impl RepoWriter {
             }
             // A run killed earlier left the app's folder where it put it: tidied first.
             rebase_interactive::tidy(turn.repo().git_dir());
+            // The amend below commits the typed message only; what is staged would become a
+            // second commit with the same message.
+            if kind == OpKind::Rebase
+                && !status.staged.is_empty()
+                && rebase_interactive::stop(turn.repo()) == rebase_interactive::Stop::MessageRefused
+            {
+                return Err(refused(STAGED_AT_REFUSED_MESSAGE));
+            }
             // Git has not made the stopped commit and nothing is staged: Git makes none,
             // and the commits squashed into it go with it, once the person agreed.
             let drops = kind == OpKind::Rebase
                 && status.staged.is_empty()
                 && rebase_interactive::joined_after_stop(turn.repo());
             if drops && !drop_squashed {
+                // Git would refuse over unstaged changes: the question would be for nothing.
+                if unstaged_now(turn).await? {
+                    return Err(refused(UNSTAGED));
+                }
                 return Err(confirm_drop(CONTINUE_DROPS));
             }
             // A hook or signing refused the typed message of a commit Git made: it is
@@ -199,7 +235,20 @@ impl RepoWriter {
             }
             let mut cmd = GitCmd::new([command(kind), "--skip"]);
             let finish = rebase_interactive::finishing(turn.repo(), kind, drops, &mut cmd);
-            let outcome = run_may_stop(turn, cmd).await;
+            // A skip that failed with the stop where it was did nothing: its conflicts are
+            // the stop's own, not a new stop's.
+            let before = stop_identity(turn.repo());
+            let outcome = match turn.run(cmd).await {
+                Ok(_) => Ok(OpOutcome::Done),
+                Err(e) if e.kind == ErrorKind::GitFailed => {
+                    if stop_identity(turn.repo()) == before {
+                        Err(still_in_progress(e, kind))
+                    } else {
+                        after_failure(turn, e).await
+                    }
+                }
+                Err(e) => Err(e),
+            };
             finish.ended(turn, outcome).await
         })
         .await
@@ -233,7 +282,9 @@ impl RepoWriter {
 
     /// Resolves the conflicted `path` by taking `side` whole: afterwards the path is no
     /// longer conflicted and the working tree and the index hold exactly that side's
-    /// version (file, executable file, symbolic link or binary content alike). When that
+    /// version (file, executable file, symbolic link or binary content alike; where a
+    /// filter driver is configured, the index holds what Git stores for that file, as
+    /// `git add` would stage it). When that
     /// side deleted the path, the file is removed and its removal staged. Nothing but
     /// `path` changes.
     ///
@@ -286,6 +337,14 @@ impl RepoWriter {
                     let info = format!("{:o},{},{path}", entry.mode.bits(), entry.id);
                     turn.run(GitCmd::new(["update-index", "--cacheinfo", info.as_str()]))
                         .await?;
+                    // A filter driver may store the file differently from the side's
+                    // object (a clean filter that changes what it reads): staged again from
+                    // the working tree, as Git's own `add` would, it does not show modified.
+                    if crate::read::status::status_route(repo)?
+                        == crate::read::status::StatusRoute::Git
+                    {
+                        turn.run(GitCmd::new(["update-index", "--", path])).await?;
+                    }
                 }
                 None => {
                     turn.run(GitCmd::new([
@@ -369,7 +428,7 @@ impl RepoWriter {
         let bytes = contents.as_bytes().to_vec();
         let expected = expected.map(|e| e.as_bytes().to_vec());
         blocking(&turn, move || {
-            save_file(&repo, &path, &bytes, expected.as_deref(), true)
+            save_file_as(&repo, &path, &bytes, expected.as_deref(), true, true)
         })
         .await
     }
@@ -388,6 +447,27 @@ fn in_progress(status: &Status, action: &str) -> Result<OpKind> {
         }
         refused(message)
     })
+}
+
+/// What tells one stop of an operation from the next: HEAD's commit and Git's own record of
+/// how far it is (rebase, `git am` backend, sequence, the commit being picked or reverted).
+fn stop_identity(repo: &Repo) -> Vec<Option<Vec<u8>>> {
+    let head = repo
+        .gix_for_read()
+        .ok()
+        .and_then(|gix| gix.head_id().ok().map(|id| id.as_bytes().to_vec()));
+    let git = repo.git_dir();
+    let mut parts = vec![head];
+    for file in [
+        "rebase-merge/done",
+        "rebase-apply/next",
+        "sequencer/todo",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+    ] {
+        parts.push(std::fs::read(git.join(file)).ok());
+    }
+    parts
 }
 
 /// The `git` subcommand that continues, skips or aborts `kind`.
@@ -485,6 +565,19 @@ pub(crate) fn save_file(
     expected: Option<&[u8]>,
     sync: bool,
 ) -> Result<()> {
+    save_file_as(repo, path, bytes, expected, sync, false)
+}
+
+/// [`save_file`]; `person`: a person's save, refused for a read-only file, which the
+/// rename would otherwise replace without asking.
+fn save_file_as(
+    repo: &Repo,
+    path: &str,
+    bytes: &[u8],
+    expected: Option<&[u8]>,
+    sync: bool,
+    person: bool,
+) -> Result<()> {
     repo.check_relative(path)?;
     let full = repo.resolve_inside(path)?;
     let refuse =
@@ -520,6 +613,13 @@ pub(crate) fn save_file(
     if !meta.is_file() {
         return Err(refuse("it is not a regular file."));
     }
+    // The system's own answer, so an owner, a group or an ACL that denies writing counts
+    // as well as the mode bits.
+    if person && (meta.permissions().readonly() || !platform::writable(&full)) {
+        return Err(refuse(
+            "it is read-only. Make it writable, then save again.",
+        ));
+    }
     if let Some(expected) = expected {
         // Read from the file just checked, one byte past what was read at most.
         let mut now = Vec::new();
@@ -538,22 +638,28 @@ pub(crate) fn save_file(
             ));
         }
     }
-    drop(opened);
-    replace_file(&full, bytes, meta.permissions(), sync).map_err(failed)
+    replace_file(&full, bytes, meta.permissions(), Some(&opened), sync).map_err(failed)
 }
 
 /// Writes `bytes` with `permissions` to a new file next to `target` (`sync`: and to the
-/// disk), then renames it over `target`. On any failure the new file is removed.
+/// disk), with the extended attributes and ACL of `like` (the file it replaces, opened),
+/// then renames it over `target`. On any failure the new file is removed.
 fn replace_file(
     target: &Path,
     bytes: &[u8],
     permissions: std::fs::Permissions,
+    like: Option<&std::fs::File>,
     sync: bool,
 ) -> std::io::Result<()> {
     let dir = target
         .parent()
         .ok_or_else(|| std::io::Error::other("the file has no folder"))?;
     let (temp, mut file) = create_temp(dir)?;
+    // Kept where the volume can keep them; a volume that holds none (FAT, some network
+    // shares) does not stop the save.
+    if let Some(like) = like {
+        let _ = platform::copy_attributes(like, &file);
+    }
     let written = file
         .write_all(bytes)
         .and_then(|()| file.set_permissions(permissions))
@@ -601,7 +707,7 @@ mod tests {
         std::fs::create_dir(&target).unwrap();
         std::fs::write(target.join("inside"), b"x").unwrap();
         let permissions = std::fs::metadata(&target).unwrap().permissions();
-        assert!(replace_file(&target, b"new", permissions, true).is_err());
+        assert!(replace_file(&target, b"new", permissions, None, true).is_err());
         let names: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name())

@@ -171,6 +171,7 @@ pub(crate) fn planner(kind: StepKind) -> Option<Planner> {
         | K::BranchDelete
         | K::SetUpstream
         | K::UnsetUpstream
+        | K::MatchUpstreams
         | K::Merge
         | K::Pull
         | K::PullBranch
@@ -227,6 +228,7 @@ const ALL_KINDS: &[StepKind] = {
         K::BranchDelete,
         K::SetUpstream,
         K::UnsetUpstream,
+        K::MatchUpstreams,
         K::Merge,
         K::Pull,
         K::PullBranch,

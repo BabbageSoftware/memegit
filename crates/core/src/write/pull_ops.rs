@@ -116,7 +116,7 @@ impl RepoWriter {
             .await
             .apply(GitCmd::new(args));
             cmd.remote_addresses = remote_addresses(turn, &[remote.to_string()])?;
-            let pacer = Arc::new(Mutex::new(Throttle::new(on_progress)));
+            let pacer = Arc::new(Mutex::new(Throttle::trailing(on_progress)));
             let feed = pacer.clone();
             cmd.on_stderr_line = Some(Box::new(move |line: &str| {
                 if let Some(update) = parse_line(line) {

@@ -503,3 +503,69 @@ fn after_a_timeout_the_same_operation_raises_no_new_prompt() {
     assert_eq!(joined(h.ask(token.value(), "Password: ")), None);
     h.assert_quiet();
 }
+
+/// B29: cancelling a prompt withdraws the prompts its operation has queued, so the person
+/// is not asked again by the operation they just cancelled; another operation's prompt is
+/// shown next.
+#[test]
+fn cancelling_a_prompt_withdraws_the_queued_prompts_of_the_same_operation() {
+    let h = hub();
+    let one = h.hub.issue_token(context());
+    let other = h.hub.issue_token(context());
+    let first = h.ask(one.value(), "Password: ");
+    let shown = h.requested();
+    let second = h.ask(one.value(), "Password again: ");
+    // Queued behind the shown prompt: listed, not shown.
+    let deadline = std::time::Instant::now() + WAIT;
+    while h.hub.pending().len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "second prompt queued");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let queued = h.hub.pending()[1].prompt_id;
+    let third = h.ask(other.value(), "Username: ");
+    while h.hub.pending().len() < 3 {
+        assert!(std::time::Instant::now() < deadline, "third prompt queued");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    h.hub.answer(shown.prompt_id, None);
+
+    assert_eq!(h.withdrawn(), queued);
+    let next = h.requested();
+    assert_eq!(next.text, "Username: ");
+    assert_eq!(joined(first), None);
+    assert_eq!(joined(second), None);
+    h.hub.answer(next.prompt_id, Some("me".into()));
+    assert_eq!(joined(third).as_deref(), Some("me"));
+    assert!(one.refused());
+    assert!(!other.refused());
+}
+
+/// B30: a queued prompt's time to be answered starts when it is shown, not when it
+/// arrived.
+#[test]
+fn a_queued_prompt_s_time_starts_when_it_is_shown() {
+    let h = hub_with_timeout(Duration::from_millis(600));
+    let one = h.hub.issue_token(context());
+    let two = h.hub.issue_token(context());
+    let first = h.ask(one.value(), "Password: ");
+    let shown = h.requested();
+    let second = h.ask(two.value(), "Username: ");
+    let deadline = std::time::Instant::now() + WAIT;
+    while h.hub.pending().len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "second prompt queued");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Most of the second prompt's time passes while it waits behind the first.
+    std::thread::sleep(Duration::from_millis(450));
+    h.hub.answer(shown.prompt_id, Some("pw".into()));
+    assert_eq!(joined(first).as_deref(), Some("pw"));
+    let next = h.requested();
+    let shown_at = std::time::Instant::now();
+    // Still there well after its arrival plus the timeout.
+    std::thread::sleep(Duration::from_millis(350));
+    h.hub.answer(next.prompt_id, Some("me".into()));
+    assert_eq!(joined(second).as_deref(), Some("me"));
+    assert!(shown_at.elapsed() < Duration::from_millis(600));
+    assert!(!two.refused());
+}

@@ -28,6 +28,7 @@ pub mod refs;
 pub(crate) mod remotes;
 pub(crate) mod scope;
 pub(crate) mod spec;
+mod upstreams;
 mod worktrees;
 mod wrap;
 
@@ -70,6 +71,9 @@ pub enum StepKind {
     SetUpstream,
     /// A branch's upstream removed (`unset_upstream`).
     UnsetUpstream,
+    /// The first remote's branches made the upstreams of the same-named local branches
+    /// that had none (`match_upstreams`).
+    MatchUpstreams,
     Merge,
     Pull,
     // A fast-forward of a branch that is not checked out (`pull_branch`).

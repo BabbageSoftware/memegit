@@ -871,8 +871,10 @@ impl RepoWriter {
     /// the one active then would not be active after the add (the new remote is `origin`,
     /// or sorts first, and nothing chosen names a configured remote), the same step also
     /// writes the remote active before into [`ACTIVE_REMOTE_KEY`] (`git config --local`),
-    /// a name `git remote` listed before the add. With no remote before, nothing is
-    /// written: the new remote is active by the default.
+    /// a name `git remote` listed before the add. With no remote before (the add leaves
+    /// exactly one, as `git remote` listed in this turn), the same step writes the new
+    /// remote into [`ACTIVE_REMOTE_KEY`]: the first remote is the active one, and a second
+    /// remote added later never moves that mark by itself.
     pub async fn remote_add(&self, name: &str, url: &str) -> Result<()> {
         let remote = GithubRemote::parse(url);
         let spec = StepSpec {
@@ -901,14 +903,16 @@ impl RepoWriter {
             };
             turn.run(GitCmd::new(["remote", "add", "--", name, &remote.url]))
                 .await?;
-            if let Some(before) = kept {
+            // The first remote: recorded as the active one.
+            let active = kept.or_else(|| remotes.is_empty().then(|| name.to_string()));
+            if let Some(active) = active {
                 turn.run(GitCmd::new([
                     "config",
                     "--local",
                     "--replace-all",
                     "--",
                     ACTIVE_REMOTE_KEY,
-                    before.as_str(),
+                    active.as_str(),
                 ]))
                 .await?;
             }
@@ -1929,7 +1933,7 @@ fn with_progress<F: Fn(Progress) + Send + 'static>(
     mut cmd: GitCmd,
     on_progress: F,
 ) -> (GitCmd, Pacer<F>) {
-    let pacer = Arc::new(Mutex::new(Throttle::new(on_progress)));
+    let pacer = Arc::new(Mutex::new(Throttle::trailing(on_progress)));
     let feed = pacer.clone();
     cmd.on_stderr_line = Some(Box::new(move |line: &str| {
         if let Some(update) = parse_line(line) {

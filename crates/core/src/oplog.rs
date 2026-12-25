@@ -17,6 +17,20 @@ const HEAD_BYTES: usize = 16 * 1024;
 /// What replaces a registered secret.
 const REDACTED: &str = "[redacted]";
 
+/// Every secret registered with any log of this process, for [`redact_anywhere`]: a
+/// read that runs Git without a log at hand (the status read) redacts with it.
+static KNOWN_SECRETS: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+/// `text` with every secret registered with any log of this process and URL credentials
+/// removed, as [`OpLog::redact`] removes them: for Git's output shown by a read that has no
+/// log at hand.
+pub fn redact_anywhere(text: &str) -> String {
+    scrub(
+        text,
+        &KNOWN_SECRETS.read().unwrap_or_else(|e| e.into_inner()),
+    )
+}
+
 /// One command in the log.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, specta::Type)]
 pub struct OpLogEntry {
@@ -96,6 +110,12 @@ impl OpLog {
         let mut secrets = self.secrets.write().unwrap_or_else(|e| e.into_inner());
         if secrets.contains(&secret) {
             return;
+        }
+        {
+            let mut known = KNOWN_SECRETS.write().unwrap_or_else(|e| e.into_inner());
+            if !known.contains(&secret) {
+                known.push(secret.clone());
+            }
         }
         secrets.push(secret);
         for entry in self.entries().iter_mut() {

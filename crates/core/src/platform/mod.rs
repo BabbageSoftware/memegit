@@ -98,6 +98,20 @@ pub fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> 
     macos::open_no_follow(path)
 }
 
+/// Whether this process may write the file at `path`, as the system decides (mode bits,
+/// owner and access control list alike).
+#[cfg(target_os = "macos")]
+pub fn writable(path: &Path) -> bool {
+    macos::writable(path)
+}
+
+/// Copies the extended attributes and the access control list of the open file `from` onto
+/// the open file `to` (a file that replaces it), so saving a file over another keeps them.
+#[cfg(target_os = "macos")]
+pub fn copy_attributes(from: &std::fs::File, to: &std::fs::File) -> std::io::Result<()> {
+    macos::copy_attributes(from, to)
+}
+
 /// A regular file with an execute bit set; follows a symbolic link.
 pub fn is_executable(path: &Path) -> bool {
     imp::is_executable(path)
@@ -564,7 +578,37 @@ pub fn pty_writer(master: &dyn portable_pty::MasterPty) -> std::io::Result<PtyWr
     imp::pty_fd(master).map(PtyWriter)
 }
 
+/// Wakes a reader waiting in [`PtyReader::read_or_woken`].
+pub struct PtyWaker(std::fs::File);
+
+/// What [`PtyReader::read_or_woken`] waits on beside the terminal.
+pub struct PtyWake(std::fs::File);
+
+/// A waker and what it wakes.
+pub fn pty_wake() -> std::io::Result<(PtyWaker, PtyWake)> {
+    imp::wake_pipe().map(|(read, write)| (PtyWaker(write), PtyWake(read)))
+}
+
+impl PtyWaker {
+    /// Wakes the reader once (now, or at its next wait). Never blocks.
+    pub fn wake(&self) {
+        use std::io::Write;
+        let _ = (&self.0).write(&[1]);
+    }
+}
+
 impl PtyReader {
+    /// Waits for output with no time limit and reads it into `buf`, or returns `Ok(None)`
+    /// once `wake` is woken. `Ok(Some(0))` or an error once nothing holds the terminal open
+    /// any more. Never wakes on a timer.
+    pub fn read_or_woken(
+        &mut self,
+        buf: &mut [u8],
+        wake: &PtyWake,
+    ) -> std::io::Result<Option<usize>> {
+        self.0.read_or_woken(buf, &wake.0)
+    }
+
     /// Waits up to `wait` for output and reads it into `buf`. `Ok(None)` if none came;
     /// `Ok(Some(0))` or an error once nothing holds the terminal open any more.
     pub fn read_within(
@@ -611,6 +655,13 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// [`ChildGroup`] reaches its children and grandchildren.
 pub fn lead_own_group(cmd: &mut tokio::process::Command) {
     imp::lead_own_group(cmd);
+}
+
+/// [`lead_own_group`] for a child run without the async runtime (the status read's
+/// `git status`): its own process group, started without giving up `posix_spawn`; see
+/// [`ChildGroup::adopt_std`].
+pub fn lead_own_group_std(cmd: &mut std::process::Command) {
+    imp::lead_own_group_std(cmd);
 }
 
 /// How long a child's group has between `SIGTERM` and `SIGKILL` when it is ended: Git
@@ -665,14 +716,50 @@ impl ChildGroup {
     /// Registers `child`, started through [`lead_own_group`]. `None` when it has no
     /// process id (it has been reaped already).
     pub fn adopt(child: &tokio::process::Child) -> Option<ChildGroup> {
-        let pid = child.id()?;
+        Some(Self::adopt_pid(child.id()?))
+    }
+
+    /// [`ChildGroup::adopt`] for a child run without the async runtime, started through
+    /// [`lead_own_group_std`]; reap it only with [`ChildGroup::wait_std`] or
+    /// [`ChildGroup::end_std`].
+    pub fn adopt_std(child: &std::process::Child) -> ChildGroup {
+        Self::adopt_pid(child.id())
+    }
+
+    fn adopt_pid(pid: u32) -> ChildGroup {
         ensure_exit_hook();
         let entry = std::sync::Arc::new(ChildEntry {
             pid,
             unreaped: std::sync::Mutex::new(true),
         });
         lock(&CHILD_GROUPS).push(entry.clone());
-        Some(ChildGroup(entry))
+        ChildGroup(entry)
+    }
+
+    /// [`ChildGroup::wait`] for a child adopted with [`ChildGroup::adopt_std`]: blocks
+    /// until it exits (outside the lock, so the exit hook is never held up), then reaps it
+    /// under the lock.
+    pub fn wait_std(
+        &self,
+        child: &mut std::process::Child,
+    ) -> std::io::Result<std::process::ExitStatus> {
+        // An error means it has been reaped already; `wait` then says so.
+        let _ = imp::wait_child_exited(self.0.pid);
+        let mut unreaped = lock(&self.0.unreaped);
+        let status = child.wait();
+        *unreaped = false;
+        status
+    }
+
+    /// [`ChildGroup::end`] for a child adopted with [`ChildGroup::adopt_std`], blocking.
+    pub fn end_std(&self, child: &mut std::process::Child, grace: Duration) {
+        self.0.signal(GroupSignal::Terminate);
+        let deadline = std::time::Instant::now() + grace;
+        while self.0.has_live_member() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.0.signal(GroupSignal::Kill);
+        let _ = self.wait_std(child);
     }
 
     /// Waits for `child` (the one adopted) to exit and reaps it, under the lock that
@@ -693,6 +780,15 @@ impl ChildGroup {
             polled
         })
         .await
+    }
+
+    /// Waits until the child (the one adopted) has exited, without reaping it: until
+    /// [`ChildGroup::wait`] reaps it, its process id stays its own, so its group can still
+    /// be ended (what a hook left running in the background). Waits on a blocking thread.
+    pub async fn exited(&self) {
+        let pid = self.0.pid;
+        // An error means it has been reaped already: exited.
+        let _ = tokio::task::spawn_blocking(move || imp::wait_child_exited(pid)).await;
     }
 
     /// Ends the child's whole group and reaps the child: `SIGTERM`, then `SIGKILL` to
@@ -718,6 +814,44 @@ impl ChildGroup {
 impl Drop for ChildGroup {
     fn drop(&mut self) {
         lock(&CHILD_GROUPS).retain(|e| !std::sync::Arc::ptr_eq(e, &self.0));
+        // Whoever reaps the child now, nothing signals its id again: the exit hook may
+        // have taken the list before the line above (B36).
+        *lock(&self.0.unreaped) = false;
+    }
+}
+
+/// Clean-ups for the exit hook to run once the children's groups have ended ([`at_exit`]).
+#[allow(clippy::type_complexity)]
+static EXIT_TIDIES: std::sync::Mutex<Vec<(u64, Box<dyn FnOnce() + Send>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Registers `tidy` to run at the app's ordinary exit, after the exit hook has ended every
+/// child's group (what a merge tool left beside a file, say); dropping the returned guard
+/// takes it back unrun. `tidy` must not panic or wait on a lock the app may hold.
+pub fn at_exit(tidy: impl FnOnce() + Send + 'static) -> ExitTidy {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    ensure_exit_hook();
+    lock(&EXIT_TIDIES).push((id, Box::new(tidy)));
+    ExitTidy(id)
+}
+
+/// A clean-up registered with [`at_exit`]; taken back, unrun, when dropped.
+pub struct ExitTidy(u64);
+
+impl Drop for ExitTidy {
+    fn drop(&mut self) {
+        lock(&EXIT_TIDIES).retain(|(id, _)| *id != self.0);
+    }
+}
+
+/// Runs and forgets every clean-up registered with [`at_exit`]. Public so a test can run
+/// them without exiting; the app never calls it. Never panics.
+#[doc(hidden)]
+pub fn run_exit_tidies() {
+    let tidies = std::mem::take(&mut *lock(&EXIT_TIDIES));
+    for (_, tidy) in tidies {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(tidy));
     }
 }
 
@@ -750,6 +884,7 @@ pub fn end_children_at_exit() {
     for child in &children {
         child.signal(GroupSignal::Kill);
     }
+    run_exit_tidies();
     end_shells_at_exit();
 }
 
@@ -925,6 +1060,38 @@ fn git_version(path: &std::path::Path) -> Option<(u32, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, SystemTime};
+
+    /// B36: a group dropped before its child was reaped is never signalled again: the
+    /// exit hook may hold its entry, and the child's id may be reused once the runtime
+    /// reaps it.
+    #[tokio::test]
+    async fn a_dropped_child_group_is_never_signalled_again() {
+        let mut cmd = tokio::process::Command::new("sleep");
+        cmd.arg("30");
+        super::lead_own_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let group = super::ChildGroup::adopt(&child).unwrap();
+        // As the exit hook holds it after taking the list.
+        let entry = group.0.clone();
+        drop(group);
+        assert!(!*super::lock(&entry.unreaped));
+        child.kill().await.unwrap();
+    }
+
+    /// B34: `exited` returns once the child has exited, and leaves it unreaped: its group
+    /// can still be signalled until `wait` reaps it.
+    #[tokio::test]
+    async fn exited_leaves_the_child_unreaped_until_wait() {
+        let mut cmd = tokio::process::Command::new("true");
+        super::lead_own_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let group = super::ChildGroup::adopt(&child).unwrap();
+        group.exited().await;
+        assert!(*super::lock(&group.0.unreaped));
+        assert!(super::imp::child_exited(group.0.pid).unwrap());
+        assert!(group.wait(&mut child).await.unwrap().success());
+        assert!(!*super::lock(&group.0.unreaped));
+    }
 
     #[test]
     fn marked_env_skips_banners_and_keeps_newlines() {
