@@ -75,8 +75,9 @@
  * When the graph is read again with a run selected, the run is asked again from the anchor
  * to its far end: the same commits keep it, anything else leaves the anchor alone.
  *
- * During a drag the graph is one of the repository's drop surfaces: a local branch's pill
- * under the pointer, found by the layout that draws it, takes the drop; nothing else in
+ * During a drag the graph is one of the repository's drop surfaces: a local or a remote
+ * branch's pill under the pointer, in the branch column's visible box, found by the layout
+ * that draws it, takes the drop (`dropAt`); nothing else in
  * the graph does, and nothing at all while the graph is inert under an open diff. The
  * view follows the drag's target outside React, as it follows the ghost: a change of
  * target schedules one frame, which rings that pill on its commit's row.

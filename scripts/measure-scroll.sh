@@ -11,7 +11,7 @@
 # times a click on its 2,000-line file until the diff editor is painted, twice:
 # `diff_ms` (first, loading the editor's code) fails at 150 or more;
 # `diff_warm_ms` (the editor's code already loaded) is reported only.
-# Meaningful once the graph exists (Task 8); until then the run times out and fails.
+# Meaningful only with a graph that draws its rows; without one the run times out and fails.
 #
 # Usage: scripts/measure-scroll.sh
 #        scripts/measure-scroll.sh --self-test   checks the pass/fail rules on sample files

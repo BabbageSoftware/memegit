@@ -485,8 +485,10 @@ fn source_path(file: usize) -> String {
     format!("src/{module}/part_{:02}.rs", file % FILES_PER_MODULE)
 }
 
-/// Version `version` of a source file: 40 lines, of which the three in a
-/// window chosen by the version differ from the original.
+/// Version `version` of a source file: 41 lines, a comment with its path and then 40
+/// constants, of which those in a window of three chosen by the version differ from the
+/// original (version 0 is the original; a window that starts at constant 38 or 39 holds
+/// only two or one).
 fn source_text(file: usize, version: u64) -> String {
     let changed = (version * 3 % 40) as usize;
     let mut text = format!("// {}\n", source_path(file));
