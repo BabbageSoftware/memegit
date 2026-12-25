@@ -100,6 +100,9 @@ struct Graphs {
     /// Tabs whose first graph (generation 0) is starting, and whether it has already
     /// completed.
     starting: HashMap<RepoId, bool>,
+    /// Tabs in `starting` whose references changed meanwhile: the graph is replaced once
+    /// it is in place.
+    refs_starting: HashSet<RepoId>,
 }
 
 impl Graphs {
@@ -251,6 +254,10 @@ pub struct AppState {
     /// applies them, with no lock held.
     #[cfg(test)]
     before_heads_apply: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Tests only: runs in a sync of the graphs before it takes the graphs lock, with no
+    /// lock held.
+    #[cfg(test)]
+    before_graph_sync: OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// The cancel token of each running operation (a clone, fetch, pull or push, or any
     /// write given an `op_id`), by its `op_id`.
     /// Lock order: taken alone, never while another `AppState` lock is held, and no
@@ -600,6 +607,8 @@ impl AppState {
             before_install: OnceLock::new(),
             #[cfg(test)]
             before_heads_apply: OnceLock::new(),
+            #[cfg(test)]
+            before_graph_sync: OnceLock::new(),
         }
     }
 
@@ -1070,15 +1079,23 @@ impl AppState {
     /// for an earlier change is still walking, in which case one more replacement follows
     /// when it completes ([`AppState::graph_completed`]). A burst of changes therefore
     /// starts at most two graphs.
+    /// A change while the tab's first graph starts is kept for when it is put in place.
     pub fn refs_changed(&self, id: RepoId) {
-        self.replace_graph_if(id, |slot| {
-            if slot.refresh.in_flight {
-                slot.refresh.queued = true;
-                return None;
-            }
-            slot.refresh.in_flight = true;
-            Some(slot.exact())
-        });
+        let mut graphs = self.lock_graphs();
+        if graphs.starting.contains_key(&id) {
+            graphs.refs_starting.insert(id);
+            return;
+        }
+        let Some(slot) = graphs.slots.get_mut(&id) else {
+            return;
+        };
+        if slot.refresh.in_flight {
+            slot.refresh.queued = true;
+            return;
+        }
+        slot.refresh.in_flight = true;
+        let exact = slot.exact();
+        self.start_replacement(graphs, id, exact);
     }
 
     /// Graph progress, as every graph reports it: a completed graph goes to
@@ -1222,9 +1239,14 @@ impl AppState {
     /// Starts a graph for every tab that has none and drops the graphs of closed tabs.
     /// Stores start with no lock held.
     fn sync_graphs(&self) {
-        let tabs = self.lock().tabs.clone();
+        #[cfg(test)]
+        if let Some(hook) = self.before_graph_sync.get() {
+            hook();
+        }
         let (closed, missing): (Vec<GraphSlot>, Vec<(RepoId, Repo)>) = {
             let mut graphs = self.lock_graphs();
+            // Read under the graphs lock: a tab opened meanwhile is not taken for closed.
+            let tabs = self.lock().tabs.clone();
             let open: Vec<RepoId> = tabs.iter().map(|(id, _)| *id).collect();
             let shut: Vec<RepoId> = graphs
                 .slots
@@ -1258,6 +1280,7 @@ impl AppState {
             }
             let mut graphs = self.lock_graphs();
             let completed = graphs.starting.remove(&id).unwrap_or(false);
+            let refs_changed = graphs.refs_starting.remove(&id);
             // The tab may have closed meanwhile.
             let open = self.lock().tabs.iter().any(|(tab, _)| *tab == id);
             if !open {
@@ -1267,6 +1290,14 @@ impl AppState {
             // The limit changed while it started: it is replaced at once.
             let outdated = graph.limit != self.graph_commit_limit();
             let mut slot = GraphSlot::new(graph);
+            if refs_changed {
+                // As a change that came while a replacement walked: replaced when it
+                // completes (at once if it already has).
+                slot.refresh = Refresh {
+                    in_flight: true,
+                    queued: true,
+                };
+            }
             let next = if completed { slot.completed(id) } else { None };
             let next = next.or_else(|| outdated.then(|| slot.exact()));
             graphs.slots.insert(id, slot);
@@ -3053,6 +3084,79 @@ pub(crate) mod tests {
         };
         assert!(state.before_install.set(Box::new(hook)).is_ok());
         state
+    }
+
+    /// B45: a reference change while a tab's first graph starts is not dropped: the graph
+    /// is replaced once it is in place, whether it completed before that or not.
+    #[test]
+    fn a_reference_change_while_the_first_graph_starts_replaces_it() {
+        let f = Fixture::new();
+        let dir = f.repo("a");
+        add_commits(&dir, 3);
+        // Completed before it is put in place.
+        let state = completing_before_install(&f, |state, id, generation| {
+            if generation == 0 {
+                state.refs_changed(id);
+            }
+        });
+        let id = state.open(&dir).unwrap().id;
+        assert!(settled(&state, id, 1), "replaced once, in `open`");
+
+        // Still walking when it is put in place: replaced when it completes.
+        let state = Arc::new(f.state());
+        let weak = Arc::downgrade(&state);
+        state.on_graph_progress(move |id, generation, len, _| {
+            if let Some(state) = weak.upgrade() {
+                state.graph_progressed(id, generation, len);
+            }
+        });
+        let weak = Arc::downgrade(&state);
+        let hook = move |id, generation| {
+            if generation == 0
+                && let Some(state) = weak.upgrade()
+            {
+                state.refs_changed(id);
+            }
+        };
+        assert!(state.before_install.set(Box::new(hook)).is_ok());
+        let id = state.open(&dir).unwrap().id;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !settled(&state, id, 1) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the change was dropped: generation {}",
+                state.graph(id).unwrap().generation
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// B46: a tab opened while another sync of the graphs runs keeps its graph: the sync
+    /// reads the tabs under the graphs lock.
+    #[test]
+    fn a_tab_opened_during_a_graph_sync_keeps_its_graph() {
+        let f = Fixture::new();
+        let (a, b) = (f.repo("a"), f.repo("b"));
+        let state = Arc::new(f.state());
+        let (weak, once) = (
+            Arc::downgrade(&state),
+            std::sync::atomic::AtomicBool::new(false),
+        );
+        let hook = move || {
+            if !once.swap(true, std::sync::atomic::Ordering::SeqCst)
+                && let Some(state) = weak.upgrade()
+            {
+                state.open(&b).unwrap();
+            }
+        };
+        assert!(state.before_graph_sync.set(Box::new(hook)).is_ok());
+        state.open(&a).unwrap();
+        // Read as they are: a session answer would sync the graphs again.
+        let tabs: Vec<RepoId> = state.lock().tabs.iter().map(|(id, _)| *id).collect();
+        assert_eq!(tabs.len(), 2);
+        for id in tabs {
+            assert!(state.graph(id).is_ok(), "{id:?} has no graph");
+        }
     }
 
     #[test]
