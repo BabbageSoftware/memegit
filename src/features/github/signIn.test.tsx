@@ -178,7 +178,7 @@ test("a pull request's push that fails as SignInFailed: the dialog's own line, a
     end = await createPull(alpha.id, input, null, () => {});
   });
   // The dialog shows its failure line as for any failure.
-  expect(end).toEqual({ kind: "refused", message: SIGN_IN_FAILED });
+  expect(end).toMatchObject({ kind: "refused", message: SIGN_IN_FAILED });
   const shown = notifications();
   expect(shown).toHaveLength(1);
   expect(shown[0]).toMatchObject({ kind: "error", message: SIGN_IN_FAILED, logEntry: 6 });

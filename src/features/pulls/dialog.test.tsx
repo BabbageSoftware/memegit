@@ -809,6 +809,27 @@ test("a failure keeps the dialog open with its sentence and every field as it wa
   expect(notifications()).toEqual([]);
 });
 
+test("a refusal that comes after the dialog closed (its tab closed) is told in a notice, once (B165)", async () => {
+  renderDialog();
+  await settle();
+  fireEvent.click(mainButton());
+  await settle();
+  cleanup();
+  await act(async () => pending.creates[0].reject({ kind: "Io", message: text.noCommits("main", "develop"), detail: null }));
+  await settle();
+  expect(notifications().map((n) => n.message)).toEqual([text.noCommits("main", "develop")]);
+  // A cancelled create says nothing; a sign-in failure is told once, by the run's own notice.
+  clearNotices();
+  renderDialog();
+  await settle();
+  fireEvent.click(mainButton());
+  await settle();
+  cleanup();
+  await act(async () => pending.creates[1].reject({ kind: "SignInFailed", message: "Sign in to GitHub again.", detail: null }));
+  await settle();
+  expect(notifications().map((n) => n.message)).toEqual(["Sign in to GitHub again."]);
+});
+
 test.each(["PullAlreadyOpen", "PullRefused"] as const)("refused as %s: the chip is asked for again, told by the error's kind", async (kind) => {
   followPulls(1, pullsKey(refsNow));
   await settle();

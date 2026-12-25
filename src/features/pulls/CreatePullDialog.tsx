@@ -224,7 +224,12 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
     createPull(repoId, input, key, (p) => alive.current && setPhase(p)).then((end) => {
       sending.current = false;
       if (end.kind === "done") refreshList(repoId);
-      if (!alive.current) return;
+      if (!alive.current) {
+        // Closed while it ran (its tab closed): the refusal is told in a notice, unless a
+        // sign-in failure, which the run told already.
+        if (end.kind === "refused" && end.error.kind !== "SignInFailed") notifyError(end.error);
+        return;
+      }
       if (end.kind === "done") {
         onClose();
         return;
