@@ -282,6 +282,23 @@ pub(super) fn child_exited(pid: u32) -> io::Result<bool> {
     Ok(info.si_signo != 0)
 }
 
+/// Blocks until the child `pid` of this process has exited, without reaping it (see
+/// [`child_exited`]). Returns at once with an error when `pid` is no child to wait for
+/// (it has been reaped already).
+pub(super) fn wait_child_exited(pid: u32) -> io::Result<()> {
+    let id = libc::id_t::try_from(pid).map_err(io::Error::other)?;
+    // SAFETY: `siginfo_t` is plain data; all-zero is a valid value.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    retry_interrupted(|| {
+        // SAFETY: plain system call writing into `info`, which we own.
+        if unsafe { libc::waitid(libc::P_PID, id, &mut info, libc::WEXITED | libc::WNOWAIT) } == -1
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })
+}
+
 /// Whether process `pid` exists: signal 0 reaches it, or it exists but belongs to
 /// another user (`EPERM`).
 pub(super) fn process_alive(pid: u32) -> bool {

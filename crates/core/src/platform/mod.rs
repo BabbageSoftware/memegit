@@ -695,6 +695,15 @@ impl ChildGroup {
         .await
     }
 
+    /// Waits until the child (the one adopted) has exited, without reaping it: until
+    /// [`ChildGroup::wait`] reaps it, its process id stays its own, so its group can still
+    /// be ended (what a hook left running in the background). Waits on a blocking thread.
+    pub async fn exited(&self) {
+        let pid = self.0.pid;
+        // An error means it has been reaped already: exited.
+        let _ = tokio::task::spawn_blocking(move || imp::wait_child_exited(pid)).await;
+    }
+
     /// Ends the child's whole group and reaps the child: `SIGTERM`, then `SIGKILL` to
     /// whatever still runs once the group has emptied or `grace` has passed. No signal is
     /// sent once the child has been reaped.
@@ -718,6 +727,9 @@ impl ChildGroup {
 impl Drop for ChildGroup {
     fn drop(&mut self) {
         lock(&CHILD_GROUPS).retain(|e| !std::sync::Arc::ptr_eq(e, &self.0));
+        // Whoever reaps the child now, nothing signals its id again: the exit hook may
+        // have taken the list before the line above (B36).
+        *lock(&self.0.unreaped) = false;
     }
 }
 
@@ -925,6 +937,38 @@ fn git_version(path: &std::path::Path) -> Option<(u32, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, SystemTime};
+
+    /// B36: a group dropped before its child was reaped is never signalled again: the
+    /// exit hook may hold its entry, and the child's id may be reused once the runtime
+    /// reaps it.
+    #[tokio::test]
+    async fn a_dropped_child_group_is_never_signalled_again() {
+        let mut cmd = tokio::process::Command::new("sleep");
+        cmd.arg("30");
+        super::lead_own_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let group = super::ChildGroup::adopt(&child).unwrap();
+        // As the exit hook holds it after taking the list.
+        let entry = group.0.clone();
+        drop(group);
+        assert!(!*super::lock(&entry.unreaped));
+        child.kill().await.unwrap();
+    }
+
+    /// B34: `exited` returns once the child has exited, and leaves it unreaped: its group
+    /// can still be signalled until `wait` reaps it.
+    #[tokio::test]
+    async fn exited_leaves_the_child_unreaped_until_wait() {
+        let mut cmd = tokio::process::Command::new("true");
+        super::lead_own_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let group = super::ChildGroup::adopt(&child).unwrap();
+        group.exited().await;
+        assert!(*super::lock(&group.0.unreaped));
+        assert!(super::imp::child_exited(group.0.pid).unwrap());
+        assert!(group.wait(&mut child).await.unwrap().success());
+        assert!(!*super::lock(&group.0.unreaped));
+    }
 
     #[test]
     fn marked_env_skips_banners_and_keeps_newlines() {

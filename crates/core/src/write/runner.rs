@@ -1266,7 +1266,9 @@ struct ChildIo {
 impl ChildIo {
     /// Feeds stdin, collects stdout and stderr, and waits for the exit; returns the
     /// exit code (`None`: ended by a signal), stdout and stderr. Output still
-    /// arriving [`DRAIN_AFTER_EXIT`] after the exit is not waited for.
+    /// arriving [`DRAIN_AFTER_EXIT`] after the exit is not waited for. With a group, the
+    /// child is reaped only after that drain, so a cancel during it can still end the
+    /// processes it left running (B34).
     async fn run(
         mut self,
         child: &mut Child,
@@ -1277,38 +1279,44 @@ impl ChildIo {
         let mut lines = LineSplitter::new(on_line);
         let (mut out_open, mut err_open) = (true, true);
         let mut written = 0;
-        let mut exited: Option<Option<i32>> = None;
+        let mut exited = false;
         let drain_deadline = tokio::time::sleep(Duration::MAX);
         tokio::pin!(drain_deadline);
         let mut chunk = [0u8; 8192];
-        while out_open || err_open || exited.is_none() {
-            tokio::select! {
-                n = write_some(&mut self.stdin, written), if self.stdin.is_some() => match n {
-                    Some(n) => written += n,
-                    None => self.stdin = None,
-                },
-                n = self.stdout.read_buf(&mut out), if out_open => {
-                    out_open = matches!(n, Ok(1..));
-                }
-                n = self.stderr.read(&mut chunk), if err_open => match n {
-                    Ok(n @ 1..) => {
-                        err.push(&chunk[..n]);
-                        lines.push(&chunk[..n]);
+        {
+            // One watch for the whole loop: with a group it holds a blocking thread.
+            let exit_watch = exited_unreaped(child, group);
+            tokio::pin!(exit_watch);
+            while out_open || err_open || !exited {
+                tokio::select! {
+                    n = write_some(&mut self.stdin, written), if self.stdin.is_some() => match n {
+                        Some(n) => written += n,
+                        None => self.stdin = None,
+                    },
+                    n = self.stdout.read_buf(&mut out), if out_open => {
+                        out_open = matches!(n, Ok(1..));
                     }
-                    _ => err_open = false,
-                },
-                exit = wait_for(child, group), if exited.is_none() => {
-                    // A failed wait means the child is gone already, code unknown.
-                    exited = Some(exit.ok().and_then(|s| s.code()));
-                    drain_deadline
-                        .as_mut()
-                        .reset(tokio::time::Instant::now() + DRAIN_AFTER_EXIT);
+                    n = self.stderr.read(&mut chunk), if err_open => match n {
+                        Ok(n @ 1..) => {
+                            err.push(&chunk[..n]);
+                            lines.push(&chunk[..n]);
+                        }
+                        _ => err_open = false,
+                    },
+                    () = &mut exit_watch, if !exited => {
+                        exited = true;
+                        drain_deadline
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + DRAIN_AFTER_EXIT);
+                    }
+                    () = &mut drain_deadline, if exited => break,
                 }
-                () = &mut drain_deadline, if exited.is_some() => break,
             }
         }
         lines.finish();
-        (exited.flatten(), out, err.into_string())
+        // A failed wait means the child is gone already, code unknown.
+        let code = wait_for(child, group).await.ok().and_then(|s| s.code());
+        (code, out, err.into_string())
     }
 }
 
@@ -1456,6 +1464,17 @@ impl CappedBytes {
 }
 
 /// Waits for `child` and reaps it, through `group` when it is registered.
+/// Returns once `child` has exited: with a group, without reaping it
+/// ([`platform::ChildGroup::exited`]); without one (it has no process id), reaped.
+async fn exited_unreaped(child: &mut Child, group: Option<&platform::ChildGroup>) {
+    match group {
+        Some(group) => group.exited().await,
+        None => {
+            let _ = child.wait().await;
+        }
+    }
+}
+
 async fn wait_for(
     child: &mut Child,
     group: Option<&platform::ChildGroup>,
