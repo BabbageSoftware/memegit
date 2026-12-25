@@ -510,6 +510,42 @@ async fn undo_plan_hides_credentials_of_a_restored_branch_setting() {
     );
 }
 
+/// A setting that is written back (not an upstream's) holding an address with a password:
+/// the plan, the log and the steps show it without the password, and the undo still puts
+/// the value back as it was.
+#[tokio::test(flavor = "current_thread")]
+async fn undo_hides_credentials_of_a_branch_setting_it_writes_back() {
+    let repo = based();
+    repo.git(&["branch", "feat"]);
+    repo.git(&[
+        "config",
+        "branch.feat.pushRemote",
+        "https://user:secret@example.com/r.git",
+    ]);
+    let (writer, oplog) = repo.writer();
+    writer.branch_delete("feat", true).await.unwrap();
+
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None, "{plan:?}");
+    assert!(
+        plan.commands
+            .iter()
+            .any(|c| c.starts_with("git config --add") && c.contains("branch.feat.pushRemote")),
+        "{plan:?}"
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(
+        repo.git(&["config", "--get", "branch.feat.pushRemote"]),
+        "https://user:secret@example.com/r.git"
+    );
+    let shown = format!(
+        "{plan:?}\n{:?}\n{:?}",
+        oplog.list(),
+        writer.steps()
+    );
+    assert!(!shown.contains("secret"), "{shown}");
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn undo_of_a_fast_forward_pull_is_not_refused_as_published() {
     let never = CancelToken::new();
