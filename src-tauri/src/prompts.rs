@@ -1,5 +1,10 @@
 //! The credential prompt service's life in the app: a private folder for its
 //! socket, the hub, and where the askpass helper is. Started in setup, stopped on exit.
+//!
+//! The socket's folder is made owner-only and randomly named; the helper is looked for
+//! only beside the running binary. What a prompt carries, how its answer is kept out of
+//! the log and when it is withdrawn are the hub's rules (`memegit_core::prompt`), not this
+//! file's.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,7 +18,9 @@ const HELPER: &str = "memegit-askpass";
 
 /// A running hub and the folder made for its socket.
 pub struct PromptService {
+    /// The hub serving the socket; setup hands a clone to the app's state (`use_prompts`).
     hub: Arc<PromptHub>,
+    /// The owner-only folder holding the socket, removed by `stop`.
     dir: PathBuf,
 }
 
@@ -34,6 +41,7 @@ impl PromptService {
         }
     }
 
+    /// The running hub, for setup to hand to the app's state.
     pub fn hub(&self) -> Arc<PromptHub> {
         self.hub.clone()
     }

@@ -15,6 +15,11 @@
 //! index: give it a copy. `--stay-open` keeps the app running
 //! after the file is written (and disables the timeout) so `measure-memory.sh` can
 //! sample it; that script stops the app itself.
+//!
+//! This module and its two commands are compiled into every build, behind no Cargo
+//! feature or `cfg`; without `--measure` the commands do nothing. The file written is one
+//! JSON object with `launch_ms`, `first_graph_ms`, `scroll`, `diff_ms`, `diff_warm_ms`
+//! and `stage_ms` (each `null` until measured) and, after a failure, `error`.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -65,10 +70,16 @@ pub struct ScrollStats {
 /// What the command line asked to measure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MeasureArgs {
+    /// `--measure <file>`: where the results are written.
     pub out: PathBuf,
+    /// `--repo <path>`: the repository opened for the run; with it the run also waits
+    /// for `FirstGraphRows`.
     pub repo: Option<PathBuf>,
+    /// `--scroll`: the run waits for `ScrollDone` and both `DiffShown` marks.
     pub scroll: bool,
+    /// `--stage`: the run waits for `StageShown`.
     pub stage: bool,
+    /// `--stay-open`: the app keeps running after the file is written, with no timeout.
     pub stay_open: bool,
     /// `--commits <n>`: the graph's commit limit for this run only.
     pub commits: Option<u32>,
@@ -132,8 +143,11 @@ pub enum Outcome {
 /// The output file's contents. Every key is always present; `error` only on failure.
 #[derive(Serialize, Default, Debug, Clone)]
 struct Record {
+    /// Process creation to the first presented frame (`FirstFrame`).
     launch_ms: Option<f64>,
+    /// Process creation to the first frame with real graph rows (`FirstGraphRows`).
     first_graph_ms: Option<f64>,
+    /// The scroll run's statistics (`ScrollDone`).
     scroll: Option<ScrollStats>,
     /// Click on the 2,000-line diff's file to its editor painted, the editor's code
     /// loaded for the first time included.
@@ -142,14 +156,21 @@ struct Record {
     diff_warm_ms: Option<f64>,
     /// Click on an unstaged file's Stage button to the staged list showing it painted.
     stage_ms: Option<f64>,
+    /// Why the run failed: a mark without its data, the `--repo` repository failing to
+    /// open, or the timeout naming the marks still missing. Left out of the file when the
+    /// run did not fail.
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
 
 /// One measurement run.
 pub struct Measurement {
+    /// What the command line asked for.
     args: MeasureArgs,
+    /// When the process was created; every time recorded by the app counts from it.
     start: SystemTime,
+    /// What is recorded so far, and whether the run has ended (after which marks and
+    /// failures are ignored).
     state: Mutex<(Record, bool)>,
 }
 
@@ -163,6 +184,7 @@ impl Measurement {
         }
     }
 
+    /// What the command line asked for.
     pub fn args(&self) -> &MeasureArgs {
         &self.args
     }
@@ -280,11 +302,13 @@ impl Measurement {
         }
     }
 
+    /// The run's state; a lock poisoned by a panic is taken over, not passed on.
     fn lock(&self) -> std::sync::MutexGuard<'_, (Record, bool)> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
+/// Milliseconds from `start` to `now`; 0 when `now` is earlier.
 fn elapsed_ms(start: SystemTime, now: SystemTime) -> f64 {
     now.duration_since(start).unwrap_or_default().as_secs_f64() * 1000.0
 }
@@ -328,6 +352,7 @@ pub struct MeasureConfig {
 }
 
 impl MeasureState {
+    /// What the run asks of the interface; every field false without a run.
     pub fn config(&self) -> MeasureConfig {
         MeasureConfig {
             active: self.0.is_some(),
@@ -337,7 +362,8 @@ impl MeasureState {
     }
 }
 
-/// What measurement mode asks of the interface; both false outside measurement mode.
+/// What measurement mode asks of the interface; `active`, `scroll` and `stage` are each
+/// false outside measurement mode.
 #[tauri::command]
 pub fn measure_config(state: State<'_, MeasureState>) -> MeasureConfig {
     state.config()
