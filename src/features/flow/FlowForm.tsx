@@ -38,6 +38,7 @@ import { Row, RowGroup } from "../settings/Row";
 import { EMPTY_PREFIX, SAME_BRANCH, defaultProduction, developmentStart, flowOf, missingBranch, ready } from "./flow";
 import { isRefusal } from "../actions/refusal";
 
+/** The four prefix fields, by settings key, with their labels, in the order shown. */
 const PREFIXES = [
   { key: "feature", label: "Feature" },
   { key: "release", label: "Release" },
@@ -45,7 +46,9 @@ const PREFIXES = [
   { key: "version_tag", label: "Version tag" },
 ] as const;
 
+/** Said under the version tag field while a saved prefix that cannot be shown is kept. */
 export const KEPT_TAG = "A saved prefix that cannot be shown here is kept until you type a new one.";
+/** The button beside `KEPT_TAG`: it empties the version tag field and stops keeping the saved prefix. */
 export const CLEAR_TAG = "Clear it";
 
 /**
@@ -74,7 +77,9 @@ export function flowSettingsMode(refs: Refs_Serialize | null): boolean {
 }
 
 type Props = {
+  /** The repository whose settings the form shows and writes. */
   bench: Workbench;
+  /** Drawn as the dialog's fields or as the settings section's rows. */
   layout: "dialog" | "section";
   /**
    * Called once a write has set git flow up, while the form is not gone; `edited` when the
@@ -95,6 +100,12 @@ type Props = {
   formProps?: ComponentProps<"form">;
 };
 
+/**
+ * The git flow form. Its writes, the development branch's `branch_create` when that branch
+ * does not exist and then `flow_setup`, go through the write gate (`write`); the check
+ * before creating (`flow_setup_check`) writes nothing. Branch names in the production list
+ * pass through `oneLine`, and the lines under the fields through `visibleText`.
+ */
 export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, productionRef, header, onCancel, formProps }: Props) {
   const refs = bench.refs();
   const settingsMode = flowSettingsMode(refs);

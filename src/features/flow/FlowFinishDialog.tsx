@@ -22,15 +22,25 @@ import { finishBlocked, runFinish, stepLabel } from "./finish";
 import { KIND_WORD, flowOf, kindOf } from "./flow";
 
 type Props = {
+  /** The repository. */
   bench: Workbench;
+  /** The flow branch to finish, as the references name it. */
   branch: string;
   /** The references as last read: each new read asks for the plan again. */
   refs: Refs_Serialize | null;
+  /** Closes the dialog: on Cancel, Escape, or just before the finish runs. */
   onClose: () => void;
 };
 
+/** The plan's read: on its way, in, or failed with the core's message. */
 type Read = { kind: "reading" } | { kind: "plan"; plan: FinishPlan } | { kind: "failed"; message: string };
 
+/**
+ * The finish dialog for `branch`. It reads the plan (`flow_finish_plan`) and runs no write
+ * itself: `Finish …` hands the plan to `runFinish`. Its title, steps, notes and refusals
+ * pass through `visibleText`; the tag message field's accessible name holds the tag's name
+ * as the plan gives it, without `visibleText`.
+ */
 export function FlowFinishDialog({ bench, branch, refs, onClose }: Props) {
   const [read, setRead] = useState<Read>({ kind: "reading" });
   // What the person typed; null until then, the default showing.
