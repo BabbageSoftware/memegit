@@ -25,11 +25,11 @@ Four sources are untrusted, and each is handled the same way wherever it enters.
   rules below name the places that keep it.
 - **Values from Git's configuration.** Addresses, upstream settings, remote names and tool names
   can be written by hand or by another program. They are read in-process and checked. A name
-  reaches Git after `--` or `--end-of-options`, or as a value an undo writes back after `--`. There
-  are two exceptions. The merge tool's name goes as `--tool=NAME` once it passed its strict shape
-  check (`merge_tool_ops.rs` module comment). The settings of a deleted branch are written back by
-  an undo as `git config --add KEY VALUE`, without `--` (see
-  [Stored setting values an undo puts back](#stored-setting-values-an-undo-puts-back)).
+  reaches Git after `--` or `--end-of-options`, or as a value an undo writes back after `--` (the
+  settings of a deleted branch included: see
+  [Stored setting values an undo puts back](#stored-setting-values-an-undo-puts-back)). There is
+  one exception: the merge tool's name goes as `--tool=NAME` once it passed its strict shape check
+  (`merge_tool_ops.rs` module comment).
 - **What GitHub answers.** Names are validated, only listed fields are kept, addresses are built
   by the app, and no redirect is followed. See [github.md](github.md#how-answers-are-treated).
 - **Names and paths from a repository.** Branch names, paths, commit messages and Git's own output
@@ -160,13 +160,18 @@ Four sources are untrusted, and each is handled the same way wherever it enters.
   lookup fails, the one memegit was started with), less `PWD`, `OLDPWD`, `SHLVL` and `_`
   (`SHELL_SESSION_VARS`) and the variables that redirect Git or that Git sets for its own
   children, with prompts and editors turned off.
-- **Why:** `REDIRECT_VARS` would point Git at another repository, index or object store;
+- **Why:** `REDIRECT_VARS` would point Git at another repository, index, object store or
+  configuration file (`GIT_CONFIG`: `git config` with no location option would read and write
+  only that file, while every other command reads the repository's own, so the sign-in's
+  configuration read could miss a blocking setting the run then uses);
   `GIT_CHILD_VARS` inherited from a hook would change what Git does; a prompt or editor would hang
   the command (`runner.rs`).
 - **Where:** `runner::child_env`.
-- **Test:** `redirecting_variables_and_lc_all_are_replaced` and
+- **Test:** `redirecting_variables_tracing_and_lc_all_are_replaced` and
   `removed_variables_never_reach_the_child_and_nothing_else_changes` (`runner.rs` unit tests),
-  `sets_every_required_environment_variable` (`crates/core/tests/runner.rs`).
+  `sets_every_required_environment_variable` (`crates/core/tests/runner.rs`),
+  `delete_undo_writes_settings_only_to_the_repositorys_own_file` (`undo_refs.rs`),
+  `git_config_in_the_environment_does_not_hide_a_blocking_setting` (`sign_in_plan.rs`).
 
 ### Git's program-running transports are never reached
 
@@ -310,45 +315,97 @@ must pass it.
 
 ### Stored setting values an undo puts back
 
-- **Rule:** an undo that puts a remote's stored setting back logs, shows and reports the command
-  with the value as `<value>`, the key only; a remote's settings are not kept at all when any may
-  hold a secret; an upstream setting is kept only when it passes the same question and the shape
-  rule.
-- **Where it does not hold:** the settings of a branch that a branch delete, or a worktree
-  removal that deletes its branch, removes. This is the present behaviour:
+- **Rule:** an undo that puts a stored setting back, a remote's or a deleted branch's, logs,
+  shows and reports the command with the value as `<value>`, the key only, and writes it with
+  `git config --local --add --`; a remote's settings are not kept at all when any may hold a
+  secret; an upstream setting is kept only when it passes the same question and the shape rule.
+- **A deleted branch's settings** (a branch delete, or a worktree removal that deletes its
+  branch):
   - Captured in the step's before-record from the repository's own common config file only
-    (`<common git dir>/config`, read and parsed by `refs::local_config`): every entry of every
-    `[branch "<name>"]` section, in file order. Included files, `config.worktree`, the global
-    and the system file are not read. Values are decoded lossily, so a value that is not text is
-    written back with its invalid bytes replaced.
+    (`<common git dir>/config`, read and parsed by `refs::local_config`): every entry of the
+    `[branch "<name>"]` sections whose subsection is the branch's name byte for byte, in file
+    order, keyed `branch.<name>.<var>`. Included files, `config.worktree`, the global and the
+    system file are not read.
   - Checked by `refs::kept_branch_config`: only the vars `remote` and `merge`, by the shape rule
     (`upstream_value_passes`: `remote` is `.` or a remote name, `merge` is `refs/heads/NAME`).
     If either fails, both are left out. Every other entry (`pushRemote`, `description`, …) is
-    kept unchecked; no entry is asked `setting_holds_secret` or tested for being text.
+    kept as it is; no entry is asked `setting_holds_secret` or tested for being text, which is
+    why its value is never shown.
   - Kept in memory only, in the tab's timeline (`RefsRecord::branch_config`), and gone with the
     tab.
-  - Written back, after the branch is made again, with one `git config --add KEY VALUE` per
-    entry (a valueless entry as `true`), with neither `--local` nor `--` (`refs.rs`
-    `undo_delete`, `worktrees.rs`).
-  - Logged, planned and reported as run, through the log's redaction: a credential in the user
-    part or the query of an address holding `://` is masked; a bare token, or a password in an
-    scp-like address (no `://`), is logged and shown in full. See
-    [undo.md](undo.md#what-is-never-recorded).
+  - Written back, after the branch is made again, with one
+    `git config --local --add -- KEY VALUE` per entry in file order (a valueless entry as
+    `true`), built by `refs::branch_settings_back` through `remotes::put_back` (`refs.rs`
+    `undo_delete`, `worktrees.rs` `undo_remove`). A value that begins with `-` is a value. The
+    runner removes an inherited `GIT_CONFIG` (`REDIRECT_VARS`), so the write lands in the
+    repository's own file and the undo completes. Repeated entries come back in order; an
+    empty value, one holding a newline, and one Git must quote or escape in the file (leading
+    or trailing spaces, a tab, `#`, `;`, `"`, `\`) come back as Git read them.
+  - Logged, planned and reported (the half-way error and the finishing plan included) as
+    `git config --local --add -- KEY <value>`. Git's output for the command, which the log keeps
+    and an error shows as its detail, does not carry the value either: Git's failures for it
+    name the key or the file, and Git's tracing, which would print the whole argument list, is
+    off for every run (see [No run carries Git's trace](#no-run-carries-gits-trace)).
+  - Limits, not changed: a value that is not text (not valid UTF-8) is written back with each
+    invalid byte replaced by U+FFFD, and the plan does not say so. An entry written without a
+    value comes back as `KEY = true`: the same meaning for a boolean key, but a string key so
+    written (`pushRemote` with no `=`, which Git reads as a missing value) then names `true`.
+  - Acted on only under a key `branch.<name>.<var>` of exactly that branch, with a variable name
+    Git reads (a letter, then letters, digits and `-`; no dot, so Git reads the subsection as the
+    name); any other key, or a name holding a newline, makes the undo not supported before
+    anything is written. Git escapes a `"` of the name in the section header. Git's own
+    `branch -D` leaves the section of a branch whose name holds a `]`, so the undo of that
+    delete refuses with the line of settings that exist again.
 - **Why:** the value is untrusted configuration and may be anything (`steps/remotes.rs`,
   `kept_settings`).
-- **Where:** `ActionRun::Git::logged_as` (`steps/engine.rs`); `remotes::kept_settings`;
-  `upstreams` (`upstream_value_passes`).
+- **Where:** `ActionRun::Git::logged_as` (`steps/engine.rs`); `remotes::put_back`,
+  `remotes::kept_settings`; `refs::branch_settings_back`; `upstreams` (`upstream_value_passes`).
 - **Test:** `a_secret_in_any_setting_of_the_remote_makes_each_step_final_and_keeps_no_value`
-  (`remote_manage.rs`).
+  (`remote_manage.rs`); `delete_undo_never_shows_a_value_it_writes_back`,
+  `delete_undo_writes_a_value_that_looks_like_an_option_back_as_a_value`,
+  `delete_undo_writes_settings_only_to_the_repositorys_own_file`,
+  `delete_undo_keeps_a_value_out_of_gits_trace`,
+  `delete_undo_puts_back_repeated_empty_and_multi_line_values_as_git_stored_them`,
+  `delete_undo_puts_back_values_git_quotes_and_escapes_byte_for_byte`,
+  `delete_undo_of_a_branch_named_with_a_quote_and_a_dot_writes_its_own_section_only`,
+  `delete_undo_of_a_branch_named_with_a_bracket_refuses_before_writing` (`undo_refs.rs`);
+  `remove_undo_never_shows_a_value_it_writes_back`,
+  `remove_undo_writes_a_value_that_looks_like_an_option_back_as_a_value`,
+  `remove_undo_keeps_a_value_out_of_gits_trace` (`worktree_ops.rs`);
+  `remote_undo_keeps_a_value_it_puts_back_out_of_gits_trace` (`remote_manage.rs`);
+  `branch_settings_back_keeps_to_the_branchs_own_section_and_hides_values` (`steps/refs.rs`).
 
-### Sign-in runs carry no trace
+### No run carries Git's trace
 
-- **Rule:** a run the sign-in answers loses every `GIT_TRACE*`, `GIT_CURL_VERBOSE`,
-  `GIT_SSL_NO_VERIFY`, `SSLKEYLOGFILE` and the `GIT_CONFIG_COUNT` family from its environment.
-- **Why:** a trace writes the `Authorization` header to standard error and the log; a key log file
-  would let a capture be read, token and all; injected configuration could set `http.*` or `url.*`
-  past the repository-settings condition (`net.rs`, `SIGN_IN_ENV_REMOVE`).
-- **Where:** `net::SIGN_IN_ENV_REMOVE`, applied through `GitCmd::env_remove`.
+- **Rule:** every Git the runner starts loses the inherited `GIT_TRACE*` (`GIT_TRACE`,
+  `GIT_TRACE_PACKET`, `GIT_TRACE_CURL`, `GIT_TRACE2*` among them) and `GIT_CURL_VERBOSE`, and
+  runs with `GIT_TRACE2=0`, `GIT_TRACE2_EVENT=0` and `GIT_TRACE2_PERF=0`. A value in the
+  environment wins over a `trace2.normalTarget`, `eventTarget` or `perfTarget` in the person's
+  global or system file (checked with Git 2.54). A variable the app sets for one run
+  (`GitCmd::extra_env`) is kept.
+- **Why:** a trace writes the command's whole argument list, and for a sign-in run the
+  `Authorization` header, to standard error. The log keeps standard error as the command's
+  output and an error shows it as its detail; the log's scrub reads only words holding `://`.
+  So a value shown as `<value>` (an undo's put-back) or the token would be there in full. Trace
+  lines would also break the parsing of Git's messages.
+- **Cost:** Git's own tracing does not record the Git commands memegit starts; the operation log
+  is the record of them.
+- **Where:** `runner::TRACE_VARS` and `runner::TRACE2_OFF`, in `runner::child_env`.
+- **Test:** `redirecting_variables_tracing_and_lc_all_are_replaced` (`runner.rs` unit tests);
+  `delete_undo_keeps_a_value_out_of_gits_trace` (`undo_refs.rs`),
+  `remove_undo_keeps_a_value_out_of_gits_trace` (`worktree_ops.rs`),
+  `remote_undo_keeps_a_value_it_puts_back_out_of_gits_trace` (`remote_manage.rs`);
+  `traces_injected_settings_and_key_logs_are_removed_and_the_token_is_in_no_environment`
+  (`crates/askpass/tests/sign_in.rs`).
+
+### Sign-in runs carry no key log or injected configuration
+
+- **Rule:** a run the sign-in answers, and its configuration read, also lose `GIT_SSL_NO_VERIFY`,
+  `SSLKEYLOGFILE` and the `GIT_CONFIG_COUNT` family from their environment.
+- **Why:** a key log file would let a capture be read, token and all; injected configuration
+  could set `http.*` or `url.*` past the repository-settings condition (`net.rs`,
+  `SIGN_IN_ENV_REMOVE`).
+- **Where:** `net::SIGN_IN_ENV_REMOVE`, applied through `GitCmd::env_remove` and the read's probe.
 - **Test:** `traces_injected_settings_and_key_logs_are_removed_and_the_token_is_in_no_environment`
   (`crates/askpass/tests/sign_in.rs`).
 
@@ -505,10 +562,9 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
 ### The person's Git configuration is never changed outside the repository
 
 - **Rule:** the app writes configuration to the repository's own file only: with
-  `git config --local` (upstreams, remotes, `memegit.activeRemote`, `gitflow.*`), and, in the
-  undo of a branch delete or worktree removal, with `git config --add`, whose default for a write
-  is that same file. Settings for one command go through the environment or `-c`, never into a
-  file.
+  `git config --local` (upstreams, remotes, `memegit.activeRemote`, `gitflow.*`, and a deleted
+  branch's settings in the undo of a branch delete or worktree removal). Settings for one
+  command go through the environment or `-c`, never into a file.
 - **Why:** the global and system settings are the person's; the sign-in "honours" them (`net.rs`).
   No `--global` or `--system` write exists in the core.
 - **Where:** the `git config` calls in `branch_ops`, `remote_ops`, `flow_ops` and the undo actions;

@@ -253,15 +253,11 @@ async fn the_test_environment_refuses_https_before_connecting() {
     let dir = tempfile::tempdir().unwrap();
     let trace = dir.path().canonicalize().unwrap().join("trace.log");
     let trace_text = trace.to_string_lossy().into_owned();
-    let (writer, _) = local.writer_with_env(&[("GIT_TRACE", trace_text.as_str())]);
-    let err = writer
-        .run(memegit_core::write::GitCmd::new([
-            "fetch",
-            "--",
-            "https://memegit.invalid/x",
-        ]))
-        .await
-        .unwrap_err();
+    let (writer, _) = local.writer();
+    let mut fetch = memegit_core::write::GitCmd::new(["fetch", "--", "https://memegit.invalid/x"]);
+    // Set for this run, as the app sets a variable: the runner removes an inherited trace.
+    fetch.extra_env = vec![("GIT_TRACE".into(), trace_text.clone())];
+    let err = writer.run(fetch).await.unwrap_err();
     let said = err.detail.unwrap_or_default();
     assert!(said.contains("transport 'https' not allowed"), "{said}");
     // Git never started its HTTPS helper, the only program that would connect.

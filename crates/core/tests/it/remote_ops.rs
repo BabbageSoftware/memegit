@@ -1609,7 +1609,8 @@ fn passwords_are_removed_whole_and_schemes_lowered() {
 }
 
 /// Over `ssh://` with a stand-in for `ssh` that serves the clone locally: the password
-/// in the address reaches neither Git's arguments (`GIT_TRACE`), nor SSH's, nor the new
+/// in the address reaches neither Git's arguments (written down by a stand-in `git` that
+/// runs the real one: the runner switches Git's own tracing off), nor SSH's, nor the new
 /// repository's stored address.
 #[tokio::test(flavor = "current_thread")]
 async fn a_password_in_the_url_never_reaches_git_or_the_stored_address() {
@@ -1626,12 +1627,31 @@ async fn a_password_in_the_url_never_reaches_git_or_the_stored_address() {
             ssh_log.display()
         ),
     );
-    let (runner, oplog) = remote.runner_with_env(&[
-        ("GIT_TRACE", &trace.to_string_lossy()),
-        ("GIT_SSH_COMMAND", &fake_ssh.to_string_lossy()),
-        ("GIT_SSH_VARIANT", "simple"),
-        ALLOW_STAND_IN_SSH,
-    ]);
+    let real = memegit_core::platform::locate_git().expect("locate git");
+    let fake_git = parent.join("fake-git");
+    crate::common::write_executable(
+        &fake_git,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nexec '{}' \"$@\"\n",
+            trace.display(),
+            real.path.display()
+        ),
+    );
+    let oplog = Arc::new(OpLog::new(|_| {}));
+    let runner = Arc::new(memegit_core::write::GitRunner::new(
+        memegit_core::platform::GitLocation {
+            path: fake_git,
+            version: real.version,
+        },
+        memegit_core::write::EnvSource::fixed(remote.clean_env_with(&[
+            ("GIT_SSH_COMMAND", &fake_ssh.to_string_lossy()),
+            ("GIT_SSH_VARIANT", "simple"),
+            ALLOW_STAND_IN_SSH,
+        ])),
+        oplog.clone(),
+        None,
+        None,
+    ));
     let url = format!(
         "ssh://alice:{SECRET}%40x@y:z@localhost{}",
         remote.path().display()

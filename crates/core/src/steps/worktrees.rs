@@ -16,8 +16,8 @@ use crate::read::status::GitStatus;
 use crate::read::worktrees;
 use crate::steps::engine::{PlanCtx, Planned, Refusal};
 use crate::steps::refs::{
-    Shared, WorktreeRecord, action, all, current_status, data, failed, git, line,
-    no_branch_settings, not_supported, nothing_to_check, planned, ref_at,
+    Shared, WorktreeRecord, action, all, branch_settings_back, current_status, data, failed, git,
+    line, no_branch_settings, not_supported, nothing_to_check, planned, ref_at,
 };
 use crate::steps::spec::StepArgs;
 
@@ -177,6 +177,9 @@ pub(super) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
             let Some(id) = ctx.before.refs.value(&full) else {
                 return not_supported();
             };
+            let Some(settings) = branch_settings_back(name, &ctx.before.refs.branch_config) else {
+                return not_supported();
+            };
             let mut checks = vec![ref_at(full, None), data(vec![id])];
             if !ctx.before.refs.branch_config.is_empty() {
                 checks.push(no_branch_settings(name.clone()));
@@ -185,13 +188,8 @@ pub(super) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
                 git(&["branch", "--end-of-options", name, &id.to_string()]),
                 all(checks),
             ));
-            for (key, value) in &ctx.before.refs.branch_config {
-                // A setting written without a value means `true`.
-                let value = value.as_deref().unwrap_or("true");
-                actions.push(action(
-                    git(&["config", "--add", key, value]),
-                    nothing_to_check(),
-                ));
+            for run in settings {
+                actions.push(action(run, nothing_to_check()));
             }
             notes.push(format!("branch {name}: {id}"));
             lines.push(line(super::refs::brings_back(name, &id, &ctx.before.refs)));

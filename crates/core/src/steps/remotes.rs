@@ -331,8 +331,10 @@ fn settings_absent(keys: Vec<String>) -> Shared {
 // ----- planners -----
 
 /// `git <args> <value>`, shown and logged as `git <args> <value>` with the placeholder in
-/// place of the stored value (see [`kept_settings`]).
-fn put_back(args: &[&str], value: &str) -> ActionRun {
+/// place of the stored value (see [`kept_settings`]); a branch's settings put back by the
+/// undo of its delete take it too
+/// ([`branch_settings_back`](crate::steps::refs::branch_settings_back)).
+pub(super) fn put_back(args: &[&str], value: &str) -> ActionRun {
     let ActionRun::Git { args: mut all, .. } = git(args) else {
         unreachable!("git() makes a Git action")
     };

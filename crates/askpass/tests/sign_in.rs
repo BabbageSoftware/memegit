@@ -527,7 +527,6 @@ fn traces_injected_settings_and_key_logs_are_removed_and_the_token_is_in_no_envi
     for gone in [
         "GIT_TRACE=",
         "GIT_TRACE_CURL=",
-        "GIT_TRACE2_EVENT=",
         "GIT_TRACE_REDACT=",
         "GIT_CURL_VERBOSE=",
         "GIT_SSL_NO_VERIFY=",
@@ -537,6 +536,12 @@ fn traces_injected_settings_and_key_logs_are_removed_and_the_token_is_in_no_envi
         "GIT_CONFIG_VALUE_0=",
     ] {
         assert!(!env.lines().any(|l| l.starts_with(gone)), "{gone} kept");
+    }
+    // Trace2 is switched off by the runner for every run: present only as `0`.
+    for off in ["GIT_TRACE2=", "GIT_TRACE2_EVENT=", "GIT_TRACE2_PERF="] {
+        for line in env.lines().filter(|l| l.starts_with(off)) {
+            assert_eq!(line, format!("{off}0"));
+        }
     }
     assert!(env.contains("MEMEGIT_SIGN_IN_TEST_KEPT=yes"));
     assert!(s.read("answer.txt").contains(&format!("password={TOKEN}")));

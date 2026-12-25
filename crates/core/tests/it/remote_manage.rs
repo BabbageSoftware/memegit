@@ -1441,3 +1441,27 @@ async fn a_refspec_naming_a_branch_with_an_at_is_kept_by_the_removal_and_put_bac
     };
     assert_eq!(sorted(local_config(&repo)), sorted(before_config));
 }
+
+/// sec-undo fix round 1 (I-1): with Git's tracing on in the environment the app hands on, a
+/// removed remote's setting the undo puts back (`put_back`) is in none of the log entries'
+/// commands and outputs, nor the error's message and detail when the write-back fails.
+#[tokio::test(flavor = "current_thread")]
+async fn remote_undo_keeps_a_value_it_puts_back_out_of_gits_trace() {
+    let (repo, _) = with_origin();
+    let token = crate::undo_refs::token_word();
+    repo.git(&["config", "remote.origin.note", &token]);
+    let (writer, oplog) = repo.writer_with_env(&crate::undo_refs::TRACING);
+    writer
+        .remote_remove("origin", &look(&repo, "origin"))
+        .await
+        .unwrap();
+    let lock = repo.path().join(".git/config.lock");
+    std::fs::write(&lock, b"").unwrap();
+    let err = undo_newest(&writer).await.unwrap_err();
+    assert!(!format!("{err:?}").contains(&token), "{err:?}");
+    std::fs::remove_file(&lock).unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.git(&["config", "remote.origin.note"]), token);
+    let shown = logged(&oplog);
+    assert!(!shown.contains(&token), "{shown}");
+}

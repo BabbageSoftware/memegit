@@ -315,8 +315,9 @@ is asked or told the token), `credential.useHttpPath=false`, the username `x-acc
 submodule fetch (`--no-recurse-submodules`). A push gets `push.recurseSubmodules=no`. A clone gets
 the same hooks and maintenance settings and runs with `--no-checkout --no-recurse-submodules`, then
 checks out its files in a second, plain run (`check_out_cloned`) (`net::sign_in_plan`). The run also
-loses `SIGN_IN_ENV_REMOVE` from its inherited environment: every `GIT_TRACE*` and `GIT_CURL_VERBOSE`
-(a trace writes the `Authorization` header to standard error and the log), `GIT_SSL_NO_VERIFY`,
+loses, like every run, every `GIT_TRACE*` and `GIT_CURL_VERBOSE` (a trace writes the
+`Authorization` header to standard error and the log; `runner::TRACE_VARS`, with trace2 set to
+`0`), and `SIGN_IN_ENV_REMOVE` from its inherited environment: `GIT_SSL_NO_VERIFY`,
 `SSLKEYLOGFILE`, and the `GIT_CONFIG_COUNT` family (which could set `http.*` or `url.*` past
 condition 3). The rest of the person's environment stays, as for any run: certificate settings such
 as `GIT_SSL_CAINFO` or `CURL_CA_BUNDLE`, proxy variables such as `HTTPS_PROXY`, and

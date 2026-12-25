@@ -115,16 +115,15 @@ pub struct NetPlan {
 const USERNAME: &str = "x-access-token";
 
 /// Variables removed from a sign-in run's inherited environment (never from what the app
-/// sets): every `GIT_TRACE*` and `GIT_CURL_VERBOSE` (a trace writes the request's
-/// `Authorization` header, the token in base64, to standard error and the log);
+/// sets), beyond Git's tracing, which every run loses
+/// ([`TRACE_VARS`](crate::write::runner::TRACE_VARS): a trace writes the request's
+/// `Authorization` header, the token in base64, to standard error and the log):
 /// `GIT_SSL_NO_VERIFY` (the token is never sent unchecked); `SSLKEYLOGFILE` (curl would
 /// write the connection's TLS keys to that file, so a capture of the request could be read,
 /// token and all); and configuration injected through the environment
 /// (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`), which could set
 /// `http.*` or `url.*` past condition 3.
-pub const SIGN_IN_ENV_REMOVE: [&str; 7] = [
-    "GIT_TRACE*",
-    "GIT_CURL_VERBOSE",
+pub const SIGN_IN_ENV_REMOVE: [&str; 5] = [
     "GIT_SSL_NO_VERIFY",
     "SSLKEYLOGFILE",
     "GIT_CONFIG_COUNT",
