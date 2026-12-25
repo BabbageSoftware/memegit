@@ -1,7 +1,7 @@
 //! Automatic conflict resolution: a conflicted file merged again, by function, class
 //! and key, from the three versions Git stored, by the vendored `weave-core` library
-//! behind strict guards (see `vendor/README.md` and the design,
-//! `docs/superpowers/specs/2026-12-25-optimize-document-auto-resolve-design.md`).
+//! behind strict guards (the rules in `pure`; the vendored copy and its four changes are in
+//! `vendor/README.md`).
 //!
 //! - [`pure`]: the merge and its guards, with no file system and no Git: three texts and
 //!   a path in, a [`Verdict`] out.

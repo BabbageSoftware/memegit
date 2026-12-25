@@ -50,16 +50,22 @@ pub struct AutoResolveRun {
 /// What a run did with one conflicted file.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Eq, Debug)]
 pub struct AutoFile {
+    /// The conflicted file's repository-relative path, as the index lists it (repository text).
     pub path: String,
+    /// What the run did with it.
     pub outcome: AutoOutcome,
 }
 
+/// What a run did with one conflicted file: written, left, not tried, or failed.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Eq, Debug)]
 pub enum AutoOutcome {
     /// Written; still conflicted in the index until accepted. `check`: the parents where
     /// both sides changed members side by side (the person checks they fit together).
     Resolved { kept: Vec<Kept>, check: Vec<String> },
-    /// Tried and left exactly as Git wrote it.
+    /// Left exactly as Git wrote it; `reason` says why: the first rule that failed, or why the
+    /// file was not merged, among them its name, kind, size, text, attributes or working
+    /// bytes, or a reason that leaves every later file too (a conflicted `.gitattributes`, a
+    /// Git older than 2.43, the run's time limit).
     Left { reason: LeftReason },
     /// Not tried.
     NotTried { why: NotTried },
@@ -91,7 +97,9 @@ pub enum NotTried {
 /// A file resolved automatically and not yet accepted.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Eq, Debug)]
 pub struct AutoResolved {
+    /// The file's repository-relative path, as the index lists it.
     pub path: String,
+    /// What the resolution kept, as the run reported it.
     pub kept: Vec<Kept>,
     /// The parents to check (see [`AutoOutcome::Resolved`]); a file with any is not
     /// accepted with the others, only on its own.
@@ -125,7 +133,9 @@ pub struct AutoAccept {
 /// A path whose accept failed, and why.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Eq, Debug)]
 pub struct AcceptFailed {
+    /// The path whose accept failed.
     pub path: String,
+    /// Why, in the app's words.
     pub message: String,
 }
 
@@ -583,7 +593,9 @@ pub(crate) fn same_frame(start: &[u8], text: &str) -> bool {
 
 /// Why a conflicted file is not looked at further.
 enum Skip {
+    /// Not tried, for this reason.
     NotTried(NotTried),
+    /// Opening the repository or reading a version failed.
     Failed(CoreError),
 }
 
@@ -594,13 +606,19 @@ enum Candidate {
     /// The working file's bytes now, the base, ours and theirs versions (base empty for a
     /// file added on both sides), and their blob ids.
     Versions {
+        /// The working file's bytes as the run read them; the write replaces the file only
+        /// while it still holds them.
         start: Vec<u8>,
+        /// The base, ours and theirs versions; base empty for a file added on both sides.
         sides: [Vec<u8>; 3],
+        /// The three versions' blob ids; no base id for a file added on both sides.
         ids: [Option<gix::ObjectId>; 3],
     },
 }
 
-/// Whether `path` is tried, per the design's "Which files", and its versions.
+/// Whether `path` is tried, and its versions: ours and theirs present, every version a
+/// regular or executable file, a regular working file reached through no symbolic link and
+/// within the reading limit, and no version over `MAX_SIDE_BYTES` (else `TooLarge`).
 fn candidate(
     repo: &Repo,
     path: &str,
@@ -667,6 +685,8 @@ struct Attributes {
 }
 
 impl Attributes {
+    /// The reason the attributes leave the file, if they do: not merged as text first, then
+    /// generated, then converted.
     fn leaves(&self) -> Option<LeftReason> {
         if self.not_text_merge {
             Some(LeftReason::NotTextMerge)
@@ -1000,13 +1020,15 @@ fn limits(repo: &Repo) -> (usize, Duration) {
     (MAX_FILES, TIME_LIMIT)
 }
 
-/// Test-only: other limits for the runs of one repository.
+/// Test-only: for the runs of one repository, other limits, a Git older than 2.43, or a
+/// cancel at a set point.
 #[cfg(any(test, feature = "test-support"))]
 pub mod hooks {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
     use std::time::Duration;
 
+    /// Other limits for the runs of a repository, by git directory, as `set_limits` added them.
     static LIMITS: Mutex<Vec<(PathBuf, usize, Duration)>> = Mutex::new(Vec::new());
 
     /// From now on, runs in the repository whose git directory is `git_dir` try at most
@@ -1018,6 +1040,7 @@ pub mod hooks {
             .push((git_dir.to_path_buf(), files, time));
     }
 
+    /// The git directories whose runs see Git as older than 2.43.
     static OLD_GIT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
     /// From now on, runs in the repository whose git directory is `git_dir` call
@@ -1029,6 +1052,7 @@ pub mod hooks {
             .push(git_dir.to_path_buf());
     }
 
+    /// Whether runs in `git_dir` see Git as older than 2.43 (`set_old_git`).
     pub(super) fn old_git(git_dir: &Path) -> bool {
         OLD_GIT
             .lock()
@@ -1048,6 +1072,7 @@ pub mod hooks {
         AfterFile,
     }
 
+    /// The cancels asked for, by git directory, path and point, as `set_cancel` added them.
     static CANCEL: Mutex<Vec<(PathBuf, String, CancelAt)>> = Mutex::new(Vec::new());
 
     /// From now on, runs in the repository whose git directory is `git_dir` cancel their
@@ -1073,6 +1098,7 @@ pub mod hooks {
         }
     }
 
+    /// The limits the last `set_limits` call gave runs in `git_dir`, if any.
     pub(super) fn limits(git_dir: &Path) -> Option<(usize, Duration)> {
         LIMITS
             .lock()
