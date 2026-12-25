@@ -10,12 +10,12 @@ use std::path::{Path, PathBuf};
 
 use memegit_core::prompt::PromptRequest;
 use memegit_core::watch::ChangeScope;
-use memegit_core::write::OpOutcome;
 use memegit_core::write::progress::Progress;
 use memegit_core::write::remote_manage::{self, RemoteLook};
 use memegit_core::write::remote_ops::{
     self, CloneUrl, ForcedPush, GithubRemote, PullMode, PushTarget, PushTo,
 };
+use memegit_core::write::{OpOutcome, RepoWriter};
 use memegit_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
 
@@ -436,14 +436,25 @@ pub async fn set_upstream(
     op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = state
-        .run_as_op(
-            op_id.as_deref(),
-            writer.set_upstream(&branch, &remote, &name),
-        )
-        .await;
+    let result =
+        set_upstream_write(&state, &writer, &branch, &remote, &name, op_id.as_deref()).await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
     result
+}
+
+/// The write of [`set_upstream`] in `writer`: `RepoWriter::set_upstream`, run as operation
+/// `op_id` when there is one (`AppState::run_as_op`).
+pub(crate) async fn set_upstream_write(
+    state: &AppState,
+    writer: &RepoWriter,
+    branch: &str,
+    remote: &str,
+    name: &str,
+    op_id: Option<&str>,
+) -> Result<(), CoreError> {
+    state
+        .run_as_op(op_id, writer.set_upstream(branch, remote, name))
+        .await
 }
 
 /// Removes the upstream of local branch `branch` of repository `id`, as a step that can be
@@ -464,11 +475,20 @@ pub async fn unset_upstream(
     op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = state
-        .run_as_op(op_id.as_deref(), writer.unset_upstream(&branch))
-        .await;
+    let result = unset_upstream_write(&state, &writer, &branch, op_id.as_deref()).await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
     result
+}
+
+/// The write of [`unset_upstream`] in `writer`: `RepoWriter::unset_upstream`, run as
+/// operation `op_id` when there is one (`AppState::run_as_op`).
+pub(crate) async fn unset_upstream_write(
+    state: &AppState,
+    writer: &RepoWriter,
+    branch: &str,
+    op_id: Option<&str>,
+) -> Result<(), CoreError> {
+    state.run_as_op(op_id, writer.unset_upstream(branch)).await
 }
 
 /// Deletes branch `name` on remote `remote` of repository `id`, with a lease on

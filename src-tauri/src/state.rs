@@ -4648,8 +4648,15 @@ pub(crate) mod tests {
         assert!(!pid_written(&f), "nothing ran");
     }
 
+    use crate::commands::remote::{set_upstream_write, unset_upstream_write};
+    use crate::commands::steps::undo_drop_write;
+
     /// The operation id of the commit that holds the write turn in the tests below.
     const HOLD: &str = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+
+    /// The longest the tests below wait for the held commit's hook, or for a write to be
+    /// registered, before they fail.
+    const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
     /// A state with writes started and repository `a` open: one commit on its current
     /// branch (the name returned), a remote `origin` (an address never reached) with a
@@ -4685,9 +4692,10 @@ pub(crate) mod tests {
         (state, id, pid, branch)
     }
 
-    /// Runs `write` as operation `OP` while a hung commit (operation `HOLD`) holds the
-    /// write turn, cancels `OP` once it is registered, then cancels the commit; returns
-    /// `write`'s result.
+    /// Runs `write` (a command's write, given operation id `OP`) while a hung commit
+    /// (operation `HOLD`) holds the write turn, cancels `OP` once it is registered (failing
+    /// after [`WAIT_LIMIT`] when `write` never registers it), then cancels the commit;
+    /// returns `write`'s result.
     fn cancelled_while_waiting<T>(
         state: &AppState,
         id: RepoId,
@@ -4703,16 +4711,28 @@ pub(crate) mod tests {
         rt.block_on(Box::pin(async {
             let held = Box::pin(state.run_as_op(Some(HOLD), writer.commit("held", false)));
             let waiting = async {
-                while !pid.exists() {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                let hook_ran = async {
+                    while !pid.exists() {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                };
+                if tokio::time::timeout(WAIT_LIMIT, hook_ran).await.is_err() {
+                    state.op_cancel(HOLD);
+                    panic!("the held commit's hook did not run within {WAIT_LIMIT:?}");
                 }
                 let cancel = async {
-                    while state.running_ops() < 2 {
-                        tokio::task::yield_now().await;
+                    let registered = async {
+                        while state.running_ops() < 2 {
+                            tokio::task::yield_now().await;
+                        }
+                    };
+                    if tokio::time::timeout(WAIT_LIMIT, registered).await.is_err() {
+                        state.cancel_all_ops();
+                        panic!("the write was not registered within {WAIT_LIMIT:?}");
                     }
                     state.op_cancel(OP);
                 };
-                let write = Box::pin(state.run_as_op(Some(OP), write));
+                let write = Box::pin(write);
                 let (result, ()) = tokio::join!(write, cancel);
                 state.op_cancel(HOLD);
                 result
@@ -4746,7 +4766,7 @@ pub(crate) mod tests {
             &state,
             id,
             &pid,
-            writer.set_upstream(&branch, "origin", "main"),
+            set_upstream_write(&state, &writer, &branch, "origin", "main", Some(OP)),
         )
         .unwrap_err();
         assert_eq!(err.kind, ErrorKind::Cancelled);
@@ -4757,9 +4777,13 @@ pub(crate) mod tests {
             .enable_all()
             .build()
             .unwrap();
-        rt.block_on(Box::pin(state.run_as_op(
+        rt.block_on(Box::pin(set_upstream_write(
+            &state,
+            &writer,
+            &branch,
+            "origin",
+            "main",
             Some(OP),
-            writer.set_upstream(&branch, "origin", "main"),
         )))
         .unwrap();
         assert_eq!(
@@ -4782,8 +4806,8 @@ pub(crate) mod tests {
         rt.block_on(Box::pin(writer.set_upstream(&branch, "origin", "main")))
             .unwrap();
         drop(rt);
-        let err =
-            cancelled_while_waiting(&state, id, &pid, writer.unset_upstream(&branch)).unwrap_err();
+        let write = unset_upstream_write(&state, &writer, &branch, Some(OP));
+        let err = cancelled_while_waiting(&state, id, &pid, write).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Cancelled);
         assert_eq!(state.running_ops(), 0, "both ids are free again");
         assert_eq!(
@@ -4800,8 +4824,8 @@ pub(crate) mod tests {
         let f = Fixture::new();
         let (state, id, pid, _) = held_repo(&f);
         let writer = state.writer(id).unwrap();
-        let err =
-            cancelled_while_waiting(&state, id, &pid, writer.undo_drop(1, &[], false)).unwrap_err();
+        let write = undo_drop_write(&state, &writer, 1, &[], false, Some(OP));
+        let err = cancelled_while_waiting(&state, id, &pid, write).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Cancelled);
         assert_eq!(state.running_ops(), 0, "both ids are free again");
 
@@ -4810,9 +4834,14 @@ pub(crate) mod tests {
             .build()
             .unwrap();
         let err = rt
-            .block_on(Box::pin(
-                state.run_as_op(Some(OP), writer.undo_drop(1, &[], false)),
-            ))
+            .block_on(Box::pin(undo_drop_write(
+                &state,
+                &writer,
+                1,
+                &[],
+                false,
+                Some(OP),
+            )))
             .unwrap_err();
         assert_eq!(err.kind, ErrorKind::GitFailed);
         assert!(err.message.contains("not stuck"), "{}", err.message);

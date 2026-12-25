@@ -10,6 +10,7 @@
 
 use memegit_core::steps::{Cover, CoverRequest, StepList, UndoDone, UndoPlan};
 use memegit_core::watch::ChangeScope;
+use memegit_core::write::RepoWriter;
 use memegit_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
 
@@ -91,11 +92,29 @@ pub async fn undo_drop(
     op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
+    undo_drop_write(
+        &state,
+        &writer,
+        step,
+        &gives_up,
+        gives_up_staging,
+        op_id.as_deref(),
+    )
+    .await
+}
+
+/// The write of [`undo_drop`] in `writer`: `RepoWriter::undo_drop`, run as operation
+/// `op_id` when there is one (`AppState::run_as_op`).
+pub(crate) async fn undo_drop_write(
+    state: &AppState,
+    writer: &RepoWriter,
+    step: u32,
+    gives_up: &[String],
+    gives_up_staging: bool,
+    op_id: Option<&str>,
+) -> Result<(), CoreError> {
     state
-        .run_as_op(
-            op_id.as_deref(),
-            writer.undo_drop(step, &gives_up, gives_up_staging),
-        )
+        .run_as_op(op_id, writer.undo_drop(step, gives_up, gives_up_staging))
         .await
 }
 
