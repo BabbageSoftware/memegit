@@ -459,7 +459,7 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
       const heading: SectionHeading | undefined =
         name === PULLS ?
           {
-            control: <FilterControl filter={held.filter} onOpen={(x, y) => setOverlay({ kind: "Filter", x, y })} />,
+            control: <FilterControl filter={held.filter} open={overlay?.kind === "Filter"} onOpen={(x, y) => setOverlay({ kind: "Filter", x, y })} />,
             onMenu: (x, y) => setOverlay({ kind: "Heading", x, y }),
           }
         : headings?.[name];

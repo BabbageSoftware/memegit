@@ -34,6 +34,8 @@ export type MenuItem =
       title?: string;
       /** Changes or loses something; drawn in the danger colour. */
       danger?: boolean;
+      /** One of a choice: whether it is the one chosen (a `menuitemradio`). */
+      checked?: boolean;
     }
   | "separator";
 
@@ -55,7 +57,7 @@ export function Menu({ label, x, y, items, onClose, onItemFocus }: Props) {
   // What had focus before the menu opened; it gets it back.
   const before = useRef<HTMLElement | null>(null);
 
-  const buttons = () => [...(box.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]:not(:disabled)") ?? [])];
+  const buttons = () => [...(box.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]:not(:disabled), [role=menuitemradio]:not(:disabled)") ?? [])];
 
   // Kept inside the window, measured before it is painted.
   useLayoutEffect(() => {
@@ -129,7 +131,8 @@ export function Menu({ label, x, y, items, onClose, onItemFocus }: Props) {
         ) : (
           <button
             key={i}
-            role="menuitem"
+            role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+            aria-checked={item.checked}
             type="button"
             disabled={item.disabled}
             title={item.title}

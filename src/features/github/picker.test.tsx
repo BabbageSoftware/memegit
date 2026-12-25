@@ -297,6 +297,8 @@ describe("the Related group", () => {
     expect(commands.githubRelated).toHaveBeenCalledTimes(1);
     expect(commands.githubRelated).toHaveBeenCalledWith(7);
     expect(groups()).toEqual(["Related"]);
+    // Its name is a heading, for a screen reader.
+    expect(screen.getByRole("heading", { name: "Related", level: 3 })).toBeTruthy();
     const shown = lines();
     expect(shown.slice(0, 3)).toEqual(["upstream/appparent", "ann/app", expect.stringMatching(/^bob\/app/)]);
     // Names are shown on one line, the direction override marked.

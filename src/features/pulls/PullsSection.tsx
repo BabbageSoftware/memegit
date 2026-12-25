@@ -28,7 +28,7 @@ import { oneLine } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
 import { hostOf } from "../remotes/host";
 import { pullsRemote } from "../remotes/upstream";
-import { chooseFilter, refreshList, type ListShown } from "./listStore";
+import { chooseFilter, heldList, refreshList, type ListShown } from "./listStore";
 
 // Loaded when first opened, as the other dialogs the panel opens: not part of the first paint.
 const MergePullDialog = lazy(() => import("./MergePullDialog"));
@@ -136,12 +136,13 @@ export function lineMenu(bench: Workbench, item: PullItem, busy: string | null, 
   ];
 }
 
-/** The heading's chooser: `Mine ▾` or `All ▾`, opening a menu of the two. */
-export function FilterControl({ filter, onOpen }: { filter: PrFilter; onOpen: (x: number, y: number) => void }) {
+/** The heading's chooser: `Mine ▾` or `All ▾`, opening a menu of the two (`open` while it is). */
+export function FilterControl({ filter, open, onOpen }: { filter: PrFilter; open: boolean; onOpen: (x: number, y: number) => void }) {
   return (
     <button
       type="button"
       aria-haspopup="menu"
+      aria-expanded={open}
       aria-label={`Pull requests shown: ${filter === "Mine" ? MINE : ALL}`}
       {...{ [MENU_TOGGLE]: "" }}
       className="flex items-center gap-0.5 px-1.5 text-xs text-fg-muted hover:text-fg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
@@ -187,7 +188,7 @@ export function PullsLayer({ host, overlay, onClose, onMerge }: { host: PullsHos
           label="Pull requests shown"
           x={overlay.x}
           y={overlay.y}
-          items={(["Mine", "All"] as const).map((f) => ({ label: f === "Mine" ? MINE : ALL, onSelect: () => chooseFilter(repoId, f) }))}
+          items={(["Mine", "All"] as const).map((f) => ({ label: f === "Mine" ? MINE : ALL, checked: f === heldList(repoId).filter, onSelect: () => chooseFilter(repoId, f) }))}
           onClose={close}
         />
       );

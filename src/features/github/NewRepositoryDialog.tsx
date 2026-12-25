@@ -366,7 +366,7 @@ export function NewRepositoryDialog({ onClose, onLocal, onCreated }: NewProps) {
                   <span data-testid="github-folder" className={`min-w-0 flex-1 truncate font-mono text-xs ${folder ? "" : "text-fg-muted"}`}>
                     {folder ? oneLine(folder) : NO_FOLDER}
                   </span>
-                  <button type="button" className={button} onClick={pickFolder}>
+                  <button type="button" aria-label="Choose folder…" className={button} onClick={pickFolder}>
                     Choose…
                   </button>
                 </div>

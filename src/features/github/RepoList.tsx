@@ -289,7 +289,8 @@ export function RepoList({ take, onTake, related, heading, footer, filterRef, on
           row={(row) => {
             if (row.kind === "heading")
               return (
-                <div data-testid="github-group" className="flex h-full items-end px-2 text-xs font-semibold text-fg-muted">
+                // Named as a heading, so a screen reader says the lines under it are the related ones.
+                <div data-testid="github-group" role="heading" aria-level={3} className="flex h-full items-end px-2 text-xs font-semibold text-fg-muted">
                   Related
                 </div>
               );
