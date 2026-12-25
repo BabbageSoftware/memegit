@@ -4,7 +4,7 @@
 //! Every request to GitHub runs off the main thread and outside the repository's write
 //! turn; only the fresh look of [`pr_create`] and its push take the turn. The token never
 //! crosses to the interface: it is lent, inside `GithubAccount::with_token`, to the core's
-//! request functions, and the commands return only what those make of GitHub's answer.
+//! request functions, and the commands return what the core made of the answers.
 //! What the interface sends (a
 //! [`PrInput`], a number) is untrusted: compared with what the core has just read or
 //! holds, or checked by shape, and never passed to Git. The title, the description, the

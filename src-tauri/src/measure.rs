@@ -167,7 +167,8 @@ struct Record {
 pub struct Measurement {
     /// What the command line asked for.
     args: MeasureArgs,
-    /// When the process was created; every time recorded by the app counts from it.
+    /// When the process was created: `launch_ms`, `first_graph_ms` and the timeout count
+    /// from it.
     start: SystemTime,
     /// What is recorded so far, and whether the run has ended (after which marks and
     /// failures are ignored).

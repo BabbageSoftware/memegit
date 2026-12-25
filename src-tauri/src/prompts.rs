@@ -2,9 +2,9 @@
 //! socket, the hub, and where the askpass helper is. Started in setup, stopped on exit.
 //!
 //! The socket's folder is made owner-only and randomly named; the helper is looked for
-//! only beside the running binary. What a prompt carries, how its answer is kept out of
-//! the log and when it is withdrawn are the hub's rules (`memegit_core::prompt`), not this
-//! file's.
+//! beside the running binary (in development builds also in the folders above it), never
+//! on `PATH`. What a prompt carries, how its answer is kept out of the log and when it is
+//! withdrawn are the hub's rules (`memegit_core::prompt`), not this file's.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

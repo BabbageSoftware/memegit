@@ -188,7 +188,8 @@ pub async fn tag_create(
 /// `Push tag NAME`, that cannot be undone and ends undo for the steps before it. Its
 /// progress, cancelling and what follows it are those of `commands::remote::push_branch`:
 /// `op_id` is registered first, and refused when it is not a UUID or is already running;
-/// the references are reported as changed whether it succeeded or not.
+/// once the push has run, the references are reported as changed whether it succeeded or
+/// not.
 #[tauri::command]
 pub async fn push_tag(
     app: AppHandle,

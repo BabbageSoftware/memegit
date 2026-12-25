@@ -78,8 +78,8 @@ pub enum PrList {
 
 /// The open pull requests of repository `id`'s GitHub repository (the first 100, newest
 /// first), `filter`ed in the core: one request. `Err` for a refusal, with its sentence.
-/// Takes no write turn. The answer is held for this tab, so that `pr_checkout`, `pr_merge`
-/// and `pr_open` act only on numbers it holds.
+/// Takes no write turn. The answer is held for this tab: `pr_checkout` and `pr_merge` act
+/// only on numbers it holds, and `pr_open` accepts them among others.
 #[tauri::command]
 pub async fn pr_list(app: AppHandle, id: RepoId, filter: PrFilter) -> Result<PrList> {
     off_main(app, move |state| list(state, id, filter)).await

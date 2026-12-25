@@ -91,7 +91,7 @@ pub struct GithubCreated {
     /// Whether the current branch was pushed to it, its upstream set.
     pub pushed: bool,
     /// The app's sentence saying what exists, when something failed after something was
-    /// made; `None` when everything asked for was done.
+    /// made; `None` when nothing did.
     pub notice: Option<String>,
 }
 
@@ -153,12 +153,13 @@ pub async fn github_pick_folder(
 /// kind `SignInFailed` whose message says what exists, so the interface can offer
 /// `Connect…`.
 ///
-/// Refused before anything is made: no sign-in or no `repo` permission, a name or
-/// description outside the core's rules, an owner `github_owners` did not give, a folder
-/// that is not the one `github_pick_folder` returned last (or is missing, or a Git
-/// repository already), and not exactly one of `folder` and `publish`. The request runs
-/// outside every write turn and is logged as `Create OWNER/NAME on GitHub`; the remote is
-/// added as an ordinary step, and a publish's upstream and push are the ordinary steps.
+/// Refused before anything is made, among other checks: no sign-in or no `repo`
+/// permission, a name or description outside the core's rules, an owner `github_owners`
+/// did not give, a folder that is not the one `github_pick_folder` returned last (or is
+/// missing, or a Git repository already), and not exactly one of `folder` and `publish`.
+/// The request runs outside every write turn and is logged as `Create OWNER/NAME on
+/// GitHub`; the remote is added as an ordinary step, and a publish's upstream and push are
+/// the ordinary steps.
 /// `RepoChanged` is sent for the new tab when a folder was given; a publish's push reports
 /// as a push does.
 #[tauri::command]
@@ -190,11 +191,12 @@ pub async fn github_create(
 /// operation `op_id`, which `op_cancel` stops) and adds it as remote `name`. The active
 /// remote does not change.
 ///
-/// Refused before anything is made: no sign-in or no `repo` permission, a `remote` that is
-/// not, byte for byte, a configured remote with a GitHub address, and a `name` that is not
-/// one memegit adds or is taken. The request runs outside every write turn and is logged
-/// as `Fork OWNER/NAME on GitHub`; the remote is added last, as an ordinary step, so
-/// `RepoChanged` is sent only when the fork ended well.
+/// Refused before anything is made, among other checks: no sign-in or no `repo`
+/// permission, a `remote` that is not, byte for byte, a configured remote with a GitHub
+/// address, and a `name` that is not one memegit adds or is taken. The request runs
+/// outside every write turn and is logged as `Fork OWNER/NAME on GitHub`; the remote is
+/// added last, as an ordinary step, so `RepoChanged` is sent only when the fork ended
+/// well.
 #[tauri::command]
 pub async fn github_fork(
     app: AppHandle,
