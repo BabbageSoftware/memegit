@@ -43,8 +43,7 @@ fn setup_with(repo: TestRepo, env: EnvSource, askpass: Option<PathBuf>) -> Setup
 }
 
 fn isolated_env(repo: &TestRepo) -> HashMap<String, String> {
-    let env = repo.clean_env();
-    env
+    repo.clean_env()
 }
 
 fn cmd(args: &[&str]) -> GitCmd {

@@ -37,7 +37,7 @@ fn status_reader(t: &TestRepo) -> GitStatus {
 }
 
 fn look(t: &TestRepo, path: &Path) -> WorktreeLook {
-    worktree_ops::look(&t.repo(), &status_reader(&t), &text(path)).expect("look")
+    worktree_ops::look(&t.repo(), &status_reader(t), &text(path)).expect("look")
 }
 
 /// The paths of the linked worktrees `git worktree list` shows.
