@@ -7,7 +7,7 @@
  * button goes); a cancelled dialog leaves the notice as it was.
  */
 import { useSyncExternalStore } from "react";
-import type { NoticeAction } from "../notify/store";
+import { endActions, type NoticeAction } from "../notify/store";
 
 /** The button on a sign-in notice. */
 export const CONNECT = "Connect…";
@@ -48,10 +48,15 @@ export function useConnectAsk(): ConnectAsk | null {
   return useSyncExternalStore(subscribe, connectAsk);
 }
 
+/** Every `Connect…` made: connected through one, every notice's offer ends. */
+const offers = new WeakSet<NoticeAction>();
+
 /**
  * `Connect…` for a notice: opens the Connect dialog; connected through it, the offer ends.
  * It belongs to no repository (the sign-in is the app's), so it stays when a tab closes.
  */
 export function connectAction(): NoticeAction {
-  return { label: CONNECT, repoId: null, run: (dismiss) => openConnect(dismiss) };
+  const offer: NoticeAction = { label: CONNECT, repoId: null, run: (dismiss) => openConnect(() => (dismiss(), endActions((a) => offers.has(a)))) };
+  offers.add(offer);
+  return offer;
 }
