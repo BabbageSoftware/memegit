@@ -458,10 +458,14 @@ impl GraphStore {
     }
 }
 
+/// Tests only: a hook run with the store's shared state.
+#[cfg(test)]
+type SliceHook = Box<dyn Fn(&Shared)>;
+
 #[cfg(test)]
 thread_local! {
     /// Tests only: run between two slices of a search on this thread, with no lock held.
-    static BETWEEN_SLICES: std::cell::RefCell<Option<Box<dyn Fn(&Shared)>>> =
+    static BETWEEN_SLICES: std::cell::RefCell<Option<SliceHook>> =
         const { std::cell::RefCell::new(None) };
 }
 
