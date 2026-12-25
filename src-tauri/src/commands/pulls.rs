@@ -1,10 +1,11 @@
 //! Pull requests: what the entry offers, the dialog's two lists, creating one, the open
-//! ones of the current branch (the chip), and opening one's page. See
-//! `docs/superpowers/specs/2026-12-24-pull-requests-design.md`.
+//! ones of the current branch (the chip), and opening one's page.
 //!
 //! Every request to GitHub runs off the main thread and outside the repository's write
 //! turn; only the fresh look of [`pr_create`] and its push take the turn. The token never
-//! leaves the core: the commands get the outcome only. What the interface sends (a
+//! crosses to the interface: it is lent, inside `GithubAccount::with_token`, to the core's
+//! request functions, and the commands return only what those make of GitHub's answer.
+//! What the interface sends (a
 //! [`PrInput`], a number) is untrusted: compared with what the core has just read or
 //! holds, or checked by shape, and never passed to Git. The title, the description, the
 //! labels and the logins reach no log entry, event or command line.
@@ -39,9 +40,11 @@ const CANCELLED: &str = "Cancelled. No pull request was created.";
 const MAX_TITLE_CHARS: usize = 256;
 /// The most characters of a description.
 const MAX_BODY_CHARS: usize = 65_536;
-/// The most reviewers, assignees and labels chosen.
+/// The most reviewers chosen.
 const MOST_REVIEWERS: usize = 15;
+/// The most assignees chosen.
 const MOST_ASSIGNEES: usize = 10;
+/// The most labels chosen.
 const MOST_LABELS: usize = 20;
 
 /// What the fresh look says when the dialog no longer matches the repository.
@@ -87,13 +90,17 @@ pub struct PrRefresh {
     pub branch: Option<String>,
     /// The active remote the answer is for; `None` as `branch`.
     pub remote: Option<String>,
+    /// The open pull requests from the branch, lowest number first; empty where nothing
+    /// was asked.
     pub open: Vec<OpenPull>,
 }
 
 /// A picker's list: at most 1,000 entries; `capped` when there were more.
 #[derive(Serialize, specta::Type)]
 pub struct PickList<T> {
+    /// The entries, as the core read them from GitHub's answer.
     pub entries: Vec<T>,
+    /// GitHub had more than the list holds.
     pub capped: bool,
 }
 
@@ -109,11 +116,17 @@ pub struct PrInput {
     pub remote_branch: String,
     /// The branch chosen in Into: one of the dialog's targets.
     pub target: String,
+    /// The title: not empty, at most 256 characters.
     pub title: String,
+    /// The description: at most 65,536 characters.
     pub body: String,
+    /// Create the pull request as a draft.
     pub draft: bool,
+    /// Logins to ask for a review: at most 15, each in a login's shape.
     pub reviewers: Vec<String>,
+    /// Logins to assign: at most 10, each in a login's shape.
     pub assignees: Vec<String>,
+    /// Label names: at most 20, each in the shape memegit sends (`pulls::is_label_name`).
     pub labels: Vec<String>,
     /// Push the branch first.
     pub push: bool,
@@ -127,40 +140,52 @@ pub struct PrInput {
 /// Which of the follow-up requests failed after the pull request was created.
 #[derive(Serialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FollowUp {
+    /// Every follow-up asked for was made (or none was asked for).
     Done,
+    /// Setting the assignees and labels failed.
     AssigneesLabels,
+    /// Asking for the reviews failed.
     Reviewers,
+    /// Both failed.
     Both,
 }
 
 /// How a create ended when the pull request exists.
 #[derive(Serialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrOutcome {
+    /// GitHub created pull request `number`; `follow_up` says which follow-ups failed.
     Created {
+        /// The new pull request's number, as GitHub answered it.
         number: u32,
+        /// Which follow-up requests failed.
         follow_up: FollowUp,
     },
     /// The create's answer could not be read, and exactly one open pull request from the
     /// branch into the target was found: `number`. The follow-ups were not made.
     OpenUnread {
+        /// The number of the one open pull request found.
         number: u32,
     },
 }
 
-/// What the entry offers for repository `id` now. No request.
+/// What the entry offers for repository `id` now. No request and no write turn: it reads
+/// the repository in-process and keeps the owner and repository the dialog opens for,
+/// which `pr_create` compares with.
 #[tauri::command]
 pub async fn pr_entry(app: AppHandle, id: RepoId) -> Result<PrEntry> {
     off_main(app, move |state| entry(state, id)).await
 }
 
 /// The people who can be assigned in repository `id`'s GitHub repository, for Reviewers
-/// and Assignees.
+/// and Assignees: at most 1,000, `capped` when there were more. Refused before any request
+/// when no account is signed in or it lacks the `repo` permission.
 #[tauri::command]
 pub async fn pr_people(app: AppHandle, id: RepoId) -> Result<PickList<String>> {
     off_main(app, move |state| people(state, id)).await
 }
 
-/// The labels of repository `id`'s GitHub repository.
+/// The labels of repository `id`'s GitHub repository: at most 1,000. Refused before any
+/// request as `pr_people` is.
 #[tauri::command]
 pub async fn pr_labels(app: AppHandle, id: RepoId) -> Result<PickList<Label>> {
     off_main(app, move |state| labels_of(state, id)).await
@@ -171,6 +196,17 @@ pub async fn pr_labels(app: AppHandle, id: RepoId) -> Result<PickList<Label>> {
 /// it pushes). [`PrCreateSending`] tells when the push has ended (or there is none) and
 /// the first request to GitHub is about to be made. The error's message is the sentence
 /// to show.
+///
+/// Refused before anything runs: no sign-in or no `repo` permission, and choices that
+/// fail their shape (`checked`). The fresh look takes the write turn and must find the
+/// branch, remote, remote branch, owner and repository the dialog was opened with, and a
+/// listed target; the push is the ordinary push, a step that cannot be undone. The
+/// requests then run outside the turn and file no step. Once the fresh look has passed,
+/// the create is logged as one action naming the branch and the target; the title, the
+/// description, the labels and the logins reach no log entry or event. `op_id` is
+/// registered first; a cancel stops the push, or the create before its first request. A
+/// push reports as a push does (`after_push`); without one nothing local changes and no
+/// `RepoChanged` is sent.
 #[tauri::command]
 pub async fn pr_create(
     app: AppHandle,
@@ -214,7 +250,8 @@ pub async fn pr_refresh(app: AppHandle, id: RepoId) -> Result<PrRefresh> {
 }
 
 /// Opens pull request `number` of repository `id` in the browser: only one held for the
-/// current branch, owner and repository as they are now.
+/// current branch, owner and repository as they are now (see `open` for each case). The
+/// address is built by the core from the held owner and repository and the number.
 #[tauri::command]
 pub async fn pr_open(app: AppHandle, id: RepoId, number: u32) -> Result<()> {
     off_main(app, move |state| open(state, id, number)).await
@@ -229,6 +266,8 @@ pub(super) fn standing(state: &AppState) -> PrAccount {
     }
 }
 
+/// The body of `pr_entry`: the account first, then the repository; the dialog's owner and
+/// repository are kept only while the tab is open.
 pub(super) fn entry(state: &AppState, id: RepoId) -> Result<PrEntry> {
     match standing(state) {
         PrAccount::SignIn => return Ok(PrEntry::SignIn),
@@ -307,7 +346,7 @@ fn ready(state: &AppState, id: RepoId) -> Result<PrContext> {
 /// Why a pull request cannot be made from a branch the push refuses as it is.
 const BRANCH_REFUSED: &str = "This branch cannot be pushed as it is: it links to another branch, or its name starts with \"-\".";
 
-/// The design's sentence for `problem` as an error.
+/// The app's sentence for `problem` as an error.
 pub(super) fn problem_error(problem: PullProblem, branch: &str, target: &str) -> CoreError {
     let kind = match problem {
         // The two refusals after which the interface asks for the chips again.
@@ -318,6 +357,7 @@ pub(super) fn problem_error(problem: PullProblem, branch: &str, target: &str) ->
     CoreError::new(kind, pulls::sentence(problem, branch, target))
 }
 
+/// A refusal with the app's `message`, of kind `Internal`.
 fn refusal(message: &str) -> CoreError {
     CoreError::new(ErrorKind::Internal, message)
 }
@@ -469,13 +509,18 @@ static TICKETS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 /// disarmed: `asking` cannot stay set when the request path ends early or panics. A newer
 /// request's ticket is left alone.
 struct Asking<'a> {
+    /// Where the held pull requests are.
     state: &'a AppState,
+    /// The tab the refresh is for.
     id: RepoId,
+    /// The refresh's ticket.
     ticket: u64,
+    /// Whether dropping this still clears `asking`.
     armed: bool,
 }
 
 impl<'a> Asking<'a> {
+    /// Armed for the refresh with `ticket` of tab `id`.
     fn new(state: &'a AppState, id: RepoId, ticket: u64) -> Self {
         Asking {
             state,
@@ -508,11 +553,17 @@ impl Drop for Asking<'_> {
 
 /// What the person chose, checked by shape.
 struct Chosen {
+    /// The title, as sent.
     title: String,
+    /// The description, as sent.
     body: String,
+    /// Whether the pull request is a draft.
     draft: bool,
+    /// The reviewers, without the account's own login.
     reviewers: Vec<String>,
+    /// The assignees.
     assignees: Vec<String>,
+    /// The labels.
     labels: Vec<String>,
 }
 
@@ -562,7 +613,7 @@ fn checked(input: &PrInput, own: Option<&str>) -> Result<Chosen> {
     })
 }
 
-/// The body of [`pr_create`], in the design's order (Part 3): the checks, the fresh look
+/// The body of [`pr_create`], in this order: the checks, the fresh look
 /// in the write turn, the push, then the requests outside the turn on a blocking thread.
 /// `after_push` hears whether a push it made succeeded; `sending`, once the push has
 /// ended well (or with none) and the look after it passed, just before the first request.
@@ -748,11 +799,13 @@ pub(crate) async fn create(
 /// as `OWNER:BRANCH`, the owner being the fork's.
 #[derive(Clone)]
 struct Into {
+    /// The parent, as the held list names it.
     repo: GithubRepo,
+    /// The fork's owner, which the head is given under.
     head_owner: String,
 }
 
-/// Creates the pull request and makes its follow-ups (Part 3, steps 3 to 5); blocks on
+/// Creates the pull request and makes its follow-ups (steps 3 to 5 of `create`); blocks on
 /// the network. A create whose answer cannot be read is looked for once, with the
 /// target: exactly one found is the outcome, and no follow-up is made. With `into`, every
 /// request goes to the parent, and the head is `OWNER:BRANCH`.
