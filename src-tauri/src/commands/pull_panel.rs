@@ -100,6 +100,7 @@ pub async fn pr_checkout(
 /// Nothing local changes. Recorded as a step that cannot be undone.
 #[tauri::command]
 pub async fn pr_merge(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
     number: u32,
@@ -107,7 +108,7 @@ pub async fn pr_merge(
     head_oid: String,
     op_id: String,
 ) -> Result<()> {
-    merge(&state, id, number, method, &head_oid, &op_id, || {}).await
+    merge(&app, &state, id, number, method, &head_oid, &op_id, || {}).await
 }
 
 /// Opens the pull request page of repository `id`'s GitHub repository in the browser.
@@ -326,8 +327,39 @@ pub(crate) async fn checkout(
         .await
 }
 
-/// What records a merge's outcome as its step, once the write turn is free.
-pub(crate) type Record = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+/// What records a merge's outcome as its step, once the write turn is free: the sentence
+/// to tell when a merge GitHub made could not be recorded.
+pub(crate) type Record =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Option<&'static str>> + Send>>;
+
+/// Told when GitHub merged but the step could not be recorded.
+pub(crate) const MERGE_NOT_RECORDED: &str = "The pull request was merged, but the step could \
+                                             not be recorded, so this merge cannot be undone \
+                                             from here.";
+
+/// The merges' records, run one after another in the order the merges were answered, so
+/// two merges can never record out of order.
+static RECORDS: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<(AppHandle, Record)>> =
+    std::sync::OnceLock::new();
+
+/// Queues `record`; what it has to tell goes to the next session answer's notices.
+fn queue_record(app: &AppHandle, record: Record) {
+    let records = RECORDS.get_or_init(|| {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(AppHandle, Record)>();
+        tauri::async_runtime::spawn(async move {
+            while let Some((app, record)) = rx.recv().await {
+                if let Some(sentence) = record.await
+                    && let Some(state) = tauri::Manager::try_state::<AppState>(&app)
+                {
+                    state.tell(sentence);
+                }
+            }
+        });
+        tx
+    });
+    // Fails only once the queue's task is gone, as the app exits.
+    let _ = records.send((app.clone(), record));
+}
 
 /// The body of [`pr_merge`]: the checks against the held list, then the request outside
 /// the turn; its outcome is returned at once, and the step recorded in a task of its own
@@ -335,6 +367,7 @@ pub(crate) type Record = std::pin::Pin<Box<dyn std::future::Future<Output = ()> 
 /// nothing more). `before_send` runs once the checks passed, just before the request
 /// (tests cancel there); a cancel by then sends nothing.
 pub(crate) async fn merge(
+    app: &AppHandle,
     state: &AppState,
     id: RepoId,
     number: u32,
@@ -346,7 +379,7 @@ pub(crate) async fn merge(
     let (outcome, record) =
         merge_sent(state, id, number, method, head_oid, op_id, before_send).await;
     if let Some(record) = record {
-        tauri::async_runtime::spawn(record);
+        queue_record(app, record);
     }
     outcome
 }
@@ -366,19 +399,13 @@ pub(crate) async fn merge_sent(
         Ok((outcome, writer, base)) => {
             let recorded = outcome.clone();
             let record: Record = Box::pin(async move {
-                // The outcome is already told; a merge whose step could not be recorded is
-                // only missing from the timeline.
+                // The outcome is already told. A refusal is recorded with its error and
+                // returned as it; only a merge GitHub made whose step is missing is said.
                 let merged = recorded.is_ok();
-                if let Err(e) = writer
+                let result = writer
                     .pr_merge_record(number, base.as_deref(), recorded)
-                    .await
-                    && merged
-                {
-                    eprintln!(
-                        "memegit: the merge of #{number} was not recorded: {}",
-                        e.message
-                    );
-                }
+                    .await;
+                (merged && result.is_err()).then_some(MERGE_NOT_RECORDED)
             });
             (outcome, Some(record))
         }
@@ -1109,10 +1136,47 @@ mod tests {
             let (outcome, record) =
                 merge_sent(&a.state, a.id, number, method, head, op, || {}).await;
             if let Some(record) = record {
-                record.await;
+                assert_eq!(record.await, None, "recorded");
             }
             outcome
         })
+    }
+
+    /// Review minor 2: a merge GitHub made whose step cannot be recorded says so, in the
+    /// app's words.
+    #[test]
+    fn a_merge_whose_step_cannot_be_recorded_says_so() {
+        let server = TestServer::start(vec![usual(), Reply::json(200, r#"{"merged":true}"#)]);
+        let repos = Repos::new();
+        let a = app(&repos, true, &server.base);
+        listed(&a, PrFilter::All);
+        let rt = rt();
+        let (outcome, record) = rt.block_on(merge_sent(
+            &a.state,
+            a.id,
+            128,
+            MergeMethod::Merge,
+            &oid('a'),
+            OP,
+            || {},
+        ));
+        outcome.unwrap();
+        // The step cannot get the write turn: a write holds it, and the record's wait for
+        // it is stopped.
+        let writer = a.state.writer(a.id).unwrap();
+        let told = rt.block_on(async {
+            let _turn = writer.turn().await.unwrap();
+            let stop = memegit_core::write::CancelToken::new();
+            stop.cancel();
+            memegit_core::write::cancellable(stop, record.expect("a record to make")).await
+        });
+        assert_eq!(told, Some(MERGE_NOT_RECORDED));
+        assert!(writer.steps().steps.is_empty());
+        assert_eq!(
+            MERGE_NOT_RECORDED,
+            "The pull request was merged, but the step could not be recorded, so this merge \
+             cannot be undone from here."
+        );
     }
 
     /// B148: the merge's outcome comes back as soon as GitHub answers, though a long write
@@ -1278,7 +1342,7 @@ mod tests {
         );
         // A look cancelled before the request: nothing sent, no step.
         let err = rt()
-            .block_on(merge(
+            .block_on(merge_sent(
                 &a.state,
                 a.id,
                 128,
@@ -1287,6 +1351,7 @@ mod tests {
                 OP2,
                 || a.state.op_cancel(OP2),
             ))
+            .0
             .unwrap_err();
         assert_eq!(err.kind, ErrorKind::Cancelled);
         assert_eq!(server.seen().len(), 1);

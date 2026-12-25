@@ -1992,6 +1992,14 @@ impl AppState {
         }
     }
 
+    /// Tells `sentence` in the next session answer, once until then.
+    pub fn tell(&self, sentence: &str) {
+        let mut notices = lock(&self.notices);
+        if !notices.iter().any(|n| n == sentence) {
+            notices.push(sentence.into());
+        }
+    }
+
     /// Saves `next` as the settings and keeps it in `session`, with what was not written
     /// yet. Kept for this run only when there is nowhere to save (measurement mode, or a
     /// settings file that could not be read).
@@ -2068,10 +2076,7 @@ impl AppState {
         *session = next;
         drop(session);
         if unsaved {
-            let mut notices = lock(&self.notices);
-            if !notices.iter().any(|n| n == SETTINGS_UNSAVED) {
-                notices.push(SETTINGS_UNSAVED.into());
-            }
+            self.tell(SETTINGS_UNSAVED);
         }
         self.sync_watchers();
         self.sync_graphs();
