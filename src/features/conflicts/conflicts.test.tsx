@@ -1,15 +1,16 @@
+// The conflict banner, the finish step and the conflict editor with the core mocked: the
+// side names, the banner's sentences and buttons, Continue, Skip and Abort with their
+// confirmations, saving and marking resolved, taking a side, drafts and saved edits across
+// stops, and a file that changes on disk under the editor.
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
 import { beforeAll, afterEach, beforeEach, expect, test, vi } from "vitest";
 import { resetViews } from "../layout/viewState";
 import type { Status_Serialize } from "../../ipc/bindings";
 
-const commands = vi.hoisted(() => ({
+const commands = await vi.hoisted(async () => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
-  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
-  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
-  undoRun: vi.fn(() => Promise.resolve(null)),
-  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
+  ...(await import("../../test/steps")).stepsStandIns(),
   status: vi.fn(),
   refsList: vi.fn(),
   opContinue: vi.fn(),
@@ -19,6 +20,10 @@ const commands = vi.hoisted(() => ({
   mergeToolName: vi.fn(() => Promise.resolve(null)),
   fileWrite: vi.fn(),
   conflictMarkResolved: vi.fn(),
+  conflictAutoResolved: vi.fn((): Promise<unknown[]> => Promise.resolve([])),
+  conflictAutoAccept: vi.fn(),
+  conflictAutoPutBack: vi.fn(),
+  settingsGet: vi.fn(() => Promise.resolve({ auto_resolve_conflicts: false })),
   conflictTake: vi.fn(),
   diffWorktreeFile: vi.fn(),
   opCancel: vi.fn(() => Promise.resolve(null)),
@@ -115,6 +120,7 @@ beforeEach(() => {
   });
   commands.fileWrite.mockResolvedValue(null);
   commands.conflictMarkResolved.mockResolvedValue(null);
+  commands.conflictAutoResolved.mockResolvedValue([]);
 });
 afterEach(() => {
   resetViews();
@@ -772,4 +778,55 @@ test("when the operation in progress changes, the editor is made afresh with tha
   await emitChanged(["Index", "Refs"]);
   expect(screen.getByRole("button", { name: "Take Your commit" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Take Incoming change" })).toBeNull();
+});
+
+test("a file resolved automatically: its row says so, the real editor shows its panel; after Accept the panel goes and focus lands on a visible control", async () => {
+  commands.status.mockResolvedValue(status({ in_progress: "Merge", conflicted: ["a.txt", "b.txt"] }));
+  commands.fileRead.mockResolvedValue("merged\n");
+  commands.conflictAutoResolved.mockResolvedValue([
+    { path: "a.txt", kept: [], check: [] },
+    { path: "b.txt", kept: [], check: ["Counter"] },
+  ]);
+  render(
+    <>
+      <Notices />
+      <ConflictBanner repoId={1} />
+      <ChangesPanel repoId={1} />
+      <ConfirmDialog />
+    </>,
+  );
+  for (let i = 0; i < 4; i++) await settle();
+  // The row marks, in words, not colour alone.
+  const markA = within(screen.getByTitle("Resolve a.txt")).getByText("resolved automatically, not accepted");
+  expect(markA.className).toContain("text-fg-muted");
+  const markB = within(screen.getByTitle("Resolve b.txt")).getByText("resolved automatically, check it");
+  expect(markB.className).toContain("text-warn");
+
+  fireEvent.click(screen.getByTitle("Resolve a.txt"));
+  for (let i = 0; i < 3; i++) await settle();
+  const editor = screen.getByRole("region", { name: "Resolve a.txt" });
+  const panel = within(editor).getByRole("note", { name: "Resolved automatically" });
+  // After the editor's own bar in the tab order.
+  const close = within(editor).getByRole("button", { name: "Close editor" });
+  const accept = within(panel).getByRole("button", { name: "Accept" });
+  expect(close.compareDocumentPosition(accept) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // The editor's note says the file has no markers now.
+  expect(editor.textContent).toContain("The file holds the automatic resolution, with no conflict markers.");
+
+  commands.conflictAutoAccept.mockResolvedValue({ accepted: ["a.txt"], changed: [], not_conflicted: [], failed: [] });
+  commands.conflictAutoResolved.mockResolvedValue([{ path: "b.txt", kept: [], check: ["Counter"] }]);
+  accept.focus();
+  fireEvent.click(accept);
+  for (let i = 0; i < 3; i++) await settle();
+  expect(commands.conflictAutoAccept).toHaveBeenCalledExactlyOnceWith(1, ["a.txt"], expect.any(String));
+  expect(commands.conflictMarkResolved).not.toHaveBeenCalled();
+  expect(screen.queryByRole("note", { name: "Resolved automatically" })).toBeNull();
+  expect(screen.queryByText("resolved automatically, not accepted")).toBeNull();
+  const focused = document.activeElement as HTMLElement;
+  expect(focused).not.toBe(document.body);
+  expect(focused.isConnected).toBe(true);
+  // The banner has no enabled button (b.txt is to be checked) and Continue waits for b.txt:
+  // focus lands on the first conflicted file's row, a control that shows its focus.
+  expect(focused.matches("[data-conflict-row]")).toBe(true);
+  expect(focused.textContent).toContain("a.txt");
 });

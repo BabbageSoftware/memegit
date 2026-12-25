@@ -62,8 +62,12 @@ the sentence is "A push came after this setting; undo stops at the push."
 
 ### Undo waits for an operation
 
-While a merge, rebase, cherry-pick or revert is in progress, the dialog says "A <operation> is in
-progress. Abort it to go back to where it started, or finish it."
+While a merge, rebase, cherry-pick or revert is in progress, the steps made during it that stay
+undoable can still be undone, newest first: staging and unstaging files or lines, taking a side,
+marking a file resolved (accepting an automatic resolution included) and resolving with the merge
+tool.
+When none of those is left, the dialog says "A <operation> is in progress. Abort it to go back to
+where it started, or finish it."
 
 ### Undo checks that nothing changed since
 

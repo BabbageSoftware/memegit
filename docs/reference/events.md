@@ -69,6 +69,7 @@ return a function that stops listening, safe to call before the listener is in p
   | `changes/statusStore.ts` | any | reads `status` again (one read at a time, one queued) |
   | `changes/ChangesPanel.tsx` | `Worktree` or `Index` | reads the open file's diff again |
   | `layout/Workspace.tsx` | `Refs` | marks the references as behind and calls `RefsPanel.refresh` (`refs_list`) |
+  | `conflicts/autoResolve.tsx` (`AutoBanner`) | any | reads `conflict_auto_resolved` again, while the banner's line for automatic resolution is shown |
   | `conflicts/ConflictEditor.tsx` | `Worktree` or `Index` | reads the conflicted file again; with unsaved edits it keeps them and says the file changed on disk; `Index` also counts index changes |
   | `ghost/ghostStore.ts` | `Refs` | asks the standing forecast again, when one stands |
   | `remotes/push.ts` (`watchRefs`, `offerForce`) | `Refs` | reads `refs_list` and withdraws a force-push offer whose destination moved |

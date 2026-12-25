@@ -1,0 +1,10 @@
+export const xs = [
+  1,
+<<<<<<< ours — scope `export const xs = [` in variable `xs` (F, confidence: medium)
+// refused_by: statement_fold · collision: none (1 contested hunk(s), neither side deleted the other's lines)
+  10,
+=======
+  20,
+>>>>>>> theirs — scope `export const xs = [`
+  2,
+];

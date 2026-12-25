@@ -26,10 +26,13 @@
 
 /** A block's marker lines, as 0-based line numbers. */
 export type Block = {
+  /** The `<<<<<<<` line; the current side's lines follow it. */
   start: number;
   /** The `|||||||` line of the three-part style. */
   base: number | null;
+  /** The `=======` line; the incoming side's lines follow it. */
   separator: number;
+  /** The `>>>>>>>` line, the block's last. */
   end: number;
 };
 
@@ -39,6 +42,7 @@ export type Conflicts = { blocks: Block[]; unread: number };
 /** What a block becomes: one side, or both in either order. The ancestor's part is never taken. */
 export type BlockAction = "ours" | "theirs" | "both" | "bothTheirsFirst";
 
+/** The actions in the order the editor's row of buttons above each block shows them. */
 export const BLOCK_ACTIONS: readonly BlockAction[] = ["ours", "theirs", "both", "bothTheirsFirst"];
 
 /** The words of an action, with the side names of `labels.ts`. */
@@ -69,13 +73,22 @@ export function splitText(text: string): { separator: "\n" | "\r\n"; lines: stri
   return { separator, lines: text.split(separator) };
 }
 
+// The character codes a marker line is read by: its four marker characters, and the two
+// line-break characters that make a would-be marker line plain text.
+/** A start line's character. */
 const LT = 60; // <
+/** A separator line's character. */
 const EQ = 61; // =
+/** An end line's character. */
 const GT = 62; // >
+/** An ancestor line's character (the three-part style). */
 const BAR = 124; // |
+/** A line feed: inside a would-be marker line, it makes the line text. */
 const LF = 10;
+/** A carriage return: allowed only as the last character of a marker line. */
 const CR = 13;
 
+/** One marker line: its 0-based number, its character's code and how many times it repeats. */
 type Marker = { line: number; char: number; size: number };
 
 /** The marker `line` is, if it is one. */
@@ -131,11 +144,6 @@ export function parseConflicts(lines: Iterable<string>): Conflicts {
   return { blocks: found, unread };
 }
 
-/** The blocks of `lines`, in order. */
-export function parseBlocks(lines: Iterable<string>): Block[] {
-  return parseConflicts(lines).blocks;
-}
-
 /** The blocks made of marker lines of one length (`list`, in line order). */
 function blocksOfOneLength(list: Marker[]): Block[] {
   const blocks: Block[] = [];
@@ -173,10 +181,15 @@ export function sections(lines: readonly string[], block: Block): { ours: string
  * editor counts a line break as one, a string as its length).
  */
 export type LineDoc = {
+  /** How many lines the text has. */
   lines: number;
+  /** Line `n`'s text (0-based), without its line break. */
   line(n: number): string;
+  /** The position of line `n`'s first character. */
   start(n: number): number;
+  /** The position just after line `n`'s last character, before its line break. */
   end(n: number): number;
+  /** The whole text's length, in the caller's positions. */
   length: number;
 };
 
@@ -187,7 +200,7 @@ export type BlockEdit = { from: number; to: number; insert: string[] };
  * Replacing block `block` with a choice: the chosen sides' lines (the ancestor's part
  * never) in place of the block's lines. With nothing chosen, the block's lines go with
  * the line ending after them, or, at the end of a file without a final newline, the one
- * before them. Nothing outside the block changes. Used by the editor and by `applyToText`.
+ * before them. Nothing outside the block changes. Used by the editor (`diff/conflictBlocks.ts`).
  */
 export function blockEdit(doc: LineDoc, block: Block, action: BlockAction): BlockEdit {
   const part = (from: number, to: number) => {
@@ -204,32 +217,13 @@ export function blockEdit(doc: LineDoc, block: Block, action: BlockAction): Bloc
   return { from: 0, to: doc.length, insert };
 }
 
-/** `text` with `block` resolved by `action`, through `blockEdit`. */
-export function applyToText(text: string, block: Block, action: BlockAction): string {
-  const { separator, lines } = splitText(text);
-  const starts: number[] = [];
-  let at = 0;
-  for (const line of lines) {
-    starts.push(at);
-    at += line.length + separator.length;
-  }
-  const doc: LineDoc = {
-    lines: lines.length,
-    line: (n) => lines[n],
-    start: (n) => starts[n],
-    end: (n) => starts[n] + lines[n].length,
-    length: text.length,
-  };
-  const edit = blockEdit(doc, block, action);
-  return text.slice(0, edit.from) + edit.insert.join(separator) + text.slice(edit.to);
-}
-
 /** One side's lines without a `\r` at their end, and where each line is (in order). */
 type SideIndex = { plain: string[]; at: Map<string, number[]> };
 
 /** Built once per side's lines (they do not change while the editor is open), not on every edit. */
 const sideIndexes = new WeakMap<readonly string[], SideIndex>();
 
+/** The index of `sideLines`, made on first use and then kept (by the array, weakly). */
 function sideIndex(sideLines: readonly string[]): SideIndex {
   let index = sideIndexes.get(sideLines);
   if (index) return index;
@@ -260,6 +254,7 @@ function firstAtLeast(list: readonly number[], value: number): number {
 /** Lines `[from, to)` of one side's text; `from === to` marks a place between two lines. */
 export type Located = { from: number; to: number };
 
+/** `line` without one `\r` at its end, so a side's lines and the result's compare whichever line ending each was split on. */
 const bare = (line: string) => (line.endsWith("\r") ? line.slice(0, -1) : line);
 
 /**

@@ -1,0 +1,11 @@
+export function café(): string {
+  return "☕🍰";
+}
+
+export function niño(): string {
+  return "🎉";
+}
+
+export function 中文(): string {
+  return "字";
+}

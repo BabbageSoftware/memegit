@@ -3,15 +3,21 @@
 //! `cargo test -p memegit-core --test it <module>::`.
 //!
 //! A file whose tests need a process of their own (they set this process's environment,
-//! end every child of the process, or count its open descriptors) stays a program of its
-//! own beside this one: `exit.rs`, `active_remote_global.rs`, `undo_remote_global.rs` and
-//! `terminal.rs`. Everything else lives here: a new file is
+//! end every child of the process, count its open descriptors, or need the automatic
+//! resolution library's one parse cache to themselves) stays a program of its own beside
+//! this one: `exit.rs`, `active_remote_global.rs`, `undo_remote_global.rs`, `terminal.rs`
+//! and `auto_resolve_cache.rs`. Everything else lives here: a new file is
 //! one `mod` line below.
 
 #[path = "../common/mod.rs"]
 mod common;
 
 mod active_remote;
+mod auto_resolve;
+mod auto_resolve_accept;
+mod auto_resolve_git;
+mod auto_resolve_guards;
+mod auto_resolve_write;
 mod background_fetch;
 mod branch_ops;
 mod branch_push_pull;

@@ -1,9 +1,10 @@
 //! The settings file: theme, recent repositories, the open tabs, how many commits a
 //! graph loads, whether a merge fast-forwards, how a pull joins the upstream, how often to
-//! fetch in the background, and each repository's priority branches.
+//! fetch in the background, each repository's priority branches, and whether conflicted
+//! files are resolved automatically.
 //!
-//! Lives at `<app_config_dir>/settings.json`. Every function takes the directory,
-//! so the logic runs in tests without an app.
+//! Lives at `<app_config_dir>/settings.json`. Every function that reads or writes the file
+//! takes the directory, so the logic runs in tests without an app.
 
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
@@ -13,6 +14,7 @@ use memegit_core::write::remote_ops::PullMode;
 use memegit_core::{CoreError, ErrorKind, Result, is_branch_name};
 use serde::{Deserialize, Serialize};
 
+/// The settings file's name, in the app's config folder.
 const FILE: &str = "settings.json";
 
 /// Commits a repository's graph loads unless the settings say otherwise.
@@ -32,6 +34,8 @@ pub const MAX_PRIORITY_BRANCHES: usize = 16;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
+    /// The interface's colours: `System` by default, and for a saved value that is not
+    /// one of the three.
     #[serde(deserialize_with = "theme_or_system")]
     pub theme: Theme,
     /// Working tree paths, most recently opened first.
@@ -63,6 +67,11 @@ pub struct Settings {
     /// with no list has no key.
     #[serde(deserialize_with = "priority_lists")]
     pub priority_branches: BTreeMap<String, Vec<String>>,
+    /// Whether the conflicted files of an operation the app ran are resolved
+    /// automatically when it stops (nothing is accepted without a press); on by default,
+    /// and for a file written before the setting existed.
+    #[serde(deserialize_with = "false_or_true")]
+    pub auto_resolve_conflicts: bool,
 }
 
 impl Default for Settings {
@@ -77,6 +86,7 @@ impl Default for Settings {
             pull_mode: PullMode::default(),
             auto_fetch_seconds: DEFAULT_AUTO_FETCH_SECONDS,
             priority_branches: BTreeMap::new(),
+            auto_resolve_conflicts: true,
         }
     }
 }
@@ -84,9 +94,12 @@ impl Default for Settings {
 /// The interface's colours: light, dark, or following the system.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, Debug, Default, PartialEq)]
 pub enum Theme {
+    /// The system's appearance, followed as it changes (the default).
     #[default]
     System,
+    /// Light, whatever the system's appearance.
     Light,
+    /// Dark, whatever the system's appearance.
     Dark,
 }
 
@@ -180,6 +193,12 @@ fn true_or_false<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<
     Ok(serde_json::Value::deserialize(d)? == serde_json::Value::Bool(true))
 }
 
+/// A switch that is on unless saved as `false`; anything else is on, and the rest of the
+/// file is kept.
+fn false_or_true<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(d)? != serde_json::Value::Bool(false))
+}
+
 /// Reads the settings in `dir`, as [`read`] does; defaults when the file cannot be read.
 #[cfg(test)]
 pub fn load(dir: &Path) -> Settings {
@@ -240,6 +259,8 @@ pub fn save(dir: &Path, settings: &Settings, sync: bool) -> Result<()> {
     })
 }
 
+/// The error for a failed save of the settings to `path`: the app's sentence, with the
+/// system's reason as its detail.
 fn io_error(path: &Path, e: std::io::Error) -> CoreError {
     CoreError {
         kind: ErrorKind::Io,
@@ -311,6 +332,7 @@ mod tests {
                 "/r/.git".to_string(),
                 vec!["main".to_string(), "develop".to_string()],
             )]),
+            auto_resolve_conflicts: false,
         };
         save(&dir.path().join("nested"), &s, true).unwrap();
         assert_eq!(load(&dir.path().join("nested")), s);
@@ -389,6 +411,38 @@ mod tests {
         }
         std::fs::write(dir.path().join(FILE), r#"{"theme": "Dark"}"#).unwrap();
         assert_eq!(load(dir.path()).graph_commit_limit, 1000, "missing field");
+    }
+
+    #[test]
+    fn conflicts_are_resolved_automatically_unless_the_settings_say_no() {
+        assert!(Settings::default().auto_resolve_conflicts);
+        let dir = tempfile::tempdir().unwrap();
+        // A file written before the setting existed.
+        std::fs::write(dir.path().join(FILE), r#"{"theme": "Dark"}"#).unwrap();
+        assert!(load(dir.path()).auto_resolve_conflicts, "missing field");
+        for (value, on) in [
+            ("true", true),
+            ("false", false),
+            (r#""false""#, true),
+            ("0", true),
+            ("null", true),
+        ] {
+            std::fs::write(
+                dir.path().join(FILE),
+                format!(r#"{{"auto_resolve_conflicts": {value}, "recent": ["/a"]}}"#),
+            )
+            .unwrap();
+            let s = load(dir.path());
+            assert_eq!(s.auto_resolve_conflicts, on, "{value}");
+            assert_eq!(s.recent, vec!["/a".to_string()], "{value}");
+        }
+        let off = Settings {
+            auto_resolve_conflicts: false,
+            ..Settings::default()
+        };
+        assert!(needs_sync(&Settings::default(), &off));
+        save(dir.path(), &off, true).unwrap();
+        assert_eq!(load(dir.path()), off);
     }
 
     #[test]

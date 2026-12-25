@@ -1,0 +1,10 @@
+{
+  "a": 1,
+<<<<<<< ours — property `m` (S, confidence: medium)
+// refused_by: both_added_divergent · collision: none (no common ancestor text)
+  "m": 2
+=======
+  "m": 3
+>>>>>>> theirs — property `m` (S, confidence: medium)
+  "z": 26
+}

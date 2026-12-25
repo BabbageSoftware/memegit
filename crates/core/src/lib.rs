@@ -8,6 +8,7 @@ pub mod platform;
 pub mod prompt;
 pub mod read;
 pub mod repo;
+pub mod resolve;
 pub mod steps;
 pub mod terminal;
 #[cfg(test)]

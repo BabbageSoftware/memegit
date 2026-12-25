@@ -1,0 +1,13 @@
+fn a() -> i32 {
+    bee()
+}
+
+<<<<<<< ours — function `b` (S+F, confidence: low)
+// refused_by: rename_vs_edit_guard · collision: none (1 contested hunk(s), neither side deleted the other's lines)
+fn bee() -> i32 {
+    2
+=======
+fn b() -> i32 {
+    2 + 40
+>>>>>>> theirs — function `b` (S+F, confidence: low)
+}

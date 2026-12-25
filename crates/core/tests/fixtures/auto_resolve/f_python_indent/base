@@ -1,0 +1,4 @@
+def run(x):
+    if x:
+        start()
+    finish()

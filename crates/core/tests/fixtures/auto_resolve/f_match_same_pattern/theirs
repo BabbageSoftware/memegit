@@ -1,0 +1,7 @@
+fn name(n: u32) -> &'static str {
+    match n {
+        1 => "one",
+        2 => "dos",
+        _ => "many",
+    }
+}

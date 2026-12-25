@@ -1,0 +1,10 @@
+export function run(): void {
+  open();
+<<<<<<< ours — scope `inserted statements` in function `run` (S, confidence: medium)
+// refused_by: statement_fold · collision: none (no common ancestor text)
+  lock();
+=======
+  flush();
+>>>>>>> theirs — scope `inserted statements`
+  close();
+}

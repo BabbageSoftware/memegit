@@ -67,6 +67,7 @@ import { useState } from "react";
 import { BottomPanel } from "../layout/BottomPanel";
 import { resetBottomPanel } from "../layout/panelState";
 import { loadEditor } from "../diff/editorChunk";
+import { loadDialogs } from "../layout/lazyDialog";
 
 const HEAD = "h".repeat(40);
 
@@ -144,8 +145,9 @@ async function show(head: HeadState | null = { Branch: "main" }) {
 // The diff's editor is shown only once the editors' chunk is in (`editorChunk.ts`), and
 // that chunk holds more than the stand-in above: the conflict editor's workbench and
 // CodeMirror. Loaded here, before any test, the stand-in is there as soon as a diff is
-// shown; otherwise the first test to show one races that load, and loses it under load.
-beforeAll(() => loadEditor());
+// shown; otherwise the first test to show one races that load, and loses it under load. The
+// conflict editor's own chunk (`lazyDialog`) likewise, as the app loads it after the first frame.
+beforeAll(() => Promise.all([loadEditor(), loadDialogs()]));
 
 beforeEach(() => {
   vi.clearAllMocks();

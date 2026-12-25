@@ -1,5 +1,5 @@
 /**
- * One open repository's window (§7.8): references on the left, the commit graph in the
+ * One open repository's window: references on the left, the commit graph in the
  * centre, on the right the selected commit's details or, when no commit is selected,
  * the working changes (also chosen with the working row pinned above the graph), and
  * along the bottom the collapsible panel (`BottomPanel`) with the terminal or the
@@ -11,7 +11,9 @@
  * column. That width is set on the History section as `--mg-refs-col`; the graph sets the
  * graph column's width there as `--mg-graph-col` itself, with no render. Above them: the toolbar, the banner of a stopped merge, rebase,
  * cherry-pick or revert, and, while a write of this repository runs, a line saying what
- * is running, with Cancel (every write can be cancelled).
+ * is running (its label through `oneLine`), with Cancel. Cancel is offered for every write,
+ * but stops only one whose command takes an operation id; those that take none (among them
+ * setting or removing an upstream and dropping an undo step) end as they would have.
  *
  * What it shows (the selected commit, the graph's scroll position, the pane widths, the
  * search and the open diff) is kept per tab in `viewState.ts`, so switching tabs and
@@ -27,8 +29,10 @@
  * withdrawn when a references read shows that subject gone (the branch deleted or
  * renamed, the stash list changed), and with everything else when the repository goes.
  *
- * The pull request dialog and the GitHub sign-in it may need instead are loaded when first
- * opened (`pulls/entry.ts` decides which).
+ * The pull request dialog, or instead the GitHub sign-in it may need, is asked for from
+ * here (`pulls/entry.ts` decides which). The dialog is a lazy dialog shown here
+ * (`lazyDialog.tsx`, loaded in the background); the sign-in is shown by the app's
+ * `SignInLayer`, its dialog loaded when first shown.
  *
  * The finish dialog asked for by a stopped finish's notice (`flow/finish.ts`) opens here when
  * this repository's view is shown.
@@ -89,25 +93,40 @@ import { RefsPanel, type RefsHandle, type SectionHeading, type SectionName } fro
 import { onFinishRequest } from "../flow/finish";
 import { Toolbar, ToolbarShell } from "../remotes/Toolbar";
 import { BottomPanel } from "./BottomPanel";
+import { reachable } from "./layers";
 import { saveView, viewOf } from "./viewState";
 import { cancelOp, useRepoOpCancel } from "../remotes/ops";
 import { cancelWrite, useRunningWrite } from "./writeGate";
 import { withdrawn, WorkspaceDialogs, type OpenMenu } from "./WorkspaceDialogs";
 
+/** The narrowest the references and details panes may be made, in CSS pixels. */
 const MIN_PANE = 140;
+/** The widest the references and details panes may be made, in CSS pixels. */
 const MAX_PANE = 560;
 
+/** What the app gives the workspace of its shown tab. */
 type Props = {
+  /** The repository the workspace shows. */
   repoId: RepoId;
   /** The repository's name, as its tab shows it; names its fetch, pull and push. */
   name?: string;
   /** HEAD as the tab knows it, for the toolbar until the references arrive. */
   head?: HeadState | null;
+  /** Shows an error the workspace does not show itself (a failed read, a failed Cancel). */
   onError: (e: unknown) => void;
   /** Each references read, as it is taken: the app's header and status bar show it, reading nothing of their own. */
   onRefs?: (refs: Refs_Serialize) => void;
 };
 
+/**
+ * The workspace of `repoId`, as the file's opening comment describes. It calls one command
+ * itself, `repo_gone` (whether the folder is still there); its menus, dialogs and panels
+ * write through the repository's write gate, and the running line and its Cancel follow
+ * that gate (`useRunningWrite`). When a diff or the conflict
+ * editor covers the History section while focus was under it, focus moves into what covers
+ * it; when the conflict editor's code is still on its way, focus moves into it when it
+ * arrives, unless the person has put focus on something live meanwhile.
+ */
 export function Workspace({ repoId, name = "this repository", head = null, onError, onRefs }: Props) {
   // As this tab was left; a new tab starts from the defaults.
   const [initial] = useState(() => viewOf(repoId));
@@ -226,7 +245,24 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     if (cover === null || cover.waiting !== null || !focusIntoDiff.current) return;
     focusIntoDiff.current = false;
     // The diff's region, or the conflict editor's: the one thing the panels put in the host.
-    (hostNow.current?.firstElementChild as HTMLElement | null)?.focus();
+    const host = hostNow.current;
+    const first = host?.firstElementChild as HTMLElement | null | undefined;
+    if (!host || first) {
+      first?.focus();
+      return;
+    }
+    // Nothing in the host yet: the conflict editor's code is still on its way (its own
+    // chunk). It takes the focus when it arrives, unless the person has put the focus on
+    // something live meanwhile.
+    const arrival = new MutationObserver(() => {
+      const el = host.firstElementChild as HTMLElement | null;
+      if (!el) return;
+      arrival.disconnect();
+      const active = document.activeElement;
+      if (!(active instanceof HTMLElement) || active === document.body || !reachable(active) || host.contains(active)) el.focus();
+    });
+    arrival.observe(host, { childList: true });
+    return () => arrival.disconnect();
   }, [cover]);
   const [refsShown, setRefsShown] = useState<Refs_Serialize | null>(null);
   // The head line: the newest read given to the app (`onRefs`), else the tab's own head.
@@ -702,9 +738,13 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   );
 }
 
+/** A divider's name, the width of the pane it resizes, and where a new width goes. */
 type ResizerProps = {
+  /** The divider's accessible name. */
   label: string;
+  /** The pane's width now, in CSS pixels. */
   value: number;
+  /** Told each new width, held between `MIN_PANE` and `MAX_PANE`. */
   onChange: (width: number) => void;
   /** The pane is on the right: dragging left widens it. */
   invert?: boolean;

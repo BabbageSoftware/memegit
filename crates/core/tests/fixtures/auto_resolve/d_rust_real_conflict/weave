@@ -1,0 +1,9 @@
+fn f() -> i32 {
+<<<<<<< ours — scope `let x = 1;` in function `f` (S, confidence: medium)
+// refused_by: statement_fold · collision: `let x = 1;`
+    let x = 2;
+=======
+    let x = 3;
+>>>>>>> theirs — scope `let x = 1;`
+    x
+}

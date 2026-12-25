@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The project's full check (`npm run check`). Two halves that share no inputs run at the
-# same time: the web half (tsc, vitest, vite build, then the bundle check on what vite
-# just built) and the Rust half (fmt, clippy, test; one after another, since clippy and
-# test share target/'s lock). A debug build does not embed dist/, so neither half reads
-# what the other writes.
+# same time: the web half (tsc, the comment check, vitest, vite build, then the bundle
+# check on what vite just built) and the Rust half (fmt, clippy, test; one after another,
+# since clippy and test share target/'s lock). A debug build does not embed dist/, so
+# neither half reads what the other writes.
 #
 # Within a half the steps run in order and the half stops at its first failing step, as
 # the old `&&` chain did; the other half runs to its end. Each step prints one line as it
@@ -66,6 +66,7 @@ half_status() { [ ! -e "$logs/$1.failed" ]; }
 
 web_half() {
   step web tsc --noEmit
+  step web node scripts/check-comments.mjs
   step web vitest run
   step web vite build
   step web scripts/check-bundle.sh

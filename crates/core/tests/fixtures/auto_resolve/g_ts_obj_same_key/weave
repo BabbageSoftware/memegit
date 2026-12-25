@@ -1,0 +1,10 @@
+export const o = {
+  a: 1,
+<<<<<<< ours — scope `m` in variable `o` (S, confidence: medium)
+// refused_by: container_member · collision: none (no common ancestor text)
+  m: 2,
+=======
+  m: 3,
+>>>>>>> theirs — scope `m`
+  z: 26,
+};

@@ -1,0 +1,7 @@
+export function café(): string {
+  return "☕";
+}
+
+export function niño(): string {
+  return "🎉";
+}

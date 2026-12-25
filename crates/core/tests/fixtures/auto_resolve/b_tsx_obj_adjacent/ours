@@ -1,0 +1,6 @@
+export const style = {
+  color: "blue",
+  margin: 4,
+  padding: 2,
+};
+export const El = () => <div style={style} />;

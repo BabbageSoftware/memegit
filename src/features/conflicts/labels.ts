@@ -6,11 +6,15 @@
  */
 import type { OpKind } from "../../ipc/bindings";
 
+/** The names the interface shows for Git's `Ours` (`ours`) and `Theirs` (`theirs`). */
 export type SideLabels = { ours: string; theirs: string };
 
+/** The names at a merge, cherry-pick or revert, and for a stash applied with conflicts. */
 const BRINGING_IN: SideLabels = { ours: "Current branch", theirs: "Incoming change" };
+/** The names at a rebase, where Git's `Ours` is the branch being rebased onto and `Theirs` the person's commit. */
 const REBASING: SideLabels = { ours: "Branch being rebased onto", theirs: "Your commit" };
 
+/** The side names for operation `op`. */
 export function sideLabels(op: OpKind): SideLabels {
   return op === "Rebase" ? REBASING : BRINGING_IN;
 }

@@ -1,16 +1,17 @@
+// The app as a whole with the core mocked: the startup check and its failures, tabs (opening,
+// switching, closing, and what a closed tab's stores forget), the session's notices, the
+// question before closing a tab that would lose something, and the references read once per
+// change for the workspace, the header and the status bar.
 import { headOidFromRefs } from "./test/headOid";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { resetViews } from "./features/layout/viewState";
 
-const commands = vi.hoisted(() => ({
+const commands = await vi.hoisted(async () => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
-  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  ...(await import("./test/steps")).stepsStandIns(),
   // The workspace reads the priority branches: none.
   priorityBranches: vi.fn(() => Promise.resolve([] as string[])),
-  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
-  undoRun: vi.fn(() => Promise.resolve(null)),
-  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   promptCurrent: vi.fn(() => Promise.resolve([])),
   shellEnvFallback: vi.fn(() => Promise.resolve(null)),
   promptHelperMissing: vi.fn(() => Promise.resolve(null)),
@@ -34,6 +35,8 @@ const commands = vi.hoisted(() => ({
   status: vi.fn(),
   fileRead: vi.fn(),
   mergeToolName: vi.fn(() => Promise.resolve(null)),
+  // The conflict banner reads the files resolved automatically: none.
+  conflictAutoResolved: vi.fn(() => Promise.resolve([])),
   // A finish's first step.
   branchSwitch: vi.fn(),
   // The chips after the branch's name: one open pull request.
@@ -83,6 +86,7 @@ import { priorityOf } from "./features/priority/priority";
 import { foldsOf, toggleFold } from "./features/refs/folds";
 import { heldPulls } from "./features/pulls/store";
 import { passArming } from "./test/clock";
+import { loadDialogs } from "./features/layout/lazyDialog";
 
 afterEach(() => {
   resetViews();
@@ -91,6 +95,10 @@ afterEach(() => {
 });
 
 commands.headOid.mockImplementation(headOidFromRefs(commands.refsList));
+
+// The palette and the conflict editor are each their own chunk (`lazyDialog`), loaded in the
+// app after the first frame: in before any test, so a first open shows them at once.
+beforeAll(() => loadDialogs());
 
 beforeEach(() => {
   vi.clearAllMocks();

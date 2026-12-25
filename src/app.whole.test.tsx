@@ -4,7 +4,7 @@
  * refused at the end.
  */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 
 vi.mock("./ipc/bindings", async () => (await import("./test/bindings")).bindingsModule);
 
@@ -18,6 +18,7 @@ import { resetPromptsForTests } from "./features/remotes/PromptDialog";
 import { commands, emit, resetBindings } from "./test/bindings";
 import { passArming } from "./test/clock";
 import { quietSteps } from "./test/steps";
+import { loadDialogs } from "./features/layout/lazyDialog";
 
 const alpha = { id: 1, name: "alpha", path: "/work/alpha", head: { Branch: "main" } };
 const beta = { id: 2, name: "beta", path: "/work/beta", head: { Branch: "trunk" } };
@@ -25,6 +26,10 @@ const beta = { id: 2, name: "beta", path: "/work/beta", head: { Branch: "trunk" 
 async function settle() {
   for (let i = 0; i < 5; i++) await act(async () => new Promise((r) => setTimeout(r, 0)));
 }
+
+// The palette and the conflict editor are each their own chunk (`lazyDialog`), loaded in the
+// app after the first frame: in before any test, so a first open shows them at once.
+beforeAll(() => loadDialogs());
 
 beforeEach(() => {
   resetBindings();

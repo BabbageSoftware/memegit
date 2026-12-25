@@ -1,7 +1,7 @@
 # Settings
 
-Settings cover how memegit fetches, how much history it loads, how it merges and pulls, and how it
-looks.
+Settings cover how memegit fetches, how much history it loads, how it merges and pulls, whether it
+resolves conflicts automatically, and how it looks.
 For every setting, its default and its range, see [All settings](../reference/settings.md).
 
 ## Open settings
@@ -81,6 +81,19 @@ Choose one of:
 
 The **Pull options** menu next to **Pull** marks the chosen one with "(default)".
 See [Sync](sync.md).
+
+### Conflicts
+
+The checkbox is **Resolve conflicts automatically**.
+It is on by default.
+It stays disabled until the saved value has been read.
+
+Under it: "When a merge, rebase, cherry-pick, revert or pull you start here stops with conflicts,
+each file whose two sides changed different functions, classes or keys is merged again and
+written, in the languages it knows, where that is safe. Nothing is accepted until you press Accept
+or Accept all."
+
+See [Automatic conflict resolution](auto-resolve.md).
 
 ## Appearance
 

@@ -1,0 +1,6 @@
+export function m(a: number): number {
+  const b = a + 10;
+  const c = 2;
+  const d = 3;
+  return b + c + d;
+}

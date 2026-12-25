@@ -15,23 +15,40 @@ import { unbornBranch } from "../status/head";
 import { lazyDialog } from "./lazyDialog";
 
 // Each in its own chunk, loaded in the background after the first frame (`lazyDialog.tsx`).
+/** Creates a pull request (`CreatePull`). */
 const CreatePullDialog = lazyDialog(() => import("../pulls/CreatePullDialog").then((m) => m.default));
+/** `Push NAME`: where a branch with no upstream on a remote is pushed (`Push`). */
 const PushDialog = lazyDialog(() => import("../remotes/PushDialog").then((m) => m.PushDialog));
+/** Sets a branch's upstream (`SetUpstream`). */
 const UpstreamDialog = lazyDialog(() => import("../remotes/UpstreamDialog").then((m) => m.UpstreamDialog));
+/** Deletes a branch on a remote, as it was when asked about (`DeleteRemoteBranch`). */
 const DeleteRemoteBranchDialog = lazyDialog(() => import("../remotes/DeleteRemoteBranchDialog").then((m) => m.DeleteRemoteBranchDialog));
+/** `Publish to GitHub…`: the open repository created on GitHub, added as a remote, its branch pushed (`PublishGithub`). */
 const PublishDialog = lazyDialog(() => import("../github/NewRepositoryDialog").then((m) => m.PublishDialog));
+/** `Fork on GitHub…`: forks a remote's repository and adds the fork as a remote (`ForkGithub`). */
 const ForkDialog = lazyDialog(() => import("../github/ForkDialog").then((m) => m.default));
+/** `Set up git flow`, or once set up its settings (`FlowSetup`). */
 const FlowSetupDialog = lazyDialog(() => import("../flow/FlowSetupDialog").then((m) => m.FlowSetupDialog));
+/** Adds a remote (`AddRemote`). */
 const AddRemoteDialog = lazyDialog(() => import("../remotes/AddRemoteDialog").then((m) => m.default));
+/** The interactive rebase's plan (`RebaseInteractive`). */
 const RebaseDialog = lazyDialog(() => import("../rebase/RebaseDialog").then((m) => m.RebaseDialog));
+/** Adds a worktree (`NewWorktree`). */
 const NewWorktreeDialog = lazyDialog(() => import("../worktrees/NewWorktreeDialog").then((m) => m.NewWorktreeDialog));
+/** Removes a worktree (`RemoveWorktree`). */
 const RemoveWorktreeDialog = lazyDialog(() => import("../worktrees/RemoveWorktreeDialog").then((m) => m.RemoveWorktreeDialog));
+/** Finishes a git flow branch (`FlowFinish`). */
 const FlowFinishDialog = lazyDialog(() => import("../flow/FlowFinishDialog").then((m) => m.FlowFinishDialog));
+/** Starts a git flow branch (`FlowStart`). */
 const FlowStartDialog = lazyDialog(() => import("../flow/FlowStartDialog").then((m) => m.FlowStartDialog));
+/** Choosing and ordering the repository's priority branches (`PriorityBranches`). */
 const PriorityDialog = lazyDialog(() => import("../priority/PriorityDialog").then((m) => m.PriorityDialog));
+/** Renames a remote or changes its address (`RenameRemote`, `RemoteAddress`). */
 const RemoteFieldDialog = lazyDialog(() => import("../remotes/RemoteFieldDialog").then((m) => m.RemoteFieldDialog));
+/** Removes a remote (`RemoveRemote`). */
 const RemoveRemoteDialog = lazyDialog(() => import("../remotes/RemoveRemoteDialog").then((m) => m.RemoveRemoteDialog));
 
+/** The context menu open in the workspace, with what it was opened on and where (`x`, `y`, in the window). */
 export type OpenMenu =
   | { kind: "Ref"; target: RefTarget; x: number; y: number }
   | { kind: "Commit"; commit: CommitTarget; x: number; y: number }
@@ -122,14 +139,19 @@ export function withdrawn(
   };
 }
 
+/** What the workspace gives its dialogs. */
 type Props = {
+  /** What a dialog acts through: the repository, its references as last read, subject watches, and opening another dialog. */
   bench: Workbench;
+  /** The repository the workspace shows. */
   repoId: RepoId;
   /** The repository's name, as its tab shows it. */
   name: string;
+  /** The dialog asked for; null when none is open. */
   dialog: DialogRequest | null;
   /** The newest references read; null before the first. */
   refs: Refs_Serialize | null;
+  /** Closes the dialog open. */
   onClose: () => void;
 };
 

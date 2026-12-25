@@ -1,0 +1,16 @@
+fn helper() -> i32 {
+<<<<<<< ours — function `helper` (S+F, confidence: low)
+// refused_by: both_added_divergent · collision: none (no common ancestor text)
+    10
+=======
+    20
+>>>>>>> theirs — function `helper` (S+F, confidence: low)
+}
+
+fn a() -> i32 {
+    1
+}
+
+fn z() -> i32 {
+    26
+}

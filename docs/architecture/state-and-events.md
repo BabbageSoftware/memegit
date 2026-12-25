@@ -180,7 +180,7 @@ Events go from the command layer to the interface only. Each is a Rust type regi
 
 | Event | Sent when | Sent by | Listened to in |
 | --- | --- | --- | --- |
-| `RepoChanged { id, scopes }` | a repository changed: the watcher saw it, or a write finished | `events::repo_changed` | `src/ipc/events.ts` (`onRepoChanged`), used by `changes/statusStore.ts`, `changes/ChangesPanel.tsx`, `layout/Workspace.tsx`, `conflicts/ConflictEditor.tsx`, `ghost/ghostStore.ts`, `remotes/push.ts` |
+| `RepoChanged { id, scopes }` | a repository changed: the watcher saw it, or a write finished | `events::repo_changed` | `src/ipc/events.ts` (`onRepoChanged`), used by `changes/statusStore.ts`, `changes/ChangesPanel.tsx`, `layout/Workspace.tsx`, `conflicts/ConflictEditor.tsx`, `conflicts/autoResolve.tsx`, `ghost/ghostStore.ts`, `remotes/push.ts` |
 | `RepoGone { id }` | a tab's folder disappeared, or a session read found it gone | `events::repo_gone`, `session_restore` | `onRepoGone`, used by `statusStore.ts`, `ChangesPanel.tsx`, `Workspace.tsx`, `remotes/push.ts`, `remotes/ops.ts` |
 | `GraphProgress` | more of a graph is known; at most 10 a second per graph, the last with `complete: true` | `graph_progress` in `lib.rs` | `onGraphProgress`, used by `graph/GraphCanvas.tsx`, `graph/SearchBox.tsx`, `palette/commitSearch.ts` |
 | `StepsChanged { id }` | a repository's timeline of steps changed | every `RepoWriter`, through `on_steps_changed` | `steps/store.ts` |

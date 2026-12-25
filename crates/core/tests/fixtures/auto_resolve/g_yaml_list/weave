@@ -1,0 +1,9 @@
+steps:
+  - checkout
+<<<<<<< ours — scope `inserted statements` in section `steps` (S, confidence: medium)
+# refused_by: statement_fold · collision: none (no common ancestor text)
+  - lint
+=======
+  - test
+>>>>>>> theirs — scope `inserted statements`
+  - build

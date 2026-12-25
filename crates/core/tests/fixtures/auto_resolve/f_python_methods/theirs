@@ -1,0 +1,6 @@
+class C:
+    def a(self):
+        return 1
+
+    def c(self):
+        return 3

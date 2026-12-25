@@ -4,8 +4,9 @@
 //!
 //! Each method holds one write turn for its checks, its commands and the reading of
 //! their outcome. Paths from the interface are checked with [`Repo::check_relative`]
-//! and reach Git only as exact paths after `--` (plumbing that takes no pathspecs) or,
-//! for `git rm`, under `--literal-pathspecs`, so `*.txt` or `--theirs` is that one file.
+//! and reach Git only as exact paths: after `--` (plumbing that takes no pathspecs), in the
+//! `--cacheinfo` value of `git update-index`, or, for `git rm`, under `--literal-pathspecs`,
+//! so `*.txt` or `--theirs` is that one file.
 
 use crate::steps::StepKind;
 use crate::steps::spec::{StepArgs, StepSpec};
@@ -31,7 +32,11 @@ use crate::{CoreError, ErrorKind, Repo, Result, platform};
 /// being replayed). The interface relabels them for a rebase.
 #[derive(Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ConflictSide {
+    /// Index stage 2: the branch checked out when the operation started (during a rebase,
+    /// the branch being rebased onto).
     Ours,
+    /// Index stage 3: the commit being merged, picked or reverted (during a rebase, the
+    /// commit being replayed).
     Theirs,
 }
 
@@ -68,7 +73,7 @@ fn confirm_drop(question: &str) -> CoreError {
 /// Runs `amend` ([`rebase_interactive::amend_refused_message`]) in `turn`. Refused by a hook
 /// (exit code 1) the error says [`rebase_interactive::MESSAGE_REFUSED`]; Git's own failure
 /// (exit code 128: a signing failure, an `index.lock` in the way) says
-/// [`rebase_interactive::AMEND_FAILED`], Git's words in the detail (B184); any other (a
+/// [`rebase_interactive::AMEND_FAILED`], Git's words in the detail; any other (a
 /// refused prompt, Git not starting) is told as what it is.
 async fn amend_again(turn: &WriteTurn<'_>, amend: GitCmd) -> Result<()> {
     let args = amend.args.clone();
@@ -207,7 +212,10 @@ impl RepoWriter {
             } else {
                 run_may_stop(turn, cmd).await
             };
-            finish.ended(turn, outcome).await
+            let ended = finish.ended(turn, outcome).await;
+            // What automatic resolution kept belongs to this stop only.
+            crate::resolve::ops::tidy(turn.repo());
+            ended
         })
         .await
     }
@@ -257,7 +265,9 @@ impl RepoWriter {
                 }
                 Err(e) => Err(e),
             };
-            finish.ended(turn, outcome).await
+            let ended = finish.ended(turn, outcome).await;
+            crate::resolve::ops::tidy(turn.repo());
+            ended
         })
         .await
     }
@@ -281,9 +291,12 @@ impl RepoWriter {
             let status = read_status(turn).await?;
             let kind = in_progress(&status, "abort")?;
             rebase_interactive::tidy(turn.repo().git_dir());
-            turn.run(GitCmd::new([command(kind), "--abort"]))
+            let aborted = turn
+                .run(GitCmd::new([command(kind), "--abort"]))
                 .await
-                .map(|_| ())
+                .map(|_| ());
+            crate::resolve::ops::tidy(turn.repo());
+            aborted
         })
         .await
     }
@@ -294,7 +307,8 @@ impl RepoWriter {
     /// filter driver is configured, the index holds what Git stores for that file, as
     /// `git add` would stage it). When that
     /// side deleted the path, the file is removed and its removal staged. Nothing but
-    /// `path` changes.
+    /// `path` changes in the working tree and the index; an automatic resolution's record
+    /// of `path` goes too.
     ///
     /// Refused, with nothing changed, when `path` is not conflicted, when either side is
     /// a submodule (resolve those in a terminal), when the working tree holds a folder at
@@ -366,6 +380,8 @@ impl RepoWriter {
                     .await?;
                 }
             }
+            // Resolved by hand: an automatic resolution's record of it goes.
+            crate::resolve::ops::forget(repo, path);
             Ok(())
         })
         .await
@@ -375,29 +391,15 @@ impl RepoWriter {
     /// update-index --add --remove`): its content is staged, or, when the file was
     /// deleted, its removal. Conflict markers left in the file are staged as they are,
     /// as Git allows; the interface warns about them. Refused, with nothing changed,
-    /// when `path` is not conflicted.
+    /// when `path` is not conflicted. This is also how a file resolved automatically is
+    /// accepted: its record and saved bytes go (see [`crate::resolve`]).
     pub async fn conflict_mark_resolved(&self, path: &str) -> Result<()> {
         let spec = StepSpec {
             kind: StepKind::MarkResolved,
             args: StepArgs::Path(path.into()),
         };
-        self.step(spec, async |turn| {
-            let repo = turn.repo();
-            conflict_stages(repo, path)?;
-            if matches!(tree_entry(repo, path)?, TreeEntry::Blocked) {
-                return Err(beyond_link(path));
-            }
-            turn.run(GitCmd::new([
-                "update-index",
-                "--add",
-                "--remove",
-                "--",
-                path,
-            ]))
+        self.step(spec, async |turn| mark_resolved_in(turn, path).await)
             .await
-            .map(|_| ())
-        })
-        .await
     }
 
     /// Saves `contents` as the existing regular file at the repo-relative `path`, for
@@ -459,7 +461,7 @@ fn in_progress(status: &Status, action: &str) -> Result<OpKind> {
 
 /// What tells one stop of an operation from the next: HEAD's commit and Git's own record of
 /// how far it is (rebase, `git am` backend, sequence, the commit being picked or reverted).
-fn stop_identity(repo: &Repo) -> Vec<Option<Vec<u8>>> {
+pub(crate) fn stop_identity(repo: &Repo) -> Vec<Option<Vec<u8>>> {
     let head = repo
         .gix_for_read()
         .ok()
@@ -491,8 +493,31 @@ fn command(kind: OpKind) -> &'static str {
 /// An index entry of a conflicted path: its mode and object.
 #[derive(Clone, Copy)]
 pub(crate) struct StageEntry {
+    /// The entry's mode: a regular or executable file, a symbolic link or a submodule.
     pub(crate) mode: gix::index::entry::Mode,
+    /// The object the entry stages: a blob, or a submodule's commit.
     pub(crate) id: gix::ObjectId,
+}
+
+/// [`RepoWriter::conflict_mark_resolved`]'s work, in the step's turn: also how
+/// [`RepoWriter::auto_accept`] marks a file it has checked.
+pub(crate) async fn mark_resolved_in(turn: &WriteTurn<'_>, path: &str) -> Result<()> {
+    let repo = turn.repo();
+    conflict_stages(repo, path)?;
+    if matches!(tree_entry(repo, path)?, TreeEntry::Blocked) {
+        return Err(beyond_link(path));
+    }
+    turn.run(GitCmd::new([
+        "update-index",
+        "--add",
+        "--remove",
+        "--",
+        path,
+    ]))
+    .await?;
+    // Accepting a file resolved automatically: its record and saved bytes go.
+    crate::resolve::ops::forget(repo, path);
+    Ok(())
 }
 
 /// The base, ours and theirs entries of `path`, read fresh from the index. An error,
@@ -541,6 +566,8 @@ fn tree_entry(repo: &Repo, path: &str) -> Result<TreeEntry> {
     })
 }
 
+/// The refusal, before anything runs, for a `path` inside a folder of the working tree that
+/// is a symbolic link or a file.
 fn beyond_link(path: &str) -> CoreError {
     refused(format!(
         "{path:?} is inside a folder that is a symbolic link or a file in the working tree."
@@ -578,7 +605,7 @@ pub(crate) fn save_file(
 
 /// [`save_file`]; `person`: a person's save, refused for a read-only file, which the
 /// rename would otherwise replace without asking.
-fn save_file_as(
+pub(crate) fn save_file_as(
     repo: &Repo,
     path: &str,
     bytes: &[u8],
@@ -682,7 +709,7 @@ fn replace_file(
 
 /// A new, randomly named file in `dir`, created only if nothing has that name (a
 /// symbolic link included).
-fn create_temp(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+pub(crate) fn create_temp(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
     let mut last = None;
     for _ in 0..8 {
         let mut random = [0u8; 6];

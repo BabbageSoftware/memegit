@@ -23,26 +23,38 @@
 import { useSyncExternalStore } from "react";
 import type { RepoId } from "../../ipc/bindings";
 
+/** An editor's unsaved edits (`text`) and the file's text on disk when they were made (`base`). */
 export type Draft = { base: string; text: string };
 
+/** The kept drafts, by `key`. */
 const drafts = new Map<string, Draft>();
+/** The paths whose open editor has unsaved edits, by `key`. */
 const live = new Set<string>();
+/** The text last saved from the editor, by `key`, while the path is not resolved. */
 const saved = new Map<string, string>();
+/** Each repository's stop number; a repository with none is at stop 0. */
 const stops = new Map<RepoId, number>();
+/** The components following the stop and operation numbers (`useStopNumber`, `useOperationNumber`). */
 const listeners = new Set<() => void>();
 
+/** The key of one repository's path: the id and the path, split by a NUL, which no path holds. */
 const key = (repoId: RepoId, path: string) => `${repoId}\u0000${path}`;
+/** The start every key of `repoId` shares. */
 const prefix = (repoId: RepoId) => `${repoId}\u0000`;
+/** The keys among `keys` that belong to `repoId`. */
 const ofRepo = (keys: Iterable<string>, repoId: RepoId) => [...keys].filter((k) => k.startsWith(prefix(repoId)));
 
+/** The kept draft of `path`, if its editor went away with unsaved edits. */
 export function getDraft(repoId: RepoId, path: string): Draft | undefined {
   return drafts.get(key(repoId, path));
 }
 
+/** Keeps `draft` for `path`, replacing any earlier one; it is never written to disk. */
 export function setDraft(repoId: RepoId, path: string, draft: Draft): void {
   drafts.set(key(repoId, path), draft);
 }
 
+/** Forgets the kept draft of `path`, if any. */
 export function dropDraft(repoId: RepoId, path: string): void {
   drafts.delete(key(repoId, path));
 }
@@ -66,15 +78,27 @@ export function savedEdits(repoId: RepoId, path: string): string | undefined {
 
 /** The operation in progress of `repoId` as each status was last seen. */
 const operations = new Map<RepoId, string | null>();
+/** How many operations of `repoId` were seen to end (or give way to another), however ended. */
+const ended = new Map<RepoId, number>();
 
 /**
  * A status of `repoId` shows `inProgress` (null: none): when it goes from an operation to
- * none, the operation ended (in a terminal, say) and the saved edits of it go.
+ * none, the operation ended (in a terminal, say) and the saved edits of it go. Going to none
+ * or to another operation counts as an end (`operationNumber`).
  */
 export function operationSeen(repoId: RepoId, inProgress: string | null): void {
   const was = operations.get(repoId) ?? null;
   operations.set(repoId, inProgress);
   if (was !== null && inProgress === null) for (const k of ofRepo(saved.keys(), repoId)) saved.delete(k);
+  if (was !== null && inProgress !== was) {
+    ended.set(repoId, operationNumber(repoId) + 1);
+    for (const l of [...listeners]) l();
+  }
+}
+
+/** The number of the operation of `repoId`: a new one after each operation seen to end. */
+export function operationNumber(repoId: RepoId): number {
+  return ended.get(repoId) ?? 0;
 }
 
 /** The paths of `repoId` with unsaved edits: kept drafts and open editors, sorted. */
@@ -93,6 +117,17 @@ export function stopNumber(repoId: RepoId): number {
   return stops.get(repoId) ?? 0;
 }
 
+/** `operationNumber`, re-rendering when it changes. */
+export function useOperationNumber(repoId: RepoId): number {
+  return useSyncExternalStore(
+    (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    () => operationNumber(repoId),
+  );
+}
+
 /** `stopNumber`, re-rendering when it changes. */
 export function useStopNumber(repoId: RepoId): number {
   return useSyncExternalStore(
@@ -106,8 +141,9 @@ export function useStopNumber(repoId: RepoId): number {
 
 /**
  * Forgets every draft, live edit and saved edit of `repoId` and starts a new stop: after
- * a Continue, Skip or Abort the person confirmed (having been told which edits go), and
- * when the repository's tab closes or its folder goes away.
+ * a Continue, Skip or Abort succeeds (a Skip or Abort is confirmed first, and the
+ * confirmation names the unsaved edits that go), and when the repository's tab closes or
+ * its folder goes away.
  */
 export function discardAll(repoId: RepoId): void {
   for (const k of ofRepo(live, repoId)) live.delete(k);
@@ -117,10 +153,11 @@ export function discardAll(repoId: RepoId): void {
   for (const l of [...listeners]) l();
 }
 
-/** Forgets everything (for tests). */
+/** Forgets the drafts, the live and saved edits and the operations seen (for tests); the stop numbers stay. */
 export function clearDrafts(): void {
   drafts.clear();
   live.clear();
   saved.clear();
   operations.clear();
+  ended.clear();
 }

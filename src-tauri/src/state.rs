@@ -39,8 +39,13 @@ pub struct RepoId(pub u32);
 /// An open repository as the tab bar shows it.
 #[derive(Serialize, specta::Type, Clone, Debug)]
 pub struct RepoInfo {
+    /// The tab's handle, issued when the tab opened.
     pub id: RepoId,
+    /// The tab's title: the last part of the tab's folder path (the whole path when it has
+    /// none), as the person's disk names it (a part that is not UTF-8 becomes U+FFFD).
     pub name: String,
+    /// The working tree's root, as the settings save it (a part that is not UTF-8
+    /// becomes U+FFFD).
     pub path: String,
     /// `None` when HEAD has never been read: a tab whose folder could not be reached at
     /// launch. A gone tab keeps the last HEAD read.
@@ -50,9 +55,11 @@ pub struct RepoInfo {
 /// The open tabs, as `session_restore` answers.
 #[derive(Serialize, specta::Type, Clone, Debug)]
 pub struct SessionState {
+    /// The tabs in tab order, gone ones included.
     pub tabs: Vec<RepoInfo>,
     /// Index into `tabs`; 0 when there are none. `u32`: the bindings refuse `usize`.
     pub active: u32,
+    /// The recent repositories' working tree paths, most recently opened first.
     pub recent: Vec<String>,
     /// Saved tab paths that exist and are no longer repositories: their tabs were
     /// removed, and they left the recent list. Only in the first answer of a run.
@@ -70,7 +77,9 @@ pub struct SessionState {
 /// An open repository's commit graph. `generation` counts from 0 and goes up by one each
 /// time the graph is replaced, so the interface can drop pages of a replaced graph.
 pub struct Graph {
+    /// This graph's number among the tab's graphs (see above).
     pub generation: u32,
+    /// The commit rows and their layout, filled in as the walk goes.
     pub store: GraphStore,
     /// Read with the exact walk: this repository's commit times are out of order enough
     /// that the streaming walk could not lay it out, so every later graph is exact too.
@@ -90,14 +99,19 @@ pub struct Graph {
 /// What a graph was started with, as each of its progress reports gives it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct GraphInputs {
+    /// The scope the graph is built in.
     pub scope: GraphScope,
+    /// The most commits it holds.
     pub limit: u32,
+    /// `user.email` as read in-process when the graph started, trimmed; `None` when unset,
+    /// empty or unreadable.
     pub email: Option<String>,
 }
 
 /// Every open tab's graph, and the first graphs being started.
 #[derive(Default)]
 struct Graphs {
+    /// Each open tab's graph, once its first one is in place.
     slots: HashMap<RepoId, GraphSlot>,
     /// Tabs whose first graph (generation 0) is starting, and whether it has already
     /// completed.
@@ -135,6 +149,7 @@ impl Graphs {
 
 /// An open tab's current graph and what is under way for it.
 struct GraphSlot {
+    /// The graph in place: the one `AppState::graph` hands out.
     graph: Arc<Graph>,
     /// The latest generation decided on; above `graph.generation` while its store starts.
     latest: u32,
@@ -142,6 +157,7 @@ struct GraphSlot {
     starting: bool,
     /// Graph `latest` completed before it was put in place.
     completed_early: bool,
+    /// The replacements reference changes asked for.
     refresh: Refresh,
     /// The tab's scope: the one last asked for. Every graph started for the tab is built
     /// in it.
@@ -149,6 +165,8 @@ struct GraphSlot {
 }
 
 impl GraphSlot {
+    /// The slot of a tab's first graph `graph`, in place with nothing under way, in the
+    /// graph's scope.
     fn new(graph: Arc<Graph>) -> Self {
         Self {
             latest: graph.generation,
@@ -232,7 +250,12 @@ pub struct AppState {
     /// held, so writes reach the file one at a time and in the order of the changes.
     /// Lock order: taken alone or after `session`; no other lock is taken while it is held.
     saves: Mutex<Saves>,
+    /// The Git found at launch, or why there is none to use (not found, or too old); not
+    /// looked for again.
     git: Result<GitLocation>,
+    /// The tabs and the settings. Lock order: taken after `theme_order`, `watchers`,
+    /// `writers`, `graphs` and the pull request locks when one of those is needed too;
+    /// `gone` and `saves` are taken after it.
     session: Mutex<Session>,
     /// Starts the file watcher for a newly opened tab; unset in tests, which watch nothing.
     start_watch: OnceLock<StartWatch>,
@@ -256,6 +279,7 @@ pub struct AppState {
     /// taken while `session`, `watchers` or `writers` is held, and held while starting
     /// no store. Readers clone the `Arc` and read without the lock.
     graphs: Mutex<Graphs>,
+    /// Set once by `AppState::on_graph_progress`; every graph's progress reports go to it.
     graph_listener: Arc<OnceLock<GraphListener>>,
     /// Set once by [`AppState::on_steps_changed`]; every writer calls it with its tab.
     steps_listener: Arc<OnceLock<StepsListener>>,
@@ -299,7 +323,8 @@ pub struct AppState {
     /// The folder the `On GitHub` picker returned last in this run; a repository is created
     /// on GitHub from that folder only. Lock order: taken alone.
     create_folder: Mutex<Option<PathBuf>>,
-    /// The GitHub sign-in, made the first time the interface asks about it (never at
+    /// The GitHub sign-in, made the first time it is asked for, by a command of the
+    /// interface or by a Git run whose credential question the sign-in answers (never at
     /// launch, so the Keychain is not read before the first window).
     github: OnceLock<Arc<GithubAccount>>,
     /// The open pull requests found per open repository, in memory only. Lock order: may
@@ -335,7 +360,9 @@ const OPENER: Opener = |_| Err(CoreError::new(ErrorKind::Internal, "No browser i
 /// device page in the browser, `copy` puts the code on the pasteboard.
 #[derive(Clone, Copy)]
 pub struct DevicePage {
+    /// Opens GitHub's device page in the browser.
     pub open: fn() -> Result<()>,
+    /// Puts a connect's code on the pasteboard.
     pub copy: fn(&str) -> Result<()>,
 }
 
@@ -356,7 +383,9 @@ const DEVICE_PAGE: DevicePage = DevicePage {
 /// one head branch (the current branch's on the active remote) together: replaced whole
 /// when either differs, removed when the repository closes.
 pub struct Pulls {
+    /// The owner and repository on GitHub these are for.
     pub repo: GithubRepo,
+    /// The head branch these are for.
     pub head: String,
     /// Lowest number first.
     pub open: Vec<OpenPull>,
@@ -386,8 +415,11 @@ pub struct PullListHeld {
 /// repository on GitHub, and the remote they came from) and the signed-in login.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PullListKey {
+    /// The owner and repository on GitHub the pull requests belong to.
     pub repo: GithubRepo,
+    /// The remote they came from.
     pub remote: String,
+    /// The signed-in login; `None` when not signed in.
     pub login: Option<String>,
 }
 
@@ -409,14 +441,18 @@ struct Terminals {
     /// The last id issued; ids count from 1 and are never reused while the app runs.
     /// They are plain counters, not secrets: the one window may use any of them.
     last: u32,
+    /// The open sessions, by id.
     open: HashMap<u32, Terminal>,
 }
 
 /// An open terminal session: its tab, the session, and the flow control of its output.
 #[derive(Clone)]
 struct Terminal {
+    /// The tab it belongs to.
     repo: RepoId,
+    /// The shell session.
     session: Arc<TermSession>,
+    /// The flow control of its output: how much the interface has not acknowledged.
     window: Arc<OutputWindow>,
 }
 
@@ -437,10 +473,12 @@ impl Terminal {
 pub struct ExitSeen(Arc<std::sync::atomic::AtomicBool>);
 
 impl ExitSeen {
+    /// Records that the exit callback has run; the exit callback calls it.
     pub fn mark(&self) {
         self.0.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Whether the exit callback has run.
     fn seen(&self) -> bool {
         self.0.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -463,8 +501,11 @@ impl Terminals {
 /// A running operation's entry in the registry of [`AppState::op_begin`], removed when
 /// this is dropped, however the operation ends.
 pub struct RunningOp<'a> {
+    /// The registry the entry is removed from when this is dropped.
     ops: &'a Mutex<HashMap<String, CancelToken>>,
+    /// The operation's id, in lower case.
     id: String,
+    /// What `AppState::op_cancel` cancels.
     cancel: CancelToken,
 }
 
@@ -488,7 +529,10 @@ impl Drop for RunningOp<'_> {
 
 /// What every write shares: the operation log and the runner (absent without Git).
 struct Writes {
+    /// The operation log the runner and `AppState::log_action` record to.
     oplog: Arc<OpLog>,
+    /// The runner every write, and a clone, runs `git` through; the error when no usable Git
+    /// was found at launch.
     runner: Result<Arc<GitRunner>>,
     /// The login-shell environment `git` children get; terminals start from it too.
     env: EnvSource,
@@ -497,8 +541,6 @@ struct Writes {
 /// See [`AppState::set_watcher`].
 type StartWatch = Box<dyn Fn(RepoId, &Repo) -> Result<Watcher> + Send + Sync>;
 
-/// Tabs in order plus the settings they persist to. Cloned, changed, saved, then
-/// swapped in, so a failed save leaves memory and disk agreeing.
 /// The settings saves, by the number of the settings each one writes.
 #[derive(Default)]
 struct Saves {
@@ -509,11 +551,21 @@ struct Saves {
     written: u64,
 }
 
+/// Tabs in order plus the settings they persist to. A tab change is made on a clone and
+/// swapped in whole (`AppState::change`), then saved, unless only the active tab changed
+/// (that waits for the next save or the exit): a failed save keeps the change, and
+/// memory stays ahead of the file until a later save. A settings change
+/// (`AppState::keep_settings`) is kept only once it is written, or at once when there is
+/// nowhere to save.
 #[derive(Clone)]
 struct Session {
+    /// The settings as kept in memory: what the next save writes.
     settings: Settings,
+    /// The tabs in tab order, each with its handle.
     tabs: Vec<(RepoId, Tab)>,
+    /// Index into `tabs` of the active tab; 0 when there are none.
     active: usize,
+    /// The handle the next tab gets; handles count up and are never reused.
     next_id: u32,
     /// The saved tabs have been reopened (the first restore of the run ran).
     restored: bool,
@@ -541,11 +593,15 @@ struct Session {
 /// until the person closes it or opens its folder again, which replaces it in place.
 #[derive(Clone)]
 enum Tab {
+    /// A repository opened in this run (its folder may have gone since: see
+    /// `AppState::gone`).
     Open(Repo),
+    /// A saved tab whose folder could not be reached at launch: its working tree path.
     Unreachable(PathBuf),
 }
 
 impl Tab {
+    /// The repository, unless the tab could not be reached at launch.
     fn repo(&self) -> Option<&Repo> {
         match self {
             Tab::Open(repo) => Some(repo),
@@ -565,12 +621,15 @@ impl Tab {
 /// What the first restore of a run did with the saved tabs.
 #[derive(Default)]
 struct FirstRestore {
+    /// Saved tab paths that exist and are no longer repositories (`SessionState::dropped`).
     dropped: Vec<String>,
+    /// What became of saved tabs that could not be reached, one sentence each.
     notices: Vec<String>,
 }
 
 /// A saved tab path, opened at launch.
 enum Saved {
+    /// It opens as a repository whose working tree root is that path.
     Open(Repo),
     /// It exists and is not a repository: its tab is removed, and it leaves the recent list.
     NotARepo,
@@ -604,6 +663,8 @@ impl AppState {
         Self::with(None, Settings::default(), git)
     }
 
+    /// What both constructors make: settings in `config_dir` (`None`: none read or saved),
+    /// `settings` in memory, no tab open, nothing started.
     fn with(config_dir: Option<PathBuf>, settings: Settings, git: Result<GitLocation>) -> Self {
         Self {
             settings_dir: config_dir.clone(),
@@ -821,7 +882,8 @@ impl AppState {
     }
 
     /// The GitHub sign-in, made on first use: the token in the Keychain, each secret
-    /// registered with the operation log's redactions.
+    /// registered with the operation log's redactions when writes started before this
+    /// first use (in the app they start before any command can run).
     pub fn github(&self) -> Arc<GithubAccount> {
         self.github
             .get_or_init(|| {
@@ -1060,6 +1122,8 @@ impl AppState {
         let _ = self.session_listener.set(Box::new(listener));
     }
 
+    /// Tells the session listener (the auto fetch timer) that the tabs, the active tab or
+    /// a tab's folder changed; called with no lock held.
     fn session_changed(&self) {
         if let Some(listener) = self.session_listener.get() {
             listener();
@@ -1391,6 +1455,8 @@ impl AppState {
         }
     }
 
+    /// Takes the `graphs` lock (see the field for its order), recovering it after a panic
+    /// elsewhere.
     fn lock_graphs(&self) -> MutexGuard<'_, Graphs> {
         self.graphs.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -1592,6 +1658,20 @@ impl AppState {
         Ok(())
     }
 
+    /// Saves whether the conflicted files of an operation the app ran are resolved
+    /// automatically when it stops. Without a settings file (measurement mode) it is kept
+    /// for this run only.
+    pub fn set_auto_resolve_conflicts(&self, on: bool) -> Result<()> {
+        let mut session = self.lock();
+        if session.settings.auto_resolve_conflicts == on {
+            return Ok(());
+        }
+        let mut next = session.settings.clone();
+        next.auto_resolve_conflicts = on;
+        self.keep_settings(&mut session, next)?;
+        Ok(())
+    }
+
     /// How a pull joins the upstream when the person does not choose, from the settings.
     pub fn pull_mode(&self) -> PullMode {
         self.lock().settings.pull_mode
@@ -1637,8 +1717,9 @@ impl AppState {
     }
 
     /// Saves `names` as the priority branches of open repository `id`, most significant
-    /// first, and returns every open tab of that repository (`id` included: worktrees of
-    /// one repository share the list), whose graphs and panels must follow. A name that
+    /// first, and returns every open tab of that repository whose folder is there (`id`
+    /// included: worktrees of one repository share the list), whose graphs and panels must
+    /// follow. A name that
     /// is not a branch name, or more than [`settings::MAX_PRIORITY_BRANCHES`] names, is
     /// refused and changes nothing; repeats are dropped after that check, the first
     /// kept; an empty list removes the repository's entry. The same list again saves
@@ -1666,8 +1747,8 @@ impl AppState {
 
     /// Branch `from` of open repository `id` was renamed to `to` in the app: when `from`
     /// is on the repository's priority list, `to` takes its place and every open tab of the
-    /// repository is returned, as [`AppState::set_priority_branches`] does. When it is not,
-    /// nothing is saved and no tab is returned.
+    /// repository whose folder is there is returned, as `AppState::set_priority_branches`
+    /// does. When it is not, nothing is saved and no tab is returned.
     pub fn rename_priority_branch(&self, id: RepoId, from: &str, to: &str) -> Result<Vec<RepoId>> {
         self.change_priority(id, |list| {
             let at = list.iter().position(|name| name == from)?;
@@ -1694,9 +1775,9 @@ impl AppState {
     }
 
     /// Saves the priority list `next` makes of open repository `id`'s current one, unless
-    /// it returns `None` or the same list. Returns every open tab of the repository after
-    /// a save, none otherwise. The list is read and saved under one hold of the session
-    /// lock, so no other change of it falls between.
+    /// it returns `None` or the same list. Returns every open tab of the repository whose
+    /// folder is there after a save, none otherwise. The list is read and saved under one
+    /// hold of the session lock, so no other change of it falls between.
     pub(crate) fn change_priority(
         &self,
         id: RepoId,
@@ -1749,7 +1830,8 @@ impl AppState {
         self.set_theme_applied(theme, |_| {})
     }
 
-    /// [`AppState::set_theme`], then `apply` (the window's appearance) with the theme
+    /// Saves `theme` in the settings and touches nothing else (saved tabs not yet restored
+    /// are still restored), then runs `apply` (the window's appearance) with the theme
     /// saved, when it changed; the next theme is saved only after that, so the window
     /// takes them in the order they were saved. `apply` runs with no session lock held.
     pub fn set_theme_applied(&self, theme: Theme, apply: impl FnOnce(Theme)) -> Result<()> {
@@ -2036,6 +2118,8 @@ impl AppState {
         Ok(first)
     }
 
+    /// Takes the session lock, recovering it after a panic elsewhere; the tests count each
+    /// take.
     fn lock(&self) -> MutexGuard<'_, Session> {
         #[cfg(test)]
         self.session_takes
@@ -2213,6 +2297,7 @@ impl AppState {
 }
 
 impl Session {
+    /// Where tab `id` is in `tabs`; the closed-tab error when it is not there.
     fn index_of(&self, id: RepoId) -> Result<usize> {
         self.tabs
             .iter()
@@ -2221,6 +2306,7 @@ impl Session {
     }
 }
 
+/// What the tab bar shows of tab `id`, with `head` as last read.
 fn tab_info(id: RepoId, tab: &Tab, head: Option<HeadState>) -> RepoInfo {
     let name = match tab {
         Tab::Open(repo) => repo.name(),
@@ -2270,6 +2356,8 @@ fn open_saved(path: &str) -> Saved {
     }
 }
 
+/// `path` as text, for the settings and the interface; a part that is not UTF-8 becomes
+/// U+FFFD.
 fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
@@ -2288,10 +2376,12 @@ fn is_canonical_uuid(s: &str) -> bool {
         })
 }
 
+/// The error for a tab that is no longer open (`NotARepo`).
 fn closed() -> CoreError {
     CoreError::new(ErrorKind::NotARepo, "That repository is no longer open.")
 }
 
+/// The error for a terminal session that is no longer open.
 fn term_closed() -> CoreError {
     CoreError::new(ErrorKind::Io, "That terminal is no longer open.")
 }

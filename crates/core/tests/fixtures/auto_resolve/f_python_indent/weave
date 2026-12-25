@@ -1,0 +1,10 @@
+def run(x):
+    if x:
+        start()
+<<<<<<< ours — function `run` (F, confidence: medium)
+# refused_by: merge_ladder_exhausted · collision: none (1 contested hunk(s), neither side deleted the other's lines)
+        audit()
+=======
+    log()
+>>>>>>> theirs — function `run` (F, confidence: medium)
+    finish()

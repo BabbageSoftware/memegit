@@ -121,7 +121,9 @@ reference or object. The one file a read removes is the app's own leftover inter
 in the git directory (`forget_leftover`, after a status read). A change a command asks for runs as
 real `git` through the core's `GitRunner`, inside that repository's write queue, one at a time; a
 clone and `git init` run before the repository has a queue. Inside its write turn the core also
-writes some files itself: an edited conflict file saved to the working tree; the interactive
+writes some files itself: an edited conflict file saved to the working tree; a conflicted file
+resolved automatically, with its earlier content and the run's record in
+`<git dir>/memegit/auto-resolve`; the interactive
 rebase's own files in the git directory; when a step is recorded, index copies in
 `<git dir>/memegit/undo` and the content of the files it may change, saved as unreachable blobs;
 when a step is undone, those bytes written back to the working tree (folders, files, links, the

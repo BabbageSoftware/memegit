@@ -1,14 +1,15 @@
+// One repository's workspace with the core mocked: the references, the graph and its runs,
+// menus and dialogs and their withdrawal on a references read, the write gate's running line
+// and Cancel, drag and drop onto the working row and branches, the diff cover over the
+// History section and its focus, the bottom panel, and a repository whose folder goes.
 import { headOidFromRefs } from "../../test/headOid";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { GraphRow } from "../../ipc/bindings";
 
-const commands = vi.hoisted(() => ({
+const commands = await vi.hoisted(async () => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
-  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
-  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
-  undoRun: vi.fn(() => Promise.resolve(null)),
-  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
+  ...(await import("../../test/steps")).stepsStandIns(),
   refsList: vi.fn(),
   // HEAD's id, as the references above say it (`useWorkingRow` asks for it when the tree goes clean).
   headOid: vi.fn(),
@@ -17,6 +18,8 @@ const commands = vi.hoisted(() => ({
   graphIndexOf: vi.fn(),
   graphRun: vi.fn(),
   repoGone: vi.fn(),
+  // The conflict banner's line of automatic resolution reads its list: empty.
+  conflictAutoResolved: vi.fn(() => Promise.resolve([])),
   commitDetails: vi.fn(),
   diffCommitFile: vi.fn(),
   status: vi.fn(),
@@ -2023,7 +2026,7 @@ describe("the working row steps aside (spec, Part 4)", () => {
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await act(async () => {});
     await act(async () => {});
-    // One read of HEAD's id (B247: not of every reference), for the clean arrival held under the menu.
+    // One read of HEAD's id (not of every reference), for the clean arrival held under the menu.
     expect(commands.headOid.mock.calls.length - headReads).toBe(1);
     expect(commands.headOid).toHaveBeenLastCalledWith(7);
     expect(commands.refsList.mock.calls.length - reads).toBe(0);

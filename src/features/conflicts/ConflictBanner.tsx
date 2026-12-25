@@ -12,19 +12,32 @@
  * references are read again and the banner says where HEAD is now, since Git's abort
  * does not always return to where the person expects.
  *
- * Nothing is rendered while nothing is stopped.
+ * While an operation is stopped with conflicts, automatic resolution's part is a line under
+ * it (`autoResolve.tsx`, loaded then): how many files were resolved automatically,
+ * `Accept all`, or `Resolve automatically`.
+ *
+ * While nothing is stopped, only its live region is rendered: empty, or holding the line on
+ * where HEAD is after an abort.
  */
-import { useEffect, type ReactNode } from "react";
+import { Suspense, useEffect, type ReactNode } from "react";
 import type { OpKind, RepoId, Status } from "../../ipc/bindings";
 import { finishActions } from "../actions/repoActions";
 import { busyText } from "../actions/types";
 import { useStatus } from "../changes/statusStore";
 import { useWriteInFlight } from "../layout/writeGate";
+import { LazyAutoBanner } from "./autoState";
 import { attachFinish, conflictedFiles, followOp, setAfterAbort, SKIPPABLE, useAfterAbort } from "./finish";
 import { conflictLabels, OP_NAME } from "./labels";
 
+/** `repoId`: the repository whose status the banner follows. */
 type Props = { repoId: RepoId };
 
+/**
+ * The banner of `repoId`, from its status (`useStatus`): the stop's sentence, the sides'
+ * names, Continue, Skip and Abort (`finishActions`, disabled while a write runs, saying
+ * which), automatic resolution's line, or, once nothing is stopped, the after-abort line
+ * with `Dismiss`. That line holds the branch name as `refs_list` gave it, not cleaned.
+ */
 export function ConflictBanner({ repoId }: Props) {
   const status = useStatus(repoId);
   const running = useWriteInFlight(repoId);
@@ -68,57 +81,67 @@ export function ConflictBanner({ repoId }: Props) {
     "rounded border px-2.5 py-0.5 text-xs font-medium disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent";
 
   return live(
-    <section
-      aria-label="Operation in progress"
-      className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-surface px-3 py-1.5 text-sm"
-    >
-      <span aria-hidden="true" className="text-warn">
-        ⏸
-      </span>
-      <p className="min-w-0 flex-1">
-        <span className="font-semibold">{op ? `The ${OP_NAME[op]} stopped.` : "Applying a stash left conflicts."}</span>{" "}
-        {describe(status, op)}{" "}
-        {op === "Rebase" && status.rebase_step && `Rebasing: commit ${status.rebase_step.number} of ${status.rebase_step.total}. `}
-        {conflicted > 0 && (
-          <span className="text-fg-muted">
-            Sides: “{labels.ours}” and “{labels.theirs}”.
-          </span>
-        )}
-      </p>
-      {cont && abort && (
-        <div className="flex shrink-0 gap-1.5">
-          <button
-            className={`${button} border-accent text-accent hover:bg-bg`}
-            disabled={cont.disabled !== null}
-            title={cont.disabled ?? cont.title}
-            onClick={() => cont.run()}
-          >
-            {cont.short}
-          </button>
-          {skip && (
-            <button
-              className={`${button} border-border hover:bg-bg`}
-              disabled={skip.disabled !== null}
-              title={skip.disabled ?? skip.title}
-              onClick={() => skip.run()}
-            >
-              {skip.short}
-            </button>
+    <>
+      <section
+        aria-label="Operation in progress"
+        data-conflict-banner=""
+        className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-surface px-3 py-1.5 text-sm"
+      >
+        <span aria-hidden="true" className="text-warn">
+          ⏸
+        </span>
+        <p className="min-w-0 flex-1">
+          <span className="font-semibold">{op ? `The ${OP_NAME[op]} stopped.` : "Applying a stash left conflicts."}</span>{" "}
+          {describe(status, op)}{" "}
+          {op === "Rebase" && status.rebase_step && `Rebasing: commit ${status.rebase_step.number} of ${status.rebase_step.total}. `}
+          {conflicted > 0 && (
+            <span className="text-fg-muted">
+              Sides: “{labels.ours}” and “{labels.theirs}”.
+            </span>
           )}
-          <button
-            className={`${button} border-danger text-danger hover:bg-bg`}
-            disabled={abort.disabled !== null}
-            title={abort.disabled ?? abort.title}
-            onClick={() => abort.run()}
-          >
-            {abort.short}
-          </button>
-        </div>
+        </p>
+        {cont && abort && (
+          <div className="flex shrink-0 gap-1.5">
+            <button
+              data-stop-next=""
+              className={`${button} border-accent text-accent hover:bg-bg`}
+              disabled={cont.disabled !== null}
+              title={cont.disabled ?? cont.title}
+              onClick={() => cont.run()}
+            >
+              {cont.short}
+            </button>
+            {skip && (
+              <button
+                className={`${button} border-border hover:bg-bg`}
+                disabled={skip.disabled !== null}
+                title={skip.disabled ?? skip.title}
+                onClick={() => skip.run()}
+              >
+                {skip.short}
+              </button>
+            )}
+            <button
+              className={`${button} border-danger text-danger hover:bg-bg`}
+              disabled={abort.disabled !== null}
+              title={abort.disabled ?? abort.title}
+              onClick={() => abort.run()}
+            >
+              {abort.short}
+            </button>
+          </div>
+        )}
+      </section>
+      {op && conflicted > 0 && (
+        <Suspense fallback={null}>
+          <LazyAutoBanner repoId={repoId} status={status} op={op} />
+        </Suspense>
       )}
-    </section>,
+    </>,
   );
 }
 
+/** The sentence after the banner's first words: what is left and what to do, by what the status shows. */
 function describe(status: Status, op: OpKind | null): string {
   const n = status.conflicted.length;
   if (!op) return `Resolve ${n === 1 ? "the conflicted file" : `each of the ${n} conflicted files`} in the working changes; the stash was kept.`;

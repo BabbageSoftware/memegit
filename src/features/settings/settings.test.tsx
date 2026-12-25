@@ -1,18 +1,20 @@
+// The settings dialog with the core mocked: its sections and their entries, the theme, the
+// `General` rows (the commit limit, auto fetch, fast-forward, the default pull, resolving
+// conflicts automatically), the repository group following the active tab, and the dialog's
+// focus, Escape and layering.
 import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-const commands = vi.hoisted(() => ({
+const commands = await vi.hoisted(async () => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
-  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
-  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
-  undoRun: vi.fn(() => Promise.resolve(null)),
-  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
+  ...(await import("../../test/steps")).stepsStandIns(),
   settingsGet: vi.fn(),
   settingsSetTheme: vi.fn(),
   settingsSetGraphCommitLimit: vi.fn(),
   settingsSetMergeFastForward: vi.fn(),
   settingsSetPullMode: vi.fn(),
+  settingsSetAutoResolveConflicts: vi.fn(),
   settingsSetAutoFetchSeconds: vi.fn((seconds: number) => Promise.resolve(seconds === 0 ? 0 : Math.min(Math.max(seconds, 10), 3600))),
   promptCurrent: vi.fn(() => Promise.resolve([])),
   promptAnswer: vi.fn(() => Promise.resolve(null)),
@@ -560,12 +562,12 @@ test("the screen fills the window: Close, then Preferences, and no repository gr
   expect(screen.queryByRole("radio", { name: "Dark" })).toBeNull();
 });
 
-test("General shows Auto fetch, Commits loaded per repository, Merging and Default pull, in that order", async () => {
+test("General shows Auto fetch, Commits loaded per repository, Merging, Default pull and Conflicts, in that order", async () => {
   render(<SettingsDialog onClose={() => {}} />);
   await settle();
   const section = screen.getByRole("region", { name: "General" });
   const labels = [...section.querySelectorAll("[data-row-label]")].map((l) => l.textContent);
-  expect(labels).toEqual(["Auto fetch", "Commits loaded per repository", "Merging", "Default pull"]);
+  expect(labels).toEqual(["Auto fetch", "Commits loaded per repository", "Merging", "Default pull", "Conflicts"]);
 });
 
 test("Appearance shows Theme with the note that System follows the system's appearance", async () => {
@@ -743,4 +745,32 @@ test("the repository group gone while its entry or its form has the focus: Gener
   await settle();
   expect(entry("General").getAttribute("aria-current")).toBe("page");
   expect(document.activeElement).toBe(entry("General"));
+});
+
+test("Resolve conflicts automatically shows the saved setting and saves a choice once the core has", async () => {
+  commands.settingsGet.mockResolvedValue({ theme: "System", graph_commit_limit: 1000, merge_fast_forward: false, auto_resolve_conflicts: true });
+  const report = vi.fn();
+  render(<SettingsDialog onClose={() => {}} onError={report} />);
+  await settle();
+  const box = screen.getByRole("checkbox", { name: "Resolve conflicts automatically" }) as HTMLInputElement;
+  expect(box.checked).toBe(true);
+  expect(document.getElementById(box.getAttribute("aria-describedby")!)?.textContent).toBe(
+    "When a merge, rebase, cherry-pick, revert or pull you start here stops with conflicts, each file whose two sides changed different functions, classes or keys is merged again and written, in the languages it knows, where that is safe. Nothing is accepted until you press Accept or Accept all.",
+  );
+
+  let saved!: () => void;
+  commands.settingsSetAutoResolveConflicts.mockReturnValueOnce(new Promise<null>((r) => (saved = () => r(null))));
+  fireEvent.click(box);
+  expect(commands.settingsSetAutoResolveConflicts).toHaveBeenCalledExactlyOnceWith(false);
+  expect(box.checked).toBe(true);
+  await act(async () => saved());
+  await settle();
+  expect(box.checked).toBe(false);
+
+  // A failed save changes nothing and is reported.
+  commands.settingsSetAutoResolveConflicts.mockRejectedValueOnce({ kind: "Io", message: "Could not save settings.", detail: null });
+  fireEvent.click(box);
+  await settle();
+  expect(box.checked).toBe(false);
+  expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: "Could not save settings." }));
 });

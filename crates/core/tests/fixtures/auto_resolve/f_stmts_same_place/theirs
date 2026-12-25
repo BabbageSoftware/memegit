@@ -1,0 +1,6 @@
+fn run() -> i32 {
+    let mut x = 1;
+    x = x + 1;
+    println!("{x}");
+    x
+}

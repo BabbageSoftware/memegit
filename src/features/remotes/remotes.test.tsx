@@ -10,12 +10,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { PromptRequest, Refs_Serialize } from "../../ipc/bindings";
 
-const commands = vi.hoisted(() => ({
+const commands = await vi.hoisted(async () => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
-  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
-  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
-  undoRun: vi.fn(() => Promise.resolve(null)),
-  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
+  ...(await import("../../test/steps")).stepsStandIns(),
   // Not connected to GitHub: the Clone dialog offers no `Choose from GitHub…`.
   githubStatus: vi.fn(() => Promise.resolve(null)),
   fetchAll: vi.fn(),
@@ -33,6 +30,10 @@ const commands = vi.hoisted(() => ({
   shellEnvFallback: vi.fn(() => Promise.resolve(null)),
   promptHelperMissing: vi.fn(() => Promise.resolve(null)),
   status: vi.fn(),
+  // A pull that stops with conflicts: the setting to resolve them at once is off, and the
+  // banner reads the files resolved automatically (none).
+  settingsGet: vi.fn(() => Promise.resolve({ auto_resolve_conflicts: false })),
+  conflictAutoResolved: vi.fn(() => Promise.resolve([])),
   // The app around the clone dialog.
   appVersion: vi.fn(),
   startupCheck: vi.fn(),

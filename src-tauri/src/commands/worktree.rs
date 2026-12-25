@@ -36,7 +36,8 @@ pub async fn worktree_look(
 /// Adds a linked worktree at `folder` with `branch` checked out (made at `start` when
 /// given), as a step; its path, to open in a tab. The core refuses a folder that is not a
 /// full path, is inside the repository, or exists and is not empty. Reports the
-/// references as changed, whether it succeeded or not.
+/// references as changed, whether it succeeded or not, unless `state.writer` refuses first
+/// (the tab is no longer open, or no usable Git was found, say): then nothing is reported.
 #[tauri::command]
 pub async fn worktree_add(
     app: AppHandle,
@@ -62,7 +63,8 @@ pub async fn worktree_add(
 /// step; refused when the worktree changed since `confirmed` was looked at. The core acts
 /// on `path` only when it is, byte for byte, a linked worktree listed now, and deletes
 /// only the branch `confirmed` named. Reports the references as changed, whether it
-/// succeeded or not.
+/// succeeded or not, unless `state.writer` refuses first (the tab is no longer open, or no
+/// usable Git was found, say): then nothing is reported.
 #[tauri::command]
 pub async fn worktree_remove(
     app: AppHandle,
