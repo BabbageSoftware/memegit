@@ -107,8 +107,8 @@ pub async fn worktree_open(
     .await
 }
 
-/// Asks for a new worktree's folder with the native dialog. `None` when cancelled; a path
-/// that is not valid UTF-8 is refused. `worktree_add` checks the folder again.
+/// Asks for a new worktree's folder with the native dialog. `None` when cancelled; a path that is
+/// not valid UTF-8 is refused. `worktree_add` checks the folder (`worktree_ops::check_folder`).
 #[tauri::command]
 pub async fn worktree_pick_folder(app: AppHandle) -> Result<Option<String>, CoreError> {
     let Some(path) = super::repo::pick_folder(app, "Choose the New Worktree's Folder").await?

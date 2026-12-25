@@ -72,9 +72,10 @@ pub async fn undo_run(
 /// Drops step `step`, a partly undone step whose finish cannot be checked, from what undo
 /// can do: it can then no longer be undone. `gives_up` and `gives_up_staging` are what
 /// the confirmation named; the core refuses when the drop would give up more. The paths in
-/// `gives_up` are only compared, never acted on. Nothing on disk changes, so no
-/// `RepoChanged` is sent; the timeline change arrives as `StepsChanged`. Takes no `op_id`
-/// and cannot be cancelled.
+/// `gives_up` are only compared, never acted on. The step's saved copies in the app's
+/// step store are deleted; the repository's files, index and references do not change, so
+/// no `RepoChanged` is sent. The timeline change arrives as `StepsChanged`. Takes no
+/// `op_id` and cannot be cancelled.
 #[tauri::command]
 pub async fn undo_drop(
     state: State<'_, AppState>,
@@ -89,8 +90,8 @@ pub async fn undo_drop(
         .await
 }
 
-/// Whether the write a confirmation asks about (a discard, a hard reset) will be undoable.
-/// A yes is kept as a promise for that write.
+/// Whether the write a confirmation asks about (a discard, a hard reset, a change of
+/// references) will be undoable. A yes is kept as a promise for that write.
 #[tauri::command]
 pub async fn undo_cover(
     state: State<'_, AppState>,

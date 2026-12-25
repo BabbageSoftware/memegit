@@ -67,7 +67,7 @@ impl GraphProgress {
 }
 
 /// Repository `id`'s folder disappeared (deleted, renamed or unmounted). Its commands
-/// now fail; the tab can only be closed. Sent by `repo_gone` for the watcher, and by
+/// now fail; the tab can only be closed. Sent by `events::repo_gone` for the watcher, and by
 /// `session_restore` for a tab it finds gone.
 #[derive(Serialize, specta::Type, tauri_specta::Event, Clone, Debug)]
 pub struct RepoGone {

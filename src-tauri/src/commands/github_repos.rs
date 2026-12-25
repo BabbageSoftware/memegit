@@ -11,8 +11,13 @@
 //! interface sends is checked by shape, or compared with what the core reads or holds; the
 //! owner and repository of a remote come only from its address, through the address
 //! check, and every address opened or added is built by the core (`web`). A failure after
-//! something was made says what exists, except a fork GitHub accepted whose answer cannot
-//! be read, which is told as GitHub's refusal.
+//! something was made says what exists, except on paths where what was made goes unsaid,
+//! among them: a fork GitHub accepted whose answer cannot be read, or whose address
+//! `web::remote_address` refuses, is told as GitHub's refusal (`GitHub did not accept
+//! that.`); a failed look while waiting for the fork (`repos_write::wait_for`) is told as
+//! that failure's sentence; and a create's or fork's request thread that stops
+//! unexpectedly is told as `The command stopped unexpectedly.`, though a folder's
+//! repository, the repository on GitHub or the fork may exist.
 
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};

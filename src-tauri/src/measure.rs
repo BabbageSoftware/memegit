@@ -16,10 +16,11 @@
 //! after the file is written (and disables the timeout) so `measure-memory.sh` can
 //! sample it; that script stops the app itself.
 //!
-//! This module and its two commands are compiled into every build, behind no Cargo
-//! feature or `cfg`; without `--measure` the commands do nothing. The file written is one
-//! JSON object with `launch_ms`, `first_graph_ms`, `scroll`, `diff_ms`, `diff_warm_ms`
-//! and `stage_ms` (each `null` until measured) and, after a failure, `error`.
+//! This module and its two commands are compiled into every build, behind no Cargo feature or
+//! `cfg`; without `--measure`, `measure_mark` does nothing and `measure_config` answers every field
+//! false. The file written is one JSON object with `launch_ms`, `first_graph_ms`, `scroll`,
+//! `diff_ms`, `diff_warm_ms` and `stage_ms` (each `null` until measured) and, after a failure,
+//! `error`.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

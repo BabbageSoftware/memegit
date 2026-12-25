@@ -9,8 +9,8 @@
 //! A number the interface sends is looked up in that held list and refused when absent;
 //! the head, its commit id and the base used are the held ones, never the interface's.
 //! Titles are never logged, never put in an error, an event or a step's record. The token
-//! is lent to the core's request functions inside `GithubAccount::with_token` and does
-//! not reach the interface.
+//! is lent to the core's request functions inside `GithubAccount::with_token` or
+//! `with_token_noting` and does not reach the interface.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -90,13 +90,12 @@ pub async fn pr_list(app: AppHandle, id: RepoId, filter: PrFilter) -> Result<PrL
 /// remote fetched first when the branch is not there yet); a fork's head fetched as
 /// `pr/N`, then switched to.
 ///
-/// A `number` the held list does not have for the repository, remote and account as they
-/// are now is refused; the head and remote used are the held ones. A fetch is filed as a
-/// fetch step (a fork's `pr/N` cannot be undone, the remote's fetch has nothing to undo)
-/// and the switch as an undoable step, each in its own write turn. It sends no
-/// `RepoChanged` itself: the file watcher reports the fetch and the switch. Its fetch does
-/// not touch the fetch status or the auto fetch interval. `op_id` is registered first; a
-/// cancel stops the fetch.
+/// A `number` the held list does not have for the repository, remote and account as they are now is
+/// refused; the head and remote used are the held ones. A fetch is filed as a fetch step (a fork's
+/// `pr/N` cannot be undone, the remote's fetch has nothing to undo) and the switch as an undoable
+/// step, each in its own write turn. It sends no `RepoChanged` itself: the tab's file watcher, when
+/// one runs, reports the fetch and the switch. Its fetch does not touch the fetch status or the
+/// auto fetch interval. `op_id` is registered first; a cancel stops the fetch.
 #[tauri::command]
 pub async fn pr_checkout(
     app: AppHandle,
@@ -110,11 +109,12 @@ pub async fn pr_checkout(
 
 /// Merges pull request `number` of repository `id` on GitHub with `method`, only while
 /// its head is still `head_oid` (the commit the list showed), as operation `op_id`.
-/// Nothing local changes, and no `RepoChanged` is sent.
+/// Nothing in the repository changes, and no `RepoChanged` is sent.
 ///
-/// Refused before any request: no sign-in or no `repo` permission, a number the held list
-/// does not have, a stale list or a `head_oid` that is not the held head, a draft, and a
-/// method the repository does not allow. The request runs outside the write turn; a
+/// Refused before any request, among other checks: no sign-in or no `repo` permission, a
+/// number the held list does not have, a stale list or a `head_oid` that is not the held
+/// head, a draft, a method the repository does not allow, and an `op_id` that is not a UUID
+/// or is already running. The request runs outside the write turn; a
 /// request that was sent is then recorded as a step through the repository's record
 /// queue: a merge GitHub made cannot be undone, a refusal has nothing to undo. A merge
 /// GitHub made whose step could not be recorded sends `MergeNotRecorded`. A cancel stops

@@ -20,7 +20,7 @@
 //! - A new interval takes effect at once ([`AutoFetch::set_seconds`]); turned on from 0,
 //!   a tab whose last fetch is older than the interval is fetched at once.
 //! - A fetch that brought something in updates the window as a fetch by hand does
-//!   ([`Host::changed`]); one that brought nothing does nothing. In the app the update
+//!   (`Host::changed`); one that brought nothing does nothing. In the app the update
 //!   is sent from here only when no file watcher runs for the tab (`refresh_after_fetch`);
 //!   otherwise the watcher sees the fetch's reference writes and reports them.
 //! - Failures: the first of a streak is reported ([`Host::failed`]) and the status says
@@ -33,7 +33,8 @@
 //! The fetch itself is [`RepoWriter::background_fetch`](memegit_core::write::RepoWriter):
 //! no step, no prompt, and it gives way to any write. The app passes it no progress
 //! callback, so it sends no `OpProgress`; what reaches the interface is
-//! `FetchStatusChanged`, `AutoFetchFailed` and, without a watcher, `RepoChanged`.
+//! `FetchStatusChanged`, `AutoFetchFailed`, the operation log lines the fetch writes
+//! (`OpLogAdded`) and, without a watcher, `RepoChanged`.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -136,7 +137,7 @@ struct Inner {
     visible: bool,
     /// When each tab's interval started.
     started: HashMap<RepoId, Instant>,
-    /// Each tab's fetch status; dropped when the tab is no longer open.
+    /// Each tab's fetch status; dropped once the timer finds the tab no longer open.
     streaks: HashMap<RepoId, Streak>,
 }
 

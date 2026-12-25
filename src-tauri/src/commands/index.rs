@@ -8,9 +8,13 @@
 //! for fetch): `op_cancel` then stops it, ending it as `Cancelled`. Without one the write
 //! cannot be cancelled.
 //!
-//! Each command takes the repository's write turn and files a step that undo can take
-//! back; a `stage`, `unstage` or `discard` with no paths returns at once and files no
-//! step. The paths are the interface's; the core checks each by its text
+//! Each command takes the repository's write turn and files a step. Whether undo can take
+//! the step back is the core's to say: among the cases it cannot are a write made while an
+//! operation is in progress, in a sparse checkout or with a split index
+//! (`steps::engine::no_undo_here`), and a discard whose copies would not fit the step
+//! store's limits. A `stage`, `unstage` or `discard` with no paths returns at once and
+//! files no step, and `commit` refuses an empty or whitespace-only message before Git
+//! runs. The paths are the interface's; the core checks each by its text
 //! (`Repo::check_relative` and the checks of each write) before Git sees it.
 
 use memegit_core::CoreError;

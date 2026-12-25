@@ -3,9 +3,9 @@
 //!
 //! Every request to GitHub runs off the main thread and outside the repository's write
 //! turn; only the fresh look of [`pr_create`] and its push take the turn. The token never
-//! crosses to the interface: it is lent, inside `GithubAccount::with_token`, to the core's
-//! request functions, and the commands return what the core made of the answers.
-//! What the interface sends (a
+//! crosses to the interface: it is lent, inside `GithubAccount::with_token` or
+//! `with_token_noting`, to the core's request functions, and the commands return what the
+//! core made of the answers. What the interface sends (a
 //! [`PrInput`], a number) is untrusted: compared with what the core has just read or
 //! holds, or checked by shape, and never passed to Git. The title, the description, the
 //! labels and the logins reach no log entry, event or command line.
@@ -91,7 +91,7 @@ pub struct PrRefresh {
     /// The active remote the answer is for; `None` as `branch`.
     pub remote: Option<String>,
     /// The open pull requests from the branch, lowest number first; empty where nothing
-    /// was asked.
+    /// was asked, and in the other empty cases `pr_refresh` names.
     pub open: Vec<OpenPull>,
 }
 
@@ -197,16 +197,16 @@ pub async fn pr_labels(app: AppHandle, id: RepoId) -> Result<PickList<Label>> {
 /// the first request to GitHub is about to be made. The error's message is the sentence
 /// to show.
 ///
-/// Refused before anything runs: no sign-in or no `repo` permission, and choices that
-/// fail their shape (`checked`). The fresh look takes the write turn and must find the
-/// branch, remote, remote branch, owner and repository the dialog was opened with, and a
-/// listed target; the push is the ordinary push, a step that cannot be undone. The
-/// requests then run outside the turn and file no step. Once the fresh look has passed,
-/// the create is logged as one action naming the branch and the target; the title, the
-/// description, the labels and the logins reach no log entry or event. `op_id` is
-/// registered first; a cancel stops the push, or the create before its first request. A
-/// push reports as a push does (`after_push`); without one nothing local changes and no
-/// `RepoChanged` is sent.
+/// Refused before anything runs: no sign-in or no `repo` permission, and choices that fail their
+/// shape (`checked`). The fresh look takes the write turn and must find the branch, remote, remote
+/// branch, owner and repository the dialog was opened with, and a listed target (into a parent: the
+/// parent's default branch as the held list names it, else `NO_PARENT` or `CHANGED`); the push is
+/// the ordinary push, a step that cannot be undone. The requests then run outside the turn and file
+/// no step. Once the fresh look (and, into a parent, the held parent) has passed, the create is
+/// logged as one action naming the branch and the target; the title, the description, the labels
+/// and the logins reach no log entry or event. `op_id` is registered first; a cancel stops the
+/// push, or the create before its first request. A push reports as a push does (`after_push`);
+/// without one nothing in the repository changes and no `RepoChanged` is sent.
 #[tauri::command]
 pub async fn pr_create(
     app: AppHandle,
@@ -249,9 +249,12 @@ pub async fn pr_refresh(app: AppHandle, id: RepoId) -> Result<PrRefresh> {
     off_main(app, move |state| refreshed(state, id)).await
 }
 
-/// Opens pull request `number` of repository `id` in the browser: only one held for the
-/// current branch, owner and repository as they are now (see `open` for each case). The
-/// address is built by the core from the held owner and repository and the number.
+/// Opens pull request `number` of repository `id` in the browser, only when memegit knows
+/// it: one the panel's list holds for the repository, remote and account as they are now;
+/// one held for the current branch; or one created here this session, into the repository
+/// behind the active remote now or into its parent as the held list names it. Any other
+/// is refused. The address is built by the core (`pulls::page_address`) from that
+/// repository and the number.
 #[tauri::command]
 pub async fn pr_open(app: AppHandle, id: RepoId, number: u32) -> Result<()> {
     off_main(app, move |state| open(state, id, number)).await
@@ -613,11 +616,12 @@ fn checked(input: &PrInput, own: Option<&str>) -> Result<Chosen> {
     })
 }
 
-/// The body of [`pr_create`], in this order: the checks, the fresh look
+/// The body of `pr_create`, in this order: the checks, the fresh look
 /// in the write turn, the push, then the requests outside the turn on a blocking thread.
 /// `after_push` hears whether a push it made succeeded; `sending`, once the push has
 /// ended well (or with none) and the look after it passed, just before the first request.
-/// The log gets one entry once the fresh look has passed, however it ends.
+/// The log gets one entry once the fresh look (and, into a parent, the held parent) has
+/// passed, however it ends.
 pub(crate) async fn create(
     state: &AppState,
     id: RepoId,
