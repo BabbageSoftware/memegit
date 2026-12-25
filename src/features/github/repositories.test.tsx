@@ -466,6 +466,17 @@ describe("Publish to GitHub", () => {
     expect(notices.errors.map((e) => e.message)).toEqual(["octo/my-app was created on GitHub, but the push failed. Push again from the toolbar."]);
   });
 
+  test("the sentence that the branch could not be set to follow names it on one line (B307)", async () => {
+    await open(refsWith({ remote_names: [], remote_addresses: [], active_remote: null }));
+    const notice = "octo/my-app was created on GitHub and added as the remote origin, but ma\nin\u202E could not be set to follow it, so nothing was pushed. Set its upstream from the branch's menu, then push.";
+    commands.githubCreate.mockResolvedValue({ repo: null, owner: "octo", name: "my-app", on_github: true, remote: "origin", pushed: false, notice });
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+    await settle();
+    expect(notices.errors.map((e) => e.message)).toEqual([
+      "octo/my-app was created on GitHub and added as the remote origin, but ma[U+000A]in[U+202E] could not be set to follow it, so nothing was pushed. Set its upstream from the branch's menu, then push.",
+    ]);
+  });
+
   test("a refusal is the app's sentence in the dialog, the fields kept", async () => {
     const { onClose } = await open(refsWith({ remote_names: [], remote_addresses: [] }));
     fireEvent.change(box("Description"), { target: { value: "Kept" } });
