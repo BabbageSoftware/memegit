@@ -41,6 +41,9 @@
  *
  * A merge tool: `Open in TOOL` when Git's settings name one (`MergeToolButton.tsx`), in
  * the bar of both views.
+ *
+ * A file resolved automatically and not accepted shows, under the bar, what was kept from
+ * which side, `Accept` and `Put the conflict back` (`autoResolve.tsx`, loaded then).
  */
 import { Suspense, useEffect, useRef, useState } from "react";
 import { commands, type ConflictSide, type OpKind, type RepoId } from "../../ipc/bindings";
@@ -54,6 +57,7 @@ import { gatedWrite } from "../layout/gatedWrite";
 import { runningWrite, useWriteInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
+import { LazyAutoPanel, useAutoResolved } from "./autoState";
 import { dropDraft, getDraft, savedEdits, setDraft, setLiveEdits, setSavedEdits, stopNumber } from "./drafts";
 import { conflictLabels } from "./labels";
 import { MergeToolButton } from "./MergeToolButton";
@@ -117,6 +121,8 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
   // The stop this editor was opened in.
   const stop = useRef(stopNumber(repoId));
   const labels = conflictLabels(op);
+  // Resolved automatically and not accepted: what was kept, Accept, Put the conflict back.
+  const auto = useAutoResolved(repoId).some((f) => f.path === path);
   // The path as confirmations show it: it cannot add lines or reorder them.
   const shown = oneLine(path);
 
@@ -504,6 +510,11 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
           </button>
         </span>
       </header>
+      {auto && (
+        <Suspense fallback={null}>
+          <LazyAutoPanel repoId={repoId} path={path} op={op} />
+        </Suspense>
+      )}
       <p role="note" className="shrink-0 border-b border-line px-3 py-1 text-xs text-fg-muted">
         {phase.k === "unreadable" ? (
           <>

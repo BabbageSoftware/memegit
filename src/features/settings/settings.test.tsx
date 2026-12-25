@@ -13,6 +13,7 @@ const commands = vi.hoisted(() => ({
   settingsSetGraphCommitLimit: vi.fn(),
   settingsSetMergeFastForward: vi.fn(),
   settingsSetPullMode: vi.fn(),
+  settingsSetAutoResolveConflicts: vi.fn(),
   settingsSetAutoFetchSeconds: vi.fn((seconds: number) => Promise.resolve(seconds === 0 ? 0 : Math.min(Math.max(seconds, 10), 3600))),
   promptCurrent: vi.fn(() => Promise.resolve([])),
   promptAnswer: vi.fn(() => Promise.resolve(null)),
@@ -560,12 +561,12 @@ test("the screen fills the window: Close, then Preferences, and no repository gr
   expect(screen.queryByRole("radio", { name: "Dark" })).toBeNull();
 });
 
-test("General shows Auto fetch, Commits loaded per repository, Merging and Default pull, in that order", async () => {
+test("General shows Auto fetch, Commits loaded per repository, Merging, Default pull and Conflicts, in that order", async () => {
   render(<SettingsDialog onClose={() => {}} />);
   await settle();
   const section = screen.getByRole("region", { name: "General" });
   const labels = [...section.querySelectorAll("[data-row-label]")].map((l) => l.textContent);
-  expect(labels).toEqual(["Auto fetch", "Commits loaded per repository", "Merging", "Default pull"]);
+  expect(labels).toEqual(["Auto fetch", "Commits loaded per repository", "Merging", "Default pull", "Conflicts"]);
 });
 
 test("Appearance shows Theme with the note that System follows the system's appearance", async () => {
@@ -743,4 +744,32 @@ test("the repository group gone while its entry or its form has the focus: Gener
   await settle();
   expect(entry("General").getAttribute("aria-current")).toBe("page");
   expect(document.activeElement).toBe(entry("General"));
+});
+
+test("Resolve conflicts automatically shows the saved setting and saves a choice once the core has", async () => {
+  commands.settingsGet.mockResolvedValue({ theme: "System", graph_commit_limit: 1000, merge_fast_forward: false, auto_resolve_conflicts: true });
+  const report = vi.fn();
+  render(<SettingsDialog onClose={() => {}} onError={report} />);
+  await settle();
+  const box = screen.getByRole("checkbox", { name: "Resolve conflicts automatically" }) as HTMLInputElement;
+  expect(box.checked).toBe(true);
+  expect(document.getElementById(box.getAttribute("aria-describedby")!)?.textContent).toBe(
+    "When a merge, rebase, cherry-pick, revert or pull you start here stops with conflicts, each file whose two sides changed different functions, classes or keys is merged again and written. Nothing is accepted until you look at it and press Accept.",
+  );
+
+  let saved!: () => void;
+  commands.settingsSetAutoResolveConflicts.mockReturnValueOnce(new Promise<null>((r) => (saved = () => r(null))));
+  fireEvent.click(box);
+  expect(commands.settingsSetAutoResolveConflicts).toHaveBeenCalledExactlyOnceWith(false);
+  expect(box.checked).toBe(true);
+  await act(async () => saved());
+  await settle();
+  expect(box.checked).toBe(false);
+
+  // A failed save changes nothing and is reported.
+  commands.settingsSetAutoResolveConflicts.mockRejectedValueOnce({ kind: "Io", message: "Could not save settings.", detail: null });
+  fireEvent.click(box);
+  await settle();
+  expect(box.checked).toBe(false);
+  expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: "Could not save settings." }));
 });

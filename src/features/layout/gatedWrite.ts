@@ -17,6 +17,7 @@
  */
 import type { CoreError, RepoId } from "../../ipc/bindings";
 import { refreshStatus } from "../changes/statusStore";
+import { afterStop } from "../conflicts/autoState";
 import { notifyError } from "../oplog/Notice";
 import { runWrite, writeInFlight, type WriteHold, type WriteResult } from "./writeGate";
 
@@ -45,6 +46,8 @@ export function gatedWrite<T>(repoId: RepoId, label: string, op: (opId: string) 
     if (r === null) {
       if (running !== label) notifyBusy(repoId, running);
     } else if (!r.ok && r.error.kind !== "Cancelled" && !options.handled?.(r.error)) notifyError(r.error);
+    // An operation the app ran stopped with conflicts: automatic resolution may follow.
+    if (r?.ok && r.value === "Conflicts") afterStop(repoId);
     if (options.refresh !== false) refreshStatus(repoId);
     return r;
   });

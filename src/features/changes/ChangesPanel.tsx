@@ -44,6 +44,7 @@ import { stageIfMeasuring, stagedListPainted } from "../../measure/measure";
 import { KIND_LETTER, KIND_LETTER_CLASS } from "../commit/CommitDetails";
 import { confirm } from "../confirm/confirm";
 import { askCover } from "../confirm/cover";
+import { useAutoResolved } from "../conflicts/autoState";
 import { ConflictEditor } from "../conflicts/ConflictEditor";
 import { dropDraft, getDraft, storedDraftPaths, useStopNumber } from "../conflicts/drafts";
 import { closeOnEscape, DiffBar, type CentreShown } from "../diff/DiffBar";
@@ -91,6 +92,9 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
   const [shown, setShown] = useState<Shown | null>(null);
   // The conflicted file open in the conflict editor; never at the same time as a diff.
   const [conflict, setConflict] = useState<string | null>(null);
+  // The conflicted files resolved automatically and not accepted: their rows say so.
+  const auto = useAutoResolved(repoId);
+  const autoPaths = useMemo(() => new Set(auto.map((f) => f.path)), [auto]);
   const statusNow = useRef<Status | null>(null);
   // Changes after every Continue, Skip or Abort: the conflict editor is per stop.
   const stop = useStopNumber(repoId);
@@ -499,8 +503,10 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
                     {KIND_LETTER.Conflicted}
                   </span>
                   <span className="truncate">{path}</span>
-                  {conflict !== path && getDraft(repoId, path) && (
+                  {conflict !== path && getDraft(repoId, path) ? (
                     <span className="ml-auto shrink-0 text-xs text-warn">unsaved edits</span>
+                  ) : (
+                    autoPaths.has(path) && <span className="ml-auto shrink-0 text-xs text-accent">resolved automatically</span>
                   )}
                 </button>
               )}

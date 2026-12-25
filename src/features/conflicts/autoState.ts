@@ -1,0 +1,65 @@
+/**
+ * Automatic conflict resolution, the part on the first screen: kept small, since the
+ * work and the views are in `autoResolve.tsx`, loaded on first use (when an operation
+ * the app ran stops with conflicts, or the conflict view is shown).
+ *
+ * - The files of each repository resolved automatically and not yet accepted, as the
+ *   core last said (`conflict_auto_resolved`, read by the conflict view), so the
+ *   conflict list can mark them and the conflict editor can show what was kept.
+ * - `afterStop`: the one place an operation the app ran tells that it stopped with
+ *   conflicts (`gatedWrite`, on a write that answered `Conflicts`). Never at launch, never
+ *   when a repository opens in a conflicted state, never for an operation started outside
+ *   the app: those only show the button `Resolve automatically`.
+ */
+import { lazy, useSyncExternalStore } from "react";
+import type { AutoResolved_Serialize, RepoId } from "../../ipc/bindings";
+
+export type AutoFiles = readonly AutoResolved_Serialize[];
+
+const NONE: AutoFiles = [];
+const files = new Map<RepoId, AutoFiles>();
+const listeners = new Set<() => void>();
+
+/** The files of `repoId` resolved automatically and not accepted, as last read. */
+export function autoResolvedNow(repoId: RepoId): AutoFiles {
+  return files.get(repoId) ?? NONE;
+}
+
+export function setAutoResolved(repoId: RepoId, next: AutoFiles): void {
+  if (next.length === 0 && !files.has(repoId)) return;
+  if (next.length === 0) files.delete(repoId);
+  else files.set(repoId, next);
+  for (const l of [...listeners]) l();
+}
+
+/** `autoResolvedNow`, rendering on each change. */
+export function useAutoResolved(repoId: RepoId): AutoFiles {
+  return useSyncExternalStore(
+    (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    () => autoResolvedNow(repoId),
+  );
+}
+
+/** The work and the views, loaded once, on first use. */
+export const loadAuto = () => import("./autoResolve");
+
+/** The banner's part and the conflict editor's part, rendered only once loaded. */
+export const LazyAutoBanner = lazy(() => loadAuto().then((m) => ({ default: m.AutoBanner })));
+export const LazyAutoPanel = lazy(() => loadAuto().then((m) => ({ default: m.AutoPanel })));
+
+/** An operation the app ran in `repoId` stopped with conflicts. */
+export function afterStop(repoId: RepoId): void {
+  loadAuto().then(
+    (m) => m.afterStop(repoId),
+    () => {},
+  );
+}
+
+/** Tests only. */
+export function clearAutoResolved(): void {
+  files.clear();
+  for (const l of [...listeners]) l();
+}

@@ -1,6 +1,6 @@
 /**
  * The rows of the settings' `General` section, in order: `Auto fetch`, `Commits loaded per
- * repository`, `Merging` and `Default pull`. A choice takes effect once the core has saved it.
+ * repository`, `Merging`, `Default pull` and `Conflicts`. A choice takes effect once the core has saved it.
  *
  * `Auto fetch` reads `every [60] seconds` and is applied with Enter or when the field is
  * left. A whole number is sent (at most 3600) and the field then shows what the core kept:
@@ -13,6 +13,11 @@
  *
  * `Merging` is whether a merge fast-forwards; `Default pull` is the pull the Pull button
  * runs (the three pulls of its menu).
+ *
+ * `Conflicts` is whether an operation the app ran that stops with conflicts has them
+ * resolved automatically where that is safe (on unless turned off). The interface reads the
+ * setting at each such stop; the switch shows what the core saved, and a read answered
+ * after a choice never undoes it.
  */
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { commands } from "../../ipc/bindings";
@@ -57,6 +62,10 @@ export function GeneralSection({ top, fail }: Props) {
   const autoFetchId = useId();
   const pullModeName = useId();
   const pullLabel = useId();
+  const autoHelp = useId();
+  // Null until read; a read answered after a choice never undoes it.
+  const [autoResolve, setAutoResolve] = useState<boolean | null>(null);
+  const autoChoices = useRef(0);
   const fastForward = useFastForward();
   const pull = usePullMode();
   const [limit, setLimit] = useState<string | null>(null);
@@ -70,10 +79,12 @@ export function GeneralSection({ top, fail }: Props) {
     let alive = true;
     const since = fastForwardChoices();
     const pullSince = pullModeChoices();
+    const autoSince = autoChoices.current;
     commands.settingsGet().then(
       (s) => {
         readFastForward(s.merge_fast_forward, since);
         readPullMode(s.pull_mode, pullSince);
+        if (alive && autoSince === autoChoices.current && typeof s.auto_resolve_conflicts === "boolean") setAutoResolve(s.auto_resolve_conflicts);
         // Not over what the person has started typing.
         if (alive) setLimit((typed) => typed ?? String(s.graph_commit_limit));
         if (alive && typeof s.auto_fetch_seconds === "number") {
@@ -111,6 +122,15 @@ export function GeneralSection({ top, fail }: Props) {
     );
   }
 
+
+  /** Saves `next`; the switch shows it once saved. A failure changes nothing and is reported. */
+  function chooseAutoResolve(next: boolean) {
+    const asked = ++autoChoices.current;
+    commands.settingsSetAutoResolveConflicts(next).then(
+      () => asked === autoChoices.current && setAutoResolve(next),
+      (e) => fail(toCoreError(e)),
+    );
+  }
   return (
     <>
       <Row label="Auto fetch" labelId={`${autoFetchId}-label`}>
@@ -210,6 +230,24 @@ export function GeneralSection({ top, fail }: Props) {
             </label>
           ))}
         </div>
+      </Row>
+      <Row label="Conflicts">
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={autoResolve ?? false}
+            disabled={autoResolve === null}
+            onChange={(e) => top && chooseAutoResolve(e.target.checked)}
+            aria-describedby={autoHelp}
+            className="accent-accent"
+          />
+          Resolve conflicts automatically
+        </label>
+        <p id={autoHelp} className={HELP}>
+          When a merge, rebase, cherry-pick, revert or pull you start here stops with conflicts, each file whose two sides
+          changed different functions, classes or keys is merged again and written. Nothing is accepted until you look at it
+          and press Accept.
+        </p>
       </Row>
     </>
   );
