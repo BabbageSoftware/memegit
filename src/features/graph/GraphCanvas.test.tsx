@@ -1689,6 +1689,28 @@ test("the menu by keyboard opens right of the branch column", async () => {
   expect(onMenu.mock.calls[0][1]).toBe(200 + 48);
 });
 
+test("the menu by keyboard never opens on another commit at the selected row's number, while the view has not yet followed a newer graph", async () => {
+  const onMenu = vi.fn();
+  render(<GraphCanvas repoId={3} selectedOid={row(2).oid} onSelect={() => {}} onMenu={onMenu} />);
+  await frame();
+  await frame();
+  await frame();
+  // The core replaces the graph; the view's read of its length is still on its way.
+  core = { generation: 1, rowAt: (i) => row(i + 500, "n"), indexOf: () => null };
+  commands.graphLen.mockReturnValue(new Promise(() => {}));
+  const scroller = screen.getByLabelText("Commit graph");
+  scroller.scrollTop = FAR * ROW_HEIGHT;
+  fireEvent.scroll(scroller);
+  await frame();
+  await frame();
+  scroller.scrollTop = 0;
+  fireEvent.scroll(scroller);
+  await frame();
+  await frame();
+  fireEvent.keyDown(scroller, { key: "ContextMenu" });
+  expect(onMenu).not.toHaveBeenCalledWith(expect.objectContaining({ oid: row(502).oid }), expect.anything(), expect.anything());
+});
+
 test("in a narrow graph author and date are not drawn, and nothing leaves its column", () => {
   for (const [width, refsWidth] of [
     [300, 160],

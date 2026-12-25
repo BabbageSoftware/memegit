@@ -1858,7 +1858,9 @@ class GraphView {
     }
     const index = this.selectedIndex;
     const row = index >= 0 ? this.cache.get(index) : undefined;
-    if (!row || !this.hooks.current.onMenu) return;
+    // The row at that number must be the selected commit: the cache may already hold a newer
+    // graph the view has not followed yet, where the number is another commit.
+    if (!row || row.oid !== this.selectedOid || !this.hooks.current.onMenu) return;
     this.scrollIntoView(index);
     const box = this.scroller.getBoundingClientRect();
     const y = box.top + (index + 1) * ROW_HEIGHT - this.scroller.scrollTop;
