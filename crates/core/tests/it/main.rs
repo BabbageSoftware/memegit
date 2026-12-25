@@ -15,6 +15,7 @@ mod common;
 mod active_remote;
 mod auto_resolve;
 mod auto_resolve_accept;
+mod auto_resolve_cancel;
 mod auto_resolve_git;
 mod auto_resolve_guards;
 mod auto_resolve_write;

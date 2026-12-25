@@ -1044,7 +1044,9 @@ export const tauriEvents = {
 /* Types */
 /**  A path whose accept failed, and why. */
 export type AcceptFailed = {
+	/**  The path whose accept failed. */
 	path: string,
+	/**  Why, in the app's words. */
 	message: string,
 };
 
@@ -1130,33 +1132,55 @@ export type AutoFile = AutoFile_Serialize | AutoFile_Deserialize;
 
 /**  What a run did with one conflicted file. */
 export type AutoFile_Deserialize = {
+	/**  The conflicted file's repository-relative path, as the index lists it (repository text). */
 	path: string,
+	/**  What the run did with it. */
 	outcome: AutoOutcome_Deserialize,
 };
 
 /**  What a run did with one conflicted file. */
 export type AutoFile_Serialize = {
+	/**  The conflicted file's repository-relative path, as the index lists it (repository text). */
 	path: string,
+	/**  What the run did with it. */
 	outcome: AutoOutcome_Serialize,
 };
 
+/**  What a run did with one conflicted file: written, left, not tried, or failed. */
 export type AutoOutcome = AutoOutcome_Serialize | AutoOutcome_Deserialize;
 
+/**  What a run did with one conflicted file: written, left, not tried, or failed. */
 export type AutoOutcome_Deserialize = 
 /**
  *  Written; still conflicted in the index until accepted. `check`: the parents where
  *  both sides changed members side by side (the person checks they fit together).
  */
 ({ Resolved: {
+	/**  What was kept, and from which side. */
 	kept: Kept_Deserialize[],
+	/**  The parents to check (see the variant's comment); empty when none. */
 	check: string[],
 } }) & { Failed?: never; Left?: never; NotTried?: never } | 
-/**  Tried and left exactly as Git wrote it. */
+/**
+ *  Not written: the run leaves the working file as it is, which is what Git wrote at the
+ *  stop unless it was changed since (`ChangedAfterConflict` is that change, found).
+ *  `reason` says why: the first rule that failed, or why the file was not merged, among
+ *  them its name, kind, size, text, attributes or working bytes, or a reason that leaves
+ *  every later file too (a conflicted `.gitattributes`, a Git older than 2.43, the run's
+ *  time limit).
+ */
 ({ Left: {
+	/**  The first rule that failed, or why the file was not merged (see the variant). */
 	reason: LeftReason,
 } }) & { Failed?: never; NotTried?: never; Resolved?: never } | 
-/**  Not tried. */
+/**
+ *  Not written, and left as it is: not tried at all (`NotBothChanged`, `NotAFile`,
+ *  `AlreadyResolved`, `OverLimit`, a cancel the run saw before or during the file's Git
+ *  commands), or merged and then not written (`Changed`, `ReadOnly`, a cancel seen just
+ *  before the write).
+ */
 ({ NotTried: {
+	/**  Why it was not tried, or not written once merged. */
 	why: NotTried,
 } }) & { Failed?: never; Left?: never; Resolved?: never } | 
 /**
@@ -1164,24 +1188,42 @@ export type AutoOutcome_Deserialize =
  *  says what, in the app's words.
  */
 ({ Failed: {
+	/**  What failed, in the app's words. */
 	message: string,
 } }) & { Left?: never; NotTried?: never; Resolved?: never };
 
+/**  What a run did with one conflicted file: written, left, not tried, or failed. */
 export type AutoOutcome_Serialize = 
 /**
  *  Written; still conflicted in the index until accepted. `check`: the parents where
  *  both sides changed members side by side (the person checks they fit together).
  */
 ({ Resolved: {
+	/**  What was kept, and from which side. */
 	kept: Kept_Serialize[],
+	/**  The parents to check (see the variant's comment); empty when none. */
 	check: string[],
 } }) & { Failed?: never; Left?: never; NotTried?: never } | 
-/**  Tried and left exactly as Git wrote it. */
+/**
+ *  Not written: the run leaves the working file as it is, which is what Git wrote at the
+ *  stop unless it was changed since (`ChangedAfterConflict` is that change, found).
+ *  `reason` says why: the first rule that failed, or why the file was not merged, among
+ *  them its name, kind, size, text, attributes or working bytes, or a reason that leaves
+ *  every later file too (a conflicted `.gitattributes`, a Git older than 2.43, the run's
+ *  time limit).
+ */
 ({ Left: {
+	/**  The first rule that failed, or why the file was not merged (see the variant). */
 	reason: LeftReason,
 } }) & { Failed?: never; NotTried?: never; Resolved?: never } | 
-/**  Not tried. */
+/**
+ *  Not written, and left as it is: not tried at all (`NotBothChanged`, `NotAFile`,
+ *  `AlreadyResolved`, `OverLimit`, a cancel the run saw before or during the file's Git
+ *  commands), or merged and then not written (`Changed`, `ReadOnly`, a cancel seen just
+ *  before the write).
+ */
 ({ NotTried: {
+	/**  Why it was not tried, or not written once merged. */
 	why: NotTried,
 } }) & { Failed?: never; Left?: never; Resolved?: never } | 
 /**
@@ -1189,6 +1231,7 @@ export type AutoOutcome_Serialize =
  *  says what, in the app's words.
  */
 ({ Failed: {
+	/**  What failed, in the app's words. */
 	message: string,
 } }) & { Left?: never; NotTried?: never; Resolved?: never };
 
@@ -1216,7 +1259,9 @@ export type AutoResolved = AutoResolved_Serialize | AutoResolved_Deserialize;
 
 /**  A file resolved automatically and not yet accepted. */
 export type AutoResolved_Deserialize = {
+	/**  The file's repository-relative path, as the index lists it. */
 	path: string,
+	/**  What the resolution kept, as the run reported it. */
 	kept: Kept_Deserialize[],
 	/**
 	 *  The parents to check (see [`AutoOutcome::Resolved`]); a file with any is not
@@ -1227,7 +1272,9 @@ export type AutoResolved_Deserialize = {
 
 /**  A file resolved automatically and not yet accepted. */
 export type AutoResolved_Serialize = {
+	/**  The file's repository-relative path, as the index lists it. */
 	path: string,
+	/**  What the resolution kept, as the run reported it. */
 	kept: Kept_Serialize[],
 	/**
 	 *  The parents to check (see [`AutoOutcome::Resolved`]); a file with any is not
@@ -3353,7 +3400,7 @@ export type NoPull =
  */
 "NotGithub";
 
-/**  Why a conflicted file was not tried. */
+/**  Why a conflicted file was not tried, or, once merged, not written. */
 export type NotTried = 
 /**  Not changed or added on both sides (deleted on one side, say). */
 "NotBothChanged" | 
@@ -3369,7 +3416,9 @@ export type NotTried =
 /**  The run's limit of [`MAX_FILES`] files was reached. */
 "OverLimit" | 
 /**  The working file is read-only. */
-"ReadOnly";
+"ReadOnly" | 
+/**  The run was cancelled before this file was resolved. */
+"Cancelled";
 
 /**  An operation that stopped part way and waits for the person to continue or abort it. */
 export type OpKind = 

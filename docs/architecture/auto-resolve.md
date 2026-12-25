@@ -60,16 +60,20 @@ the first resolve.
       empty;
    7. empties the library's parse cache, on every way out (the `ClearCache` drop guard);
    8. writes one line to the operation log:
-      `Resolved N of M conflicted files automatically; none is accepted yet.`
+      `Resolved N of M conflicted files automatically; none is accepted yet.`, or, when a file
+      is `NotTried::Cancelled`,
+      `Resolved N of M conflicted files automatically before the run was cancelled; none is
+      accepted yet.`
 7. **The answer.** `AutoResolveRun { files, resolved }`: one `AutoFile { path, outcome }` per
    path looked at. `AutoOutcome` is `Resolved { kept, check }`, `Left { reason: LeftReason }`,
    `NotTried { why: NotTried }`, or `Failed { message }` (the error's message: the app's
    sentence, or for a failed Git command one redacted line of Git's; see
-   [Cancelling](#cancelling) and
-   [security.md](security.md#what-reaches-the-screen-and-the-log)).
+   [security.md](security.md#what-reaches-the-screen-and-the-log)). A cancelled run answers
+   too ([Cancelling](#cancelling)).
 8. **The interface.** `takeRun` keeps the run per repository, with the stop and operation numbers
    it was made at (`drafts.ts`), maps each reason to its sentence (`LEFT`, `NOT_TRIED`), and
-   tells the failed files once in one notice. Then `readAutoResolved` reads the list.
+   tells the failed files once in one notice, or a cancelled run as cancelled. Then
+   `readAutoResolved` reads the list.
 
 ### One file (`try_file`)
 
@@ -90,13 +94,17 @@ In this order; the first that applies decides:
 | `git merge-file` exits 129 | `GitTooOld` | yes |
 | `pure::resolve_within` on the blocking pool | its `Verdict` | yes |
 | the result's byte order mark or final newline differ from the working file's (`same_frame`) | `LineEndings` | yes |
+| the turn's token fired, seen just before the write | `NotTried::Cancelled` | no |
 | the write (below) | `Resolved`, `NotTried::Changed`, `NotTried::ReadOnly`, `Failed` | yes |
 
 A Git command or an object read that fails makes the file `Failed`, with the app's sentence; the
-run goes on with the next file.
+run goes on with the next file. A Git command that fails as `Cancelled` makes it
+`NotTried::Cancelled` instead, uncounted, and ends the run (see [Cancelling](#cancelling)).
 
 Before `try_file`, `run` itself leaves a file:
 
+- `NotTried::Cancelled`, every file once the run was cancelled, ahead of every reason below
+  (see [Cancelling](#cancelling)).
 - `AttributesConflicted`, every file, while any conflicted path's last component is
   `.gitattributes` (computed from the whole conflicted list, before the paths asked for are
   kept): the attributes that decide how each file is converted and merged cannot be trusted
@@ -408,14 +416,30 @@ sending `even_if_changed: true`.
 `conflict_auto_resolve`, `conflict_auto_accept` and `conflict_auto_put_back` take an `opId`.
 
 - A cancel while the command waits for the write turn fails it as `Cancelled`.
-- A cancel does not end a run as cancelled. The token stays fired, so each Git command the run
-  then reaches returns `Cancelled` before it starts (`runner.rs`). `try_file` takes each such
-  error as that file's `Failed`, with the message `The Git command was cancelled.`, and the run
-  goes on with the next file. Files left before any Git command (by name, by `candidate`) keep
-  their own reasons. A file whose Git checks had finished before the cancel is still merged and
-  written: `write` runs no Git command. The run answers normally, and the interface's notice
-  says `Automatic resolution failed for …; it is left as Git wrote it.` (or `…; they are left
-  as Git wrote them.`).
+- A cancel during a run ends it as cancelled, found once like `GitTooOld` (a `cancelled` flag
+  in `run`). The run sees the turn's token (`WriteTurn::cancel`) in three places: at the top of
+  each loop turn, before any check of the next file; in a Git command of `try_file`, which
+  returns `ErrorKind::Cancelled` once the token has fired (`runner.rs`); and in `try_file` just
+  before `write`, after the merge. The file it is on then is `NotTried::Cancelled`, nothing is
+  written for it, and it does not count against the file limit; every file after it is
+  `NotTried::Cancelled` without being looked at. A file whose checks end with no Git command
+  (by name, by `candidate`) while the cancel comes keeps its own reason; the next file is
+  cancelled.
+- The run still answers `Ok(AutoResolveRun)`: the files resolved before the cancel were
+  written and recorded, and are reported. A run was cancelled exactly when a file is
+  `NotTried::Cancelled`; then the log line reads
+  `Resolved N of M conflicted files automatically before the run was cancelled; none is
+  accepted yet.` A cancel after the last file's write leaves no file cancelled, and the run is
+  answered and logged as one that finished.
+- The interface (`takeRun`) tells a cancelled run as `Automatic resolution was cancelled.`,
+  followed, when files were resolved, by the banner's count sentence (`resolvedCount`), never as
+  `Automatic resolution failed for …`; files that failed before the cancel are in that notice's
+  details (an error notice then, an information notice otherwise). Each cancelled file is listed
+  with `Cancelled before this file was resolved.` After a cancelled run, the banner offers
+  **Resolve automatically** again, also while files it resolved are listed (`AutoBanner`:
+  `(ranHere === null && n === 0) || ranHere?.cancelled`), and does not say that none could be
+  resolved. A new run answers those files `NotTried::AlreadyResolved` while they still hold what
+  was written, and tries the others.
 - During an accept, each later path's turn or `git update-index` is cancelled and lands in
   `failed`.
 
@@ -562,9 +586,6 @@ median under 150 ms.
   is what Git stages.
 - **`NotClean` has several causes** (a conflict, a warning, a line merge, a settling that drops a
   side); the interface says one sentence for all of them.
-- **A cancel does not end a run as cancelled.** Each file whose Git commands come after it is
-  `Failed` with `The Git command was cancelled.`, and a file whose Git checks had finished is
-  still written (see [Cancelling](#cancelling)).
 - **Licence texts** are in `vendor/` and listed in `THIRD-PARTY-NOTICES.md`, not shipped inside
   the app bundle.
 - **The soft time limit**: a file already in the library when 5 s pass runs to its end.
