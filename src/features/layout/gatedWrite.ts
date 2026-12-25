@@ -7,6 +7,8 @@
  *   write again (its label: a fast double click) is refused with no notice: it runs.
  * - Failed: the core's error is shown, unless `handled` takes it. A cancellation the
  *   person asked for is a result, not a failure: it is not shown.
+ * - A write that answers `Conflicts` (an operation the app ran stopped with conflicts)
+ *   tells `onConflictStop`'s listener: automatic resolution may follow.
  * - In every case the status is read again (unless `refresh` is false: the caller reads
  *   it itself, with what else it needs).
  *
@@ -17,7 +19,6 @@
  */
 import type { CoreError, RepoId } from "../../ipc/bindings";
 import { refreshStatus } from "../changes/statusStore";
-import { afterStop } from "../conflicts/autoState";
 import { notifyError } from "../oplog/Notice";
 import { runWrite, writeInFlight, type WriteHold, type WriteResult } from "./writeGate";
 
@@ -39,6 +40,13 @@ export function notifyBusy(repoId: RepoId, running: string | null = null): void 
   });
 }
 
+/** Told when a write answers `Conflicts` (`conflicts/autoState.ts` sets it when loaded). */
+let conflictStop: ((repoId: RepoId) => void) | null = null;
+
+export function onConflictStop(cb: (repoId: RepoId) => void): void {
+  conflictStop = cb;
+}
+
 export function gatedWrite<T>(repoId: RepoId, label: string, op: (opId: string) => Promise<T>, options: GatedOptions = {}): Promise<WriteResult<T> | null> {
   const running = writeInFlight(repoId);
   return runWrite(repoId, label, op, options.hold).then((r) => {
@@ -47,7 +55,7 @@ export function gatedWrite<T>(repoId: RepoId, label: string, op: (opId: string) 
       if (running !== label) notifyBusy(repoId, running);
     } else if (!r.ok && r.error.kind !== "Cancelled" && !options.handled?.(r.error)) notifyError(r.error);
     // An operation the app ran stopped with conflicts: automatic resolution may follow.
-    if (r?.ok && r.value === "Conflicts") afterStop(repoId);
+    if (r?.ok && r.value === "Conflicts") conflictStop?.(repoId);
     if (options.refresh !== false) refreshStatus(repoId);
     return r;
   });

@@ -7,12 +7,13 @@
  *   core last said (`conflict_auto_resolved`, read by the conflict view), so the
  *   conflict list can mark them and the conflict editor can show what was kept.
  * - `afterStop`: the one place an operation the app ran tells that it stopped with
- *   conflicts (`gatedWrite`, on a write that answered `Conflicts`). Never at launch, never
+ *   conflicts (`gatedWrite`, on a write that answered `Conflicts`, through `onConflictStop`). Never at launch, never
  *   when a repository opens in a conflicted state, never for an operation started outside
  *   the app: those only show the button `Resolve automatically`.
  */
 import { lazy, useSyncExternalStore } from "react";
 import type { AutoResolved_Serialize, RepoId } from "../../ipc/bindings";
+import { onConflictStop } from "../layout/gatedWrite";
 
 export type AutoFiles = readonly AutoResolved_Serialize[];
 
@@ -57,6 +58,11 @@ export function afterStop(repoId: RepoId): void {
     () => {},
   );
 }
+
+// Loaded with the first screen (the conflict banner, the working changes import it), so set
+// before any write can stop. Kept out of `gatedWrite.ts`'s chunk, which would otherwise carry
+// the loader of this module's lazy part.
+onConflictStop(afterStop);
 
 /** Tests only. */
 export function clearAutoResolved(): void {
