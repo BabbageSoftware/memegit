@@ -32,6 +32,18 @@ pub const ALLOW_LOCAL_HTTP: (&str, &str) = ("GIT_ALLOW_PROTOCOL", "file:http");
 /// that connects nowhere: `ssh` too.
 pub const ALLOW_STAND_IN_SSH: (&str, &str) = ("GIT_ALLOW_PROTOCOL", "file:ssh");
 
+/// The name the test harness lists test `name` under when it is defined in the module
+/// whose path is `module` (pass `module_path!()`): the module path without the program's
+/// own name, then `name`. For running one test in a child of this program with `--exact`:
+/// in `tests/it` a test in `flow_ops.rs` is `flow_ops::name`, in a program of its own
+/// it is `name`.
+pub fn test_name(module: &str, name: &str) -> String {
+    match module.split_once("::") {
+        Some((_, inner)) => format!("{inner}::{name}"),
+        None => name.to_string(),
+    }
+}
+
 /// `(key, value)` as owned strings, for an environment list.
 pub fn pair((key, value): (&str, &str)) -> (String, String) {
     (key.to_string(), value.to_string())

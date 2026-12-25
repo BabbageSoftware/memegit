@@ -1,0 +1,466 @@
+use crate::common::TestRepo;
+use memegit_core::oplog::OpLog;
+use memegit_core::{ErrorKind, HeadState};
+
+/// A repository with one commit on `main` and a file `a.txt`.
+fn base() -> (TestRepo, String) {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"one\n");
+    let first = repo.commit("first");
+    (repo, first)
+}
+
+fn head(repo: &TestRepo) -> HeadState {
+    repo.repo().head().unwrap()
+}
+
+fn branch_exists(repo: &TestRepo, name: &str) -> bool {
+    repo.try_git(&[
+        "show-ref",
+        "--verify",
+        "--quiet",
+        &format!("refs/heads/{name}"),
+    ])
+}
+
+/// Commands in the log other than the name checks.
+fn commands_run(oplog: &OpLog) -> Vec<String> {
+    oplog
+        .list()
+        .into_iter()
+        .map(|e| e.command)
+        .filter(|c| !c.starts_with("git check-ref-format"))
+        .collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn branch_create_makes_a_branch_at_start_and_stays() {
+    let (repo, first) = base();
+    repo.write("a.txt", b"two\n");
+    repo.commit("second");
+    let (writer, _) = repo.writer();
+    writer.branch_create("topic", &first, false).await.unwrap();
+    assert_eq!(repo.git(&["rev-parse", "refs/heads/topic"]), first);
+    assert_eq!(head(&repo), HeadState::Branch("main".into()));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn branch_create_with_checkout_switches_to_it() {
+    let (repo, first) = base();
+    let (writer, _) = repo.writer();
+    writer.branch_create("feat/x", "main", true).await.unwrap();
+    assert_eq!(head(&repo), HeadState::Branch("feat/x".into()));
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), first);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn branch_create_from_an_unknown_start_fails_before_git_runs() {
+    let (repo, _) = base();
+    let (writer, oplog) = repo.writer();
+    for start in ["nope", "main~1", "-x", "--orphan", ""] {
+        let err = writer
+            .branch_create("topic", start, true)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::GitFailed, "{start:?}");
+    }
+    assert!(!branch_exists(&repo, "topic"));
+    assert_eq!(commands_run(&oplog), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn branch_switch_moves_head_to_a_local_branch() {
+    let (repo, first) = base();
+    repo.git(&["branch", "topic"]);
+    repo.write("a.txt", b"two\n");
+    repo.commit("second");
+    let (writer, _) = repo.writer();
+    writer.branch_switch("topic").await.unwrap();
+    assert_eq!(head(&repo), HeadState::Branch("topic".into()));
+    assert_eq!(std::fs::read(repo.path().join("a.txt")).unwrap(), b"one\n");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), first);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn branch_switch_to_a_missing_branch_creates_nothing() {
+    let (repo, _) = base();
+    let (writer, _) = repo.writer();
+    let before = repo.git(&["for-each-ref"]);
+    let err = writer.branch_switch("missing").await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    assert!(err.message.contains("missing"), "{}", err.message);
+    assert_eq!(repo.git(&["for-each-ref"]), before);
+    assert_eq!(head(&repo), HeadState::Branch("main".into()));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn switch_with_conflicting_local_changes_fails_and_changes_nothing() {
+    let (repo, _) = base();
+    repo.git(&["switch", "-q", "-c", "topic"]);
+    repo.write("a.txt", b"topic\n");
+    repo.commit("topic change");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("a.txt", b"local edit\n");
+    repo.write("new.txt", b"untracked\n");
+    let status_before = repo.git(&["status", "--porcelain=v1"]);
+    let (writer, _) = repo.writer();
+
+    let err = writer.branch_switch("topic").await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    assert!(
+        err.detail.as_deref().unwrap_or("").contains("a.txt"),
+        "{err:?}"
+    );
+    assert_eq!(head(&repo), HeadState::Branch("main".into()));
+    assert_eq!(
+        std::fs::read(repo.path().join("a.txt")).unwrap(),
+        b"local edit\n"
+    );
+    assert_eq!(repo.git(&["status", "--porcelain=v1"]), status_before);
+
+    // The queue is still usable after the failure.
+    writer.branch_create("other", "main", false).await.unwrap();
+    assert!(branch_exists(&repo, "other"));
+}
+
+/// A repository `origin` with branch `x`, and a clone-like copy that has fetched it.
+fn with_remote() -> (TestRepo, TestRepo, String) {
+    let upstream = TestRepo::new();
+    upstream.write("a.txt", b"one\n");
+    upstream.commit("first");
+    upstream.git(&["switch", "-q", "-c", "x"]);
+    upstream.write("x.txt", b"x\n");
+    let x = upstream.commit("on x");
+    let local = TestRepo::new();
+    local.git(&["remote", "add", "origin", upstream.path().to_str().unwrap()]);
+    local.git(&["fetch", "-q", "origin"]);
+    local.git(&["switch", "-q", "-c", "main", "--no-track", "origin/main"]);
+    (upstream, local, x)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn switching_to_a_remote_branch_creates_a_tracking_branch() {
+    let (_upstream, repo, x) = with_remote();
+    let (writer, _) = repo.writer();
+    writer.branch_switch("origin/x").await.unwrap();
+    assert_eq!(head(&repo), HeadState::Branch("x".into()));
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), x);
+    assert_eq!(repo.git(&["config", "branch.x.remote"]), "origin");
+    assert_eq!(repo.git(&["config", "branch.x.merge"]), "refs/heads/x");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn switching_to_a_remote_branch_uses_an_existing_local_branch_as_it_is() {
+    let (_upstream, repo, x) = with_remote();
+    let main = repo.git(&["rev-parse", "main"]);
+    repo.git(&["branch", "--no-track", "x", "main"]);
+    let (writer, _) = repo.writer();
+    writer.branch_switch("origin/x").await.unwrap();
+    assert_eq!(head(&repo), HeadState::Branch("x".into()));
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), main);
+    assert_ne!(main, x);
+    assert!(!repo.try_git(&["config", "branch.x.remote"]));
+}
+
+/// A local branch literally named `origin/x` is not the remote branch `origin/x`: a switch
+/// to the remote branch takes local `x` (made, tracking it), and a switch to the local
+/// branch of that name still takes that branch.
+#[tokio::test(flavor = "current_thread")]
+async fn a_local_branch_named_like_a_remote_branch_is_not_taken_for_it() {
+    let (_upstream, repo, x) = with_remote();
+    let main = repo.git(&["rev-parse", "main"]);
+    repo.git(&["branch", "--no-track", "origin/x", "main"]);
+    let (writer, _) = repo.writer();
+    writer.remote_branch_switch("origin/x").await.unwrap();
+    assert_eq!(head(&repo), HeadState::Branch("x".into()));
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), x);
+    assert_eq!(repo.git(&["config", "branch.x.merge"]), "refs/heads/x");
+    // Local `x` exists now: taken as it is.
+    writer.branch_switch("main").await.unwrap();
+    writer.remote_branch_switch("origin/x").await.unwrap();
+    assert_eq!(head(&repo), HeadState::Branch("x".into()));
+
+    writer.branch_switch("origin/x").await.unwrap();
+    assert_eq!(head(&repo), HeadState::Branch("origin/x".into()));
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), main);
+
+    // Not a remote branch: refused, even with a local branch of that name.
+    repo.git(&["branch", "--no-track", "origin/y", "main"]);
+    let err = writer.remote_branch_switch("origin/y").await.unwrap_err();
+    assert_eq!(
+        err.message,
+        r#"There is no remote branch named "origin/y"."#
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn checkout_detached_detaches_head_at_the_commit() {
+    let (repo, first) = base();
+    repo.write("a.txt", b"two\n");
+    repo.commit("second");
+    let (writer, _) = repo.writer();
+    writer.checkout_detached(&first).await.unwrap();
+    assert_eq!(head(&repo), HeadState::Detached(first.clone()));
+
+    for bad in [&first[..7], "main", "HEAD", "-q"] {
+        let err = writer.checkout_detached(bad).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Internal, "{bad:?}");
+    }
+    let missing = "0123456789012345678901234567890123456789";
+    let err = writer.checkout_detached(missing).await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    assert_eq!(head(&repo), HeadState::Detached(first));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn branch_rename_renames_a_branch_and_refuses_an_existing_name() {
+    let (repo, first) = base();
+    repo.git(&["branch", "old"]);
+    repo.git(&["branch", "taken"]);
+    let (writer, _) = repo.writer();
+    writer.branch_rename("old", "new").await.unwrap();
+    assert!(!branch_exists(&repo, "old"));
+    assert_eq!(repo.git(&["rev-parse", "refs/heads/new"]), first);
+
+    let err = writer.branch_rename("new", "taken").await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    assert!(branch_exists(&repo, "new"));
+
+    // Renaming the checked-out branch moves HEAD with it.
+    writer.branch_rename("main", "trunk").await.unwrap();
+    assert_eq!(head(&repo), HeadState::Branch("trunk".into()));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn branch_delete_deletes_a_merged_branch() {
+    let (repo, _) = base();
+    repo.git(&["branch", "done"]);
+    let (writer, _) = repo.writer();
+    writer.branch_delete("done", false).await.unwrap();
+    assert!(!branch_exists(&repo, "done"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn delete_unmerged_without_force_is_not_merged() {
+    let (repo, _) = base();
+    repo.git(&["switch", "-q", "-c", "wip"]);
+    repo.write("b.txt", b"b\n");
+    repo.commit("unmerged work");
+    repo.git(&["switch", "-q", "main"]);
+    let (writer, _) = repo.writer();
+
+    let err = writer.branch_delete("wip", false).await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotMerged);
+    assert!(err.message.contains("wip"), "{}", err.message);
+    assert!(branch_exists(&repo, "wip"));
+
+    writer.branch_delete("wip", true).await.unwrap();
+    assert!(!branch_exists(&repo, "wip"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn deleting_the_checked_out_branch_is_refused() {
+    let (repo, _) = base();
+    let (writer, _) = repo.writer();
+    for force in [false, true] {
+        let err = writer.branch_delete("main", force).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::GitFailed);
+        assert!(err.message.contains("checked out"), "{}", err.message);
+    }
+    assert!(branch_exists(&repo, "main"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn invalid_branch_name_is_refused_before_git_runs() {
+    let (repo, _) = base();
+    repo.git(&["branch", "ok"]);
+    let (writer, oplog) = repo.writer();
+    let refs_before = repo.git(&["for-each-ref"]);
+    for name in [
+        "a..b",
+        "-x",
+        "a b",
+        "",
+        "HEAD",
+        "refs/heads/y",
+        "@{-1}",
+        "x.lock",
+    ] {
+        let err = writer.branch_create(name, "main", true).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::GitFailed, "{name:?}");
+        assert!(
+            err.message.contains("not a valid branch name"),
+            "{name:?}: {}",
+            err.message
+        );
+        assert!(writer.branch_rename("ok", name).await.is_err(), "{name:?}");
+    }
+    for name in ["a..b", "-x", "a b"] {
+        assert!(writer.branch_switch(name).await.is_err(), "{name:?}");
+        assert!(writer.branch_delete(name, true).await.is_err(), "{name:?}");
+    }
+    assert_eq!(commands_run(&oplog), Vec::<String>::new());
+    assert_eq!(repo.git(&["for-each-ref"]), refs_before);
+    assert_eq!(head(&repo), HeadState::Branch("main".into()));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn branch_named_like_an_option_is_never_parsed_as_one() {
+    let (repo, first) = base();
+    // Git refuses to make these with `git branch`, but a ref can be written directly.
+    repo.git(&["update-ref", "refs/heads/--force", "HEAD"]);
+    repo.git(&["update-ref", "refs/heads/-D", "HEAD"]);
+    repo.git(&["branch", "keep"]);
+    repo.write("a.txt", b"local edit\n");
+    let refs_before = repo.git(&["for-each-ref"]);
+    let (writer, oplog) = repo.writer();
+
+    assert!(writer.branch_switch("--force").await.is_err());
+    assert!(writer.branch_delete("-D", false).await.is_err());
+    assert!(writer.branch_rename("-D", "keep2").await.is_err());
+    assert!(writer.branch_rename("keep", "--force").await.is_err());
+    assert!(writer.branch_create("x", "--force", true).await.is_err());
+    assert!(writer.branch_create("x", "-D", false).await.is_err());
+
+    assert_eq!(commands_run(&oplog), Vec::<String>::new());
+    assert_eq!(repo.git(&["for-each-ref"]), refs_before);
+    assert_eq!(head(&repo), HeadState::Branch("main".into()));
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), first);
+    assert_eq!(
+        std::fs::read(repo.path().join("a.txt")).unwrap(),
+        b"local edit\n"
+    );
+
+    // A branch named like a file is still a branch.
+    repo.git(&["branch", "a.txt"]);
+    writer.branch_switch("a.txt").await.unwrap();
+    assert_eq!(head(&repo), HeadState::Branch("a.txt".into()));
+    assert_eq!(
+        std::fs::read(repo.path().join("a.txt")).unwrap(),
+        b"local edit\n"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn operations_on_detached_head_work() {
+    let (repo, first) = base();
+    repo.git(&["switch", "-q", "-c", "feature"]);
+    repo.write("f.txt", b"f\n");
+    let feature = repo.commit("feature work");
+    repo.git(&["switch", "-q", "--detach", &first]);
+    let (writer, _) = repo.writer();
+
+    // Merge into a detached HEAD: fast-forwards and stays detached.
+    let outcome = writer
+        .merge("feature", memegit_core::write::FastForward::WhenPossible)
+        .await
+        .unwrap();
+    assert_eq!(outcome, memegit_core::write::OpOutcome::Done);
+    assert_eq!(head(&repo), HeadState::Detached(feature.clone()));
+
+    // Create a branch from the detached HEAD and switch to it.
+    writer.branch_create("rescued", "HEAD", true).await.unwrap();
+    assert_eq!(head(&repo), HeadState::Branch("rescued".into()));
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), feature);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn post_checkout_hook_runs_on_switch_and_its_failure_reaches_the_detail() {
+    let (repo, _) = base();
+    repo.git(&["branch", "topic"]);
+    repo.hook(
+        "post-checkout",
+        "#!/bin/sh\necho ran > .git/post-checkout-ran\necho hook says no >&2\nexit 1\n",
+    );
+    let (writer, _) = repo.writer();
+    let err = writer.branch_switch("topic").await.unwrap_err();
+    assert!(repo.path().join(".git/post-checkout-ran").exists());
+    assert!(
+        err.detail.as_deref().unwrap_or("").contains("hook says no"),
+        "{err:?}"
+    );
+    // As from the command line: the switch happened, the hook's failure is reported.
+    assert_eq!(head(&repo), HeadState::Branch("topic".into()));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn switching_to_a_remote_branch_with_slashes_keeps_the_whole_branch_name() {
+    let (upstream, repo, _) = with_remote();
+    upstream.git(&["switch", "-q", "-c", "feature/x"]);
+    upstream.write("fx.txt", b"fx\n");
+    let fx = upstream.commit("feature x");
+    repo.git(&["fetch", "-q", "origin"]);
+    let (writer, _) = repo.writer();
+    writer.branch_switch("origin/feature/x").await.unwrap();
+    assert_eq!(head(&repo), HeadState::Branch("feature/x".into()));
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), fx);
+    assert_eq!(repo.git(&["config", "branch.feature/x.remote"]), "origin");
+    assert_eq!(
+        repo.git(&["config", "branch.feature/x.merge"]),
+        "refs/heads/feature/x"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_branch_on_two_remotes_is_never_guessed() {
+    let (upstream, repo, _) = with_remote();
+    repo.git(&["remote", "add", "fork", upstream.path().to_str().unwrap()]);
+    repo.git(&["fetch", "-q", "fork"]);
+    let refs_before = repo.git(&["for-each-ref"]);
+    let (writer, _) = repo.writer();
+
+    // The bare name matches origin/x and fork/x: refused, nothing created.
+    let err = writer.branch_switch("x").await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    assert!(err.message.contains("no branch named"), "{}", err.message);
+    assert_eq!(repo.git(&["for-each-ref"]), refs_before);
+    assert_eq!(head(&repo), HeadState::Branch("main".into()));
+
+    // Naming the remote is not a guess.
+    writer.branch_switch("fork/x").await.unwrap();
+    assert_eq!(head(&repo), HeadState::Branch("x".into()));
+    assert_eq!(repo.git(&["config", "branch.x.remote"]), "fork");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn branch_methods_in_a_repository_without_commits_follow_git() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"new\n");
+    let (writer, _) = repo.writer();
+    let missing = "1".repeat(40);
+    for err in [
+        writer.branch_create("x", "main", false).await.unwrap_err(),
+        writer.branch_create("x", "HEAD", true).await.unwrap_err(),
+        writer.branch_switch("main").await.unwrap_err(),
+        writer.checkout_detached(&missing).await.unwrap_err(),
+        writer.branch_delete("main", true).await.unwrap_err(),
+    ] {
+        assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    }
+    assert_eq!(repo.git(&["for-each-ref"]), "");
+
+    // As in Git, the unborn current branch can be renamed.
+    writer.branch_rename("main", "trunk").await.unwrap();
+    assert_eq!(head(&repo), HeadState::Unborn("trunk".into()));
+    assert!(repo.path().join("a.txt").exists());
+}
+
+/// B182: a branch whose reference cannot be read is a read failure, never "There is no
+/// branch named …".
+#[tokio::test(flavor = "current_thread")]
+async fn a_branch_that_cannot_be_read_is_said_as_a_read_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let (repo, _) = base();
+    repo.git(&["branch", "side"]);
+    let file = repo.path().join(".git/refs/heads/side");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let (writer, _) = repo.clean_writer();
+    let err = writer.branch_switch("side").await.unwrap_err();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!err.message.contains("There is no branch"), "{err:?}");
+    assert_eq!(
+        err.message,
+        "The branch \"side\" could not be read, so nothing was done. Try again."
+    );
+    assert_eq!(head(&repo), HeadState::Branch("main".into()));
+}
