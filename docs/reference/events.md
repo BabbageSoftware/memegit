@@ -16,7 +16,7 @@ the window is gone". The interface listens to none of Tauri's built-in window ev
 
 | Event | Wire name | Scope | Paced |
 | --- | --- | --- | --- |
-| `RepoChanged` | `repo-changed` | one repository | the watcher groups a burst; writes send at once |
+| `RepoChanged` | `repo-changed` | one repository | the watcher groups a burst; commands send at once |
 | `RepoGone` | `repo-gone` | one repository | no |
 | `GraphProgress` | `graph-progress` | one repository's graph | at most one per 100 ms per graph |
 | `StepsChanged` | `steps-changed` | one repository | no |
@@ -26,9 +26,9 @@ the window is gone". The interface listens to none of Tauri's built-in window ev
 | `PrCreateSending` | `pr-create-sending` | one create (`id`, `op_id`) | once per create |
 | `PromptRequested` | `prompt-requested` | app-wide | one prompt shown at a time |
 | `PromptWithdrawn` | `prompt-withdrawn` | app-wide | no |
-| `GithubSignInBlocked` | `github-sign-in-blocked` | one repository | once per repository per run |
-| `GithubSignInNeeded` | `github-sign-in-needed` | one repository, or clones | once per repository per run; once for clones |
-| `GithubSignInPushBlocked` | `github-sign-in-push-blocked` | one repository | once per repository per run |
+| `GithubSignInBlocked` | `github-sign-in-blocked` | one repository | once per working folder per run |
+| `GithubSignInNeeded` | `github-sign-in-needed` | one repository, or clones | once per working folder per run; once for clones |
+| `GithubSignInPushBlocked` | `github-sign-in-push-blocked` | one repository | once per working folder per run |
 | `FetchStatusChanged` | `fetch-status-changed` | one repository | only when the status changed |
 | `AutoFetchFailed` | `auto-fetch-failed` | one repository | once per failure streak |
 | `MergeNotRecorded` | `merge-not-recorded` | one repository | once per merge record |
@@ -44,13 +44,22 @@ return a function that stops listening, safe to call before the listener is in p
 - **Payload:** `RepoChanged { id: RepoId, scopes: Vec<ChangeScope> }`. `ChangeScope` is
   `Worktree` (files in the working tree), `Index` (the staging area) or `Refs` (branches,
   tags, HEAD, operations in progress) (`crates/core/src/watch.rs`).
-- **Cause:** `events::repo_changed`, the one place a change is handled. Two layers call it:
+- **Cause:** `events::repo_changed`, the one place a change is handled. Three kinds of caller:
   - the repository's file watcher (core, `watch::watch_with_gone`), after `QUIET` = 100 ms
     without file events, at most `MAX_WAIT` = 500 ms into a continuous storm
     ([../architecture/watcher.md](../architecture/watcher.md));
-  - the write commands (command layer), as soon as they return, on success and on failure,
-    with the scopes they may have changed; the background fetch calls it with `Refs` when a
-    fetch changed something (`AppHost::changed`, `auto_fetch.rs`).
+  - the write commands (command layer), as soon as they return, with the scopes they may
+    have changed. Most send on success and on failure. `github_create` sends only when a
+    repository came back, and `github_fork` only when it added the remote
+    (`commands/github_repos.rs`);
+  - the priority-list commands, with `Refs`, for the open tabs whose list changed:
+    `priority_branches_set` (every tab of the repository), `follow_rename` after a branch
+    rename (every tab of the repository but the one the rename reports itself) and
+    `flow_setup` (`commands/priority.rs`, `commands/flow.rs`).
+
+  The background fetch calls it with `Refs` when a fetch changed something, and only when no
+  file watcher runs for the tab; otherwise the watcher reports the same change
+  (`AppHost::changed`, `report_fetch_change`, `auto_fetch.rs`).
 - **Before it is sent:** `AppState::repo_changed` runs first; a `Refs` scope starts a new graph
   for the tab, or queues one behind a replacement still walking.
 - **Listeners:**
@@ -69,9 +78,15 @@ return a function that stops listening, safe to call before the listener is in p
 ### `RepoGone`
 
 - **Payload:** `RepoGone { id: RepoId }`.
-- **Cause:** the watcher found the repository's folder missing (`events::repo_gone`, which
-  first calls `AppState::mark_gone`), or `session_restore` found a saved tab gone
-  (`commands/repo.rs`). From then on the tab's commands fail.
+- **Cause:** one of two:
+  - the watcher found the repository's folder missing (`events::repo_gone`, which first
+    calls `AppState::mark_gone`);
+  - a `session_restore` call (any call, not only the first) checked an open tab not already
+    gone, could not read its HEAD, and the folder no longer opens as a repository
+    (`AppState::restore_telling`, `commands/repo.rs`).
+
+  A saved tab that cannot be reached at launch becomes an unreachable tab with a notice; no
+  `RepoGone` is sent for it. From the event on, the tab's commands fail.
 - **Listeners:**
 
   | Where | What it does |
@@ -141,7 +156,9 @@ return a function that stops listening, safe to call before the listener is in p
 
 - **Payload:** `OpProgress { op_id: String, phase: String, percent: Option<u8> }`.
 - **Cause:** a clone, fetch, pull or push reports progress (core, `write/progress.rs`),
-  relayed by `events::op_progress`. A pull request create's push reports through it too.
+  relayed by `events::op_progress`. These report through it too: a pull request create's
+  push, a pull request checkout's fetch (`pull_panel.rs`), a tag push (`push_tag`,
+  `flow.rs`) and the push of a new GitHub repository (`github_repos.rs`).
 - **Pacing:** `Throttle::trailing` (`remote_ops.rs`, `pull_ops.rs`): at most one update per
   `Throttle::INTERVAL` = 100 ms; the newest held back is delivered after a quiet interval
   and by `flush` at the end, so the last update is not lost.
@@ -166,7 +183,8 @@ return a function that stops listening, safe to call before the listener is in p
 - **Cause:** a pull request create ended its push (or had none) and is about to make its
   first request to GitHub (`pr_create`, `commands/pulls.rs`).
 - **Listener:** `pulls/create.ts` (`onPrCreateSending`, matching both `id` and `op_id`)
-  switches the dialog's phase to creating; the dialog reads `Creating…`.
+  switches the dialog's phase to creating; the dialog reads `Creating…`. The dialog also
+  switches when the call ends without the event.
 - **Carries:** the two ids. "Nothing else of the create is told."
 
 ## Credential prompts
@@ -192,8 +210,14 @@ return a function that stops listening, safe to call before the listener is in p
 ### `PromptWithdrawn`
 
 - **Payload:** `PromptWithdrawn { prompt_id }`.
-- **Cause:** the prompt is no longer wanted: its Git command ended, it timed out, its run's
-  token was revoked, or the hub shut down (core, `prompt/hub.rs`).
+- **Cause:** the prompt is no longer wanted (core, `prompt/hub.rs`):
+  - its Git command ended, which revokes the run's token;
+  - it was shown and timed out;
+  - the person refused an earlier prompt of the same run, or let it time out: the run's other
+    queued prompts are withdrawn with it (`withdraw_queued`);
+  - the hub shut down.
+
+  A prompt not shown yet can be withdrawn too.
 - **Listener:** `remotes/prompts.tsx` closes it without answering.
 - **Carries:** the id only.
 
@@ -202,8 +226,8 @@ return a function that stops listening, safe to call before the listener is in p
 The three come from the prompt hub (`PromptEvent::SignIn`), relayed in `lib.rs` setup. The
 runner raises one before a foreground fetch, pull, push or clone starts, when the plan
 `net_plan` made for the run carries a notice; the run then goes on as before, without the
-sign-in. The hub sends each kind at most once per repository per app run, and once for
-clones. Why each condition exists is on
+sign-in. The hub sends each kind at most once per working folder per app run (each worktree of
+a repository counts once), and once for clones. Why each condition exists is on
 [../architecture/github.md](../architecture/github.md#when-the-token-answers-git).
 
 All three have the payload `{ id: Option<RepoId>, op_id: Option<String> }` and carry
@@ -231,8 +255,9 @@ All three have the payload `{ id: Option<RepoId>, op_id: Option<String> }` and c
 - **Listener:** `remotes/autoFetch.ts` (started once, in `main.tsx`) stores the status (the
   status bar shows `Auto fetch failing` from it) and tells its fetched listeners.
   `pulls/store.ts` and `pulls/listStore.ts` subscribe there and read a repository's pull
-  requests again after a background fetch, not after a run of the person's.
-- **Carries:** a flag, a time and a log line number.
+  requests again when `by_hand` is false (a background fetch), not after a run of the
+  person's.
+- **Carries:** the id, `by_hand`, a flag, a time and a log line number.
 
 ### `AutoFetchFailed`
 
@@ -242,8 +267,12 @@ All three have the payload `{ id: Option<RepoId>, op_id: Option<String> }` and c
 - **Listener:** `remotes/autoFetch.ts` (`notifyAutoFetchFailed`) raises one error
   notification, kept out of the status bar, linked to the log line; a `SignInFailed` failure
   offers `Connect…`.
-- **Carries:** `message` `Auto fetch failed for <name>`, the repository's name; `detail`,
-  Git's standard error, redacted by the runner (`GitRunner::failure`); `log_entry`.
+- **Carries:** `message` `Auto fetch failed for <name>`, the repository's name; `detail`;
+  `log_entry`. `detail` is one of (`write/background_fetch.rs`):
+  - usually Git's standard error, redacted by the runner (`GitRunner::failure`);
+  - for a fetch stopped at its time limit, Git's last 20 lines, redacted; for a sign-in run
+    stopped there, none;
+  - when the references could not be read, the I/O error's text.
 
 ## Pull requests
 

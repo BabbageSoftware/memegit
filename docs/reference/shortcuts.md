@@ -1,6 +1,6 @@
 # Keyboard shortcuts
 
-Every key memegit handles, by where it works. Keys are written as macOS shows them: ⌘ Command,
+The keys memegit handles, by where they work. Keys are written as macOS shows them: ⌘ Command,
 ⇧ Shift, ⌥ Option, ⌃ Control, ↩ Return, ⎋ Esc, ⇥ Tab, ⌫ Delete (the key above Return),
 ⌦ Forward Delete (fn-⌫ on a laptop keyboard). Home, End, Page Up and Page Down are fn-←,
 fn-→, fn-↑ and fn-↓ on a laptop keyboard.
@@ -9,18 +9,19 @@ Three rules decide who gets a key:
 
 - **An open layer takes keys first.** A dialog, confirmation, prompt or the palette is a layer
   (`layout/layers.ts`). While one is open, a key aimed at something under it goes nowhere,
-  ⎋ closes the top layer, and ⇥ and ⇧⇥ move between its controls and wrap around inside it.
+  ⎋ is the top layer's, and ⇥ and ⇧⇥ move between its controls and wrap around inside it.
+  ⎋ closes most layers; the ones that differ are under [Dialogs](#dialogs).
   A key that belongs to an input method's composition (Japanese, Chinese, …) is the input
   method's: ⎋ then cancels the composition, not the dialog.
-- **Text being edited keeps its keys.** In a text field, the commit message, the conflict
-  editor and the terminal, ⌘Z is the field's own.
-- **The terminal keeps every key without ⌘** (below).
+- **Text being edited keeps its keys.** In a text field, the commit message and the conflict
+  editor, ⌘Z is the field's own. In the terminal ⌘Z does nothing.
+- **The terminal gets every key without ⌘** (below).
 
 ## Anywhere in the window
 
 | Keys | What it does | When it does nothing |
 | --- | --- | --- |
-| ⌘K | Opens the command palette. | while a dialog, confirmation or prompt is open; on a held key's repeats; during an input method's composition |
+| ⌘K | Opens the command palette. | while a dialog, confirmation or prompt is open; on a held key's repeats; during an input method's composition; with ⌃ or ⌥ held |
 | ⌘Z | Opens the undo dialog for the newest step of the active repository ([../user/undo.md](../user/undo.md)). | in a text field, the commit message, a diff or the conflict editor, the terminal or a menu; while any layer is open; on repeats; during composition; with no repository open; with ⇧, ⌃ or ⌥ held |
 
 ⇧⌘Z redoes nothing in memegit (`undo/shortcut.ts`).
@@ -36,15 +37,19 @@ The app defines no menu of its own; the window has Tauri's default macOS menu
 | memegit | Hide Others | ⌥⌘H |
 | memegit | Quit memegit | ⌘Q |
 | File | Close Window | ⌘W |
+| Window | Close Window | ⌘W |
 | Edit | Undo | ⌘Z |
 | Edit | Redo | ⇧⌘Z |
 | Edit | Cut, Copy, Paste, Select All | ⌘X, ⌘C, ⌘V, ⌘A |
 | View | Toggle Full Screen | ⌃⌘F |
 | Window | Minimize | ⌘M |
 
-The Window menu's Zoom, the About item and Services have no keys.
+The Window menu's Zoom, the About item and Services have no keys. The Help menu is empty.
 
-The Edit menu's Undo and Redo are the system's text undo, not memegit's step undo.
+The Edit menu's Undo and Redo are the system's text undo, not memegit's step undo. Both the
+Edit menu and memegit's step undo use ⌘Z. Which of the two receives ⌘Z first when no text
+field has the focus is decided by macOS and the web view, not by memegit's code, and has not
+been confirmed. If the menu takes it, ⌘Z outside a text field may not open the undo dialog.
 
 ## Tabs
 
@@ -54,6 +59,7 @@ With focus on a tab in the tab bar (`tabs/TabBar.tsx`):
 | --- | --- |
 | ← → | Moves to the tab on that side, coming round past either end, and shows it. |
 | Home, End | Moves to the first or the last tab and shows it. |
+| ↩, Space | Shows the focused tab (the tab is a button). |
 | ⌦ | Closes the focused tab. The handler listens for the key named `Delete`, which macOS gives to Forward Delete; ⌫ does not close a tab. |
 
 The tab bar's **⌘K** button opens the palette, as ⌘K does.
@@ -88,8 +94,11 @@ In an open menu (`menu/Menu.tsx`):
 Where the context-menu key or ⇧F10 opens a menu:
 
 - on the selected commit in the graph (the run's menu when a run is selected);
-- on a line of the left panel that has a menu (a branch, a tag, a remote, a stash, a
-  worktree, a pull request), and on a section heading that has one.
+- on a branch, tag, stash or pull request line of the left panel, and on a section heading
+  that has a menu.
+
+A remote's own line and a worktree's line cannot take the focus; their menu opens from the
+keyboard only through their **⋯** menu button.
 
 ## The left panel
 
@@ -149,13 +158,25 @@ F7 does nothing with ⌘, ⌃ or ⌥ held.
 
 ## Dialogs
 
-Besides ⎋ and ⇥ in every layer:
+⎋ closes a dialog, except here:
+
+| Dialog | What ⎋ does |
+| --- | --- |
+| Fork on GitHub; both steps of New repository | While the request runs: cancels it. Otherwise closes. |
+| Create pull request; Merge pull request | While the request runs: nothing. Otherwise closes. |
+| Interactive rebase | While the rebase runs: nothing. With messages typed: asks `Discard the messages you typed?`. Otherwise closes. |
+| the command palette, in its second list | Goes back to the first list. |
+| the prompt dialog | Refuses the prompt. |
+| a confirmation | Answers as its cancel button does. |
+
+Other keys in dialogs (⇥ and ⇧⇥ move inside every layer):
 
 | Keys | Dialog | What it does |
 | --- | --- | --- |
 | ↩ | Undo | On **Drop step**: drops the step. On **Cancel**, or with no step to undo: closes. Elsewhere: undoes. A held ↩'s repeats do nothing. |
 | ↩, Space, ⎋ | the prompt dialog's notice (a prompt withdrawn) | Close the notice, but only after a quiet moment since the last key; every other key is swallowed. |
 | held ↩ or ⎋ | the prompt dialog | Neither sends nor refuses: the key was pressed for something else. |
+| ↩ too soon after the prompt appears | the prompt dialog | Empties the field and sends nothing. |
 | ⌘↩ | Create pull request | Sends it. |
 | ⎋ | Create pull request, with a picker's list shown | Closes the list, not the dialog. |
 | ↓, ↑ | a picker (reviewers, assignees, labels) | ↓ opens the list and moves down; ↑ moves up. |
@@ -168,6 +189,7 @@ Besides ⎋ and ⇥ in every layer:
 | ⌥↑ ⌥↓ | Interactive rebase, on a line | Moves the line up or down. |
 | P, R, S, F, D | Interactive rebase, on a line | Sets Pick, Reword, Squash, Fixup or Drop, where the line allows it; not with ⌘, ⌃ or ⌥. |
 | ↩ | Interactive rebase, on a line | Does nothing. |
+| any key but ↑ ↓ and ⇥ | Interactive rebase, on a line, while the rebase runs | Does nothing. |
 | ↑ ↓ | Settings, the section list | Moves to and shows the section above or below. |
 
 A notification card opened from the status bar, and the notifications inbox, close with ⎋
@@ -177,10 +199,15 @@ while the focus is in them or on nothing.
 
 While the terminal has the focus (`terminal/XtermHost.tsx`):
 
-- Every key without ⌘ goes to the shell, ⌃C, ⎋, ⇥ and the arrows included, and none reaches
-  the app: ⎋ closes nothing.
-- ⌘ combinations are not sent to the shell. They reach the window, where ⌘Z does not open the
-  undo dialog while the terminal has the focus.
+- Every key without ⌘ goes to the shell, ⌃C, ⎋, ⇥ and the arrows included. It is stopped at
+  the terminal, so listeners above it do not see it: ⎋ closes nothing. Listeners that hear keys
+  before the terminal (capture phase: a drag, a sweep, the hover card, an open notification
+  card) still do, so ⎋ still ends a drag or a sweep.
+- ⌘⎋ and ⌘K never reach the shell. Other ⌘ keys go to xterm.js 6.0.0 and reach the window
+  too, where ⌘Z does not open the undo dialog while the terminal has the focus. xterm.js
+  sends nothing for ⌘ with a letter or an arrow (⌘A selects all). It sends ⌘↩, ⌘⌫, ⌘⇥, ⌘⌦,
+  ⌘Home, ⌘End and ⌘ with a function key to the shell, encoded as it encodes those keys
+  (`@xterm/xterm`, `Keyboard.ts`). Whether macOS lets ⌘⇥ reach the window was not checked.
 
 | Keys | What it does |
 | --- | --- |
@@ -212,12 +239,13 @@ A key pressed while a card waits to show, or shows, over the branch column hides
 | Right click | a text field or the terminal | The system's edit menu (Copy, Paste). |
 | Right click | anywhere else | Nothing: the browser's own menu never shows (`menu/contextGuard.ts`). |
 | Shift-click | a graph row, with a commit selected | Selects the run from the selected commit to that row. |
-| Press and move 4 px | a branch's or tag's pill in the graph, or a branch's line in the left panel | Drags it. |
+| Press and move 4 px | a branch's or tag's pill in the graph, or a branch's or tag's line in the left panel | Drags it. |
 | Press and move 4 px | a selected graph row | Drags the commit or the run. |
 | Press and move 4 px | another graph row | Sweeps: selects the run from the pressed row to the row under the pointer, scrolling near the edges. |
 | Drop | the working changes row, a local branch's name (graph or left panel) | Opens the drop menu for that pair; a drop never runs anything by itself. |
 | Drop a local branch | a remote branch's name (graph or left panel) | Opens the drop menu with `Push LOCAL to REMOTE/NAME`. |
 | Drag | a divider between panes, the branch column's divider | Resizes. |
+| Drag | a line's handle in Interactive rebase | Moves the line. |
 | Hover 120 ms | a graph row's branch column that hides labels | Shows a card with every label in full. |
 
 A right or ⌃ press starts no drag and resizes nothing. Drags use pointer events, not HTML

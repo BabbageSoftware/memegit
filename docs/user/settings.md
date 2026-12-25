@@ -110,7 +110,9 @@ For the priority branches, see [Priority branches](branches.md#priority-branches
 
 If that file cannot be read as settings, memegit renames it `settings.json.bad` in the same folder,
 starts with the defaults, and keeps the renamed file for you.
-A number outside its range in the file is brought into range, and the rest of the file is kept.
+A commit limit or auto fetch interval outside its range is brought into range.
+A theme, default pull or fast-forward choice memegit does not recognize is replaced by its default, priority branch entries it cannot use are dropped, and the rest of the file is kept.
+If the list of open tabs or recent repositories, or the active tab's number, is not of the right kind, memegit sets the whole file aside as `settings.json.bad` and starts with the defaults.
 
 If the file cannot be read for another reason, you see "Settings could not be read, so this run uses
 the defaults and saves nothing. Your settings file is unchanged."
