@@ -1180,3 +1180,92 @@ test("a paste of several lines into the summary with the description written is 
   expect(description().value).toBe("Already here.");
   await settle();
 });
+
+// A path with a right-to-left override, a zero-width space and a line feed: shown, each is a
+// visible code point on one line; sent to the core, the path is the one the status listed.
+const HOSTILE = "a\u202Eb\u200B\n.txt";
+const SHOWN = "a[U+202E]b[U+200B][U+000A].txt";
+const HIDDEN = /[\u202E\u200B\n]/;
+
+/** Every `title` and `aria-label` in `root`, none of which may hold a hidden character or a line break. */
+function expectNoHidden(root: Element) {
+  for (const el of [root, ...root.querySelectorAll("[title],[aria-label]")]) {
+    expect(el.getAttribute("title") ?? "").not.toMatch(HIDDEN);
+    expect(el.getAttribute("aria-label") ?? "").not.toMatch(HIDDEN);
+  }
+}
+
+test("a path's hidden characters and line breaks show as code points in its rows, tips, buttons and diff bar; the core gets the path as listed", async () => {
+  commands.status.mockResolvedValue(
+    status({
+      staged: [{ path: HOSTILE, old_path: "old\u202E\n.txt", kind: "Renamed" }],
+      unstaged: [{ path: HOSTILE, old_path: null, kind: "Modified" }],
+    }),
+  );
+  commands.diffWorktreeFile.mockResolvedValue(diff(HOSTILE, "stamp-1"));
+  await show();
+  const unstaged = screen.getByRole("list", { name: "Unstaged changes" });
+  const row = within(unstaged).getByTitle(SHOWN);
+  expect(row.textContent).toContain(SHOWN);
+  expect(within(unstaged).getByRole("button", { name: `Discard ${SHOWN}` }).title).toBe(`Discard ${SHOWN}`);
+  expect(within(unstaged).getByRole("button", { name: `Stage ${SHOWN}` }).title).toBe(`Stage ${SHOWN}`);
+  const staged = screen.getByRole("list", { name: "Staged changes" });
+  expect(within(staged).getByTitle(`old[U+202E][U+000A].txt → ${SHOWN}`).textContent).toContain(`old[U+202E][U+000A].txt→${SHOWN}`);
+  expect(within(staged).getByRole("button", { name: `Unstage ${SHOWN}` })).toBeTruthy();
+  expectNoHidden(unstaged);
+  expectNoHidden(staged);
+  expect(unstaged.textContent! + staged.textContent!).not.toMatch(HIDDEN);
+
+  fireEvent.click(row);
+  await settle();
+  expect(commands.diffWorktreeFile).toHaveBeenCalledWith(1, HOSTILE, "Unstaged");
+  const diffSection = screen.getByRole("region", { name: "Diff" });
+  expect(within(diffSection).getByTitle(SHOWN).textContent).toBe(SHOWN);
+  expectNoHidden(diffSection);
+
+  fireEvent.click(within(unstaged).getByRole("button", { name: `Stage ${SHOWN}` }));
+  await settle();
+  expect(commands.stage).toHaveBeenCalledWith(1, [HOSTILE], expect.any(String));
+});
+
+test("an untracked folder's note shows its path's hidden characters as code points", async () => {
+  const folder = "d\u202E\u200B\n/";
+  commands.status.mockResolvedValue(status({ unstaged: [{ path: folder, old_path: null, kind: "Untracked" }] }));
+  await show();
+  fireEvent.click(within(screen.getByRole("list", { name: "Unstaged changes" })).getByTitle("d[U+202E][U+200B][U+000A]/"));
+  await settle();
+  expect(screen.getByRole("note").textContent).toBe(
+    "d[U+202E][U+200B][U+000A]/ is an untracked folder. Stage it to add the files inside it that Git does not ignore.",
+  );
+});
+
+test("the notice of a file changed while its Discard was asked about names the path on one line", async () => {
+  commands.status.mockResolvedValue(status({ unstaged: [{ path: HOSTILE, old_path: null, kind: "Modified" }] }));
+  await show();
+  fireEvent.click(screen.getByRole("button", { name: `Discard ${SHOWN}` }));
+  await settle();
+  commands.status.mockResolvedValue(status());
+  await emit("changed", { id: 1, scopes: ["Worktree"] });
+  expect(screen.getByRole("alert").textContent).toContain(`${SHOWN} changed while you were deciding, so nothing was discarded.`);
+  expect(commands.discard).not.toHaveBeenCalled();
+});
+
+test("Unstage and Discard of a path with hidden characters send the core the paths as listed", async () => {
+  commands.status.mockResolvedValue(
+    status({
+      staged: [{ path: HOSTILE, old_path: "old\u202E\n.txt", kind: "Renamed" }],
+      unstaged: [{ path: HOSTILE, old_path: null, kind: "Modified" }],
+    }),
+  );
+  await show();
+  fireEvent.click(screen.getByRole("button", { name: `Unstage ${SHOWN}` }));
+  await settle();
+  expect(commands.unstage).toHaveBeenCalledWith(1, ["old\u202E\n.txt", HOSTILE], expect.any(String));
+  fireEvent.click(screen.getByRole("button", { name: `Discard ${SHOWN}` }));
+  await settle();
+  expect(commands.undoCover).toHaveBeenCalledWith(1, { Discard: { paths: [HOSTILE] } });
+  passArming();
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));
+  await settle();
+  expect(commands.discard).toHaveBeenCalledWith(1, [HOSTILE], expect.any(String));
+});

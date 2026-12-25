@@ -54,7 +54,8 @@
  * the worktree icon; for a screen reader the main one's name ends `, main worktree`. The
  * worktree this tab shows is highlighted as the current branch is under LOCAL, and its name
  * ends `, shown in this window`. The name gets the room first: the branch takes only what is
- * left. Its tip is the full path (the main one's adds that it cannot be removed).
+ * left. Its tip is the full path through `oneLine` (the main one's adds a line saying that it
+ * cannot be removed).
  * Like a remote's line it has a menu and a double-click (opens it in a tab), no click, and
  * is neither dragged nor dropped on. A local branch checked out in another
  * worktree has a worktree mark, and its tip says where.
@@ -881,7 +882,7 @@ function restLines(refs: Refs_Serialize, acts: { current: Acts }, hasMenu: boole
     Worktrees: refs.worktrees.map((w) => {
       const target = worktreeTarget(w);
       const chips = [w.locked && "locked", w.missing && "missing"].filter((c): c is string => c !== false);
-      const tip = w.is_main ? `${visibleText(w.path)}\nThe main worktree cannot be removed.` : visibleText(w.path);
+      const tip = w.is_main ? `${oneLine(w.path)}\nThe main worktree cannot be removed.` : oneLine(w.path);
       const Mark = w.is_main ? HomeIcon : WorktreeIcon;
       // What the icon and the highlight show, said for a screen reader.
       const endings = `${w.is_main ? ", main worktree" : ""}${w.is_current ? ", shown in this window" : ""}`;

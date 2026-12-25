@@ -96,7 +96,7 @@ export function pushWithForceOffer(bench: Workbench, name: string, branch: strin
   return pushRepo(repoId, name, branch, to, null, (e) => {
     if (e.kind !== "PushRejected") return false;
     const offer: NoticeAction = { label: "Force push…", repoId, run: (dismiss) => offerForce(repoId, name, branch, to, e, refused, dismiss) };
-    const what = branch === null ? `Pushing ${pushed} in ${name}` : `Pushing ${pushed}`;
+    const what = branch === null ? `Pushing ${oneLine(pushed)} in ${oneLine(name)}` : `Pushing ${oneLine(pushed)}`;
     notifyError({ ...e, message: `${what} was refused. ${e.message}` }, offer);
     if (refused !== null) {
       // Watched while its card shows: once dismissed (kept in the inbox), no references read
@@ -184,7 +184,7 @@ function offerForce(
       }
       const lease = target.tracking_oid ?? null;
       if (lease === null) {
-        notifyError({ ...refused, message: `${refused.message} There is no copy of ${target.tracking} to lease on: fetch first.` });
+        notifyError({ ...refused, message: `${refused.message} There is no copy of ${oneLine(target.tracking)} to lease on: fetch first.` });
         return;
       }
       // What is pushed, as the core decides it: the push target's source and its commit.

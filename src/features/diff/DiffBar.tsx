@@ -1,11 +1,13 @@
 /**
  * The bar over an open diff, one for the commit details and the working changes: a first
- * bar (`FIRST_BAR` tall on `surface`, a `line` under it) with the file's path, then the
+ * bar (`FIRST_BAR` tall on `surface`, a `line` under it) with the file's path (through
+ * `oneLine`: it cannot add lines or reorder them), then the
  * sentence saying what is compared, and `Close diff` at the right.
  */
 import type { KeyboardEvent } from "react";
 import { FIRST_BAR } from "../layout/bars";
 import { topLayer } from "../layout/layers";
+import { oneLine } from "../oplog/text";
 
 /**
  * What a panel tells the workspace the centre shows, from one place in the panel: a diff
@@ -17,7 +19,7 @@ export type CentreShown = { close: () => void; waiting: string | null } | null;
 
 /** What a panel hands the bar over its open diff. */
 type Props = {
-  /** The file's path, shown as text and as its tip. */
+  /** The file's path, shown through `oneLine` as text and as its tip. */
   path: string;
   /** What is compared, or that it is loading; absent when there is nothing to say. */
   sentence?: string;
@@ -32,8 +34,8 @@ export function DiffBar({ path, sentence, onClose }: Props) {
       style={{ height: FIRST_BAR }}
       className="flex shrink-0 items-center gap-2 border-b border-line bg-surface pr-1 pl-3 text-xs whitespace-nowrap"
     >
-      <span title={path} className="min-w-0 truncate text-fg">
-        {path}
+      <span title={oneLine(path)} className="min-w-0 truncate text-fg">
+        {oneLine(path)}
       </span>
       {sentence && <span className="min-w-0 shrink-[3] truncate text-fg-muted">{sentence}</span>}
       <button

@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use crate::common::{self, TestRepo};
 use memegit_core::ErrorKind;
 use memegit_core::resolve::ops::auto_resolved;
-use memegit_core::resolve::{ACCEPT_REFUSED, AutoAccept, AutoOutcome, NOT_CONFLICTED, NotTried};
+use memegit_core::resolve::{
+    ACCEPT_REFUSED, AutoAccept, AutoOutcome, NOT_CONFLICTED, NotTried, PutBack,
+};
 use memegit_core::write::{FastForward, OpOutcome};
 
 fn fixture(case: &str, file: &str) -> Vec<u8> {
@@ -202,4 +204,302 @@ async fn a_read_only_file_is_not_replaced() {
     );
     assert_eq!(repo.read("src/lib.rs"), before);
     assert!(!repo.path().join(".git/memegit/auto-resolve").exists());
+}
+
+fn store(repo: &TestRepo) -> PathBuf {
+    repo.path().join(".git/memegit/auto-resolve")
+}
+
+/// The saved bytes kept in the store, one file per path written.
+fn saved_files(repo: &TestRepo) -> usize {
+    std::fs::read_dir(store(repo)).map_or(0, |dir| {
+        dir.filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".orig"))
+            .count()
+    })
+}
+
+fn listed(repo: &TestRepo) -> Vec<String> {
+    auto_resolved(&repo.repo())
+        .unwrap()
+        .into_iter()
+        .map(|f| f.path)
+        .collect()
+}
+
+/// Undoing an accept leaves the state before it: the file is listed again as resolved
+/// automatically, and its conflict can be put back byte for byte.
+#[tokio::test(flavor = "current_thread")]
+async fn undoing_an_accept_leaves_the_file_resolved_automatically_again() {
+    let repo = merged(&[ADD_FNS, REAL]).await;
+    let before = repo.read("src/lib.rs");
+    let (writer, _) = repo.writer();
+    writer.auto_resolve(None).await.unwrap();
+    let answer = writer.auto_accept(paths(&["src/lib.rs"])).await.unwrap();
+    assert_eq!(answer.accepted, ["src/lib.rs"]);
+    // While accepted it is not conflicted, so not listed as waiting to be accepted.
+    assert_eq!(conflicted(&repo), ["src/real.rs"]);
+    assert!(listed(&repo).is_empty());
+    common::undo_newest(&writer).await.unwrap();
+    assert_eq!(conflicted(&repo), ["src/lib.rs", "src/real.rs"]);
+    assert_eq!(repo.read("src/lib.rs"), fixture("a_rust_add_fns", "weave"));
+    assert_eq!(listed(&repo), ["src/lib.rs"]);
+    assert_eq!(saved_files(&repo), 1);
+    assert_eq!(
+        writer.auto_put_back("src/lib.rs", false).await.unwrap(),
+        PutBack::Done
+    );
+    assert_eq!(repo.read("src/lib.rs"), before);
+    assert_eq!(conflicted(&repo), ["src/lib.rs", "src/real.rs"]);
+    assert!(!store(&repo).exists());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_accept_undone_can_be_accepted_again() {
+    let repo = merged(&[ADD_FNS]).await;
+    let (writer, _) = repo.writer();
+    writer.auto_resolve(None).await.unwrap();
+    writer.auto_accept(paths(&["src/lib.rs"])).await.unwrap();
+    common::undo_newest(&writer).await.unwrap();
+    let answer = writer.auto_accept(paths(&["src/lib.rs"])).await.unwrap();
+    assert_eq!(
+        answer,
+        AutoAccept {
+            accepted: paths(&["src/lib.rs"]),
+            ..AutoAccept::default()
+        }
+    );
+    assert!(conflicted(&repo).is_empty());
+    assert_eq!(
+        repo.index_content("src/lib.rs"),
+        fixture("a_rust_add_fns", "weave")
+    );
+}
+
+/// What an accepted file kept lives as long as the stop: it goes when the operation
+/// continues to its end, is aborted, is concluded by a commit, or moves to its next stop.
+#[tokio::test(flavor = "current_thread")]
+async fn what_an_accepted_file_kept_goes_with_the_stop() {
+    // Continued to its end.
+    let repo = merged(&[ADD_FNS]).await;
+    let (writer, _) = repo.writer();
+    writer.auto_resolve(None).await.unwrap();
+    writer.auto_accept(paths(&["src/lib.rs"])).await.unwrap();
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
+    assert!(!store(&repo).exists());
+    // Aborted.
+    let repo = merged(&[ADD_FNS, REAL]).await;
+    let (writer, _) = repo.writer();
+    writer.auto_resolve(None).await.unwrap();
+    writer.auto_accept(paths(&["src/lib.rs"])).await.unwrap();
+    writer.op_abort().await.unwrap();
+    assert!(!store(&repo).exists());
+    // Concluded by a commit.
+    let repo = merged(&[ADD_FNS]).await;
+    let (writer, _) = repo.writer();
+    writer.auto_resolve(None).await.unwrap();
+    writer.auto_accept(paths(&["src/lib.rs"])).await.unwrap();
+    writer.commit("Merge other", false).await.unwrap();
+    assert_eq!(common::status(&repo.repo()).unwrap().in_progress, None);
+    assert!(!store(&repo).exists());
+}
+
+/// A rebase continued to its next stop drops what the last stop's accepted file kept.
+#[tokio::test(flavor = "current_thread")]
+async fn a_continue_to_the_next_stop_drops_what_an_accepted_file_kept() {
+    let repo = TestRepo::new();
+    repo.write("keep.txt", b"keep\n");
+    repo.write("src/lib.rs", &fixture("a_rust_add_fns", "base"));
+    repo.commit("base");
+    repo.git(&["switch", "-q", "-c", "other"]);
+    repo.write("src/lib.rs", &fixture("a_rust_add_fns", "theirs"));
+    repo.commit("theirs");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("src/lib.rs", &fixture("a_rust_add_fns", "ours"));
+    repo.commit("ours");
+    // A second commit on main that conflicts again with `other`.
+    repo.write("src/lib.rs", &fixture("d_rust_real_conflict", "ours"));
+    repo.commit("ours again");
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.rebase("other").await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(writer.auto_resolve(None).await.unwrap().resolved, 1);
+    writer.auto_accept(paths(&["src/lib.rs"])).await.unwrap();
+    assert!(store(&repo).exists());
+    assert_eq!(
+        writer.op_continue(false).await.unwrap(),
+        OpOutcome::Conflicts,
+        "the second commit stops too"
+    );
+    assert!(!store(&repo).exists());
+    assert!(listed(&repo).is_empty());
+}
+
+/// After an accept is undone and the file is changed, putting the conflict back asks first,
+/// as for any file changed since it was resolved.
+#[tokio::test(flavor = "current_thread")]
+async fn after_an_undone_accept_a_changed_file_is_put_back_only_when_confirmed() {
+    let repo = merged(&[ADD_FNS]).await;
+    let before = repo.read("src/lib.rs");
+    let (writer, _) = repo.writer();
+    writer.auto_resolve(None).await.unwrap();
+    writer.auto_accept(paths(&["src/lib.rs"])).await.unwrap();
+    common::undo_newest(&writer).await.unwrap();
+    repo.write("src/lib.rs", b"edited by hand\n");
+    assert!(listed(&repo).is_empty());
+    assert_eq!(
+        writer.auto_put_back("src/lib.rs", false).await.unwrap(),
+        PutBack::Changed
+    );
+    assert_eq!(repo.read("src/lib.rs"), b"edited by hand\n");
+    assert_eq!(
+        writer.auto_put_back("src/lib.rs", true).await.unwrap(),
+        PutBack::Done
+    );
+    assert_eq!(repo.read("src/lib.rs"), before);
+}
+
+/// A file edited by hand after the run and marked resolved: the undo of the mark leaves it
+/// conflicted with the person's edits, not listed and not accepted, and its conflict is put
+/// back over the edits only when the person confirms.
+#[tokio::test(flavor = "current_thread")]
+async fn undoing_a_mark_resolved_of_a_file_edited_by_hand_keeps_the_edits_safe() {
+    let repo = merged(&[ADD_FNS]).await;
+    let before = repo.read("src/lib.rs");
+    let (writer, _) = repo.writer();
+    writer.auto_resolve(None).await.unwrap();
+    repo.write("src/lib.rs", b"edited by hand\n");
+    writer.conflict_mark_resolved("src/lib.rs").await.unwrap();
+    common::undo_newest(&writer).await.unwrap();
+    assert_eq!(conflicted(&repo), ["src/lib.rs"]);
+    assert_eq!(repo.read("src/lib.rs"), b"edited by hand\n");
+    assert!(listed(&repo).is_empty());
+    let answer = writer.auto_accept(paths(&["src/lib.rs"])).await.unwrap();
+    assert_eq!(answer.changed, ["src/lib.rs"]);
+    assert_eq!(conflicted(&repo), ["src/lib.rs"]);
+    assert_eq!(
+        writer.auto_put_back("src/lib.rs", false).await.unwrap(),
+        PutBack::Changed
+    );
+    assert_eq!(repo.read("src/lib.rs"), b"edited by hand\n");
+    assert_eq!(
+        writer.auto_put_back("src/lib.rs", true).await.unwrap(),
+        PutBack::Done
+    );
+    assert_eq!(repo.read("src/lib.rs"), before);
+}
+
+/// A file marked resolved by hand while it still holds what the run wrote is an accept by
+/// another button: its undo lists it again.
+#[tokio::test(flavor = "current_thread")]
+async fn undoing_a_mark_resolved_of_a_file_as_written_lists_it_again() {
+    let repo = merged(&[ADD_FNS]).await;
+    let (writer, _) = repo.writer();
+    writer.auto_resolve(None).await.unwrap();
+    writer.conflict_mark_resolved("src/lib.rs").await.unwrap();
+    assert!(listed(&repo).is_empty());
+    common::undo_newest(&writer).await.unwrap();
+    assert_eq!(listed(&repo), ["src/lib.rs"]);
+    assert_eq!(saved_files(&repo), 1);
+}
+
+/// Every file accepted, then the operation ends outside the app: the next write in the app
+/// that is not a staging one removes what the stop kept.
+#[tokio::test(flavor = "current_thread")]
+async fn after_an_operation_ended_outside_the_app_the_next_write_removes_what_was_kept() {
+    let repo = merged(&[ADD_FNS]).await;
+    let (writer, _) = repo.writer();
+    writer.auto_resolve(None).await.unwrap();
+    writer.auto_accept(paths(&["src/lib.rs"])).await.unwrap();
+    // The merge concluded in a terminal.
+    repo.git(&["commit", "-q", "--no-edit"]);
+    assert_eq!(common::status(&repo.repo()).unwrap().in_progress, None);
+    assert!(store(&repo).exists());
+    writer.branch_create("later", "HEAD", false).await.unwrap();
+    assert!(!store(&repo).exists());
+}
+
+/// A write that is not a staging one, made at the stop without moving it, keeps what the
+/// stop kept.
+#[tokio::test(flavor = "current_thread")]
+async fn a_write_that_keeps_the_stop_keeps_what_was_kept() {
+    let repo = merged(&[ADD_FNS, IMPORTS]).await;
+    let (writer, _) = repo.writer();
+    writer.auto_resolve(None).await.unwrap();
+    writer.auto_accept(paths(&["src/lib.rs"])).await.unwrap();
+    writer.branch_create("later", "HEAD", false).await.unwrap();
+    assert_eq!(listed(&repo), ["src/imports.ts"]);
+    assert_eq!(saved_files(&repo), 2);
+}
+
+/// After an accept is undone, a new run takes the file as already resolved and keeps its
+/// entry and saved bytes.
+#[tokio::test(flavor = "current_thread")]
+async fn a_run_after_an_undone_accept_takes_the_file_as_already_resolved() {
+    let repo = merged(&[ADD_FNS]).await;
+    let before = repo.read("src/lib.rs");
+    let (writer, _) = repo.writer();
+    writer.auto_resolve(None).await.unwrap();
+    writer.auto_accept(paths(&["src/lib.rs"])).await.unwrap();
+    common::undo_newest(&writer).await.unwrap();
+    let run = writer.auto_resolve(None).await.unwrap();
+    assert_eq!(
+        run.files[0].outcome,
+        AutoOutcome::NotTried {
+            why: NotTried::AlreadyResolved
+        }
+    );
+    assert_eq!(listed(&repo), ["src/lib.rs"]);
+    assert_eq!(saved_files(&repo), 1);
+    assert_eq!(
+        writer.auto_put_back("src/lib.rs", false).await.unwrap(),
+        PutBack::Done
+    );
+    assert_eq!(repo.read("src/lib.rs"), before);
+}
+
+/// Undoing a side taken on a file resolved automatically leaves it resolved automatically
+/// again, with its conflict to put back.
+#[tokio::test(flavor = "current_thread")]
+async fn undoing_a_side_taken_lists_the_file_again() {
+    let repo = merged(&[ADD_FNS]).await;
+    let before = repo.read("src/lib.rs");
+    let (writer, _) = repo.writer();
+    writer.auto_resolve(None).await.unwrap();
+    writer
+        .conflict_take("src/lib.rs", memegit_core::write::ConflictSide::Theirs)
+        .await
+        .unwrap();
+    assert!(listed(&repo).is_empty());
+    common::undo_newest(&writer).await.unwrap();
+    assert_eq!(conflicted(&repo), ["src/lib.rs"]);
+    assert_eq!(repo.read("src/lib.rs"), fixture("a_rust_add_fns", "weave"));
+    assert_eq!(listed(&repo), ["src/lib.rs"]);
+    assert_eq!(
+        writer.auto_put_back("src/lib.rs", false).await.unwrap(),
+        PutBack::Done
+    );
+    assert_eq!(repo.read("src/lib.rs"), before);
+}
+
+/// Undoing a side taken on a file the person edited after the run: not listed, and put
+/// back asks first.
+#[tokio::test(flavor = "current_thread")]
+async fn undoing_a_side_taken_on_an_edited_file_keeps_the_edits_safe() {
+    let repo = merged(&[ADD_FNS]).await;
+    let (writer, _) = repo.writer();
+    writer.auto_resolve(None).await.unwrap();
+    repo.write("src/lib.rs", b"edited by hand\n");
+    writer
+        .conflict_take("src/lib.rs", memegit_core::write::ConflictSide::Ours)
+        .await
+        .unwrap();
+    common::undo_newest(&writer).await.unwrap();
+    assert_eq!(conflicted(&repo), ["src/lib.rs"]);
+    assert_eq!(repo.read("src/lib.rs"), b"edited by hand\n");
+    assert!(listed(&repo).is_empty());
+    assert_eq!(
+        writer.auto_put_back("src/lib.rs", false).await.unwrap(),
+        PutBack::Changed
+    );
+    assert_eq!(repo.read("src/lib.rs"), b"edited by hand\n");
 }

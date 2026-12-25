@@ -66,6 +66,9 @@ While a merge, rebase, cherry-pick or revert is in progress, the steps made duri
 undoable can still be undone, newest first: staging and unstaging files or lines, taking a side,
 marking a file resolved (accepting an automatic resolution included) and resolving with the merge
 tool.
+Undoing the accept of an automatic resolution, or a side taken on a file resolved automatically,
+leaves the file conflicted and resolved automatically again, with **Accept** and **Put the
+conflict back** offered while it still holds what was written.
 When none of those is left, the dialog says "A <operation> is in progress. Abort it to go back to
 where it started, or finish it."
 

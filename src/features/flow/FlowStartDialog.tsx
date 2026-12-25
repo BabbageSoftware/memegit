@@ -15,7 +15,7 @@ import { commands, type FlowKind } from "../../ipc/bindings";
 import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
-import { visibleText } from "../oplog/text";
+import { oneLine, visibleText } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
 import { KIND_WORD, behindNote, flowOf, prefixOf, ready, startRefusal } from "./flow";
 import { isRefusal } from "../actions/refusal";
@@ -26,8 +26,10 @@ type Props = { bench: Workbench; flow: FlowKind; onClose: () => void };
 /**
  * The start dialog of one kind. Its one write, `branch_create` with switching, goes
  * through the write gate (`write`) and is not sent while another write of the repository
- * runs or the references already refuse the name. The lines under the field pass through
- * `visibleText`.
+ * runs or the references already refuse the name. Under the field: the branch and where
+ * from, each name through `oneLine`; a refusal (the core's, or one the references already
+ * tell) and the behind note through `visibleText`, the app's own sentences with each name
+ * through `oneLine`.
  */
 export function FlowStartDialog({ bench, flow: kind, onClose }: Props) {
   const refs = bench.refs();
@@ -113,7 +115,7 @@ export function FlowStartDialog({ bench, flow: kind, onClose }: Props) {
             </label>
             {typed !== "" && base !== null && (
               <span id={lineId} className="text-xs break-words text-fg-muted">
-                {visibleText(`${branch}, from ${base}`)}
+                {`${oneLine(branch)}, from ${oneLine(base)}`}
               </span>
             )}
             {said !== null && (

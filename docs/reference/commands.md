@@ -347,7 +347,7 @@ refused while an operation is stopped, as the history commands are (see
 | `conflictMergeTool` | `id`, `path`, `tool`, `opId?` | `MergeToolOutcome` | step | Opens the conflicted file in the merge tool the Git settings name and waits until it closes. `opCancel` ends the tool. |
 | `conflictAutoResolve` | `id`, `paths: string[]?`, `opId?` | `AutoResolveRun` | turn | Merges each conflicted file again by function, class and key where every guard allows, writes it, and leaves it conflicted; `paths` (or, when `null`, every conflicted file). Answers each file's outcome ([auto-resolve.md](../architecture/auto-resolve.md)). |
 | `conflictAutoResolved` | `id` | `AutoResolved[]` | read | The files resolved automatically and not accepted: recorded for this conflict, still conflicted, still holding what was written. |
-| `conflictAutoAccept` | `id`, `paths: string[]`, `opId?` | `AutoAccept` | step | Marks each of `paths` resolved, each as its own step, only when it still holds what was written for this conflict; answers which were accepted, changed, no longer conflicted or failed. |
+| `conflictAutoAccept` | `id`, `paths: string[]`, `opId?` | `AutoAccept` | step | Marks each of `paths` resolved, each as its own step, only when it still holds what was written for this conflict; answers which were accepted, changed, no longer conflicted or failed. The record and the earlier content stay until the stop ends: undoing an accept lists the file again, with its conflict to put back. |
 | `conflictAutoPutBack` | `id`, `path`, `evenIfChanged: boolean`, `opId?` | `PutBack` | turn | Gives the file back what it held before it was resolved automatically. `Changed`, with nothing written, when the file changed since and `evenIfChanged` is false. |
 
 `step, joins`: a continue, skip or abort joins the open step of the operation it finishes when the
@@ -358,8 +358,9 @@ write turn while the tool is open, so the repository takes no other write meanwh
 `conflictAutoResolve` and `conflictAutoPutBack` are not steps: the content from before is kept in
 the git directory and put back by `conflictAutoPutBack`. Each path `conflictAutoAccept` accepts is
 a `MarkResolved` step, which can be undone like `conflictMarkResolved`, also while the operation
-is stopped. The accept drops the file's saved content, so after that undo `conflictAutoPutBack`
-refuses the file.
+is stopped. The accept keeps the file's record and saved content until the stop ends, so after
+that undo the file is listed again and `conflictAutoPutBack` applies its usual checks; the same
+holds for the undo of `conflictTake`.
 
 Reported scopes: `Worktree`, `Index` and `Refs` for `merge`, `rebase`, `rebaseInteractive` and the
 three operation commands; `Worktree` and `Index` for `conflictTake` and `conflictMergeTool`; `Index`

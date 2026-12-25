@@ -830,3 +830,117 @@ test("a file resolved automatically: its row says so, the real editor shows its 
   expect(focused.matches("[data-conflict-row]")).toBe(true);
   expect(focused.textContent).toContain("a.txt");
 });
+
+// Names from the repository with hidden characters: a right-to-left override, a zero-width
+// space and, in a path, a line feed. Shown, each is a visible code point on one line; sent to
+// the core, the name is the one the core listed, byte for byte.
+const HOSTILE_BRANCH = "ma\u202Ein\u200B";
+const HOSTILE_PATH = "a\u202Eb\u200B\n.txt";
+const SHOWN_PATH = "a[U+202E]b[U+200B][U+000A].txt";
+
+test("the line on where HEAD is after an abort shows a branch's hidden characters as code points", async () => {
+  for (const head of [{ Branch: HOSTILE_BRANCH }, { Unborn: HOSTILE_BRANCH }]) {
+    commands.refsList.mockResolvedValue({
+      head,
+      locals: [{ name: HOSTILE_BRANCH, oid: "a".repeat(40), upstream: null, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: true }],
+      remotes: [],
+      tags: [],
+      stashes: [],
+      remote_names: [],
+      active_remote: null,
+      worktrees: [],
+    });
+    commands.status.mockResolvedValue(status({ in_progress: "Rebase", conflicted: ["a.txt"] }));
+    commands.opAbort.mockResolvedValue(null);
+    await showBanner();
+    fireEvent.click(screen.getByRole("button", { name: "Abort" }));
+    await settle();
+    commands.status.mockResolvedValue(status());
+    passArming();
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Abort the rebase" }));
+    await settle();
+    await settle();
+    const line = screen.getByText(/The rebase was aborted/).closest("[aria-live=polite]")!.textContent!;
+    expect(line).toContain(`HEAD is on ma[U+202E]in[U+200B]${"Branch" in head ? " at aaaaaaa." : ", which has no commits yet."}`);
+    expect(line).not.toMatch(/[\u202E\u200B\n]/);
+    cleanup();
+  }
+});
+
+test("the conflict editor shows a path's hidden characters and line breaks as code points, and acts on the path as listed", async () => {
+  let read!: (text: string) => void;
+  commands.fileRead.mockImplementation(() => new Promise<string>((r) => (read = r)));
+  render(
+    <>
+      <Notices />
+      <ConflictEditor repoId={1} path={HOSTILE_PATH} op="Merge" onClose={() => {}} />
+      <ConfirmDialog />
+    </>,
+  );
+  await settle();
+  const editor = screen.getByRole("region", { name: `Resolve ${SHOWN_PATH}` });
+  // While the file is read: the line and the disabled switch's tip.
+  expect(within(editor).getByText(`Reading ${SHOWN_PATH}…`)).toBeTruthy();
+  expect(within(editor).getByTitle(`Reading ${SHOWN_PATH}…`)).toBeTruthy();
+  // The bar: the name and its tip.
+  const name = within(editor).getByTitle(SHOWN_PATH);
+  expect(name.textContent).toBe(SHOWN_PATH);
+  await act(async () => read("x\n"));
+  await settle();
+  await settle();
+  const box = screen.getByRole("textbox", { name: `Resolve ${SHOWN_PATH}` });
+  expect(commands.fileRead).toHaveBeenCalledWith(1, HOSTILE_PATH);
+  fireEvent.change(box, { target: { value: "y\n" } });
+  commands.fileRead.mockResolvedValue("x\n");
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await settle();
+  expect(commands.fileWrite).toHaveBeenCalledWith(1, HOSTILE_PATH, "y\n", "x\n", expect.any(String));
+  for (const el of [editor, ...editor.querySelectorAll("[title],[aria-label]")]) {
+    expect(el.getAttribute("title") ?? "").not.toMatch(/[\u202E\u200B\n]/);
+    expect(el.getAttribute("aria-label") ?? "").not.toMatch(/[\u202E\u200B\n]/);
+  }
+  expect(editor.textContent).not.toMatch(/[\u202E\u200B]/);
+});
+
+test("the notice of edits dropped by the editor names the path on one line, with its hidden characters as code points", async () => {
+  commands.fileRead.mockResolvedValue("x\n");
+  const editor = <ConflictEditor repoId={1} path={HOSTILE_PATH} op="Merge" onClose={() => {}} isConflicted={() => false} />;
+  const { rerender } = render(
+    <>
+      <Notices />
+      {editor}
+    </>,
+  );
+  await settle();
+  await settle();
+  fireEvent.change(screen.getByRole("textbox", { name: `Resolve ${SHOWN_PATH}` }), { target: { value: "y\n" } });
+  rerender(<Notices />);
+  await settle();
+  expect(screen.getByRole("alert").textContent).toContain(`Your unsaved edits to ${SHOWN_PATH} were dropped`);
+});
+
+test("the notice of drafts dropped by the working changes names the path on one line, with its hidden characters as code points", async () => {
+  setDraft(1, HOSTILE_PATH, { base: "x\n", text: "y\n" });
+  commands.status.mockResolvedValue(status());
+  render(
+    <>
+      <Notices />
+      <ChangesPanel repoId={1} />
+    </>,
+  );
+  await settle();
+  expect(screen.getByRole("alert").textContent).toContain(`Your unsaved edits to ${SHOWN_PATH} were dropped`);
+});
+
+test("a conflicted file's row shows its path's hidden characters as code points, and opens the path as listed", async () => {
+  commands.status.mockResolvedValue(status({ in_progress: "Merge", conflicted: [HOSTILE_PATH] }));
+  commands.fileRead.mockResolvedValue("x\n");
+  render(<ChangesPanel repoId={1} />);
+  await settle();
+  const row = screen.getByTitle(`Resolve ${SHOWN_PATH}`);
+  expect(row.textContent).toContain(SHOWN_PATH);
+  fireEvent.click(row);
+  await settle();
+  await settle();
+  expect(commands.fileRead).toHaveBeenCalledWith(1, HOSTILE_PATH);
+});

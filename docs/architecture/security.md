@@ -687,14 +687,20 @@ both sides, an empty blob into the object store (`git hash-object -w`).
 
 - **Rule:** a record that cannot be read or parsed, or is of another stop, is an empty one; an
   entry that does not parse is dropped; an entry is used only while the index's stage ids and the
-  working file's hash are those it recorded; the saved files are named from a hash of the path,
-  never from the record.
+  working file's hash are those it recorded and its path is conflicted; the saved files are named
+  from a hash of the path, never from the record. An entry and its saved bytes outlast an accept,
+  a mark resolved and a side taken: `tidy` removes them at the next run, continue, skip or abort,
+  or non-staging step in the app after the operation ended (in the app or outside it) or moved
+  to another stop; until then `load` reads a record of another stop as empty.
 - **Why:** the record is a file in the git directory that anything can write (`store.rs` module
   comment: "The record is untrusted input").
-- **Where:** `resolve::store::load`, `readable_entries`, `original_path`; `resolve::ops::current`.
+- **Where:** `resolve::store::load`, `readable_entries`, `original_path`, `tidy`;
+  `resolve::ops::current`.
 - **Test:** `the_record_is_untrusted_input` (`auto_resolve_write.rs`: a forged path and a
-  malformed record), `an_unreadable_record_entry_does_not_hide_the_others` and
-  `a_record_of_another_conflict_is_never_used` (`auto_resolve_accept.rs`).
+  malformed record), `an_unreadable_record_entry_does_not_hide_the_others`,
+  `a_record_of_another_conflict_is_never_used`, `what_an_accepted_file_kept_goes_with_the_stop`
+  and `after_an_undone_accept_a_changed_file_is_put_back_only_when_confirmed`
+  (`auto_resolve_accept.rs`).
 
 ### A file is written only after Git's word, and only over what was read
 

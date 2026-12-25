@@ -354,3 +354,41 @@ test("the id line names the parents by 7 characters", async () => {
   render(<CommitDetails repoId={3} oid={A} onError={() => {}} />);
   expect((await screen.findByText(new RegExp(`^${A}`))).textContent).toBe(`${A} ← ccccccc`);
 });
+
+// Text from the repository with hidden characters: a right-to-left override, a zero-width space
+// and, where a name must stay on one line, a line feed.
+const HIDDEN = /[\u202E\u200B]/;
+
+test("a changed file's row shows its path's hidden characters and line breaks as code points; its diff is asked for the path as listed", async () => {
+  const path = "a\u202Eb\u200B\n.ts";
+  const shown = "a[U+202E]b[U+200B][U+000A].ts";
+  commands.commitDetails.mockResolvedValue({
+    ...details(A, "x", []),
+    files: [
+      { path, old_path: null, kind: "Modified" },
+      { path: "n\u202Eew\n.ts", old_path: "o\u200Bld\n.ts", kind: "Renamed" },
+    ],
+  });
+  render(<CommitDetails repoId={3} oid={A} onError={() => {}} />);
+  const row = await within(await screen.findByRole("list", { name: "Changed files" })).findByTitle(shown);
+  expect(row.textContent).toBe(`M${shown}`);
+  const renamed = within(files()).getByTitle("o[U+200B]ld[U+000A].ts → n[U+202E]ew[U+000A].ts");
+  expect(renamed.textContent).toBe("Rn[U+202E]ew[U+000A].ts");
+  expect(files().textContent).not.toMatch(/[\u202E\u200B\n]/);
+  fireEvent.click(row);
+  expect(commands.diffCommitFile).toHaveBeenCalledWith(3, A, path);
+});
+
+test("the message keeps its line breaks and shows hidden characters as code points; names and emails stay on one line", async () => {
+  commands.commitDetails.mockResolvedValue({
+    ...details(A, "Fi\u202Ex\u200B\n\nbo\u202Edy\nline two", []),
+    author: { name: "A\u202Ena\n", email: "a\u200B@example.com" },
+    committer: { name: "C\u202Eo", email: "c\n@example.com" },
+  });
+  const { container } = render(<CommitDetails repoId={3} oid={A} onError={() => {}} />);
+  await screen.findByText("Fi[U+202E]x[U+200B]");
+  expect(screen.getByText(/bo\[U\+202E\]dy/).textContent).toBe("bo[U+202E]dy\nline two");
+  expect(screen.getByText(/A\[U\+202E\]na/).textContent).toContain("A[U+202E]na[U+000A] <a[U+200B]@example.com>");
+  expect(screen.getByText(/committed by/).textContent).toBe("committed by C[U+202E]o <c[U+000A]@example.com>");
+  expect(container.querySelector("header")!.textContent).not.toMatch(HIDDEN);
+});

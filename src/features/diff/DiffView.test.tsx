@@ -8,9 +8,11 @@ import type { FileDiff_Serialize } from "../../ipc/bindings";
 
 // The real editor is CodeMirror; here a stand-in shows what it was given.
 vi.mock("./DiffEditor", () => ({
-  default: ({ text, hunks }: { text: string; hunks?: { headers: string[]; action: string; onHunk: (h: number) => void } }) => (
+  default: ({ text, label, hunks }: { text: string; label: string; hunks?: { headers: string[]; action: string; onHunk: (h: number) => void } }) => (
     <div>
-      <pre data-testid="diff-editor">{text}</pre>
+      <pre data-testid="diff-editor" aria-label={label}>
+        {text}
+      </pre>
       {hunks?.headers.map((h, i) => (
         <button key={i} onClick={() => hunks.onHunk(i)}>
           {hunks.action} {h}
@@ -139,4 +141,12 @@ test("a renamed file's arrow is said in words to a screen reader (B200)", () => 
   render(<DiffView diff={{ ...base, old_path: "old.txt", path: "new.txt", kind: "Renamed" }} />);
   const sr = document.querySelector("header .sr-only");
   expect(sr?.textContent).toBe(" renamed to ");
+});
+
+test("the diff's paths and the editor's name show hidden characters and line breaks as code points, on one line", async () => {
+  render(<DiffView diff={{ ...base, path: "n\u202Eew\u200B\n.txt", old_path: "o\u202Eld\n.txt", kind: "Renamed", body: text }} />);
+  const editor = await screen.findByTestId("diff-editor");
+  expect(editor.getAttribute("aria-label")).toBe("Diff of n[U+202E]ew[U+200B][U+000A].txt");
+  expect(screen.getByText("o[U+202E]ld[U+000A].txt")).toBeTruthy();
+  expect(screen.getByText("n[U+202E]ew[U+200B][U+000A].txt")).toBeTruthy();
 });

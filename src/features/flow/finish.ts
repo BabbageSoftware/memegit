@@ -22,6 +22,7 @@ import { OP_NAME } from "../conflicts/labels";
 import { gatedWrite, notifyBusy } from "../layout/gatedWrite";
 import { holdWrites } from "../layout/writeGate";
 import { notifyError, notifyInfo, type NoticeAction } from "../oplog/Notice";
+import { oneLine } from "../oplog/text";
 import type { Workbench } from "../refs/actions";
 import { KIND_WORD, flowOf, missingBranch } from "./flow";
 
@@ -30,12 +31,15 @@ const HEADS = "refs/heads/";
 /** A local branch's name without `refs/heads/`; any other name as it is. */
 const shortName = (full: string) => (full.startsWith(HEADS) ? full.slice(HEADS.length) : full);
 
-/** What a step does, as the finish dialog lists it: `Merge release/1.4.0 into main`. */
+/**
+ * What a step does, as the finish dialog lists it: `Merge release/1.4.0 into main`; names
+ * through `oneLine`.
+ */
 export function stepLabel(step: FinishStep): string {
-  if ("Switch" in step && step.Switch) return `Switch to ${step.Switch.branch}`;
-  if ("Merge" in step && step.Merge) return `Merge ${shortName(step.Merge.rev)} into ${step.Merge.into}`;
-  if ("Tag" in step && step.Tag) return `Tag ${step.Tag.branch} as ${step.Tag.name}`;
-  return `Delete ${step.Delete!.branch}`;
+  if ("Switch" in step && step.Switch) return `Switch to ${oneLine(step.Switch.branch)}`;
+  if ("Merge" in step && step.Merge) return `Merge ${oneLine(shortName(step.Merge.rev))} into ${oneLine(step.Merge.into)}`;
+  if ("Tag" in step && step.Tag) return `Tag ${oneLine(step.Tag.branch)} as ${oneLine(step.Tag.name)}`;
+  return `Delete ${oneLine(step.Delete!.branch)}`;
 }
 
 /** What a step is called while it runs, as the write in flight: `Merging release/1.4.0`. */
@@ -59,13 +63,12 @@ function send(repoId: RepoId, step: FinishStep, message: string, opId: string): 
  * core's words: the settings name a branch that does not exist; an operation is stopped;
  * files have unresolved conflicts with no operation (as after a stash pop); tracked files
  * have changes. Untracked files go along. Null when none of these, or not known yet.
- * The missing branch's name is put in as Git has it: the finish dialog shows the sentence
- * through `visibleText`; a menu or the palette shows it as a disabled entry's reason, as it
- * is.
+ * The missing branch's name is put in through `oneLine`: the finish dialog shows the sentence
+ * through `visibleText`; a menu or the palette shows it as a disabled entry's reason.
  */
 export function finishBlocked(refs: Refs_Serialize | null, status: Status | null): string | null {
   const missing = missingBranch(flowOf(refs));
-  if (missing !== null) return `Git flow names a branch that does not exist: ${missing}`;
+  if (missing !== null) return `Git flow names a branch that does not exist: ${oneLine(missing)}`;
   if (status === null) return null;
   if (status.in_progress != null) return `A ${OP_NAME[status.in_progress]} is in progress. Continue or abort it first.`;
   if (status.conflicted.length > 0) return "Some files have unresolved conflicts. Resolve them first.";
@@ -73,13 +76,13 @@ export function finishBlocked(refs: Refs_Serialize | null, status: Status | null
   return null;
 }
 
-/** `release 1.4.0`, `feature login`. */
-const finishing = (plan: FinishPlan) => `${KIND_WORD[plan.kind]} ${plan.name}`;
+/** `release 1.4.0`, `feature login`; the name through `oneLine`. */
+const finishing = (plan: FinishPlan) => `${KIND_WORD[plan.kind]} ${oneLine(plan.name)}`;
 
 /** What a finish leaves for the person to push. */
 function notPushed(plan: FinishPlan): string {
-  if (plan.kind === "Feature") return plan.development;
-  return [plan.production, plan.development, ...(plan.tag ? [`tag ${plan.tag}`] : [])].join(", ");
+  if (plan.kind === "Feature") return oneLine(plan.development);
+  return [plan.production, plan.development, ...(plan.tag ? [`tag ${plan.tag}`] : [])].map(oneLine).join(", ");
 }
 
 /** Chains running per repository: a closed tab's take no further step. */

@@ -323,20 +323,29 @@ The record is untrusted input:
 - An entry that does not parse is dropped, not the whole record (`readable_entries`), and is gone
   from the next record written.
 - An entry is used only while the index's three stage ids are the ones it was written for and the
-  working file's hash is `written` (`current`). An entry of another conflict is never
-  used; a run or a put back removes it, while the read and accept skip it.
+  working file's hash is `written` (`current`), and only while its path is conflicted. An entry
+  of another conflict is never used; a run or a put back removes it, while the read and accept
+  skip it. An entry of a path no longer conflicted (accepted, or marked resolved) is skipped by
+  the read, refused by accept (`NotConflicted`) and put back, and never reached by a run, which
+  tries conflicted paths only.
 - A path in it is acted on only when it is, byte for byte, a conflicted path the core has just
   listed (the callers check).
 
 When it is forgotten:
 
-- one entry and its saved bytes: when the file is accepted (`mark_resolved_in`), when a side is
-  taken (`conflict_take`), when `conflict_mark_resolved` marks it, after a put back, and when a
-  run finds the entry stale;
+- one entry and its saved bytes: after a put back, and when a run finds the entry stale.
+  Marking a file resolved (`mark_resolved_in`, which both accept and `conflict_mark_resolved`
+  call) and taking a side (`conflict_take`) forget nothing: the entry stays until the stop is
+  tidied, so the undo of the mark or the take leaves the state before it (see [Undo](#undo));
 - the whole folder: with the last entry; at the end of a run whose record is empty; and through
   `tidy`, when no operation is in progress or the record belongs to another stop. `tidy` runs at
-  the start of each run, and in `op_continue`, `op_skip` and `op_abort` after Git's continue,
-  skip or abort has run (not when the command is refused before Git runs).
+  the start of each run, in `op_continue`, `op_skip` and `op_abort` after Git's continue, skip or
+  abort has run (not when the command is refused before Git runs), and in the step wrapper
+  (`run_step` in `steps/wrap.rs`) after every other step, the staging kinds of `stage_family`
+  aside (they change neither the operation nor its stop): a commit that concludes a merge,
+  cherry-pick or revert, a reset, an undo, and any step after an operation ended outside the
+  app. With no folder, `tidy` is one look at the disk (`exists`). Until it runs, a record of
+  another stop reads as empty (`load`) and is never used.
 
 Folder writes are not watched: the file watcher reports nothing for paths under `memegit/` in
 the git directory (`classify_git` in `watch.rs`).
@@ -371,8 +380,8 @@ own `MarkResolved` step, the step `conflict_mark_resolved` files. Inside that st
 Only a file that passes all four reaches `mark_resolved_in`. It refuses a path inside a folder
 that is a symbolic link or a file (`beyond_link`); that is reached only if the folder changes after
 `written_state`, which cannot read the file there and answers `Changed`. Then it runs
-`git update-index --add --remove -- <path>`, then forgets the entry and its saved bytes. The
-answer, `AutoAccept`, puts each path in one group: `accepted`, `changed` (changed since, recorded for another conflict, or never
+`git update-index --add --remove -- <path>`. The entry and its saved bytes stay until the
+stop ends. The answer, `AutoAccept`, puts each path in one group: `accepted`, `changed` (changed since, recorded for another conflict, or never
 resolved automatically), `not_conflicted`, or `failed` (`AcceptFailed { path, message }`). A
 failure for one path stops nothing.
 
@@ -388,9 +397,24 @@ file.
 
 A run is not a step; the way back from a run is the saved bytes. Each accept is a `MarkResolved`
 step, one of the kinds that stay undoable while an operation is stopped (`stage_family` in
-`steps/wrap.rs`; [undo.md](undo.md)). Its undo makes the path conflicted again, holding the
-resolved text, but the record entry and the saved bytes went with the accept (`mark_resolved_in`
-calls `forget`): the file is no longer listed as resolved automatically, and put back refuses it.
+`steps/wrap.rs`; [undo.md](undo.md)). Its undo puts the staging area back: the path is
+conflicted again with the same stage ids, holding the resolved text. Since the accept kept the
+record entry and the saved bytes, the file is listed again as resolved automatically and not
+accepted, and accept and put back go through all their checks as before the accept. The undo
+command reports the working tree, the index and the references changed (`undo_run`), and the
+interface reads the list on that `RepoChanged`.
+
+A file marked resolved with `conflict_mark_resolved` after the person edited it keeps its entry
+too. After the undo of that mark, the working file does not hash to `written`: the read leaves
+it out, accept answers `changed`, put back answers `PutBack::Changed` without
+`even_if_changed`, and a new run removes the entry and tries the file, which then no longer
+holds Git's merge (`ChangedAfterConflict`).
+
+`conflict_take` keeps the entry too. The undo of a take (`TakeOurs`, `TakeTheirs` in
+`steps/files.rs` `plan`) writes back the working file's bytes from before the take and puts the
+index back with its conflict: a file that held the run's text is listed again, with accept and
+put back; a file the person edited after the run does not hash to `written` and is treated as
+above.
 
 `conflict_auto_put_back(id, path, even_if_changed, op_id)` runs `RepoWriter::auto_put_back` in
 one write turn, on the blocking pool (`put_back`):
@@ -524,7 +548,7 @@ How to update the crates: [../develop/building.md](../develop/building.md#vendor
   one repository and stops it by a merge, a rebase and a cherry-pick in each conflict style
   (unset, `diff3`, `zdiff3`).
 - **`auto_resolve_write.rs`** and **`auto_resolve_accept.rs`**: the run's writes, the record,
-  accept, put back, clean-up, the limits.
+  accept, put back, clean-up, the limits, and the undo of an accept or a mark resolved.
 - **`crates/core/tests/auto_resolve_cache.rs`** is a test program of its own: the library's parse
   cache is one per process, and it checks that a run leaves it empty, which another test running
   in parallel in the `it` program could fill meanwhile.

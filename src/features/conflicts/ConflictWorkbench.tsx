@@ -24,6 +24,7 @@ import { commands, type ConflictSides, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { TextEditor, type TextHandle } from "../diff/DiffEditor";
 import { SidePanes } from "../diff/SidePane";
+import { oneLine } from "../oplog/text";
 import type { Block } from "./blocks";
 import { conflictView, setConflictView } from "./conflictView";
 import { ViewSwitch } from "./ViewSwitch";
@@ -204,7 +205,7 @@ export function ConflictWorkbench({ repoId, path, labels, handle, initial, base,
           handle={setHandle}
           initial={initial}
           base={base}
-          label={`Resolve ${path}`}
+          label={`Resolve ${oneLine(path)}`}
           onDirty={changed}
           onUnmount={onUnmount}
           conflicts={{ labels, onBlocks: found, onCursorBlock: (index) => choose(index, "result") }}

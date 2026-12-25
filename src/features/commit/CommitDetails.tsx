@@ -1,8 +1,8 @@
 /**
- * The selected commit: its message, author, parents and changed files. Choosing a file
- * reads its diff and shows it, in `diffHost` when one is given (the workspace's layer over
- * the History section), else below the files; `onDiffOpen` hears whether one is shown, with
- * how to close it.
+ * The selected commit: its message, author, parents and changed files (their paths through
+ * `oneLine`; the header's text as `Header` says). Choosing a file reads its diff and shows
+ * it, in `diffHost` when one is given (the workspace's layer over the History section), else
+ * below the files; `onDiffOpen` hears whether one is shown, with how to close it.
  *
  * Answers can arrive after the selection has moved on. Each answer is kept with the
  * commit (and file) it was asked for and shown only while that is still the selection,
@@ -16,6 +16,7 @@ import { commands, type ChangeKind, type CommitDetails as Details, type FileDiff
 import { FileList } from "../changes/FileList";
 import { closeOnEscape, DiffBar, type CentreShown } from "../diff/DiffBar";
 import { DiffView } from "../diff/DiffView";
+import { oneLine, visibleText } from "../oplog/text";
 
 /** What the workspace hands the details of the selected commit. */
 type Props = {
@@ -182,14 +183,14 @@ export function CommitDetails({ repoId, oid, onError, diffHost, onDiffOpen }: Pr
               <button
                 data-diff-file={f.path}
                 aria-current={current?.path === f.path ? "true" : undefined}
-                title={f.old_path ? `${f.old_path} → ${f.path}` : f.path}
+                title={f.old_path ? `${oneLine(f.old_path)} → ${oneLine(f.path)}` : oneLine(f.path)}
                 className="flex h-full w-full items-center gap-2 px-3 text-left hover:bg-raised aria-[current=true]:bg-raised aria-[current=true]:text-accent"
                 onClick={() => show(f.path)}
               >
                 <span aria-label={f.kind} className={KIND_LETTER_CLASS[f.kind]}>
                   {KIND_LETTER[f.kind]}
                 </span>
-                <span className="truncate">{f.path}</span>
+                <span className="truncate">{oneLine(f.path)}</span>
               </button>
             )}
           />
@@ -238,7 +239,11 @@ export const KIND_LETTER_CLASS: Record<ChangeKind, string> = Object.fromEntries(
   ).map(([kind, colour]) => [kind, `w-3 shrink-0 text-center font-mono text-xs ${colour}`]),
 ) as Record<ChangeKind, string>;
 
-/** Message, author and commit ids. Everything from the repository is plain text. */
+/**
+ * Message, author and commit ids. Everything from the repository is plain text: the message
+ * through `visibleText` (line breaks kept), each name and email through `oneLine`; the ids
+ * are hexadecimal.
+ */
 function Header({ details }: { details: Details }) {
   const newline = details.message.indexOf("\n");
   const summary = newline < 0 ? details.message : details.message.slice(0, newline);
@@ -246,14 +251,14 @@ function Header({ details }: { details: Details }) {
   const { author, committer } = details;
   return (
     <header className="flex max-h-[45%] shrink-0 flex-col gap-1 overflow-y-auto border-b border-line bg-raised p-3">
-      <p className="select-text font-semibold break-words whitespace-pre-wrap text-fg">{summary}</p>
-      {body && <p className="select-text text-xs break-words whitespace-pre-wrap text-fg">{body}</p>}
+      <p className="select-text font-semibold break-words whitespace-pre-wrap text-fg">{visibleText(summary)}</p>
+      {body && <p className="select-text text-xs break-words whitespace-pre-wrap text-fg">{visibleText(body)}</p>}
       <p className="select-text text-xs text-fg-muted">
-        {author.name} &lt;{author.email}&gt; · {formatTime(details.time)}
+        {oneLine(author.name)} &lt;{oneLine(author.email)}&gt; · {formatTime(details.time)}
       </p>
       {(committer.name !== author.name || committer.email !== author.email) && (
         <p className="select-text text-xs text-fg-muted">
-          committed by {committer.name} &lt;{committer.email}&gt;
+          committed by {oneLine(committer.name)} &lt;{oneLine(committer.email)}&gt;
         </p>
       )}
       <p className="select-text font-mono text-xs break-all text-fg-muted">

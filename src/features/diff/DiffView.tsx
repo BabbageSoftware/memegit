@@ -1,7 +1,7 @@
 /**
- * One file's diff: its path, a notice when there is no text to show or only part of it,
- * and the lines in a CodeMirror editor. The editor's code is loaded the first time a
- * diff with lines is shown, never before.
+ * One file's diff: its path (through `oneLine`, also in the editor's name), a notice when
+ * there is no text to show or only part of it, and the lines in a CodeMirror editor. The
+ * editor's code is loaded the first time a diff with lines is shown, never before.
  *
  * In `stage` or `unstage` mode the lines can be selected, and a button hands the
  * selected changed lines to `onApply`, where line staging can take them: a whole,
@@ -12,6 +12,7 @@
  */
 import { Suspense, useEffect, useMemo, useState } from "react";
 import type { FileDiff, LineSelection } from "../../ipc/bindings";
+import { oneLine } from "../oplog/text";
 import { LazyDiffEditor as DiffEditor, loadedEditor, loadEditor } from "./editorChunk";
 import { selectionForHunk, selectionFromRange } from "./selection";
 import { toDocument } from "./toDocument";
@@ -90,14 +91,14 @@ export function DiffView({ diff, mode = "view", onApply, busy = false }: Props) 
       <header className="flex h-7 shrink-0 items-center gap-2 border-b border-line px-3 text-xs">
         {diff.old_path && diff.old_path !== diff.path && (
           <>
-            <span className="truncate text-fg-muted">{diff.old_path}</span>
+            <span className="truncate text-fg-muted">{oneLine(diff.old_path)}</span>
             <span aria-hidden="true" className="text-fg-muted">
               →
             </span>
             <span className="sr-only"> renamed to </span>
           </>
         )}
-        <span className="truncate font-medium">{diff.path}</span>
+        <span className="truncate font-medium">{oneLine(diff.path)}</span>
         {diff.crlf && <span className="shrink-0 text-fg-muted">CRLF</span>}
         {lineStaging && (
           <button
@@ -122,7 +123,7 @@ export function DiffView({ diff, mode = "view", onApply, busy = false }: Props) 
             <DiffEditor
               text={doc.text}
               lineMeta={doc.lineMeta}
-              label={`Diff of ${diff.path}`}
+              label={`Diff of ${oneLine(diff.path)}`}
               onSelectionChange={lineStaging ? (from, to) => setRange({ diff, from, to }) : undefined}
               hunks={
                 lineStaging

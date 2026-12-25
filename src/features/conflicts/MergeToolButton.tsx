@@ -15,6 +15,7 @@
 import { useEffect, useState } from "react";
 import { commands, type OpKind, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
+import { busyText } from "../actions/types";
 import { gatedWrite } from "../layout/gatedWrite";
 import { cancelWrite, useRunningWrite } from "../layout/writeGate";
 import { notifyError, notifyInfo } from "../oplog/Notice";
@@ -57,8 +58,8 @@ export const toolSides = (op: OpKind | null) => {
 /**
  * `Open in TOOL`, once `merge_tool_name` has named a tool (nothing while it names none);
  * while its own run holds the write gate, `Waiting for TOOL…` and `Stop`. Disabled while
- * another write runs, saying which. Names from the settings and the path go through
- * `oneLine` before they are shown.
+ * another write runs, saying which (`busyText`). Names from the settings, the path and the
+ * running write's label go through `oneLine` before they are shown.
  */
 export function MergeToolButton({ repoId, path, op, edited, ask, onNote, className }: Props) {
   const [tool, setTool] = useState<string | null>(null);
@@ -126,7 +127,7 @@ export function MergeToolButton({ repoId, path, op, edited, ask, onNote, classNa
 
   const busy = running !== null;
   return (
-    <button className={className} disabled={busy} title={busy ? `Wait for “${running.label}” to finish` : `Runs git mergetool on ${file} only. ${toolSides(op)}`} onClick={open}>
+    <button className={className} disabled={busy} title={busy ? (busyText(running.label) ?? undefined) : `Runs git mergetool on ${file} only. ${toolSides(op)}`} onClick={open}>
       Open in {name}
     </button>
   );

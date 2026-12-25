@@ -189,7 +189,7 @@ const SKIP_DROPS = "Skipping this commit also drops the commits squashed into it
 /**
  * Abort: asks first, naming any unsaved editor edits, then sends `op_abort`; once it
  * succeeds, reads the references (`refs_list`) and, if the same banner is still mounted,
- * shows where HEAD is now. The branch name in that line is not passed through `oneLine`.
+ * shows where HEAD is now, the branch name in that line through `oneLine`.
  */
 export function abort(repoId: RepoId, op: OpKind): void {
   const name = OP_NAME[op];
@@ -227,11 +227,11 @@ function whereIsHead(repoId: RepoId, name: string): Promise<string> {
     const head = refs.head;
     if ("Branch" in head && head.Branch !== undefined) {
       const oid = refs.locals.find((b) => b.name === head.Branch)?.oid;
-      return `The ${name} was aborted. HEAD is on ${head.Branch}${oid ? ` at ${oid.slice(0, 7)}` : ""}.`;
+      return `The ${name} was aborted. HEAD is on ${oneLine(head.Branch)}${oid ? ` at ${oid.slice(0, 7)}` : ""}.`;
     }
     if ("Detached" in head && head.Detached !== undefined) {
       return `The ${name} was aborted. HEAD is detached at ${head.Detached.slice(0, 7)}.`;
     }
-    return `The ${name} was aborted. HEAD is on ${head.Unborn}, which has no commits yet.`;
+    return `The ${name} was aborted. HEAD is on ${oneLine(head.Unborn)}, which has no commits yet.`;
   });
 }

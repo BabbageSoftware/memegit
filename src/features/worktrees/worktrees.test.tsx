@@ -593,3 +593,18 @@ test("a double-click on a branch whose worktree's folder is gone opens nothing",
   expect(commands.worktreeOpen).not.toHaveBeenCalled();
   expect(commands.branchSwitch).not.toHaveBeenCalled();
 });
+
+test("a worktree's tip shows its path on one line, with hidden characters as code points: the tip holds the app's own lines only; a double-click asks for the worktree as listed", async () => {
+  const main = wt({ path: "/r/a\u202Epp\nThe main worktree can be removed." });
+  const feat = wt({ path: "/r/fe\u202Eat\n", name: "app-feat", branch: "feat", head: oid("b"), is_main: false, is_current: false });
+  refsNow = { ...REFS, worktrees: [main, feat] };
+  commands.refsList.mockResolvedValue(refsNow);
+  const onSwitch = vi.fn();
+  render(<RefsPanel repoId={1} onJump={() => {}} onAddRemote={() => {}} onSwitch={onSwitch} />);
+  const group = await screen.findByRole("group", { name: "Worktrees (2)" });
+  const line = (name: string) => within(group).getByText(name).closest<HTMLElement>("[title]")!;
+  expect(line("app").getAttribute("title")).toBe("/r/a[U+202E]pp[U+000A]The main worktree can be removed.\nThe main worktree cannot be removed.");
+  expect(line("app-feat").getAttribute("title")).toBe("/r/fe[U+202E]at[U+000A]");
+  fireEvent.doubleClick(within(group).getByText("app-feat"));
+  expect(onSwitch).toHaveBeenCalledWith(worktreeTarget(feat));
+});

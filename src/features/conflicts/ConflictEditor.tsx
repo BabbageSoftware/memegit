@@ -103,12 +103,11 @@ type Phase =
  * (`ConflictWorkbench.tsx`, once its code is in). It reads the file with `file_read` and
  * writes with `file_write`, `conflict_mark_resolved` and `conflict_take`, each through the
  * write gate (the merge tool button and automatic resolution's part send their own writes,
- * through the gate too). The file's path is shown as it is in the bar and its title, the
- * section's label and the `Reading …` line and tip. The notice of dropped edits shows it
- * through `visibleText` (line breaks kept). The write labels hold it as it is and are shown
+ * through the gate too). The file's path is shown through `oneLine` in the bar and its
+ * title, the section's and the editor's labels, the `Reading …` line and tip, the notice of
+ * dropped edits and the confirmations. The write labels hold it as it is and are shown
  * through `oneLine` (among them the disabled reasons, the running line and its Cancel
- * button), through `visibleText` in the busy notice, and as they are in the merge tool
- * button's tip. Confirmations show it through `oneLine`.
+ * button, the busy notice and the merge tool button's tip).
  */
 export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Props) {
   const [phase, setPhase] = useState<Phase>({ k: "reading" });
@@ -150,7 +149,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
   const labels = conflictLabels(op);
   // Resolved automatically and not accepted: what was kept, Accept, Put the conflict back.
   const auto = useAutoResolved(repoId).some((f) => f.path === path);
-  // The path as confirmations show it: it cannot add lines or reorder them.
+  // The path as it is shown: it cannot add lines or reorder them.
   const shown = oneLine(path);
 
   function markDiskChanged(changed: boolean) {
@@ -245,7 +244,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
       dropDraft(repoId, path);
       notifyError({
         kind: "Internal",
-        message: `Your unsaved edits to ${path} were dropped: it no longer has a conflict to resolve.`,
+        message: `Your unsaved edits to ${shown} were dropped: it no longer has a conflict to resolve.`,
         detail: null,
       });
       return;
@@ -487,7 +486,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
   // Why the switch is shown disabled, while the editor's code is not there to run it.
   const switchReason =
     phase.k === "reading"
-      ? `Reading ${path}…`
+      ? `Reading ${shown}…`
       : phase.k === "unreadable"
         ? `${phase.reason} The two sides cannot be shown here.`
         : editorCode === "loading"
@@ -499,11 +498,11 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
 
   return (
     // Focusable, so focus can be put in it when it covers what had focus (`Workspace`).
-    <section aria-label={`Resolve ${path}`} tabIndex={-1} className="flex h-full min-h-0 flex-col outline-none">
+    <section aria-label={`Resolve ${shown}`} tabIndex={-1} className="flex h-full min-h-0 flex-col outline-none">
       {/* A first bar, like the diff's: it sits in the same place, over the History section. */}
       <header style={{ height: FIRST_BAR }} className="flex shrink-0 items-center gap-2 border-b border-line bg-surface pr-1 pl-3 text-xs">
-        <span className="truncate font-medium" title={path}>
-          {path}
+        <span className="truncate font-medium" title={shown}>
+          {shown}
         </span>
         {dirty && <span className="shrink-0 text-warn">unsaved edits</span>}
         {diskChanged && <span className="shrink-0 text-danger">changed on disk</span>}
@@ -568,7 +567,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
         )}
       </p>
       <div className="min-h-0 flex-1">
-        {phase.k === "reading" && <p className="px-3 py-1 text-xs text-fg-muted">Reading {path}…</p>}
+        {phase.k === "reading" && <p className="px-3 py-1 text-xs text-fg-muted">Reading {shown}…</p>}
         {phase.k === "text" && editorCode === "failed" && (
           <p className="px-3 py-1 text-xs text-fg-muted">The editor could not be loaded. Open the file again to retry.</p>
         )}
