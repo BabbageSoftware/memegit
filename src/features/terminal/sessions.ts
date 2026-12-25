@@ -135,7 +135,10 @@ function open(repoId: RepoId) {
     // An empty message: the shell exited, and the core has ended its session.
     if (buffer.byteLength === 0) {
       exited = true;
-      if (term !== null && entries.get(repoId)?.term === term) update(repoId, { status: "exited", term: null });
+      if (term !== null && entries.get(repoId)?.term === term) {
+        update(repoId, { status: "exited", term: null });
+        if (!sent.get(term)?.busy) sent.delete(term);
+      }
       return;
     }
     const bytes = new Uint8Array(buffer);
@@ -167,9 +170,10 @@ function open(repoId: RepoId) {
         return;
       }
       update(repoId, { status: "open", term: id });
+      sent.set(id, { cols, rows, busy: false });
       sendAck();
       // The panel may have been resized while the session started.
-      if (now.size.cols !== cols || now.size.rows !== rows) resizeTerminal(repoId, now.size.cols, now.size.rows);
+      sendSize(repoId);
     },
     (e) => {
       if (entries.has(repoId)) update(repoId, { status: "failed" });
@@ -205,7 +209,10 @@ function flush(repoId: RepoId) {
         now.pending = [];
         // No marker after a while: the core ended it with none; the panel says it ended.
         setTimeout(() => {
-          if (entries.get(repoId)?.term === term) update(repoId, { status: "exited", term: null });
+          if (entries.get(repoId)?.term === term) {
+            update(repoId, { status: "exited", term: null });
+            if (!sent.get(term)?.busy) sent.delete(term);
+          }
         }, MARKER_WAIT_MS);
         return;
       }
@@ -221,11 +228,12 @@ function flush(repoId: RepoId) {
 }
 
 /**
- * The repositories whose terminal has a resize on its way to the core: a size told
- * meanwhile waits for it, so a drag of the panel's edge sends one resize at a time (not
- * one a frame), and the last size is always sent.
+ * Each live session's size as last sent to the core, and whether a resize is on its way:
+ * a size told meanwhile waits for it, so a drag of the panel's edge sends one resize at a
+ * time (not one a frame). The last size told always reaches the session that is live,
+ * a session started meanwhile (a restart) included.
  */
-const resizing = new Set<RepoId>();
+const sent = new Map<number, { cols: number; rows: number; busy: boolean }>();
 
 /** The panel's terminal now has `cols` × `rows`. */
 export function resizeTerminal(repoId: RepoId, cols: number, rows: number): void {
@@ -235,22 +243,26 @@ export function resizeTerminal(repoId: RepoId, cols: number, rows: number): void
   sendSize(repoId);
 }
 
-/** Sends the terminal's size, unless a resize is on its way: then once it is answered, if the size changed. */
+/** Sends the live session's size if it is not what it was last sent, unless a resize to it is on its way. */
 function sendSize(repoId: RepoId) {
   const e = entries.get(repoId);
-  if (!e || e.term === null || resizing.has(repoId)) return;
+  if (!e || e.term === null) return;
   const term = e.term;
+  const last = sent.get(term);
   const { cols, rows } = e.size;
-  resizing.add(repoId);
+  if (last?.busy || (last && last.cols === cols && last.rows === rows)) return;
+  sent.set(term, { cols, rows, busy: true });
   commands
     .termResize(term, cols, rows)
     .then(undefined, (err) => {
       if (entries.get(repoId)?.status === "open") report(err);
     })
     .then(() => {
-      resizing.delete(repoId);
-      const now = entries.get(repoId);
-      if (now && now.term === term && (now.size.cols !== cols || now.size.rows !== rows)) sendSize(repoId);
+      const now = sent.get(term);
+      if (now) now.busy = false;
+      // A session no longer live keeps nothing; the live one gets the size told since.
+      if (entries.get(repoId)?.term !== term) sent.delete(term);
+      sendSize(repoId);
     });
 }
 
@@ -262,7 +274,7 @@ export function closeTerminal(repoId: RepoId): void {
   const e = entries.get(repoId);
   if (!e) return;
   entries.delete(repoId);
-  resizing.delete(repoId);
+  if (e.term !== null) sent.delete(e.term);
   for (const l of [...listeners]) l();
   // Its only refusal is "no longer open": the core ended the session already (the shell
   // exited, or the repository went), which is what was asked.

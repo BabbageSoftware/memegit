@@ -387,6 +387,32 @@ test("sizes told while a resize is on its way are joined: one at a time, ending 
   expect(commands.termResize).toHaveBeenLastCalledWith(161, 90, 40);
 });
 
+test("a size told while a new session starts reaches it, though the old session's resize is still on its way (B268 fix round 1)", async () => {
+  restoring([tab(17, "xi")]);
+  commands.termOpen.mockResolvedValueOnce(171);
+  render(<App />);
+  await screen.findByRole("tab", { name: "xi" });
+  fireEvent.click(toggle());
+  await waitFor(() => expect(commands.termOpen).toHaveBeenCalledTimes(1));
+  await act(async () => {});
+  commands.termResize.mockClear();
+  // A resize of the first session, never answered.
+  commands.termResize.mockImplementationOnce(() => new Promise<boolean>(() => {}));
+  const io = xterm.io!;
+  io.resize(100, 25);
+  expect(commands.termResize.mock.calls).toEqual([[171, 100, 25]]);
+  // Its shell exits; a new session is started, and the panel is resized while it starts.
+  await act(async () => channels[channels.length - 1].onmessage(new ArrayBuffer(0)));
+  let opened = (_id: number) => {};
+  commands.termOpen.mockImplementationOnce(() => new Promise<number>((r) => (opened = r)));
+  fireEvent.click(await screen.findByRole("button", { name: "Start a new session" }));
+  await waitFor(() => expect(commands.termOpen).toHaveBeenCalledTimes(2));
+  io.resize(100, 40);
+  await act(async () => opened(172));
+  // The new session gets the last size at once.
+  expect(commands.termResize).toHaveBeenLastCalledWith(172, 100, 40);
+});
+
 test("a session that cannot start is reported, and can be tried again", async () => {
   restoring([tab(6, "zeta")]);
   commands.termOpen
