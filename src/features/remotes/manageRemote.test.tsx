@@ -7,6 +7,7 @@ const notices = vi.hoisted(() => ({ notifyError: vi.fn() }));
 vi.mock("../oplog/Notice", async (actual) => ({ ...(await actual<typeof import("../oplog/Notice")>()), notifyError: notices.notifyError }));
 
 import { commands, resetBindings } from "../../test/bindings";
+import { resetAccountForTests, tellAccount } from "../github/account";
 import { runWrite, writeInFlight } from "../layout/writeGate";
 import type { Workbench } from "../refs/actions";
 import { RemoteFieldDialog } from "./RemoteFieldDialog";
@@ -48,6 +49,7 @@ const button = (name: string) => screen.getByRole("button", { name }) as HTMLBut
 
 beforeEach(() => {
   resetBindings();
+  resetAccountForTests();
   notices.notifyError.mockReset();
 });
 afterEach(async () => {
@@ -345,6 +347,8 @@ describe("Choose from GitHub… in Change address", () => {
   const CONNECTED = { set_up: true, connected: true, login: "octocat", key_fingerprint: null, notice: null, can_list: true };
   beforeEach(() => {
     commands.githubStatus.mockResolvedValue(CONNECTED);
+    // The button follows the account already known: the dialog reads nothing when it opens.
+    tellAccount(CONNECTED);
     commands.githubReposStart.mockResolvedValue(1);
     commands.githubReposRead.mockResolvedValue({
       listing: 1,

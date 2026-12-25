@@ -13,6 +13,7 @@ const notices = vi.hoisted(() => ({ errors: [] as unknown[] }));
 vi.mock("../../ipc/bindings", () => ({ commands }));
 vi.mock("../oplog/Notice", () => ({ notifyError: (e: unknown) => notices.errors.push(e) }));
 
+import { resetAccountForTests, tellAccount } from "./account";
 import { ChooseFromGithub } from "./ChooseFromGithub";
 import { HELP, POLL_MS, RepoPicker, TRUNCATED, addressOf } from "./RepoPicker";
 
@@ -28,6 +29,7 @@ const THREE = [repo("octocat", "app", true), repo("octocat", "dotfiles"), repo("
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetAccountForTests();
   notices.errors = [];
   commands.githubReposStart.mockResolvedValue(1);
   commands.githubReposCancel.mockResolvedValue(null);
@@ -211,17 +213,21 @@ test("mounted twice (StrictMode): it follows the listing the core keeps", async 
   expect(lines()).toHaveLength(3);
 });
 
-test("the button shows only when connected and able to list, and picking fills through onPick", async () => {
-  for (const [s, shown] of [
+test("the button follows the account already known, with no read when it is drawn; picking fills through onPick (B265)", async () => {
+  const status = (connected: boolean, canList: boolean) => ({ set_up: true, connected, login: connected ? "o" : null, key_fingerprint: null, notice: null, can_list: canList });
+  for (const [known, shown] of [
     [null, false],
-    [{ set_up: true, connected: false, login: null, key_fingerprint: null, notice: null, can_list: false }, false],
-    [{ set_up: true, connected: true, login: "o", key_fingerprint: null, notice: null, can_list: false }, false],
-    [{ set_up: true, connected: true, login: "o", key_fingerprint: null, notice: null, can_list: true }, true],
+    [status(false, false), false],
+    [status(true, true), true],
   ] as const) {
-    commands.githubStatus.mockResolvedValue(s);
+    resetAccountForTests();
+    if (known) tellAccount(known);
+    commands.githubStatus.mockResolvedValue(known);
     const onPick = vi.fn();
     render(<ChooseFromGithub onPick={onPick} />);
     await settle();
+    // Drawing it reads nothing: no Keychain read, no ssh-keygen, when a dialog opens.
+    expect(commands.githubStatus).not.toHaveBeenCalled();
     const button = screen.queryByRole("button", { name: "Choose from GitHub…" });
     expect(button !== null).toBe(shown);
     if (button) {
@@ -231,9 +237,23 @@ test("the button shows only when connected and able to list, and picking fills t
       fireEvent.doubleClick(screen.getAllByTestId("github-repo")[1]);
       expect(onPick).toHaveBeenCalledWith("git@github.com:octocat/dotfiles.git");
       expect(screen.queryByRole("dialog", { name: "Choose a repository" })).toBeNull();
+      // The picker closed: the status is read once, as before.
+      expect(commands.githubStatus).toHaveBeenCalledTimes(1);
     }
     cleanup();
+    vi.clearAllMocks();
   }
+  // Connected but unable to list: shown until a read says so (the picker's listing says why), then not.
+  resetAccountForTests();
+  tellAccount(status(true, false));
+  commands.githubStatus.mockResolvedValue(status(true, false));
+  render(<ChooseFromGithub onPick={() => {}} />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
+  await settle();
+  fireEvent.keyDown(filter(), { key: "Escape" });
+  await settle();
+  expect(screen.queryByRole("button", { name: "Choose from GitHub…" })).toBeNull();
 });
 
 test("after a listing fails part-way, the keys pick nothing: no line is shown", async () => {
@@ -257,6 +277,7 @@ test("after a listing fails part-way, the keys pick nothing: no line is shown", 
 
 test("after a pick, focus goes to the address field beneath; after Cancel, back to the button", async () => {
   commands.githubStatus.mockResolvedValue({ set_up: true, connected: true, login: "o", key_fingerprint: null, notice: null, can_list: true });
+  tellAccount({ set_up: true, connected: true, login: "o", key_fingerprint: null, notice: null, can_list: true });
   function Beneath() {
     const field = useRef<HTMLInputElement>(null);
     return (

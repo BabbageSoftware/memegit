@@ -1,7 +1,8 @@
 /**
  * `Choose from GitHub…`, beside a field where a GitHub address is typed: shown only when
- * the core says the sign-in is connected and can list repositories (`githubStatus`, read
- * when the dialog opens; no request to GitHub). It opens the repository picker; a pick
+ * the account the interface already holds is connected (`useKnownAccount`; nothing is read
+ * when the dialog opens: the status read may be the session's first Keychain read) and no
+ * status read since said it cannot list repositories. It opens the repository picker; a pick
  * hands the address to `onPick`, which fills the field as typing would. When the picker
  * closes the status is read again: a listing GitHub refused may have changed it. After a
  * pick, focus goes to the address field (`field`), so the next Enter confirms the dialog
@@ -12,7 +13,7 @@ import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { commands, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
-import { tellAccount } from "./account";
+import { tellAccount, useKnownAccount } from "./account";
 
 // The picker is a dialog of its own: loaded when first opened, never in the first load.
 const RepoPicker = lazy(() => import("./RepoPicker").then((m) => ({ default: m.RepoPicker })));
@@ -27,7 +28,10 @@ type Props = {
 };
 
 export function ChooseFromGithub({ onPick, field, related }: Props) {
-  const [canList, setCanList] = useState(false);
+  const account = useKnownAccount();
+  // A status read since (after the picker closed) said the account cannot list.
+  const [refused, setRefused] = useState(false);
+  const canList = account?.connected === true && !refused;
   const [open, setOpen] = useState(false);
   const alive = useRef(true);
   const button = useRef<HTMLButtonElement>(null);
@@ -38,14 +42,13 @@ export function ChooseFromGithub({ onPick, field, related }: Props) {
       (s) => {
         // What the dialog learned, the profile button shows too.
         if (s) tellAccount(s);
-        if (alive.current) setCanList(s?.connected === true && s?.can_list === true);
+        if (alive.current) setRefused(!(s?.connected === true && s?.can_list === true));
       },
       (e) => notifyError(toCoreError(e)),
     );
 
   useEffect(() => {
     alive.current = true;
-    read();
     return () => {
       alive.current = false;
     };
