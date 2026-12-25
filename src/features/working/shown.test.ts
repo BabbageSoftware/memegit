@@ -1,3 +1,7 @@
+/**
+ * Tests of the working row's rules (`shown.ts`): when the row is in the layout, and when the
+ * selection leaves the working changes for HEAD's commit.
+ */
 import { describe, expect, test } from "vitest";
 import { leavesForHead, rowShown, type RowFacts } from "./shown";
 

@@ -1,10 +1,11 @@
 /**
  * Whether the working row pinned above the graph is in the layout, and when the selection
- * leaves the working changes for HEAD's commit by itself (spec, Part 4). Pure: the
+ * leaves the working changes for HEAD's commit by itself. Pure: the
  * workspace feeds it the status, the drag, the selection and the moment, and holds the
  * answer while a menu is open (`useWorkingRow`).
  */
 
+/** What decides whether the working row shows, as the workspace knows it now. */
 export type RowFacts = {
   /** The first status has been read. */
   statusRead: boolean;
@@ -26,9 +27,10 @@ export type RowFacts = {
  */
 export type LeaveMoment = "firstStatus" | "becameClean" | "committed" | "dropped";
 
+/** The four leave moments, for a check of a moment given as any string. */
 const MOMENTS: ReadonlySet<string> = new Set<LeaveMoment>(["firstStatus", "becameClean", "committed", "dropped"]);
 
-/** The spec's Part 4 rule: the first status read, and any of files, an operation, a drag that offers the row, no commit selected. */
+/** Whether the row is in the layout: the first status read, and any of files, an operation, a drag that offers the row, no commit selected. */
 export function rowShown(f: RowFacts): boolean {
   return f.statusRead && (f.files > 0 || f.operation || f.dragOffers || f.nothingSelected);
 }
