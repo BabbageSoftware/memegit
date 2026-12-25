@@ -81,7 +81,9 @@ pub struct Graph {
     pub scope: GraphScope,
     /// `user.email` when it started.
     pub email: Option<String>,
-    /// The repository's priority branches when it started, most significant first.
+    /// The repository's priority branches when it started, most significant first. Only
+    /// the tests read it.
+    #[cfg(test)]
     pub priority: Vec<String>,
 }
 
@@ -1270,6 +1272,7 @@ impl AppState {
             limit,
             scope,
             email,
+            #[cfg(test)]
             priority,
         })
     }
@@ -1706,7 +1709,8 @@ impl AppState {
     }
 
     /// Saves `theme` in the settings. Touches nothing else: in particular, tabs saved
-    /// and not yet restored are still restored.
+    /// and not yet restored are still restored. Only the tests call it.
+    #[cfg(test)]
     pub fn set_theme(&self, theme: Theme) -> Result<()> {
         self.set_theme_applied(theme, |_| {})
     }
@@ -1862,6 +1866,8 @@ impl AppState {
     /// calls (after every tab action, or a reloaded window) never remove a tab: HEAD is
     /// not read for a gone tab, and a tab whose HEAD cannot be read is kept, marked gone
     /// only if its repository no longer opens. Repositories are read with no lock held.
+    /// Only the tests call it.
+    #[cfg(test)]
     pub fn restore(&self) -> Result<SessionState> {
         self.restore_telling(|_| {})
     }

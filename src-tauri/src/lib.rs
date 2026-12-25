@@ -6,7 +6,7 @@ mod events;
 mod measure;
 mod prompts;
 mod settings;
-pub mod state;
+mod state;
 
 use std::sync::Arc;
 
