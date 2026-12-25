@@ -714,6 +714,8 @@ class GraphView {
   private target: { oid: string; name: string; kind: "Local" | "Remote" } | null = null;
   /** The references the marks were worked out from; undefined before the first. */
   private refsSeen: Refs_Serialize | null | undefined = undefined;
+  /** The line below the rows as last handed to the owner (`onEnd`). */
+  private endTold: { row: number; text: string } | null = null;
   /**
    * What the pills carry and which remote labels fold (`pillMarks`), worked out once per
    * references read; null before the first read and with no references.
@@ -948,7 +950,11 @@ class GraphView {
     this.complete = len.complete;
     this.truncated = len.complete && len.truncated === true;
     const end = this.endText();
-    this.hooks.current.onEnd(end);
+    // Handed on only when it changes: news that leaves it as it was renders nothing.
+    if (end?.row !== this.endTold?.row || end?.text !== this.endTold?.text) {
+      this.endTold = end;
+      this.hooks.current.onEnd(end);
+    }
     // The sentence of a Mine graph with no rows is said once, when it appears: nothing
     // else in the view would say it.
     const sentence = end && this.known === 0 ? end.text : null;
