@@ -51,7 +51,7 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import type { Refs_Serialize, RepoId } from "../../ipc/bindings";
 import { dropEntries, pairEntries } from "../actions/pairActions";
-import { busyTitle } from "../actions/types";
+import { busyTitle } from "../actions/busyTitle";
 import { showGhost } from "../ghost/ghostStore";
 import { oneLine } from "../oplog/text";
 import { headName, short, type CommitTarget, type Workbench } from "../refs/actions";

@@ -4,8 +4,7 @@
  * definitions, so their wording, availability, danger mark and what runs cannot
  * disagree. Each place keeps its own order, separators and look.
  */
-import type { ForecastKind, RebaseStart, RepoId } from "../../ipc/bindings";
-import { writeInFlight } from "../layout/writeGate";
+import type { ForecastKind, RebaseStart } from "../../ipc/bindings";
 import type { MenuItem } from "../menu/Menu";
 import { oneLine } from "../oplog/text";
 import type { RefTarget } from "../refs/target";
@@ -83,9 +82,4 @@ export function toMenuItem(a: Action): MenuItem {
 /** The reason writes are disabled while `running` runs, or null. The label may hold repository text. */
 export function busyText(running: string | null): string | null {
   return running ? `Wait for “${oneLine(running)}” to finish` : null;
-}
-
-/** The reason writes of `repoId` are disabled now, or null. */
-export function busyTitle(repoId: RepoId): string | null {
-  return busyText(writeInFlight(repoId));
 }

@@ -21,7 +21,7 @@ import { flushSync } from "react-dom";
 import { useActionContext, type WorkspaceContext } from "../actions/context";
 import { paletteActions } from "../actions/paletteActions";
 import type { CommitPicker, RefPicker } from "../actions/types";
-import { busyText } from "../actions/types";
+import { busyTitle } from "../actions/busyTitle";
 import { Modal } from "../layout/Modal";
 import { useRunningWrite } from "../layout/writeGate";
 import { oneLine, shortCommand } from "../oplog/text";
@@ -55,7 +55,8 @@ function PaletteDialog() {
   const { app, workspace: ws } = useActionContext();
   // Re-rendered as writes start and end, so rows follow the write gate live.
   const write = useRunningWrite(ws?.bench.repoId ?? NO_REPO);
-  const busy = ws ? busyText(write?.label ?? null) : null;
+  // The same reason the action rows give (paletteActions): one rule, read now.
+  const busy = ws ? busyTitle(ws.bench.repoId) : null;
   // Re-rendered when the core's templates arrive, so rows show them without a key.
   const previews = usePreviews();
   // Re-rendered when the held steps change, so Undo names what Cmd+Z would undo now.

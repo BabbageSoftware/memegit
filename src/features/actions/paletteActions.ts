@@ -31,7 +31,8 @@ import {
   unstageAllAction,
   writeCancelling,
 } from "./repoActions";
-import { busyTitle, type Action, type PaletteEntry } from "./types";
+import { busyTitle } from "./busyTitle";
+import type { Action, PaletteEntry } from "./types";
 import { undoAction } from "./undoAction";
 
 export function paletteActions(app: AppContext | null, ws: WorkspaceContext | null): PaletteEntry[] {
