@@ -1,5 +1,5 @@
 /**
- * The working changes (§7.6): unstaged, staged and conflicted files, staging and
+ * The working changes: unstaged, staged and conflicted files, staging and
  * unstaging whole files or chosen lines, discarding (always confirmed), and the commit
  * box. Choosing a file shows its diff in `diffHost` (the workspace's layer over the
  * History section), or below the lists when none is given. `onDiffOpen` hears whether a
@@ -70,7 +70,9 @@ const ConflictEditor = lazyDialog(() => import("../conflicts/ConflictEditor").th
   failed: "The editor could not be loaded.",
 });
 
+/** What the workspace gives the working changes. */
 type Props = {
+  /** The repository whose working changes are shown. */
   repoId: RepoId;
   /** Where the diff is shown; below the lists when absent. */
   diffHost?: HTMLElement | null;
@@ -80,7 +82,9 @@ type Props = {
   head?: HeadState | null;
 };
 
+/** The list a file was chosen from, which decides which diff is read for it. */
 type Side = "Unstaged" | "Staged";
+/** The file chosen for its diff: its list and its repo-relative path. */
 type Chosen = { side: Side; path: string };
 /** `diff` is null while it is read, and for an untracked folder; `failed` when reading failed. */
 type Shown = Chosen & { diff: FileDiff | null; failed?: boolean };
@@ -91,6 +95,16 @@ type PendingDiscard = { file: FileChange; staged: boolean; withdraw: AbortContro
 /** An untracked folder entry: it has no diff of its own. */
 const isFolder = (path: string) => path.endsWith("/");
 
+/**
+ * The panel: the top line (how many files changed, on which branch), the conflicted,
+ * unstaged and staged lists with their row and heading actions, the commit box, and the
+ * chosen diff or the conflict editor in `diffHost`. It reads the status from the status
+ * store and diffs with `diff_worktree_file`; it writes through the write gate (staging and
+ * unstaging lines with `stage_lines` / `unstage_lines`, discarding with `discard` after a
+ * confirmation, committing through the commit box). The rows, their tips and the write
+ * labels show paths as they are; confirmations and the top line's branch go through
+ * `oneLine`.
+ */
 export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Props) {
   const [status, setStatus] = useState<Status | null>(null);
   const [statusFailed, setStatusFailed] = useState(false);
@@ -589,6 +603,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
   );
 }
 
+/** Whether `path` is among the staged files of status `s`. */
 const isStaged = (s: Status, path: string) => s.staged.some((g) => g.path === path);
 
 /** How many different paths `s` lists: a file both staged and unstaged counts once. */
@@ -689,6 +704,7 @@ function discardWording(file: FileChange, s: Status, undoable: boolean) {
   };
 }
 
+/** The classes of a list heading's button: `filled` for Stage all, `outlined` for the others. */
 const HEADING_BUTTON = {
   filled: "rounded-sm bg-ok px-2 text-xs font-medium text-bg hover:brightness-110 disabled:opacity-50 disabled:hover:brightness-100",
   outlined: "rounded-sm border border-border px-2 text-xs text-fg hover:bg-surface disabled:opacity-50 disabled:hover:bg-transparent",
@@ -723,12 +739,17 @@ function ListHeading({ title, count, action }: { title: string; count: number; a
   );
 }
 
+/** What one file's row shows and does. */
 type FileRowProps = {
+  /** The file as the status lists it. */
   file: FileChange;
   /** An unstaged addition: only `git add -N` makes one. */
   intentToAdd?: boolean;
+  /** Whether its diff is the one chosen (`aria-current`). */
   chosen: boolean;
+  /** Shows its diff. */
   onOpen: () => void;
+  /** Its buttons, at the end of the row. */
   children: React.ReactNode;
 };
 
@@ -767,17 +788,23 @@ export const ASK_AGAIN_MS = 5000;
 /** A Discard's tip while the core is asked whether it can be undone. */
 const ASKING_COVER = "Checking whether this can be undone…";
 
+/** One of a row's small buttons. */
 type RowButtonProps = {
+  /** Its accessible name, and its tip when not busy. */
   label: string;
+  /** Whether it is disabled (the panel passes: a write of the repository runs). */
   disabled: boolean;
   /** Why it is busy (its tip then), or null: busy, it stays focusable. */
   busy?: string | null;
+  /** The press. */
   onClick: () => void;
   /** Marks the Stage button for the measurement script. */
   stagePath?: string;
+  /** What the button shows: a one-character sign. */
   children: React.ReactNode;
 };
 
+/** A row's small action button; busy (`aria-busy`, `aria-disabled`) it stays focusable and pressable. */
 function RowButton({ label, disabled, busy = null, onClick, stagePath, children }: RowButtonProps) {
   return (
     <button
