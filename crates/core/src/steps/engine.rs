@@ -362,8 +362,11 @@ fn cannot_sentence(reason: &CannotUndo) -> String {
             "Cannot be undone: there were uncommitted changes.".into()
         }
         CannotUndo::NoCopy => "Cannot be undone: memegit could not keep what undo needs.".into(),
+        // Neutral: the secret may be in the address or in any other setting (B154).
         CannotUndo::AddressHeldPassword => {
-            "The old address held a password. It was not kept.".into()
+            "Cannot be undone: a setting of the remote held a password, so memegit did not \
+             keep it."
+                .into()
         }
         CannotUndo::ChangedInSettings => {
             "Cannot be undone here: change it in Git flow settings.".into()
@@ -613,8 +616,9 @@ pub(crate) async fn blocking<T: Send + 'static>(
 
 impl RepoWriter {
     /// The repository's steps, newest first, and what Cmd+Z means. The target's first
-    /// command comes from its planner, without running any check. An operation finished
-    /// or aborted outside the app since the last write is noticed first.
+    /// command comes from its planner, without running any check, once per change of the
+    /// timeline (a later read shows the same command). An operation finished or aborted
+    /// outside the app since the last write is noticed first.
     pub fn steps(&self) -> StepList {
         self.notice_ended_outside();
         let (steps, mut target, probe) = {
@@ -629,9 +633,11 @@ impl RepoWriter {
         if let (UndoTarget::Step { first_command, .. }, Some(t)) = (&mut target, probe) {
             let first = match &t.remaining {
                 Some(remaining) => remaining.actions.first().map(|a| a.shown()),
-                None => planner(t.kind)
-                    .and_then(|plan| plan(&t.ctx(self.repo())).ok())
-                    .and_then(|planned| planned.actions.first().map(Action::shown)),
+                None => self.steps.first_command(t.number, || {
+                    planner(t.kind)
+                        .and_then(|plan| plan(&t.ctx(self.repo())).ok())
+                        .and_then(|planned| planned.actions.first().map(Action::shown))
+                }),
             };
             *first_command = first.map(|text| self.redact(&text));
         }
@@ -705,7 +711,7 @@ impl RepoWriter {
             ),
             Err(stop) => {
                 if matches!(stop, Stop::DataGone) {
-                    self.data_gone(t.number);
+                    self.data_gone(t.number, true);
                 }
                 let droppable = matches!(stop, Stop::Stuck(_));
                 plan(Vec::new(), Vec::new(), Some(stop.sentence()), droppable)
@@ -835,8 +841,9 @@ impl RepoWriter {
         Ok(())
     }
 
-    /// A check found that Git removed data step `number` needs.
-    fn data_gone(&self, number: u32) {
+    /// A check found that Git removed data step `number` needs. Told to the listener now
+    /// when `tell` (no turn held), else when the write holding the turn frees it.
+    fn data_gone(&self, number: u32, tell: bool) {
         let changed = {
             let mut timeline = self.steps.timeline();
             match timeline.get_mut(number) {
@@ -847,8 +854,10 @@ impl RepoWriter {
                 _ => false,
             }
         };
-        if changed {
+        if changed && tell {
             self.steps.notify();
+        } else if changed {
+            self.steps.mark_pending();
         }
     }
 }
@@ -879,7 +888,8 @@ pub(crate) async fn run(writer: &RepoWriter, turn: &WriteTurn<'_>, step: u32) ->
         Ok(prepared) => prepared,
         Err(stop) => {
             if matches!(stop, Stop::DataGone) {
-                writer.data_gone(t.number);
+                // Inside the Undo step's turn: told when the turn is free.
+                writer.data_gone(t.number, false);
             }
             mark_unchanged();
             return Err(stop.into_error());
@@ -1143,6 +1153,17 @@ fn stuck_sentence(action: &Action) -> String {
         Some(Reads::StagingArea) => STUCK_STAGING.into(),
         Some(Reads::Files | Reads::Nothing) | None => STUCK_FILES.into(),
     }
+}
+
+/// [`no_undo_here`], with the settings read through the handle `gix` of `repo`.
+pub(crate) fn no_undo_here_in(repo: &Repo, gix: &gix::Repository) -> Option<CannotUndo> {
+    if let Some(kind) = in_progress(repo.git_dir()) {
+        return Some(CannotUndo::MadeDuringOperation(kind));
+    }
+    if crate::steps::record::unsupported_in(gix) {
+        return Some(CannotUndo::NotSupported);
+    }
+    None
 }
 
 /// Why no write made now in `repo` could be undone, whatever its kind: an operation in
@@ -1519,6 +1540,18 @@ mod tests {
             "Cannot be undone: the changes were too many files to keep a copy (6200 files; \
              memegit keeps at most 5000)."
         );
+    }
+
+    /// B154: a secret in a proxy, uploadpack or branch setting is not blamed on the address.
+    #[test]
+    fn a_secret_in_any_setting_of_the_remote_is_said_in_neutral_words() {
+        let said = cannot_sentence(&CannotUndo::AddressHeldPassword);
+        assert_eq!(
+            said,
+            "Cannot be undone: a setting of the remote held a password, so memegit did not \
+             keep it."
+        );
+        assert!(!said.contains("address"), "{said}");
     }
 
     /// The kind declared at `index` (serde's variant index); `None` past the last.

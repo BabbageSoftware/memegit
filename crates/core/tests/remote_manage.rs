@@ -382,6 +382,7 @@ async fn a_remote_outside_this_repositorys_settings_or_starting_with_a_dash_is_r
         active: false,
         next_active: None,
         undoable: true,
+        push_default: false,
         digest: String::new(),
     };
     assert_eq!(
@@ -1184,6 +1185,15 @@ async fn undo_of_a_removal_gives_an_upstream_back_only_to_a_branch_still_there_w
         lines.contains(&"1 local branch gets its upstream back: feat.".to_string()),
         "{lines:?}"
     );
+    // B134: the branches skipped are named, not left out without a word.
+    assert!(
+        lines.contains(
+            &"2 local branches do not get their upstream back, since they are gone or \
+              have another upstream now: gone, main."
+                .to_string()
+        ),
+        "{lines:?}"
+    );
     undo_newest(&writer).await.unwrap();
     assert_eq!(repo.git(&["config", "branch.feat.remote"]), "origin");
     assert_eq!(repo.git(&["config", "branch.main.remote"]), "fork");
@@ -1360,4 +1370,41 @@ async fn a_removal_whose_record_cannot_be_made_is_refused_and_removes_nothing() 
     );
     assert_eq!((all_refs(&repo), local_config(&repo)), before);
     assert!(writer.steps().steps.is_empty());
+}
+
+/// B178 (core): the look says when the repository's own `remote.pushDefault` names the
+/// remote byte for byte, which Git removes with it; any other value says nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn the_look_says_when_push_default_names_the_remote() {
+    let (repo, _) = with_origin();
+    repo.git(&["remote", "add", "fork", "https://github.com/f/r.git"]);
+    assert!(!look(&repo, "origin").push_default);
+    repo.git(&["config", "remote.pushDefault", "origin"]);
+    assert!(look(&repo, "origin").push_default);
+    assert!(!look(&repo, "fork").push_default);
+    for other in ["Origin", "origin ", "fork"] {
+        repo.git(&["config", "remote.pushDefault", other]);
+        assert!(!look(&repo, "origin").push_default, "{other:?}");
+    }
+    // The removal still compares the whole look.
+    repo.git(&["config", "remote.pushDefault", "origin"]);
+    let seen = look(&repo, "origin");
+    let (writer, _) = repo.clean_writer();
+    writer.remote_remove("origin", &seen).await.unwrap();
+    assert!(!repo.try_git(&["config", "remote.pushDefault"]));
+}
+
+/// B262: Remove remote's checks in its turn (the remote is configured here, the look
+/// is still the confirmed one, the upstream settings) read through one repository handle.
+#[tokio::test]
+async fn a_removal_checks_through_one_handle() {
+    use memegit_core::write::history_ops::check_opens;
+    let (repo, _) = with_origin();
+    let seen = look(&repo, "origin");
+    let (writer, _) = repo.clean_writer();
+    let git_dir = repo.path().join(".git");
+    let before = check_opens(&git_dir);
+    writer.remote_remove("origin", &seen).await.unwrap();
+    assert_eq!(check_opens(&git_dir) - before, 1);
+    assert_eq!(repo.git(&["remote"]), "");
 }

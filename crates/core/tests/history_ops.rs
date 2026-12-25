@@ -728,3 +728,27 @@ async fn a_commit_already_on_the_branch_stops_the_run_and_skip_goes_on() {
     let status = common::status(&repo.repo()).unwrap();
     assert_eq!(status.in_progress, None);
 }
+
+/// B268: a run's commits are checked through one repository handle, not one per commit;
+/// an unstage takes HEAD from its step's record, read moments before in the same turn.
+#[tokio::test(flavor = "current_thread")]
+async fn a_run_opens_one_handle_for_its_checks_and_an_unstage_none() {
+    use memegit_core::write::history_ops::check_opens;
+    let (repo, run) = topic_of_three(None);
+    let (writer, _) = repo.clean_writer();
+    let git_dir = repo.path().join(".git");
+    let before = check_opens(&git_dir);
+    assert_eq!(writer.cherry_pick_run(&run).await.unwrap(), OpOutcome::Done);
+    assert_eq!(
+        check_opens(&git_dir) - before,
+        1,
+        "one handle for three commits"
+    );
+
+    repo.write("u.txt", b"u\n");
+    repo.git(&["add", "u.txt"]);
+    let before = check_opens(&git_dir);
+    writer.unstage(&["u.txt".to_string()]).await.unwrap();
+    assert_eq!(check_opens(&git_dir) - before, 0, "HEAD from the record");
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
+}

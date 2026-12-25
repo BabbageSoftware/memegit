@@ -652,3 +652,45 @@ async fn a_fetch_of_three_remotes_reads_the_references_four_times() {
     assert!(has_ref(&local, "refs/remotes/b/new-b"));
     assert!(has_ref(&local, "refs/remotes/origin/new-origin"));
 }
+
+/// B172: with several remotes, a failure replaces the previous tick's line only when that
+/// line was the same remote's; another remote's history stays in the log.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failure_replaces_only_the_same_remotes_line() {
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    local.git(&["remote", "rename", "origin", "a"]);
+    local.git(&[
+        "remote",
+        "set-url",
+        "a",
+        "file:///nonexistent/memegit/a.git",
+    ]);
+    local.git(&["remote", "add", "b", "file:///nonexistent/memegit/b.git"]);
+    let (writer, oplog) = local.clean_writer();
+    let BackgroundFetch::Failed(first) = writer.background_fetch(None, &CancelToken::new()).await
+    else {
+        panic!("expected a failure");
+    };
+    let a_line = first.log_entry.unwrap();
+    assert_eq!(oplog.list().len(), 2, "one line per failing remote");
+    // `a` answers now (nothing new: no line); only `b` fails.
+    local.git(&["remote", "set-url", "a", remote.path().to_str().unwrap()]);
+    let BackgroundFetch::Failed(second) = writer
+        .background_fetch(Some(a_line), &CancelToken::new())
+        .await
+    else {
+        panic!("expected a failure");
+    };
+    let log = oplog.list();
+    assert!(
+        log.iter().any(|e| e.seq == a_line),
+        "a's line kept: {log:?}"
+    );
+    let b_line = log
+        .iter()
+        .find(|e| Some(e.seq) == second.log_entry)
+        .unwrap();
+    assert_eq!(b_line.replaces, None, "{log:?}");
+    assert_eq!(log.len(), 3, "{log:?}");
+}

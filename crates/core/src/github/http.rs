@@ -15,14 +15,27 @@ pub(crate) const MAX_BODY: u64 = 64 * 1024;
 
 /// The base addresses of the two hosts. In the app always [`Endpoints::github`]; only
 /// tests can make another.
-#[derive(Clone, Debug)]
+///
+/// Holds the one agent every request goes through, so its connections are kept and
+/// reused (one TLS handshake, not one per request; B249). The agent holds no token: the
+/// token is a header of each request that carries it, and only a request to the API
+/// host carries it. Clones share the agent.
+#[derive(Clone)]
 pub struct Endpoints {
     /// `https://github.com`: the device flow.
     pub(crate) login: String,
     /// `https://api.github.com`: the REST API.
     pub(crate) api: String,
-    /// False only for a test's local server, which speaks plain `http`.
-    https_only: bool,
+    agent: ureq::Agent,
+}
+
+impl std::fmt::Debug for Endpoints {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Endpoints")
+            .field("login", &self.login)
+            .field("api", &self.api)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Endpoints {
@@ -31,7 +44,7 @@ impl Endpoints {
         Endpoints {
             login: "https://github.com".into(),
             api: "https://api.github.com".into(),
-            https_only: true,
+            agent: agent(true),
         }
     }
 
@@ -42,9 +55,35 @@ impl Endpoints {
         Endpoints {
             login: base.into(),
             api: base.into(),
-            https_only: false,
+            agent: agent(false),
         }
     }
+
+    /// Whether `url` is on the API host: the only one a request with the token goes to.
+    fn on_api(&self, url: &str) -> bool {
+        url.strip_prefix(self.api.as_str())
+            .is_some_and(|rest| rest.starts_with('/'))
+    }
+}
+
+/// The agent of an [`Endpoints`]: `https` only unless `https_only` is false (a test's
+/// local server, which speaks plain `http`); no redirect followed; a whole-request
+/// timeout; no token.
+fn agent(https_only: bool) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .https_only(https_only)
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_global(Some(TIMEOUT))
+        .user_agent("memegit");
+    // A test's server is local: a proxy from the environment must not get its
+    // requests. The app keeps the person's proxy settings.
+    let config = if https_only {
+        config
+    } else {
+        config.proxy(None)
+    };
+    config.build().new_agent()
 }
 
 /// The methods a request with a JSON body is sent with.
@@ -102,27 +141,10 @@ impl Answer {
 }
 
 impl Endpoints {
-    fn agent(&self) -> ureq::Agent {
-        let config = ureq::Agent::config_builder()
-            .https_only(self.https_only)
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .timeout_global(Some(TIMEOUT))
-            .user_agent("memegit");
-        // A test's server is local: a proxy from the environment must not get its
-        // requests. The app keeps the person's proxy settings.
-        let config = if self.https_only {
-            config
-        } else {
-            config.proxy(None)
-        };
-        config.build().new_agent()
-    }
-
     /// `POST url` with `form` as `application/x-www-form-urlencoded`, asking for JSON.
     pub(crate) fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<Answer, Failure> {
         let sent = self
-            .agent()
+            .agent
             .post(url)
             .header("Accept", "application/json")
             .send_form(form.iter().copied());
@@ -141,8 +163,11 @@ impl Endpoints {
         token: &Secret,
         limit: u64,
     ) -> Result<Answer, Failure> {
+        if !self.on_api(url) {
+            return Err(Failure::Network);
+        }
         let sent = self
-            .agent()
+            .agent
             .get(url)
             .header("Accept", "application/vnd.github+json")
             .header("Authorization", &format!("Bearer {}", token.expose()))
@@ -170,7 +195,10 @@ impl Endpoints {
         body: &serde_json::Value,
         limit: u64,
     ) -> Result<Answer, Failure> {
-        let agent = self.agent();
+        if !self.on_api(url) {
+            return Err(Failure::Network);
+        }
+        let agent = &self.agent;
         let request = match method {
             Method::Post => agent.post(url),
             Method::Patch => agent.patch(url),
@@ -249,5 +277,52 @@ mod tests {
             seen[0].header("Authorization"),
             Some("Bearer gho_KNOWNtokenFORtests0123456789abcdef")
         );
+    }
+
+    /// B249: the requests of one `Endpoints` share one agent, so one connection, not a
+    /// new one (a new TLS handshake with GitHub) per request.
+    #[test]
+    fn requests_through_one_endpoints_share_one_connection() {
+        let server = TestServer::start_keep_alive(vec![
+            Reply::json(200, "[]"),
+            Reply::json(200, "[]"),
+            Reply::json(200, r#"{"ok":true}"#),
+        ]);
+        let endpoints = Endpoints::local(&server.base);
+        let token = Secret::new("gho_KNOWNtokenFORtests0123456789abcdef".into());
+        for page in 1..=2 {
+            let url = format!("{}/user/repos?page={page}", endpoints.api);
+            assert_eq!(endpoints.get(&url, &token).unwrap().status, 200);
+        }
+        let url = format!("{}/user/keys", endpoints.api);
+        let body = serde_json::json!({});
+        assert_eq!(
+            endpoints.post_json(&url, &token, &body).unwrap().status,
+            200
+        );
+        assert_eq!(server.seen().len(), 3);
+        assert_eq!(server.connections(), 1);
+    }
+
+    /// A request with the token goes only to the API host: any other address is refused
+    /// before anything is sent.
+    #[test]
+    fn a_request_with_the_token_to_another_host_is_never_sent() {
+        let server = TestServer::start(vec![Reply::json(200, "{}")]);
+        let endpoints = Endpoints::local(&format!("{}/api", server.base));
+        let token = Secret::new("gho_KNOWNtokenFORtests0123456789abcdef".into());
+        let body = serde_json::json!({});
+        for url in [
+            format!("{}/user", server.base),
+            format!("{}/apix/user", server.base),
+            format!("{}/api", server.base),
+        ] {
+            assert_eq!(endpoints.get(&url, &token).err(), Some(Failure::Network));
+            assert_eq!(
+                endpoints.post_json(&url, &token, &body).err(),
+                Some(Failure::Network)
+            );
+        }
+        assert!(server.seen().is_empty());
     }
 }

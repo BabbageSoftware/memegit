@@ -77,6 +77,9 @@ pub enum PreviewKey {
     DiscardFolders,
     MergeContinue,
     RebaseContinue,
+    /// Continue at a stop where a hook or signing refused the typed message: this amend of
+    /// the message runs first, then [`PreviewKey::RebaseContinue`] (B187).
+    RebaseContinueAmend,
     CherryPickContinue,
     RevertContinue,
     RebaseSkip,
@@ -191,6 +194,7 @@ impl PreviewKey {
         PreviewKey::DiscardFolders,
         PreviewKey::MergeContinue,
         PreviewKey::RebaseContinue,
+        PreviewKey::RebaseContinueAmend,
         PreviewKey::CherryPickContinue,
         PreviewKey::RevertContinue,
         PreviewKey::RebaseSkip,
@@ -335,6 +339,7 @@ impl PreviewKey {
             // conflict_ops
             PreviewKey::MergeContinue => "git merge --continue",
             PreviewKey::RebaseContinue => "git rebase --continue",
+            PreviewKey::RebaseContinueAmend => "git commit --amend --only --allow-empty -F <file>",
             PreviewKey::CherryPickContinue => "git cherry-pick --continue",
             PreviewKey::RevertContinue => "git revert --continue",
             PreviewKey::RebaseSkip => "git rebase --skip",
@@ -546,6 +551,7 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
         &[
             PreviewKey::MergeContinue,
             PreviewKey::RebaseContinue,
+            PreviewKey::RebaseContinueAmend,
             PreviewKey::CherryPickContinue,
             PreviewKey::RevertContinue,
         ],
@@ -787,13 +793,13 @@ mod tests {
     #[test]
     fn templates_hold_every_key_once() {
         let t = templates();
-        assert_eq!(t.len(), 95);
+        assert_eq!(t.len(), 96);
         assert_eq!(
             t.iter()
                 .map(|p| p.key)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            95
+            96
         );
         assert!(t.iter().all(|p| p.template.starts_with("git ")));
     }

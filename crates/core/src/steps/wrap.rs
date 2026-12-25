@@ -86,6 +86,20 @@ impl RepoWriter {
         self.steps.store.set_file_limit(files);
     }
 
+    /// Tests: whether a write holds this repository's turn now.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn turn_held(&self) -> bool {
+        self.try_idle_turn().is_none()
+    }
+
+    /// Tests: how many times a timeline read ran the target's planner (B258).
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn planner_runs(&self) -> u32 {
+        self.steps.planner_runs()
+    }
+
     /// Tests: the folder where this writer keeps its index copies.
     #[doc(hidden)]
     pub fn undo_folder(&self) -> std::path::PathBuf {
@@ -200,13 +214,23 @@ impl RepoWriter {
             kind => MainRule::Keys(main_keys(kind)),
         };
         let scope = Arc::new(StepScope::new(number, rule));
+        let mut before = before;
+        scope.keep_tracked(before.tracked.take());
+        if before.failed.is_none() {
+            let unborn = matches!(
+                before.record.head,
+                crate::steps::record::HeadRecord::Unborn(_)
+            );
+            scope.keep_unborn(Some(unborn));
+        }
         let result = scope::with(scope.clone(), body(&turn)).await;
         let ok = result.is_ok();
         // An undo that changed nothing takes no place in the timeline.
         if spec.kind == StepKind::Undo && !ok && scope.unchanged() {
             self.steps.timeline().skip(number);
             drop(turn);
-            if closed_outside {
+            // A check that marked a step's data gone told no one inside the turn.
+            if closed_outside || self.steps.take_pending() {
                 self.steps.notify();
             }
             return result;
@@ -218,6 +242,7 @@ impl RepoWriter {
             holds_gc,
             unsupported,
             failed,
+            tracked: _,
         } = before;
         let records = records_run(spec.kind) && failed.is_none() && !unsupported;
         let before_record = Arc::new(before_record);

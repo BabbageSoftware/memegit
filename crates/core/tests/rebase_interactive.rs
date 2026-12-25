@@ -14,7 +14,7 @@ use memegit_core::read::rebase_list::{
 use memegit_core::read::status::{OpKind, RebaseStep};
 use memegit_core::steps::{StepKind, UndoState};
 use memegit_core::write::conflict_ops::{STAGED_AT_REFUSED_MESSAGE, UNSTAGED};
-use memegit_core::write::rebase_interactive::MESSAGE_REFUSED;
+use memegit_core::write::rebase_interactive::{AMEND_FAILED, MESSAGE_REFUSED};
 use memegit_core::write::rebase_interactive::{
     CHANGED, EMPTY_MESSAGE, NOTHING_LEFT, RebaseAction, RebaseLine, RebasePlan, UNCOMMITTED,
 };
@@ -1164,9 +1164,12 @@ async fn a_step_git_cannot_apply_is_told_in_the_apps_words_with_no_subject() {
     writer.conflict_mark_resolved("two.txt").await.unwrap();
     repo.write("five.txt", b"in the way\n");
     let error = writer.op_continue(false).await.unwrap_err();
+    // B186: the sentence names the causes and where to see which one it was.
     assert_eq!(
         error.message,
-        "Git stopped the rebase. It is still in progress: continue or abort it."
+        "Git stopped the rebase: unstaged changes, an untracked file in the way, a hook or \
+         signing can stop it. Run git status in the terminal panel to see why. The rebase is \
+         still in progress: continue or abort it."
     );
     // Git's words stay in the detail, with no subject: the todo line Git repeats is the
     // app's, which carries none.
@@ -1681,6 +1684,32 @@ async fn an_amend_failing_for_another_reason_is_told_as_that() {
     assert_ne!(error.message, MESSAGE_REFUSED, "{error:?}");
     std::fs::remove_file(lock).unwrap();
     assert!(status_of(&repo).rebase_step.unwrap().message_refused);
+    writer.op_abort().await.unwrap();
+}
+
+/// B184: a signing failure (Git exits 128) on Continue's amend of the typed message is told
+/// in the app's sentence, Git's words only in the detail.
+#[tokio::test(flavor = "current_thread")]
+async fn a_signing_failure_on_the_amend_is_told_in_the_apps_sentence() {
+    let (repo, _) = four();
+    let (writer, _) = repo.clean_writer();
+    refused_not_fast_forwarded(&repo, &writer).await;
+    std::fs::write(repo.path().join(".git/accept"), "").unwrap();
+    let gpg = repo.path().join(".git/no-gpg");
+    common::write_executable(
+        &gpg,
+        "#!/bin/sh
+echo 'no key here' >&2
+exit 2
+",
+    );
+    repo.git(&["config", "commit.gpgSign", "true"]);
+    repo.git(&["config", "gpg.program", gpg.to_str().unwrap()]);
+    let error = writer.op_continue(false).await.unwrap_err();
+    assert_eq!(error.message, AMEND_FAILED, "{error:?}");
+    assert!(error.detail.unwrap_or_default().contains("gpg"));
+    assert!(status_of(&repo).rebase_step.unwrap().message_refused);
+    repo.git(&["config", "--unset", "commit.gpgSign"]);
     writer.op_abort().await.unwrap();
 }
 

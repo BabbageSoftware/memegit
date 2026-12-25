@@ -221,6 +221,23 @@ fn writer_with_path(repo: &TestRepo, path: &str) -> (RepoWriter, Arc<OpLog>) {
     (RepoWriter::new(repo.repo(), runner, 1), oplog)
 }
 
+/// [`writer_with_path`] with nothing of the developer's environment: `PATH` set to
+/// `path`, the test's own `HOME` and the isolation variables.
+fn clean_writer_with_path(repo: &TestRepo, path: &str) -> (RepoWriter, Arc<OpLog>) {
+    let mut env = repo.clean_env();
+    env.insert("PATH".into(), path.into());
+    let oplog = Arc::new(OpLog::new(|_| {}));
+    let git = memegit_core::platform::locate_git().expect("locate git");
+    let runner = memegit_core::write::GitRunner::new(
+        git,
+        memegit_core::write::EnvSource::fixed(env),
+        oplog.clone(),
+        None,
+        None,
+    );
+    (RepoWriter::new(repo.repo(), Arc::new(runner), 1), oplog)
+}
+
 /// The commands logged with `mergetool` in them.
 fn mergetool_runs(oplog: &OpLog) -> usize {
     oplog
@@ -347,6 +364,51 @@ async fn git_mergetool_ended_by_a_signal_leaves_no_copy_and_never_loses_the_file
     assert_eq!(e.message, "git mergetool ended before fake closed.");
     assert_eq!(repo.read("a.txt"), before);
     assert_eq!(top_names(&repo), FILES);
+    assert_eq!(conflicted_now(&repo), ["a.txt", "b.txt", "gone.txt"]);
+}
+
+/// B185: `git mergetool` ended by SIGHUP (`git` ends with 129, 128 + 1) is a signal death
+/// like any other, never "Git refused to run git mergetool".
+#[tokio::test(flavor = "current_thread")]
+async fn git_mergetool_ended_by_a_hangup_is_a_signal_death_not_a_refusal() {
+    let (repo, marks) = conflicted("#!/bin/sh\nprintf 'resolved\\n' > \"$1\"\n");
+    let bin = marks.join("bin-hup");
+    std::fs::create_dir_all(&bin).unwrap();
+    write_executable(
+        &bin.join("cp"),
+        "#!/bin/sh\ncase \"$2\" in *_BACKUP_*) kill -HUP $PPID; exit 1;; esac\nexec /bin/cp \"$@\"\n",
+    );
+    let before = repo.read("a.txt");
+    let (writer, _) = clean_writer_with_path(&repo, &format!("{}:/usr/bin:/bin", bin.display()));
+    let e = writer
+        .conflict_merge_tool("a.txt", "fake")
+        .await
+        .unwrap_err();
+    assert_eq!(e.message, "git mergetool ended before fake closed.");
+    assert_eq!(repo.read("a.txt"), before);
+    assert_eq!(top_names(&repo), FILES);
+}
+
+/// B185: with `mergetool.writeToTemp`, a tool Git knows whose program is not on the PATH
+/// is "could not be started", found before the run, never "closed without resolving".
+#[tokio::test(flavor = "current_thread")]
+async fn with_write_to_temp_a_missing_program_is_could_not_be_started() {
+    let (repo, _) = conflicted("#!/bin/sh\nexit 0\n");
+    repo.git(&["config", "mergetool.writeToTemp", "true"]);
+    repo.git(&["config", "merge.tool", "xxdiff"]);
+    let before = repo.read("a.txt");
+    let (writer, oplog) = clean_writer_with_path(&repo, "/usr/bin:/bin");
+    let e = writer
+        .conflict_merge_tool("a.txt", "xxdiff")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.message,
+        "xxdiff could not be started: Git did not find its program. Check that it is \
+         installed and on the PATH a terminal has."
+    );
+    assert_eq!(mergetool_runs(&oplog), 0, "{:?}", oplog.list());
+    assert_eq!(repo.read("a.txt"), before);
     assert_eq!(conflicted_now(&repo), ["a.txt", "b.txt", "gone.txt"]);
 }
 
@@ -755,4 +817,59 @@ async fn while_the_tool_is_open_no_other_write_runs_and_a_background_fetch_gives
     assert_eq!(run.await.unwrap().unwrap(), MergeToolOutcome::Resolved);
     other.await.unwrap().unwrap();
     assert_eq!(conflicted_now(&repo), ["gone.txt"]);
+}
+
+/// B267: Git's exec path (where its own tools' scripts are) is read once per runner, not
+/// once per open, and never logged. Counted by a `git` that writes down each run.
+#[tokio::test(flavor = "current_thread")]
+async fn the_exec_path_is_read_once_per_runner_not_per_open() {
+    let (repo, marks) = conflicted("#!/bin/sh\nexit 0\n");
+    // A tool Git knows (so its scripts are looked at), its program our script.
+    repo.git(&["config", "merge.tool", "opendiff"]);
+    let fake = marks.join("fake-tool.sh");
+    repo.git(&["config", "mergetool.opendiff.path", fake.to_str().unwrap()]);
+    let real = memegit_core::platform::locate_git().expect("locate git");
+    let dir = tempfile::tempdir().unwrap();
+    let runs = dir.path().join("git-runs");
+    let wrapper = dir.path().join("git");
+    write_executable(
+        &wrapper,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            runs.display(),
+            real.path.display()
+        ),
+    );
+    let env = repo.clean_env();
+    let git = memegit_core::platform::GitLocation {
+        path: wrapper,
+        version: real.version,
+    };
+    let oplog = Arc::new(OpLog::new(|_| {}));
+    let runner = memegit_core::write::GitRunner::new(
+        git,
+        memegit_core::write::EnvSource::fixed(env),
+        oplog.clone(),
+        None,
+        None,
+    );
+    let writer = RepoWriter::new(repo.repo(), Arc::new(runner), 1);
+    for _ in 0..2 {
+        let outcome = writer
+            .conflict_merge_tool("a.txt", "opendiff")
+            .await
+            .unwrap();
+        assert_eq!(outcome, MergeToolOutcome::Left);
+    }
+    let read = std::fs::read_to_string(&runs).unwrap();
+    let exec_path_runs = read.lines().filter(|l| *l == "--exec-path").count();
+    assert_eq!(exec_path_runs, 1, "{read}");
+    assert!(
+        oplog
+            .list()
+            .iter()
+            .all(|e| !e.command.contains("--exec-path")),
+        "{:?}",
+        oplog.list()
+    );
 }

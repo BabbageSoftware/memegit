@@ -39,11 +39,13 @@ const PATH: &str = "its path must be exactly OWNER/REPO: letters, digits, \".\",
 const OTHER_HOST: &str = "only addresses on github.com can be added for now.";
 
 /// An `@` where only `git@` belongs.
-const AT: &str = "an \"@\" is accepted only in git@github.com:OWNER/REPO. A password or \
-                  token never needs to be in the address: Git asks for it when it is needed.";
+const AT: &str = "an \"@\" is accepted only in git@github.com:OWNER/REPO or \
+                  ssh://git@github.com/OWNER/REPO. A password or token never needs to be in \
+                  the address: Git asks for it when it is needed.";
 
 /// A user name that is not one.
-const USER: &str = "the only user name accepted is git, in git@github.com:OWNER/REPO.";
+const USER: &str = "the only user name accepted is git, in git@github.com:OWNER/REPO or \
+                    ssh://git@github.com/OWNER/REPO.";
 
 /// The forms accepted, for the sentences that name them.
 const FORMS: &str = "use https://github.com/OWNER/REPO or git@github.com:OWNER/REPO.";
@@ -72,10 +74,14 @@ impl GithubRemote {
             ));
         }
         // `git@github.com:-o/r`: the clone gate does not take it for an SSH address, and
-        // its sentence would list the forms, this one among them.
+        // its sentence would list the forms, this one among them. Another `x:-y` is of no
+        // GitHub form: the forms sentence, from below (B180).
         if !input.contains("://")
-            && let Some((_, path)) = input.split_once(':')
+            && let Some((head, path)) = input.split_once(':')
             && path.starts_with('-')
+            && head
+                .strip_prefix("git@")
+                .is_some_and(|host| host.eq_ignore_ascii_case(HOST))
         {
             return Err(bad(PATH));
         }
@@ -477,6 +483,28 @@ mod tests {
                 "This address cannot be added: only addresses on github.com can be added for now."
             );
         }
+    }
+
+    /// B180: the "@" and user-name refusals name both SSH forms accepted; `x:-y`, an
+    /// address of no GitHub form, gets the forms sentence, not the path's.
+    #[test]
+    fn the_at_and_user_refusals_name_both_ssh_forms_and_a_dash_path_elsewhere_gets_the_forms() {
+        let both = "git@github.com:OWNER/REPO or ssh://git@github.com/OWNER/REPO";
+        for input in [
+            "https://github.com/o/r@x",
+            "git@github.com:o/r@x",
+            "ssh://-u@github.com/o/r",
+        ] {
+            let said = refusal(input, &[]);
+            assert!(said.contains(both), "{input:?}: {said}");
+        }
+        assert_eq!(
+            refusal("x:-y", &[]),
+            format!("{REFUSAL}{FORMS}"),
+            "an address of no GitHub form"
+        );
+        assert_eq!(refusal("git@github.com:-o/r", &[]), PATH);
+        assert_eq!(refusal("git@GitHub.com:-o/r", &[]), PATH);
     }
 
     #[test]

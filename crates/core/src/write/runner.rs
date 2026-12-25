@@ -95,6 +95,16 @@ fn permission_denied(stderr: &str) -> bool {
 /// token, an organisation that restricts apps). The sign-in itself is kept.
 const SIGN_IN_REJECTED: [&str; 2] = ["Authentication failed", "returned error: 403"];
 
+/// Whether Git itself says the server refused the credential: Git's own exit 128 with one
+/// of [`SIGN_IN_REJECTED`] in a line of Git's own that starts `fatal:`. A push that exits 1,
+/// or the words in a hook's or the server's (`remote:`) line, is not that (B149).
+fn sign_in_rejected(exit_code: Option<i32>, stderr: &str) -> bool {
+    exit_code == Some(128)
+        && stderr.lines().any(|line| {
+            line.starts_with("fatal:") && SIGN_IN_REJECTED.iter().any(|words| line.contains(words))
+        })
+}
+
 /// How long output is still read after `git` exits, for a background process
 /// that inherited its pipes and keeps them open.
 const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(1);
@@ -303,6 +313,9 @@ pub struct GitRunner {
     /// The app's own SSH key (the private key's path), once set; see
     /// [`GitRunner::use_ssh_key`].
     ssh_key: OnceLock<PathBuf>,
+    /// Git's exec path (`git --exec-path`), read once per runner: see
+    /// [`GitRunner::exec_path_cache`].
+    exec_path: OnceLock<String>,
     /// See [`GitRunner::force_sign_in_for_tests`].
     #[cfg(feature = "test-support")]
     sign_in_forced: AtomicBool,
@@ -331,9 +344,17 @@ impl GitRunner {
             prompts,
             fallback_logged: AtomicBool::new(false),
             ssh_key: OnceLock::new(),
+            exec_path: OnceLock::new(),
             #[cfg(feature = "test-support")]
             sign_in_forced: AtomicBool::new(false),
         }
+    }
+
+    /// Where Git's exec path (`git --exec-path`, which depends on the Git program only:
+    /// `GIT_EXEC_PATH` is never passed on) is kept once read, so a session reads it once
+    /// (B267).
+    pub(crate) fn exec_path_cache(&self) -> &OnceLock<String> {
+        &self.exec_path
     }
 
     /// The value of `key` in the environment `git` children start from (before the
@@ -355,8 +376,8 @@ impl GitRunner {
     /// `PromptRefused` instead when a credential prompt of this command was
     /// cancelled or timed out; `SignInFailed` instead, with no text of Git's, when the
     /// command is a sign-in run and one of its questions was refused, or it was answered
-    /// and Git says the server refused the credential (`Authentication failed`, `returned
-    /// error: 403`) (see [`SIGN_IN_FAILED`]); `GitFailed` with [`PUSH_DENIED`] instead, with no
+    /// and Git's own `fatal:` line on exit 128 says the server refused the credential
+    /// (`Authentication failed`, `returned error: 403`) (see [`SIGN_IN_FAILED`]); `GitFailed` with [`PUSH_DENIED`] instead, with no
     /// text of Git's, when such a run is a push GitHub refused for want of permission (its
     /// permission line, see [`permission_denied`]); `Cancelled` when `cancel` fires first;
     /// `Io` when `git` cannot start.
@@ -533,8 +554,7 @@ impl GitRunner {
         let answered = token.as_ref().is_some_and(|t| t.sign_in_answered());
         let failing = exit_code != Some(0);
         let push_denied = failing && answered && pushing && permission_denied(&stderr);
-        let rejected =
-            answered && !push_denied && SIGN_IN_REJECTED.iter().any(|words| stderr.contains(words));
+        let rejected = answered && !push_denied && sign_in_rejected(exit_code, &stderr);
         let first_refused = !answered && token.as_ref().is_some_and(|t| t.sign_in_refused());
         let sign_in_failed = failing && (rejected || first_refused);
         if let Some(code) = exit_code.filter(|c| ok_codes.contains(c)) {
@@ -1685,6 +1705,32 @@ mod tests {
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// B149: only Git's own `fatal:` line, on Git's own exit 128, says the server refused
+    /// the credential; a push that exits 1, or a hook or the server printing the words,
+    /// does not.
+    #[test]
+    fn only_gits_own_fatal_line_on_exit_128_says_the_credential_was_refused() {
+        let auth = "fatal: Authentication failed for 'https://github.com/o/r/'";
+        let forbidden = "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 403";
+        assert!(sign_in_rejected(Some(128), auth));
+        assert!(sign_in_rejected(
+            Some(128),
+            &format!("hint: x\n{forbidden}\n")
+        ));
+        // An answered push that exits 1 with the words in a hook's or the server's line.
+        assert!(!sign_in_rejected(Some(1), auth));
+        assert!(!sign_in_rejected(
+            Some(1),
+            "remote: Authentication failed for the build\nerror: failed to push some refs"
+        ));
+        // Exit 128 for another reason, with the words in a `remote:` line only.
+        assert!(!sign_in_rejected(
+            Some(128),
+            "remote: Authentication failed\nfatal: the remote end hung up unexpectedly"
+        ));
+        assert!(!sign_in_rejected(None, auth));
     }
 
     #[test]

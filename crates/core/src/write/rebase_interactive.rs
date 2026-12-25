@@ -791,11 +791,16 @@ pub const NOT_APPLIED: &str =
     "Git could not apply a commit. The rebase is still in progress: continue or abort it.";
 /// Shown when a run the app steers fails and the rebase is still in progress with no
 /// conflicted file (unstaged changes at Continue, an untracked file in the way, a failing
-/// hook, a signing failure).
-pub const STOPPED: &str = "Git stopped the rebase. It is still in progress: continue or abort it.";
+/// hook, a signing failure). It names those causes and where to see which it was, since
+/// Git's words in the detail are filtered of what may hold a message (B186).
+pub const STOPPED: &str = "Git stopped the rebase: unstaged changes, an untracked file in the way, a hook or signing can stop it. Run git status in the terminal panel to see why. The rebase is still in progress: continue or abort it.";
 /// Shown when Continue at a stop where a hook or signing refused a typed message could
 /// not commit it again.
 pub const MESSAGE_REFUSED: &str = "Git could not commit the message you typed: a hook or signing refused it. The rebase is still in progress: continue to try again, or abort it.";
+/// Shown when Continue at a stop where a hook or signing refused a typed message could
+/// not commit it again for another reason than a hook (Git exits 128: signing failed, or
+/// something stopped Git); Git's words go in the detail.
+pub const AMEND_FAILED: &str = "Git could not commit the message you typed. The rebase is still in progress: continue to try again, or abort it.";
 /// Shown when a run the app steers fails and no rebase is in progress.
 pub const FAILED: &str = "Git could not carry out the rebase.";
 
@@ -1130,6 +1135,21 @@ impl Drop for MessageFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pin for B173: the interface (`src/features/actions/pairActions.ts`) knows that an
+    /// operation is still in progress by the END of the core's sentence. Every sentence
+    /// that can reach that notice must end exactly so; reword the start only.
+    #[test]
+    fn every_still_in_progress_sentence_ends_as_the_interface_reads_it() {
+        const ENDING: &str = "still in progress: continue or abort it.";
+        let wrapped = crate::write::history_ops::still_in_progress(
+            crate::CoreError::new(crate::ErrorKind::GitFailed, "Git could not apply it."),
+            OpKind::Rebase,
+        );
+        for sentence in [wrapped.message.as_str(), STOPPED, NOT_APPLIED] {
+            assert!(sentence.ends_with(ENDING), "{sentence}");
+        }
+    }
 
     #[test]
     fn the_editor_commands_hold_no_path_but_the_programs_quoted() {

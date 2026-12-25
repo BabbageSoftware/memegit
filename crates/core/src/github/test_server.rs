@@ -57,6 +57,7 @@ impl Seen {
 pub struct TestServer {
     pub base: String,
     seen: Arc<Mutex<Vec<Seen>>>,
+    connections: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl TestServer {
@@ -95,11 +96,67 @@ impl TestServer {
                 let _ = stream.flush();
             }
         });
-        TestServer { base, seen }
+        TestServer {
+            base,
+            seen,
+            connections: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }
+    }
+
+    /// Serves `replies` in order as [`TestServer::start`] does, but keeps each connection
+    /// open for the next request (HTTP/1.1 keep-alive), counting the connections made
+    /// ([`TestServer::connections`]).
+    pub fn start_keep_alive(replies: Vec<Reply>) -> TestServer {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (log, count) = (seen.clone(), connections.clone());
+        let replies = Arc::new(Mutex::new(replies.into_iter()));
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let (log, replies) = (log.clone(), replies.clone());
+                std::thread::spawn(move || {
+                    while let Some(request) = read_request(&mut stream) {
+                        log.lock().unwrap().push(request);
+                        let reply = replies.lock().unwrap().next().unwrap_or_else(|| {
+                            Reply::json(500, "{\"message\":\"no more replies\"}")
+                        });
+                        let mut head = format!(
+                            "HTTP/1.1 {} X\r\nContent-Length: {}\r\n",
+                            reply.status,
+                            reply.body.len()
+                        );
+                        for (k, v) in &reply.headers {
+                            head.push_str(&format!("{k}: {v}\r\n"));
+                        }
+                        head.push_str("\r\n");
+                        if stream.write_all(head.as_bytes()).is_err()
+                            || stream.write_all(&reply.body).is_err()
+                            || stream.flush().is_err()
+                        {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        TestServer {
+            base,
+            seen,
+            connections,
+        }
     }
 
     pub fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
+    }
+
+    /// The connections made to a [`TestServer::start_keep_alive`] server.
+    pub fn connections(&self) -> usize {
+        self.connections.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 

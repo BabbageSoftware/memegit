@@ -74,13 +74,32 @@ pub fn look(repo: &Repo, git: &GitStatus, path: &str) -> Result<WorktreeLook> {
 }
 
 fn look_at(gix: &gix::Repository, git: &GitStatus, worktree: &Worktree) -> Result<WorktreeLook> {
-    let (changed, changes) = if worktree.info.missing {
-        (0, String::new())
+    // Opened once, for its status and its submodules; a worktree that cannot be opened
+    // gets the app's sentence, never a count of 0 submodules and Git's refusal (B153).
+    let (changed, changes, submodules) = if worktree.info.missing {
+        (0, String::new(), 0)
     } else {
-        changed_files(&status(&Repo::open(&worktree.folder)?, git)?)
+        let unopenable = |e: &dyn std::fmt::Display| {
+            read_error(
+                format!("Could not open the worktree at {}.", worktree.info.path),
+                e,
+            )
+        };
+        let opened = Repo::open(&worktree.folder).map_err(|e| unopenable(&e))?;
+        let wt_gix = opened.gix_for_read().map_err(|e| unopenable(&e))?;
+        let (changed, changes) = changed_files(&status(&opened, git)?);
+        (changed, changes, submodules(&wt_gix, worktree))
     };
+    // Commits another worktree's HEAD reaches are not lost with this one. A worktree whose
+    // folder is gone is left out: a prune (or `git gc`) drops its HEAD, so it keeps nothing.
+    let others: Vec<ObjectId> = worktrees::read(gix)
+        .iter()
+        .filter(|w| w.git_dir != worktree.git_dir && !w.info.missing)
+        .filter_map(|w| w.info.head.as_deref())
+        .filter_map(|head| ObjectId::from_hex(head.as_bytes()).ok())
+        .collect();
     let (commits, commits_more) = match &worktree.info.head {
-        Some(head) => only_on(gix, worktree.info.branch.as_deref(), head)?,
+        Some(head) => only_on(gix, worktree.info.branch.as_deref(), head, others)?,
         None => (0, false),
     };
     Ok(WorktreeLook {
@@ -90,7 +109,7 @@ fn look_at(gix: &gix::Repository, git: &GitStatus, worktree: &Worktree) -> Resul
         head: worktree.info.head.clone(),
         branch: worktree.info.branch.clone(),
         changes,
-        submodules: submodules(worktree),
+        submodules,
     })
 }
 
@@ -137,40 +156,40 @@ fn changed_files(status: &Status) -> (u32, String) {
 /// worktree without force: entries of its index that are submodules with their own
 /// repository in place; at least 1 when its git directory keeps submodule repositories
 /// (`modules`).
-fn submodules(worktree: &Worktree) -> u32 {
-    if worktree.info.missing {
-        return 0;
-    }
-    let populated = gix::open(&worktree.folder)
-        .ok()
-        .and_then(|repo| repo.index_or_empty().ok())
-        .map_or(0, |index| {
-            index
-                .entries()
-                .iter()
-                .filter(|e| e.mode == gix::index::entry::Mode::COMMIT)
-                .filter(|e| {
-                    let rel = e.path(&index).to_string();
-                    worktree.folder.join(rel).join(".git").exists()
-                })
-                .count()
-        });
+fn submodules(opened: &gix::Repository, worktree: &Worktree) -> u32 {
+    let populated = opened.index_or_empty().ok().map_or(0, |index| {
+        index
+            .entries()
+            .iter()
+            .filter(|e| e.mode == gix::index::entry::Mode::COMMIT)
+            .filter(|e| {
+                let rel = e.path(&index).to_string();
+                worktree.folder.join(rel).join(".git").exists()
+            })
+            .count()
+    });
     let kept = worktree.git_dir.join("modules").is_dir();
     let n = u32::try_from(populated).unwrap_or(u32::MAX);
     if kept { n.max(1) } else { n }
 }
 
-/// The commits reachable from `head` and from no other local branch and no
-/// remote-tracking branch (with `branch`, the worktree's branch, set aside); with no
-/// branch, from no tag either. Counted up to [`LOOK_COMMIT_LIMIT`].
-fn only_on(gix: &gix::Repository, branch: Option<&str>, head: &str) -> Result<(u32, bool)> {
+/// The commits reachable from `head` and from no other local branch, no remote-tracking
+/// branch and none of `others` (the other worktrees' HEADs) (with `branch`, the worktree's
+/// branch, set aside); with no branch, from no tag either. Counted up to
+/// [`LOOK_COMMIT_LIMIT`].
+fn only_on(
+    gix: &gix::Repository,
+    branch: Option<&str>,
+    head: &str,
+    others: Vec<ObjectId>,
+) -> Result<(u32, bool)> {
     let unreadable = |e: &dyn std::fmt::Display| read_error("Could not read the branches.", e);
     let tip = ObjectId::from_hex(head.as_bytes()).map_err(|e| unreadable(&e))?;
     let own = branch
         .map(|b| format!("refs/heads/{b}"))
         .unwrap_or_default();
     let platform = gix.references().map_err(|e| unreadable(&e))?;
-    let mut hidden = Vec::new();
+    let mut hidden = others;
     let mut lists = vec![
         platform.local_branches().map_err(|e| unreadable(&e))?,
         platform.remote_branches().map_err(|e| unreadable(&e))?,
@@ -206,6 +225,31 @@ fn only_on(gix: &gix::Repository, branch: Option<&str>, head: &str) -> Result<(u
 
 /// The linked worktree whose path is `path`, byte for byte (and UTF-8: a path that is not
 /// is never matched); never the main worktree.
+/// The thread each removal's check before its step read the worktree list on, by the path
+/// it was given: for a test that the read stays off the async runtime (B263).
+#[cfg(any(test, feature = "test-support"))]
+static LIST_READS: std::sync::Mutex<Vec<(String, std::thread::ThreadId)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(any(test, feature = "test-support"))]
+fn note_list_read(path: &str) {
+    let mut reads = LIST_READS.lock().unwrap_or_else(|e| e.into_inner());
+    reads.retain(|(p, _)| p != path);
+    reads.push((path.to_string(), std::thread::current().id()));
+}
+
+/// Tests: the thread the last removal of `path` read the worktree list on before its step.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn removal_list_read_thread(path: &str) -> Option<std::thread::ThreadId> {
+    LIST_READS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(p, _)| p == path)
+        .map(|(_, thread)| *thread)
+}
+
 fn linked_at(gix: &gix::Repository, path: &str) -> Result<Worktree> {
     worktrees::read(gix)
         .into_iter()
@@ -376,7 +420,14 @@ impl RepoWriter {
         // Checked before a step exists, so a step's title and record hold only what the
         // worktree list gives: the path as listed, and the dialog's branch only when it is
         // that worktree's. Checked again in the turn.
-        let listed = linked_at(&self.repo().gix_for_read()?, path)?;
+        // The list is read from disk: on the blocking pool, off the async runtime (B263).
+        let (repo, asked) = (self.repo().clone(), path.to_string());
+        let listed = blocking(move || {
+            #[cfg(any(test, feature = "test-support"))]
+            note_list_read(&asked);
+            linked_at(&repo.gix_for_read()?, &asked)
+        })
+        .await??;
         if listed.info.branch != confirmed.branch {
             return Err(refused(STALE));
         }

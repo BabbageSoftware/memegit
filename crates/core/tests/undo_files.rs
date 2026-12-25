@@ -1611,3 +1611,53 @@ async fn the_apps_own_status_sees_the_index_an_undo_put_back() {
         "{status:?}"
     );
 }
+
+/// B257: a discard while an operation is stopped, which the confirmation already said
+/// cannot be undone, keeps no copy of the files or the staging area.
+#[tokio::test]
+async fn a_discard_during_a_stopped_operation_keeps_no_copy() {
+    let repo = diverged();
+    let (writer, _) = repo.clean_writer();
+    let outcome = writer
+        .merge("other", memegit_core::write::FastForward::Never)
+        .await
+        .unwrap();
+    assert_eq!(outcome, memegit_core::write::OpOutcome::Conflicts);
+    let request = CoverRequest::Discard {
+        paths: paths(&["c.txt"]),
+    };
+    repo.write("c.txt", b"untracked\n");
+    let cover = writer.undo_cover(request).await.unwrap();
+    assert!(!cover.undoable);
+    let git_dir = repo.path().join(".git");
+    let copies = memegit_core::steps::files::content_copies(&git_dir);
+    writer.discard(&paths(&["c.txt"])).await.unwrap();
+    assert!(!repo.path().join("c.txt").exists());
+    assert_eq!(
+        memegit_core::steps::files::content_copies(&git_dir),
+        copies,
+        "nothing copied"
+    );
+    assert!(matches!(
+        newest(&writer).undo,
+        UndoState::Cannot(CannotUndo::MadeDuringOperation(_))
+    ));
+}
+
+/// B257: a confirmed hard reset reads the changes once in its turn: the record's read is
+/// the one the check for a folder where a tracked file was uses.
+#[tokio::test]
+async fn a_hard_reset_reads_the_changes_once_in_its_turn() {
+    let repo = diverged();
+    repo.write("a.txt", b"changed\n");
+    let (writer, _) = repo.clean_writer();
+    let target = repo.git(&["rev-parse", "HEAD~1"]);
+    let before = memegit_core::steps::files::changes_reads(&repo.path().join(".git"));
+    writer
+        .reset(&target, memegit_core::write::ResetMode::Hard)
+        .await
+        .unwrap();
+    let reads = memegit_core::steps::files::changes_reads(&repo.path().join(".git")) - before;
+    assert_eq!(reads, 1, "one read of the changes in the turn");
+    assert!(matches!(newest(&writer).undo, UndoState::CanBeUndone));
+}

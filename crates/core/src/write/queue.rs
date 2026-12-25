@@ -51,6 +51,10 @@ pub struct RepoWriter {
     /// asking for the turn stops that fetch, and a background fetch never takes the turn
     /// while a write waits for it (see [`RepoWriter::try_background_turn`]).
     background: std::sync::Mutex<Background>,
+    /// The failure lines the last background fetch logged, each with the remote it was
+    /// for (`None`: the whole fetch, before any remote's): a failure replaces the line
+    /// before it only when that line was not another remote's (B172).
+    pub(super) fetch_lines: std::sync::Mutex<Vec<(u64, Option<String>)>>,
     /// The repository's timeline of steps, the folder for undo's copies, and the
     /// listener told when the timeline changes. Lives exactly as long as the tab.
     pub(crate) steps: Steps,
@@ -109,6 +113,7 @@ impl RepoWriter {
             turn: tokio::sync::Mutex::new(()),
             holder: std::sync::Mutex::new(None),
             background: std::sync::Mutex::new(Background::default()),
+            fetch_lines: std::sync::Mutex::new(Vec::new()),
             steps,
         }
     }

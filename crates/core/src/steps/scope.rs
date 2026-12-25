@@ -40,6 +40,12 @@ pub(crate) struct StepScope {
     /// Set when an undo stopped before it changed anything.
     unchanged: AtomicBool,
     main: Mutex<Option<MainEntry>>,
+    /// A hard reset's read of the changed tracked paths, made by its record in this turn,
+    /// for its check to take once (B257).
+    tracked: Mutex<Option<std::collections::BTreeSet<String>>>,
+    /// Whether HEAD was on a branch with no commits when the step's record read it, if
+    /// the record was made (B268).
+    unborn: Mutex<Option<bool>>,
 }
 
 impl StepScope {
@@ -51,7 +57,32 @@ impl StepScope {
             acting: AtomicBool::new(false),
             unchanged: AtomicBool::new(false),
             main: Mutex::new(None),
+            tracked: Mutex::new(None),
+            unborn: Mutex::new(None),
         }
+    }
+
+    /// Keeps whether HEAD was unborn when the record read it, in this turn.
+    pub(crate) fn keep_unborn(&self, unborn: Option<bool>) {
+        *self.unborn.lock().unwrap_or_else(|e| e.into_inner()) = unborn;
+    }
+
+    /// Whether HEAD was unborn when the step's record read it, in this turn.
+    pub(crate) fn unborn(&self) -> Option<bool> {
+        *self.unborn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Keeps the record's read of the changed tracked paths for the call's check.
+    pub(crate) fn keep_tracked(&self, tracked: Option<std::collections::BTreeSet<String>>) {
+        *self.tracked.lock().unwrap_or_else(|e| e.into_inner()) = tracked;
+    }
+
+    /// The record's read of the changed tracked paths, once.
+    pub(crate) fn take_tracked(&self) -> Option<std::collections::BTreeSet<String>> {
+        self.tracked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     /// A call that joins step `step`, whose main command was chosen already.
