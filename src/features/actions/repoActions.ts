@@ -13,7 +13,7 @@
  * Nothing here asks the core: every tip and command is built from what the interface holds.
  */
 import { commands, type PullMode, type RepoId, type Refs_Serialize, type Status } from "../../ipc/bindings";
-import { moveEarly, refreshStatus, type FileWrite } from "../changes/statusStore";
+import { moveEarly, refreshStatus, statusReads, type FileWrite } from "../changes/statusStore";
 import { abort, conflictedFiles, cont, skip, SKIPPABLE } from "../conflicts/finish";
 import { OP_NAME } from "../conflicts/labels";
 import { oneLine } from "../oplog/text";
@@ -338,9 +338,11 @@ export function writeWholeFiles(
   panel?: PanelHooks,
 ): Promise<WriteResult<unknown> | null> {
   const send = fileWrite === "stage" ? commands.stage : commands.unstage;
+  // Reads started from here on may already show the write: their status is not moved early.
+  const since = statusReads(repoId);
   return gatedWrite(repoId, label, (opId) => send(repoId, paths, opId), { refresh: false }).then((r) => {
     if (r === null || (panel && !panel.alive())) return r;
-    if (r.ok) moveEarly(repoId, fileWrite, paths);
+    if (r.ok) moveEarly(repoId, fileWrite, paths, since);
     refreshStatus(repoId);
     panel?.after();
     return r;
