@@ -171,9 +171,9 @@ The file is then conflicted again and keeps the resolved text.
 While it still holds exactly what was written, it is marked as resolved automatically again, and
 its editor offers **Accept** and **Put the conflict back** again: memegit keeps the copy of its
 earlier content until the stop ends.
-The same holds for a file you mark resolved yourself.
+The same holds for a file you mark resolved yourself, and for a side you take.
 When the file holds your own edits, it is not marked as resolved automatically after the undo,
-and **Accept** is not offered.
+and neither **Accept** nor **Put the conflict back** is offered.
 
 ## Put the conflict back
 
@@ -381,12 +381,14 @@ With an older Git, from the first file that reaches Git's own merge, every file 
   The copy memegit kept is gone. Take a side, or edit the file by hand.
 
 memegit keeps the copies it needs to put a conflict back in the repository's Git folder.
-It removes a file's copy when a side is taken or when it is put back.
-An accepted file, or a file marked resolved in memegit, keeps its copy until the stop ends, so
-that undoing the accept or the mark can offer **Put the conflict back** again.
+It removes a file's copy when it is put back.
+An accepted file, a file marked resolved in memegit, and a file you took a side for keep their
+copies until the stop ends, so that undoing the accept, the mark or the side taken can offer
+**Put the conflict back** again while the file holds exactly what was written.
 Once a continue, skip or abort you start in memegit has left the stop, every copy of that stop
 is removed; so is it after a commit or any other write in memegit that ends the operation or
 moves it to another stop.
 A file resolved with the merge tool or outside memegit keeps its copy until then.
-After an operation ended outside memegit, they go the next time a run starts, or the next time
-an operation is continued, skipped or aborted in memegit.
+After an operation ended outside memegit, or moved to another stop there, they go the next time
+a run starts, or after the next write in memegit other than staging, taking a side, marking
+resolved or the merge tool.

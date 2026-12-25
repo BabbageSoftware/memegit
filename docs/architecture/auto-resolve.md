@@ -333,17 +333,19 @@ The record is untrusted input:
 
 When it is forgotten:
 
-- one entry and its saved bytes: when a side is taken (`conflict_take`), after a put back, and
-  when a run finds the entry stale. Marking a file resolved (`mark_resolved_in`, which both
-  accept and `conflict_mark_resolved` call) forgets nothing: the entry lives as long as the stop,
-  so the undo of the mark leaves the state before it (see [Undo](#undo));
+- one entry and its saved bytes: after a put back, and when a run finds the entry stale.
+  Marking a file resolved (`mark_resolved_in`, which both accept and `conflict_mark_resolved`
+  call) and taking a side (`conflict_take`) forget nothing: the entry stays until the stop is
+  tidied, so the undo of the mark or the take leaves the state before it (see [Undo](#undo));
 - the whole folder: with the last entry; at the end of a run whose record is empty; and through
   `tidy`, when no operation is in progress or the record belongs to another stop. `tidy` runs at
   the start of each run, in `op_continue`, `op_skip` and `op_abort` after Git's continue, skip or
   abort has run (not when the command is refused before Git runs), and in the step wrapper
-  (`run_step` in `steps/wrap.rs`) after any other step made while an operation was in progress,
-  the staging kinds of `stage_family` aside (they change neither the operation nor its stop): a
-  commit that concludes a merge, cherry-pick or revert, a reset, an undo.
+  (`run_step` in `steps/wrap.rs`) after every other step, the staging kinds of `stage_family`
+  aside (they change neither the operation nor its stop): a commit that concludes a merge,
+  cherry-pick or revert, a reset, an undo, and any step after an operation ended outside the
+  app. With no folder, `tidy` is one look at the disk (`exists`). Until it runs, a record of
+  another stop reads as empty (`load`) and is never used.
 
 Folder writes are not watched: the file watcher reports nothing for paths under `memegit/` in
 the git directory (`classify_git` in `watch.rs`).
@@ -407,6 +409,12 @@ too. After the undo of that mark, the working file does not hash to `written`: t
 it out, accept answers `changed`, put back answers `PutBack::Changed` without
 `even_if_changed`, and a new run removes the entry and tries the file, which then no longer
 holds Git's merge (`ChangedAfterConflict`).
+
+`conflict_take` keeps the entry too. The undo of a take (`TakeOurs`, `TakeTheirs` in
+`steps/files.rs` `plan`) writes back the working file's bytes from before the take and puts the
+index back with its conflict: a file that held the run's text is listed again, with accept and
+put back; a file the person edited after the run does not hash to `written` and is treated as
+above.
 
 `conflict_auto_put_back(id, path, even_if_changed, op_id)` runs `RepoWriter::auto_put_back` in
 one write turn, on the blocking pool (`put_back`):

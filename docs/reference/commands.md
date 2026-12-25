@@ -354,8 +354,9 @@ write turn while the tool is open, so the repository takes no other write meanwh
 `conflictAutoResolve` and `conflictAutoPutBack` are not steps: the content from before is kept in
 the git directory and put back by `conflictAutoPutBack`. Each path `conflictAutoAccept` accepts is
 a `MarkResolved` step, which can be undone like `conflictMarkResolved`, also while the operation
-is stopped. The accept drops the file's saved content, so after that undo `conflictAutoPutBack`
-refuses the file.
+is stopped. The accept keeps the file's record and saved content until the stop ends, so after
+that undo the file is listed again and `conflictAutoPutBack` applies its usual checks; the same
+holds for the undo of `conflictTake`.
 
 Reported scopes: `Worktree`, `Index` and `Refs` for `merge`, `rebase`, `rebaseInteractive` and the
 three operation commands; `Worktree` and `Index` for `conflictTake` and `conflictMergeTool`; `Index`

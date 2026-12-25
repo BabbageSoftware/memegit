@@ -670,9 +670,10 @@ both sides, an empty blob into the object store (`git hash-object -w`).
 - **Rule:** a record that cannot be read or parsed, or is of another stop, is an empty one; an
   entry that does not parse is dropped; an entry is used only while the index's stage ids and the
   working file's hash are those it recorded and its path is conflicted; the saved files are named
-  from a hash of the path, never from the record. An entry and its saved bytes live as long as
-  the stop they were written at (an accepted file's included): `tidy` removes them once the
-  operation ends or moves to another stop.
+  from a hash of the path, never from the record. An entry and its saved bytes outlast an accept,
+  a mark resolved and a side taken: `tidy` removes them at the next run, continue, skip or abort,
+  or non-staging step in the app after the operation ended (in the app or outside it) or moved
+  to another stop; until then `load` reads a record of another stop as empty.
 - **Why:** the record is a file in the git directory that anything can write (`store.rs` module
   comment: "The record is untrusted input").
 - **Where:** `resolve::store::load`, `readable_entries`, `original_path`, `tidy`;
