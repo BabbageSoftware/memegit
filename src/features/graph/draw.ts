@@ -736,6 +736,22 @@ export function relativeTime(time: number, now: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+const graphemes = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+
+/**
+ * The last place at or before UTF-16 unit `at` of `s` where a character (grapheme) ends:
+ * never inside an emoji, a skin tone or a combining sequence. Two characters below U+0300
+ * either side always part there, with no segmenting; else one segment is looked up.
+ */
+function graphemeCut(s: string, at: number): number {
+  if (at <= 0 || at >= s.length) return at;
+  if (s.charCodeAt(at - 1) < 0x300 && s.charCodeAt(at) < 0x300) return at;
+  if (graphemes !== null) return graphemes.segment(s).containing(at)?.index ?? at;
+  // No segmenter: at least never inside a surrogate pair.
+  const low = s.charCodeAt(at);
+  return low >= 0xdc00 && low <= 0xdfff ? at - 1 : at;
+}
+
 /**
  * Cuts text to a width by measuring, with an ellipsis, and remembers the results:
  * the same rows are drawn every frame while they stay on screen.
@@ -783,6 +799,9 @@ export class TextFitter {
         if (this.measure(capped.slice(0, mid) + "…") <= max) lo = mid;
         else hi = mid - 1;
       }
+      // Back to where a character ends (the text cut at the cap may end inside one). On a cut,
+      // which is remembered: never per frame.
+      lo = graphemeCut(capped !== s ? s : capped, lo);
       out = lo === 0 ? "" : capped.slice(0, lo) + "…";
     }
     this.fitted.set(key, out);
