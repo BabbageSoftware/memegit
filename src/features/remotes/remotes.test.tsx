@@ -1,3 +1,4 @@
+import { headOidFromRefs } from "../../test/headOid";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -16,6 +17,8 @@ const commands = vi.hoisted(() => ({
   pushBranch: vi.fn(),
   pushTarget: vi.fn(),
   refsList: vi.fn(),
+  // HEAD's id, as the references above say it (`useWorkingRow` asks for it when the tree goes clean).
+  headOid: vi.fn(),
   opCancel: vi.fn(),
   clone: vi.fn(),
   pickDirectory: vi.fn(),
@@ -154,6 +157,8 @@ const prompt = (over: Partial<PromptRequest> = {}): PromptRequest => ({
 
 const toast = () => screen.queryByRole("list", { name: "Running operations" });
 const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+
+commands.headOid.mockImplementation(headOidFromRefs(commands.refsList));
 
 beforeEach(() => {
   vi.clearAllMocks();
