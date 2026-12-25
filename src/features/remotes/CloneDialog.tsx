@@ -32,44 +32,67 @@ type Props = {
 };
 
 /**
- * An address split around its user part. After `scheme://`, the authority runs to the first
- * `/`, `?` or `#`, as a URL parser reads it, and its user part ends at the LAST `@` in it (a
- * password may hold `@`). Where that reading and another disagree, the one that hides more
- * wins: an authority with no `@` but a `:` followed by something that is not a port (1 to 5
- * digits), with an `@` later in the address, is not a host and port but a user part whose
- * password holds `/`, `?` or `#`: everything up to the address's last `@` is the user part
- * (`unsure`: it is dropped whole). With no `:` in the authority, an `@` before the first `/`
- * that ends a part holding a `:` (`https://h?x:y@host/x`) ends a user part too, as the core's
- * older reading takes it, and that part is dropped whole (`unsure`); an `@` in a query with no
- * `/` after it (`https://host?q=u:p@x`) is not. Otherwise an `@` after a host (or a host and
- * numeric port) is not the user part's. Without `scheme://` (the scp-like `user@host:path`), the user part ends at the
- * last `@` before the first `/`. `info` is null when there is no user part.
+ * An address split around its user part, read as the core reads it (`user_part` in
+ * `crates/core/src/write/remote_address.rs`; both test suites pin the table in
+ * `crates/core/tests/fixtures/remote_addresses.json`). Where two readings disagree, the one
+ * that hides more wins. After `scheme://`: if the authority (up to the first `/`, `?` or `#`)
+ * holds an `@`, the user part ends at the last `@` before the first `/` (or the end): the
+ * authority's last (a password may hold `@`), or one past a `?` or `#` in a password, which
+ * hides more. Otherwise, if a
+ * `:` stands before the first `/` (or the end) and before the address's last `@`, and it is
+ * neither a port (the authority's last `:`, followed by 1 to 5 digits that end it) nor inside a
+ * leading IPv6 literal, everything up to the address's last `@` is a user part whose password
+ * holds `/`, `?` or `#` (`unsure`: it is dropped whole). So an `@` in a query
+ * (`https://host?q=u:p@x`) may take the host with it: an accepted limit. Without `scheme://`
+ * (the scp-like `user@host:path`), the user part ends at the last `@` before the first `/`;
+ * otherwise, with a `:` before the first `/` and the last `@` followed by `host:`, it runs to
+ * that `@` (`unsure`). `info` is null when there is no user part.
  */
 function splitUserInfo(address: string): { head: string; info: string | null; tail: string; unsure: boolean } {
   const scheme = /^\s*[A-Za-z][A-Za-z0-9+.-]*:\/\//.exec(address);
   const start = scheme ? scheme[0].length : address.length - address.trimStart().length;
-  const stop = address.slice(start).search(scheme ? /[/?#]/ : /\//);
-  const end = stop < 0 ? address.length : start + stop;
-  const at = address.lastIndexOf("@", end - 1);
-  if (at >= start) return { head: address.slice(0, start), info: address.slice(start, at), tail: address.slice(at + 1), unsure: false };
-  const authority = address.slice(start, end);
-  const colon = authority.lastIndexOf(":");
-  const last = address.lastIndexOf("@");
-  // An all-digit password reads as a port and is kept as typed: an accepted limit.
-  if (scheme && colon >= 0 && !/^\d{1,5}$/.test(authority.slice(colon + 1)) && last > end) {
-    return { head: address.slice(0, start), info: address.slice(start, last), tail: address.slice(last + 1), unsure: true };
+  const part = scheme ? userPart(address.slice(start)) : scpUserPart(address.slice(start));
+  if (part === null) return { head: address, info: null, tail: "", unsure: false };
+  const at = start + part.at;
+  return { head: address.slice(0, start), info: address.slice(start, at), tail: address.slice(at + 1), unsure: part.whole };
+}
+
+/** 1 to 5 digits and nothing else. */
+const port = (text: string) => /^\d{1,5}$/.test(text);
+
+/** Where the user part of `rest` (an address after its `scheme://`) ends: see `splitUserInfo`. */
+function userPart(rest: string): { at: number; whole: boolean } | null {
+  const stop = rest.search(/[/?#]/);
+  const authority = rest.slice(0, stop < 0 ? rest.length : stop);
+  const slash = rest.indexOf("/");
+  const end = slash < 0 ? rest.length : slash;
+  // An `@` past a `?` or `#` but before the first `/` hides more: it ends the part.
+  if (authority.includes("@")) return { at: rest.lastIndexOf("@", end - 1), whole: false };
+  const lastAt = rest.lastIndexOf("@");
+  if (lastAt < 0) return null;
+  const region = Math.min(end, lastAt);
+  const lastColon = authority.lastIndexOf(":");
+  const portColon = lastColon >= 0 && port(authority.slice(lastColon + 1)) ? lastColon : -1;
+  // A leading IPv6 literal (with or without a port): its `:`s are not a password's.
+  const ipv6End = /^\[[0-9A-Fa-f:.]*\](?::\d{1,5})?$/.test(authority) ? authority.indexOf("]") : -1;
+  for (let c = rest.indexOf(":"); c >= 0 && c < region; c = rest.indexOf(":", c + 1)) {
+    if (c !== portColon && c > ipv6End) return { at: lastAt, whole: true };
   }
-  // No `:` in the authority, but the other reading (the user part ends at the last `@` before
-  // the first `/`) finds one with a `:` in it, past a `?` or `#`: a user name holding `?` or
-  // `#` and a password. That reading hides more, so it wins (`unsure`: dropped whole).
-  if (scheme && colon < 0) {
-    const slash = address.indexOf("/", end);
-    const coreAt = slash < 0 ? -1 : address.lastIndexOf("@", slash - 1);
-    if (coreAt > end && address.slice(start, coreAt).includes(":")) {
-      return { head: address.slice(0, start), info: address.slice(start, coreAt), tail: address.slice(coreAt + 1), unsure: true };
-    }
-  }
-  return { head: address, info: null, tail: "", unsure: false };
+  return null;
+}
+
+/** Where the user part of `user@host:path` address `address` ends: see `splitUserInfo`. */
+function scpUserPart(address: string): { at: number; whole: boolean } | null {
+  const slash = address.indexOf("/");
+  const head = address.slice(0, slash < 0 ? address.length : slash);
+  const at = head.lastIndexOf("@");
+  if (at >= 0) return { at, whole: false };
+  const lastAt = address.lastIndexOf("@");
+  if (lastAt < 0 || !head.includes(":")) return null;
+  const host = address.slice(lastAt + 1);
+  const colon = host.indexOf(":");
+  const hostSlash = host.indexOf("/");
+  return colon >= 0 && (hostSlash < 0 || colon < hostSlash) ? { at: lastAt, whole: true } : null;
 }
 
 /** What the address carries before the `@` of an `http(s)://` authority, if anything. */

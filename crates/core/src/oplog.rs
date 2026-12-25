@@ -244,25 +244,25 @@ fn scrub(text: &str, secrets: &[String]) -> String {
     strip_url_credentials(&out)
 }
 
+/// Takes out the user-info part (read as a remote's address is read:
+/// [`crate::write::remote_address::user_part`]), the query and the fragment of every URL
+/// in `text`. A URL runs from its `scheme://` to a quote, `<`, `>` or whitespace other
+/// than a tab (a tab is taken as part of a password: Git's own output separates with
+/// spaces and line breaks).
 fn strip_url_credentials(text: &str) -> String {
+    let url_end = |c: char| matches!(c, '"' | '\'' | '<' | '>') || (c.is_whitespace() && c != '\t');
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("://") {
         let authority_start = at + 3;
         out.push_str(&rest[..authority_start]);
         rest = &rest[authority_start..];
-        let authority_len = rest
-            .find(|c: char| {
-                matches!(c, '/' | '?' | '#' | '"' | '\'' | '<' | '>') || c.is_whitespace()
-            })
-            .unwrap_or(rest.len());
-        if let Some(user_end) = rest[..authority_len].rfind('@') {
+        let url_len = rest.find(url_end).unwrap_or(rest.len());
+        if let Some((user_end, _)) = crate::write::remote_address::user_part(&rest[..url_len]) {
             rest = &rest[user_end + 1..];
         }
         // The query and fragment, which can hold a token, go to the end of the URL.
-        let url_len = rest
-            .find(|c: char| matches!(c, '"' | '\'' | '<' | '>') || c.is_whitespace())
-            .unwrap_or(rest.len());
+        let url_len = rest.find(url_end).unwrap_or(rest.len());
         if let Some(query) = rest[..url_len].find(['?', '#']) {
             out.push_str(&rest[..query]);
             rest = &rest[url_len..];
@@ -365,6 +365,136 @@ mod tests {
         for (input, expected) in cases {
             assert_eq!(strip_url_credentials(input), expected, "{input}");
         }
+    }
+
+    #[test]
+    fn the_address_table_shared_with_the_interface() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            address: String,
+            log: String,
+            pw: Option<String>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Table {
+            cases: Vec<Case>,
+        }
+        let table: Table =
+            serde_json::from_str(crate::write::remote_address::tests::table_text()).unwrap();
+        let mut wrong = Vec::new();
+        for case in &table.cases {
+            let logged = strip_url_credentials(&case.address);
+            if logged != case.log {
+                wrong.push(format!(
+                    "{:?}: {logged:?} (want {:?})",
+                    case.address, case.log
+                ));
+            }
+            if let Some(pw) = case.pw.as_deref().filter(|_| case.address.contains("://")) {
+                assert!(!logged.contains(pw), "{:?}", case.address);
+            }
+            // In running text too: after a quote, before a period and a quote.
+            let text = format!("fatal: unable to access '{}': 403.", case.address);
+            let want = format!("fatal: unable to access '{}': 403.", case.log);
+            assert_eq!(strip_url_credentials(&text), want, "{:?}", case.address);
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn text_without_credentials_comes_out_byte_for_byte() {
+        for text in [
+            "From https://github.com/octo/app.git\n * branch main -> FETCH_HEAD",
+            "git fetch -- origin https://github.com/octo/app.git",
+            "ssh://github.com/octo/app.git",
+            "ssh://github.com:22/octo/app.git",
+            "git@github.com:octo/app.git",
+            "deploy@host.example:team/app.git",
+            "/Users/me/src/a@b:c/app.git",
+            "file:///Users/me/src/a@b:c/app.git",
+            "C:\\Users\\me\\a@b:c\\app.git",
+            "C:/Users/me/a@b:c/app.git",
+            "Merge pull request #12 from octo/fix\n\nCo-Authored-By: Ann <ann@example.com>",
+            "ssh me@host and then run it",
+            "fatal: repository 'https://github.com/octo/app.git' not found",
+            "See https://github.com/octo/app.git. Then retry.",
+            "see \"https://github.com/octo/app.git\" and <https://host/x>",
+            "https://[::1]:8443/x@y and https://[::1]/a@b",
+            "https://host/a@b:c and https://host:8443/x",
+            "one\ttab\tbetween words: a@b.c",
+        ] {
+            assert_eq!(strip_url_credentials(text), text);
+            let log = log();
+            log.record(text, 0, 0, Some(0), text, EntryTag::default());
+            let entry = log.list().pop().unwrap();
+            assert_eq!(entry.command, text);
+            assert_eq!(entry.output, text);
+        }
+    }
+
+    #[test]
+    fn a_registered_token_inside_an_address_of_each_shape_is_masked() {
+        for shape in [
+            "https://u:TOKEN@host/x",
+            "https://u:TOKEN?w@host/x",
+            "https://u:TOKEN#w@host/x",
+            "https://u:TOKEN/w@host/x",
+            "https://h?x:TOKEN@host/x",
+            "https://h?x:TOKEN@host",
+            "https://u#x:TOKEN@host",
+            "https://u?x:TOKEN@host?q",
+            "https://u?x:TOKEN@host#f",
+            "https://host?q=u:TOKEN@x",
+            "https://u?x:TOKEN/w@host/x",
+            "https://u:TOKEN:12345/w@host/x",
+            "https://u:TOKEN\tw@host/x",
+            "u:TOKEN@host:path",
+            "u:TOKEN/w@host:path",
+        ] {
+            let token = "tok_9f8e7d6c";
+            let address = shape.replace("TOKEN", token);
+            let log = log();
+            // A registered secret that holds the whole address is masked whole (registered
+            // first, so the token inside it is not masked before it is).
+            log.add_redaction(format!("[{address}]"));
+            log.add_redaction(token.into());
+            for text in [
+                format!("git remote set-url -- origin {address}"),
+                format!("fatal: unable to access '{address}/': 403"),
+                format!("[{address}]"),
+            ] {
+                let redacted = log.redact(&text);
+                assert!(!redacted.contains(token), "{text} gave {redacted}");
+                log.record(&text, 0, 0, Some(1), &text, EntryTag::default());
+                let entry = log.list().pop().unwrap();
+                assert!(!entry.command.contains(token), "{}", entry.command);
+                assert!(!entry.output.contains(token), "{}", entry.output);
+            }
+            assert_eq!(log.redact(&format!("[{address}]")), REDACTED);
+        }
+    }
+
+    #[test]
+    fn a_generated_password_never_reaches_the_log() {
+        // Printable ASCII but the space and `"'<>`, which end an address in running text.
+        let mut printable = b"/?#@:/?#@:/?#@:".to_vec();
+        printable.extend((0x21u8..0x7f).filter(|c| !b"\"'<>".contains(c)));
+        let cases = crate::write::remote_address::tests::generated(&printable, 20_000);
+        assert!(cases.len() > 15_000);
+        for (address, pass) in cases {
+            let text = format!("fatal: unable to access '{address}': 403");
+            assert!(!strip_url_credentials(&text).contains(&pass), "{address}");
+        }
+    }
+
+    #[test]
+    fn a_long_password_is_stripped_in_linear_time() {
+        let pw: String = "a:?#/@".repeat(1_667).chars().take(10_000).collect();
+        let text = format!("x https://u:{pw}@host/x y");
+        let start = std::time::Instant::now();
+        let out = strip_url_credentials(&text);
+        assert!(start.elapsed() < std::time::Duration::from_millis(200));
+        assert!(!out.contains(&pw));
     }
 
     #[test]
