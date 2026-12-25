@@ -764,13 +764,14 @@ pub async fn pick_directory(
 }
 
 /// The folder a clone of `url` goes into: `parent` (a full path to an existing folder)
-/// joined with the name [`CloneUrl::folder_name`] gives.
+/// joined with the name [`CloneUrl::folder_name`] gives. A missing `parent` is named quoted
+/// as `{:?}` quotes it.
 fn clone_target(url: &CloneUrl, parent: &Path) -> Result<PathBuf, CoreError> {
     let name = url.folder_name()?;
     if !parent.is_absolute() || !parent.is_dir() {
         return Err(CoreError::new(
             ErrorKind::Io,
-            format!("The folder {} does not exist.", parent.display()),
+            format!("The folder {parent:?} does not exist."),
         ));
     }
     Ok(parent.join(name))
@@ -796,6 +797,15 @@ mod tests {
         assert!(target("--upload-pack=x", &parent).is_err());
         assert!(target("https://example.com/app", Path::new("relative")).is_err());
         assert!(target("https://example.com/app", &parent.join("missing")).is_err());
+    }
+
+    #[test]
+    fn a_missing_clone_folder_is_named_in_one_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("a\nb\u{202E}c");
+        let e = target("https://example.com/team/app.git", &parent).unwrap_err();
+        assert_eq!(e.message, format!("The folder {parent:?} does not exist."));
+        assert!(!e.message.contains(['\n', '\u{202E}']), "{:?}", e.message);
     }
 
     /// A local server on 127.0.0.1 that accepts connections and never answers.

@@ -1100,37 +1100,37 @@ export type AutoAccept = {
 
 /**
  *  A background fetch of repository `id` failed after one that succeeded (or after none):
- *  notify once, with `error` (`Auto fetch failed for REPOSITORY`, Git's output, its log
+ *  notify once, with `error` (`Auto fetch failed for "REPOSITORY"`, Git's output, its log
  *  line). Later failures in the same streak send nothing.
  */
 export type AutoFetchFailed = AutoFetchFailed_Serialize | AutoFetchFailed_Deserialize;
 
 /**
  *  A background fetch of repository `id` failed after one that succeeded (or after none):
- *  notify once, with `error` (`Auto fetch failed for REPOSITORY`, Git's output, its log
+ *  notify once, with `error` (`Auto fetch failed for "REPOSITORY"`, Git's output, its log
  *  line). Later failures in the same streak send nothing.
  */
 export type AutoFetchFailed_Deserialize = {
 	/**  The tab whose repository's fetch failed. */
 	id: RepoId,
 	/**
-	 *  The fetch's error with its message replaced by `Auto fetch failed for NAME`, the
-	 *  repository's name; the detail and log line are the core's.
+	 *  The fetch's error with its message replaced by `Auto fetch failed for "NAME"`, the
+	 *  repository's name quoted as `{:?}` quotes it; the detail and log line are the core's.
 	 */
 	error: CoreError_Deserialize,
 };
 
 /**
  *  A background fetch of repository `id` failed after one that succeeded (or after none):
- *  notify once, with `error` (`Auto fetch failed for REPOSITORY`, Git's output, its log
+ *  notify once, with `error` (`Auto fetch failed for "REPOSITORY"`, Git's output, its log
  *  line). Later failures in the same streak send nothing.
  */
 export type AutoFetchFailed_Serialize = {
 	/**  The tab whose repository's fetch failed. */
 	id: RepoId,
 	/**
-	 *  The fetch's error with its message replaced by `Auto fetch failed for NAME`, the
-	 *  repository's name; the detail and log line are the core's.
+	 *  The fetch's error with its message replaced by `Auto fetch failed for "NAME"`, the
+	 *  repository's name quoted as `{:?}` quotes it; the detail and log line are the core's.
 	 */
 	error: CoreError_Serialize,
 };

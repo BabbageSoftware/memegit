@@ -28,8 +28,8 @@ A repository that is already open is not opened twice: its tab becomes active.
 
 memegit refuses two kinds of folder:
 
-- A folder in no repository: "<folder> is not a Git repository."
-- A bare repository: "<folder> is a bare repository, which has no working files to show."
+- A folder in no repository: `"<folder>" is not a Git repository.`
+- A bare repository: `"<folder>" is a bare repository, which has no working files to show.`
 
 ## Create a repository
 

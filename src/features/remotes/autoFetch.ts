@@ -9,7 +9,7 @@
  *   `Last fetched HH:MM`), read from the core once per repository and kept current by
  *   `FetchStatusChanged`;
  * - the one notification of a failure streak (`AutoFetchFailed`): `Auto fetch failed for
- *   REPOSITORY`, with Git's output and its operation log line. Each later failure of the
+ *   "REPOSITORY"`, with Git's output and its operation log line. Each later failure of the
  *   streak replaces that line, and the status names the new one, so the notification's
  *   link follows it. It stays out of the status bar, so the receipt of the person's last
  *   action stays there. When the streak's error is `SignInFailed` (the GitHub sign-in

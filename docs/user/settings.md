@@ -47,7 +47,7 @@ and is not saved.
 Background fetches pause while the memegit window is hidden.
 While the active repository's background fetches are failing, the status bar shows
 "Auto fetch failing" in red.
-One notification says "Auto fetch failed for <repository>", with Git's output.
+One notification says `Auto fetch failed for "<repository>"`, with Git's output.
 
 ### Commits loaded per repository
 

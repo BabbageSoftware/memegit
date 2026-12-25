@@ -466,20 +466,16 @@ enum Place {
 
 /// The folder `folder` names when `On GitHub` can run `git init` in it: the folder the
 /// core's own picker returned last ([`github_pick_folder`]), still an existing folder, and
-/// not a Git repository already.
+/// not a Git repository already. A refusal names the folder quoted as `{:?}` quotes it.
 fn checked_folder(state: &AppState, folder: &str) -> Result<PathBuf> {
     let path = PathBuf::from(folder);
     state.check_create_folder(&path)?;
     if !path.is_absolute() || !std::fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
-        return Err(refused(format!(
-            "The folder {} does not exist.",
-            path.display()
-        )));
+        return Err(refused(format!("The folder {path:?} does not exist.")));
     }
     if std::fs::symlink_metadata(path.join(".git")).is_ok() {
         return Err(refused(format!(
-            "{} is a Git repository already. Open it, then publish it to GitHub.",
-            path.display()
+            "{path:?} is a Git repository already. Open it, then publish it to GitHub."
         )));
     }
     Ok(path)
@@ -1108,6 +1104,29 @@ mod tests {
         }
         assert!(server.seen().is_empty());
         assert!(!folder.join(".git").exists());
+    }
+
+    /// The folder's refusals name it quoted (`{:?}`): a name with a line feed or a hidden
+    /// character keeps the sentence one line and in its order.
+    #[test]
+    fn a_refused_folder_is_named_in_one_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let gone = tmp.path().join("g\no\u{202E}ne");
+        state.create_folder_picked(gone.clone());
+        let e = checked_folder(&state, gone.to_str().unwrap()).unwrap_err();
+        assert_eq!(e.message, format!("The folder {gone:?} does not exist."));
+        assert!(!e.message.contains(['\n', '\u{202E}']), "{:?}", e.message);
+
+        let repo = tmp.path().join("r\ne\u{202E}po");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        state.create_folder_picked(repo.clone());
+        let e = checked_folder(&state, repo.to_str().unwrap()).unwrap_err();
+        assert_eq!(
+            e.message,
+            format!("{repo:?} is a Git repository already. Open it, then publish it to GitHub.")
+        );
+        assert!(!e.message.contains(['\n', '\u{202E}']), "{:?}", e.message);
     }
 
     #[test]

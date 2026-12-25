@@ -536,7 +536,7 @@ Refusals and checks:
 - `remoteRemove` takes the look again in the turn and refuses when it differs: `The remote changed
   since you confirmed. Open the dialog again.` It also refuses when a branch tracking the remote has
   more than one upstream setting.
-- `clone` also refuses a `dest` that does not exist (`The folder PATH does not exist.`).
+- `clone` also refuses a `dest` that does not exist (`The folder "PATH" does not exist.`).
 - `pushTag` refuses a tag that does not exist (`There is no tag named “NAME”.`) and a repository
   with no remote to push to (`There is no remote to push to. Add a remote first.`); a tag the remote
   refuses fails as `The remote refused tag NAME: ` followed by Git's words from its status line.
@@ -600,7 +600,7 @@ Refusals and checks:
   an owner `githubOwners` did not give: `Choose an owner from the list.` A folder must be the one
   `githubPickFolder` returned last, else `PathOutsideRepo` with `Choose the folder with the folder
   picker, then create the repository again.`; it must exist and must not be a Git repository
-  already (`PATH is a Git repository already. Open it, then publish it to GitHub.`). Exactly one of
+  already (`"PATH" is a Git repository already. Open it, then publish it to GitHub.`). Exactly one of
   `folder` and `publish` must be given: `Give a folder or an open repository to create the
   repository from.`
 - `githubFork` takes the source only from remote `remote`'s address, when `remote` is, byte for

@@ -35,6 +35,41 @@ fn open_rejects_a_bare_repository() {
     assert_eq!(Repo::open(&bare).unwrap_err().kind, ErrorKind::BareRepo);
 }
 
+/// Whether `message` is one line with no raw line break, U+202E or U+200B.
+fn one_line(message: &str) -> bool {
+    !message
+        .chars()
+        .any(|c| matches!(c, '\n' | '\r' | '\u{202E}' | '\u{200B}'))
+}
+
+/// A folder whose name holds a line feed and hidden characters is named quoted (`{:?}`) in
+/// `open`'s refusals, so the sentence stays one line and in its order.
+#[test]
+fn open_quotes_a_folder_name_with_hidden_characters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let plain = tmp.path().join("a\nb\u{202E}c\u{200B}");
+    std::fs::create_dir(&plain).unwrap();
+    let e = Repo::open(&plain).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::NotARepo);
+    assert_eq!(e.message, format!("{plain:?} is not a Git repository."));
+    assert!(one_line(&e.message), "{:?}", e.message);
+
+    let bare = tmp.path().join("b\nare\u{202E}.git");
+    let status = crate::common::git_output(
+        tmp.path(),
+        &["init", "-q", "--bare", bare.to_str().unwrap()],
+    )
+    .status;
+    assert!(status.success());
+    let e = Repo::open(&bare).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::BareRepo);
+    assert!(
+        e.message
+            .ends_with(" is a bare repository, which has no working files to show.")
+    );
+    assert!(one_line(&e.message), "{:?}", e.message);
+}
+
 #[test]
 fn open_from_a_subfolder_finds_the_root() {
     let t = TestRepo::new();

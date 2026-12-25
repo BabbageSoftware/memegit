@@ -16,10 +16,10 @@ Fix what it names, then choose **Retry**.
 
 ## A repository will not open
 
-- "<folder> is not a Git repository."
+- `"<folder>" is not a Git repository.`
   The folder is in no repository.
   Choose the repository's folder, or create a repository there with **New…**.
-- "<folder> is a bare repository, which has no working files to show."
+- `"<folder>" is a bare repository, which has no working files to show.`
   memegit opens only repositories with a working tree.
   Clone the bare repository and open the clone.
 - "That recent repository is no longer listed."

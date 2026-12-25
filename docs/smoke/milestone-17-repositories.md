@@ -73,7 +73,7 @@ You need:
 - [ ] On github.com, `mg17-new` exists, is private and is empty (no README).
 - [ ] Click `New…` again, choose `On GitHub`, choose `/tmp/mg17-repos/empty-one` (made a
       repository in section 1). Click `Create`. The dialog stays open with
-      `/tmp/mg17-repos/empty-one is a Git repository already. Open it, then publish it to
+      `"/tmp/mg17-repos/empty-one" is a Git repository already. Open it, then publish it to
       GitHub.` (or the same sentence with the folder's full path), and every field keeps
       what you typed.
 - [ ] Click `Choose…` again and choose `/tmp/mg17-repos/empty-three`. Set `Name` to
