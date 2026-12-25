@@ -36,7 +36,7 @@ pub const PER_PAGE: u32 = 100;
 const PAGES: u32 = MOST as u32 / PER_PAGE;
 
 /// The largest number kept: nine digits.
-const MAX_NUMBER: u64 = 999_999_999;
+pub(crate) const MAX_NUMBER: u64 = 999_999_999;
 
 /// The most characters of a label's name kept.
 const MAX_LABEL_CHARS: usize = 50;

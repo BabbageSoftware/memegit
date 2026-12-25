@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::http::{Answer, Endpoints, Failure, Method};
-use super::pulls::GithubRepo;
+use super::pulls::{GithubRepo, repo_url};
 use super::repos::{ListedRepo, MAX_PAGE_BODY, RawRepo, rate_limit};
 use super::web::encode;
 use super::{LIST_SCOPE, Secret, is_login, is_repo_name};
@@ -200,16 +200,6 @@ fn unreachable(failure: Failure) -> RepoProblem {
         Failure::Network | Failure::Timeout => RepoProblem::Unreachable,
         Failure::Redirect | Failure::Moved | Failure::TooLarge => RepoProblem::Refused,
     }
-}
-
-/// `{api}/repos/OWNER/REPO`.
-fn repo_url(e: &Endpoints, repo: &GithubRepo) -> String {
-    format!(
-        "{}/repos/{}/{}",
-        e.api,
-        encode(&repo.owner),
-        encode(&repo.name)
-    )
 }
 
 /// A repository of an answer, as kept: its owner and name when both have the shapes
@@ -412,14 +402,12 @@ pub fn active_repo(repo: &Repo) -> Result<Option<GithubRepo>> {
 /// The GitHub repository of the remote the current branch's pull requests default to
 /// ([`home_remote`](crate::read::upstream::home_remote)), when it is one.
 pub fn home_repo(repo: &Repo) -> Result<Option<GithubRepo>> {
-    let branch = match crate::repo::head_state(&repo.gix_for_read()?)? {
+    let gix = repo.gix_for_read()?;
+    let branch = match crate::repo::head_state(&gix)? {
         HeadState::Branch(name) => Some(name),
         _ => None,
     };
-    let Some(remote) = crate::read::upstream::home_remote(repo, branch.as_deref())? else {
-        return Ok(None);
-    };
-    remote_repo(repo, &remote)
+    Ok(crate::read::pull_request::home_github(&gix, branch.as_deref()).map(|(_, gh)| gh))
 }
 
 fn github_of(gix: &gix::Repository, remote: &str) -> Option<GithubRepo> {

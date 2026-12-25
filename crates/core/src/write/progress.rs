@@ -165,6 +165,7 @@ impl<F: Fn(Progress)> Throttle<F> {
 
     /// How many timer threads this throttle has started: 0 or 1.
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn timers_started(&self) -> usize {
         lock(&self.paced.0).timers_started
     }
