@@ -384,7 +384,7 @@ impl RepoWriter {
         let bytes = contents.as_bytes().to_vec();
         let expected = expected.map(|e| e.as_bytes().to_vec());
         blocking(&turn, move || {
-            save_file(&repo, &path, &bytes, expected.as_deref(), true)
+            save_file_as(&repo, &path, &bytes, expected.as_deref(), true, true)
         })
         .await
     }
@@ -500,6 +500,19 @@ pub(crate) fn save_file(
     expected: Option<&[u8]>,
     sync: bool,
 ) -> Result<()> {
+    save_file_as(repo, path, bytes, expected, sync, false)
+}
+
+/// [`save_file`]; `person`: a person's save, refused for a read-only file, which the
+/// rename would otherwise replace without asking.
+fn save_file_as(
+    repo: &Repo,
+    path: &str,
+    bytes: &[u8],
+    expected: Option<&[u8]>,
+    sync: bool,
+    person: bool,
+) -> Result<()> {
     repo.check_relative(path)?;
     let full = repo.resolve_inside(path)?;
     let refuse =
@@ -535,6 +548,11 @@ pub(crate) fn save_file(
     if !meta.is_file() {
         return Err(refuse("it is not a regular file."));
     }
+    if person && meta.permissions().readonly() {
+        return Err(refuse(
+            "it is read-only. Make it writable, then save again.",
+        ));
+    }
     if let Some(expected) = expected {
         // Read from the file just checked, one byte past what was read at most.
         let mut now = Vec::new();
@@ -553,22 +571,28 @@ pub(crate) fn save_file(
             ));
         }
     }
-    drop(opened);
-    replace_file(&full, bytes, meta.permissions(), sync).map_err(failed)
+    replace_file(&full, bytes, meta.permissions(), Some(&opened), sync).map_err(failed)
 }
 
 /// Writes `bytes` with `permissions` to a new file next to `target` (`sync`: and to the
-/// disk), then renames it over `target`. On any failure the new file is removed.
+/// disk), with the extended attributes and ACL of `like` (the file it replaces, opened),
+/// then renames it over `target`. On any failure the new file is removed.
 fn replace_file(
     target: &Path,
     bytes: &[u8],
     permissions: std::fs::Permissions,
+    like: Option<&std::fs::File>,
     sync: bool,
 ) -> std::io::Result<()> {
     let dir = target
         .parent()
         .ok_or_else(|| std::io::Error::other("the file has no folder"))?;
     let (temp, mut file) = create_temp(dir)?;
+    // Kept where the volume can keep them; a volume that holds none (FAT, some network
+    // shares) does not stop the save.
+    if let Some(like) = like {
+        let _ = platform::copy_attributes(like, &file);
+    }
     let written = file
         .write_all(bytes)
         .and_then(|()| file.set_permissions(permissions))
@@ -616,7 +640,7 @@ mod tests {
         std::fs::create_dir(&target).unwrap();
         std::fs::write(target.join("inside"), b"x").unwrap();
         let permissions = std::fs::metadata(&target).unwrap().permissions();
-        assert!(replace_file(&target, b"new", permissions, true).is_err());
+        assert!(replace_file(&target, b"new", permissions, None, true).is_err());
         let names: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name())

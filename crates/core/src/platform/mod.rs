@@ -98,6 +98,13 @@ pub fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> 
     macos::open_no_follow(path)
 }
 
+/// Copies the extended attributes and the access control list of the open file `from` onto
+/// the open file `to` (a file that replaces it), so saving a file over another keeps them.
+#[cfg(target_os = "macos")]
+pub fn copy_attributes(from: &std::fs::File, to: &std::fs::File) -> std::io::Result<()> {
+    macos::copy_attributes(from, to)
+}
+
 /// A regular file with an execute bit set; follows a symbolic link.
 pub fn is_executable(path: &Path) -> bool {
     imp::is_executable(path)

@@ -833,6 +833,58 @@ async fn file_write_replaces_the_bytes_and_keeps_the_mode() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn b16_file_write_refuses_a_read_only_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = TestRepo::new();
+    repo.write("locked.txt", b"old\n");
+    let path = repo.path().join("locked.txt");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let (writer, _) = repo.writer();
+    let err = writer
+        .file_write("locked.txt", "new\n", None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.message,
+        "\"locked.txt\" was not saved: it is read-only. Make it writable, then save again."
+    );
+    assert_eq!(read_file(&repo, "locked.txt"), b"old\n");
+    assert_eq!(listing(&repo, ""), ["locked.txt"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn b16_file_write_keeps_the_extended_attributes() {
+    let repo = TestRepo::new();
+    repo.write("tagged.txt", b"old\n");
+    let path = repo.path().join("tagged.txt");
+    let xattr = |args: &[&std::ffi::OsStr]| {
+        std::process::Command::new("/usr/bin/xattr")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let set = xattr(&[
+        "-w".as_ref(),
+        "com.memegit.test".as_ref(),
+        "kept".as_ref(),
+        path.as_os_str(),
+    ]);
+    assert!(set.status.success(), "{set:?}");
+    let (writer, _) = repo.writer();
+    writer
+        .file_write("tagged.txt", "new\n", None)
+        .await
+        .unwrap();
+    assert_eq!(read_file(&repo, "tagged.txt"), b"new\n");
+    let read = xattr(&["-p".as_ref(), "com.memegit.test".as_ref(), path.as_os_str()]);
+    assert_eq!(
+        String::from_utf8_lossy(&read.stdout).trim(),
+        "kept",
+        "{read:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn file_write_outside_the_repo_is_refused() {
     let repo = TestRepo::new();
     let outside = tempfile::tempdir().unwrap();
