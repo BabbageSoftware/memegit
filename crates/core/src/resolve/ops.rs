@@ -106,17 +106,32 @@ pub enum PutBack {
     Changed,
 }
 
-/// What accepting did: the files marked resolved, and those refused because they changed
-/// since they were resolved automatically (or are no longer this conflict's).
+/// What accepting did, each path in its true group.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Eq, Debug, Default)]
 pub struct AutoAccept {
+    /// Marked resolved.
     pub accepted: Vec<String>,
-    pub refused: Vec<String>,
+    /// Not accepted: changed since it was resolved automatically, recorded for another
+    /// conflict, or not resolved automatically at all ([`ACCEPT_REFUSED`]).
+    pub changed: Vec<String>,
+    /// Not accepted: no longer in conflict ([`NOT_CONFLICTED`]).
+    pub not_conflicted: Vec<String>,
+    /// Not accepted: something failed, said in the app's words.
+    pub failed: Vec<AcceptFailed>,
 }
 
-/// The words of a refused accept.
+/// A path whose accept failed, and why.
+#[derive(Serialize, specta::Type, Clone, PartialEq, Eq, Debug)]
+pub struct AcceptFailed {
+    pub path: String,
+    pub message: String,
+}
+
+/// The words of an accept refused because the file changed since it was resolved.
 pub const ACCEPT_REFUSED: &str =
     "The file changed since it was resolved automatically. Open it and check it.";
+/// The words of an accept refused because the file is no longer in conflict.
+pub const NOT_CONFLICTED: &str = "The file is no longer in conflict.";
 
 impl RepoWriter {
     /// Resolves what it can of the conflicted files of the stopped operation: `paths`
@@ -155,8 +170,10 @@ impl RepoWriter {
     /// (the step [`RepoWriter::conflict_mark_resolved`] files) only when, inside its turn,
     /// it is still conflicted, the record of it belongs to this conflict (the index's
     /// three stages are the ones it was written for), and the working file holds exactly
-    /// the bytes written. The others are refused ([`ACCEPT_REFUSED`]) and nothing is
-    /// staged for them; a path that is not a file resolved automatically is refused too.
+    /// the bytes written. The others are not accepted, each in its true group (changed
+    /// since, no longer in conflict, or failed), and nothing is staged for them; a path
+    /// that is not a file resolved automatically counts as changed. A failure for one path
+    /// stops nothing: the others are still tried.
     pub async fn auto_accept(&self, paths: Vec<String>) -> Result<AutoAccept> {
         let mut answer = AutoAccept::default();
         for path in paths {
@@ -166,20 +183,21 @@ impl RepoWriter {
             };
             let checked = self
                 .step(spec, async |turn| {
-                    if !still_as_written(turn.repo(), &path)? {
-                        return Ok(false);
+                    let state = written_state(turn.repo(), &path)?;
+                    if state == Written::Same {
+                        mark_resolved_in(turn, &path).await?;
                     }
-                    mark_resolved_in(turn, &path).await?;
-                    Ok(true)
+                    Ok(state)
                 })
                 .await;
             match checked {
-                Ok(true) => answer.accepted.push(path),
-                Ok(false) => answer.refused.push(path),
-                // Nothing accepted yet: the failure is the answer. After some were, they
-                // are said, and the rest refused.
-                Err(e) if answer.accepted.is_empty() => return Err(e),
-                Err(_) => answer.refused.push(path),
+                Ok(Written::Same) => answer.accepted.push(path),
+                Ok(Written::Changed) => answer.changed.push(path),
+                Ok(Written::NotConflicted) => answer.not_conflicted.push(path),
+                Err(e) => answer.failed.push(AcceptFailed {
+                    path,
+                    message: e.message,
+                }),
             }
         }
         Ok(answer)
@@ -224,7 +242,8 @@ pub fn auto_resolved(repo: &Repo) -> Result<Vec<AutoResolved>> {
     let conflicted = conflicted_paths(repo)?;
     let mut list = Vec::new();
     for e in record.files {
-        if !conflicted.contains(&e.path) || !current(repo, &e)? {
+        // One entry that cannot be checked does not fail the read of the others.
+        if !conflicted.contains(&e.path) || !current(repo, &e).unwrap_or(false) {
             continue;
         }
         list.push(AutoResolved {
@@ -251,17 +270,32 @@ fn ids(stages: &[Option<StageEntry>; 3]) -> [Option<String>; 3] {
         .map(|s| s.as_ref().map(|s| s.id.to_string()))
 }
 
+/// What a path resolved automatically holds now, for [`RepoWriter::auto_accept`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Written {
+    /// Still conflicted, recorded for this conflict, and exactly the bytes written.
+    Same,
+    /// Changed since, recorded for another conflict, or not recorded at all.
+    Changed,
+    /// No longer in conflict.
+    NotConflicted,
+}
+
 /// [`RepoWriter::auto_accept`]'s check of one path, in its turn.
-fn still_as_written(repo: &Repo, path: &str) -> Result<bool> {
+fn written_state(repo: &Repo, path: &str) -> Result<Written> {
     repo.check_relative(path)?;
+    if stages_now(repo, path)?.iter().all(Option::is_none) {
+        return Ok(Written::NotConflicted);
+    }
     let record = store::load(repo);
     let Some(entry) = record.entry(path) else {
-        return Ok(false);
+        return Ok(Written::Changed);
     };
-    if stages_now(repo, path)?.iter().all(Option::is_none) {
-        return Ok(false);
-    }
-    current(repo, entry)
+    Ok(if current(repo, entry)? {
+        Written::Same
+    } else {
+        Written::Changed
+    })
 }
 
 /// The conflicted paths of the index now, each once, in the index's order (paths that
@@ -330,6 +364,11 @@ async fn run(
         ));
     }
     let conflicted = conflicted_paths(repo)?;
+    // While a `.gitattributes` is conflicted, what decides how each file is converted and
+    // merged cannot be trusted: no file is tried.
+    let attributes_conflicted = conflicted
+        .iter()
+        .any(|p| p.rsplit('/').next() == Some(".gitattributes"));
     let wanted: Vec<String> = match paths {
         None => conflicted,
         Some(asked) => conflicted
@@ -342,8 +381,18 @@ async fn run(
     let deadline = Instant::now() + time_limit;
     let mut files = Vec::new();
     let mut tried = 0;
+    // Found once (the first `merge-file` call), then every file after is left the same way.
+    let mut git_too_old = false;
     for path in wanted {
-        let outcome = if tried >= max_files {
+        let outcome = if attributes_conflicted {
+            AutoOutcome::Left {
+                reason: LeftReason::AttributesConflicted,
+            }
+        } else if git_too_old {
+            AutoOutcome::Left {
+                reason: LeftReason::GitTooOld,
+            }
+        } else if tried >= max_files {
             AutoOutcome::NotTried {
                 why: NotTried::OverLimit,
             }
@@ -356,6 +405,12 @@ async fn run(
                 Tried::No(outcome) => outcome,
                 Tried::Yes(outcome) => {
                     tried += 1;
+                    git_too_old = matches!(
+                        outcome,
+                        AutoOutcome::Left {
+                            reason: LeftReason::GitTooOld
+                        }
+                    );
                     outcome
                 }
             }
@@ -437,8 +492,9 @@ async fn try_file(
         }
     }
     match git_left(turn, ids, attributes.marker_size).await {
-        Ok(merged) if same_conflict(&merged, &start, attributes.marker_size) => {}
-        Ok(_) => return Tried::Yes(left(LeftReason::ChangedAfterConflict)),
+        Ok(Some(merged)) if same_conflict(&merged, &start, attributes.marker_size) => {}
+        Ok(Some(_)) => return Tried::Yes(left(LeftReason::ChangedAfterConflict)),
+        Ok(None) => return Tried::Yes(left(LeftReason::GitTooOld)),
         Err(e) => return Tried::Yes(failed(e)),
     }
     let owned = path.to_owned();
@@ -671,12 +727,13 @@ async fn converted(
 
 /// Git's own three-way merge of the stages (`git merge-file`, with the path's marker size,
 /// the repository's conflict style, which `merge-file` reads, and the histogram diff the
-/// `ort` merges use): what Git left in the working file at the stop, labels aside.
+/// `ort` merges use): what Git left in the working file at the stop, labels aside. `None`
+/// when this Git does not know those options (its usage exit, 129: older than 2.43).
 async fn git_left(
     turn: &WriteTurn<'_>,
     ids: [Option<gix::ObjectId>; 3],
     marker_size: usize,
-) -> Result<Vec<u8>> {
+) -> Result<Option<Vec<u8>>> {
     let base = match ids[0] {
         Some(id) => id.to_string(),
         // Added on both sides: merged against an empty file, as Git does.
@@ -687,20 +744,24 @@ async fn git_left(
         }
     };
     let id = |i: usize| ids[i].map(|id| id.to_string()).unwrap_or_default();
-    let args = vec![
+    let mut args = vec![
         "merge-file".to_owned(),
         "-p".to_owned(),
         "-q".to_owned(),
         "--object-id".to_owned(),
         "--diff-algorithm=histogram".to_owned(),
         format!("--marker-size={marker_size}"),
-        id(1),
-        base,
-        id(2),
     ];
-    // The exit code is the number of conflicts (up to 127); a negative one is an error.
-    let (_, out) = git(turn, args, None, (0..=127).collect()).await?;
-    Ok(out)
+    #[cfg(any(test, feature = "test-support"))]
+    if hooks::old_git(turn.repo().git_dir()) {
+        // An option no Git knows: the same usage exit an older Git gives `--object-id`.
+        args.push("--memegit-test-unknown-option".to_owned());
+    }
+    args.extend([id(1), base, id(2)]);
+    // The exit code is the number of conflicts (up to 127); 129 is the usage exit of a Git
+    // that does not know an option; anything else is an error.
+    let (code, out) = git(turn, args, None, (0..=127).chain([129]).collect()).await?;
+    Ok((code != 129).then_some(out))
 }
 
 /// Whether `a` and `b` are the same conflicted file once each conflict marker line is
@@ -911,6 +972,25 @@ pub mod hooks {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((git_dir.to_path_buf(), files, time));
+    }
+
+    static OLD_GIT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// From now on, runs in the repository whose git directory is `git_dir` call
+    /// `merge-file` as a Git older than 2.43 answers it (its usage exit).
+    pub fn set_old_git(git_dir: &Path) {
+        OLD_GIT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(git_dir.to_path_buf());
+    }
+
+    pub(super) fn old_git(git_dir: &Path) -> bool {
+        OLD_GIT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|dir| dir == git_dir)
     }
 
     pub(super) fn limits(git_dir: &Path) -> Option<(usize, Duration)> {

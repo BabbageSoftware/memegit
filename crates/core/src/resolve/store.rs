@@ -29,7 +29,19 @@ const MAX_RECORD_BYTES: u64 = 8 * 1024 * 1024;
 pub(crate) struct Record {
     /// [`stop_id`] of the stop the files were written at.
     pub(crate) stop: String,
+    /// An entry that does not read is dropped, not the whole record (and is gone from the
+    /// next record written).
+    #[serde(deserialize_with = "readable_entries")]
     pub(crate) files: Vec<Entry>,
+}
+
+/// The entries of a record that read; the others dropped.
+fn readable_entries<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Entry>, D::Error> {
+    let raw: Vec<serde_json::Value> = Deserialize::deserialize(d)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect())
 }
 
 /// One file written.

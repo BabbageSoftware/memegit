@@ -797,6 +797,12 @@ export const tauriEvents = {
 };
 
 /* Types */
+/**  A path whose accept failed, and why. */
+export type AcceptFailed = {
+	path: string,
+	message: string,
+};
+
 /**  What [`fetch_added_remote`] answers once the fetch ended well. */
 export type AddedFetch = AddedFetch_Serialize | AddedFetch_Deserialize;
 
@@ -822,13 +828,19 @@ export type AddedFetch_Serialize = {
 	unmatched: CoreError_Serialize | null,
 };
 
-/**
- *  What accepting did: the files marked resolved, and those refused because they changed
- *  since they were resolved automatically (or are no longer this conflict's).
- */
+/**  What accepting did, each path in its true group. */
 export type AutoAccept = {
+	/**  Marked resolved. */
 	accepted: string[],
-	refused: string[],
+	/**
+	 *  Not accepted: changed since it was resolved automatically, recorded for another
+	 *  conflict, or not resolved automatically at all ([`ACCEPT_REFUSED`]).
+	 */
+	changed: string[],
+	/**  Not accepted: no longer in conflict ([`NOT_CONFLICTED`]). */
+	not_conflicted: string[],
+	/**  Not accepted: something failed, said in the app's words. */
+	failed: AcceptFailed[],
 };
 
 /**
@@ -2488,7 +2500,18 @@ export type LeftReason =
 /**  A lock file or a generated file. */
 "Generated" | 
 /**  A version nests brackets or indentation deeper than [`MAX_DEPTH`]. */
-"TooDeep";
+"TooDeep" | 
+/**
+ *  A `.gitattributes` file is among the conflicted files: the attributes that decide
+ *  how Git converts and merges each file cannot be trusted while it holds markers, so
+ *  no file is tried.
+ */
+"AttributesConflicted" | 
+/**
+ *  The Git found does not know `merge-file --object-id` or `--diff-algorithm` (older
+ *  than 2.43), which the check that a file still holds Git's merge needs.
+ */
+"GitTooOld";
 
 /**  What a line in a hunk is. */
 export type LineKind = "Context" | "Add" | "Del";

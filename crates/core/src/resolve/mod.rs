@@ -21,8 +21,8 @@ pub mod pure;
 mod store;
 
 pub use ops::{
-    ACCEPT_REFUSED, AutoAccept, AutoFile, AutoOutcome, AutoResolveRun, AutoResolved, NotTried,
-    PutBack,
+    ACCEPT_REFUSED, AcceptFailed, AutoAccept, AutoFile, AutoOutcome, AutoResolveRun, AutoResolved,
+    NOT_CONFLICTED, NotTried, PutBack,
 };
 pub use pure::{
     Kept, KeptKind, KeptSide, LeftReason, MAX_SIDE_BYTES, Verdict, has_marker_line, resolve,

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use common::TestRepo;
 use memegit_core::ErrorKind;
 use memegit_core::resolve::ops::auto_resolved;
-use memegit_core::resolve::{ACCEPT_REFUSED, AutoAccept, AutoOutcome, NotTried};
+use memegit_core::resolve::{ACCEPT_REFUSED, AutoAccept, AutoOutcome, NOT_CONFLICTED, NotTried};
 use memegit_core::write::{FastForward, OpOutcome};
 
 fn fixture(case: &str, file: &str) -> Vec<u8> {
@@ -74,7 +74,9 @@ async fn accepting_marks_only_files_still_as_written() {
         answer,
         AutoAccept {
             accepted: paths(&["src/lib.rs"]),
-            refused: paths(&["src/imports.ts", "src/real.rs"]),
+            changed: paths(&["src/imports.ts", "src/real.rs"]),
+            not_conflicted: vec![],
+            failed: vec![],
         }
     );
     // Nothing staged for the refused files: still conflicted.
@@ -87,6 +89,55 @@ async fn accepting_marks_only_files_still_as_written() {
         ACCEPT_REFUSED,
         "The file changed since it was resolved automatically. Open it and check it."
     );
+}
+
+/// Each path not accepted is answered by its true kind, and a failure for one path stops
+/// none of the others.
+#[tokio::test(flavor = "current_thread")]
+async fn each_path_not_accepted_is_answered_by_its_kind() {
+    let repo = merged(&[ADD_FNS, IMPORTS, REAL]).await;
+    let (writer, _) = repo.clean_writer();
+    assert_eq!(writer.auto_resolve(None).await.unwrap().resolved, 2);
+    // Resolved by hand meanwhile: no longer in conflict.
+    writer
+        .conflict_mark_resolved("src/imports.ts")
+        .await
+        .unwrap();
+    let answer = writer
+        .auto_accept(paths(&[
+            "../outside.rs",
+            "src/imports.ts",
+            "src/real.rs",
+            "src/lib.rs",
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(answer.accepted, ["src/lib.rs"]);
+    assert_eq!(answer.changed, ["src/real.rs"]);
+    assert_eq!(answer.not_conflicted, ["src/imports.ts"]);
+    assert_eq!(answer.failed.len(), 1, "{answer:?}");
+    assert_eq!(answer.failed[0].path, "../outside.rs");
+    assert!(!answer.failed[0].message.is_empty());
+    assert_eq!(NOT_CONFLICTED, "The file is no longer in conflict.");
+}
+
+/// One record entry that does not read is dropped; the others are still listed.
+#[tokio::test(flavor = "current_thread")]
+async fn an_unreadable_record_entry_does_not_hide_the_others() {
+    let repo = merged(&[ADD_FNS, IMPORTS]).await;
+    let (writer, _) = repo.clean_writer();
+    assert_eq!(writer.auto_resolve(None).await.unwrap().resolved, 2);
+    let text = std::fs::read_to_string(record(&repo)).unwrap();
+    let bad = text.replacen("\"files\":[", "\"files\":[{\"path\":7},", 1);
+    assert_ne!(bad, text);
+    std::fs::write(record(&repo), bad).unwrap();
+    let mut listed: Vec<String> = auto_resolved(&repo.repo())
+        .unwrap()
+        .into_iter()
+        .map(|f| f.path)
+        .collect();
+    listed.sort();
+    assert_eq!(listed, ["src/imports.ts", "src/lib.rs"]);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -102,7 +153,7 @@ async fn a_record_of_another_conflict_is_never_used() {
     std::fs::write(record(&repo), text.replace(&ours, &"0".repeat(40))).unwrap();
     assert!(auto_resolved(&repo.repo()).unwrap().is_empty());
     let answer = writer.auto_accept(paths(&["src/lib.rs"])).await.unwrap();
-    assert_eq!(answer.refused, ["src/lib.rs"]);
+    assert_eq!(answer.changed, ["src/lib.rs"]);
     assert_eq!(conflicted(&repo), ["src/lib.rs"]);
     let err = writer.auto_put_back("src/lib.rs", true).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");

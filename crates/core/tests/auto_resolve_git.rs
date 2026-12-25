@@ -246,6 +246,50 @@ async fn a_generated_file_by_attribute_is_left() {
     expect_outcomes(&repo, &[("src/lib.rs", Some(left(LeftReason::Generated)))]).await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn while_the_attributes_file_is_conflicted_no_file_is_tried() {
+    let attributes = [
+        "*.md text\n",
+        "*.md text\n*.c text\n",
+        "*.md text\n*.h text\n",
+    ]
+    .map(|s| s.as_bytes().to_vec());
+    let files = [
+        (".gitattributes".to_owned(), attributes),
+        case("src/lib.rs", ADD_FNS),
+    ];
+    let repo = stopped(&files, Op::Merge, |_| {}).await;
+    expect_outcomes(
+        &repo,
+        &[
+            (
+                ".gitattributes",
+                Some(left(LeftReason::AttributesConflicted)),
+            ),
+            ("src/lib.rs", Some(left(LeftReason::AttributesConflicted))),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_git_without_the_merge_file_options_leaves_every_file_for_one_reason() {
+    let files = [
+        case("src/lib.rs", ADD_FNS),
+        case("src/plain.ts", "b_ts_imports"),
+    ];
+    let repo = stopped(&files, Op::Merge, |_| {}).await;
+    memegit_core::resolve::ops::hooks::set_old_git(repo.repo().git_dir());
+    expect_outcomes(
+        &repo,
+        &[
+            ("src/lib.rs", Some(left(LeftReason::GitTooOld))),
+            ("src/plain.ts", Some(left(LeftReason::GitTooOld))),
+        ],
+    )
+    .await;
+}
+
 /// A Python class where both sides add a different method at two places: Git leaves two
 /// conflict blocks.
 fn two_blocks() -> File {
