@@ -7,9 +7,10 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { Refs_Serialize } from "../../ipc/bindings";
 
 vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
-const load = vi.hoisted(() => ({ fail: true, count: 0 }));
+const load = vi.hoisted(() => ({ fail: true, count: 0, gate: null as Promise<void> | null }));
 vi.mock("../pulls/PullsSection", async (original) => {
   load.count++;
+  if (load.gate) await load.gate;
   if (load.fail) throw new Error("chunk gone");
   return await original();
 });
@@ -38,6 +39,29 @@ function refsOf(address: string): Refs_Serialize {
 const bench: Workbench = { repoId: 2, refs: () => null, watch: () => ({ signal: new AbortController().signal, stop: () => {} }), openDialog: vi.fn() };
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 afterEach(cleanup);
+
+test("a panel remounted during one failing load: one notice, not one per panel", async () => {
+  resetBindings();
+  commands.prList.mockResolvedValue({ Listed: { repo_key: "o/r", items: [], more: false, methods: ["Merge"], parent: null } });
+  commands.refsList.mockResolvedValue(refsOf("git@github.com:o/r.git"));
+  const host = { bench, name: "repo" };
+  let open!: () => void;
+  load.gate = new Promise((r) => (open = r));
+  // A panel starts the load, goes (a tab switched), and another comes while it is on its way.
+  const first = render(<RefsPanel repoId={2} onJump={() => {}} onAddRemote={() => {}} pulls={host} />);
+  await settle();
+  first.unmount();
+  render(<RefsPanel repoId={2} onJump={() => {}} onAddRemote={() => {}} pulls={host} />);
+  await settle();
+  expect(load.count).toBe(1);
+  await act(async () => open());
+  await settle();
+  expect(notice.notifyError).toHaveBeenCalledTimes(1);
+  cleanup();
+  load.gate = null;
+  load.count = 0;
+  notice.notifyError.mockClear();
+});
 
 test("a failed load is told with the app's sentence; the panel stays; a new home tries again and shows the section", async () => {
   resetBindings();

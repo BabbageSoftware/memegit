@@ -92,13 +92,12 @@ import { openConnect } from "../github/connect";
 import { openCreatePull } from "../pulls/entry";
 import { followHome, startList, useHeldList, type ListShown } from "../pulls/listStore";
 import type { PullsHost, PullsOverlay } from "../pulls/PullsSection";
-import { notifyError } from "../oplog/Notice";
 import { CREATE_ENTRY } from "../pulls/pullText";
 import { checkedOutAt, worktreeTarget } from "../worktrees/worktrees";
 import { forgetFolds, foldsOf, toggleFold, useFolds } from "./folds";
 import type { RefTarget } from "./RefMenu";
 import { remoteOf } from "./remoteOf";
-import { loadedPulls, loadPulls, PULLS_NOT_LOADED } from "./pullsChunk";
+import { loadedPulls, loadPulls } from "./pullsChunk";
 import { pullsHome } from "./pullsHome";
 import { folderExists, foldersOf, foldKey, type FoldKey, type TreeLine } from "./tree";
 
@@ -378,8 +377,8 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
     let current = true;
     loadPulls().then(
       (m) => current && setPart(m),
-      // Told, never swallowed; the next home tries again.
-      (e) => notifyError({ kind: "Internal", message: PULLS_NOT_LOADED, detail: String(e) }),
+      // Told by `loadPulls`, once per failed load; the next home tries again.
+      () => {},
     );
     return () => {
       current = false;
