@@ -2841,6 +2841,7 @@ version = "0.1.0"
 dependencies = [
  "gix",
  "libc",
+ "memegit-core",
  "notify",
  "portable-pty",
  "security-framework",

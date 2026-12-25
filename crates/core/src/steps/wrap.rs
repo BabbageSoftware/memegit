@@ -87,12 +87,14 @@ impl RepoWriter {
     }
 
     /// Tests: whether a write holds this repository's turn now.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn turn_held(&self) -> bool {
         self.try_idle_turn().is_none()
     }
 
     /// Tests: how many times a timeline read ran the target's planner (B258).
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn planner_runs(&self) -> u32 {
         self.steps.planner_runs()

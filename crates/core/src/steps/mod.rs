@@ -570,6 +570,7 @@ pub(crate) struct Steps {
     last_cost: Mutex<Option<Duration>>,
     /// How many times a timeline read ran the target's planner: see
     /// [`Steps::first_command`].
+    #[cfg(any(test, feature = "test-support"))]
     planner_runs: std::sync::atomic::AtomicU32,
     /// A change made inside a write's turn, for the write to tell once it is free.
     pending: std::sync::atomic::AtomicBool,
@@ -587,6 +588,7 @@ impl Steps {
             store: Arc::new(UndoStore::new(git_dir)),
             listener: OnceLock::new(),
             last_cost: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
             planner_runs: std::sync::atomic::AtomicU32::new(0),
             pending: std::sync::atomic::AtomicBool::new(false),
             generation: std::sync::atomic::AtomicU64::new(0),
@@ -613,6 +615,7 @@ impl Steps {
                 return command.clone();
             }
         }
+        #[cfg(any(test, feature = "test-support"))]
         self.planner_runs.fetch_add(1, Ordering::SeqCst);
         let command = find();
         *self.first_command.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -621,6 +624,7 @@ impl Steps {
     }
 
     /// See [`Steps::first_command`].
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn planner_runs(&self) -> u32 {
         self.planner_runs.load(std::sync::atomic::Ordering::SeqCst)
     }

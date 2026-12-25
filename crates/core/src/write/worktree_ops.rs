@@ -227,9 +227,11 @@ fn only_on(
 /// is never matched); never the main worktree.
 /// The thread each removal's check before its step read the worktree list on, by the path
 /// it was given: for a test that the read stays off the async runtime (B263).
+#[cfg(any(test, feature = "test-support"))]
 static LIST_READS: std::sync::Mutex<Vec<(String, std::thread::ThreadId)>> =
     std::sync::Mutex::new(Vec::new());
 
+#[cfg(any(test, feature = "test-support"))]
 fn note_list_read(path: &str) {
     let mut reads = LIST_READS.lock().unwrap_or_else(|e| e.into_inner());
     reads.retain(|(p, _)| p != path);
@@ -237,6 +239,7 @@ fn note_list_read(path: &str) {
 }
 
 /// Tests: the thread the last removal of `path` read the worktree list on before its step.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn removal_list_read_thread(path: &str) -> Option<std::thread::ThreadId> {
     LIST_READS
@@ -420,6 +423,7 @@ impl RepoWriter {
         // The list is read from disk: on the blocking pool, off the async runtime (B263).
         let (repo, asked) = (self.repo().clone(), path.to_string());
         let listed = blocking(move || {
+            #[cfg(any(test, feature = "test-support"))]
             note_list_read(&asked);
             linked_at(&repo.gix_for_read()?, &asked)
         })

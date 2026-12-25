@@ -440,11 +440,13 @@ pub(crate) fn commit_id(repo: &Repo, oid: &str) -> Result<ObjectId> {
 
 /// How many repository handles the write side's checks opened ([`check_handle`]), per
 /// repository (its git directory).
+#[cfg(any(test, feature = "test-support"))]
 static CHECK_OPENS: std::sync::Mutex<Vec<(std::path::PathBuf, usize)>> =
     std::sync::Mutex::new(Vec::new());
 
 /// Tests: how many repository handles the checks before a pick, revert or unstage opened
 /// in this process for the repository whose git directory is `git_dir` (B268).
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn check_opens(git_dir: &std::path::Path) -> usize {
     let key = git_dir
@@ -457,8 +459,17 @@ pub fn check_opens(git_dir: &std::path::Path) -> usize {
         .map_or(0, |(_, n)| *n)
 }
 
-/// A repository handle for a check before a command, counted ([`check_opens`]).
+/// A repository handle for a check before a command; counted in test builds
+/// ([`check_opens`]).
 pub(crate) fn check_handle(repo: &Repo) -> Result<gix::Repository> {
+    #[cfg(any(test, feature = "test-support"))]
+    count_check_open(repo);
+    repo.gix_for_read()
+}
+
+/// Counts one [`check_handle`] for `repo` (test builds only).
+#[cfg(any(test, feature = "test-support"))]
+fn count_check_open(repo: &Repo) {
     let git_dir = repo.git_dir();
     let key = git_dir
         .canonicalize()
@@ -470,7 +481,6 @@ pub(crate) fn check_handle(repo: &Repo) -> Result<gix::Repository> {
             None => opens.push((key, 1)),
         }
     }
-    repo.gix_for_read()
 }
 
 /// Checks that each of `ids` is a commit and not a merge commit, which `action` refuses,

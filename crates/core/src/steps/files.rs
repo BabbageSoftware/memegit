@@ -2282,9 +2282,16 @@ fn hard_reset_copy_set_from(
 
 /// What [`changes`] reads and what [`record_before`] copies, counted per repository (by
 /// its git directory, canonical): for tests of how much a write costs.
+#[cfg(any(test, feature = "test-support"))]
 static COUNTS: std::sync::Mutex<Vec<(&str, PathBuf, usize)>> = std::sync::Mutex::new(Vec::new());
 
+/// Counts one `what` (`"changes"`, `"copies"`) for the repository at `git_dir`. Only in
+/// test builds: the app counts nothing.
+#[cfg(not(any(test, feature = "test-support")))]
+fn count(_what: &'static str, _git_dir: &Path) {}
+
 /// Counts one `what` (`"changes"`, `"copies"`) for the repository at `git_dir`.
+#[cfg(any(test, feature = "test-support"))]
 fn count(what: &'static str, git_dir: &Path) {
     let key = git_dir
         .canonicalize()
@@ -2301,6 +2308,7 @@ fn count(what: &'static str, git_dir: &Path) {
 
 /// Tests: how many times, in this process, the changes of the repository whose git
 /// directory is `git_dir` were read for steps (their copy sets and checks).
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn changes_reads(git_dir: &Path) -> usize {
     counted("changes", git_dir)
@@ -2308,11 +2316,13 @@ pub fn changes_reads(git_dir: &Path) -> usize {
 
 /// Tests: how many times, in this process, a step's record copied files of the
 /// repository whose git directory is `git_dir` (one per step that copied).
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn content_copies(git_dir: &Path) -> usize {
     counted("copies", git_dir)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn counted(what: &str, git_dir: &Path) -> usize {
     let key = git_dir
         .canonicalize()
