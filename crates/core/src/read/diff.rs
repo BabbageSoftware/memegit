@@ -234,6 +234,17 @@ pub(crate) fn worktree_file_sides(
 ) -> Result<(FileDiff, DiffSides)> {
     repo.check_relative(path)?;
     let gix = repo.gix_for_read()?;
+    worktree_file_sides_in(repo, &gix, path, side).map(|(diff, sides, _)| (diff, sides))
+}
+
+/// [`worktree_file_sides`] on the open handle `gix`, also giving back the index it read
+/// the diff from. `path` must already be checked ([`Repo::check_relative`]).
+pub(crate) fn worktree_file_sides_in(
+    repo: &Repo,
+    gix: &gix::Repository,
+    path: &str,
+    side: WorktreeSide,
+) -> Result<(FileDiff, DiffSides, gix::worktree::Index)> {
     let index = gix
         .index_or_empty()
         .map_err(|e| read_error("Could not read the index.", e))?;
@@ -252,7 +263,7 @@ pub(crate) fn worktree_file_sides(
             stamp: "conflicted".into(),
         };
         let sides = DiffSides::new(None, None, Content::Absent, Content::Absent);
-        return Ok((diff, sides));
+        return Ok((diff, sides, index));
     }
     let staged = index
         .entry_by_path_and_stage(key, Stage::Unconflicted)
@@ -266,18 +277,18 @@ pub(crate) fn worktree_file_sides(
 
     match side {
         WorktreeSide::Staged => {
-            let head = head_entry(&gix, path)?;
+            let head = head_entry(gix, path)?;
             let kind =
                 change_kind(head.map(|e| e.kind), staged.map(|e| e.kind)).ok_or_else(absent)?;
             let stamp = stamp(entry_mark(head), entry_mark(staged));
-            let old = object_content(&gix, head)?;
-            let new = object_content(&gix, staged)?;
+            let old = object_content(gix, head)?;
+            let new = object_content(gix, staged)?;
             let diff = file_diff(path, None, kind, &old, &new, stamp);
             let sides = DiffSides::new(head.map(|e| e.kind), staged.map(|e| e.kind), old, new);
-            Ok((diff, sides))
+            Ok((diff, sides, index))
         }
         WorktreeSide::Unstaged => {
-            let old = object_content(&gix, staged)?;
+            let old = object_content(gix, staged)?;
             let (new_kind, new) = match read_worktree(repo.workdir(), path)? {
                 Disk::Absent => (None, Content::Absent),
                 Disk::Link(target) => (Some(EntryKind::Link), Content::Bytes(target)),
@@ -287,7 +298,7 @@ pub(crate) fn worktree_file_sides(
                         Content::Bytes(data) => Some(data.as_slice()),
                         _ => None,
                     };
-                    let data = to_git_form(&gix, &index, path, data, index_blob)?;
+                    let data = to_git_form(gix, &index, path, data, index_blob)?;
                     // Conversion can make content larger (UTF-16 to UTF-8, say).
                     let content = match data.len() as u64 {
                         size if size > MAX_DIFF_BYTES => Content::TooLarge(size),
@@ -315,11 +326,12 @@ pub(crate) fn worktree_file_sides(
                 None => return Err(absent()),
             };
             // Only the working-tree side has no id yet: it is hashed as Git would store it.
-            let stamp = stamp(entry_mark(staged), content_mark(&gix, &new)?);
+            let stamp = stamp(entry_mark(staged), content_mark(gix, &new)?);
             let diff = file_diff(path, None, kind, &old, &new, stamp);
             Ok((
                 diff,
                 DiffSides::new(staged.map(|e| e.kind), new_kind, old, new),
+                index,
             ))
         }
     }

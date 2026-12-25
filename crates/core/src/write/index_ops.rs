@@ -303,7 +303,11 @@ fn line_patch(
     } else {
         WorktreeSide::Unstaged
     };
-    let (diff, sides) = diff::worktree_file_sides(repo, path, side)?;
+    // One handle for every read before `git apply`; the index entry below is still read
+    // fresh from disk on it.
+    repo.check_relative(path)?;
+    let gix = repo.gix_for_read()?;
+    let (diff, sides, index) = diff::worktree_file_sides_in(repo, &gix, path, side)?;
     let changed = || {
         CoreError::new(
             ErrorKind::Internal,
@@ -325,7 +329,7 @@ fn line_patch(
             "{path:?} is a symbolic link or submodule; stage the whole file instead."
         ));
     }
-    if filter_managed(repo, path)? {
+    if diff::filter_driver_applies(&gix, &index, path)? {
         return refuse(format!(
             "{path:?} is managed by a filter (such as Git LFS); {} the whole file instead.",
             if reverse { "unstage" } else { "stage" }
@@ -336,18 +340,18 @@ fn line_patch(
             "{path:?} is staged for deletion; unstage the whole file instead."
         ));
     }
-    let mode = new_file_mode(repo, &diff)?;
+    let mode = new_file_mode(repo, &gix, &diff)?;
     let text = patch::build_with_mode(&diff, selection, reverse, mode)?;
     let expected = patch::prove(&diff, selection, reverse, &text, &sides.old, &sides.new)?;
 
     // The index entry the patch applies to must be the one the diff was read from.
-    let hash = repo.gix_for_read()?.object_hash();
+    let hash = gix.object_hash();
     let (index_kind, index_bytes) = if reverse {
         (sides.new_kind, &sides.new)
     } else {
         (sides.old_kind, &sides.old)
     };
-    let before = index_entry(repo, path)?;
+    let before = index_entry_on(&gix, path)?;
     let read_id = match index_kind {
         Some(_) => Some(diff::blob_id(hash, index_bytes)?),
         None => None,
@@ -374,15 +378,6 @@ fn line_patch(
     })
 }
 
-/// Whether a filter driver manages `path` ([`diff::filter_driver_applies`]).
-fn filter_managed(repo: &Repo, path: &str) -> Result<bool> {
-    let gix = repo.gix_for_read()?;
-    let index = gix
-        .index_or_empty()
-        .map_err(|e| crate::read::read_error("Could not read the index.", e))?;
-    diff::filter_driver_applies(&gix, &index, path)
-}
-
 /// One unconflicted index entry.
 #[derive(Clone, Copy)]
 struct IndexEntry {
@@ -395,7 +390,12 @@ struct IndexEntry {
 /// `path`'s entry in the index as it is on disk now (not a cached copy); `None` when the
 /// index or the entry does not exist.
 fn index_entry(repo: &Repo, path: &str) -> Result<Option<IndexEntry>> {
-    let gix = repo.gix_for_read()?;
+    index_entry_on(&repo.gix_for_read()?, path)
+}
+
+/// [`index_entry`] on the open handle `gix`: the index file is read again
+/// (`open_index` never answers from the handle's copy).
+fn index_entry_on(gix: &gix::Repository, path: &str) -> Result<Option<IndexEntry>> {
     if !gix.index_path().exists() {
         return Ok(None);
     }
@@ -415,12 +415,11 @@ fn index_entry(repo: &Repo, path: &str) -> Result<Option<IndexEntry>> {
 }
 
 /// The mode `git add` would give the untracked file `diff` describes.
-fn new_file_mode(repo: &Repo, diff: &FileDiff) -> Result<&'static str> {
+fn new_file_mode(repo: &Repo, gix: &gix::Repository, diff: &FileDiff) -> Result<&'static str> {
     if diff.kind != ChangeKind::Untracked {
         return Ok("100644");
     }
-    let trust_executable_bit = repo
-        .gix_for_read()?
+    let trust_executable_bit = gix
         .config_snapshot()
         .boolean("core.fileMode")
         .unwrap_or(true);
@@ -830,5 +829,43 @@ mod tests {
         assert_eq!(folder_name("dir/"), ("dir", true));
         assert_eq!(folder_name("dir"), ("dir", false));
         assert_eq!(folder_name("dir//"), ("dir/", true));
+    }
+
+    /// CORE-2: building a line patch opens one repository handle, for a tracked file
+    /// and an untracked one.
+    #[test]
+    fn a_line_patch_opens_one_handle() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("f.txt"), "a\nb\n").unwrap();
+        git(&dir, &["add", "f.txt"]);
+        std::fs::write(dir.join("f.txt"), "a\nB\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+        let repo = Repo::open(&dir).unwrap();
+        let opened = || crate::repo::HANDLES_OPENED.with(|n| n.get());
+        for path in ["f.txt", "new.txt"] {
+            let d = diff::worktree_file(&repo, path, WorktreeSide::Unstaged).unwrap();
+            let crate::read::diff::DiffBody::Text(hunks) = &d.body else {
+                panic!("a text diff");
+            };
+            let selection: Vec<LineSelection> = hunks
+                .iter()
+                .enumerate()
+                .map(|(h, hunk)| LineSelection {
+                    hunk: h as u32,
+                    lines: hunk
+                        .lines
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, l)| l.kind != crate::read::diff::LineKind::Context)
+                        .map(|(i, _)| i as u32)
+                        .collect(),
+                })
+                .collect();
+            let before = opened();
+            line_patch(&repo, path, &d.stamp, &selection, false).unwrap();
+            assert_eq!(opened() - before, 1, "{path}");
+        }
     }
 }
