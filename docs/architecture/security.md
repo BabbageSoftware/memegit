@@ -630,7 +630,9 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
 ## Automatic conflict resolution
 
 The feature is described on [auto-resolve.md](auto-resolve.md). It reads three versions of a
-file from the index and the working file, all repository content, and writes the working file.
+file from the index and the working file, all repository content. It writes the working file,
+its own record and saved copies under `<git dir>/memegit/auto-resolve/`, and, for a file added on
+both sides, an empty blob into the object store (`git hash-object -w`).
 
 ### Repository content is merged behind caps, on a thread of its own
 
@@ -696,8 +698,10 @@ file from the index and the working file, all repository content, and writes the
 - **Rule:** accept marks a file resolved only when, inside its own turn, it is still conflicted,
   its record is of this conflict, and its working bytes hash to what was written; nothing is
   staged for any other path.
-- **Why:** nothing is accepted that the person has not seen as it is on disk (`ops.rs`,
-  `auto_accept` comment).
+- **Why:** the file is marked resolved "only when, inside its turn, it is still conflicted, the
+  record of it belongs to this conflict … and the working file holds exactly the bytes written"
+  (`auto_accept` comment, `ops.rs`): what is staged is what the run wrote and the person looked
+  at.
 - **Where:** `resolve::ops::auto_accept`, `written_state`.
 - **Test:** `accepting_marks_only_files_still_as_written` (`auto_resolve_accept.rs`).
 - **Limit:** `git update-index` reads the file again after the check, so a save by another
@@ -717,15 +721,23 @@ file from the index and the working file, all repository content, and writes the
 
 ### What reaches the screen and the log
 
-- **Rule:** the run's Git commands are unlogged, and the log gets one line of counts; a failed
-  file carries only the app's sentence (`Failed { message }`), not the error's detail; names from
-  the file (paths, the names of what was kept and what to check) reach the screen only through
-  `oneLine`; no text of the library reaches the screen.
-- **Why:** sentences shown are the app's own (see
+- **Rule:** the run's Git commands are unlogged, and the log gets one line of counts. A failed
+  file carries its error's message (`Failed { message }`), not its `detail`. That message is the
+  app's sentence, or, for a failed Git command, `git <subcommand> failed: ` followed by one line
+  of Git's standard error (its first `fatal:` or `error:` line, else its last non-empty line),
+  redacted. The interface shows it in the failure notice's details. Names the interface takes from
+  the answer (paths, the names of what was kept and what to check) reach the screen only through
+  `oneLine`; the message is shown as it came. No text
+  of the library reaches the screen.
+- **Why:** sentences shown are the app's own where the code has one (see
   [Sentences are the app's own](#sentences-are-the-apps-own)); a name from a repository can hold
   line breaks and control characters.
+- **Limit:** the redaction removes the secrets registered with the log and the credentials in
+  addresses (`OpLog::redact`). It does not remove anything else from Git's line, such as a path
+  or other repository text.
 - **Where:** `resolve::ops::git` (`unlogged`, `Prompts::Refuse`), `auto_resolve` (the log line),
-  `try_file` (`failed`); `Kept` and `KeptKind` in `pure.rs`; `names`, `keptLine`, `checkLine` in
+  `try_file` (`failed`), `GitRunner::failure` and `failure_message` (`write/runner.rs`); `Kept`
+  and `KeptKind` in `pure.rs`; `names`, `keptLine`, `checkLine` in
   `src/features/conflicts/autoResolve.tsx`.
 - **Test:** `the kept line names what was kept from which side, in the operation's words` and
   `a file left by the library is told plainly; the attributes and Git version reasons have their

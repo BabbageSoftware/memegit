@@ -3,7 +3,7 @@
 When a merge, rebase, cherry-pick or revert stops with conflicts, the core can merge each
 conflicted file again, by function, class and key, from the three versions in the index. It
 uses the vendored `weave-core` library behind a set of guards, writes only the files every guard
-accepts, and leaves the rest exactly as Git wrote them. A file it wrote stays conflicted in the
+accepts, and leaves the rest as they are. A file it wrote stays conflicted in the
 index until the person accepts it.
 
 The code:
@@ -48,8 +48,7 @@ the first resolve.
 5. **The command.** `conflict_auto_resolve(id, paths, op_id)` runs
    `RepoWriter::auto_resolve(paths)` under `AppState::run_as_op`, then reports `Worktree`.
 6. **The turn.** `auto_resolve` takes one write turn for the whole run. It is not a step: a
-   stopped operation files its steps as not undoable, and a run's undo is the saved bytes (see
-   [Undo](#undo)). Inside the turn, `run`:
+   run's undo is the saved bytes (see [Undo](#undo)). Inside the turn, `run`:
    1. `store::tidy`: removes the store left by an operation that ended elsewhere;
    2. refuses, with `Conflicts are resolved automatically only while a merge, rebase,
       cherry-pick or revert is stopped.`, when `read::status::in_progress` finds no operation;
@@ -64,7 +63,10 @@ the first resolve.
       `Resolved N of M conflicted files automatically; none is accepted yet.`
 7. **The answer.** `AutoResolveRun { files, resolved }`: one `AutoFile { path, outcome }` per
    path looked at. `AutoOutcome` is `Resolved { kept, check }`, `Left { reason: LeftReason }`,
-   `NotTried { why: NotTried }`, or `Failed { message }` (the app's own sentence).
+   `NotTried { why: NotTried }`, or `Failed { message }` (the error's message: the app's
+   sentence, or for a failed Git command one redacted line of Git's; see
+   [Cancelling](#cancelling) and
+   [security.md](security.md#what-reaches-the-screen-and-the-log)).
 8. **The interface.** `takeRun` keeps the run per repository, with the stop and operation numbers
    it was made at (`drafts.ts`), maps each reason to its sentence (`LEFT`, `NOT_TRIED`), and
    tells the failed files once in one notice. Then `readAutoResolved` reads the list.
@@ -203,7 +205,7 @@ After `judge`, `resolve_within` asks the deadline again: a merge that ended past
 `OutOfTime`. A panic anywhere in the library or the judge is `Panicked`.
 
 The numbering in the comments of `pure.rs` differs from this order: the module comment numbers
-the guards as the design does (rule 8 the same value, rule 9 the line count), and `LeftReason`'s
+the guards differently (rule 8 the same value, rule 9 the line count), and `LeftReason`'s
 comments call the line count "Rule 8".
 
 ### The marker scan
@@ -244,8 +246,8 @@ or a string counts, since the text may be a type (a struct field, an interface m
 Its limits, both ways:
 
 - It leaves some correct merges: any value after `=` counts, so two Python enum members `=
-  auto()`, two attributes both `= None` under one `__init__`, or two `const a = {` lines in one
-  function leave the file; so do two fields both defaulting to `0`.
+  auto()`, two attributes both `= None` under one `__init__`, or `const a = {` and `const b = {`
+  in one function leave the file; so do two fields both defaulting to `0`.
 - It misses some equal values: `2.0` against `2`, `1 << 1` against `2`, Rust suffixes (`2u8`), a
   triple-quoted or escaped-quote string against a plain one, and a TypeScript private field
   (`#a = 2`), whose whole line reads as a comment. Rust and TypeScript enums are covered by the
@@ -275,8 +277,9 @@ file as `Panicked`.
 
 1. The entry (path, the three stage blob ids, the hash of the text, `kept`, `check`) is added to
    the record.
-2. `store::save_original` writes the working file's bytes as the run read them, then `store::persist` writes the record. Each goes through `write_new`: a new randomly
-   named file beside the target, created only if nothing has that name (a symbolic link
+2. `store::save_original` writes the working file's bytes as the run read them, then
+   `store::persist` writes the record. Each goes through `write_new`: a new randomly named file
+   beside the target, created only if nothing has that name (a symbolic link
    included), synced to the disk, then renamed over the target. So the saved bytes and the record
    are on the disk before the working file is replaced.
 3. `save_file_as(repo, path, text, Some(start), sync: true, person: true)`: the same safe write
@@ -286,7 +289,9 @@ file as `Panicked`.
    extended attributes and ACL.
 4. On any failure the entry and its saved bytes go again (the store with the last entry) and the
    file is as it was: `NotTried::Changed` when the file changed meanwhile (`FileChanged`),
-   `NotTried::ReadOnly` when it is read-only, `Failed` otherwise. A failure to save the bytes or
+   `NotTried::ReadOnly` when its mode bits make it read-only (`read_only`), `Failed` otherwise. A
+   file that an ACL or its owner keeps from being written is refused by `save_file_as` and is
+   `Failed`, with the sentence of a refused save. A failure to save the bytes or
    the record is `Could not keep the content of "PATH" from before it was resolved automatically,
    so it was not written.`
 
@@ -310,8 +315,8 @@ The record is untrusted input:
 - An entry that does not parse is dropped, not the whole record (`readable_entries`), and is gone
   from the next record written.
 - An entry is used only while the index's three stage ids are the ones it was written for and the
-  working file's hash is `written` (`current`). An entry of another conflict is removed and never
-  used.
+  working file's hash is `written` (`current`). An entry of another conflict is never
+  used; a run or a put back removes it, while the read and accept skip it.
 - A path in it is acted on only when it is, byte for byte, a conflicted path the core has just
   listed (the callers check).
 
@@ -322,8 +327,8 @@ When it is forgotten:
   run finds the entry stale;
 - the whole folder: with the last entry; at the end of a run whose record is empty; and through
   `tidy`, when no operation is in progress or the record belongs to another stop. `tidy` runs at
-  the start of each run and after Git's continue, skip and abort in `op_continue`, `op_skip` and
-  `op_abort`.
+  the start of each run, and in `op_continue`, `op_skip` and `op_abort` after Git's continue,
+  skip or abort has run (not when the command is refused before Git runs).
 
 Folder writes are not watched: the file watcher reports nothing for paths under `memegit/` in
 the git directory (`classify_git` in `watch.rs`).
@@ -349,14 +354,15 @@ banner's line unmounts.
 own `MarkResolved` step, the step `conflict_mark_resolved` files. Inside that step's turn,
 `written_state` checks, in order:
 
-1. `check_relative` on the path;
+1. `check_relative` on the path (a refusal lands in `failed`);
 2. the index's stages: none left is `NotConflicted`;
 3. the record's entry: none is `Changed`;
 4. `current`: the stage ids are the entry's and the working file hashes to `written`; otherwise
    `Changed`.
 
-Only a file that passes all four reaches `mark_resolved_in`: `git update-index --add --remove --
-<path>`, then the entry and its saved bytes are forgotten. The answer, `AutoAccept`, puts each
+Only a file that passes all four reaches `mark_resolved_in`, which refuses a path inside a folder
+that is a symbolic link, then runs `git update-index --add --remove -- <path>`, then forgets the
+entry and its saved bytes. The answer, `AutoAccept`, puts each
 path in one group: `accepted`, `changed` (changed since, recorded for another conflict, or never
 resolved automatically), `not_conflicted`, or `failed` (`AcceptFailed { path, message }`). A
 failure for one path stops nothing.
@@ -371,9 +377,11 @@ file.
 
 ## Undo
 
-A run is not a step, and the accept steps are filed while an operation is stopped, so they are
-`MadeDuringOperation`: `Cannot be undone: made while a <operation> was in progress.`
-([undo.md](undo.md)). The way back is the saved bytes.
+A run is not a step; the way back from a run is the saved bytes. Each accept is a `MarkResolved`
+step, one of the kinds that stay undoable while an operation is stopped (`stage_family` in
+`steps/wrap.rs`; [undo.md](undo.md)). Its undo makes the path conflicted again, holding the
+resolved text, but the record entry and the saved bytes went with the accept (`mark_resolved_in`
+calls `forget`): the file is no longer listed as resolved automatically, and put back refuses it.
 
 `conflict_auto_put_back(id, path, even_if_changed, op_id)` runs `RepoWriter::auto_put_back` in
 one write turn, on the blocking pool (`put_back`):
@@ -386,8 +394,10 @@ one write turn, on the blocking pool (`put_back`):
    automatically was not found.`;
 5. the working file no longer hashes to `written` and `even_if_changed` is false: answers
    `PutBack::Changed`, with nothing changed;
-6. otherwise the saved bytes are written with `save_file_as` (only while the file holds what was
-   just read, synced), the entry is forgotten, and the answer is `PutBack::Done`.
+6. otherwise the saved bytes are written with `save_file_as` (synced, and only while the file
+   holds what was just read; when the working file could not be read, over 8 MiB for one, and
+   `even_if_changed` is true, there is no such check), the entry is forgotten, and the answer is
+   `PutBack::Done`.
 
 The interface asks before putting back over unsaved edits, and asks again on `Changed` before
 sending `even_if_changed: true`.
@@ -397,11 +407,14 @@ sending `even_if_changed: true`.
 `conflict_auto_resolve`, `conflict_auto_accept` and `conflict_auto_put_back` take an `opId`.
 
 - A cancel while the command waits for the write turn fails it as `Cancelled`.
-- During a run, a cancel kills the Git command running, and the token stays fired, so each later
-  Git command of the run fails at once. `try_file` takes each such failure as that file's
-  `Failed`, with `The Git command was cancelled.`; files left before any Git command keep their
-  own reasons. The run itself answers normally, and the interface tells the failed files in its
-  one notice.
+- A cancel does not end a run as cancelled. The token stays fired, so each Git command the run
+  then reaches returns `Cancelled` before it starts (`runner.rs`). `try_file` takes each such
+  error as that file's `Failed`, with the message `The Git command was cancelled.`, and the run
+  goes on with the next file. Files left before any Git command (by name, by `candidate`) keep
+  their own reasons. A file whose Git checks had finished before the cancel is still merged and
+  written: `write` runs no Git command. The run answers normally, and the interface's notice
+  says `Automatic resolution failed for …; it is left as Git wrote it.` (or `…; they are left
+  as Git wrote them.`).
 - During an accept, each later path's turn or `git update-index` is cancelled and lands in
   `failed`.
 
@@ -507,10 +520,10 @@ Under `#[cfg(any(test, feature = "test-support"))]`:
   (adds `--memegit-test-unknown-option` to `merge-file`, which every Git answers with the usage
   exit).
 
-`test-support` is turned on only by `crates/core`'s own dev-dependency on itself and by
-`src-tauri/Cargo.toml`'s `[dev-dependencies]`. With the workspace's `resolver = "3"`, a
-dev-dependency's features do not reach a normal build, so a release build of the app holds none
-of these hooks.
+`test-support` is turned on only in `[dev-dependencies]`: by `crates/core` on itself, and by
+`src-tauri/Cargo.toml` and `crates/askpass/Cargo.toml`. So test builds, and bench builds of the
+core, have the hooks. With the workspace's `resolver = "3"`, a dev-dependency's features do not
+reach a normal build, so a release build of the app holds none of these hooks.
 
 ## The bench
 
@@ -548,8 +561,9 @@ median under 150 ms.
   is what Git stages.
 - **`NotClean` has several causes** (a conflict, a warning, a line merge, a settling that drops a
   side); the interface says one sentence for all of them.
-- **A cancel does not end a run as `Cancelled`**: the files after it fail one by one (see
-  [Cancelling](#cancelling)).
+- **A cancel does not end a run as cancelled.** Each file whose Git commands come after it is
+  `Failed` with `The Git command was cancelled.`, and a file whose Git checks had finished is
+  still written (see [Cancelling](#cancelling)).
 - **Licence texts** are in `vendor/` and listed in `THIRD-PARTY-NOTICES.md`, not shipped inside
   the app bundle.
 - **The soft time limit**: a file already in the library when 5 s pass runs to its end.
