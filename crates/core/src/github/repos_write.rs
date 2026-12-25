@@ -1,4 +1,4 @@
-//! Repositories on GitHub (design, Part 3): creating one for the account or an
+//! Repositories on GitHub: creating one for the account or an
 //! organisation, forking one into the account and waiting for the fork, and the
 //! repositories related to one (the one it was forked from, and its forks). Also the reads
 //! of the local repository these need: a listed remote's GitHub repository, a new remote's
@@ -94,6 +94,7 @@ pub fn push_failed(repo: &GithubRepo) -> String {
     )
 }
 
+/// A refusal of the app's own, with `message` as its sentence.
 fn refused(message: impl Into<String>) -> CoreError {
     CoreError::new(ErrorKind::Internal, message)
 }
@@ -134,8 +135,11 @@ pub struct NewRepo<'a> {
     /// Whether `owner` is the account itself (`POST /user/repos`), not an organisation
     /// (`POST /orgs/OWNER/repos`).
     pub account: bool,
+    /// The repository's name; `check_name` has accepted it.
     pub name: &'a str,
+    /// The description, possibly empty; `check_description` has accepted it.
     pub description: &'a str,
+    /// Whether the repository is made private.
     pub private: bool,
 }
 
@@ -287,6 +291,7 @@ pub fn exists(
 /// The time a wait is counted in, and the pause between two looks. The app's is
 /// [`Clock`]; tests give one whose time moves only when it pauses.
 pub trait Pace {
+    /// The time now, as this pace counts it.
     fn now(&self) -> Instant;
     /// Pauses for `pause`; false when the wait was cancelled meanwhile (or before).
     fn wait(&self, pause: Duration) -> bool;
@@ -318,9 +323,11 @@ impl<F: Fn() -> bool> Pace for Clock<F> {
 /// How a wait for a fork ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Waited {
+    /// GitHub answered `200` for the fork: it exists and the sign-in sees it.
     Ready,
     /// Not there after [`FORK_WAIT`].
     StillMaking,
+    /// The pace said the wait was cancelled; no look is made after that.
     Cancelled,
 }
 
@@ -410,6 +417,8 @@ pub fn home_repo(repo: &Repo) -> Result<Option<GithubRepo>> {
     Ok(crate::read::pull_request::home_github(&gix, branch.as_deref()).map(|(_, gh)| gh))
 }
 
+/// The GitHub repository of `remote`'s stored address, when the address is one on GitHub
+/// that `github_repo_of` accepts. The caller has checked `remote` is a listed remote.
 fn github_of(gix: &gix::Repository, remote: &str) -> Option<GithubRepo> {
     refs::stored_address(gix.config_snapshot().plumbing(), remote)
         .as_deref()

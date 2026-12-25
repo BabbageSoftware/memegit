@@ -26,13 +26,22 @@ const MAX_EXPIRY: u64 = 30 * 60;
 /// The longest interval accepted from GitHub, in seconds.
 const MAX_INTERVAL: u64 = 120;
 
+/// Shown when GitHub could not be reached or did not answer in time; the other GitHub
+/// modules show it too.
 pub const NETWORK: &str = "Could not reach GitHub. Check the connection and try again.";
+/// Shown when the code expired, by GitHub's `expired_token` or because the next request
+/// would come after the expiry.
 pub const EXPIRED: &str =
     "The code expired before it was entered on GitHub. Connect again to get a new one.";
+/// Shown for GitHub's `access_denied`: the person declined on GitHub.
 pub const DENIED: &str = "Access was not granted on GitHub, so memegit is not connected.";
+/// Shown for GitHub's `device_flow_disabled`: the OAuth App does not allow the device flow.
 pub const DISABLED: &str =
     "GitHub refused the sign-in: device flow is not enabled for memegit's GitHub app.";
+/// Shown for any answer of a shape memegit does not read: an unknown error code, a
+/// missing field, a code or token of the wrong shape, a redirect or a body too large.
 pub const UNEXPECTED: &str = "GitHub gave an answer memegit does not understand. Try again later.";
+/// Shown when the person stopped the connect while it waited.
 pub const CANCELLED: &str = "Connecting to GitHub was cancelled.";
 
 /// The code GitHub gave: the user code is shown to the person; the device code is a
@@ -40,8 +49,14 @@ pub const CANCELLED: &str = "Connecting to GitHub was cancelled.";
 pub struct DeviceCode {
     /// What the person types on GitHub, as `XXXX-XXXX`.
     pub user_code: String,
+    /// The secret half: sent only in the form of the token requests to the login host,
+    /// never shown, copied or logged; its `Debug` above leaves it out.
     pub(crate) device_code: Secret,
+    /// How long to wait between token requests: GitHub's interval, kept within 1 second and
+    /// `MAX_INTERVAL`, 5 seconds when GitHub gave none.
     pub(crate) interval: Duration,
+    /// How long the code is waited for: GitHub's expiry, at most `MAX_EXPIRY`, 15 minutes
+    /// when GitHub gave none.
     pub(crate) expires_in: Duration,
 }
 
@@ -59,27 +74,41 @@ impl std::fmt::Debug for DeviceCode {
 pub(crate) struct Granted {
     /// Its `Debug` prints nothing of the token.
     pub token: Secret,
+    /// The scopes GitHub says it granted, as it spelled them; `None` when the answer did
+    /// not say.
     pub scopes: Option<Vec<String>>,
 }
 
 /// The fields of either answer memegit reads; the rest is ignored.
 #[derive(Deserialize, Default)]
 struct Reply {
+    /// The code answer's device code; wrapped in a `Secret` as soon as it is taken out.
     device_code: Option<String>,
+    /// The code answer's user code; accepted only when `is_user_code` passes.
     user_code: Option<String>,
+    /// The code's lifetime in seconds, as GitHub gives it.
     expires_in: Option<u64>,
+    /// The polling interval in seconds: in the code answer, and in a `slow_down` answer.
     interval: Option<u64>,
+    /// The token answer's token; wrapped in a `Secret` as soon as it is taken out.
     access_token: Option<String>,
     /// The token answer's granted scopes, comma-separated.
     scope: Option<String>,
+    /// GitHub's error code (`authorization_pending`, `slow_down`, `expired_token`, …),
+    /// untrusted: matched against the known codes, shown only when it is a plain word.
     error: Option<String>,
+    /// GitHub's description of the error, untrusted: shown only as the detail of an
+    /// unknown error, through `shown_text`.
     error_description: Option<String>,
 }
 
+/// An ending of the flow: `message`, one of the constants above, with no detail.
 fn failed(kind: ErrorKind, message: &str) -> CoreError {
     CoreError::new(kind, message)
 }
 
+/// The ending for a request that got no answer to read: `NETWORK` for no connection or a
+/// timeout, `UNEXPECTED` for the rest.
 fn http_failure(f: Failure) -> CoreError {
     match f {
         Failure::Network | Failure::Timeout => failed(ErrorKind::Io, NETWORK),
@@ -89,7 +118,9 @@ fn http_failure(f: Failure) -> CoreError {
     }
 }
 
-/// The ending for GitHub's `error` code, `None` for the codes that mean "keep waiting".
+/// The ending for GitHub's `error` code. The codes that mean "keep waiting"
+/// (`authorization_pending`, `slow_down`) are handled by `wait_for_token` and never reach
+/// here.
 fn ending(error: &str, description: Option<&str>) -> CoreError {
     match error {
         "expired_token" => failed(ErrorKind::Cancelled, EXPIRED),

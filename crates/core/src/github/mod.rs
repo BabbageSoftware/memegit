@@ -48,15 +48,16 @@ pub const GITHUB_CLIENT_ID: &str = "Ov23li8MhcuWBqNvqCry";
 /// The permissions asked for, in one request (GitHub takes them space-separated): adding
 /// a public key to the account, and `repo`, used to list the person's repositories and
 /// for pull requests: listing a branch's open ones, creating one, and setting its
-/// assignees, labels and reviewers (see
-/// `docs/superpowers/specs/2026-12-23-remote-management-design.md` and
-/// `docs/superpowers/specs/2026-12-24-pull-requests-design.md`).
+/// assignees, labels and reviewers.
 pub const SCOPE: &str = "write:public_key repo";
 
 /// The scope that lets a sign-in list the person's repositories, private ones included.
 pub const LIST_SCOPE: &str = "repo";
 
-/// Where the person enters the code. The only address memegit opens in the browser.
+/// Where the person enters the code. The one address the browser is sent to without a
+/// check of its own: the other pages memegit opens on GitHub (a repository, a branch, a
+/// commit, pull requests) are built by the core and each one checked by
+/// `platform::github::is_github_page`, which refuses this one.
 pub const DEVICE_PAGE: &str = "https://github.com/login/device";
 
 /// A token or a device code. Its text is reached only through [`Secret::expose`]; it has
@@ -108,6 +109,7 @@ pub trait SecretStore: Send + Sync {
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub struct MemoryStore {
+    /// The kept value, as the Keychain item would hold it.
     value: std::sync::Mutex<Option<String>>,
     /// How many times [`SecretStore::load`] ran, so a test can tell when it was read.
     pub loads: std::sync::atomic::AtomicU32,

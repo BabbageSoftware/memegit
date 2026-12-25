@@ -32,6 +32,7 @@ const COMMENT: &str = "memegit";
 /// The longest public key file read.
 const MAX_PUBLIC: u64 = 4096;
 
+/// Said when the key's private file is there already: a new key is never made over one.
 pub const EXISTS: &str = "memegit already has an SSH key. Remove it first to make a new one.";
 
 /// Said when a key GitHub accepted could not be put in place: it is listed there, unused.
@@ -54,6 +55,7 @@ pub fn exists(dir: &Path) -> bool {
     std::fs::symlink_metadata(private_path(dir)).is_ok_and(|m| m.is_file())
 }
 
+/// A file error: the app's `message`, with the system's text of `e` as the detail.
 fn io(message: impl Into<String>, e: std::io::Error) -> CoreError {
     CoreError {
         kind: ErrorKind::Io,
@@ -93,8 +95,12 @@ fn leftover(path: &Path) -> String {
 /// A key pair made by [`generate`] under this run's own pending names, not yet the key.
 #[derive(Debug)]
 pub struct Pending {
+    /// The key's folder; the committed names are made in it.
     dir: PathBuf,
+    /// The pending private key, a name of this run's own; the only private file this run
+    /// may delete.
     private: PathBuf,
+    /// The pending public key, the private one's name with `.pub`.
     public: PathBuf,
 }
 

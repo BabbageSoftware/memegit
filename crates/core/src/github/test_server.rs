@@ -9,12 +9,16 @@ use std::sync::{Arc, Mutex};
 /// One scripted reply.
 #[derive(Clone)]
 pub struct Reply {
+    /// The status sent; `CUT` sends nothing and closes the connection.
     pub status: u16,
+    /// The body sent, with its length as `Content-Length`.
     pub body: Vec<u8>,
+    /// Extra headers sent as they are, after `Content-Length`.
     pub headers: Vec<(String, String)>,
 }
 
 impl Reply {
+    /// A reply of `status` with `body` as JSON.
     pub fn json(status: u16, body: &str) -> Reply {
         Reply {
             status,
@@ -39,13 +43,18 @@ const CUT: u16 = 0;
 /// One request the server received.
 #[derive(Clone, Debug)]
 pub struct Seen {
+    /// The request's method (`GET`, `POST`, …).
     pub method: String,
+    /// The path and query asked for, as sent.
     pub path: String,
+    /// Every header, in the order sent, name and value trimmed.
     pub headers: Vec<(String, String)>,
+    /// The body, as text (lossy), of the length `Content-Length` gave.
     pub body: String,
 }
 
 impl Seen {
+    /// The value of header `name` (letter case ignored), when it was sent.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -54,9 +63,14 @@ impl Seen {
     }
 }
 
+/// A running server on a free port of 127.0.0.1; its thread runs until the test process
+/// ends.
 pub struct TestServer {
+    /// `http://127.0.0.1:PORT`, for `Endpoints::local`.
     pub base: String,
+    /// Every request read so far, in order.
     seen: Arc<Mutex<Vec<Seen>>>,
+    /// The connections accepted; counted by `start_keep_alive` only.
     connections: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -150,6 +164,7 @@ impl TestServer {
         }
     }
 
+    /// A copy of every request read so far, in order.
     pub fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
@@ -160,6 +175,8 @@ impl TestServer {
     }
 }
 
+/// Reads one request: its first line, its headers and a body of `Content-Length` bytes;
+/// `None` when the connection ends or the request is not of that shape.
 fn read_request(stream: &mut std::net::TcpStream) -> Option<Seen> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
