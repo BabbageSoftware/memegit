@@ -45,7 +45,9 @@ pub enum GraphScope {
 /// What a walk is asked for.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct GraphOptions {
+    /// The most commits the walk loads; a history longer than this ends `truncated`.
     pub limit: u32,
+    /// Which commits the graph shows.
     pub scope: GraphScope,
     /// The person's e-mail, as `Repo::user_email` gives it. Only `Mine` uses it.
     pub email: Option<String>,
@@ -69,8 +71,11 @@ impl GraphOptions {
 /// A line between two rows: from a lane at this row's bottom to a lane at the next row's top.
 #[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Edge {
+    /// The lane the line leaves at this row's bottom.
     pub from: u16,
+    /// The lane the line reaches at the next row's top.
     pub to: u16,
+    /// The line's colour number; the interface picks the palette.
     pub color: u16,
 }
 

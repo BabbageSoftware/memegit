@@ -13,13 +13,19 @@ pub(super) const SLICE: usize = 4096;
 pub(super) struct Search {
     /// `None` for an empty query, which matches nothing.
     needle: Option<String>,
+    /// The query as hexadecimal digits (one per byte) when it is 4 to 40 of them: a row
+    /// whose id starts with them matches.
     prefix: Option<Vec<u8>>,
     /// Whether each person seen so far matches; extended as the walk adds people.
     people: Vec<bool>,
+    /// Scratch for an ASCII message lowercased, reused for every row so a search
+    /// allocates no buffer per row.
     lowered: Vec<u8>,
 }
 
 impl Search {
+    /// A search for `query`, matched ignoring case against author names and e-mails and
+    /// whole messages, and as an id prefix. Reads nothing until the first slice.
     pub(super) fn new(query: &str) -> Self {
         Search {
             needle: (!query.is_empty()).then(|| query.to_lowercase()),
