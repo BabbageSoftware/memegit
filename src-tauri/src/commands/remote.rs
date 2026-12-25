@@ -61,7 +61,7 @@ pub async fn clone(
     let event = ClonePasswordIgnored {
         op_id: op_id.clone(),
     };
-    clone_into(
+    let cloned = clone_into(
         &state,
         &url,
         Path::new(&dest),
@@ -72,12 +72,15 @@ pub async fn clone(
             let _ = tauri_specta::Event::emit(&event, &app);
         },
     )
-    .await
+    .await?;
+    // Opening reads the new repository: off the async runtime's threads.
+    super::repo::off_main(app, move |state| state.open(&cloned)).await
 }
 
 /// The body of [`clone`]: checks `parent` is the picked folder, registers `op_id`, clones into the folder named from `url`
-/// inside `parent`, and opens the result in a tab. `password_ignored` is called when `url`
-/// held a password and the clone got as far as starting Git.
+/// inside `parent`, and returns the new repository's folder, which [`clone`] opens in a
+/// tab. `password_ignored` is called when `url` held a password and the clone got as far
+/// as starting Git.
 async fn clone_into(
     state: &AppState,
     url: &str,
@@ -85,7 +88,7 @@ async fn clone_into(
     op_id: &str,
     on_progress: impl Fn(Progress) + Send + 'static,
     password_ignored: impl FnOnce(),
-) -> Result<RepoInfo, CoreError> {
+) -> Result<PathBuf, CoreError> {
     state.check_clone_dest(parent)?;
     let op = state.op_begin(op_id)?;
     let runner = state.runner()?;
@@ -106,7 +109,7 @@ async fn clone_into(
         op.cancel_token(),
     )
     .await?;
-    state.open(repo.workdir())
+    Ok(repo.workdir().to_path_buf())
 }
 
 /// Fetches every remote of repository `id`: one `git fetch --prune -- NAME` each, in the

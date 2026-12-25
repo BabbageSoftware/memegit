@@ -332,11 +332,12 @@ fn length(graph: &Graph) -> GraphLength {
 /// `GraphProgress` events.
 #[tauri::command]
 pub async fn graph_set_scope(
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
     id: RepoId,
     scope: GraphScope,
 ) -> Result<GraphLength, CoreError> {
-    graph_set_scope_in(&state, id, scope)
+    // Off the async runtime's threads: it may open the repository to read `user.email`.
+    super::repo::off_main(app, move |state| graph_set_scope_in(state, id, scope)).await
 }
 
 fn graph_set_scope_in(

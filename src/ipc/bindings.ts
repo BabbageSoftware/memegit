@@ -103,7 +103,7 @@ export const commands = {
 	measureConfig: (options?: InvokeOptions) => __TAURI_INVOKE<MeasureConfig>("measure_config", undefined, options),
 	/** Every kept operation log entry, oldest first. New ones arrive as `OpLogAdded`. */
 	oplogList: (options?: InvokeOptions) => __TAURI_INVOKE<OpLogEntry_Serialize[]>("oplog_list", undefined, options),
-	/** The current settings. */
+	/** The current settings, read off the main thread with one take of the session lock. */
 	settingsGet: (options?: InvokeOptions) => __TAURI_INVOKE<Settings>("settings_get", undefined, options),
 	/**
 	 * Saves `theme` and gives the window's own appearance the same theme, so the web

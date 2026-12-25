@@ -266,6 +266,9 @@ pub struct AppState {
     /// the graphs lock, with no lock held.
     #[cfg(test)]
     before_graph_sync: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// How many times `session` has been locked, for tests that count lock takes.
+    #[cfg(test)]
+    session_takes: std::sync::atomic::AtomicUsize,
     /// The cancel token of each running operation (a clone, fetch, pull or push, or any
     /// write given an `op_id`), by its `op_id`.
     /// Lock order: taken alone, never while another `AppState` lock is held, and no
@@ -620,6 +623,8 @@ impl AppState {
             before_heads_apply: OnceLock::new(),
             #[cfg(test)]
             before_graph_sync: OnceLock::new(),
+            #[cfg(test)]
+            session_takes: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -1484,6 +1489,11 @@ impl AppState {
         self.lock().settings.graph_commit_limit
     }
 
+    /// Every setting as kept now, read under one take of the session lock.
+    pub fn settings(&self) -> Settings {
+        self.lock().settings.clone()
+    }
+
     /// Saves `limit` as the most commits a graph holds and replaces every open tab's
     /// graph with one read with it, one generation later. A limit outside
     /// [`settings::GRAPH_COMMIT_LIMITS`] is refused and changes nothing; the same limit
@@ -1984,9 +1994,18 @@ impl AppState {
     }
 
     fn lock(&self) -> MutexGuard<'_, Session> {
+        #[cfg(test)]
+        self.session_takes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // A panic while holding the lock leaves the session usable: every change is
         // applied to a copy and swapped in whole.
         self.session.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How many times the session lock has been taken so far (tests only).
+    #[cfg(test)]
+    pub(crate) fn session_takes(&self) -> usize {
+        self.session_takes.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Starts a watcher for each open tab that has none and drops those of closed tabs.
