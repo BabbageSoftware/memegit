@@ -6,9 +6,10 @@
 //! device code.
 //!
 //! Nothing reads the store when the account is made. It is read once, by the first call
-//! that needs the sign-in (`loaded`: `status`, `signed_in`, `git_token`, a pull request
-//! request, a listing, a key, a disconnect). That call may come soon after launch without
-//! the person asking (a pull request refresh, a background fetch's sign-in decision).
+//! that needs the sign-in (`loaded`, for example: `status`, `signed_in`, `git_token`,
+//! `owners`, a pull request request, a listing, a key, a disconnect). That call may come
+//! soon after launch without the person asking (a pull request refresh, a background
+//! fetch's sign-in decision).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -110,12 +111,15 @@ struct Session {
     login: Option<String>,
     /// Whether GitHub said it granted [`LIST_SCOPE`](super::LIST_SCOPE).
     can_list: bool,
-    /// The token; never shown or logged. Copies of it: a `Secret` per call that makes API
-    /// requests (`with_token`, `generate_key`, a listing's thread), one for the prompt hub's one
-    /// question (`git_token`), and the store's value. Plain copies: the one given to
-    /// `redact`, which in the app the operation log keeps in its redaction lists (its own
-    /// and the process-wide one) until the app quits, also after a disconnect; and the
-    /// short-lived lists `hide` is given in `connect_run` and `generate_key`.
+    /// The token; never shown or logged. `Secret` copies: one per call that makes API
+    /// requests (`with_token`, `generate_key`, a listing's thread), and one per call of
+    /// `git_token` (the prompt hub's one question, and its `sign_in_available` check).
+    /// Plain copies for one call: the line `stored` builds for a save, the text the store's
+    /// `load` returns, and each request's `Bearer` header. Plain copies that last: the one
+    /// given to `redact`, which in the app the operation log keeps in its redaction lists
+    /// (its own and the process-wide one) until the app quits, also after a disconnect.
+    /// Plain copies that last a connect or a key's making: the lists `hide` is given in
+    /// `connect_run` and `generate_key`.
     token: Secret,
 }
 
@@ -286,8 +290,10 @@ impl GithubAccount {
         })
     }
 
-    /// Whether this build has a client id; without one, connecting and listing are refused
-    /// and the sign-in reads as absent.
+    /// Whether this build has a client id. Without one, `connect_start` and `repos_start`
+    /// are refused, and `status`, `signed_in`, `git_token`, `with_token_noting` and
+    /// `owners` read the sign-in as absent; `generate_key` and `disconnect` do not check it
+    /// and read the store all the same.
     fn set_up(&self) -> bool {
         !self.client_id.is_empty()
     }

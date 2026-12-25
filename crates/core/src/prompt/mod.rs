@@ -94,9 +94,11 @@ pub struct PromptContext {
 /// What the asking Git run is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, specta::Type)]
 pub enum PromptOperation {
-    /// A fetch: the person's, the background fetch, or the fetch step of some pulls.
+    /// A fetch: the person's, the background fetch, or the fetch a pull request checkout
+    /// needs (`pr_fetch`).
     Fetch,
-    /// A pull (some pulls run their fetch step as `Fetch`).
+    /// The fetch step of a pull (`pull_branch`, `pull_in_turn`); its local step (a merge, a
+    /// rebase, or moving a branch that is not checked out) runs as `OtherGitCommand`.
     Pull,
     /// A push.
     Push,

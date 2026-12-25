@@ -104,7 +104,8 @@ pub struct RepoPage {
     pub repos: Vec<ListedRepo>,
     /// How many repositories the listing has kept so far, in all.
     pub total: u32,
-    /// How the listing stands: loading, done (maybe cut at `LIMIT`), or failed.
+    /// How the listing stands: idle (no listing, or it was stopped), loading, done (maybe
+    /// cut at `LIMIT`), or failed.
     pub state: ListState,
 }
 

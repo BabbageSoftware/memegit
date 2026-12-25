@@ -4,10 +4,11 @@
 //! app's key pair), file modes and today's date.
 //!
 //! In this crate's unit tests `open_in_browser` and `copy_text` are twins that run nothing
-//! (`#[cfg(test)]`). Other test builds (`crates/core/tests`, the app crate's tests) compile
-//! the real ones; only the app state's stand-ins for the browser and the clipboard keep
-//! those tests away from them. `KeychainStore` is compiled into test builds too: tests avoid
-//! it only by passing a `MemoryStore` (`GithubAccount::new_at`, `AppState::use_github_store`).
+//! (`#[cfg(test)]`). Other test builds compile the real ones: in the app crate's tests
+//! only the app state's stand-ins for the browser and the clipboard keep them away; in
+//! `crates/core/tests` nothing does, so no test there may call them. `KeychainStore` is
+//! compiled into test builds too: tests avoid it only by passing a `MemoryStore`
+//! (`GithubAccount::new_at`, `AppState::use_github_store`).
 
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
