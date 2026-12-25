@@ -41,7 +41,8 @@
  * answer asked for before is not taken for it, nor one that does not say (the core reads
  * the account only for a repository on GitHub with a branch). Of answers asked together,
  * the first says how it stands, and a later one only when it finds an able account lost,
- * so a loss met by any repository asks every one again. `prEntry`, asked when the
+ * so a loss met by any repository asks every one again (a loss heard first while it stood
+ * unknown asks again, when it ends, each request still on its way). `prEntry`, asked when the
  * entry is chosen, and a create refused as signed out tell it too (`accountSaid`).
  *
  * A failed refresh keeps what is held for the same key and is not reported: the design's
@@ -164,7 +165,14 @@ function ask(repoId: RepoId, e: Entry, key: string) {
         // one is taken only when it finds an able account lost, so a loss is never missed.
         const next = answer.account;
         const lost = standing === "Ready" && next !== "Ready";
-        if (next !== null && change === changeAge && (age === standingAge || lost)) accountSaid(next);
+        if (next !== null && change === changeAge && (age === standingAge || lost)) {
+          // A loss heard first while the account stood unknown: the others asked with it may
+          // still bring chips read before it, so each is asked once more when it ends.
+          if (standing === null && next !== "Ready") {
+            for (const [id, other] of entries) if (other !== e && other.flight !== undefined) refreshPulls(id);
+          }
+          accountSaid(next);
+        }
       },
       // Not reported: see the header.
       () => {},

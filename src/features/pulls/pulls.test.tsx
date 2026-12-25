@@ -586,10 +586,11 @@ test.each([
   }
   await flush();
   expect(accountStanding()).toBe("SignIn");
-  // Every repository is asked again, when the account was able before (its chips go).
-  if (before === "Ready" || !lostFirst) {
-    expect(commands.prRefresh.mock.calls.slice(asked).map(([id]) => id)).toEqual(expect.arrayContaining([1, 2]));
-  }
+  // Every repository is asked again, when the account was able before (its chips go). Lost
+  // first while not known: the one still on its way is asked once more when it ends, so the
+  // chips its answer brought from before the loss do not stay.
+  const again = commands.prRefresh.mock.calls.slice(asked).map(([id]) => id);
+  expect(again).toEqual(expect.arrayContaining(before === null && lostFirst ? [1] : [1, 2]));
 });
 
 test("an answer without the account's standing leaves it as it was", async () => {
