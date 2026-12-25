@@ -699,7 +699,7 @@ fn clone_url_scp_form_without_a_user_is_an_ssh_alias() {
     }
 }
 
-/// B192 (a): an SSH host alias named git, ssh or file reads as a URL's start in the form
+/// An SSH host alias named git, ssh or file reads as a URL's start in the form
 /// host:path; the refusal says to write it as ssh://, not the generic forms sentence.
 #[test]
 fn an_ssh_alias_named_like_a_scheme_is_pointed_to_ssh_urls() {
@@ -729,7 +729,7 @@ fn clone_folder_name_comes_from_the_last_part_of_the_address() {
         ("git@github.com:team/site.git", "site"),
         ("git@host:solo", "solo"),
         ("file:///Users/me/repos/lib.git", "lib"),
-        // B192 (b): no path, so Git names the folder after the host, without a user or port.
+        // No path, so Git names the folder after the host, without a user or port.
         ("https://example.com", "example.com"),
         ("https://example.com/", "example.com"),
         ("https://example.com/.git", "example.com"),
@@ -1813,7 +1813,7 @@ async fn pull_into_a_clone_of_an_empty_repository_takes_the_first_commit() {
     );
 }
 
-/// B151: a branch whose reference cannot be read is reported as a read failure, never as
+/// A branch whose reference cannot be read is reported as a read failure, never as
 /// "has no commits yet" or "no such branch".
 #[tokio::test(flavor = "current_thread")]
 async fn a_branch_that_cannot_be_read_is_a_read_failure_not_no_commits() {

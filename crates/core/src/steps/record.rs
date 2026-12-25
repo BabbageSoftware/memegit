@@ -19,7 +19,12 @@ use crate::{CoreError, ErrorKind, Repo, Result};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HeadRecord {
     /// On branch `name` (its short name), at commit `id`.
-    Branch { name: String, id: ObjectId },
+    Branch {
+        /// The branch's short name.
+        name: String,
+        /// The commit the branch points at when recorded.
+        id: ObjectId,
+    },
     /// On branch `name`, which has no commits yet.
     Unborn(String),
     /// Not on a branch, at commit `id`.
@@ -552,7 +557,7 @@ mod tests {
         assert!(ok, "git {args:?}");
     }
 
-    /// CORE-3: a stage's and a commit's before and after records open two repository
+    /// A stage's and a commit's before and after records open two repository
     /// handles in all, one per record.
     #[test]
     fn stage_and_commit_records_open_one_handle_each() {

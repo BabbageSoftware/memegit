@@ -344,7 +344,7 @@ describe("New repository", () => {
     fireEvent.change(box("Description"), { target: { value: "turn\u202eover" } });
     expect(screen.getByText(DESCRIPTION_LINE)).toBeTruthy();
     expect(create.disabled).toBe(true);
-    // The Unicode line and paragraph separators break a line too (B195).
+    // The Unicode line and paragraph separators break a line too.
     for (const separator of ["\u2028", "\u2029"]) {
       fireEvent.change(box("Description"), { target: { value: `one${separator}two` } });
       expect(screen.getByText(DESCRIPTION_LINE)).toBeTruthy();

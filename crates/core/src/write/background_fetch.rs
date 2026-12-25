@@ -55,7 +55,11 @@ pub enum BackgroundFetch {
     /// The fetch ran and changed no reference. Nothing was logged.
     Unchanged,
     /// The fetch changed at least one reference; `log_entry` is its operation log line.
-    Changed { log_entry: u64 },
+    Changed {
+        /// The operation log line of a remote's fetch that changed a reference; with
+        /// several remotes, the last such one.
+        log_entry: u64,
+    },
     /// The fetch failed, or ran past [`LIMIT`]; the error is redacted and carries its
     /// operation log line.
     Failed(CoreError),
@@ -444,7 +448,7 @@ fn snapshot(turn: &WriteTurn<'_>) -> Result<RefSnapshot> {
 mod tests {
     use super::*;
 
-    /// B196: a sign-in fetch stopped at the limit leaves the core with the app's sentence
+    /// A sign-in fetch stopped at the limit leaves the core with the app's sentence
     /// alone; Git's last lines stay in the log line only. Any other fetch keeps them as its
     /// detail, as before.
     #[test]

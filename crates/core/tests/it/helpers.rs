@@ -8,7 +8,7 @@ use std::process::Command;
 
 use crate::common::{self, TestRepo};
 
-/// X-1: `TestRepo::new` writes its three keys into `.git/config` itself; the file is byte
+/// `TestRepo::new` writes its three keys into `.git/config` itself; the file is byte
 /// for byte what `git init` and three `git config` processes leave.
 #[test]
 fn a_new_test_repository_s_config_is_what_three_git_config_processes_leave() {
@@ -40,7 +40,7 @@ fn a_new_test_repository_s_config_is_what_three_git_config_processes_leave() {
     assert_eq!(written, expected);
 }
 
-/// X-1 for a clone: [`TestRepo::clone_from`] writes the same three keys the same way.
+/// The same for a clone: [`TestRepo::clone_from`] writes the same three keys the same way.
 #[test]
 fn a_cloned_test_repository_s_config_is_what_three_git_config_processes_leave() {
     let remote = TestRepo::new_bare();
@@ -120,7 +120,7 @@ const HOSTILE: &str = "MEMEGIT_TEST_HOSTILE_HOME";
 /// Every hostile value contains this, so one search finds any that got through.
 const MARK: &str = "hostile-7c1e";
 
-/// OD-4 (CORE-15, B301, B302): this program run again as a child whose own process
+/// This program run again as a child whose own process
 /// environment holds the developer's worst: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
 /// `GIT_SSH_COMMAND`, `GIT_TRACE=1`, askpass programs, proxies, configuration passed in
 /// variables, `SSH_AUTH_SOCK`, and a `GIT_CONFIG_GLOBAL`, `HOME` and `XDG_CONFIG_HOME`

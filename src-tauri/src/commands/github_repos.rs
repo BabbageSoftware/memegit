@@ -115,11 +115,24 @@ pub struct GithubForked {
 #[derive(Deserialize, specta::Type, Clone, Debug)]
 pub enum Open {
     /// Remote `remote`'s repository.
-    Repo { remote: String },
+    Repo {
+        /// The remote's name; refused unless it is one of the configured remotes' names
+        /// and its address is a GitHub repository's.
+        remote: String,
+    },
     /// Branch `name` of remote `remote`'s repository.
-    Branch { remote: String, name: String },
+    Branch {
+        /// The remote's name; refused unless it is one of the configured remotes' names
+        /// and its address is a GitHub repository's.
+        remote: String,
+        /// The branch's name on that repository; refused unless it is a valid branch name.
+        name: String,
+    },
     /// Commit `oid` in the active remote's repository.
-    Commit { oid: String },
+    Commit {
+        /// The commit's full id; refused unless it is 40 or 64 hexadecimal digits.
+        oid: String,
+    },
 }
 
 /// The owners a repository can be created for: the account's login first, then the
@@ -1673,7 +1686,7 @@ mod tests {
         assert!(server.seen().is_empty());
     }
 
-    /// B20: a fork is public. Cancel pressed right after Fork started, before the request
+    /// A fork is public, so Cancel pressed right after Fork started, before the request
     /// went, asks GitHub for nothing.
     #[test]
     fn a_fork_cancelled_before_its_request_asks_nothing() {

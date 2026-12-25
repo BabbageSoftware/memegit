@@ -120,7 +120,13 @@ pub(crate) enum ActionRun {
     /// The engine's own writes, all built in `files.rs`: the index put back through
     /// `index.lock`, saved content written back (bytes, links, the executable bit), files
     /// removed.
-    InProcess { words: String, work: Work },
+    InProcess {
+        /// The line the plan shows and the log records for this work.
+        words: String,
+        /// The work, run through `blocking` on the turn's repository; the text it returns
+        /// is the logged line's output, its failure's message the output on an error.
+        work: Work,
+    },
 }
 
 /// One thing an undo does, with the check it must pass first.
@@ -1434,8 +1440,8 @@ mod tests {
         ran
     }
 
-    /// B21: the next undo checks again, by the late check; when that passes, the finish
-    /// runs. A staging area it cannot read is named as such (M6).
+    /// The next undo checks again, by the late check; when that passes, the finish
+    /// runs. A staging area it cannot read is named as such.
     #[tokio::test]
     async fn a_failed_recapture_is_tried_again_by_the_next_undo() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -1551,7 +1557,7 @@ mod tests {
         assert!(!plan.gives_up_staging);
     }
 
-    /// B21: a step whose checks still cannot be captured can be dropped: it can no longer
+    /// A step whose checks still cannot be captured can be dropped: it can no longer
     /// be undone, Cmd+Z moves past it, and nothing in the repository changes.
     #[tokio::test]
     async fn a_stuck_step_can_be_dropped_and_cmd_z_moves_past_it() {
@@ -1577,7 +1583,7 @@ mod tests {
         );
     }
 
-    /// B97: whether an undo is a finish is read inside its turn: a step that became partly
+    /// Whether an undo is a finish is read inside its turn: a step that became partly
     /// undone while the undo waited gets the title `Finish undo: …`.
     #[tokio::test]
     async fn an_undo_is_titled_by_the_state_its_step_has_when_the_turn_is_taken() {
@@ -1620,7 +1626,7 @@ mod tests {
         );
     }
 
-    /// B154: a secret in a proxy, uploadpack or branch setting is not blamed on the address.
+    /// A secret in a proxy, uploadpack or branch setting is not blamed on the address.
     #[test]
     fn a_secret_in_any_setting_of_the_remote_is_said_in_neutral_words() {
         let said = cannot_sentence(&CannotUndo::AddressHeldPassword);

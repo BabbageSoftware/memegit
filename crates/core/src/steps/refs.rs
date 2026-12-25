@@ -40,9 +40,10 @@ const STASH: &str = "refs/stash";
 pub(crate) struct RefsRecord {
     /// Full name → value (`None`: absent), the kind's references.
     pub refs: Vec<(String, Option<ObjectId>)>,
-    /// `BranchDelete`: the `branch.<name>.<var>` entries of the repository's config file,
-    /// in file order; `None` for a setting written without a value. `SetUpstream` and
-    /// `UnsetUpstream`: only its `remote` and `merge` entries ([`upstream_config`]).
+    /// `BranchDelete`, and `WorktreeRemove` when it deletes its branch: the
+    /// `branch.<name>.<var>` entries of the repository's config file, in file order; `None`
+    /// for a setting written without a value. `SetUpstream` and `UnsetUpstream`: only its
+    /// `remote` and `merge` entries (`upstream_config`).
     /// `MatchUpstreams`: every branch's `remote` and `merge` entries
     /// ([`upstream_entries`](super::upstreams::upstream_entries)).
     /// `BranchDelete` and `WorktreeRemove`: an upstream whose values fail the shape rule
@@ -78,6 +79,7 @@ pub(crate) struct WorktreeRecord {
     pub branch: Option<String>,
     /// The commit its HEAD is at.
     pub head: Option<ObjectId>,
+    /// Whether the worktree list shows it locked (`git worktree lock`).
     pub locked: bool,
 }
 
@@ -264,6 +266,8 @@ pub(crate) fn record(
     })
 }
 
+/// `record` as the kind's record, with nothing yet that stops the undo (`cannot` is `None`;
+/// `record` sets it afterwards where a kind has a reason) and `holds_gc` from the kind.
 fn recorded(kind: StepKind, record: RefsRecord) -> Recorded<RefsRecord> {
     Recorded {
         record,
@@ -366,8 +370,8 @@ pub(crate) fn section_config(
         .collect())
 }
 
-/// Whether a `branch.<b>.<var>` value of an upstream may be kept, written back and shown
-/// (design constraint 3): for `remote`, exactly `.` or a name inside the remote-name rule
+/// Whether a `branch.<b>.<var>` value of an upstream may be kept, written back and shown:
+/// for `remote`, exactly `.` or a name inside the remote-name rule
 /// ([`is_remote_name`]); for `merge`, `refs/heads/NAME` with a valid NAME
 /// ([`branch_of_merge`](crate::read::refs::branch_of_merge)). `var` is lower-case; a
 /// setting written without a value never passes. Other variables are not an upstream's.
@@ -407,9 +411,10 @@ fn kept_branch_config(name: &str, settings: Vec<Setting>) -> (Vec<Setting>, bool
 /// The write-back of branch `name`'s saved settings (`settings`, in file order): one
 /// `git config --local --add -- <key> <value>` per entry, shown and logged with `<value>`
 /// in place of the value ([`put_back`](super::remotes::put_back)), so the plan, the log and
-/// any error name the key only; the value itself goes back byte for byte. A setting written
-/// without a value goes back as `true`. `None`, and nothing is written back, when a key is
-/// not `branch.<name>.<var>` of exactly this branch with a variable name Git reads (a
+/// any error name the key only; the value itself goes back as it was read (a value that is
+/// not valid UTF-8 with each invalid sequence replaced by U+FFFD). A setting written without a
+/// value goes back as `true`. `None`, and nothing is written back, when a key is not
+/// `branch.<name>.<var>` of exactly this branch with a variable name Git reads (a
 /// letter, then letters, digits and `-`: no dot, so Git reads the subsection as `name`), or
 /// when `name` is empty or holds a character Git cannot keep in a key (a newline, a NUL).
 pub(super) fn branch_settings_back(name: &str, settings: &[Setting]) -> Option<Vec<ActionRun>> {
@@ -607,14 +612,20 @@ fn stash_list(repo: &Repo, gix: &gix::Repository) -> Result<Vec<(ObjectId, Strin
 
 // ----- checks -----
 
+/// What a check answers: `Ok` when the action may go ahead, else the refusal.
 type Outcome = std::result::Result<(), Refusal>;
 
 /// A check that can run more than once: before the action, and again (as the check its
-/// guard captures) when an undo that stopped half-way is finished. Each check here
-/// compares the repository with values the step recorded, which the earlier actions of
-/// the same undo never change, so the check captured later is the same check.
+/// guard captures) when an undo that stopped half-way is finished. Most checks here
+/// compare the repository with values the step recorded, which the earlier actions of the
+/// same undo never change, so the check captured later is the same check; others (among
+/// them a worktree's cleanliness and a free folder) read only the present state, and
+/// `nothing_to_check` reads nothing.
 pub(super) type Shared = Arc<dyn Fn(&Repo) -> Outcome + Send + Sync>;
 
+/// The action that does `run` once `check` passes. The same check is its up-front check, the
+/// check its guard hands back at a stop, and its late check (`Reads::Nothing`), as `Shared`
+/// allows.
 pub(super) fn action(run: ActionRun, check: Shared) -> Action {
     let (again, late) = (check.clone(), check.clone());
     Action {
@@ -631,6 +642,9 @@ pub(super) fn action(run: ActionRun, check: Shared) -> Action {
     }
 }
 
+/// A Git run of `args` (the arguments after `git`), with nothing on standard input,
+/// pathspecs read as Git reads them, and shown and logged as run (`put_back` makes the
+/// run that shows a value as `<value>`).
 pub(super) fn git(args: &[&str]) -> ActionRun {
     ActionRun::Git {
         args: args.iter().map(|a| a.to_string()).collect(),
@@ -640,6 +654,7 @@ pub(super) fn git(args: &[&str]) -> ActionRun {
     }
 }
 
+/// One check made of `checks`, run in order: the first refusal is the answer.
 pub(super) fn all(checks: Vec<Shared>) -> Shared {
     Arc::new(move |repo: &Repo| checks.iter().try_for_each(|check| check(repo)))
 }
@@ -798,22 +813,29 @@ pub(super) fn remote_configured(name: String, gone: fn(&str) -> String) -> Share
     })
 }
 
+/// The check that always passes: for an action whose checks ride on an earlier action of
+/// the same undo (every check runs up front, before the first action).
 pub(super) fn nothing_to_check() -> Shared {
     Arc::new(|_: &Repo| Ok(()))
 }
 
+/// A check whose read failed: the core's error, as the refusal.
 pub(super) fn failed(e: crate::CoreError) -> Refusal {
     Refusal::Failed(e)
 }
 
+/// A check that could not read the repository: `Could not read the repository.`, with `e`
+/// as the detail.
 pub(super) fn unreadable(e: impl std::fmt::Display) -> Refusal {
     Refusal::Failed(read_error("Could not read the repository.", e))
 }
 
+/// `id` as a sentence here shows it: its first 7 hex digits.
 pub(super) fn short(id: &ObjectId) -> String {
     id.to_hex_with_len(7).to_string()
 }
 
+/// A line of the undo's plan with `text` and no paths.
 pub(super) fn line(text: impl Into<String>) -> UndoLine {
     UndoLine {
         text: text.into(),
@@ -884,6 +906,7 @@ fn stash_at(expected: Option<ObjectId>) -> Shared {
     })
 }
 
+/// The check that every object `ids` names is still in the repository: see `data_exists`.
 pub(super) fn data(ids: Vec<ObjectId>) -> Shared {
     Arc::new(move |repo: &Repo| data_exists(repo, &ids))
 }
@@ -936,7 +959,11 @@ fn in_the_way_sentence(paths: &[String]) -> String {
 /// Where a switch or reset goes: a fixed commit, or wherever a branch is when the check
 /// runs (a switch goes to the branch as it is then).
 enum Goal {
+    /// This commit.
     Commit(ObjectId),
+    /// The commit this branch is at when the check runs, by its full name
+    /// (`refs/heads/<name>`); a branch that is not there passes, since Git then refuses the
+    /// switch itself.
     Branch(String),
 }
 
@@ -1246,7 +1273,7 @@ pub(super) fn current_status(
     crate::read::status::status(repo, git).map_err(failed)
 }
 
-// ----- actions that Task 5's planners share -----
+// ----- actions the planners share -----
 
 /// `memegit: undo <title>`, on one line.
 pub(super) fn reason(ctx: &PlanCtx<'_>) -> String {
@@ -1350,6 +1377,7 @@ pub(crate) fn stash_store(commit: ObjectId, message: &str, expected: Option<Obje
 /// operation says where the branch was.
 pub(crate) fn moved_line(ctx: &PlanCtx<'_>) -> UndoLine {
     use StepKind as K;
+    /// The ending of a commit's and an amend's line: undoing them keeps the changes staged.
     const STAYS: &str = "; the changes stay staged.";
     let moves = match &ctx.before.head {
         HeadRecord::Unborn(name) if ctx.spec.kind == K::Commit => {
@@ -1377,6 +1405,7 @@ pub(crate) fn moved_line(ctx: &PlanCtx<'_>) -> UndoLine {
 
 // ----- planners -----
 
+/// A plan of `lines` and `actions`, with no notes and no commit message.
 pub(super) fn planned(lines: Vec<UndoLine>, actions: Vec<Action>) -> Planned {
     Planned {
         lines,
@@ -1386,6 +1415,8 @@ pub(super) fn planned(lines: Vec<UndoLine>, actions: Vec<Action>) -> Planned {
     }
 }
 
+/// The refusal `CannotUndo::NotSupported`: for a kind with no undo here, and for a step
+/// whose arguments or records do not hold what its undo needs.
 pub(super) fn not_supported<T>() -> std::result::Result<T, Refusal> {
     Err(Refusal::Cannot(CannotUndo::NotSupported))
 }
@@ -2039,7 +2070,7 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim_end().to_string()
     }
 
-    /// M4: reading the steps list plans the target but walks no history for a pull.
+    /// Reading the steps list plans the target but walks no history for a pull.
     #[tokio::test(flavor = "current_thread")]
     async fn a_steps_list_read_runs_no_fast_forward_walk() {
         let root = tempfile::tempdir().unwrap();
@@ -2088,7 +2119,7 @@ mod tests {
         assert_eq!(writer.undo_plan().await.unwrap().refusal, None);
     }
 
-    /// CORE-5: the undo checks' status read opens one repository handle, for the route
+    /// The undo checks' status read opens one repository handle, for the route
     /// and the read.
     #[test]
     fn an_undo_check_status_read_opens_one_handle() {
@@ -2121,7 +2152,7 @@ mod tests {
         }
     }
 
-    /// OD-1: the undo checks' status runs `git status` as the status panel's read does:
+    /// The undo checks' status runs `git status` as the status panel's read does:
     /// the runner's Git with the runner's environment. A clean filter found only on the
     /// runner's `PATH` reads the file as clean in both.
     #[test]
@@ -2191,7 +2222,7 @@ mod tests {
         assert_eq!(check, panel);
     }
 
-    /// sec-undo: a branch's saved settings are written back only under keys
+    /// A branch's saved settings are written back only under keys
     /// `branch.<name>.<var>` of exactly that branch, with a variable name Git reads; each
     /// runs as `git config --local --add -- <key> <value>` and is shown with `<value>`.
     #[test]

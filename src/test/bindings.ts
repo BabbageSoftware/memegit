@@ -15,6 +15,7 @@ import { resolve } from "node:path";
 import { act } from "@testing-library/react";
 import { vi, type Mock } from "vitest";
 import { headOidFromRefs } from "./headOid";
+import { quietSteps, quietUndoCover, quietUndoPlan } from "./steps";
 import type { AddedFetch_Serialize, PrList_Serialize, PrRefresh_Serialize } from "../ipc/bindings";
 
 const source = readFileSync(resolve(__dirname, "../ipc/bindings.ts"), "utf8");
@@ -82,9 +83,9 @@ export function resetBindings(): void {
   commands.promptCurrent.mockResolvedValue([]);
   commands.oplogList.mockResolvedValue([]);
   commands.measureConfig.mockResolvedValue({ active: false, scroll: false, stage: false });
-  commands.stepsList.mockResolvedValue({ steps: [], target: { Nothing: { older: false } } });
-  commands.undoPlan.mockResolvedValue({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." });
-  commands.undoCover.mockResolvedValue({ undoable: true, reason: null });
+  commands.stepsList.mockResolvedValue(quietSteps());
+  commands.undoPlan.mockResolvedValue(quietUndoPlan());
+  commands.undoCover.mockResolvedValue(quietUndoCover());
   // No priority branches; a saved list is the list asked for.
   commands.priorityBranches.mockResolvedValue([]);
   commands.priorityBranchesSet.mockImplementation(async (_id: unknown, names: string[]) => names);

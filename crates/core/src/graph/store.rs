@@ -1849,7 +1849,7 @@ mod tests {
         assert!(calls[0].complete);
     }
 
-    /// B266: a search holds the read lock for one slice at a time, so the walk can take
+    /// A search holds the read lock for one slice at a time, so the walk can take
     /// the write lock between two slices.
     #[test]
     fn a_write_lock_can_be_taken_between_two_slices_of_a_search() {

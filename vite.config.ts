@@ -8,6 +8,7 @@ import { configDefaults, defineConfig } from "vitest/config";
 // when its whole import chain was read.
 const nodeTests = [
   "scripts/check-bundle.test.ts",
+  "scripts/check-comments.test.ts",
   "scripts/check.test.ts",
   "scripts/measure-scripts.test.ts",
   "src/features/changes/message.test.ts",

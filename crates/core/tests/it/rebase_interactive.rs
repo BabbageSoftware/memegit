@@ -648,7 +648,7 @@ async fn what_the_app_writes_is_readable_by_the_person_only() {
     writer.op_abort().await.unwrap();
 }
 
-// ----- fix round 1 -----
+// ----- more of the rebase, among them empty and joined commits, undo and restarts -----
 
 /// `four()` plus a branch `other` from `base` that already holds `one`'s change: replayed
 /// onto it, `one` becomes empty.
@@ -952,7 +952,7 @@ async fn in_a_linked_worktree_and_a_path_with_quotes_spaces_and_a_dollar() {
     }
 }
 
-// ----- fix round 2 -----
+// ----- messages not stored as UTF-8, and stops -----
 
 /// Commits on HEAD a commit whose message is `message` (bytes as given) with `headers`
 /// before it (such as `encoding ISO-8859-2\n`), holding the index as it is; returns its id.
@@ -1162,7 +1162,7 @@ async fn a_step_git_cannot_apply_is_told_in_the_apps_words_with_no_subject() {
     writer.conflict_mark_resolved("two.txt").await.unwrap();
     repo.write("five.txt", b"in the way\n");
     let error = writer.op_continue(false).await.unwrap_err();
-    // B186: the sentence names the causes and where to see which one it was.
+    // The sentence names the causes and where to see which one it was.
     assert_eq!(
         error.message,
         "Git stopped the rebase: unstaged changes, an untracked file in the way, a hook or \
@@ -1190,7 +1190,7 @@ async fn a_step_git_cannot_apply_is_told_in_the_apps_words_with_no_subject() {
     writer.op_abort().await.unwrap();
 }
 
-// ----- fix round 3 -----
+// ----- more on messages and on Continue -----
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_utf8_commit_squashed_into_a_message_not_stored_as_utf8_is_refused_by_the_core() {
@@ -1265,7 +1265,7 @@ async fn continue_with_unstaged_changes_says_to_stage_or_discard_them() {
     writer.op_abort().await.unwrap();
 }
 
-// ----- fix round 4 -----
+// ----- stops that name no subject -----
 
 /// Every run of 4 characters of `secret` that `text` holds.
 fn runs_of(secret: &str, text: &str) -> Vec<String> {
@@ -1354,7 +1354,7 @@ async fn modify_delete_and_rename_delete_stops_name_no_subject() {
     assert!(last.ends_with("Git finished the rebase.\n"), "{last}");
 }
 
-// ----- final fix wave -----
+// ----- hooks, a commit made by hand at a stop, unstaged changes -----
 
 /// A `commit-msg` hook that refuses every message until `.git/accept` exists.
 fn refusing_hook(repo: &TestRepo) {
@@ -1469,7 +1469,7 @@ async fn a_plain_rebase_git_refuses_for_unstaged_changes_says_to_stage_or_discar
     writer.op_abort().await.unwrap();
 }
 
-// ----- follow-up: the stop as recorded when it happened -----
+// ----- the stop as recorded when it happened -----
 
 /// A `commit-msg` hook that lets through a message holding `OK`, and every message once
 /// `.git/accept` exists.
@@ -1627,7 +1627,7 @@ async fn git_refusing_over_unstaged_changes_with_a_drop_pending_puts_the_todo_ba
     repo.git(&["add", "two.txt"]);
     repo.write("base.txt", b"changed, not staged\n");
     let todo = todo_of(&repo);
-    // Git would refuse: that is said first, not the drop question (B83).
+    // Git would refuse: that is said first, not the drop question.
     let first = writer.op_continue(false).await.unwrap_err();
     assert_eq!(first.message, UNSTAGED, "{first:?}");
     assert_eq!(todo_of(&repo), todo);
@@ -1685,7 +1685,7 @@ async fn an_amend_failing_for_another_reason_is_told_as_that() {
     writer.op_abort().await.unwrap();
 }
 
-/// B184: a signing failure (Git exits 128) on Continue's amend of the typed message is told
+/// A signing failure (Git exits 128) on Continue's amend of the typed message is told
 /// in the app's sentence, Git's words only in the detail.
 #[tokio::test(flavor = "current_thread")]
 async fn a_signing_failure_on_the_amend_is_told_in_the_apps_sentence() {
@@ -1711,7 +1711,7 @@ exit 2
     writer.op_abort().await.unwrap();
 }
 
-// ----- follow-up 2: a stop with no conflicted file where Git made no commit -----
+// ----- a stop with no conflicted file where Git made no commit -----
 
 /// `conflicting()` with rerere on, auto-staging, and `two.txt`'s resolution recorded by a
 /// first run of the Squash plan, then aborted; the second run stops at `two` with the
@@ -1818,7 +1818,7 @@ async fn b8_continue_at_a_refused_message_with_a_staged_change_is_refused() {
     );
 }
 
-// ----- backlog: the order of the stop's checks, a staged change at a refused stop -----
+// ----- a stop after a same-message commit, a killed start's folder, a message's encoding -----
 
 /// `conflicting()`, except that `one` and `two` share their message (`wip`) and their
 /// author, date included.

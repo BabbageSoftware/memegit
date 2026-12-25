@@ -56,6 +56,8 @@ fn build_askpass() {
     copy_if_changed(&built, &dest);
 }
 
+/// Copies `from` to `to`, leaving `to` untouched when it already holds the same bytes;
+/// a failure panics, which fails the build.
 fn copy_if_changed(from: &Path, to: &Path) {
     let new = std::fs::read(from).expect("read the built memegit-askpass");
     if std::fs::read(to).is_ok_and(|old| old == new) {
@@ -66,6 +68,8 @@ fn copy_if_changed(from: &Path, to: &Path) {
     std::fs::copy(from, to).expect("copy memegit-askpass into binaries/");
 }
 
+/// The environment variable `name`, which cargo sets for build scripts; panics when it is
+/// missing or not Unicode.
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("cargo sets {name} for build scripts"))
 }

@@ -474,7 +474,7 @@ test("the four states of the line and the button", () => {
   expect(screen.getByText(text.diverged("origin", "main"))).toBeTruthy();
   expect((mainButton() as HTMLButtonElement).disabled).toBe(true);
   cleanup();
-  // Not compared (M5): only the line says so; nothing is pushed and the button works.
+  // Not compared: only the line says so; nothing is pushed and the button works.
   renderDialog({ standing: "NotCompared" });
   expect(
     screen.getByText("Could not compare the branch with the branch it pushes to, so nothing is pushed first. Push the branch yourself if it has new commits."),
@@ -987,7 +987,7 @@ test("focus stays inside: Tab from the last control comes back to the first", as
   }
 });
 
-// ---- Keys, lists and what is kept (final fix wave) ----
+// ---- Keys, lists and what is kept ----
 
 test("a freshly opened dialog closes on one Escape: the first field's list does not open on focus", async () => {
   const user = userEvent.setup();

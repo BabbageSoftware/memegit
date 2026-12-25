@@ -1,11 +1,14 @@
+/**
+ * Tests of the interface's half of measurement mode (`measure.ts`): how a scroll run's
+ * intervals become frames, missed slots and the 95th percentile; FirstFrame sent once,
+ * after a presented frame; the scroll, diff and stage scripts; and one measurement config
+ * read per session. The bindings are mocked: no core runs.
+ */
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-const commands = vi.hoisted(() => ({
+const commands = await vi.hoisted(async () => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
-  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
-  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
-  undoRun: vi.fn(() => Promise.resolve(null)),
-  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
+  ...(await import("../test/steps")).stepsStandIns(),
   measureMark: vi.fn(), measureConfig: vi.fn(), refsList: vi.fn(), shellEnvFallback: vi.fn(),
 }));
 vi.mock("../ipc/bindings", () => ({ commands, events: { stepsChanged: { listen: () => Promise.resolve(() => {}) } } }));

@@ -8,12 +8,9 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { GraphScope, OpKind, Refs_Serialize, Status } from "../../ipc/bindings";
 
-const commands = vi.hoisted(() => ({
+const commands = await vi.hoisted(async () => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
-  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
-  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
-  undoRun: vi.fn(() => Promise.resolve(null)),
-  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
+  ...(await import("../../test/steps")).stepsStandIns(),
   status: vi.fn(),
   merge: vi.fn(),
   branchSwitch: vi.fn(),
@@ -310,15 +307,13 @@ test("the provided workspace is withdrawn only by its own unmount", () => {
   expect(workspaceContext()).toBeNull();
 });
 
-// Final fix wave.
-
-/** Each action's id and the preview key it names, in order. */
 /** `main`'s upstream is configured, but its tracking reference was pruned. */
 const pruned: Refs_Serialize = {
   ...REFS,
   locals: REFS.locals.map((b) => (b.name === "main" ? { ...b, upstream: null, upstream_configured: true } : b)),
 };
 
+/** Each action's id and the preview key it names, in order. */
 const keysOf = (entries: (Entry | PaletteEntry)[]) => entries.filter((e): e is Action | PaletteEntry => e !== "separator").map((a) => [a.id, a.preview]);
 
 test("every action names the preview key of what it runs", () => {
@@ -529,7 +524,7 @@ test("every action names the preview key of what it runs", () => {
     ]);
   }
   // A rebase stopped where a hook or signing refused the typed message: Continue amends the
-  // message first, and its preview says so (B187).
+  // message first, and its preview says so.
   const refused = (message_refused: boolean) =>
     keysOf(
       paletteActions(

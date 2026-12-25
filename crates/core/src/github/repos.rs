@@ -83,7 +83,10 @@ pub enum ListState {
     /// Pages are still coming.
     Loading,
     /// All listed; `truncated` when it stopped at [`LIMIT`] with more on GitHub.
-    Done { truncated: bool },
+    Done {
+        /// The listing holds `LIMIT` repositories and GitHub had more past them.
+        truncated: bool,
+    },
     /// Ended, for this reason, with the sentence to show.
     Failed {
         /// The kind of failure, for the interface to pick its action (Retry, Connect).

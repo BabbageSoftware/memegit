@@ -17,6 +17,7 @@ import { resetOpsForTests } from "./features/remotes/ops";
 import { resetPromptsForTests } from "./features/remotes/PromptDialog";
 import { commands, emit, resetBindings } from "./test/bindings";
 import { passArming } from "./test/clock";
+import { quietSteps } from "./test/steps";
 
 const alpha = { id: 1, name: "alpha", path: "/work/alpha", head: { Branch: "main" } };
 const beta = { id: 2, name: "beta", path: "/work/beta", head: { Branch: "trunk" } };
@@ -156,7 +157,7 @@ test("the receipt follows the active tab and a fetch in another tab does not rep
   // Undone whether or not an assertion fails, so nothing leaks to a test after this one.
   onTestFinished(() => {
     commands.stepsList.mockReset();
-    commands.stepsList.mockResolvedValue({ steps: [], target: { Nothing: { older: false } } });
+    commands.stepsList.mockResolvedValue(quietSteps());
     resetStepsForTests();
   });
   const step = (number: number, title: string, main_command: string) => ({

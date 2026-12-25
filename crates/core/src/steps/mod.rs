@@ -193,16 +193,27 @@ pub enum CannotUndo {
     Aborted(OpKind),
     /// The operation the step started was ended by another step (or another program).
     /// `title`: that step's title, or `another program`.
-    EndedBy { title: String },
+    EndedBy {
+        /// The title of the step that ended the operation, or `another program`.
+        title: String,
+    },
     /// Made while an operation was in progress.
     MadeDuringOperation(OpKind),
     /// A continue, skip or abort of an operation that was not started in the app.
     NotStartedHere(OpKind),
     /// The content to copy was larger than [`MAX_COPY_BYTES`]. `megabytes`: the bytes
-    /// counted, rounded up to whole MiB (counting stops once past the limit).
-    TooLarge { megabytes: u32 },
+    /// counted, rounded up to whole MiB: every file's size when the sizes are over the
+    /// limit; when files grew after they were sized, what was read until the limit was
+    /// passed.
+    TooLarge {
+        /// The bytes counted, rounded up to whole MiB.
+        megabytes: u32,
+    },
     /// The content to copy was more files than [`MAX_COPY_FILES`]. `files`: how many.
-    TooManyFiles { files: u32 },
+    TooManyFiles {
+        /// The files and links counted for the copy.
+        files: u32,
+    },
     /// Apply or pop on top of uncommitted changes.
     UncommittedChanges,
     /// Git removed an object the undo needs.
@@ -407,10 +418,16 @@ pub enum CoverRequest {
     /// A discard of `paths`, as the confirmation names them. Its promise covers a discard
     /// of the same paths or of fewer, matched as given (`files::promise_covers`); a folder
     /// entry may hold more files when the discard runs than when the confirmation asked.
-    Discard { paths: Vec<String> },
+    Discard {
+        /// The paths the confirmation names.
+        paths: Vec<String>,
+    },
     /// A hard reset to the commit whose full id is `oid`. Its promise covers a hard reset
     /// to that same id only.
-    ResetHard { oid: String },
+    ResetHard {
+        /// The full id of the commit the hard reset goes to.
+        oid: String,
+    },
     /// A write that changes references or settings only: answered undoable unless an
     /// operation is in progress or undo is not supported here. No write redeems its answer
     /// (`files::promise_covers` matches only a discard or a hard reset).

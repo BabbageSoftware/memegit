@@ -181,11 +181,20 @@ pub(crate) fn under_prefix(prefixes: &[&str; 3], branch: &str) -> Option<(usize,
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub enum FinishStep {
     /// Switch to local branch `branch` (its short name).
-    Switch { branch: String },
+    Switch {
+        /// The short name of the local branch to switch to: one of the branches the finish
+        /// merges the flow branch into, listed whether that merge is still to do or done.
+        branch: String,
+    },
     /// Merge `rev`, the flow branch's full reference name, into `into` (a short name), the
     /// branch HEAD is on by then: the merge is refused when it is not; always a merge
     /// commit.
-    Merge { rev: String, into: String },
+    Merge {
+        /// The flow branch's full reference name (`refs/heads/` and its short name).
+        rev: String,
+        /// The short name of the branch the merge goes into.
+        into: String,
+    },
     /// Make the annotated tag `name` on the commit `target` (the production branch's full
     /// reference name) resolves to when the step runs; `branch` is that branch's short name.
     Tag {
@@ -199,7 +208,10 @@ pub enum FinishStep {
     },
     /// Delete the flow branch `branch` (its short name), once the core has checked it is
     /// merged everywhere it must be.
-    Delete { branch: String },
+    Delete {
+        /// The flow branch's short name.
+        branch: String,
+    },
 }
 
 /// What is left of finishing a git flow branch, worked out from the repository as it is

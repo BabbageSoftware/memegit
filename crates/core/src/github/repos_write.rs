@@ -533,7 +533,7 @@ mod tests {
             "bell\u{7}",
             "turn\u{202e}around",
             "zero\u{200b}width",
-            // B195: the line and paragraph separators (Zl, Zp) break a line too.
+            // The line and paragraph separators (Zl, Zp) break a line too.
             "line\u{2028}separator",
             "paragraph\u{2029}separator",
         ] {

@@ -1183,7 +1183,7 @@ async fn undo_of_a_removal_gives_an_upstream_back_only_to_a_branch_still_there_w
         lines.contains(&"1 local branch gets its upstream back: feat.".to_string()),
         "{lines:?}"
     );
-    // B134: the branches skipped are named, not left out without a word.
+    // The branches skipped are named, not left out without a word.
     assert!(
         lines.contains(
             &"2 local branches do not get their upstream back, since they are gone or \
@@ -1294,7 +1294,7 @@ async fn a_removal_that_can_be_undone_keeps_automatic_gc_off() {
     assert_eq!(std::fs::read_to_string(&gc).unwrap(), "0\nfalse\n");
 }
 
-// ----- follow-up: every reason a removal is final is in the look -----
+// ----- every reason a removal is final is in the look -----
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_look_knows_a_repository_where_no_step_can_be_undone() {
@@ -1370,7 +1370,7 @@ async fn a_removal_whose_record_cannot_be_made_is_refused_and_removes_nothing() 
     assert!(writer.steps().steps.is_empty());
 }
 
-/// B178 (core): the look says when the repository's own `remote.pushDefault` names the
+/// The look says when the repository's own `remote.pushDefault` names the
 /// remote byte for byte, which Git removes with it; any other value says nothing.
 #[tokio::test(flavor = "current_thread")]
 async fn the_look_says_when_push_default_names_the_remote() {
@@ -1392,7 +1392,7 @@ async fn the_look_says_when_push_default_names_the_remote() {
     assert!(!repo.try_git(&["config", "remote.pushDefault"]));
 }
 
-/// B262: Remove remote's checks in its turn (the remote is configured here, the look
+/// Remove remote's checks in its turn (the remote is configured here, the look
 /// is still the confirmed one, the upstream settings) read through one repository handle.
 #[tokio::test]
 async fn a_removal_checks_through_one_handle() {
@@ -1407,7 +1407,7 @@ async fn a_removal_checks_through_one_handle() {
     assert_eq!(repo.git(&["remote"]), "");
 }
 
-/// sec-address round 2: a refspec naming a branch with an `@` is a ref, not an address with
+/// A refspec naming a branch with an `@` is a ref, not an address with
 /// a user part: the remote is removed and put back by undo with the refspec restored.
 #[tokio::test(flavor = "current_thread")]
 async fn a_refspec_naming_a_branch_with_an_at_is_kept_by_the_removal_and_put_back() {
@@ -1442,7 +1442,7 @@ async fn a_refspec_naming_a_branch_with_an_at_is_kept_by_the_removal_and_put_bac
     assert_eq!(sorted(local_config(&repo)), sorted(before_config));
 }
 
-/// sec-undo fix round 1 (I-1): with Git's tracing on in the environment the app hands on, a
+/// With Git's tracing on in the environment the app hands on, a
 /// removed remote's setting the undo puts back (`put_back`) is in none of the log entries'
 /// commands and outputs, nor the error's message and detail when the write-back fails.
 #[tokio::test(flavor = "current_thread")]

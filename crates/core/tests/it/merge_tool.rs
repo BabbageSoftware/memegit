@@ -343,7 +343,7 @@ async fn git_mergetool_ended_by_a_signal_leaves_no_copy_and_never_loses_the_file
     assert_eq!(conflicted_now(&repo), ["a.txt", "b.txt", "gone.txt"]);
 }
 
-/// B185: `git mergetool` ended by SIGHUP (`git` ends with 129, 128 + 1) is a signal death
+/// `git mergetool` ended by SIGHUP (`git` ends with 129, 128 + 1) is a signal death
 /// like any other, never "Git refused to run git mergetool".
 #[tokio::test(flavor = "current_thread")]
 async fn git_mergetool_ended_by_a_hangup_is_a_signal_death_not_a_refusal() {
@@ -365,7 +365,7 @@ async fn git_mergetool_ended_by_a_hangup_is_a_signal_death_not_a_refusal() {
     assert_eq!(top_names(&repo), FILES);
 }
 
-/// B185: with `mergetool.writeToTemp`, a tool Git knows whose program is not on the PATH
+/// With `mergetool.writeToTemp`, a tool Git knows whose program is not on the PATH
 /// is "could not be started", found before the run, never "closed without resolving".
 #[tokio::test(flavor = "current_thread")]
 async fn with_write_to_temp_a_missing_program_is_could_not_be_started() {
@@ -795,7 +795,7 @@ async fn while_the_tool_is_open_no_other_write_runs_and_a_background_fetch_gives
     assert_eq!(conflicted_now(&repo), ["gone.txt"]);
 }
 
-/// B267: Git's exec path (where its own tools' scripts are) is read once per runner, not
+/// Git's exec path (where its own tools' scripts are) is read once per runner, not
 /// once per open, and never logged. Counted by a `git` that writes down each run.
 #[tokio::test(flavor = "current_thread")]
 async fn the_exec_path_is_read_once_per_runner_not_per_open() {

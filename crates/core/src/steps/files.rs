@@ -2944,7 +2944,7 @@ mod tests {
         assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
     }
 
-    /// Fix round 3: in a stuck hard-reset finish, a `git add` between the put-back's late
+    /// In a stuck hard-reset finish, a `git add` between the put-back's late
     /// check and its write is not overwritten: the work compares the entries again under
     /// `index.lock`.
     #[tokio::test]
@@ -2989,7 +2989,7 @@ mod tests {
         names
     }
 
-    /// Fix round 3: a drop goes ahead when what it gives up is what its confirmation
+    /// A drop goes ahead when what it gives up is what its confirmation
     /// named.
     #[tokio::test]
     async fn a_drop_of_what_was_named_goes_ahead() {
@@ -3012,7 +3012,7 @@ mod tests {
         assert!(copies_of(&writer, 1).is_empty());
     }
 
-    /// Fix round 3: a path given up since the confirmation was shown refuses the drop;
+    /// A path given up since the confirmation was shown refuses the drop;
     /// the step and its saved copies stay. Paths sent that are not the step's (even
     /// nonsense) are only compared.
     #[tokio::test]
@@ -3100,7 +3100,7 @@ mod tests {
         assert_eq!(git(&dir, &["diff", "--cached", "--name-only"]), "x.txt");
     }
 
-    /// B9: a `git add` in a terminal between the check and the work taking `index.lock` is
+    /// A `git add` in a terminal between the check and the work taking `index.lock` is
     /// not overwritten: the work compares the entries again once it holds the lock.
     #[tokio::test]
     async fn putting_the_index_back_refuses_a_staging_area_changed_after_the_check() {
@@ -3132,7 +3132,7 @@ mod tests {
         assert!(!dir.join(".git/index.lock").exists());
     }
 
-    /// B93: a file swapped for a link after it was looked at is not followed, and the
+    /// A file swapped for a link after it was looked at is not followed, and the
     /// read stops one byte past its bound.
     #[test]
     fn a_raw_read_follows_no_link_and_stops_past_its_bound() {
@@ -3152,7 +3152,7 @@ mod tests {
         assert_eq!(bytes.len(), 101);
     }
 
-    /// B95: a new device number (a remount) alone does not mark an entry changed; Git
+    /// A new device number (a remount) alone does not mark an entry changed; Git
     /// compares it only when built with USE_STDEV.
     #[test]
     fn a_new_device_number_alone_is_not_a_change() {
@@ -3197,7 +3197,7 @@ mod tests {
         assert!(with_ctx(&writer, 1, |ctx| present(ctx).is_empty()));
     }
 
-    /// CORE-5: a changes read opens one repository handle, for the route and the read.
+    /// A changes read opens one repository handle, for the route and the read.
     #[test]
     fn a_changes_read_opens_one_handle() {
         let root = tempfile::tempdir().unwrap();

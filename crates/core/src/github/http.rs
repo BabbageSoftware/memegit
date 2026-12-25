@@ -299,7 +299,7 @@ mod tests {
         );
     }
 
-    /// B249: the requests of one `Endpoints` share one agent, so one connection, not a
+    /// The requests of one `Endpoints` share one agent, so one connection, not a
     /// new one (a new TLS handshake with GitHub) per request.
     #[test]
     fn requests_through_one_endpoints_share_one_connection() {

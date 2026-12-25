@@ -1160,7 +1160,7 @@ impl Drop for MessageFile {
 mod tests {
     use super::*;
 
-    /// Pin for B173: the interface (`src/features/actions/pairActions.ts`) knows that an
+    /// The interface (`src/features/actions/pairActions.ts`) knows that an
     /// operation is still in progress by the END of the core's sentence. Every sentence
     /// that can reach that notice must end exactly so; reword the start only.
     #[test]

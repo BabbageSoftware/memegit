@@ -570,7 +570,7 @@ fn watch_error(path: &Path, e: impl std::fmt::Display) -> CoreError {
 mod tests {
     use super::*;
 
-    /// CORE-1: once a burst holds a working-tree change, the rest of its working-tree
+    /// Once a burst holds a working-tree change, the rest of its working-tree
     /// paths are not matched against the ignore rules; the callback is the same.
     #[test]
     fn a_burst_matches_one_worktree_path_against_the_ignore_rules() {

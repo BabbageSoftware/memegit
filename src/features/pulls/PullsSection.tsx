@@ -53,7 +53,10 @@ export const REFRESH = "Refresh";
 /** The chip at the end of a draft's line. */
 export const DRAFT_CHIP = "draft";
 
-/** `#128` */
+/**
+ * `#128`: a pull request's number as the app writes it. Among its uses: the number shown on
+ * a line, the text the filter matches, the line menu's label and the copied number.
+ */
 export const numberOf = (n: number) => `#${n}`;
 
 /** The tip of a line: the title on one line, then `HEAD into BASE` (the head alone when the base is not kept). */

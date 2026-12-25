@@ -767,7 +767,7 @@ mod tests {
         (repo, writer)
     }
 
-    /// B14: the put-back runs even when the turn's token has fired: a cancel between
+    /// The put-back runs even when the turn's token has fired: a cancel between
     /// `apply --cached` and the put-back would otherwise leave the wrong entry staged.
     #[tokio::test]
     async fn the_entry_is_put_back_even_after_the_turn_was_cancelled() {
@@ -792,7 +792,7 @@ mod tests {
         assert_eq!(git(&dir, &["show", ":f.txt"]), "before");
     }
 
-    /// B106: an intent-to-add entry is put back intent-to-add, not as a staged empty file.
+    /// An intent-to-add entry is put back intent-to-add, not as a staged empty file.
     #[tokio::test]
     async fn an_intent_to_add_entry_is_put_back_intent_to_add() {
         let root = tempfile::tempdir().unwrap();
@@ -839,7 +839,7 @@ mod tests {
         assert_eq!(folder_name("dir//"), ("dir/", true));
     }
 
-    /// CORE-2: building a line patch opens one repository handle, for a tracked file
+    /// Building a line patch opens one repository handle, for a tracked file
     /// and an untracked one.
     #[test]
     fn a_line_patch_opens_one_handle() {

@@ -207,7 +207,7 @@ async fn stage_undo_ignores_an_index_refresh_by_git_status() {
     undo_and_compare(&repo, &writer, &before).await;
 }
 
-/// B92: an undo that changed nothing (refused by its checks, or its first action failed
+/// An undo that changed nothing (refused by its checks, or its first action failed
 /// before it changed anything) files no step: the timeline is as it was.
 #[tokio::test]
 async fn an_undo_that_changed_nothing_files_no_step() {
@@ -771,7 +771,7 @@ async fn a_discard_that_outgrew_its_promise_is_refused_and_changes_nothing() {
     );
 }
 
-/// B1: a write queued while the confirmation was open runs first; the promise the
+/// A write queued while the confirmation was open runs first; the promise the
 /// confirmation was given still holds for the discard it was given for.
 #[tokio::test]
 async fn a_promise_outlives_a_write_that_ran_while_its_confirmation_was_open() {
@@ -794,7 +794,7 @@ async fn a_promise_outlives_a_write_that_ran_while_its_confirmation_was_open() {
     assert_eq!(repo.state(), before);
 }
 
-/// B1: a promise is checked against the state the discard would be filed with: an
+/// A promise is checked against the state the discard would be filed with: an
 /// operation that stopped after the confirmation (a queued merge) makes the discard not
 /// undoable, so it is refused.
 #[tokio::test]
@@ -843,7 +843,7 @@ async fn a_promise_holds_for_one_write_only() {
     );
 }
 
-/// B38: a file that cannot be read: the confirmation is told beforehand that the discard
+/// A file that cannot be read: the confirmation is told beforehand that the discard
 /// cannot be undone, and the discard then goes ahead, filed as not undoable.
 #[tokio::test(flavor = "current_thread")]
 async fn a_file_that_cannot_be_read_is_not_promised_and_its_discard_goes_ahead() {
@@ -1160,7 +1160,7 @@ async fn a_partly_undone_step_can_still_be_finished_after_a_push() {
     assert_eq!(state_of(&writer, discard), UndoState::Undone);
 }
 
-/// B37: stop half-way, stage a changed file, then push: the stage beneath the push cannot
+/// Stop half-way, stage a changed file, then push: the stage beneath the push cannot
 /// be reached, and the finish's refusal says how to get out (unstage by hand).
 #[tokio::test(flavor = "current_thread")]
 async fn a_finish_refused_by_a_stage_beneath_a_push_says_to_unstage_it() {
@@ -1403,7 +1403,7 @@ async fn stash_apply_over_uncommitted_changes_cannot_be_undone() {
     );
 }
 
-/// B91: a stash apply refused before Git ran (the list moved: no entry at that place)
+/// A stash apply refused before Git ran (the list moved: no entry at that place)
 /// changed nothing: it is filed with nothing to undo, though one of the stash's paths was
 /// present before and others absent.
 #[tokio::test]
@@ -1606,7 +1606,7 @@ async fn the_apps_own_status_sees_the_index_an_undo_put_back() {
     );
 }
 
-/// B257: a discard while an operation is stopped, which the confirmation already said
+/// A discard while an operation is stopped, which the confirmation already said
 /// cannot be undone, keeps no copy of the files or the staging area.
 #[tokio::test]
 async fn a_discard_during_a_stopped_operation_keeps_no_copy() {
@@ -1638,7 +1638,7 @@ async fn a_discard_during_a_stopped_operation_keeps_no_copy() {
     ));
 }
 
-/// B257: a confirmed hard reset reads the changes once in its turn: the record's read is
+/// A confirmed hard reset reads the changes once in its turn: the record's read is
 /// the one the check for a folder where a tracked file was uses.
 #[tokio::test]
 async fn a_hard_reset_reads_the_changes_once_in_its_turn() {
