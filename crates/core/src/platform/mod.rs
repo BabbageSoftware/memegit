@@ -98,6 +98,20 @@ pub fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> 
     macos::open_no_follow(path)
 }
 
+/// Whether this process may write the file at `path`, as the system decides (mode bits,
+/// owner and access control list alike).
+#[cfg(target_os = "macos")]
+pub fn writable(path: &Path) -> bool {
+    macos::writable(path)
+}
+
+/// Copies the extended attributes and the access control list of the open file `from` onto
+/// the open file `to` (a file that replaces it), so saving a file over another keeps them.
+#[cfg(target_os = "macos")]
+pub fn copy_attributes(from: &std::fs::File, to: &std::fs::File) -> std::io::Result<()> {
+    macos::copy_attributes(from, to)
+}
+
 /// A regular file with an execute bit set; follows a symbolic link.
 pub fn is_executable(path: &Path) -> bool {
     imp::is_executable(path)
@@ -806,6 +820,41 @@ impl Drop for ChildGroup {
     }
 }
 
+/// Clean-ups for the exit hook to run once the children's groups have ended ([`at_exit`]).
+#[allow(clippy::type_complexity)]
+static EXIT_TIDIES: std::sync::Mutex<Vec<(u64, Box<dyn FnOnce() + Send>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Registers `tidy` to run at the app's ordinary exit, after the exit hook has ended every
+/// child's group (what a merge tool left beside a file, say); dropping the returned guard
+/// takes it back unrun. `tidy` must not panic or wait on a lock the app may hold.
+pub fn at_exit(tidy: impl FnOnce() + Send + 'static) -> ExitTidy {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    ensure_exit_hook();
+    lock(&EXIT_TIDIES).push((id, Box::new(tidy)));
+    ExitTidy(id)
+}
+
+/// A clean-up registered with [`at_exit`]; taken back, unrun, when dropped.
+pub struct ExitTidy(u64);
+
+impl Drop for ExitTidy {
+    fn drop(&mut self) {
+        lock(&EXIT_TIDIES).retain(|(id, _)| *id != self.0);
+    }
+}
+
+/// Runs and forgets every clean-up registered with [`at_exit`]. Public so a test can run
+/// them without exiting; the app never calls it. Never panics.
+#[doc(hidden)]
+pub fn run_exit_tidies() {
+    let tidies = std::mem::take(&mut *lock(&EXIT_TIDIES));
+    for (_, tidy) in tidies {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(tidy));
+    }
+}
+
 /// Registers [`end_children_at_exit`] with `atexit`, once.
 fn ensure_exit_hook() {
     static AT_EXIT: std::sync::Once = std::sync::Once::new();
@@ -835,6 +884,7 @@ pub fn end_children_at_exit() {
     for child in &children {
         child.signal(GroupSignal::Kill);
     }
+    run_exit_tidies();
     end_shells_at_exit();
 }
 

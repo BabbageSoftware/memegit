@@ -319,17 +319,22 @@ pub(crate) async fn after_failure(turn: &WriteTurn<'_>, err: CoreError) -> Resul
         return Ok(OpOutcome::Conflicts);
     }
     match state.in_progress {
-        Some(kind) => Err(CoreError {
-            kind: ErrorKind::GitFailed,
-            message: format!(
-                "{} The {} is still in progress: continue or abort it.",
-                err.message,
-                op_name(kind)
-            ),
-            detail: err.detail,
-            log_entry: err.log_entry,
-        }),
+        Some(kind) => Err(still_in_progress(err, kind)),
         None => Err(err),
+    }
+}
+
+/// `err`, a command's `GitFailed` error, saying that the `kind` stays in progress.
+pub(crate) fn still_in_progress(err: CoreError, kind: OpKind) -> CoreError {
+    CoreError {
+        kind: ErrorKind::GitFailed,
+        message: format!(
+            "{} The {} is still in progress: continue or abort it.",
+            err.message,
+            op_name(kind)
+        ),
+        detail: err.detail,
+        log_entry: err.log_entry,
     }
 }
 

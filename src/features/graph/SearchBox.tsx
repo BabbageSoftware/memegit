@@ -15,7 +15,8 @@
  * The query is kept per tab (`layout/viewState.ts`): a tab shown again has it in the box
  * and searches it again.
  *
- * Each key press supersedes the answer on its way. A count taken while the graph's walk
+ * Each key press supersedes the answer on its way. The same query searched again in the
+ * same graph keeps the match reached. A count taken while the graph's walk
  * was still running is shown as a lower bound ("17+ matches", "3 of 17+"). A graph cut
  * at its commit limit holds only the newest commits, and the count says so ("3 matches
  * in the newest 1,000 commits"). A graph in a narrower scope names it ("3 of 12 in this
@@ -74,7 +75,11 @@ export function SearchBox({ repoId, graph, inputRef, before }: Props) {
         if (!alive.current || n !== asked.current.n) return;
         if (m.generation < newest.current) return search(q);
         newest.current = m.generation;
-        setFound({ ...m, query: q, at: -1 });
+        // The same query searched again in the same graph (its walk completed): row numbers mean
+        // the same commits, so the match reached is kept ("3 of 17" stays, not "17 matches").
+        const before = foundNow.current;
+        const at = before && before.query === q && before.generation === m.generation && before.at >= 0 ? m.rows.indexOf(before.rows[before.at]) : -1;
+        setFound({ ...m, query: q, at });
       },
       (e) => alive.current && n === asked.current.n && notifyError(toCoreError(e)),
     );
