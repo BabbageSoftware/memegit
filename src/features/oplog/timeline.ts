@@ -11,6 +11,7 @@
 import type { OpLogEntry, RepoId } from "../../ipc/bindings";
 import type { StepInfo, StepList } from "../steps/store";
 
+/** One row of the log: a step of the repository with its entries (oldest first), or a single entry shown on its own. */
 export type TimelineRow = { kind: "step"; step: StepInfo; entries: OpLogEntry[] } | { kind: "entry"; entry: OpLogEntry };
 
 /** When a row started, and its tie-breaker: its `seq` (a step's: its newest entry's, -1 with none). */

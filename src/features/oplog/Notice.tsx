@@ -40,7 +40,9 @@ import { connectAction } from "../github/connect";
 export { Toasts as Notices } from "../notify/Toasts";
 export type { NoticeAction } from "../notify/store";
 
+/** Set once `checkShellEnv` has asked, so the core is asked once per run. */
 let shellEnvAsked = false;
+/** Set once `checkPromptHelper` has asked, so the core is asked once per run. */
 let helperAsked = false;
 
 /**
@@ -112,6 +114,11 @@ export function checkShellEnv(): Promise<void> {
   );
 }
 
+/**
+ * Asks the core, once per run, whether Git cannot ask for a password or passphrase in this
+ * run (`prompt_helper_missing`); if so, a startup notice says so with the core's reason. A
+ * failure to ask is reported.
+ */
 export function checkPromptHelper(): Promise<void> {
   if (helperAsked) return Promise.resolve();
   helperAsked = true;
