@@ -385,10 +385,12 @@ pub(crate) fn before(
     promised: bool,
 ) -> Before {
     let in_progress = in_progress(repo.git_dir());
-    let read = repo
-        .gix_for_read()
-        .and_then(|gix| Ok((head_of(&gix)?, unsupported_in(&gix))));
-    let (head, unsupported) = match read {
+    // One handle for HEAD and every recorder: all read the same moment, in this turn.
+    let read = repo.gix_for_read().and_then(|gix| {
+        let found = (head_of(&gix)?, unsupported_in(&gix));
+        Ok((gix, found))
+    });
+    let (gix, (head, unsupported)) = match read {
         Ok(found) => found,
         Err(e) => return Before::failed(e, in_progress),
     };
@@ -406,10 +408,10 @@ pub(crate) fn before(
     // confirmation said so: nothing is copied for it (B257).
     let copies =
         !(in_progress.is_some() && matches!(spec.kind, StepKind::Discard | StepKind::ResetHard));
-    let kept = refs::record(spec, &head, repo).and_then(|refs| {
+    let kept = refs::record(spec, &head, repo, &gix).and_then(|refs| {
         store.ensure()?;
         let files = if copies {
-            files::record_before(spec, number, repo, store, promised)?
+            files::record_before(spec, number, repo, &gix, store, promised)?
         } else {
             (
                 Recorded {
@@ -464,15 +466,19 @@ pub(crate) fn after(
         "the after-record panics (tests)"
     );
     let in_progress = in_progress(repo.git_dir());
-    let head = match HeadRecord::read(repo) {
-        Ok(head) => head,
+    // One handle, opened after the write, for HEAD and every recorder.
+    let read = repo
+        .gix_for_read()
+        .and_then(|gix| Ok((head_of(&gix)?, gix)));
+    let (head, gix) = match read {
+        Ok(found) => found,
         Err(_) => return (Record::generic(before.head.clone(), in_progress), true),
     };
     if !records {
         return (Record::generic(head, in_progress), false);
     }
-    let kept = refs::record(spec, &head, repo).and_then(|refs| {
-        let files = files::record_after(spec, number, &before.files, repo, store)?;
+    let kept = refs::record(spec, &head, repo, &gix).and_then(|refs| {
+        let files = files::record_after(spec, number, &before.files, repo, &gix, store)?;
         Ok((refs.record, files))
     });
     match kept {
@@ -492,4 +498,75 @@ pub(crate) fn after(
 /// Stands for a HEAD that could not be read; the step then cannot be undone.
 fn unknown_head() -> HeadRecord {
     HeadRecord::Detached(ObjectId::null(gix::hash::Kind::Sha1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::steps::spec::StepArgs;
+
+    /// `git args` in `dir` with no user or system config.
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("HOME", dir)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    /// CORE-3: a stage's and a commit's before and after records open two repository
+    /// handles in all, one per record.
+    #[test]
+    fn stage_and_commit_records_open_one_handle_each() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-q", "-m", "base"]);
+        let repo = Repo::open(&dir).unwrap();
+        let store = UndoStore::new(repo.git_dir());
+        let opened = || crate::repo::HANDLES_OPENED.with(|n| n.get());
+
+        std::fs::write(dir.join("a.txt"), "b\n").unwrap();
+        let stage = StepSpec {
+            kind: StepKind::Stage,
+            args: StepArgs::Paths(vec!["a.txt".into()]),
+        };
+        let start = opened();
+        let kept = before(&stage, 1, &repo, &store, false);
+        assert!(kept.failed.is_none());
+        git(&dir, &["add", "a.txt"]);
+        let between = opened();
+        let (_, failed) = after(&stage, 1, true, &kept.record, &repo, &store);
+        assert!(!failed);
+        assert_eq!((between - start, opened() - between), (1, 1), "stage");
+
+        let commit = StepSpec {
+            kind: StepKind::Commit,
+            args: StepArgs::Message("b".into()),
+        };
+        let start = opened();
+        let kept = before(&commit, 2, &repo, &store, false);
+        assert!(kept.failed.is_none());
+        git(&dir, &["commit", "-q", "-m", "b"]);
+        let between = opened();
+        let (record, failed) = after(&commit, 2, true, &kept.record, &repo, &store);
+        assert!(!failed);
+        assert_ne!(
+            record.refs.refs, kept.record.refs.refs,
+            "the commit moved main"
+        );
+        assert_eq!((between - start, opened() - between), (1, 1), "commit");
+    }
 }

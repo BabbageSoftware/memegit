@@ -149,6 +149,7 @@ pub(crate) fn record_before(
     spec: &StepSpec,
     number: u32,
     repo: &Repo,
+    gix: &gix::Repository,
     store: &UndoStore,
     promised: bool,
 ) -> Result<(Recorded<FilesRecord>, Option<BTreeSet<String>>)> {
@@ -165,17 +166,16 @@ pub(crate) fn record_before(
             None,
         ));
     }
-    let gix = repo.gix_for_read()?;
     if matches!(spec.kind, StepKind::StashApply | StepKind::StashPop) && uncommitted(repo)? {
         cannot = Some(CannotUndo::UncommittedChanges);
     }
-    record.index = Some(copy_index(&gix, store, number, "before")?);
+    record.index = Some(copy_index(gix, store, number, "before")?);
     let set = match (spec.kind, &spec.args) {
         (StepKind::TakeOurs | StepKind::TakeTheirs | StepKind::MergeTool, StepArgs::Path(path)) => {
             Some(vec![path.clone()])
         }
-        (StepKind::Discard, StepArgs::Paths(paths)) => Some(discard_copy_set(repo, &gix, paths)?),
-        (StepKind::ResetHard, StepArgs::Reset { oid }) => Some(match target_commit(&gix, oid) {
+        (StepKind::Discard, StepArgs::Paths(paths)) => Some(discard_copy_set(repo, gix, paths)?),
+        (StepKind::ResetHard, StepArgs::Reset { oid }) => Some(match target_commit(gix, oid) {
             Some(target) => {
                 let tracked = changes(repo)?.tracked;
                 tracked_read = Some(tracked.clone());
@@ -189,7 +189,7 @@ pub(crate) fn record_before(
             // are kept: Git refuses to overwrite an untracked file, and a tracked change
             // makes the step not undoable.
             let hash = gix.object_hash();
-            for path in stash_paths(&gix, oid)? {
+            for path in stash_paths(gix, oid)? {
                 if state_now(repo.workdir(), hash, &path)? == Now::State(PathState::Absent) {
                     record.content.push(Saved {
                         path,
@@ -205,7 +205,7 @@ pub(crate) fn record_before(
     if let Some(paths) = set {
         count("copies", repo.git_dir());
         let limits = (store.limit(), store.file_limit());
-        match save_content(repo, &gix, &paths, limits)? {
+        match save_content(repo, gix, &paths, limits)? {
             Content::Saved(saved) => {
                 record.new_folders = new_folders(repo.workdir(), &saved);
                 record.content = saved;
@@ -251,15 +251,15 @@ pub(crate) fn record_after(
     number: u32,
     before: &FilesRecord,
     repo: &Repo,
+    gix: &gix::Repository,
     store: &UndoStore,
 ) -> Result<FilesRecord> {
     let mut record = FilesRecord::default();
     if before.index.is_none() {
         return Ok(record);
     }
-    let gix = repo.gix_for_read()?;
     let hash = gix.object_hash();
-    record.index = Some(copy_index(&gix, store, number, "after")?);
+    record.index = Some(copy_index(gix, store, number, "after")?);
     let mut left_as = Vec::new();
     let mut state = |path: &str| -> Result<PathState> {
         let (state, shape) = recorded(&state_now(repo.workdir(), hash, path)?);
@@ -270,7 +270,7 @@ pub(crate) fn record_after(
     };
     match (spec.kind, &spec.args) {
         (StepKind::StashApply | StepKind::StashPop, StepArgs::Stash { oid, .. }) => {
-            let changed = stash_changed_paths(repo, &gix, oid)?;
+            let changed = stash_changed_paths(repo, gix, oid)?;
             let before_index = match &before.index {
                 Some(IndexCopy::File(copy)) => read_index(copy, hash)?,
                 _ => None,

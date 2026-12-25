@@ -125,6 +125,7 @@ pub(crate) fn record(
     spec: &StepSpec,
     head: &HeadRecord,
     repo: &Repo,
+    gix: &gix::Repository,
 ) -> Result<Recorded<RefsRecord>> {
     use StepKind as K;
     let mut record = RefsRecord::default();
@@ -133,7 +134,8 @@ pub(crate) fn record(
         HeadRecord::Detached(_) => None,
     };
     let mut names: Vec<String> = Vec::new();
-    let mut opened = None;
+    // A kind that reads configuration or lists references, beyond the named ones.
+    let mut looked = false;
     let mut cannot = None;
     match (spec.kind, &spec.args) {
         (
@@ -148,9 +150,8 @@ pub(crate) fn record(
             _,
         ) => names.extend(branch.map(|b| format!("refs/heads/{b}"))),
         (K::Rebase | K::Pull, _) => {
-            let gix = repo.gix_for_read()?;
-            record.refs = local_branches(&gix)?;
-            opened = Some(gix);
+            record.refs = local_branches(gix)?;
+            looked = true;
         }
         (K::PullBranch, StepArgs::Branch(name)) if !name.is_empty() => {
             names.push(format!("refs/heads/{name}"));
@@ -177,23 +178,20 @@ pub(crate) fn record(
         }
         (K::BranchDelete, StepArgs::Delete { name, .. }) => {
             names.push(format!("refs/heads/{name}"));
-            let gix = repo.gix_for_read()?;
             (record.branch_config, record.upstream_left_out) =
-                kept_branch_config(name, branch_config(&gix, name)?);
-            opened = Some(gix);
+                kept_branch_config(name, branch_config(gix, name)?);
+            looked = true;
         }
         (K::RemoteAdd, StepArgs::RemoteAdd { name, .. }) => {
-            let gix = repo.gix_for_read()?;
-            record.remote_config = section_config(&gix, "remote", name)?;
+            record.remote_config = section_config(gix, "remote", name)?;
             // The add may also keep the active remote where it was, in the key.
-            record.active_remote = active_remote_values(&gix)?;
-            opened = Some(gix);
+            record.active_remote = active_remote_values(gix)?;
+            looked = true;
         }
         (K::WorktreeAdd, StepArgs::WorktreeAdd { folder, branch, .. }) => {
             names.push(format!("refs/heads/{branch}"));
-            let gix = repo.gix_for_read()?;
-            record.worktree = super::worktrees::listed(&gix, folder);
-            opened = Some(gix);
+            record.worktree = super::worktrees::listed(gix, folder);
+            looked = true;
         }
         (
             K::WorktreeRemove,
@@ -204,61 +202,51 @@ pub(crate) fn record(
                 ..
             },
         ) => {
-            let gix = repo.gix_for_read()?;
             if let Some(branch) = branch {
                 names.push(format!("refs/heads/{branch}"));
                 if *delete_branch {
                     (record.branch_config, record.upstream_left_out) =
-                        kept_branch_config(branch, branch_config(&gix, branch)?);
+                        kept_branch_config(branch, branch_config(gix, branch)?);
                 }
             }
-            record.worktree = super::worktrees::listed(&gix, path);
-            opened = Some(gix);
+            record.worktree = super::worktrees::listed(gix, path);
+            looked = true;
         }
         (K::RemoteSetActive, _) => {
-            let gix = repo.gix_for_read()?;
-            record.active_remote = active_remote_values(&gix)?;
-            opened = Some(gix);
+            record.active_remote = active_remote_values(gix)?;
+            looked = true;
         }
         (K::SetUpstream, StepArgs::Upstream { branch: name, .. })
         | (K::UnsetUpstream, StepArgs::Branch(name))
             if !name.is_empty() =>
         {
-            let gix = repo.gix_for_read()?;
-            match upstream_config(&gix, name)? {
+            match upstream_config(gix, name)? {
                 Ok(settings) => record.branch_config = settings,
                 Err(reason) => cannot = Some(reason),
             }
-            opened = Some(gix);
+            looked = true;
         }
         (K::MatchUpstreams, _) => {
-            let gix = repo.gix_for_read()?;
-            record.branch_config = super::upstreams::upstream_entries(&gix)?;
-            opened = Some(gix);
+            record.branch_config = super::upstreams::upstream_entries(gix)?;
+            looked = true;
         }
         (K::RemoteRename | K::RemoteSetAddress | K::RemoteRemove, _) => {
-            let gix = repo.gix_for_read()?;
-            cannot = super::remotes::record(spec, &gix, &mut record)?;
-            opened = Some(gix);
+            cannot = super::remotes::record(spec, gix, &mut record)?;
+            looked = true;
         }
         (K::StashSave | K::StashApply | K::StashPop | K::StashDrop, _) => {
             names.push(STASH.into());
-            let gix = repo.gix_for_read()?;
-            record.stash = stash_list(repo, &gix)?;
-            opened = Some(gix);
+            record.stash = stash_list(repo, gix)?;
+            looked = true;
         }
         _ => {}
     }
-    if names.is_empty() && opened.is_none() {
+    if names.is_empty() && !looked {
         return Ok(recorded(spec.kind, record));
     }
-    let gix = match opened {
-        Some(gix) => gix,
-        None => repo.gix_for_read()?,
-    };
     if publishes(spec.kind)
         && let Some(b) = branch
-        && let Some(upstream) = upstream_of(&gix, b)
+        && let Some(upstream) = upstream_of(gix, b)
     {
         let known = names.contains(&upstream) || record.refs.iter().any(|(n, _)| *n == upstream);
         if !known {
@@ -267,7 +255,7 @@ pub(crate) fn record(
         record.upstream = Some(upstream);
     }
     for name in names {
-        let value = ref_value(&gix, &name)?;
+        let value = ref_value(gix, &name)?;
         record.refs.push((name, value));
     }
     Ok(Recorded {
