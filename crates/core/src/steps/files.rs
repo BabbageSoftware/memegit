@@ -35,6 +35,10 @@ use crate::{CoreError, ErrorKind, Repo, Result, platform};
 const PUT_INDEX: &str = "memegit puts the saved staging area in place";
 const STAGING_LINE: &str = "Puts the staging area back as it was.";
 const STAGING_CHANGED: &str = "The staging area changed after this step.";
+/// A finish's refusal when the staging area changed after the undo stopped: a stage made
+/// since may sit beneath a push, where Cmd+Z cannot reach it.
+const STAGING_CHANGED_SINCE_STOP: &str = "The staging area changed after the undo stopped \
+     half-way. Put it back as it was then (unstage what you staged since), and press ⌘Z again.";
 /// Why a write whose confirmation promised undo is refused when its copy is over the limit.
 const OUTGREW: &str = "the changes grew past what undo keeps after the confirmation promised undo";
 
@@ -709,7 +713,7 @@ fn put_index_back_checked(
         let check: Check = Box::new(move |repo: &Repo| {
             let now = index_now(repo).map_err(Refusal::Failed)?;
             if !same_entries(now.as_deref(), captured.as_deref()) {
-                return Err(Refusal::Moved(STAGING_CHANGED.into()));
+                return Err(Refusal::Moved(STAGING_CHANGED_SINCE_STOP.into()));
             }
             saved_data_exists(repo, b.as_deref(), captured.as_deref())?;
             pass(&p, captured.clone());

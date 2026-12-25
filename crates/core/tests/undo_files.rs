@@ -1138,6 +1138,42 @@ async fn a_partly_undone_step_can_still_be_finished_after_a_push() {
     assert_eq!(state_of(&writer, discard), UndoState::Undone);
 }
 
+/// B37: stop half-way, stage a changed file, then push: the stage beneath the push cannot
+/// be reached, and the finish's refusal says how to get out (unstage by hand).
+#[tokio::test(flavor = "current_thread")]
+async fn a_finish_refused_by_a_stage_beneath_a_push_says_to_unstage_it() {
+    let remote = TestRepo::new_bare();
+    let repo = TestRepo::clone_from(&remote);
+    repo.write("a.txt", b"one\n");
+    repo.write("c.txt", b"c\n");
+    repo.commit("base");
+    repo.write("a.txt", b"two\n");
+    repo.write("new.txt", b"new\n");
+    let (writer, _) = repo.writer();
+    let (discard, _) = discard_stopped_half_way(&repo, &writer).await;
+    repo.write("c.txt", b"c, changed\n");
+    writer.stage(&paths(&["c.txt"])).await.unwrap();
+    writer
+        .push(
+            None,
+            None,
+            None,
+            None,
+            |_| {},
+            &memegit_core::write::CancelToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(is_finish_of(&writer.steps().target, discard));
+    refuses(
+        &repo,
+        &writer,
+        "The staging area changed after the undo stopped half-way. Put it back as it was \
+         then (unstage what you staged since), and press ⌘Z again.",
+    )
+    .await;
+}
+
 /// What the rows of `stage` and `discard` say they wait for.
 fn rows_of(writer: &RepoWriter, stage: u32, discard: u32) -> (Option<Wait>, Option<Wait>) {
     let list = writer.steps();
