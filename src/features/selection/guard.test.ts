@@ -1,3 +1,7 @@
+/**
+ * Tests of the window's guard on text selection (`guard.ts`): where a selection may start, and
+ * the listener that cancels the others.
+ */
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { installSelectionGuard, selectable } from "./guard";
 
