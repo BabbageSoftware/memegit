@@ -266,14 +266,15 @@ async fn fetch_one_in(
 
     // Git's last lines, already redacted: the words of a fetch stopped at the limit.
     let heard = Arc::new(Mutex::new(VecDeque::<String>::new()));
-    let mut cmd = net_plan(
+    let plan = net_plan(
         turn.runner(),
         Some(turn.repo().workdir()),
         NetRun::Fetch,
         NetTarget::Remote(remote),
     )
-    .await
-    .apply(GitCmd::new(args));
+    .await;
+    let sign_in = plan.sign_in;
+    let mut cmd = plan.apply(GitCmd::new(args));
     // What Git runs, as its log line says.
     let args = cmd.args.clone();
     // Refused, never asked; a sign-in mark the plan set is kept and answers silently.
@@ -311,25 +312,10 @@ async fn fetch_one_in(
     };
     if timed_out && !cancel.is_cancelled() {
         let heard = heard.lock().unwrap_or_else(|e| e.into_inner());
-        let said = heard
-            .iter()
-            .map(|l| l.trim_end())
-            .filter(|l| !l.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let words = if said.is_empty() {
-            timed_out_words()
-        } else {
-            said
-        };
+        let (words, _) = stopped_at_limit(sign_in, &heard, 0);
         let entry = log(&args, None, &words);
-        let failed = BackgroundFetch::Failed(CoreError {
-            kind: ErrorKind::GitFailed,
-            message: timed_out_words(),
-            detail: Some(words),
-            log_entry: Some(entry),
-        });
-        return (failed, None);
+        let (_, err) = stopped_at_limit(sign_in, &heard, entry);
+        return (BackgroundFetch::Failed(err), None);
     }
     let out = match result {
         Ok(out) => out,
@@ -361,6 +347,31 @@ async fn fetch_one_in(
 
 /// How many of Git's last output lines a fetch stopped at [`LIMIT`] is told with.
 const HEARD_LINES: usize = 20;
+
+/// A fetch stopped at [`LIMIT`], having heard Git's last lines `heard` (redacted): the
+/// words its log line `entry` keeps (Git's lines, else [`timed_out_words`]), and its
+/// error. A sign-in run's error is the app's sentence alone, with nothing of Git's (B196);
+/// any other carries the logged words as its detail.
+fn stopped_at_limit(sign_in: bool, heard: &VecDeque<String>, entry: u64) -> (String, CoreError) {
+    let said = heard
+        .iter()
+        .map(|l| l.trim_end())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let words = if said.is_empty() {
+        timed_out_words()
+    } else {
+        said
+    };
+    let err = CoreError {
+        kind: ErrorKind::GitFailed,
+        message: timed_out_words(),
+        detail: (!sign_in).then(|| words.clone()),
+        log_entry: Some(entry),
+    };
+    (words, err)
+}
 
 /// Why a fetch stopped at [`LIMIT`] failed, when Git printed nothing.
 fn timed_out_words() -> String {
@@ -424,4 +435,32 @@ fn snapshot(turn: &WriteTurn<'_>) -> Result<RefSnapshot> {
         refs.insert(reference.name().as_bstr().to_vec(), target);
     }
     Ok(refs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// B196: a sign-in fetch stopped at the limit leaves the core with the app's sentence
+    /// alone; Git's last lines stay in the log line only. Any other fetch keeps them as its
+    /// detail, as before.
+    #[test]
+    fn a_sign_in_fetch_stopped_at_the_limit_carries_none_of_gits_lines() {
+        let heard: VecDeque<String> = ["remote: Counting objects", "fatal: x"]
+            .map(String::from)
+            .into();
+        let (logged, err) = stopped_at_limit(true, &heard, 7);
+        assert_eq!(logged, "remote: Counting objects\nfatal: x");
+        assert_eq!(err.message, timed_out_words());
+        assert_eq!(err.detail, None);
+        assert_eq!(err.log_entry, Some(7));
+        let (_, err) = stopped_at_limit(false, &heard, 7);
+        assert_eq!(
+            err.detail.as_deref(),
+            Some("remote: Counting objects\nfatal: x")
+        );
+        let (logged, err) = stopped_at_limit(false, &VecDeque::new(), 7);
+        assert_eq!(logged, timed_out_words());
+        assert_eq!(err.detail, Some(timed_out_words()));
+    }
 }
