@@ -187,6 +187,9 @@ test("state words for every state", () => {
   expect(cannotText("LeftThisMachine")).toBe("left this machine");
   expect(cannotText("OnGithub")).toBe("it was done on GitHub");
   expect(cannotText("Dropped")).toBe("its undo stopped half-way and the step was dropped");
+  expect(cannotText("FetchedPullRequest")).toBe(
+    "it fetched the pull request into a branch of its own; delete that branch if you no longer want it",
+  );
   expect(cannotText("NothingToUndo")).toBe("nothing to undo");
   expect(cannotText("UndoOfUndo")).toBe("an undo cannot be undone");
   expect(cannotText("AddressHeldPassword")).toBe("The old address held a password. It was not kept.");

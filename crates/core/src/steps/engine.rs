@@ -349,6 +349,11 @@ fn cannot_sentence(reason: &CannotUndo) -> String {
         CannotUndo::Dropped => {
             "Cannot be undone: its undo stopped half-way and the step was dropped.".into()
         }
+        CannotUndo::FetchedPullRequest => {
+            "Cannot be undone: it fetched the pull request into a branch of its own; delete \
+             that branch if you no longer want it."
+                .into()
+        }
     }
 }
 

@@ -236,6 +236,7 @@ impl RepoWriter {
 
         let undo = first_state(
             spec.kind,
+            &spec.args,
             ok,
             scope.main().is_some(),
             Recorders {
@@ -467,6 +468,7 @@ struct Recorders {
 /// `ran_main`: the step logged a command of its own kind's (see `main_keys`).
 fn first_state(
     kind: StepKind,
+    spec_args: &StepArgs,
     ok: bool,
     ran_main: bool,
     before: Recorders,
@@ -474,6 +476,10 @@ fn first_state(
     after: &Record,
 ) -> UndoState {
     let cannot = UndoState::Cannot;
+    // A pull request's head fetched into `pr/N` made or moved that branch.
+    if kind == StepKind::Fetch && ok && matches!(spec_args, StepArgs::PullHead { .. }) {
+        return cannot(CannotUndo::FetchedPullRequest);
+    }
     match kind {
         StepKind::Push | StepKind::DeleteRemoteBranch if ok => {
             return cannot(CannotUndo::LeftThisMachine);

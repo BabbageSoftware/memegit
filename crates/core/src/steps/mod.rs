@@ -162,6 +162,9 @@ pub enum CannotUndo {
     /// Its undo stopped half-way, the checks to finish it could not be captured, and the
     /// person dropped it.
     Dropped,
+    /// A pull request's head fetched into its own branch (`pr/N`): the branch is deleted
+    /// by hand, not undone.
+    FetchedPullRequest,
 }
 
 /// Where a step stands.
