@@ -40,6 +40,10 @@ pub enum Standing {
     Ahead(u32),
     /// The remote branch has commits the branch lacks.
     BehindOrDiverged,
+    /// The two could not be compared: the walk between them failed, or counted nothing
+    /// between two different commits (a shallow clone missing the history between them).
+    /// Only the dialog's standing line says so; the pull request can still be created.
+    NotCompared,
 }
 
 /// Why there is no pull request to create from here.
@@ -247,7 +251,7 @@ fn context_of(gix: &gix::Repository) -> Result<std::result::Result<PrContext, No
         remote_branch,
         on_remote: _,
     } = head;
-    let standing = standing(gix, local, &tracking)?;
+    let standing = standing(gix, local, &tracking);
     let prefix = format!("refs/remotes/{remote}/");
     let mut targets = remote_branches(gix, &prefix)?;
     targets.retain(|t| *t != remote_branch);
@@ -337,32 +341,28 @@ impl<'a> Targets<'a> {
     }
 }
 
-/// The refusal when the branch cannot be compared with the branch a push goes to.
-const NOT_COMPARED: &str = "Could not compare the branch with the branch it pushes to.";
-
 /// How the branch at `local` stands against `tracking` (the full name of this
 /// repository's copy of the branch a push goes to). Counted as the branch list counts a
 /// branch against its upstream ([`refs::walk`], no limit). Only the same commit is
 /// [`Standing::Same`]: a walk that fails, or that counts nothing between two different
-/// commits (both sides missing in a shallow clone), is an error, never "up to date".
-fn standing(gix: &gix::Repository, local: ObjectId, tracking: &str) -> Result<Standing> {
+/// commits, is [`Standing::NotCompared`], never "up to date", and never stops the dialog.
+fn standing(gix: &gix::Repository, local: ObjectId, tracking: &str) -> Standing {
     let Some(remote) = tracked(gix, tracking) else {
-        return Ok(Standing::NotOnRemote);
+        return Standing::NotOnRemote;
     };
     if remote == local {
-        return Ok(Standing::Same);
+        return Standing::Same;
     }
     let cache = gix.commit_graph_if_enabled().ok().flatten();
     let mut graph = gix.revision_graph::<Commit<u8>>(cache.as_ref());
-    let walk = refs::walk(&mut graph, local, remote, WalkLimits::NONE).map_err(|mut e| {
-        e.message = NOT_COMPARED.into();
-        e
-    })?;
-    Ok(match (walk.ahead, walk.behind) {
-        (0, 0) => return Err(crate::CoreError::new(crate::ErrorKind::Io, NOT_COMPARED)),
-        (ahead, 0) => Standing::Ahead(ahead),
-        _ => Standing::BehindOrDiverged,
-    })
+    match refs::walk(&mut graph, local, remote, WalkLimits::NONE) {
+        Err(_) => Standing::NotCompared,
+        Ok(walk) => match (walk.ahead, walk.behind) {
+            (0, 0) => Standing::NotCompared,
+            (ahead, 0) => Standing::Ahead(ahead),
+            _ => Standing::BehindOrDiverged,
+        },
+    }
 }
 
 /// The remote's branches under `prefix` (`refs/remotes/REMOTE/`), short names, sorted;
@@ -452,6 +452,7 @@ mod tests {
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("HOME", dir)
             .env("GIT_ALLOW_PROTOCOL", "file")
             .output()
             .unwrap();
@@ -743,12 +744,54 @@ mod tests {
         perms.set_readonly(false);
         std::fs::set_permissions(&object, perms).unwrap();
         std::fs::write(&object, b"not an object").unwrap();
-        let gix = gix::open_opts(&dir, gix::open::Options::isolated()).unwrap();
-        let err = context_of(&gix).err().expect("an error, not a standing");
-        assert_eq!(
-            err.message,
-            "Could not compare the branch with the branch it pushes to."
+        // Only the standing line says so (M5): the dialog still opens and can create.
+        let p = prepare(&dir);
+        assert_eq!(p.standing, Standing::NotCompared);
+        assert_eq!(p.branch, "main");
+    }
+
+    /// M5: a shallow clone whose remote branch was rewritten below the shallow boundary.
+    /// The walk stops at the boundary (it does not fail): the dialog opens, and says the
+    /// two have diverged.
+    #[test]
+    fn a_shallow_clone_rewritten_below_its_boundary_still_has_a_pull_request() {
+        let (_root, seed, bare) = fixture();
+        // Point origin back at the local folder before any command that could fetch.
+        github(&seed, bare.to_str().unwrap());
+        commit(&seed, "second");
+        commit(&seed, "third");
+        git(&seed, &["push", "-q", "origin", "main"]);
+        let shallow = seed.parent().unwrap().join("shallow");
+        let url = format!("file://{}", bare.display());
+        git(
+            seed.parent().unwrap(),
+            &[
+                "clone",
+                "-q",
+                "--depth",
+                "1",
+                &url,
+                shallow.to_str().unwrap(),
+            ],
         );
+        for (key, value) in [
+            ("user.name", "Test"),
+            ("user.email", "test@example.com"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(&shallow, &["config", key, value]);
+        }
+        commit(&shallow, "mine");
+        // The remote branch is rewritten below the shallow boundary.
+        git(&seed, &["reset", "-q", "--hard", "HEAD~2"]);
+        commit(&seed, "theirs");
+        git(&seed, &["push", "-q", "--force", "origin", "main"]);
+        git(&shallow, &["fetch", "-q", "--depth", "1", "origin"]);
+        // Only now the GitHub address: nothing is fetched from here on.
+        github(&shallow, "https://github.com/o/r");
+        let p = prepare(&shallow);
+        assert_eq!(p.standing, Standing::BehindOrDiverged);
+        assert_eq!(p.branch, "main");
     }
 
     #[test]

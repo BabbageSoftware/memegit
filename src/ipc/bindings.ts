@@ -3955,7 +3955,13 @@ export type Standing =
 /**  The remote branch lacks this many of the branch's commits and has none of its own. */
 { Ahead: number } | 
 /**  The remote branch has commits the branch lacks. */
-"BehindOrDiverged";
+"BehindOrDiverged" | 
+/**
+ *  The two could not be compared: the walk between them failed, or counted nothing
+ *  between two different commits (a shallow clone missing the history between them).
+ *  Only the dialog's standing line says so; the pull request can still be created.
+ */
+"NotCompared";
 
 /**  One entry of the stash, `stash@{index}`. */
 export type StashInfo = {
