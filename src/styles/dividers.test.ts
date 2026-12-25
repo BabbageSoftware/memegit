@@ -1,3 +1,8 @@
+/**
+ * Pins how dividers are drawn: no class string in a source file under `src` pairs the
+ * colour meant for the outlines of controls and floating surfaces with a one-sided edge,
+ * so a divider between regions or rows takes the line colour.
+ */
 import { expect, test } from "vitest";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";

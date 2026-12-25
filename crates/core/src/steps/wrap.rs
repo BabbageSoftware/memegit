@@ -603,7 +603,7 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim_end().to_string()
     }
 
-    /// B96: a recorder that panics after the body ran does not hide the body's result: the
+    /// A recorder that panics after the body ran does not hide the body's result: the
     /// write happened, so its answer is returned, and the step cannot be undone.
     #[tokio::test]
     async fn a_recorder_panic_after_the_write_keeps_the_writes_answer() {

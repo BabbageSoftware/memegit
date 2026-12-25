@@ -485,7 +485,7 @@ mod tests {
         }
     }
 
-    /// B180: the "@" and user-name refusals name both SSH forms accepted; `x:-y`, an
+    /// The "@" and user-name refusals name both SSH forms accepted; `x:-y`, an
     /// address of no GitHub form, gets the forms sentence, not the path's.
     #[test]
     fn the_at_and_user_refusals_name_both_ssh_forms_and_a_dash_path_elsewhere_gets_the_forms() {

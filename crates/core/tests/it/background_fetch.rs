@@ -607,7 +607,7 @@ async fn git_that_cannot_start_for_the_fetch_is_redacted_where_it_leaves_the_cor
     assert!(oplog.list().iter().all(|l| !l.output.contains(&secret)));
 }
 
-/// R-M9: a background fetch over N remotes reads every reference N + 1 times, not 2N:
+/// A background fetch over N remotes reads every reference N + 1 times, not 2N:
 /// each remote's "after" is the next one's "before" (the same repository, read one after
 /// the other). Each remote that brought something in still has its own line, and one that
 /// brought nothing has none.
@@ -648,7 +648,7 @@ async fn a_fetch_of_three_remotes_reads_the_references_four_times() {
     assert!(has_ref(&local, "refs/remotes/origin/new-origin"));
 }
 
-/// B172: with several remotes, a failure replaces the previous tick's line only when that
+/// With several remotes, a failure replaces the previous tick's line only when that
 /// line was the same remote's; another remote's history stays in the log.
 #[tokio::test(flavor = "current_thread")]
 async fn a_failure_replaces_only_the_same_remotes_line() {

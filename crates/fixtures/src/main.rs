@@ -259,11 +259,11 @@ fn hash3(a: u64, b: u64, c: u64) -> u64 {
 
 // ---------------------------------------------------------------- git
 
-// The one list of a clean Git environment, shared with the core's tests.
+/// The one list of a clean Git environment, shared with the core's tests.
 #[path = "../../core/tests/common/clean_git_env.rs"]
 mod clean_git_env;
 
-/// `git -C dir` with an environment built from nothing (B301): the core's tests' list
+/// `git -C dir` with an environment built from nothing: the core's tests' list
 /// ([`clean_git_env::clean_git_env`]) with `HOME` at `dir` and no global configuration.
 /// Nothing of the person's (a `GIT_DIR`, `GIT_INDEX_FILE`, their configuration,
 /// attributes or ignore rules) can change a fixture.
@@ -485,8 +485,10 @@ fn source_path(file: usize) -> String {
     format!("src/{module}/part_{:02}.rs", file % FILES_PER_MODULE)
 }
 
-/// Version `version` of a source file: 40 lines, of which the three in a
-/// window chosen by the version differ from the original.
+/// Version `version` of a source file: 41 lines, a comment with its path and then 40
+/// constants, of which those in a window of three chosen by the version differ from the
+/// original (version 0 is the original; a window that starts at constant 38 or 39 holds
+/// only two or one).
 fn source_text(file: usize, version: u64) -> String {
     let changed = (version * 3 % 40) as usize;
     let mut text = format!("// {}\n", source_path(file));

@@ -1,3 +1,9 @@
+/**
+ * Pins theme.css's colours and sizes, among them: the contrast each colour reaches on the
+ * colours it sits on, in both themes (4.5:1 for text, 3:1 for the outlines of inputs,
+ * panes and controls); the root's 16 px and the type scale's 13 px for the UI; and the
+ * selection as a neutral tint.
+ */
 import { expect, test } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";

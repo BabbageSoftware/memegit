@@ -548,7 +548,7 @@ pub(super) fn random_bytes(buf: &mut [u8]) -> io::Result<()> {
 mod tests {
     use std::io;
 
-    /// B132, review: the terminal reader's wait has no timer: it returns for output or
+    /// The terminal reader's wait has no timer: it returns for output or
     /// for a wake, never on its own.
     #[test]
     fn read_or_woken_waits_without_a_timer_until_output_or_a_wake() {

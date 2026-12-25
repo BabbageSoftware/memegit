@@ -965,7 +965,7 @@ mod tests {
         std::fs::remove_file(dir.join(".git/objects").join(&id[..2]).join(&id[2..])).unwrap();
     }
 
-    /// OD-2: a missing first parent that is not a shallow boundary is damage, in the
+    /// A missing first parent that is not a shallow boundary is damage, in the
     /// file diff as in the file list, with the same sentence.
     #[test]
     fn a_missing_parent_is_refused_by_the_file_list_and_the_file_diff() {
@@ -1042,7 +1042,7 @@ mod tests {
         renames::FINDS.with(std::cell::Cell::get)
     }
 
-    /// CORE-4: the file list's rename search serves the clicks on the commit's added
+    /// The file list's rename search serves the clicks on the commit's added
     /// files that follow it: one search, not one per click.
     #[test]
     fn details_then_three_added_files_search_renames_once() {
@@ -1066,7 +1066,7 @@ mod tests {
         assert_eq!(finds() - start, 1);
     }
 
-    /// CORE-4: a commit read as a root (a shallow boundary) and then given its parent is
+    /// A commit read as a root (a shallow boundary) and then given its parent is
     /// not answered from what was found without the parent.
     #[test]
     fn a_boundary_commit_given_its_parent_is_searched_again() {
@@ -1091,7 +1091,7 @@ mod tests {
         assert_eq!(moved.old_path.as_deref(), Some("a.txt"));
     }
 
-    /// CORE-4: the renames are kept for the trees they were found between, so a parent
+    /// The renames are kept for the trees they were found between, so a parent
     /// replaced (`git replace`) after the file list was read gets its own answer.
     #[test]
     fn a_replaced_parent_is_searched_again() {
@@ -1133,7 +1133,7 @@ mod tests {
         assert_eq!(moved.old_path.as_deref(), Some("b.txt"));
     }
 
-    /// CORE-4: a commit whose renames are larger than the cache keeps is answered right,
+    /// A commit whose renames are larger than the cache keeps is answered right,
     /// and not kept.
     #[test]
     fn renames_above_the_bound_are_answered_but_not_kept() {

@@ -390,7 +390,7 @@ fn details_detects_a_rename() {
     );
 }
 
-/// B140: as Git does, symbolic links are matched as renames only when exact, and a file
+/// As Git does, symbolic links are matched as renames only when exact, and a file
 /// renamed from CRLF to LF line endings is a rename.
 #[test]
 fn details_matches_links_exactly_and_ignores_crlf_in_similarity() {
@@ -429,7 +429,7 @@ fn details_matches_links_exactly_and_ignores_crlf_in_similarity() {
     );
 }
 
-/// B141: a commit whose first parent is missing in a repository that is not shallow is
+/// A commit whose first parent is missing in a repository that is not shallow is
 /// corrupt: refused, not shown as if every file were added.
 #[test]
 fn details_refuses_a_missing_parent_outside_a_shallow_clone() {
@@ -822,7 +822,7 @@ fn a_branch_whose_upstream_is_a_local_branch_counts_as_configured() {
             .upstream_configured
     };
     assert!(configured("feat"), "an upstream of `remote = .` counts");
-    // Changed on purpose (active remote, fix round 1): "has no upstream configured"
+    // Changed on purpose (active remote): "has no upstream configured"
     // means neither `branch.<b>.remote` nor `.merge` is set, the one definition the push
     // decides `--set-upstream` from; a push to `x` must not rewrite its `remote`.
     assert!(

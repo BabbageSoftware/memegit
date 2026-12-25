@@ -637,7 +637,7 @@ fn a_repository_without_a_filter_driver_is_read_in_process() {
     );
 }
 
-/// B10: a failed `git status` shows Git's output only redacted: no URL credentials and no
+/// A failed `git status` shows Git's output only redacted: no URL credentials and no
 /// registered secret, on both the plain and the runner's route.
 #[test]
 fn a_failed_git_status_shows_git_s_output_without_a_password_or_token() {
@@ -671,7 +671,7 @@ fn a_failed_git_status_shows_git_s_output_without_a_password_or_token() {
     }
 }
 
-/// B35: a `git status` that does not finish in time is ended with everything it started:
+/// A `git status` that does not finish in time is ended with everything it started:
 /// a hung filter driver does not survive it.
 #[test]
 fn a_hung_filter_driver_is_ended_with_git_status() {

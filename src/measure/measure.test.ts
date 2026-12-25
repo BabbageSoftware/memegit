@@ -1,3 +1,9 @@
+/**
+ * Tests of the interface's half of measurement mode (`measure.ts`): how a scroll run's
+ * intervals become frames, missed slots and the 95th percentile; FirstFrame sent once,
+ * after a presented frame; the scroll, diff and stage scripts; and one measurement config
+ * read per session. The bindings are mocked: no core runs.
+ */
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 const commands = vi.hoisted(() => ({

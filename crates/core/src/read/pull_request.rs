@@ -756,13 +756,13 @@ mod tests {
         perms.set_readonly(false);
         std::fs::set_permissions(&object, perms).unwrap();
         std::fs::write(&object, b"not an object").unwrap();
-        // Only the standing line says so (M5): the dialog still opens and can create.
+        // Only the standing line says so: the dialog still opens and can create.
         let p = prepare(&dir);
         assert_eq!(p.standing, Standing::NotCompared);
         assert_eq!(p.branch, "main");
     }
 
-    /// M5: a shallow clone whose remote branch was rewritten below the shallow boundary.
+    /// A shallow clone whose remote branch was rewritten below the shallow boundary.
     /// The walk stops at the boundary (it does not fail): the dialog opens, and says the
     /// two have diverged.
     #[test]
@@ -1106,7 +1106,7 @@ mod tests {
 
     /// The GitHub repository pull requests belong to is read on one handle: by
     /// [`pull_home`] and by [`home_repo`](crate::github::repos_write::home_repo) alike, with
-    /// an upstream on another remote and with none (B271).
+    /// an upstream on another remote and with none.
     #[test]
     fn the_home_repository_is_read_on_one_handle() {
         let (_root, dir, bare) = fixture();

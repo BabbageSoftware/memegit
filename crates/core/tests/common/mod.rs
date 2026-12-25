@@ -115,7 +115,7 @@ impl TestRepo {
     }
 
     /// Sets `user.name`, `user.email` and `commit.gpgsign` in the repository's own
-    /// configuration with one write in place of three `git config` processes (X-1),
+    /// configuration with one write in place of three `git config` processes,
     /// leaving the file byte for byte as they would: `git init` and `git clone` leave
     /// neither section, so both are appended, in the order Git would add them.
     fn add_identity(&self) {

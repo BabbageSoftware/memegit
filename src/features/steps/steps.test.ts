@@ -197,7 +197,7 @@ test("state words for every state", () => {
   );
   expect(cannotText("NothingToUndo")).toBe("nothing to undo");
   expect(cannotText("UndoOfUndo")).toBe("an undo cannot be undone");
-  // The secret may be in the address or in any other setting of the remote (B154): neutral words, as the core's.
+  // The secret may be in the address or in any other setting of the remote: neutral words, as the core's.
   expect(cannotText("AddressHeldPassword")).toBe("a setting of the remote held a password, so memegit did not keep it");
   expect(cannotText("NameOutsideRule")).toBe("the remote's name is outside memegit's name rule, so memegit kept nothing to undo it by");
   expect(cannotText("SettingNotText")).toBe("a setting of the remote is not text, so memegit could not keep it as it is");

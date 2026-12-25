@@ -435,7 +435,7 @@ fn a_fetch_that_brings_nothing_in_a_linked_worktree_is_no_references_change_anyw
     }
 }
 
-/// B89: a change to a tracked file inside an ignored folder refreshes the status, as
+/// A change to a tracked file inside an ignored folder refreshes the status, as
 /// `git status` shows it; untracked files there still wake nothing.
 #[test]
 fn a_tracked_file_in_an_ignored_folder_wakes_the_status() {
@@ -455,7 +455,7 @@ fn a_tracked_file_in_an_ignored_folder_wakes_the_status() {
     assert!(calls.wait_for(ChangeScope::Worktree), "{:?}", calls.all());
 }
 
-/// B90: in a linked worktree, a change to the common directory's `info/exclude` is a
+/// In a linked worktree, a change to the common directory's `info/exclude` is a
 /// working tree change and resets the remembered ignore answers.
 #[test]
 fn a_linked_worktree_sees_the_common_info_exclude_change() {

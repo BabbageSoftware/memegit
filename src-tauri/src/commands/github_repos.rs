@@ -1673,7 +1673,7 @@ mod tests {
         assert!(server.seen().is_empty());
     }
 
-    /// B20: a fork is public. Cancel pressed right after Fork started, before the request
+    /// A fork is public, so Cancel pressed right after Fork started, before the request
     /// went, asks GitHub for nothing.
     #[test]
     fn a_fork_cancelled_before_its_request_asks_nothing() {

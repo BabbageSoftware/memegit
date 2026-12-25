@@ -366,7 +366,7 @@ fn exit_in_the_shell_calls_on_exit() {
     );
 }
 
-/// B132: after a shell exits by itself, a job it left printing to the terminal keeps
+/// After a shell exits by itself, a job it left printing to the terminal keeps
 /// running while the tab stays open: its output is still drained past
 /// `DISCARD_LIMIT`, so it never stalls on a full terminal.
 #[test]

@@ -1,3 +1,9 @@
+//! The writer's history methods on real repositories: merge (fast-forward or not), rebase,
+//! cherry-pick (one commit or a run), revert and reset. Among what they pin: conflicts,
+//! hooks that stop an operation, the refusals (an unknown name, an id that is not a full
+//! commit id, an operation already in progress), and a write queue still usable after a
+//! method fails.
+
 use crate::common::TestRepo;
 use memegit_core::read::status::OpKind;
 use memegit_core::write::{FastForward, OpOutcome, ResetMode};
@@ -733,7 +739,7 @@ async fn a_commit_already_on_the_branch_stops_the_run_and_skip_goes_on() {
     assert_eq!(status.in_progress, None);
 }
 
-/// B268: a run's commits are checked through one repository handle, not one per commit;
+/// A run's commits are checked through one repository handle, not one per commit;
 /// an unstage takes HEAD from its step's record, read moments before in the same turn.
 #[tokio::test(flavor = "current_thread")]
 async fn a_run_opens_one_handle_for_its_checks_and_an_unstage_none() {

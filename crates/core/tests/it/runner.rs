@@ -1,3 +1,8 @@
+//! The Git runner and the write queue. Among them: the environment each Git process gets
+//! (what is removed, what is kept), redaction of output and of the log, large input and
+//! output, a cancel that ends a command with the processes it started, one write at a time
+//! per repository, the login shell's environment, and prompts refused or asked.
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -496,7 +501,7 @@ async fn cancel_kills_the_child_and_its_children_within_one_second() {
     assert!(last.command.contains("status"));
 }
 
-/// B34: a cancel during the drain after Git exited still ends what a hook left running in
+/// A cancel during the drain after Git exited still ends what a hook left running in
 /// the background: Git's exit is seen without reaping it, so its group can be signalled.
 #[tokio::test]
 async fn a_cancel_during_the_drain_after_git_exits_ends_the_hook_s_background_process() {

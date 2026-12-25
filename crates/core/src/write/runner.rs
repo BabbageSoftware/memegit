@@ -1801,7 +1801,7 @@ mod tests {
         args.iter().map(|s| s.to_string()).collect()
     }
 
-    /// B149: only Git's own `fatal:` line, on Git's own exit 128, says the server refused
+    /// Only Git's own `fatal:` line, on Git's own exit 128, says the server refused
     /// the credential; a push that exits 1, or a hook or the server printing the words,
     /// does not.
     #[test]
@@ -1921,7 +1921,7 @@ mod tests {
         assert!(!env.contains_key(ASKPASS_SOCK) && !env.contains_key(ASKPASS_TOKEN));
     }
 
-    /// CORE-14: the child's environment with variables removed is exactly what it was when
+    /// The child's environment with variables removed is exactly what it was when
     /// the source was first copied without them and then copied again: the removed ones
     /// (an exact name and a prefix) are gone, a removed `LC_ALL` sets no `LANG`, and a
     /// removed `GIT_CONFIG_COUNT` does not number the settings (as a sign-in run removes it).
@@ -2387,7 +2387,7 @@ mod tests {
 
     #[test]
     fn a_line_longer_than_64_kib_is_not_delivered() {
-        // B11: a piece of a long line could end inside a secret, and redaction would then
+        // A piece of a long line could end inside a secret, and redaction would then
         // miss what is left of it; so a line that outgrows the limit is not delivered.
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = seen.clone();
@@ -2447,7 +2447,7 @@ mod tests {
 
     #[test]
     fn kept_stderr_is_cut_only_at_line_ends_so_a_secret_across_a_cut_is_redacted() {
-        // B11: a URL with credentials, and a registered secret, each straddling one of the
+        // A URL with credentials, and a registered secret, each straddling one of the
         // two cuts. The partial lines at the cuts go, so redaction sees no half secret.
         let url = b"https://me:hunter2@example.com/r";
         let mut big = CappedBytes::new();

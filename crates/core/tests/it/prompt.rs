@@ -504,7 +504,7 @@ fn after_a_timeout_the_same_operation_raises_no_new_prompt() {
     h.assert_quiet();
 }
 
-/// B29: cancelling a prompt withdraws the prompts its operation has queued, so the person
+/// Cancelling a prompt withdraws the prompts its operation has queued, so the person
 /// is not asked again by the operation they just cancelled; another operation's prompt is
 /// shown next.
 #[test]
@@ -541,7 +541,7 @@ fn cancelling_a_prompt_withdraws_the_queued_prompts_of_the_same_operation() {
     assert!(!other.refused());
 }
 
-/// B30: a queued prompt's time to be answered starts when it is shown, not when it
+/// A queued prompt's time to be answered starts when it is shown, not when it
 /// arrived.
 #[test]
 fn a_queued_prompt_s_time_starts_when_it_is_shown() {

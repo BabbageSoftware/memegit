@@ -1160,7 +1160,7 @@ fn every_public_write_method_is_listed() {
     );
 }
 
-/// B187: Continue at a stop where a hook refused the typed message first commits that
+/// Continue at a stop where a hook refused the typed message first commits that
 /// message again; that amend has a template of its own, so a preview can list it.
 #[tokio::test(flavor = "current_thread")]
 async fn the_amend_continue_runs_first_at_a_refused_stop_has_its_template() {

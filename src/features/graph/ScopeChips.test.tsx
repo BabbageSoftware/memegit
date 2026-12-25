@@ -110,7 +110,7 @@ test("without user.email Mine is unavailable, says why, and only a click on it a
   expect(document.getElementById(mine.getAttribute("aria-describedby")!)!.className).toContain("sr-only");
   expect(description(chip("All"))).toBe("");
   expect(chip("All").getAttribute("aria-disabled")).not.toBe("true");
-  // B73: choosing Mine asks the core, which reads user.email again; it builds Mine only
+  // Choosing Mine asks the core, which reads user.email again; it builds Mine only
   // with one.
   fireEvent.click(mine);
   expect(onChoose).toHaveBeenCalledTimes(1);
