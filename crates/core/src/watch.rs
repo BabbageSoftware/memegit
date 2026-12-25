@@ -115,16 +115,78 @@ pub fn watch_with_gone(
             .watch(root, notify::RecursiveMode::Recursive)
             .map_err(|e| watch_error(root, e))?;
     }
-    let repo = repo.clone();
-    let thread = std::thread::Builder::new()
-        .name("memegit-watch".into())
-        .spawn(move || report(&repo, common.as_deref(), &rx, on_change, on_gone))
-        .map_err(|e| watch_error(Path::new(""), e))?;
+    let thread = spawn_report(repo, common, rx, on_change, on_gone)?;
     Ok(Watcher {
         events: Some(events),
         stop: tx,
         thread: Some(thread),
     })
+}
+
+/// Starts the thread that turns `rx`'s messages into callbacks for `repo`.
+fn spawn_report(
+    repo: &Repo,
+    common: Option<PathBuf>,
+    rx: mpsc::Receiver<Message>,
+    on_change: impl Fn(Vec<ChangeScope>) + Send + 'static,
+    on_gone: impl FnOnce() + Send + 'static,
+) -> Result<JoinHandle<()>> {
+    let repo = repo.clone();
+    std::thread::Builder::new()
+        .name("memegit-watch".into())
+        .spawn(move || report(&repo, common.as_deref(), &rx, on_change, on_gone))
+        .map_err(|e| watch_error(Path::new(""), e))
+}
+
+/// Tests and benches: the watcher's reporting thread on `repo` with no file system
+/// stream; [`Feed::send`] hands it events as the stream would. `on_change` is called as
+/// [`watch`] calls it, on the reporting thread (where [`excluded_calls`] counts).
+#[cfg(any(test, feature = "test-support"))]
+pub fn feed(repo: &Repo, on_change: impl Fn(Vec<ChangeScope>) + Send + 'static) -> Result<Feed> {
+    let (tx, rx) = mpsc::channel();
+    let thread = spawn_report(repo, common_dir(repo)?, rx, on_change, || {})?;
+    Ok(Feed {
+        tx,
+        thread: Some(thread),
+    })
+}
+
+/// Tests and benches: see [`feed`]. Dropping it stops the thread.
+#[cfg(any(test, feature = "test-support"))]
+pub struct Feed {
+    tx: mpsc::Sender<Message>,
+    thread: Option<JoinHandle<()>>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Feed {
+    /// One event naming `paths`; `rescan` when the system lost track.
+    pub fn send(&self, paths: Vec<PathBuf>, rescan: bool) {
+        let _ = self.tx.send(Message::Changed { paths, rescan });
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for Feed {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Message::Stop);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// How many ignore matches ([`Ignores::excluded`]) this thread made.
+    static EXCLUDED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests and benches: how many ignore matches the calling reporting thread has made;
+/// call it from `on_change`.
+#[cfg(any(test, feature = "test-support"))]
+pub fn excluded_calls() -> u64 {
+    EXCLUDED.with(std::cell::Cell::get)
 }
 
 impl Drop for Watcher {
@@ -155,6 +217,9 @@ fn report(
     let mut tracked = Tracked::new(gix.as_ref());
     let mut nested = nested_worktrees(gix.as_ref(), repo);
     let mut pending: Vec<ChangeScope> = Vec::new();
+    // `pending` holds `Worktree`: the burst's callback no longer depends on whether
+    // another working-tree path is ignored, so that is not looked up (CORE-1).
+    let mut worktree_pending = false;
     // When the current burst started and when its last event arrived.
     let mut burst: Option<(Instant, Instant)> = None;
     loop {
@@ -169,6 +234,7 @@ fn report(
             Ok(Message::Changed { paths, rescan }) => {
                 if rescan {
                     pending.extend([ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs]);
+                    worktree_pending = true;
                 }
                 for path in &paths {
                     let scope = classify(repo.git_dir(), repo.workdir(), path)
@@ -179,6 +245,16 @@ fn report(
                     }
                     if scope == Some(ChangeScope::Index) {
                         tracked.forget();
+                    }
+                    let ignore_file = path.file_name().is_some_and(|n| n == ".gitignore")
+                        || path.ends_with("info/exclude");
+                    if worktree_pending && scope == Some(ChangeScope::Worktree) {
+                        // Not looked up, so any ignore file is forgotten: too much at
+                        // worst, never too little.
+                        if ignore_file {
+                            ignores.forget();
+                        }
+                        continue;
                     }
                     let scope = match scope {
                         Some(ChangeScope::Worktree)
@@ -192,12 +268,10 @@ fn report(
                     };
                     // An ignore file that matters changed (one inside an ignored folder,
                     // such as a package's, does not).
-                    if scope.is_some()
-                        && (path.file_name().is_some_and(|n| n == ".gitignore")
-                            || path.ends_with("info/exclude"))
-                    {
+                    if scope.is_some() && ignore_file {
                         ignores.forget();
                     }
+                    worktree_pending |= scope == Some(ChangeScope::Worktree);
                     pending.extend(scope);
                 }
                 // Any event, even an ignored one, may mean the folder went away: look soon.
@@ -213,6 +287,7 @@ fn report(
                 if !pending.is_empty() {
                     pending.sort();
                     pending.dedup();
+                    worktree_pending = false;
                     on_change(std::mem::take(&mut pending));
                 }
             }
@@ -389,6 +464,8 @@ impl<'repo> Ignores<'repo> {
     }
 
     fn excluded(&mut self, rel: &Path, is_dir: bool) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        EXCLUDED.with(|n| n.set(n.get() + 1));
         if let (None, Some(gix)) = (&self.stack, self.gix) {
             // Ignore rules only: no index is needed to tell whether a path is ignored.
             let empty = gix::index::State::new(gix.object_hash());
@@ -456,5 +533,40 @@ fn watch_error(path: &Path, e: impl std::fmt::Display) -> CoreError {
         message: format!("Could not watch {} for changes.", path.display()),
         detail: Some(e.to_string()),
         log_entry: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CORE-1: once a burst holds a working-tree change, the rest of its working-tree
+    /// paths are not matched against the ignore rules; the callback is the same.
+    #[test]
+    fn a_burst_matches_one_worktree_path_against_the_ignore_rules() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        let ok = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("HOME", &dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        std::fs::write(dir.join(".gitignore"), "*.log\n").unwrap();
+        let repo = Repo::open(&dir).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let feed = feed(&repo, move |scopes| {
+            let _ = tx.send((scopes, excluded_calls()));
+        })
+        .unwrap();
+        let paths = (0..1_000).map(|i| dir.join(format!("f{i}.txt"))).collect();
+        feed.send(paths, false);
+        let (scopes, matches) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(scopes, [ChangeScope::Worktree]);
+        assert_eq!(matches, 1);
     }
 }
