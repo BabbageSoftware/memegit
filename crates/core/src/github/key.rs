@@ -106,17 +106,27 @@ pub fn generate(dir: &Path) -> Result<String> {
 }
 
 /// Puts the pending pair in place as the key: the public half first, so the private key
-/// (what makes a key exist) arrives last. Called once GitHub has accepted the key: a
-/// failure says it is listed there.
+/// (what makes a key exist) arrives last. Each file takes its name only when nothing is
+/// there (a link made, then the pending name removed): a file put at the key's name
+/// meanwhile, by another memegit for one, is never replaced nor deleted. Called once
+/// GitHub has accepted the key: a failure says it is listed there, and leaves nothing of
+/// this pair.
 pub fn commit(dir: &Path) -> Result<()> {
-    let placed = std::fs::rename(pending_public_path(dir), public_path(dir))
-        .and_then(|()| std::fs::rename(pending_private_path(dir), private_path(dir)));
-    placed.map_err(|e| {
-        let _ = remove(dir);
+    let failed = |e| {
+        let _ = discard(dir);
         io(
             format!("Could not put memegit's new SSH key in place. {STILL_LISTED}"),
             e,
         )
+    };
+    let place = |from: PathBuf, to: PathBuf| {
+        std::fs::hard_link(&from, &to).and_then(|()| remove_file(&from))
+    };
+    place(pending_public_path(dir), public_path(dir)).map_err(failed)?;
+    place(pending_private_path(dir), private_path(dir)).map_err(|e| {
+        // The public half this commit put in place.
+        let _ = remove_file(&public_path(dir));
+        failed(e)
     })
 }
 
@@ -331,6 +341,27 @@ mod tests {
         let key = line.split_whitespace().nth(1).unwrap();
         assert!(!shown.contains(key), "{shown}");
         assert!(!shown.contains("PRIVATE KEY"), "{shown}");
+    }
+
+    #[test]
+    fn a_commit_never_replaces_nor_deletes_a_key_put_in_place_meanwhile() {
+        let (_tmp, dir) = key_dir();
+        generate(&dir).unwrap();
+        // Another memegit committed its own key in between.
+        std::fs::write(private_path(&dir), "theirs").unwrap();
+        let err = commit(&dir).unwrap_err();
+        assert!(err.message.ends_with(STILL_LISTED), "{}", err.message);
+        assert_eq!(std::fs::read_to_string(private_path(&dir)).unwrap(), "theirs");
+        assert!(!public_path(&dir).exists(), "this pair's public half is not left");
+        assert!(!pending_private_path(&dir).exists());
+
+        // The public half's name taken: not replaced either.
+        let (_tmp, dir) = key_dir();
+        generate(&dir).unwrap();
+        std::fs::write(public_path(&dir), "theirs").unwrap();
+        commit(&dir).unwrap_err();
+        assert_eq!(std::fs::read_to_string(public_path(&dir)).unwrap(), "theirs");
+        assert!(!exists(&dir));
     }
 
     #[test]
