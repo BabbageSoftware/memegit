@@ -431,8 +431,9 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     setDialog((d) => (d?.kind === "RenameBranch" && !r.locals.some((b) => b.name === d.name) ? null : d));
     // A worktree to remove that is no longer listed (removed elsewhere): its dialog goes.
     setDialog((d) => (d?.kind === "RemoveWorktree" && !r.worktrees.some((w) => w.path === d.path) ? null : d));
-    // A remote to rename, readdress or remove that is no longer listed (renamed or removed elsewhere): its dialog goes.
+    // A remote to rename, readdress, remove or fork that is no longer listed (renamed or removed elsewhere): its dialog goes.
     setDialog((d) => ((d?.kind === "RenameRemote" || d?.kind === "RemoteAddress" || d?.kind === "RemoveRemote") && !r.remote_names.includes(d.name) ? null : d));
+    setDialog((d) => (d?.kind === "ForkGithub" && !r.remote_names.includes(d.remote) ? null : d));
     // A push or an upstream whose branch is gone: its dialog goes. A remote branch to delete
     // that is gone or has moved since it was asked about: its dialog goes.
     const unbornHead = "Unborn" in r.head && r.head.Unborn !== undefined ? r.head.Unborn : null;

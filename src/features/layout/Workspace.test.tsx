@@ -602,6 +602,20 @@ test("a remote's three dialogs open from its menu, and go when a references read
   }
 });
 
+test("the Fork dialog goes, as the other remote dialogs do, when a references read no longer lists its remote", async () => {
+  const listed = (names: string[]) => ({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: names, active_remote: "origin", worktrees: [] });
+  commands.refsList.mockResolvedValue(listed(["fork", "origin"]));
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByRole("button", { name: "Actions for remote fork" });
+  act(() => workspaceContext()!.bench.openDialog({ kind: "ForkGithub", remote: "fork" }));
+  expect(await screen.findByRole("dialog", { name: "Fork on GitHub" })).toBeTruthy();
+  // Renamed or removed elsewhere: the dialog is about a remote that is gone.
+  commands.refsList.mockResolvedValue(listed(["origin"]));
+  await emit("changed", { id: 5, scopes: ["Refs"] });
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(screen.queryByRole("dialog", { name: "Fork on GitHub" })).toBeNull();
+});
+
 test("Change address… withdrawn while the repository picker is open over it: both go, and the listing stops", async () => {
   const listed = (names: string[]) => ({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: names, active_remote: "origin", worktrees: [] });
   commands.refsList.mockResolvedValue(listed(["fork", "origin"]));
