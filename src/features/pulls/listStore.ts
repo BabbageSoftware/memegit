@@ -1,6 +1,6 @@
 /**
  * The open pull requests of each repository, for the `PULL REQUESTS` section of the left
- * panel (design Part 4). The core asks GitHub (`prList`, off the main thread, one request);
+ * panel. The core asks GitHub (`prList`, off the main thread, one request);
  * this store only says when to ask, and keeps the last answer in memory for the app's run.
  *
  * What is shown for a repository (`ListShown`): nothing known yet; `hidden` (the core
@@ -43,15 +43,24 @@ import { remoteOps, subscribeOps } from "../remotes/ops";
 import { accountSignedOut } from "../github/account";
 import { subscribeAccountChanged, subscribeDropped } from "./store";
 
+/**
+ * What the section shows for a repository: `unknown` (nothing known yet), `hidden` (not
+ * on GitHub: no section), `connect` (no able account: the one line) or `listed` (the
+ * core's list).
+ */
 export type ListShown = { kind: "unknown" } | { kind: "hidden" } | { kind: "connect" } | { kind: "listed"; list: PullList };
 
 /** What the section reads for a repository. */
 export type HeldList = { readonly filter: PrFilter; readonly shown: ListShown };
 
+/** Nothing known yet. */
 const UNKNOWN: ListShown = { kind: "unknown" };
+/** A repository not seen yet: the default filter, nothing known. */
 const NONE: HeldList = { filter: "Mine", shown: UNKNOWN };
 
+/** One repository's state in this store. */
 type Entry = {
+  /** The filter and what is shown. */
   held: HeldList;
   /** Whether the section was shown: only then is anything asked. */
   started: boolean;
@@ -61,19 +70,24 @@ type Entry = {
   home: string | null | undefined;
 };
 
+/** Each repository the section started, chose a filter for or told a home, until its tab closes. */
 const entries = new Map<RepoId, Entry>();
+/** The renders following each repository's list (`useHeldList`). */
 const listeners = new Map<RepoId, Set<() => void>>();
 
+/** `repoId`'s entry, made on first use. */
 function entry(repoId: RepoId): Entry {
   let e = entries.get(repoId);
   if (!e) entries.set(repoId, (e = { held: NONE, started: false, latest: 0, home: undefined }));
   return e;
 }
 
+/** Tells the listeners of `repoId` that what is held changed. */
 function tell(repoId: RepoId) {
   for (const l of [...(listeners.get(repoId) ?? [])]) l();
 }
 
+/** Holds `held` for the repository and tells its listeners. */
 function set(repoId: RepoId, e: Entry, held: HeldList) {
   e.held = held;
   tell(repoId);
@@ -154,6 +168,7 @@ export function heldList(repoId: RepoId): HeldList {
   return entries.get(repoId)?.held ?? NONE;
 }
 
+/** Follows `repoId`'s list; the set is removed with its last listener. */
 function subscribe(repoId: RepoId, cb: () => void): () => void {
   let s = listeners.get(repoId);
   if (!s) listeners.set(repoId, (s = new Set()));
@@ -174,8 +189,10 @@ export function useHeldList(repoId: RepoId): HeldList {
 
 /** The fetches, pulls and pushes running, by operation id. */
 const running = new Map<string, RepoId>();
+/** The unsubscribers of the operations, fetch status, account and drops; null until the section is first shown. */
 let stops: (() => void)[] | null = null;
 
+/** Notes the fetches, pulls and pushes that run, and asks again (quietly) for each repository one of them ended in. */
 function opsChanged() {
   const now = new Set<string>();
   for (const o of remoteOps()) {
@@ -190,6 +207,7 @@ function opsChanged() {
   }
 }
 
+/** Starts listening, once, when a section is first shown. */
 function listen() {
   if (stops) return;
   opsChanged();

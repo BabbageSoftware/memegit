@@ -1,11 +1,11 @@
 /**
- * The `PULL REQUESTS` section of the left panel (design Part 4): its words, the pieces
+ * The `PULL REQUESTS` section of the left panel: its words, the pieces
  * of its lines, its heading's `Mine` / `All` chooser, its menus and what they run. The
  * lines themselves are lines of the panel's one list (`RefsPanel`'s `lines` and `layout`),
  * drawn there with the panel's own line; what is held comes from `listStore.ts`.
  *
  * Shown under REMOTE when the remote pull requests belong to (the current branch's
- * upstream's remote, else the active remote: Part 1) has a GitHub address, unless the core
+ * upstream's remote, else the active remote) has a GitHub address, unless the core
  * says otherwise. Not connected: the one line `Connect to GitHub to see pull requests`,
  * which opens the Connect dialog. A line: the state mark with its spoken name, `#N`, the
  * title (through `oneLine`, cut with an ellipsis), the author's login and `draft`; its
@@ -31,16 +31,26 @@ import { chooseFilter, heldList, refreshList, type ListShown } from "./listStore
 // Loaded when first opened, as the other dialogs the panel opens: not part of the first paint.
 const MergePullDialog = lazy(() => import("./MergePullDialog"));
 
-// Exact words (design, "Exact words" and Part 4).
+// Exact words.
+/** The section's one line with no able account: opens the Connect dialog. */
 export const CONNECT_LINE = "Connect to GitHub to see pull requests";
+/** The last line when GitHub has more than listed: opens the list on GitHub. */
 export const MORE_LINE = "More on GitHub…";
+/** The filter showing the account's own pull requests (the default). */
 export const MINE = "Mine";
+/** The filter showing every open pull request. */
 export const ALL = "All";
+/** A line's menu entry: checks the pull request out, as a write. */
 export const CHECK_OUT = "Check out";
+/** A line's menu entry: opens it in the browser. */
 export const OPEN_ON_GITHUB = "Open on GitHub";
+/** A line's menu entry: opens the merge dialog. */
 export const MERGE_ENTRY = "Merge…";
+/** A line's menu entry: copies `#N`, the app's own text. */
 export const COPY_NUMBER = "Copy number";
+/** The heading's menu entry: asks for the list again, reporting a failure. */
 export const REFRESH = "Refresh";
+/** The chip at the end of a draft's line. */
 export const DRAFT_CHIP = "draft";
 
 /** `#128` */
@@ -61,6 +71,7 @@ export function pullKept(item: PullItem, text: string): boolean {
 // Where the section lives: kept beside the panel, so it can decide without this file loaded.
 export { pullsHome } from "../refs/pullsHome";
 
+/** Each state's icon, spoken name and colour token. */
 const MARKS: Record<PullState, { Icon: (p: { className?: string }) => ReactNode; spoken: string; colour: string }> = {
   Ready: { Icon: PullReadyIcon, spoken: "ready", colour: "text-ok" },
   Waiting: { Icon: PullWaitingIcon, spoken: "waiting", colour: "text-warn" },
@@ -80,6 +91,7 @@ export function StateMark({ state }: { state: PullState }) {
 
 /** What the section's menus and dialog act with: the panel's owner's. */
 export type PullsHost = {
+  /** The repository's workbench: its id and its write gate. */
   bench: Workbench;
   /** The repository's name, as its tab shows it: names the fetch after a merge. */
   name: string;
@@ -87,9 +99,13 @@ export type PullsHost = {
 
 /** A menu or the merge dialog of the section, open. */
 export type PullsOverlay =
+  /** A line's menu, at the pointer, for `item`; `methods` are what the merge dialog will offer. */
   | { kind: "Line"; item: PullItem; methods: MergeMethod[]; x: number; y: number }
+  /** The heading's menu (`Refresh`). */
   | { kind: "Heading"; x: number; y: number }
+  /** The `Mine` / `All` menu. */
   | { kind: "Filter"; x: number; y: number }
+  /** The merge dialog for `item`. */
   | { kind: "Merge"; item: PullItem; methods: MergeMethod[] };
 
 /** Checks pull request `n` out (the core decides how), as the repository's one write. */

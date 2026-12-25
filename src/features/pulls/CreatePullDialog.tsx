@@ -1,5 +1,5 @@
 /**
- * The Create pull request dialog (design Part 2): From (the current branch, as text, with
+ * The Create pull request dialog: From (the current branch, as text, with
  * `as NAME on REMOTE` when it is pushed to a branch of another name), Into, Title,
  * Description, Reviewers, Assignees, Labels and Draft; the line above the buttons says
  * what pressing the button will do. Mounted while open only, and loaded only when first
@@ -55,10 +55,12 @@ import { refreshList, startList, useHeldList } from "./listStore";
 import { tellAccount } from "../github/account";
 import { pullsKey, refreshPulls } from "./store";
 
+/** The label of the fork's choice between itself and the repository it was forked from. */
 export const INTO_REPOSITORY = "Into repository";
 
 /** The most characters of a title and of a description. */
 export const MAX_TITLE = 256;
+/** The most characters of a description. */
 export const MAX_BODY = 65_536;
 
 /** `s` cut to at most `most` characters (code points, as the core counts), never inside a pair. */
@@ -71,21 +73,31 @@ export function cutTo(s: string, most: number): string {
 }
 /** The most reviewers, assignees and labels chosen. */
 export const MOST_REVIEWERS = 15;
+/** The most assignees chosen. */
 export const MOST_ASSIGNEES = 10;
+/** The most labels chosen. */
 export const MOST_LABELS = 20;
 
+/** What the dialog is opened with, from the entry chosen. */
 type Props = {
+  /** The repository's workbench: its id, its references (for the chip's key) and the write gate. */
   bench: Workbench;
+  /** What the core read when the entry was chosen (`prEntry`): branch, remote, Into's list and preset, the title, how the branch stands against its remote. */
   prepare: PrPrepare;
   /** The branch the entry named, preset in Into when the remote has it. */
   target: string | null;
+  /** Closes the dialog: after a create, or Cancel while idle. */
   onClose: () => void;
 };
 
+/** A person's name is shown as it is (the picker passes it through `oneLine`). */
 const self = (s: string) => s;
+/** A label is chosen and shown by its name. */
 const labelName = (l: Label) => l.name;
+/** A label's colour as GitHub gave it; the picker draws it only when it is six hex digits. */
 const labelColour = (l: Label) => l.colour ?? null;
 
+/** A kept list as the picker's state; none kept is `loading`. */
 const shown = <T,>(list: KeptList<T> | undefined): PickState<T> => (list ? { kind: "ready", entries: list.entries, capped: list.capped } : { kind: "loading" });
 
 /**
@@ -119,6 +131,10 @@ function useList<T>(repoId: RepoId, kind: ListKind, load: () => Promise<KeptList
   return state;
 }
 
+/**
+ * The dialog itself, for the repository of `bench`; see the header for what it shows and
+ * when it sends. Title and description never leave its state except in `prCreate`.
+ */
 export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
   const { repoId } = bench;
   const titleId = useId();

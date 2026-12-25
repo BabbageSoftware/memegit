@@ -1,6 +1,6 @@
 /**
  * The open pull requests of the current branch, as number chips straight after the
- * branch's name in the top bar (design Part 5): `#12`, `#15 draft`, lowest number first,
+ * branch's name in the top bar: `#12`, `#15 draft`, lowest number first,
  * at most three, then `+N`, which does nothing. A chip opens its pull request in the
  * browser on a click, Enter or Space (the core builds the address and refuses a number it
  * does not hold); a refusal is reported as any failed action.
@@ -23,9 +23,12 @@ export const MAX_CHIPS = 3;
 
 // The ring of the active remote's mark, in existing tokens; the default cursor (the app's rule).
 const ring = "flex items-center gap-1 rounded-sm px-1 text-[11px] leading-4 font-semibold ring-1 ring-inset";
+/** A chip: the accent ring, a hover and a visible focus. */
 const chipClass = `${ring} text-accent ring-accent hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent`;
+/** `+N`: the muted ring; it is not a button. */
 const moreClass = `${ring} text-fg-muted ring-border`;
 
+/** Opens pull request `n` in the browser; the core builds the address and refuses a number it does not hold. A refusal is a notice. */
 function open(repoId: RepoId, n: number) {
   commands.prOpen(repoId, n).then(
     () => {},
@@ -33,6 +36,10 @@ function open(repoId: RepoId, n: number) {
   );
 }
 
+/**
+ * The chips for repository `repoId`, from its references `refs` (null: not read yet, so
+ * nothing is told or shown).
+ */
 export function PullChips({ repoId, refs }: { repoId: RepoId; refs: Refs_Serialize | null }) {
   const key = refs ? pullsKey(refs) : undefined;
   useEffect(() => {

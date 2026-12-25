@@ -1,5 +1,5 @@
 /**
- * Merging a pull request on GitHub (design Part 4): `Merge #N into BASE on GitHub?`, the
+ * Merging a pull request on GitHub: `Merge #N into BASE on GitHub?`, the
  * title, a choice of `Create a merge commit` / `Squash and merge` / `Rebase and merge`
  * (only those the repository allows, the first chosen), and the button `Merge #N`.
  * Mounted while open only.
@@ -28,23 +28,31 @@ import { refreshList } from "./listStore";
 import type { PullsHost } from "./PullsSection";
 import { refreshPulls } from "./store";
 
+/** The words of each merge method's choice. */
 export const METHOD_WORDS: Record<MergeMethod, string> = {
   Merge: "Create a merge commit",
   Squash: "Squash and merge",
   Rebase: "Rebase and merge",
 };
 
+/** Why `Merge #N` is disabled for a draft. */
 export const DRAFT_REASON = "This is a draft";
+/** Why it is disabled when the core says checks block it. */
 export const CHECKS_FAILED = "Checks have failed";
+/** Why it is disabled when the core says a review blocks it. */
 export const CHANGES_REQUESTED = "Changes were requested";
+/** Said in every merge dialog: GitHub's merge has no undo. */
 export const FINAL = "This cannot be undone.";
+/** Why it is disabled when the repository allows none of the three methods. */
 export const NO_METHOD = "The repository on GitHub allows no merge method.";
 
 /** `Merge #N into BASE on GitHub?` (without a base kept: `Merge #N on GitHub?`). */
 export const mergeQuestion = (n: number, base: string | null) => (base === null ? `Merge #${n} on GitHub?` : `Merge #${n} into ${oneLine(base)} on GitHub?`);
+/** The merge button: `Merge #N`. */
 export const mergeButton = (n: number) => `Merge #${n}`;
 /** The notice after a merge; no title in it. */
 export const merged = (n: number, base: string | null) => (base === null ? `Merged #${n} on GitHub.` : `Merged #${n} into ${oneLine(base)} on GitHub.`);
+/** The action of the notice after a merge: runs the toolbar's fetch. */
 export const FETCH = "Fetch";
 
 /**
@@ -58,16 +66,21 @@ export function mergeReason(item: PullItem): string | null {
   return null;
 }
 
+/** What the merge dialog is opened with. */
 type Props = {
+  /** The panel owner's workbench and the repository's name (for the fetch after a merge). */
   host: PullsHost;
+  /** The pull request, as the list showed it: its head commit id is what is sent. */
   item: PullItem;
   /** The merge methods the repository allows, in the dialog's order. */
   methods: MergeMethod[];
+  /** Closes the dialog: Cancel, Escape, or after the request whatever its outcome. */
   onClose: () => void;
 };
 
 export default MergePullDialog;
 
+/** The dialog for merging `item` on GitHub; see the header. */
 export function MergePullDialog({ host, item, methods, onClose }: Props) {
   const { bench, name } = host;
   const repoId = bench.repoId;
