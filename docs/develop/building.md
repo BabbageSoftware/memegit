@@ -19,8 +19,8 @@ name what another target would need in `src/platform`.
 With rustup, the first `cargo` command in the checkout installs that toolchain.
 
 The workspace (root `Cargo.toml`) uses `resolver = "3"` and `edition = "2024"`. Its members are
-`src-tauri` and `crates/*`. Every crate has `version = "0.1.0"`, `license = "UNLICENSED"` and
-`publish = false`.
+`src-tauri` and `crates/*`. Every crate has `version = "0.1.0"`, `license = "MIT"` and
+`publish = false`. The licence text is `LICENSE` at the repository root.
 
 The shared dependencies, as `[workspace.dependencies]` in the root `Cargo.toml` pins them (it also
 names `memegit-core` by path, `crates/core`, for the crates that use it):
