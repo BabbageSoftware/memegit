@@ -200,6 +200,8 @@ impl RepoWriter {
             kind => MainRule::Keys(main_keys(kind)),
         };
         let scope = Arc::new(StepScope::new(number, rule));
+        let mut before = before;
+        scope.keep_tracked(before.tracked.take());
         let result = scope::with(scope.clone(), body(&turn)).await;
         let ok = result.is_ok();
         // An undo that changed nothing takes no place in the timeline.
@@ -218,6 +220,7 @@ impl RepoWriter {
             holds_gc,
             unsupported,
             failed,
+            tracked: _,
         } = before;
         let records = records_run(spec.kind) && failed.is_none() && !unsupported;
         let before_record = Arc::new(before_record);

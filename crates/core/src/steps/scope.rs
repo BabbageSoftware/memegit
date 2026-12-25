@@ -40,6 +40,9 @@ pub(crate) struct StepScope {
     /// Set when an undo stopped before it changed anything.
     unchanged: AtomicBool,
     main: Mutex<Option<MainEntry>>,
+    /// A hard reset's read of the changed tracked paths, made by its record in this turn,
+    /// for its check to take once (B257).
+    tracked: Mutex<Option<std::collections::BTreeSet<String>>>,
 }
 
 impl StepScope {
@@ -51,7 +54,21 @@ impl StepScope {
             acting: AtomicBool::new(false),
             unchanged: AtomicBool::new(false),
             main: Mutex::new(None),
+            tracked: Mutex::new(None),
         }
+    }
+
+    /// Keeps the record's read of the changed tracked paths for the call's check.
+    pub(crate) fn keep_tracked(&self, tracked: Option<std::collections::BTreeSet<String>>) {
+        *self.tracked.lock().unwrap_or_else(|e| e.into_inner()) = tracked;
+    }
+
+    /// The record's read of the changed tracked paths, once.
+    pub(crate) fn take_tracked(&self) -> Option<std::collections::BTreeSet<String>> {
+        self.tracked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     /// A call that joins step `step`, whose main command was chosen already.

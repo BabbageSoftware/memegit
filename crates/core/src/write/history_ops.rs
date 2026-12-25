@@ -253,8 +253,10 @@ pub(crate) async fn merge_in_turn(
 /// folder holding files: Git would delete them to write the file back.
 async fn refuse_folder_where_a_tracked_file_was(turn: &WriteTurn<'_>) -> Result<()> {
     let repo = turn.repo().clone();
+    // The step's record read the changes moments ago in this turn: that read, once (B257).
+    let tracked = crate::steps::scope::current().and_then(|scope| scope.take_tracked());
     let found = crate::steps::engine::blocking(move || {
-        crate::steps::files::folder_where_a_tracked_file_was(&repo)
+        crate::steps::files::folder_where_a_tracked_file_was_given(&repo, tracked)
     })
     .await??;
     match found {
