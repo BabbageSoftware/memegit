@@ -2,17 +2,15 @@
 //! tool: a small script each test writes and names in the repository's own configuration.
 //! No test opens a real application.
 //!
-//! Its own test binary: the core reads `merge.tool` in-process, so this process's
-//! `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_NOSYSTEM` point away from the person's own settings
-//! before any test reads them (see [`isolate`]); no other test may share that.
-
-mod common;
+//! The core reads `merge.tool` in-process through `TestRepo::repo()`, which reads only the
+//! repository's own configuration, and every Git here gets the clean environment: the
+//! person's own settings never reach a test.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 use std::time::Duration;
 
-use common::{TestRepo, newest, status, undo_newest, write_executable};
+use crate::common::{TestRepo, newest, status, undo_newest, write_executable};
 use memegit_core::ErrorKind;
 use memegit_core::oplog::OpLog;
 use memegit_core::read::merge_tool;
@@ -21,30 +19,9 @@ use memegit_core::write::background_fetch::BackgroundFetch;
 use memegit_core::write::preview::{PreviewKey, matches};
 use memegit_core::write::{CancelToken, MergeToolOutcome, RepoWriter, cancellable};
 
-static ISOLATE: Once = Once::new();
-
-/// Points this process's Git configuration (read in-process by the core) at an empty
-/// global file and no system file. Every test calls it first.
-fn isolate() {
-    ISOLATE.call_once(|| {
-        let dir = std::env::temp_dir().join(format!("memegit-merge-tool-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let global = dir.join("gitconfig");
-        std::fs::write(&global, "").unwrap();
-        // SAFETY: set once, before this binary's tests read the environment (each calls
-        // `isolate` first and waits here until it is done).
-        unsafe {
-            std::env::set_var("GIT_CONFIG_GLOBAL", &global);
-            std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
-            std::env::set_var("XDG_CONFIG_HOME", &dir);
-        }
-    });
-}
-
 /// A repository stopped in a merge with `a.txt` and `b.txt` conflicted (and `gone.txt`
 /// deleted on the incoming side), its merge tool `fake` running `script` on the file.
 fn conflicted(script: &str) -> (TestRepo, PathBuf) {
-    isolate();
     let repo = TestRepo::new();
     for f in ["a.txt", "b.txt", "gone.txt"] {
         repo.write(f, b"base\n");
@@ -116,7 +93,6 @@ fn alive(pid: &str) -> bool {
 
 #[test]
 fn the_tool_name_is_read_only_in_its_strict_shape() {
-    isolate();
     let repo = TestRepo::new();
     assert_eq!(merge_tool(&repo.repo()), None);
     for good in ["opendiff", "my-tool_2.x", "p4merge", "A9"] {

@@ -4,8 +4,8 @@
 //!
 //! A file whose tests need a process of their own (they set this process's environment,
 //! end every child of the process, or count its open descriptors) stays a program of its
-//! own beside this one: `exit.rs`, `merge_tool.rs`, `active_remote_global.rs`,
-//! `undo_remote_global.rs` and `terminal.rs`. Everything else lives here: a new file is
+//! own beside this one: `exit.rs`, `active_remote_global.rs`, `undo_remote_global.rs` and
+//! `terminal.rs`. Everything else lives here: a new file is
 //! one `mod` line below.
 
 #[path = "../common/mod.rs"]
@@ -28,6 +28,7 @@ mod graph_run;
 mod helpers;
 mod history_ops;
 mod index_ops;
+mod merge_tool;
 mod net_runs;
 mod patch;
 mod preview;
