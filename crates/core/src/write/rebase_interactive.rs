@@ -496,13 +496,57 @@ fn path_text(path: &Path) -> Result<String> {
     })
 }
 
-/// Removes what an interrupted run left, keeping it for a stopped rebase: see the module's
-/// notes. Called before a continue, skip or abort.
+/// Removes what an interrupted run left, keeping it for a stopped rebase that run began:
+/// see the module's notes. A rebase whose lines do not hold every commit the folder names
+/// was begun elsewhere (in a terminal, after a start killed before Git began): the folder
+/// is removed, not taken into it. Called before a continue, skip or abort.
 pub(crate) fn tidy(git_dir: &Path) {
     let staging = git_dir.join(STAGING);
-    if staging.exists() {
-        keep_or_remove(git_dir);
+    if !staging.exists() {
+        return;
     }
+    if git_dir.join("rebase-merge").is_dir() && !began_with(git_dir, &staging) {
+        remove_folder(&staging);
+        return;
+    }
+    keep_or_remove(git_dir);
+}
+
+/// Whether the rebase in progress can be the one the folder at `staging` was written for:
+/// every commit the folder names (its todo list's lines that are not `drop`, and its
+/// message files) is on a line of Git's lists, done or to do. Git keeps the full ids the
+/// app wrote.
+fn began_with(git_dir: &Path, staging: &Path) -> bool {
+    let ids_in = |text: &str, skip_drop: bool| -> Vec<ObjectId> {
+        text.lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                let word = words.next()?;
+                if skip_drop && matches!(word, "drop" | "d") {
+                    return None;
+                }
+                ObjectId::from_hex(words.next()?.as_bytes()).ok()
+            })
+            .collect()
+    };
+    let mut named = std::fs::read_to_string(staging.join(TODO))
+        .map(|todo| ids_in(&todo, true))
+        .unwrap_or_default();
+    named.extend(
+        std::fs::read_dir(staging)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| ObjectId::from_hex(e.file_name().as_encoded_bytes()).ok()),
+    );
+    let rebase = git_dir.join("rebase-merge");
+    let mut lines = Vec::new();
+    for list in ["done", "git-rebase-todo"] {
+        if let Ok(text) = std::fs::read_to_string(rebase.join(list)) {
+            lines.extend(ids_in(&text, false));
+        }
+    }
+    !named.is_empty() && named.iter().all(|id| lines.contains(id))
 }
 
 /// The Git folders where a writer found a run's folder left while a rebase was in

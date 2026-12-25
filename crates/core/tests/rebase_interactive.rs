@@ -1831,3 +1831,26 @@ async fn b7_an_unmade_stop_after_a_commit_with_the_same_message_and_author_is_a_
     // The commit before keeps its own message.
     assert_eq!(subjects(&repo, &other), ["four", "two and three", "wip"]);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn b81_a_killed_start_s_folder_is_not_taken_into_a_rebase_begun_in_a_terminal() {
+    let (repo, _, _) = conflicting();
+    // A start killed before Git began: the app's folder for commits of another branch.
+    let git = repo.path().join(".git");
+    let staging = git.join("memegit-rebase");
+    std::fs::create_dir(&staging).unwrap();
+    let other_id = "a".repeat(40);
+    std::fs::write(staging.join("todo"), format!("reword {other_id}\n")).unwrap();
+    std::fs::write(staging.join(&other_id), b"typed for another branch\n").unwrap();
+    // A plain rebase begun in a terminal stops at `two`.
+    assert!(!repo.try_git(&["rebase", "other"]));
+    repo.write("two.txt", b"two resolved\n");
+    repo.git(&["add", "two.txt"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer.op_continue(false).await.unwrap(),
+        OpOutcome::Conflicts
+    );
+    assert!(leftovers(&repo).is_empty(), "{:?}", leftovers(&repo));
+    writer.op_abort().await.unwrap();
+}
