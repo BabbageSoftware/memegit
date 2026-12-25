@@ -421,6 +421,25 @@ pub async fn delete_remote_branch(
     result
 }
 
+/// Switches repository `id` to the local branch for remote branch `name` (`origin/x`):
+/// local `x`, made tracking it when there is none. A local branch literally named `name` is
+/// never taken for it.
+#[tauri::command]
+pub async fn remote_branch_switch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    name: String,
+    op_id: Option<String>,
+) -> Result<(), CoreError> {
+    let writer = state.writer(id)?;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.remote_branch_switch(&name))
+        .await;
+    repo_changed(&app, id, crate::commands::history::ALL.to_vec());
+    result
+}
+
 /// Adds remote `name` to repository `id` with the GitHub address `url`, as a step that
 /// can be undone; nothing is fetched. A refused address or name runs no `git remote add`.
 #[tauri::command]

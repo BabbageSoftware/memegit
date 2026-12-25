@@ -60,34 +60,32 @@ impl RepoWriter {
         };
         self.step(spec, async |turn| {
             check_branch_name(turn, name).await?;
-            let repo = turn.repo();
-            if has_ref(repo, &format!("refs/heads/{name}")) {
+            if has_ref(turn.repo(), &format!("refs/heads/{name}")) {
                 return switch_to_local(turn, name).await;
             }
-            let remote_ref = format!("refs/remotes/{name}");
-            if !has_ref(repo, &remote_ref) {
-                return Err(refused(format!("There is no branch named {name:?}.")));
-            }
-            let local = local_name_for_remote(repo, name);
-            if local == "HEAD" {
-                return Err(refused(format!(
-                    "{name:?} only names the remote's default branch. Switch to that branch instead."
-                )));
-            }
-            check_new_branch_name(turn, local).await?;
-            if has_ref(repo, &format!("refs/heads/{local}")) {
-                return switch_to_local(turn, local).await;
-            }
-            turn.run(GitCmd::new([
-                "switch",
-                "--create",
-                local,
-                "--track",
-                "--end-of-options",
-                remote_ref.as_str(),
-            ]))
+            switch_for_remote(turn, name, || {
+                refused(format!("There is no branch named {name:?}."))
+            })
             .await
-            .map(|_| ())
+        })
+        .await
+    }
+
+    /// Switches to the local branch for remote branch `name` (`origin/x`), as
+    /// [`RepoWriter::branch_switch`] does when there is no local branch `name`; a local branch
+    /// literally named `name` is never taken for it. Refused when `refs/remotes/<name>` does
+    /// not exist (`There is no remote branch named "NAME".`).
+    pub async fn remote_branch_switch(&self, name: &str) -> Result<()> {
+        let spec = StepSpec {
+            kind: StepKind::Switch,
+            args: StepArgs::Switch { name: name.into() },
+        };
+        self.step(spec, async |turn| {
+            check_branch_name(turn, name).await?;
+            switch_for_remote(turn, name, || {
+                refused(format!("There is no remote branch named {name:?}."))
+            })
+            .await
         })
         .await
     }
@@ -510,6 +508,41 @@ async fn switch_to_local(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
         "--no-guess",
         "--end-of-options",
         name,
+    ]))
+    .await
+    .map(|_| ())
+}
+
+/// Switches to the local branch for remote branch `name`: local `x` for `origin/x` if it
+/// exists (wherever it points), else `x` made tracking it. `missing` when there is no
+/// `refs/remotes/<name>`.
+async fn switch_for_remote(
+    turn: &WriteTurn<'_>,
+    name: &str,
+    missing: impl FnOnce() -> CoreError,
+) -> Result<()> {
+    let repo = turn.repo();
+    let remote_ref = format!("refs/remotes/{name}");
+    if !has_ref(repo, &remote_ref) {
+        return Err(missing());
+    }
+    let local = local_name_for_remote(repo, name);
+    if local == "HEAD" {
+        return Err(refused(format!(
+            "{name:?} only names the remote's default branch. Switch to that branch instead."
+        )));
+    }
+    check_new_branch_name(turn, local).await?;
+    if has_ref(repo, &format!("refs/heads/{local}")) {
+        return switch_to_local(turn, local).await;
+    }
+    turn.run(GitCmd::new([
+        "switch",
+        "--create",
+        local,
+        "--track",
+        "--end-of-options",
+        remote_ref.as_str(),
     ]))
     .await
     .map(|_| ())

@@ -407,6 +407,12 @@ export const commands = {
 	 */
 	deleteRemoteBranch: (id: RepoId, remote: string, name: string, seenOid: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_remote_branch", { id, remote, name, seenOid, opId }, options),
 	/**
+	 * Switches repository `id` to the local branch for remote branch `name` (`origin/x`):
+	 * local `x`, made tracking it when there is none. A local branch literally named `name` is
+	 * never taken for it.
+	 */
+	remoteBranchSwitch: (id: RepoId, name: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_branch_switch", { id, name, opId }, options),
+	/**
 	 * Adds remote `name` to repository `id` with the GitHub address `url`, as a step that
 	 * can be undone; nothing is fetched. A refused address or name runs no `git remote add`.
 	 */
@@ -1577,7 +1583,10 @@ export type ForcedPush = {
 	branch: string,
 	/**  The confirmed [`PushTarget::source`]; only compared with what the push sends now. */
 	source: string,
-	/**  The confirmed [`PushTarget::source_oid`]; only compared with what the push sends now. */
+	/**
+	 *  The confirmed [`PushTarget::source_oid`]: compared with the branch's commit now, then
+	 *  the commit the push sends.
+	 */
 	source_oid: string,
 };
 

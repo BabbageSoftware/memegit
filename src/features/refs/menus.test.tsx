@@ -10,6 +10,7 @@ const commands = vi.hoisted(() => ({
   undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   status: vi.fn(),
   branchSwitch: vi.fn(),
+  remoteBranchSwitch: vi.fn(),
   branchDelete: vi.fn(),
   merge: vi.fn(),
   rebase: vi.fn(),
@@ -330,15 +331,17 @@ test("the pointer gives an enabled item the focus, and never a disabled one", as
   expect(currentGhost(1)).toBeNull();
 });
 
-test("a double-click on a branch runs its menu's switch: a local branch, and a remote one by its own name", async () => {
+test("a double-click on a branch runs its menu's switch: a local branch, and a remote one by its own name, as a remote branch", async () => {
   commands.branchSwitch.mockResolvedValue("Done");
+  commands.remoteBranchSwitch.mockResolvedValue(null);
   switchOnDoubleClick(bench, { kind: "Local", name: "feat", oid: oid("b"), isHead: false });
   await settle();
   expect(commands.branchSwitch).toHaveBeenLastCalledWith(1, "feat", expect.any(String));
   switchOnDoubleClick(bench, { kind: "Remote", name: "origin/feat", oid: oid("b") });
   await settle();
-  expect(commands.branchSwitch).toHaveBeenLastCalledWith(1, "origin/feat", expect.any(String));
-  expect(commands.branchSwitch).toHaveBeenCalledTimes(2);
+  // Never the local branch switch: a local branch literally named `origin/feat` is not it.
+  expect(commands.remoteBranchSwitch).toHaveBeenLastCalledWith(1, "origin/feat", expect.any(String));
+  expect(commands.branchSwitch).toHaveBeenCalledTimes(1);
 });
 
 test("a double-click on the current branch's remote branch does nothing; its menu still offers the switch", async () => {

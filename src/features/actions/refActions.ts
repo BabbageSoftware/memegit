@@ -19,8 +19,10 @@ import {
   stashDrop,
   stashPop,
   switchTo,
+  write,
   type Workbench,
 } from "../refs/actions";
+import { commands } from "../../ipc/bindings";
 import { fullName, type RefTarget } from "../refs/RefMenu";
 import { checkedOutAt, goneText, HERE, lockedText, mainBranchText, openWorktree, SHOWN_HERE, worktreeAt, type WorktreeTarget } from "../worktrees/worktrees";
 import { oneLine } from "../oplog/text";
@@ -215,7 +217,8 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
         label: `Switch to ${name}`,
         title: "Switches to the local branch for it, creating one that tracks it if there is none",
         preview: hasLocal ? "SwitchLocal" : "SwitchTrack",
-        run: () => switchTo(bench, name),
+        // As a remote branch: a local branch literally named `name` is never taken for it.
+        run: () => write(bench, `Switching to ${name}`, (opId) => commands.remoteBranchSwitch(bench.repoId, name, opId)),
       }),
       ...bringIn,
       "separator",
