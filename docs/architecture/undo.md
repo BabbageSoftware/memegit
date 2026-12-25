@@ -1,9 +1,9 @@
 # The undo engine
 
-Every write the person starts is one step in the repository's timeline, and Cmd+Z undoes the
-newest step that can be undone. The code is in `crates/core/src/steps/`. The writes it wraps
-are on [writes.md](writes.md); how the timeline reaches the interface is on
-[state-and-events.md](state-and-events.md).
+Each write the person starts on an open repository is a step in the repository's timeline, except
+the few listed below, and Cmd+Z undoes the newest step that can be undone. The code is in
+`crates/core/src/steps/`. The writes it wraps are on [writes.md](writes.md); how the timeline
+reaches the interface is on [state-and-events.md](state-and-events.md).
 
 ## What a step is
 
@@ -12,18 +12,21 @@ is a call of: `StepSpec` holds its `StepKind` and its `StepArgs`, and `spec::tit
 title from them. `spec::STEPS` lists each public write method with the kinds it files.
 `NOT_A_STEP` lists the public write methods that are not steps: `push_target` (a read that
 takes a write turn), `file_write` (the conflict editor's save, which has its own undo) and
-`background_fetch` (which must never reach the timeline or the receipt). A test fails when a
-public write method is in no list.
+`background_fetch` (which must never reach the timeline or the receipt). `FREE_FUNCTIONS` lists
+the public functions with no repository (a clone and the checkout after it) or that write
+nothing (`net_plan`). `every_public_write_method_is_a_step_or_listed`
+(`crates/core/tests/steps.rs`) fails when a public write method is in no list.
 
 The timeline (`Timeline` in `steps/mod.rs`) keeps the newest `MAX_STEPS` (30) steps. It lives
 in the repository's `RepoWriter`, which exists once per open tab, so the steps end with the
-tab. A continue, skip or abort does not file a step of its own: it joins the open step of the
-operation it finishes (`RepoWriter::joined` in `steps/wrap.rs`).
+tab. A continue, skip or abort joins the open step of the operation it finishes when the
+timeline has one (`RepoWriter::joined` in `steps/wrap.rs`); with none (the operation was not
+started here), it files a step of its own.
 
 ## Wrapping: how a write becomes a step
 
-`RepoWriter::step` (and `step_cancellable`, `run_step`) in `steps/wrap.rs` is the wrapper
-every public write method goes through. In one write turn it:
+`RepoWriter::step` (and `step_cancellable`, `run_step`) in `steps/wrap.rs` is the wrapper every
+public write method that is a step goes through. In one write turn it:
 
 1. Closes the steps of an operation that ended outside the app (`close_ended_outside`).
 2. Redeems the promise a confirmation was given, if any (`UndoStore::redeem`): a promise
@@ -50,8 +53,8 @@ branch, or detached), the operation in progress, and per kind the references (`R
 `steps/refs.rs`) and the files (`FilesRecord`, `steps/files.rs`).
 
 - **References** are read in-process: the branch HEAD is on, the branches and the stash the
-  arguments name, upstream settings, `memegit.activeRemote`, a worktree. Planners read only
-  the two records and single references or objects.
+  arguments name, upstream settings, `memegit.activeRemote`, a worktree. The reference planners read
+  only the two records and single references or objects (`refs.rs` module comment).
 - **The index** is copied as a file into the undo folder (a clone on APFS), with the index's
   modification time, because Git re-reads a file only when its entry is not older than the
   index (`files::copy_index`).
@@ -72,11 +75,12 @@ the shared folder is removed as an entry, never followed.
 Limits: one step copies at most `MAX_COPY_BYTES` (256 MiB) and `MAX_COPY_FILES` (5,000) files.
 Above either, the step cannot be undone.
 
-While a kept step that can still be undone depends on unreachable objects, every Git command
-of the app runs with automatic gc off (`Timeline::holds_gc`, `GitCmd::hold_gc`), and the log
-says once: `memegit keeps Git's automatic gc off in this repository while this step can be
-undone`. Should a gc remove an object anyway, the undo's check refuses with `Cannot be undone:
-the data is gone (Git removed it).` rather than undo part of the step.
+While a kept step that can still be undone depends on unreachable objects, every Git command run
+through that repository's write turn (`WriteTurn::run_as`) runs with automatic gc off
+(`Timeline::holds_gc`, `GitCmd::hold_gc`), and the log says once: `memegit keeps Git's automatic gc
+off in this repository while this step can be undone`. Should a gc remove an object anyway, the
+undo's check refuses with `Cannot be undone: the data is gone (Git removed it).` rather than undo
+part of the step.
 
 ## The checks: what an undo compares with
 
@@ -248,9 +252,10 @@ is refused the same way.
 
 ## What is never recorded
 
-No record holds a password or a token. The one question every caller asks is
-`write::remote_address::setting_holds_secret(key, value)` (`holds_secret_in` with the setting's
-`SettingKind`):
+Records keep setting values in three places, and only two of them ask whether a value may hold a
+password or a token. (A record of file content keeps the person's files as they were, whatever
+they hold.) The question is `write::remote_address::setting_holds_secret(key, value)`
+(`holds_secret_in` with the setting's `SettingKind`):
 
 - An address, and every setting that is not a ref name or refspec, holds a secret when its user
   part is not a sign-in name, or when it is an HTTP(S) or FTP(S) address with a query or
@@ -259,16 +264,37 @@ No record holds a password or a token. The one question every caller asks is
   hold a secret only when they hold `://` with an `@` after it.
 - A key that cannot be classified is read as an address: the safe side.
 
-For a remote's change of address or removal, `remotes::kept_settings` asks this over every value
-of the remote's section and of the settings removed with it, not only the addresses. If any may
-hold a secret, none is kept and the step cannot be undone (`AddressHeldPassword`). The sentence
-does not name the address, since the secret may be in any setting. A remote name outside
-`is_remote_name` is not kept either (`NameOutsideRule`), since it may be an address pasted into
-the wrong field. A step's record and title keep a remote name only through
-`remote_ops::kept_remote`.
+Where it is asked:
 
-An undo that puts a stored value back passes it as a value, after `--`, and logs, shows and
-reports the command with the value as `<value>`, the key only (`ActionRun::Git::logged_as`).
+- **A remote's settings.** For a remote's change of address or removal, `remotes::kept_settings`
+  asks it over every value of the remote's section and of the settings removed with it, not only
+  the addresses. If any may hold a secret, none is kept and the step cannot be undone
+  (`AddressHeldPassword`). The sentence does not name the address, since the secret may be in
+  any setting. A remote name outside `is_remote_name` is not kept either (`NameOutsideRule`),
+  since it may be an address pasted into the wrong field. A step's record and title keep a remote
+  name only through `remote_ops::kept_remote`.
+- **Upstream settings.** `refs::upstream_config` (set and unset upstream) and
+  `upstreams::upstream_entries` (match upstreams) keep `branch.<b>.remote` and `branch.<b>.merge`
+  only when the value is text, passes this question and passes the shape rule
+  (`upstream_value_passes`).
+
+Where it is not asked:
+
+- **A deleted branch's settings.** For a branch delete, and for the branch a worktree removal
+  deletes, the record keeps every `branch.<name>.*` entry of the repository's file
+  (`refs::kept_branch_config`). Only `remote` and `merge` are tested, by the shape rule alone; an
+  upstream that fails it is left out. Every other entry (`pushRemote`, `description`, …) is kept
+  as it is, and the undo writes it back with `git config --add KEY VALUE` (`refs.rs`,
+  `worktrees.rs`), with neither `--local` nor `--`, logged with its value, which the log's
+  redaction then scrubs.
+- **An added remote's section.** For a remote add, the record keeps the new remote's section
+  (`refs::section_config`), to compare with when undoing; the undo removes the remote and writes
+  none of it back.
+
+How a stored value is written back: a remote's setting is put back with `put_back` in
+`steps/remotes.rs`, after `--`, and the log, the plan and any error show the value as
+`<value>`, the key only (`ActionRun::Git::logged_as`). An upstream setting is written after `--`
+and logged as run.
 
 The rule for a change: a new record field that holds text read from the configuration or from
 the interface goes through `setting_holds_secret` (or the kind's own name rule) before it is

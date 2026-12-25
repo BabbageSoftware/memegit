@@ -4,12 +4,13 @@ Everything that changes a repository runs the real `git` program through
 `crates/core/src/write/`. There is no second path: the interface asks for a write through its
 write gate (see [interface.md](interface.md)), the command layer calls one public method of
 `RepoWriter`, and that method runs Git through the repository's queue and the shared runner.
-Reads never go through here (see [reads.md](reads.md)).
+Reads do not take the write turn or use the runner; the status read starts its own `git status`
+(see [reads.md](reads.md)).
 
-This page covers the queue, the runner, the environment of every Git process, progress and
-cancelling, previews before a write, each family of write, and the operation log. The undo
-engine that wraps every write is on [undo.md](undo.md). The rules these pieces keep are
-listed with their reasons on [security.md](security.md).
+This page covers the queue, the runner, the environment of each Git process the runner starts,
+progress and cancelling, previews before a write, each family of write, and the operation log. The
+undo engine that wraps the writes that are steps is on [undo.md](undo.md). The rules these pieces
+keep are listed with their reasons on [security.md](security.md).
 
 ## The queue: one write at a time
 
@@ -97,9 +98,11 @@ emitting them.
 `failure_message` builds the one-line summary of a failure. For a held index lock it says:
 `Git could not lock the index: the file index.lock exists. Another Git process may be
 running in this repository; if none is, delete index.lock and try again.` Otherwise it
-quotes Git's first `fatal:` or `error:` line (`git <sub> failed: <line>`).
+quotes Git's first `fatal:` or `error:` line, else the last non-empty line of standard error
+(which may be a hook's), as `git <sub> failed: <line>`. With no line at all it says `git <sub>
+failed with exit code <n>.` or `git <sub> ended without an exit code.`
 
-## The environment of every Git process
+## The environment of a Git process the runner starts
 
 The environment comes from `crates/core/src/write/env.rs`: `EnvSource::start` asks the
 person's login shell for its environment once, on a thread of its own, and gives up after
@@ -139,17 +142,18 @@ from an empty environment (`env_clear`), so nothing else reaches it.
 5. The command's `extra_env`. `GitRunner::run` puts the one `GIT_SSH_COMMAND` the app sets
    at its front, so the command's own variables win.
 
-`GitRunner::ssh_command` decides that `GIT_SSH_COMMAND`. It sets `ssh`, then
-`-o BatchMode=yes` when the command's prompts are refused, then the app's own key
-(`identity_option`) when the key file exists and one address is a `github.com` SSH address
-by `GithubRemote::parse`. It sets nothing for a command that contacts no remote, and nothing
-when the person chose an SSH command of their own: `GIT_SSH_COMMAND` or `GIT_SSH` in the
-environment, `core.sshCommand` in the command's arguments, or `core.sshCommand` in the
-configuration Git reads there. That last one is asked of Git itself with one
-`git config --get core.sshCommand` process. Why not in-process: the child runs with the
-login shell's environment, whose `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` or
-`GIT_CONFIG_NOSYSTEM` can name other files than the app's own environment does. Any doubt
-leaves the person's setup as it is.
+`GitRunner::ssh_command` decides that `GIT_SSH_COMMAND`. It sets `ssh`, then `-o BatchMode=yes` when
+the command's prompts are refused, then the app's own key (`identity_option`) when the key is a
+regular file and at least one of the command's addresses is a `github.com` SSH address by
+`GithubRemote::parse`. The addresses are every fetch and push address of the remotes the command
+names, and the option holds for every host the command contacts (see
+[security.md](security.md#when-the-apps-key-is-offered)). It sets nothing for a command that
+contacts no remote, and nothing when the person chose an SSH command of their own: `GIT_SSH_COMMAND`
+or `GIT_SSH` in the environment, `core.sshCommand` in the command's arguments, or `core.sshCommand`
+in the configuration Git reads there. That last one is asked of Git itself with one `git config
+--get core.sshCommand` process. Why not in-process: the child runs with the login shell's
+environment, whose `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_NOSYSTEM` can name
+other files than the app's own environment does. Any doubt leaves the person's setup as it is.
 
 `platform::lead_own_group` makes each child lead a process group of its own, so a cancel
 can end everything it started.
@@ -164,9 +168,12 @@ arguments placed before the command's `--`, variables removed from the environme
 (`SIGN_IN_ENV_REMOVE`) and the sign-in mark. The conditions and why each exists are on
 [github.md](github.md#when-the-token-answers-git).
 
-Every command in `remote_ops.rs` also runs with `-c protocol.ext.allow=never -c
-protocol.fd.allow=never` (`NO_PROGRAM_TRANSPORTS`), so neither a pasted address nor one
-stored in a configuration can reach Git's program-running transports.
+Every run that talks to a server also runs with `-c protocol.ext.allow=never -c
+protocol.fd.allow=never` (`NO_PROGRAM_TRANSPORTS`): clone, fetch (also inside a pull),
+`pull_branch`, push and deleting a remote branch in `remote_ops`, `push_tag` in `tag_ops`, the
+pull request fetch in `pull_ops`, and the background fetch. So neither a pasted address nor one
+stored in a configuration can reach Git's program-running transports. The other commands in
+`remote_ops` (`git remote add`, `git config`) do not carry it.
 
 ## Progress and cancelling
 
@@ -226,10 +233,14 @@ the person presses it.
 
 ## The families of write
 
-Every public write method goes through `RepoWriter::step` (in `steps/wrap.rs`), which takes
-the turn, records what the kind can change, runs the method, records again and files the
-step (see [undo.md](undo.md)). The lists `STEPS`, `NOT_A_STEP` and `FREE_FUNCTIONS` in
-`steps/spec.rs` name every public write method; a test fails when one is in none.
+Every public write method takes the repository's write turn. Each is a step, through
+`RepoWriter::step` (in `steps/wrap.rs`), which takes the turn, records what the kind can
+change, runs the method, records again and files the step (see [undo.md](undo.md)). The
+exceptions are listed in `steps/spec.rs`: `NOT_A_STEP` (`push_target`, `file_write`,
+`background_fetch`) take the turn but file no step, and `FREE_FUNCTIONS` (`clone`,
+`clone_with_start`, `net_plan`, `check_out_cloned`) have no repository turn. Every public write
+method is in `STEPS` or one of these lists; `every_public_write_method_is_a_step_or_listed`
+(`crates/core/tests/steps.rs`) fails when one is in none.
 
 What every family shares: a name from the interface is checked before Git runs and passed
 after `--`, after `--end-of-options`, or inside a full reference name, so no name can be
@@ -343,7 +354,8 @@ Clone, fetch, pull, push, delete a remote branch, add a remote, choose the activ
   that could hold a secret (`may_hold_a_secret`) is not quoted in a refusal.
 - `remote_add` accepts only an address `GithubRemote::parse` accepts, stored as it gives it.
   A name outside `is_remote_name` is refused with `That is not a valid remote name: use
-  letters, digits, ".", "_" and "-".`
+  letters, digits, ".", "_" and "-".`, and a name already in use with `A remote named "NAME"
+  already exists.`
 - Clone: the address passes `check_clone_url` (see `clone_url` below). The destination must
   be the folder the picker returned (`AppState::check_clone_dest`). Two clones never share
   one folder (`CLONING`).
@@ -363,7 +375,8 @@ Renaming a remote, changing its address, removing it.
 ### `worktree_ops`
 
 - A worktree path from the interface is acted on only when it is, byte for byte, the path
-  of a linked worktree listed in the same turn, never the main one's.
+  of a linked worktree listed in the same turn, never the main one's; otherwise `That worktree
+  is no longer listed.` (`NOT_LISTED`).
 - A new worktree's folder must be a full path, outside every worktree's working folder and
   the Git folder, missing or empty (`check_folder`): `Choose a folder outside the
   repository.`
@@ -409,7 +422,8 @@ holds the write turn while the tool is open; `Stop` ends the process group.
 ### `background_fetch`
 
 Auto fetch runs fetch all so that nobody notices it until it has something to say. It is not
-a step. It never asks: every prompt is refused (`Prompts::Refuse`). It starts only when no
+a step. No question reaches the person: its prompts are refused (`Prompts::Refuse`), and a
+fetch the GitHub sign-in answers is answered by the prompt hub alone. It starts only when no
 write holds or waits for the turn, and a write that asks stops it. A remote still fetching
 after `LIMIT` (30 seconds) is stopped and fails. It leaves a log line only when a fetch
 changed a reference or failed, marked automatic.
@@ -435,9 +449,10 @@ the base only.
 
 ## The operation log
 
-`crates/core/src/oplog.rs` keeps every Git command memegit ran, what it printed and how it
-ended. Its comment says why care is needed: the log is shown to the person and possibly
-pasted into bug reports.
+`crates/core/src/oplog.rs` keeps the Git commands the runner logs (all but those marked `unlogged`,
+whose callers log them themselves, if at all), what they printed and how they ended, up to the limit
+below. Its comment says why care is needed: the log is shown to the person and possibly pasted into
+bug reports.
 
 What an entry holds (`OpLogEntry`): `seq`, the command as a person would type it
 (`display_command`), the start time and duration, the exit code (`None` when it did not run
@@ -450,8 +465,8 @@ number, whether it is the step's main command, and for a background fetch `autom
   from the end, where Git puts its verdict, with `[… N bytes omitted …]` between.
 - What is taken out before an entry is written: `OpLog::record` passes both the command and
   the output through `scrub` (see [security.md](security.md#redaction)). Every registered
-  secret becomes `[redacted]`, then the user part, query and fragment of every address are
-  taken out.
+  secret becomes `[redacted]`, then the user part, query and fragment of every word holding
+  `://` are taken out. A word without `://` is left as it is.
 - `OpLog::add_redaction` registers a secret: it is removed from entries already kept and
   from every later one.
 - A command one of whose arguments could hold a secret the scrub does not know is logged

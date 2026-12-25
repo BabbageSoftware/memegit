@@ -59,8 +59,20 @@ An API answer `401` drops the sign-in with `GitHub no longer accepts this sign-i
 again.` (`api::UNAUTHORIZED`). Git's own failure never drops it: only the API's `401` does
 (`GithubAccount::git_token`).
 
-Nothing runs at launch: the Keychain is read on the first `GithubAccount::status` (or the first
-use of the token), never before.
+Starting the app reads no Keychain: `AppState::github` makes the account on first use, and the
+account reads the store once, on its first use (`GithubAccount::loaded`). That first use can come
+soon after launch without the person asking, from any of three places:
+
+- the interface reading the status (`github_status`), for example when the pull request store
+  learns that an able account exists (`readAccountIfUnknown`);
+- a pull request refresh (`pr_refresh`) for a tab, asked when the tab is first shown, when its
+  current branch is on a GitHub remote (`commands/pulls.rs`, `refresh` asks `signed_in`);
+- the sign-in decision of a fetch, push or clone (`net_plan`), but only once the run passed the
+  Git version, configuration and address conditions (below). The background fetch is one such
+  run: it starts once the window is first shown, at once when the active tab's last fetch is
+  older than the interval (`src-tauri/src/auto_fetch.rs`).
+
+When sign-in is not set up in the build, nothing reads the store.
 
 ## Where the token lives, and where it may go
 
@@ -68,14 +80,26 @@ The token and the device code are `Secret`s (`github/mod.rs`). A `Secret` has no
 `Debug` prints `Secret([hidden])`, its text is reached only through `Secret::expose` (inside
 the crate), and its bytes are overwritten when it is dropped.
 
-The token lives in exactly two places:
+Every place a copy of the token exists while the app runs, and how long it lives:
 
 - **The Keychain**: one generic password item, service `com.memegit.app.github`, account
   `github.com` (`KeychainStore` in `platform/github.rs`). The value is one text: a mark
   (`memegit-github-v2`), the login name, whether the token can list repositories, and the
-  token, a line each (`account::stored`).
-- **Memory**: the `Session` of `GithubAccount`, plus short-lived copies made for one use and
-  dropped (overwritten) right after.
+  token, a line each (`account::stored`). It stays until a disconnect deletes it.
+- **The account's session**: the `Secret` in the `Session` of `GithubAccount`, until a
+  disconnect, a new connect or an API `401`.
+- **Copies for one use**: `GithubAccount::git_token` and the request paths make a new `Secret`
+  for one request or one answer; it is overwritten when it is dropped.
+- **The redaction lists**: registering the token with the log (`OpLog::add_redaction`) keeps a
+  plain `String` in that log's list and in the process-wide `KNOWN_SECRETS` (`oplog.rs`). These
+  stay until the app quits, also after a disconnect, and are not overwritten.
+- **Plain text made on the way**: the `Bearer …` header text of each API request (`http.rs`),
+  the text `KeychainStore::load` returns, the line built by `account::stored` for a save, and
+  the `secrets` lists that `connect_steps` and `generate_key` pass to `account::hide`. Each
+  lives for one call and is not overwritten when it is freed.
+
+The device code has the same kinds of copies: its `Secret`, its entry in the redaction lists, and
+the `connect_steps` list.
 
 Where a copy of the token may go:
 
@@ -88,12 +112,14 @@ Where a copy of the token may go:
 Where it may not go, and what keeps it out:
 
 - The interface: `GithubStatus` and `ConnectStatus` hold the login name, the user code and the
-  key's fingerprint, never the token or the device code. The commands say so in their module
-  comments; "The token never leaves the core."
+  key's fingerprint, never the token or the device code. `github_repos.rs`'s module comment says
+  so: "The token never leaves the core."
 - The operation log, errors and events: the token is registered with the redactions the moment
   it exists (`GithubAccount::new`'s `redact`, wired to `OpLog::add_redaction` in
-  `AppState::github`). Should it ever reach a text meant to be shown, `account::hide` replaces
-  it with `[hidden]`.
+  `AppState::github`). The errors of a connect and of making the key also pass through
+  `account::hide`, which replaces it with `[hidden]`.
+- A step record: records hold references, the repository's file contents and remote settings,
+  never anything of the account (`steps/record.rs`).
 - The device-flow host: `Endpoints::post_form` sends no token.
 - Git's configuration, a command line or a credential helper: a sign-in run empties the list of
   credential helpers (`credential.helper=`) and gets its answer through the prompt helper only.
@@ -102,21 +128,25 @@ Where it may not go, and what keeps it out:
   (`traces_injected_settings_and_key_logs_are_removed_and_the_token_is_in_no_environment`,
   `crates/askpass/tests/sign_in.rs`).
 
-## Requests: one host, no redirects
+## Requests: two hosts, the token to one, no redirects
 
-`crates/core/src/github/http.rs` is the one way the app makes an HTTPS request.
+`crates/core/src/github/http.rs` is the one way the app itself makes an HTTPS request; every
+other network use is a Git run.
 
 - `Endpoints::github` names the two hosts, `https://github.com` (the device flow) and
   `https://api.github.com` (the REST API). Only tests can make another (`Endpoints::local`,
   behind the `test-support` feature). The token goes only to the API host.
 - The agent (`agent`) is `https` only, follows no redirect (`max_redirects(0)`), has a
   whole-request timeout of 20 seconds, and sends `User-Agent: memegit`. It is shared, so
-  connections are reused.
+  connections are reused. It keeps the person's proxy settings from the environment; only the
+  tests' local agent turns the proxy off.
 - A `301`, `302`, `307` or `308` answer fails as `Failure::Moved`, any other `3xx` as
   `Failure::Redirect`. A redirect's address is never read.
-- An answer is read up to `MAX_BODY` (64 KiB) unless the request gives its own limit (the
-  repository list and pull request list read up to 4 MiB); a longer one fails as
-  `Failure::TooLarge`.
+- An answer is read up to `MAX_BODY` (64 KiB) unless the request gives its own limit; a
+  longer one fails as `Failure::TooLarge`. The requests that read a list or a repository give
+  `repos::MAX_PAGE_BODY` (4 MiB): the repository list, creating, forking and reading a
+  repository, the pull request list, a branch's open pull requests, creating a pull request, and
+  the pages of people and labels.
 - Only the headers in `KEPT_HEADERS` are kept (`x-oauth-scopes`, `x-ratelimit-remaining`,
   `x-ratelimit-reset`, `retry-after`, `link`); every other header is dropped unread.
 - No text of the request goes into a failure.
@@ -144,10 +174,12 @@ What GitHub answers is untrusted.
   repository is private; no address or other text. A pull request keeps its number (1 to
   999,999,999), draft flag, a base that is one of the branches the caller listed, logins, a
   label's name and colour. The pull request list also keeps a title, trimmed and cut to 256
-  characters. An entry with any field of another shape is left out whole.
-- **Addresses are built by the app.** The interface builds a remote's address from the two
-  names. A page opened on GitHub is a `GithubPage` (`web.rs`): its parts are checked, its address
-  built by `GithubPage::address`, and `platform::github::open_github_page` opens only an address
+  characters; there an entry with any of its values of another shape is left out whole
+  (`pull_list.rs`).
+- **Addresses are built by the app.** The interface builds a remote's address from the two checked
+  names (`RepoList.tsx`), and the core accepts it only through `GithubRemote::parse`. A page opened
+  on GitHub is a `GithubPage` (`web.rs`): its parts are checked, its address built by
+  `GithubPage::address`, and `platform::github::open_github_page` opens only an address
   `GithubPage::parse` reads back to the same bytes.
 - **No body text is shown, with two exceptions.** Failures are the app's own sentences
   (`RepoProblem`, `PullProblem`, the `repos` constants). The exceptions: an unknown device-flow
@@ -182,9 +214,13 @@ an existing key, under a pending name, and takes the key's names only once GitHu
 its public half (`POST /user/keys`, titled `memegit (YYYY-MM-DD)`). If adding fails the pair is
 deleted again.
 
-`GitRunner::use_ssh_key` gives the runner the private key's path. The runner offers it only for
-a command that contacts a `github.com` SSH address, only while the path is a regular file, and
-never when the person has an SSH command of their own (see [writes.md](writes.md)).
+`GitRunner::use_ssh_key` gives the runner the private key's path. `GitRunner::ssh_command` adds
+it to the command's `GIT_SSH_COMMAND` when at least one of the command's addresses is a
+`github.com` SSH address, while the path is a regular file, and not when the person has an SSH
+command of their own (see [writes.md](writes.md)). The addresses of a command are every fetch
+and push address of the remotes it names (`remote_ops::remote_addresses`). The option holds for
+the whole command, so for a remote whose addresses mix a `github.com` SSH address with another
+SSH host (a `pushurl` elsewhere, say), the app's key is offered to the other host too.
 `github_remove_key` deletes the key from this Mac; it stays listed on GitHub.
 
 ## Passwords for Git: the prompt hub and the helper
@@ -228,11 +264,13 @@ How a question travels:
 
 Timeouts: a prompt shown for `PROMPT_TIMEOUT` (5 minutes) is cancelled. The helper waits 5
 minutes and 30 seconds, so the hub always answers first. A cancelled or timed-out prompt marks
-the token refused; the run then fails as `PromptRefused`, and the same operation raises no new
-prompt. When the command ends, its token is dropped, which withdraws any prompt still pending.
+the token refused; the run then fails as `PromptRefused`, and the same Git command raises no
+new prompt. When the command ends, its token is dropped, which withdraws any prompt still pending.
 
-A run with `Prompts::Refuse` (the background fetch) gets the program that answers nothing as its
-askpass and `GCM_INTERACTIVE=never`, and the hub is never told.
+A run with `Prompts::Refuse` (the background fetch) gets `GCM_INTERACTIVE=never` and no prompt
+token, so no question reaches the person. Unless the sign-in answers it, its askpass is the
+program that answers nothing. A background fetch the sign-in answers gets the helper and a
+sign-in token, and only the hub's one answer (below) is given.
 
 ## When the token answers Git
 
@@ -257,16 +295,20 @@ before, with the person's own credential helpers and prompts:
 The addresses and condition 3 come from one fresh `git config` read started where and as the run
 will be. Any doubt (the read fails) gives a plain plan.
 
-An eligible run gets, last on its command line (`sign_in_settings`): `credential.helper=` (no
-helper is asked or told the token), `credential.useHttpPath=false`, the username
-`x-access-token` for `https://github.com`, and generally and for each address `http.sslVerify=
-true`, `http.proactiveAuth=basic`, `http.emptyAuth=false`. A fetch also runs no hooks
-(`core.hooksPath=/dev/null`), no submodule fetch and no maintenance. A clone runs with
-`--no-checkout --no-recurse-submodules`, then checks out its files in a second, plain run
-(`check_out_cloned`). The run also loses `SIGN_IN_ENV_REMOVE` from its inherited environment:
-every `GIT_TRACE*` and `GIT_CURL_VERBOSE` (a trace writes the `Authorization` header to standard
-error and the log), `GIT_SSL_NO_VERIFY`, `SSLKEYLOGFILE`, and the `GIT_CONFIG_COUNT` family
-(which could set `http.*` or `url.*` past condition 3).
+An eligible run gets, last on its command line (`sign_in_settings`): `credential.helper=` (no helper
+is asked or told the token), `credential.useHttpPath=false`, the username `x-access-token` for
+`https://github.com`, and generally and for each address `http.sslVerify= true`,
+`http.proactiveAuth=basic`, `http.emptyAuth=false`. A fetch also runs no hooks
+(`core.hooksPath=/dev/null`), no maintenance (`maintenance.auto=false`, `gc.auto=0`) and no
+submodule fetch (`--no-recurse-submodules`). A push gets `push.recurseSubmodules=no`. A clone gets
+the same hooks and maintenance settings and runs with `--no-checkout --no-recurse-submodules`, then
+checks out its files in a second, plain run (`check_out_cloned`) (`net::sign_in_plan`). The run also
+loses `SIGN_IN_ENV_REMOVE` from its inherited environment: every `GIT_TRACE*` and `GIT_CURL_VERBOSE`
+(a trace writes the `Authorization` header to standard error and the log), `GIT_SSL_NO_VERIFY`,
+`SSLKEYLOGFILE`, and the `GIT_CONFIG_COUNT` family (which could set `http.*` or `url.*` past
+condition 3). The rest of the person's environment stays, as for any run: certificate settings such
+as `GIT_SSL_CAINFO` or `CURL_CA_BUNDLE`, proxy variables such as `HTTPS_PROXY`, and
+`GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM`.
 
 The answer itself (`PromptHub::issue_sign_in_token`, `hub.rs`): a sign-in run's first question is
 answered with the token read from the source at that moment, but only when the question is byte
@@ -288,7 +330,7 @@ this repository. Fork it with Fork on GitHub… on the remote's menu, then push 
 
 ## Tests
 
-Tests never reach GitHub. `Endpoints::local` points both hosts at a local server
+Tests are built to reach no GitHub host. `Endpoints::local` points both hosts at a local server
 (`github/test_server.rs`); `MemoryStore` stands in for the Keychain; the browser and the
 pasteboard are not compiled into tests (`tests_open_no_browser_and_copy_nothing`). See
 [security.md](security.md#how-tests-keep-away-from-the-real-machine).
