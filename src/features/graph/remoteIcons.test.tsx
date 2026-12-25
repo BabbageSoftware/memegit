@@ -299,6 +299,19 @@ test("the selected row's spoken description says which remotes its pushed branch
   expect(live()).toBe("summary 5");
 });
 
+test("a push while the row stays selected is said again", async () => {
+  const live = () => document.getElementById(screen.getByLabelText("Commit graph").getAttribute("aria-describedby")!)!.textContent;
+  let refs = refsOf(false);
+  const view = await show(() => refs);
+  view.rerender(<GraphCanvas repoId={3} selectedOid={row(3).oid} onSelect={() => {}} refs={() => refs} refsWidth={360} />);
+  await frame();
+  expect(live()).toBe("summary 3");
+  refs = refsOf(true);
+  view.rerender(<GraphCanvas repoId={3} selectedOid={row(3).oid} onSelect={() => {}} refs={() => refs} refsWidth={360} />);
+  await frame();
+  expect(live()).toBe("summary 3; main, on origin");
+});
+
 describe("two remotes on the same server, one behind: drawing, hit test, hidden count, card and spoken text agree", () => {
   const A = "a".repeat(40);
   const remoteLabel = (name: string): RefLabel => ({ name, kind: "Remote" });

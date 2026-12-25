@@ -830,7 +830,15 @@ class GraphView {
     if (refs === this.refsSeen) return;
     this.refsSeen = refs;
     if (refs === null && this.marks === null) return;
+    // The selected commit, alone, as a screen reader last heard it: said again when its marks
+    // change (a push made while it stays selected). One row, once per references read.
+    const row = this.run === null && this.selectedRow?.oid === this.selectedOid ? this.selectedRow : null;
+    const before = row && this.spoken(row);
     this.marks = refs === null ? null : pillMarks(refs);
+    if (row) {
+      const after = this.spoken(row);
+      if (after !== before) this.hooks.current.onLive(after);
+    }
     this.rehover();
     this.schedule();
   }
