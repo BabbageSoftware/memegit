@@ -280,6 +280,10 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
   // Each priority branch's number, by its place among those that exist (the filter changes none).
   const numbers = useMemo(() => new Map(refs ? ranked(priority, refs.locals).map((n, i) => [n, i + 1] as const) : []), [refs, priority]);
   const kept = useMemo(() => (ordered && text ? keep(ordered, text) : ordered), [ordered, text]);
+  // The remote branches by remote, once per references read (and per filter text): the
+  // lines and the folds kept both read it.
+  const groupedAll = useMemo(() => (ordered ? byRemote(ordered) : null), [ordered]);
+  const grouped = useMemo(() => (kept === ordered ? groupedAll : kept ? byRemote(kept) : null), [kept, ordered, groupedAll]);
 
   function refresh() {
     // Only the newest read is shown: an older reply arriving late is dropped.
@@ -355,9 +359,11 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
   const hasMenu = !!onMenu;
   const hasSwitch = !!onSwitch;
   const filtered = text !== "";
+  // The sections no fold changes, built apart: a fold rebuilds LOCAL's and REMOTE's lines only.
+  const rest = useMemo(() => (kept ? restLines(kept, acts, hasMenu, hasSwitch) : null), [kept, hasMenu, hasSwitch]);
   const built = useMemo(
-    () => (kept ? lines(kept, numbers, filtered ? foldsFiltered : folds, filtered, acts, hasMenu, hasSwitch) : null),
-    [kept, numbers, filtered, foldsFiltered, folds, hasMenu, hasSwitch],
+    () => (kept && grouped && rest ? lines(kept, grouped, rest, numbers, filtered ? foldsFiltered : folds, filtered, acts, hasMenu, hasSwitch) : null),
+    [kept, grouped, rest, numbers, filtered, foldsFiltered, folds, hasMenu, hasSwitch],
   );
   // The pull requests' section: where its list lives, and whether it is shown at all.
   const held = useHeldList(repoId);
@@ -410,8 +416,8 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
   }, [pullsShown]);
   // A remembered fold whose folder (or remote) is gone is forgotten, once per references read.
   useEffect(() => {
-    if (ordered && foldsOf(repoId).size > 0) forgetFolds(repoId, stillThere(ordered, numbers, foldsOf(repoId)));
-  }, [ordered, numbers, repoId]);
+    if (ordered && groupedAll && foldsOf(repoId).size > 0) forgetFolds(repoId, stillThere(ordered, groupedAll, numbers, foldsOf(repoId)));
+  }, [ordered, groupedAll, numbers, repoId]);
   // What the drop surface reads: the lines as drawn now.
   const drawn = useRef({ kept, sections, placed });
   drawn.current = { kept, sections, placed };
@@ -646,16 +652,15 @@ function keep(refs: Refs_Serialize, text: string): Refs_Serialize {
 }
 
 /** The non-priority local branches' names and each configured remote's branches' names without the remote's: what folders are made of. */
-function folderLists(refs: Refs_Serialize, numbers: ReadonlyMap<string, number>): { local: string[]; remote: Map<string, string[]> } {
-  const { of } = byRemote(refs);
+function folderLists(refs: Refs_Serialize, { of }: Grouped, numbers: ReadonlyMap<string, number>): { local: string[]; remote: Map<string, string[]> } {
   const remote = new Map<string, string[]>();
   for (const [name, branches] of of) remote.set(name, branches.map((r) => r.name.slice(name.length + 1)));
   return { local: refs.locals.filter((b) => !numbers.has(b.name)).map((b) => b.name), remote };
 }
 
 /** The folds of `folded` whose folder (or remote, for a remote's own line) is still there. */
-function stillThere(refs: Refs_Serialize, numbers: ReadonlyMap<string, number>, folded: ReadonlySet<FoldKey>): Set<FoldKey> {
-  const lists = folderLists(refs, numbers);
+function stillThere(refs: Refs_Serialize, grouped: Grouped, numbers: ReadonlyMap<string, number>, folded: ReadonlySet<FoldKey>): Set<FoldKey> {
+  const lists = folderLists(refs, grouped, numbers);
   const keep = new Set<FoldKey>();
   for (const key of folded) {
     const [section, remote, prefix] = key.split("\n");
@@ -666,8 +671,11 @@ function stillThere(refs: Refs_Serialize, numbers: ReadonlyMap<string, number>, 
   return keep;
 }
 
+/** The remote branches by remote (`byRemote`). */
+type Grouped = { of: Map<string, Refs_Serialize["remotes"]>; stray: Refs_Serialize["remotes"] };
+
 /** Each configured remote's branches (a branch belongs to the longest remote name it starts with, followed by `/`), and those of none. */
-function byRemote(refs: Refs_Serialize): { of: Map<string, Refs_Serialize["remotes"]>; stray: Refs_Serialize["remotes"] } {
+function byRemote(refs: Refs_Serialize): Grouped {
   const names = refs.remote_names;
   const of = new Map<string, Refs_Serialize["remotes"]>(names.map((n) => [n, []]));
   const stray: Refs_Serialize["remotes"] = [];
@@ -691,6 +699,8 @@ function treeOf(names: readonly string[], section: "Local" | "Remote", remote: s
  */
 function lines(
   refs: Refs_Serialize,
+  grouped: Grouped,
+  rest: Rest,
   numbers: ReadonlyMap<string, number>,
   folded: ReadonlySet<FoldKey>,
   flat: boolean,
@@ -698,11 +708,7 @@ function lines(
   hasMenu: boolean,
   hasSwitch: boolean,
 ): Built {
-  const onJump = (oid: string) => acts.current.onJump(oid);
-  const press: Press = (target) => (e) => acts.current.press(target)(e);
-  const menu = (target: RefTarget) => (hasMenu ? (x: number, y: number) => acts.current.menu?.(target)(x, y) : undefined);
-  const switchTo = (target: RefTarget) => (hasSwitch ? () => acts.current.switchTo?.(target)() : undefined);
-  const fold = (key: FoldKey) => acts.current.fold(key);
+  const { onJump, press, menu, switchTo, fold } = handlers(acts, hasMenu, hasSwitch);
   const slot = (n: number | undefined, current: boolean) =>
     numbers.size === 0 ? null : n === undefined ? (
       <span aria-hidden="true" className={slotClass(current)} />
@@ -784,9 +790,9 @@ function lines(
   const heads = local.length;
   let ranked = 0;
   for (; ranked < refs.locals.length && numbers.has(refs.locals[ranked].name); ranked++) branchLine(ranked, 0, refs.locals[ranked].name);
-  const rest = refs.locals.slice(ranked);
-  const headName = rest.find((b) => b.is_head)?.name ?? null;
-  const restNames = rest.map((b) => b.name);
+  const unranked = refs.locals.slice(ranked);
+  const headName = unranked.find((b) => b.is_head)?.name ?? null;
+  const restNames = unranked.map((b) => b.name);
   for (const t of treeOf(restNames, "Local", null, folded, headName, flat)) {
     if (t.kind === "branch") branchLine(ranked + t.index, t.depth, t.short);
     else if (t.kind === "folder") {
@@ -794,77 +800,101 @@ function lines(
       local.push({ draw: () => <FolderLine line={t} nested={false} slot={slot(undefined, t.holdsCurrent)} onFold={() => fold(t.key)} /> });
     }
   }
-  const currentWorktree = refs.worktrees.findIndex((w) => w.is_current);
   return {
     current,
     localLine,
     heads,
-    currentWorktree,
+    currentWorktree: rest.currentWorktree,
     sections: {
       Local: local,
-      Remote: remoteLines(refs, folded, flat, onJump, press, menu, switchTo, fold),
+      Remote: remoteLines(refs, grouped, folded, flat, onJump, press, menu, switchTo, fold),
       // Drawn from the pull requests' own list, not from the references (`pullLines`).
       [PULLS]: [],
-      Tags: refs.tags.map((t) => ({
-        draw: () => (
-          <Item
-            onClick={t.oid ? () => onJump(t.oid!) : undefined}
-            onPress={t.oid ? press({ kind: "Tag", name: t.name, oid: t.oid }) : undefined}
-            onMenu={t.oid ? menu({ kind: "Tag", name: t.name, oid: t.oid }) : undefined}
-            menuLabel={`Actions for ${oneLine(t.name)}`}
-          >
-            <span className="truncate">{oneLine(t.name)}</span>
-          </Item>
-        ),
-      })),
-      Worktrees: refs.worktrees.map((w) => {
-        const target = worktreeTarget(w);
-        const chips = [w.locked && "locked", w.missing && "missing"].filter((c): c is string => c !== false);
-        const tip = w.is_main ? `${visibleText(w.path)}\nThe main worktree cannot be removed.` : visibleText(w.path);
-        const Mark = w.is_main ? HomeIcon : WorktreeIcon;
-        // What the icon and the highlight show, said for a screen reader.
-        const endings = `${w.is_main ? ", main worktree" : ""}${w.is_current ? ", shown in this window" : ""}`;
-        return {
-          draw: () => (
-            <Item
-              current={w.is_current}
-              onDoubleClick={switchTo(target)}
-              onMenu={menu(target)}
-              menuLabel={`Actions for worktree ${oneLine(w.name)}`}
-              title={tip}
-            >
-              <Mark className="size-3.5 shrink-0" />
-              {/* The name keeps its width and is cut only when the branch has nothing left to give. */}
-              <span className="min-w-0 truncate">
-                {oneLine(w.name)}
-                {endings !== "" && <span className="sr-only">{endings}</span>}
-              </span>
-              {/* The branch starts from nothing and takes only the room left over. On the current
-                  line's tint secondary text is fg: fg-muted would not keep 4.5:1. */}
-              <span className={`min-w-0 flex-1 truncate text-xs ${w.is_current ? "text-fg" : "text-fg-muted"}`}>
-                {w.branch === null ? (w.head?.slice(0, 7) ?? "") : oneLine(w.branch)}
-              </span>
-              {chips.map((c) => (
-                <Chip key={c} text={c} current={w.is_current} />
-              ))}
-            </Item>
-          ),
-        };
-      }),
-      Stashes: refs.stashes.map((st) => ({
-        draw: () => (
-          <Item
-            onClick={() => onJump(st.oid)}
-            onMenu={menu({ kind: "Stash", index: st.index, oid: st.oid, message: st.message })}
-            menuLabel={`Actions for stash ${st.index}`}
-            title={oneLine(st.message)}
-          >
-            <span className="shrink-0 text-fg-muted tabular-nums">{st.index}</span>
-            <span className="truncate">{oneLine(st.message)}</span>
-          </Item>
-        ),
-      })),
+      Tags: rest.Tags,
+      Worktrees: rest.Worktrees,
+      Stashes: rest.Stashes,
     },
+  };
+}
+
+/** The lines of the sections no fold changes, and the Worktrees line of the worktree this window shows. */
+type Rest = { Tags: Line[]; Worktrees: Line[]; Stashes: Line[]; currentWorktree: number };
+
+/** What the lines hand on, each reading the owner's newest handler when used. */
+function handlers(acts: { current: Acts }, hasMenu: boolean, hasSwitch: boolean) {
+  return {
+    onJump: (oid: string) => acts.current.onJump(oid),
+    press: ((target) => (e) => acts.current.press(target)(e)) as Press,
+    menu: (target: RefTarget) => (hasMenu ? (x: number, y: number) => acts.current.menu?.(target)(x, y) : undefined),
+    switchTo: (target: RefTarget) => (hasSwitch ? () => acts.current.switchTo?.(target)() : undefined),
+    fold: (key: FoldKey) => acts.current.fold(key),
+  };
+}
+
+/** The Tags, Worktrees and Stashes lines: built once per change of the references or the filter, never per fold. */
+function restLines(refs: Refs_Serialize, acts: { current: Acts }, hasMenu: boolean, hasSwitch: boolean): Rest {
+  const { onJump, press, menu, switchTo } = handlers(acts, hasMenu, hasSwitch);
+  return {
+    currentWorktree: refs.worktrees.findIndex((w) => w.is_current),
+    Tags: refs.tags.map((t) => ({
+      draw: () => (
+        <Item
+          onClick={t.oid ? () => onJump(t.oid!) : undefined}
+          onPress={t.oid ? press({ kind: "Tag", name: t.name, oid: t.oid }) : undefined}
+          onMenu={t.oid ? menu({ kind: "Tag", name: t.name, oid: t.oid }) : undefined}
+          menuLabel={`Actions for ${oneLine(t.name)}`}
+        >
+          <span className="truncate">{oneLine(t.name)}</span>
+        </Item>
+      ),
+    })),
+    Worktrees: refs.worktrees.map((w) => {
+      const target = worktreeTarget(w);
+      const chips = [w.locked && "locked", w.missing && "missing"].filter((c): c is string => c !== false);
+      const tip = w.is_main ? `${visibleText(w.path)}\nThe main worktree cannot be removed.` : visibleText(w.path);
+      const Mark = w.is_main ? HomeIcon : WorktreeIcon;
+      // What the icon and the highlight show, said for a screen reader.
+      const endings = `${w.is_main ? ", main worktree" : ""}${w.is_current ? ", shown in this window" : ""}`;
+      return {
+        draw: () => (
+          <Item
+            current={w.is_current}
+            onDoubleClick={switchTo(target)}
+            onMenu={menu(target)}
+            menuLabel={`Actions for worktree ${oneLine(w.name)}`}
+            title={tip}
+          >
+            <Mark className="size-3.5 shrink-0" />
+            {/* The name keeps its width and is cut only when the branch has nothing left to give. */}
+            <span className="min-w-0 truncate">
+              {oneLine(w.name)}
+              {endings !== "" && <span className="sr-only">{endings}</span>}
+            </span>
+            {/* The branch starts from nothing and takes only the room left over. On the current
+                line's tint secondary text is fg: fg-muted would not keep 4.5:1. */}
+            <span className={`min-w-0 flex-1 truncate text-xs ${w.is_current ? "text-fg" : "text-fg-muted"}`}>
+              {w.branch === null ? (w.head?.slice(0, 7) ?? "") : oneLine(w.branch)}
+            </span>
+            {chips.map((c) => (
+              <Chip key={c} text={c} current={w.is_current} />
+            ))}
+          </Item>
+        ),
+      };
+    }),
+    Stashes: refs.stashes.map((st) => ({
+      draw: () => (
+        <Item
+          onClick={() => onJump(st.oid)}
+          onMenu={menu({ kind: "Stash", index: st.index, oid: st.oid, message: st.message })}
+          menuLabel={`Actions for stash ${st.index}`}
+          title={oneLine(st.message)}
+        >
+          <span className="shrink-0 text-fg-muted tabular-nums">{st.index}</span>
+          <span className="truncate">{oneLine(st.message)}</span>
+        </Item>
+      ),
+    })),
   };
 }
 
@@ -878,6 +908,7 @@ function lines(
  */
 function remoteLines(
   refs: Refs_Serialize,
+  { of, stray }: Grouped,
   folded: ReadonlySet<FoldKey>,
   flat: boolean,
   onJump: (oid: string) => void,
@@ -886,7 +917,6 @@ function remoteLines(
   switchTo: (target: RefTarget) => (() => void) | undefined,
   fold: (key: FoldKey) => void,
 ): Line[] {
-  const { of, stray } = byRemote(refs);
   const branchLine = (r: Refs_Serialize["remotes"][number], nested: boolean, depth: number, short: string): Line => ({
     remote: r.name,
     draw: () => (
