@@ -1,4 +1,4 @@
-//! The built-in terminal (§7.6): a shell in a pseudo-terminal, its output handed to a
+//! The built-in terminal: a shell in a pseudo-terminal, its output handed to a
 //! callback in chunks, its input and size set by the caller.
 //!
 //! Three threads per session. The reader reads the output, at most [`READ_CHUNK`] bytes
@@ -69,8 +69,11 @@ const TERM: &str = "xterm-256color";
 /// A shell running in a pseudo-terminal. Dropping it ends the shell and everything it
 /// started.
 pub struct TermSession {
+    /// The terminal's master side, locked only to resize it.
     master: Mutex<Box<dyn MasterPty + Send>>,
+    /// The shell's input; locked for one whole write, so two inputs never interleave.
     writer: Mutex<PtyWriter>,
+    /// The shell's process, which ending the session ends with everything it started.
     process: TermProcess,
     /// Set once the session has been ended; the reader stops at its next look.
     ended: Arc<AtomicBool>,
@@ -89,6 +92,7 @@ pub struct TermSession {
 /// watch wakes the reader only once.
 #[derive(Default)]
 struct ExitSeen {
+    /// Set by the exit watch, before it wakes the reader.
     seen: AtomicBool,
     /// Tests only: the reader then ignores [`TermProcess::exited`], as when another
     /// thread holds the child at each look.
@@ -322,13 +326,15 @@ impl TermSession {
         }
     }
 
-    /// How many times the reader has woken so far: each wait for output that returned,
-    /// and each wait for room in the hand-off queue that returned.
+    /// Tests only: from now on the reader learns of the shell's exit from the exit watch
+    /// alone, never from `TermProcess::exited`.
     #[cfg(test)]
     fn blind_to_process_exited(&self) {
         self.exit.blind.store(true, Ordering::SeqCst);
     }
 
+    /// How many times the reader has woken so far: each wait for output that returned,
+    /// and each wait for room in the hand-off queue that returned.
     #[cfg(test)]
     fn reader_wakes(&self) -> usize {
         self.room.wakes.load(Ordering::SeqCst)
@@ -352,6 +358,8 @@ impl TermSession {
         }
     }
 
+    /// True once this session has been ended through `TermSession::end` or its drop (not
+    /// the exit hook: `Stop::now` sees that too).
     fn has_ended(&self) -> bool {
         self.ended.load(Ordering::SeqCst)
     }
@@ -367,7 +375,9 @@ impl Drop for TermSession {
 /// any path (its own end, or the exit hook ending its shell).
 #[derive(Clone)]
 struct Stop {
+    /// The session's own `ended` flag, shared with `TermSession`.
     ended: Arc<AtomicBool>,
+    /// The shell, whose `ending` says the exit hook (or the session) began ending it.
     process: TermProcess,
     /// Room in the hand-off queue, and the session's end, as the reader waits for them.
     room: Arc<Room>,
@@ -376,6 +386,8 @@ struct Stop {
 }
 
 impl Stop {
+    /// True once the session has been ended or its shell is being ended. Two atomic loads:
+    /// cheap enough to ask after every read.
     fn now(&self) -> bool {
         self.ended.load(Ordering::SeqCst) || self.process.ending()
     }
@@ -387,7 +399,9 @@ impl Stop {
 /// queue and waits only while the count is still that.
 #[derive(Default)]
 struct Room {
+    /// Chunks taken by the delivery thread, plus one for the session's end.
     taken: Mutex<u64>,
+    /// Notified at each change of `taken`.
     change: Condvar,
     /// The reader's wakes, for tests that count them.
     #[cfg(test)]
@@ -428,6 +442,7 @@ impl Room {
 
 /// What the reader hands to the delivery thread.
 enum Handoff {
+    /// One read of output: never empty, at most `READ_CHUNK` bytes.
     Data(Vec<u8>),
     /// The shell exited by itself; nothing follows.
     Exit,
@@ -461,7 +476,9 @@ fn deliver(
 
 /// The session's reader thread.
 struct Reader {
+    /// The terminal's output, read on this thread only.
     reader: PtyReader,
+    /// When to stop handing output over, shared with the delivery thread.
     stop: Stop,
     /// `None` once nothing more is handed over: the delivery thread then ends.
     tx: Option<std::sync::mpsc::SyncSender<Handoff>>,
@@ -564,6 +581,7 @@ impl Reader {
     }
 }
 
+/// A terminal size of `cols` × `rows`, each at least 1 (a zero size is never sent).
 fn size(cols: u16, rows: u16) -> PtySize {
     PtySize {
         rows: rows.max(1),
@@ -586,18 +604,27 @@ pub const OUTPUT_WINDOW: usize = 1024 * 1024;
 /// acknowledgements (and so, through the session's reader, does the shell), which bounds
 /// every queue on the way to the display by the window.
 pub struct OutputWindow {
+    /// The most bytes sent and not yet acknowledged, except for one message larger than
+    /// this, which goes alone.
     size: usize,
+    /// What is outstanding, and whether the window is closed.
     state: Mutex<WindowState>,
+    /// Notified at each acknowledgement and at the close, for a waiting sender.
     room: Condvar,
 }
 
+/// An `OutputWindow`'s state, under its lock.
 #[derive(Default)]
 struct WindowState {
+    /// Bytes sent and not yet acknowledged.
     outstanding: usize,
+    /// Set by `close`: nothing more is sent, and a waiting sender returns.
     closed: bool,
 }
 
 impl OutputWindow {
+    /// An open window of `size` bytes with nothing outstanding; `OUTPUT_WINDOW` is the
+    /// usual size.
     pub fn new(size: usize) -> OutputWindow {
         OutputWindow {
             size,
