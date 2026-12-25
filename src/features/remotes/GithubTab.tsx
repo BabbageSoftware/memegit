@@ -22,7 +22,8 @@
  * of the connected login (each GitHub remote's owner is asked of the core,
  * `githubRemoteCheck`, once this tab shows the list): `Fork and add remote…`, disabled while
  * a write runs, which closes the dialog and asks for the fork dialog (`onFork`) for the
- * active remote when it is on GitHub, else the first GitHub remote.
+ * active remote when it is on GitHub, else the first GitHub remote; one whose address names
+ * no repository the core can read is passed over for the next.
  */
 import { Suspense, lazy, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { commands, type CoreError, type GithubRepo, type GithubStatus } from "../../ipc/bindings";
@@ -170,10 +171,12 @@ export function GithubTab({ bench, taken, busy, sending, send, onClose, onFork, 
     };
   }, [listing, addressesKey]);
 
-  // The fork box: for the active remote when it is on GitHub, else the first GitHub remote.
+  // The fork box: for the active remote when it is on GitHub, else the first GitHub remote;
+  // passing over one whose address names no repository the core can read.
   const login = account?.login ?? null;
   const active = refs?.active_remote ?? null;
-  const forkRemote = active !== null && githubRemotes.includes(active) ? active : (githubRemotes[0] ?? null);
+  const forkOrder = active !== null && githubRemotes.includes(active) ? [active, ...githubRemotes.filter((n) => n !== active)] : githubRemotes;
+  const forkRemote = forkOrder.find((n) => (owners.get(n) ?? null) !== null) ?? null;
   const forkRepo = forkRemote === null ? null : (owners.get(forkRemote) ?? null);
   const ownersKnown = githubRemotes.every((n) => owners.has(n));
   const ownsOne = login !== null && githubRemotes.some((n) => owners.get(n)?.owner.toLowerCase() === login.toLowerCase());

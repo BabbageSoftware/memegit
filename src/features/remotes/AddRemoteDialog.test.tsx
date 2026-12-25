@@ -925,6 +925,18 @@ describe("the GitHub tab", () => {
       expect(onFork).toHaveBeenLastCalledWith("b");
     });
 
+    test("when the remote it would be for names no repository the app can read, the next GitHub remote that does", async () => {
+      const onFork = vi.fn();
+      const remotes = [
+        { name: "a", address: "https://github.com/only-owner" },
+        { name: "b", address: "https://github.com/bee/app.git" },
+      ];
+      await openGithub({ b: benchWith(remotes, "a"), taken: ["a", "b"], onFork });
+      expect(screen.getByText("Fork bee/app on GitHub and add your fork as a remote.")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Fork and add remote…" }));
+      expect(onFork).toHaveBeenLastCalledWith("b");
+    });
+
     test("Fork and add remote… is disabled while a write runs, and the tab says which", async () => {
       let finish = () => {};
       const onFork = vi.fn();
