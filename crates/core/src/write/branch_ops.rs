@@ -12,7 +12,8 @@ use crate::steps::StepKind;
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::write::history_ops::{commit_id, refused, revision_arg};
 use crate::write::remote_ops::{
-    find_branch, kept_branch, kept_remote, listed_remote, remote_names, tracking_ref,
+    find_branch, kept_branch, kept_remote, listed_remote, may_hold_a_secret, remote_names,
+    tracking_ref,
 };
 use crate::write::worktree_ops::checked_out_elsewhere;
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
@@ -217,24 +218,32 @@ impl RepoWriter {
         if matches_by_name(&turn.repo().gix_for_read()?, remote).is_empty() {
             return Ok(0);
         }
+        // Still in the turn, before any step: the remotes as Git lists them, and each
+        // branch through set_upstream's own checks. Only a refusal skips a branch; any other
+        // failure stops here, with nothing written. Nothing left: no step, no history entry.
+        let remotes = remote_names(&turn, turn.cancel()).await?;
+        if remotes.as_slice() != [remote] {
+            return Ok(0);
+        }
+        listed_remote(&remotes, remote)?;
+        let mut passed = Vec::new();
+        for branch in matches_by_name(&turn.repo().gix_for_read()?, remote) {
+            match check_upstream(&turn, &remotes, &branch, remote, &branch).await {
+                Ok(()) => passed.push(branch),
+                Err(e) if is_refusal(&e) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if passed.is_empty() {
+            return Ok(0);
+        }
+        // A write that fails stops the match: those already set stay, and the step's
+        // after-record (taken whatever the body returns) holds them for undo.
         self.run_step(spec, turn, async |turn| {
-            let remotes = remote_names(turn, turn.cancel()).await?;
-            if remotes.as_slice() != [remote] {
-                return Ok(0);
+            for branch in &passed {
+                write_upstream(turn, branch, remote, branch).await?;
             }
-            listed_remote(&remotes, remote)?;
-            let mut matched = 0;
-            for branch in matches_by_name(&turn.repo().gix_for_read()?, remote) {
-                if check_upstream(turn, &remotes, &branch, remote, &branch)
-                    .await
-                    .is_err()
-                {
-                    continue;
-                }
-                write_upstream(turn, &branch, remote, &branch).await?;
-                matched += 1;
-            }
-            Ok(matched)
+            Ok(u32::try_from(passed.len()).unwrap_or(u32::MAX))
         })
         .await
     }
@@ -264,6 +273,34 @@ impl RepoWriter {
         })
         .await
     }
+}
+
+/// The failure of [`RepoWriter::match_upstreams`] after a fetch of `remote` that ended well,
+/// as its own notice: `Fetched NAME, but could not match its branches by name.` (`that
+/// remote` for a name that may hold a secret, as the fetch's sentences say), with the
+/// failure's own sentence and detail as the detail, its kind and log entry kept.
+pub fn match_failed(remote: &str, e: CoreError) -> CoreError {
+    let name = if may_hold_a_secret(remote) {
+        "that remote"
+    } else {
+        remote
+    };
+    CoreError {
+        kind: e.kind,
+        message: format!("Fetched {name}, but could not match its branches by name."),
+        detail: Some(match e.detail {
+            Some(detail) => format!("{}\n{detail}", e.message),
+            None => e.message,
+        }),
+        log_entry: e.log_entry,
+    }
+}
+
+/// Whether `e`, from [`check_upstream`], is a refusal (the name or remote fails a rule, or
+/// Git said no to the name) rather than a failure to check at all (Git could not be run,
+/// the run was cancelled, a read failed): refusals are `GitFailed`.
+fn is_refusal(e: &CoreError) -> bool {
+    e.kind == ErrorKind::GitFailed
 }
 
 /// Refuses making `remote/name` the upstream of local branch `branch` unless `branch` is a
@@ -462,7 +499,14 @@ pub(crate) async fn check_branch_name(turn: &WriteTurn<'_>, name: &str) -> Resul
     let out = turn
         .run(GitCmd::new(["check-ref-format", "--branch", name]))
         .await
-        .map_err(|e| invalid_name(name, e.detail))?;
+        // Git ran and refused the name; Git not running at all (or a cancel) is said as itself.
+        .map_err(|e| {
+            if e.kind == ErrorKind::GitFailed {
+                invalid_name(name, e.detail)
+            } else {
+                e
+            }
+        })?;
     let normalized = String::from_utf8_lossy(&out.stdout);
     if normalized.trim_end_matches('\n') != name {
         return Err(invalid_name(name, None));

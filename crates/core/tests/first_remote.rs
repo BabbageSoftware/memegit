@@ -199,3 +199,103 @@ async fn a_remote_name_that_may_not_reach_git_is_refused() {
         oplog.list()
     );
 }
+
+/// A writer on `repo` whose `git` is a wrapper script: `script` (shell, `$*` is the whole
+/// command line, `REALGIT` the real Git's path) runs first and may end the run; otherwise the
+/// real Git runs.
+fn writer_with_git(repo: &TestRepo, script: &str) -> (RepoWriter, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let real = memegit_core::platform::locate_git().unwrap();
+    let wrapper = dir.path().join("git");
+    common::write_executable(
+        &wrapper,
+        &format!(
+            "#!/bin/sh\n{}\nexec '{}' \"$@\"\n",
+            script.replace("REALGIT", &format!("'{}'", real.path.display())),
+            real.path.display()
+        ),
+    );
+    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+    env.extend(repo.isolation_env());
+    let git = memegit_core::platform::GitLocation {
+        path: wrapper,
+        version: real.version,
+    };
+    let runner = memegit_core::write::GitRunner::new(
+        git,
+        memegit_core::write::EnvSource::fixed(env),
+        std::sync::Arc::new(memegit_core::oplog::OpLog::new(|_| {})),
+        None,
+        None,
+    );
+    (
+        RepoWriter::new(repo.repo(), std::sync::Arc::new(runner), 1),
+        dir,
+    )
+}
+
+/// The second branch's write fails (Git exits with an error): the match stops and says so;
+/// the upstream already set stays, is recorded, and the part-done step can be undone.
+#[tokio::test(flavor = "current_thread")]
+async fn a_write_that_fails_stops_the_match_and_keeps_what_was_set_undoable() {
+    let (_origin, local) = first_remote();
+    let (writer, _dir) = writer_with_git(
+        &local,
+        r#"case "$*" in *"--set-upstream-to=origin/main"*) echo "fatal: disk full" >&2; exit 7;; esac"#,
+    );
+    let err = writer.match_upstreams("origin").await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert_eq!(upstream(&local, "feat"), set("origin", "feat"));
+    assert_eq!(upstream(&local, "main"), (None, None));
+    let step = newest(&writer);
+    assert_eq!(step.kind, StepKind::MatchUpstreams);
+    assert_eq!(step.undo, UndoState::CanBeUndone);
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None, "{plan:?}");
+    assert_eq!(
+        plan.lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Removes the upstream of feat set by matching names."]
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(upstream(&local, "feat"), (None, None));
+}
+
+/// A check that fails for a reason other than a refusal (Git cannot be run): the match
+/// stops and reports it; nothing is set and no step is filed.
+#[tokio::test(flavor = "current_thread")]
+async fn a_check_that_cannot_run_stops_the_match_and_is_reported() {
+    let (_origin, local) = first_remote();
+    // Once `git remote` has run, the wrapper can no longer be run at all.
+    let (writer, _dir) = writer_with_git(
+        &local,
+        r#"case "$*" in remote|*" remote") REALGIT "$@"; s=$?; chmod -x "$0"; exit $s;; esac"#,
+    );
+    let err = writer.match_upstreams("origin").await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Io, "{err:?}");
+    assert_eq!(upstream(&local, "main"), (None, None));
+    assert_eq!(upstream(&local, "feat"), (None, None));
+    assert_eq!(steps(&writer), 0);
+}
+
+/// Every branch refused by the checks (here Git refuses every name), or Git listing other
+/// remotes than the look in-process saw: nothing matched, no step filed.
+#[tokio::test(flavor = "current_thread")]
+async fn nothing_matched_inside_the_turn_files_no_step() {
+    let (_origin, local) = first_remote();
+    let (writer, _dir) =
+        writer_with_git(&local, r#"case "$*" in *check-ref-format*) exit 1;; esac"#);
+    assert_eq!(writer.match_upstreams("origin").await.unwrap(), 0);
+    assert_eq!(steps(&writer), 0);
+    assert_eq!(upstream(&local, "main"), (None, None));
+
+    let (writer, _dir) = writer_with_git(
+        &local,
+        r#"case "$*" in remote|*" remote") echo origin; echo other; exit 0;; esac"#,
+    );
+    assert_eq!(writer.match_upstreams("origin").await.unwrap(), 0);
+    assert_eq!(steps(&writer), 0);
+    assert_eq!(upstream(&local, "main"), (None, None));
+}

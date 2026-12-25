@@ -174,7 +174,7 @@ test("once the add succeeded, the dialog closes and the remote is fetched, as Fe
   commands.fetchAddedRemote.mockImplementation(async () => {
     order.push("fetched");
     fetchLabel = (await import("../layout/writeGate")).writeInFlight(REPO);
-    return null;
+    return { matched: 0, unmatched: null };
   });
   render(<AddRemoteDialog bench={bench} taken={[]} onClose={onClose} onFork={() => {}} />);
   await typeAddress("https://github.com/o/r.git");
@@ -211,7 +211,7 @@ test.each([
 ])("the fetch after the add matched %i branches: one notice when at least one was", async (n, said) => {
   clearAll();
   commands.remoteAdd.mockResolvedValue(null);
-  commands.fetchAddedRemote.mockResolvedValue(n);
+  commands.fetchAddedRemote.mockResolvedValue({ matched: n, unmatched: null });
   render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
   await typeAddress("https://github.com/o/r.git");
   fireEvent.click(addButton());
@@ -222,13 +222,32 @@ test.each([
 test("the notice shows the remote's name on one line", async () => {
   clearAll();
   commands.remoteAdd.mockResolvedValue(null);
-  commands.fetchAddedRemote.mockResolvedValue(3);
+  commands.fetchAddedRemote.mockResolvedValue({ matched: 3, unmatched: null });
   render(<AddRemoteDialog bench={bench} taken={["origin"]} onClose={() => {}} onFork={() => {}} />);
   fireEvent.change(nameField(), { target: { value: "up\u202Estream" } });
   await typeAddress("https://github.com/o/r.git");
   fireEvent.click(addButton());
   for (let i = 0; i < 4; i++) await flush();
   expect(notifications().map((x) => x.message)).toEqual(["Matched 3 branches with up[U+202E]stream by name."]);
+});
+
+test("a match that failed after the fetch ended well is its own notice, not a failed fetch", async () => {
+  clearAll();
+  commands.remoteAdd.mockResolvedValue(null);
+  const unmatched = {
+    kind: "GitFailed",
+    message: "Fetched origin, but could not match its branches by name.",
+    detail: "git branch failed: error: could not lock config file .git/config: File exists",
+    log_entry: 15,
+  };
+  commands.fetchAddedRemote.mockResolvedValue({ matched: 0, unmatched });
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
+  await typeAddress("https://github.com/o/r.git");
+  fireEvent.click(addButton());
+  for (let i = 0; i < 4; i++) await flush();
+  expect(notices.notifyError.mock.calls).toEqual([[unmatched]]);
+  // No "Matched" notice beside it.
+  expect(notifications()).toEqual([]);
 });
 
 test("a refused add fetches nothing", async () => {

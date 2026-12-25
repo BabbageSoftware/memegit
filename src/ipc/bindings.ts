@@ -347,9 +347,11 @@ export const commands = {
 	 * [`fetch_remote`] does; when that fetch ended well and `remote` is still the repository's
 	 * only remote, its branches are matched by name (`RepoWriter::match_upstreams`, decided by
 	 * the core inside its own write turn). The number of branches matched. The name is
-	 * untrusted, as [`fetch_remote`] says; nothing else comes from the interface.
+	 * untrusted, as [`fetch_remote`] says; nothing else comes from the interface. A failed
+	 * fetch is the error; a match that fails after a fetch that ended well is not (the fetch
+	 * is done) and comes back as [`AddedFetch::unmatched`], its own sentence.
 	 */
-	fetchAddedRemote: (id: RepoId, remote: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("fetch_added_remote", { id, remote, opId }, options),
+	fetchAddedRemote: (id: RepoId, remote: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<AddedFetch_Serialize>("fetch_added_remote", { id, remote, opId }, options),
 	/**
 	 * Pulls the current branch of repository `id` from its upstream: the upstream's remote
 	 * fetched, then a merge or rebase onto its branch, as `mode` says (`None`: the saved
@@ -742,6 +744,31 @@ export const tauriEvents = {
 };
 
 /* Types */
+/**  What [`fetch_added_remote`] answers once the fetch ended well. */
+export type AddedFetch = AddedFetch_Serialize | AddedFetch_Deserialize;
+
+/**  What [`fetch_added_remote`] answers once the fetch ended well. */
+export type AddedFetch_Deserialize = {
+	/**  The branches matched by name with the remote. */
+	matched: number,
+	/**
+	 *  The match's failure, when it failed: `Fetched NAME, but could not match its branches
+	 *  by name.`, the failure itself in its detail. Branches matched before it stay matched.
+	 */
+	unmatched?: CoreError_Deserialize | null,
+};
+
+/**  What [`fetch_added_remote`] answers once the fetch ended well. */
+export type AddedFetch_Serialize = {
+	/**  The branches matched by name with the remote. */
+	matched: number,
+	/**
+	 *  The match's failure, when it failed: `Fetched NAME, but could not match its branches
+	 *  by name.`, the failure itself in its detail. Branches matched before it stay matched.
+	 */
+	unmatched: CoreError_Serialize | null,
+};
+
 /**
  *  A background fetch of repository `id` failed after one that succeeded (or after none):
  *  notify once, with `error` (`Auto fetch failed for REPOSITORY`, Git's output, its log

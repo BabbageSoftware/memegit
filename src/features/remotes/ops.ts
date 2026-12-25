@@ -225,13 +225,16 @@ export const matchedBranches = (n: number, remote: string) =>
  * own operation with the progress toast and Cancel; a failure says what a failed `Fetch NAME`
  * says, and the remote stays added. When the fetch ended well and it is still the only
  * remote, the core matches its branches by name (it decides; only the name is sent), and
- * one notice says how many when any were.
+ * one notice says how many when any were. A match that failed after the fetch ended well
+ * is not a failed fetch: its own error notice, as the core worded it
+ * (`Fetched NAME, but could not match its branches by name.`).
  */
 export const fetchAddedRemote = (repoId: RepoId, remote: string) =>
   repoOp("Fetch", repoId, shownName(remote) ? `Fetching ${remote}` : "Fetching a remote", (opId) =>
     commands.fetchAddedRemote(repoId, remote, opId),
   ).then((r) => {
-    if (r?.ok && r.value > 0) notifyInfo(matchedBranches(r.value, remote));
+    if (r?.ok && r.value.unmatched) notifyError(r.value.unmatched);
+    else if (r?.ok && r.value.matched > 0) notifyInfo(matchedBranches(r.value.matched, remote));
     return r;
   });
 

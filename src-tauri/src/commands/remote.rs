@@ -158,7 +158,9 @@ pub async fn fetch_remote(
 /// [`fetch_remote`] does; when that fetch ended well and `remote` is still the repository's
 /// only remote, its branches are matched by name (`RepoWriter::match_upstreams`, decided by
 /// the core inside its own write turn). The number of branches matched. The name is
-/// untrusted, as [`fetch_remote`] says; nothing else comes from the interface.
+/// untrusted, as [`fetch_remote`] says; nothing else comes from the interface. A failed
+/// fetch is the error; a match that fails after a fetch that ended well is not (the fetch
+/// is done) and comes back as [`AddedFetch::unmatched`], its own sentence.
 #[tauri::command]
 pub async fn fetch_added_remote(
     app: AppHandle,
@@ -166,7 +168,7 @@ pub async fn fetch_added_remote(
     id: RepoId,
     remote: String,
     op_id: String,
-) -> Result<u32, CoreError> {
+) -> Result<AddedFetch, CoreError> {
     let op = state.op_begin(&op_id)?;
     let writer = state.writer(id)?;
     let (fetched, result) = fetch_then_match(
@@ -182,6 +184,17 @@ pub async fn fetch_added_remote(
     result
 }
 
+/// What [`fetch_added_remote`] answers once the fetch ended well.
+#[derive(serde::Serialize, specta::Type, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AddedFetch {
+    /// The branches matched by name with the remote.
+    pub matched: u32,
+    /// The match's failure, when it failed: `Fetched NAME, but could not match its branches
+    /// by name.`, the failure itself in its detail. Branches matched before it stay matched.
+    pub unmatched: Option<CoreError>,
+}
+
 /// The body of [`fetch_added_remote`]: whether the fetch ended well, and the outcome.
 async fn fetch_then_match(
     writer: &memegit_core::write::RepoWriter,
@@ -189,14 +202,24 @@ async fn fetch_then_match(
     remote: &str,
     on_progress: impl Fn(Progress) + Send + 'static,
     cancel: &memegit_core::write::CancelToken,
-) -> (bool, Result<u32, CoreError>) {
+) -> (bool, Result<AddedFetch, CoreError>) {
     if let Err(e) = writer
         .fetch_remote(op_id, remote, on_progress, cancel)
         .await
     {
         return (false, Err(e));
     }
-    (true, writer.match_upstreams(remote).await)
+    let done = match writer.match_upstreams(remote).await {
+        Ok(matched) => AddedFetch {
+            matched,
+            unmatched: None,
+        },
+        Err(e) => AddedFetch {
+            matched: 0,
+            unmatched: Some(memegit_core::write::branch_ops::match_failed(remote, e)),
+        },
+    };
+    (true, Ok(done))
 }
 
 /// Pulls the current branch of repository `id` from its upstream: the upstream's remote
@@ -824,7 +847,9 @@ mod tests {
 
         let (fetched, result) = run("origin");
         assert!(fetched);
-        assert_eq!(result.unwrap(), 2);
+        let done = result.unwrap();
+        assert_eq!(done.matched, 2);
+        assert!(done.unmatched.is_none(), "{done:?}");
         assert_eq!(
             upstream("main"),
             "branch.main.remote origin\nbranch.main.merge refs/heads/main"
@@ -841,7 +866,9 @@ mod tests {
         git_in(&work, &env, &["remote", "add", "other", &other_url]);
         let (fetched, result) = run("origin");
         assert!(fetched);
-        assert_eq!(result.unwrap(), 0);
+        let done = result.unwrap();
+        assert_eq!(done.matched, 0);
+        assert!(done.unmatched.is_none(), "{done:?}");
         assert!(
             !std::process::Command::new("git")
                 .args(["config", "--get", "branch.feat.remote"])
@@ -851,6 +878,27 @@ mod tests {
                 .status()
                 .unwrap()
                 .success()
+        );
+
+        // A match that fails after a fetch that ended well: the fetch is done, and the
+        // match's failure is its own sentence, Git's words in its detail.
+        git_in(&work, &env, &["remote", "remove", "other"]);
+        let lock = work.join(".git/config.lock");
+        std::fs::write(&lock, "").unwrap();
+        let (fetched, result) = run("origin");
+        std::fs::remove_file(&lock).unwrap();
+        assert!(fetched);
+        let done = result.unwrap();
+        assert_eq!(done.matched, 0);
+        let failed = done.unmatched.expect("the match's failure");
+        assert_eq!(failed.kind, ErrorKind::GitFailed);
+        assert_eq!(
+            failed.message,
+            "Fetched origin, but could not match its branches by name."
+        );
+        assert!(
+            failed.detail.as_deref().is_some_and(|d| d.contains("lock")),
+            "{failed:?}"
         );
     }
 
