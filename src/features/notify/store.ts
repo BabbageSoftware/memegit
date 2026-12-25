@@ -145,13 +145,14 @@ export function addNotification(n: NewNotification): number {
 /**
  * `next` (newest first) cut to {@link MAX_NOTIFICATIONS}: the oldest read one goes first,
  * then the oldest unread information; an unread error, whose card may still be up, goes
- * only when every one left is an unread error (then the oldest).
+ * only when every one left is an unread error (then the oldest). The newest, just added,
+ * never goes: it has not been shown yet.
  */
 function bounded(next: Notification[]): Notification[] {
   const out = [...next];
   while (out.length > MAX_NOTIFICATIONS) {
     const oldest = (pick: (n: Notification) => boolean) => {
-      for (let i = out.length - 1; i >= 0; i--) if (pick(out[i])) return i;
+      for (let i = out.length - 1; i >= 1; i--) if (pick(out[i])) return i;
       return -1;
     };
     let at = oldest((n) => !n.unread);
