@@ -203,7 +203,7 @@ fn context_of(gix: &gix::Repository) -> Result<std::result::Result<PrContext, No
         remote_branch,
         on_remote: _,
     } = head;
-    let standing = standing(gix, local, &tracking);
+    let standing = standing(gix, local, &tracking)?;
     let prefix = format!("refs/remotes/{remote}/");
     let mut targets = remote_branches(gix, &prefix)?;
     targets.retain(|t| *t != remote_branch);
@@ -281,25 +281,32 @@ impl<'a> Targets<'a> {
     }
 }
 
+/// The refusal when the branch cannot be compared with the branch a push goes to.
+const NOT_COMPARED: &str = "Could not compare the branch with the branch it pushes to.";
+
 /// How the branch at `local` stands against `tracking` (the full name of this
 /// repository's copy of the branch a push goes to). Counted as the branch list counts a
-/// branch against its upstream ([`refs::walk`], no limit); a commit that cannot be read
-/// leaves the counts at 0 there, and so here.
-fn standing(gix: &gix::Repository, local: ObjectId, tracking: &str) -> Standing {
+/// branch against its upstream ([`refs::walk`], no limit). Only the same commit is
+/// [`Standing::Same`]: a walk that fails, or that counts nothing between two different
+/// commits (both sides missing in a shallow clone), is an error, never "up to date".
+fn standing(gix: &gix::Repository, local: ObjectId, tracking: &str) -> Result<Standing> {
     let Some(remote) = tracked(gix, tracking) else {
-        return Standing::NotOnRemote;
+        return Ok(Standing::NotOnRemote);
     };
     if remote == local {
-        return Standing::Same;
+        return Ok(Standing::Same);
     }
     let cache = gix.commit_graph_if_enabled().ok().flatten();
     let mut graph = gix.revision_graph::<Commit<u8>>(cache.as_ref());
-    let walk = refs::walk(&mut graph, local, remote, WalkLimits::NONE).unwrap_or_default();
-    match (walk.ahead, walk.behind) {
-        (0, 0) => Standing::Same,
+    let walk = refs::walk(&mut graph, local, remote, WalkLimits::NONE).map_err(|mut e| {
+        e.message = NOT_COMPARED.into();
+        e
+    })?;
+    Ok(match (walk.ahead, walk.behind) {
+        (0, 0) => return Err(crate::CoreError::new(crate::ErrorKind::Io, NOT_COMPARED)),
         (ahead, 0) => Standing::Ahead(ahead),
         _ => Standing::BehindOrDiverged,
-    }
+    })
 }
 
 /// The remote's branches under `prefix` (`refs/remotes/REMOTE/`), short names, sorted;
@@ -654,6 +661,33 @@ mod tests {
         assert_eq!(
             (head.repo.owner.as_str(), head.repo.name.as_str()),
             ("me", "r")
+        );
+    }
+
+    /// A walk that cannot read a commit between two different commits is no "up to date".
+    #[test]
+    fn a_walk_that_fails_between_two_commits_is_not_the_same() {
+        let (_root, dir, _bare) = fixture();
+        commit(&dir, "local");
+        // The remote branch at a commit whose parent's object cannot be read: the walk
+        // fails part way.
+        let other = git(&dir, &["commit-tree", "-m", "theirs", "HEAD^{tree}"]);
+        let tip = git(
+            &dir,
+            &["commit-tree", "-p", &other, "-m", "tip", "HEAD^{tree}"],
+        );
+        git(&dir, &["update-ref", "refs/remotes/origin/main", &tip]);
+        let object = dir.join(".git/objects").join(&other[..2]).join(&other[2..]);
+        let mut perms = std::fs::metadata(&object).unwrap().permissions();
+        #[expect(clippy::permissions_set_readonly_false, reason = "a test's own file")]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&object, perms).unwrap();
+        std::fs::write(&object, b"not an object").unwrap();
+        let gix = gix::open_opts(&dir, gix::open::Options::isolated()).unwrap();
+        let err = context_of(&gix).err().expect("an error, not a standing");
+        assert_eq!(
+            err.message,
+            "Could not compare the branch with the branch it pushes to."
         );
     }
 
