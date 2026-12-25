@@ -7,8 +7,8 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { HeadState, Refs_Serialize } from "../../ipc/bindings";
 
-const commands = vi.hoisted(() => ({
-  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+const commands = await vi.hoisted(async () => ({
+  stepsList: (await import("../../test/steps")).stepsStandIns().stepsList,
   stashPop: vi.fn(() => Promise.resolve({ Done: null })),
   status: vi.fn(() => new Promise(() => {})),
   refsList: vi.fn(() => new Promise(() => {})),

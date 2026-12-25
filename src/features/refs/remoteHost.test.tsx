@@ -5,11 +5,8 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Refs_Serialize } from "../../ipc/bindings";
 
-const commands = vi.hoisted(() => ({
-  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
-  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
-  undoRun: vi.fn(() => Promise.resolve(null)),
-  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
+const commands = await vi.hoisted(async () => ({
+  ...(await import("../../test/steps")).stepsStandIns(),
   refsList: vi.fn(),
   forecast: vi.fn(() => Promise.resolve("Unknown")),
 }));

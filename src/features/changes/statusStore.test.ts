@@ -7,13 +7,10 @@ import { describe, expect, test, vi } from "vitest";
 import { commands } from "../../ipc/bindings";
 import type { ChangeKind, FileChange, Status, Status_Serialize } from "../../ipc/bindings";
 
-vi.mock("../../ipc/bindings", () => ({
+vi.mock("../../ipc/bindings", async () => ({
   commands: {
     // The steps store: no steps, nothing to undo; every write can be undone.
-    stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
-    undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
-    undoRun: vi.fn(() => Promise.resolve(null)),
-    undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
+    ...(await import("../../test/steps")).stepsStandIns(),
     status: vi.fn(),
   },
   events: { stepsChanged: { listen: () => Promise.resolve(() => {}) }, repoChanged: { listen: () => Promise.resolve(() => {}) }, repoGone: { listen: () => Promise.resolve(() => {}) } },
