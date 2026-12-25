@@ -419,8 +419,9 @@ Refusals and checks:
   normally.
 - `conflictAutoAccept` answers, without stopping the others: a path that is not conflicted in
   `notConflicted`; one that changed since, or was not resolved automatically for this conflict,
-  in `changed`; and in `failed` a path `Repo::check_relative` refuses, one inside a folder that is
-  a symbolic link, and any other error for one path.
+  in `changed`; and in `failed` a path `Repo::check_relative` refuses, and any other error for one
+  path. A conflicted path inside a folder that is a symbolic link (or a file) is answered in
+  `changed`: the file cannot be read there to check it.
 - `conflictAutoPutBack` refuses a path `Repo::check_relative` refuses. It refuses a path with no
   record for this conflict, or no longer conflicted, with `"PATH" was not resolved automatically,
   so there is no conflict to put back.`, and a missing copy of the earlier content with `"PATH"
