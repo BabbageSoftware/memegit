@@ -1,7 +1,8 @@
 //! Branches, merge, rebase, cherry-pick, revert, reset and stash, and finishing an
 //! operation that stopped: continue, skip, abort and resolving conflicts. Each write runs
 //! through the repository's write queue, then tells the interface what may have
-//! changed, whether it succeeded or not.
+//! changed, whether it succeeded or not; a write refused before it reaches the queue (a
+//! tab no longer open, no Git found) tells nothing.
 //!
 //! `op_id`, when given, names the write as an operation (a UUID the interface makes, as
 //! for fetch): `op_cancel` then stops it, ending it as `Cancelled`. Without one the write

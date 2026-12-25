@@ -212,6 +212,10 @@ fn git_found(
     })
 }
 
+/// Runs the app until it exits: looks for Git while the window is made, reads the
+/// measurement arguments, sets up the state, the credential prompts, the watchers and the
+/// auto fetch timer, and at exit cancels running operations, ends terminals and a GitHub
+/// connect, writes unsaved settings and stops the prompt service.
 pub fn run() {
     // Git is looked for (it runs `git --version`) while the window and the web view are
     // made; `setup` waits for the answer.

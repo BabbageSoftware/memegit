@@ -1,9 +1,10 @@
 //! The settings file: theme, recent repositories, the open tabs, how many commits a
 //! graph loads, whether a merge fast-forwards, how a pull joins the upstream, how often to
-//! fetch in the background, and each repository's priority branches.
+//! fetch in the background, each repository's priority branches, and whether conflicted
+//! files are resolved automatically.
 //!
-//! Lives at `<app_config_dir>/settings.json`. Every function takes the directory,
-//! so the logic runs in tests without an app.
+//! Lives at `<app_config_dir>/settings.json`. Every function that reads or writes the file
+//! takes the directory, so the logic runs in tests without an app.
 
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
@@ -13,6 +14,7 @@ use memegit_core::write::remote_ops::PullMode;
 use memegit_core::{CoreError, ErrorKind, Result, is_branch_name};
 use serde::{Deserialize, Serialize};
 
+/// The settings file's name, in the app's config folder.
 const FILE: &str = "settings.json";
 
 /// Commits a repository's graph loads unless the settings say otherwise.
@@ -32,6 +34,8 @@ pub const MAX_PRIORITY_BRANCHES: usize = 16;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
+    /// The interface's colours: `System` by default, and for a saved value that is not
+    /// one of the three.
     #[serde(deserialize_with = "theme_or_system")]
     pub theme: Theme,
     /// Working tree paths, most recently opened first.
@@ -90,9 +94,12 @@ impl Default for Settings {
 /// The interface's colours: light, dark, or following the system.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, Debug, Default, PartialEq)]
 pub enum Theme {
+    /// The system's appearance, followed as it changes (the default).
     #[default]
     System,
+    /// Light, whatever the system's appearance.
     Light,
+    /// Dark, whatever the system's appearance.
     Dark,
 }
 
@@ -252,6 +259,8 @@ pub fn save(dir: &Path, settings: &Settings, sync: bool) -> Result<()> {
     })
 }
 
+/// The error for a failed save of the settings to `path`: the app's sentence, with the
+/// system's reason as its detail.
 fn io_error(path: &Path, e: std::io::Error) -> CoreError {
     CoreError {
         kind: ErrorKind::Io,

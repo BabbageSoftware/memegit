@@ -1,5 +1,6 @@
-//! Commands that belong to no single repository: the operation log, the settings, and
-//! whether Git runs with the login shell's environment.
+//! Commands that belong to no single repository: the operation log, the settings, whether
+//! Git runs with the login shell's environment, whether Git can ask for a password, and the
+//! command templates of the write previews.
 
 use memegit_core::CoreError;
 use memegit_core::oplog::OpLogEntry;
@@ -21,6 +22,7 @@ pub async fn oplog_list(app: AppHandle) -> Result<Vec<OpLogEntry>, CoreError> {
 /// The settings the interface shows and changes.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq)]
 pub struct Settings {
+    /// The interface's colours: light, dark, or following the system.
     pub theme: Theme,
     /// The most commits each repository's graph loads, newest first (100 to 100,000).
     pub graph_commit_limit: u32,
