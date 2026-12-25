@@ -1,7 +1,7 @@
 //! How long the references read takes: on the benchmark fixtures, and on a repository with
 //! 200 branches and 20 linked worktrees. Ignored by default (it measures, it asserts
 //! nothing); run with
-//! `cargo test -p memegit-core --release --test refs_timing -- --ignored --nocapture`.
+//! `cargo test -p memegit-core --release --test it refs_timing -- --ignored --nocapture`.
 
 use std::path::Path;
 use std::time::{Duration, Instant};

@@ -1472,7 +1472,7 @@ async fn first_commit_in_an_empty_repository() {
 
 /// Copies `target/fixtures/tree` (the 50,000-file fixture, 200 files modified) and times
 /// `stage`, `unstage` and `stage_lines` of one modified file. Run with
-/// `cargo test -p memegit-core --release --test index_ops -- --ignored --nocapture`.
+/// `cargo test -p memegit-core --release --test it index_ops:: -- --ignored --nocapture`.
 #[tokio::test]
 #[ignore = "timing: needs the fixtures from `npm run fixtures`"]
 async fn stage_timing_on_the_50000_file_fixture() {

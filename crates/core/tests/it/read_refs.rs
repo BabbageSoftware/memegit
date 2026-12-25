@@ -630,7 +630,7 @@ fn details_rejects_a_malformed_or_unknown_oid() {
 
 /// The speed check on the shared 100,000-commit fixture: `refs::list` must stay well under
 /// 200 ms. Run with
-/// `cargo test --release -p memegit-core --test read_refs -- --ignored --nocapture`.
+/// `cargo test --release -p memegit-core --test it read_refs:: -- --ignored --nocapture`.
 #[test]
 #[ignore = "timing: needs target/fixtures/history and a release build"]
 fn refs_list_on_history_fixture_is_fast() {

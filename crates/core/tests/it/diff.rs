@@ -813,7 +813,7 @@ fn adversarial_files_past_the_line_ceiling_are_too_large_quickly() {
 }
 
 /// The worst case just under the line ceiling.
-/// Run with `cargo test --release -p memegit-core --test diff just_under -- --ignored --nocapture`.
+/// Run with `cargo test --release -p memegit-core --test it diff::just_under -- --ignored --nocapture`.
 #[test]
 #[ignore = "timing in a release build; see the command above"]
 fn adversarial_files_just_under_the_line_ceiling_diff_under_one_second() {

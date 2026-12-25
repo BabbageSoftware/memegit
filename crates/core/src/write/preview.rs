@@ -7,7 +7,7 @@
 //! more `-c` options after the remote options (and, for a fetch,
 //! `--no-recurse-submodules`); its template shows the run without them. Such a clone also
 //! runs `--no-checkout --no-recurse-submodules` and is followed by a second run,
-//! [`PreviewKey::CloneCheckout`]. `tests/preview.rs` runs each variant and checks its logged command against its
+//! [`PreviewKey::CloneCheckout`]. `tests/it/preview.rs` runs each variant and checks its logged command against its
 //! template with [`matches`].
 
 use serde::{Deserialize, Serialize};
