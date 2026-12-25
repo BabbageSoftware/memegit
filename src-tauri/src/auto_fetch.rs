@@ -482,6 +482,14 @@ fn refresh_after_fetch(state: &AppState, id: RepoId) -> bool {
     !state.is_watched(id)
 }
 
+/// The body of [`AppHost::changed`]: `send` (the references refresh) runs only when no
+/// watcher reports the change for tab `id` ([`refresh_after_fetch`]).
+fn report_fetch_change(state: Option<&AppState>, id: RepoId, send: impl FnOnce()) {
+    if state.is_some_and(|state| refresh_after_fetch(state, id)) {
+        send();
+    }
+}
+
 /// The app as the timer's [`Host`].
 pub struct AppHost(pub AppHandle);
 
@@ -512,11 +520,10 @@ impl Host for AppHost {
     }
 
     fn changed(&self, id: RepoId) {
-        if let Some(state) = self.0.try_state::<AppState>()
-            && refresh_after_fetch(&state, id)
-        {
+        let state = self.0.try_state::<AppState>();
+        report_fetch_change(state.as_deref(), id, || {
             crate::events::repo_changed(&self.0, id, vec![memegit_core::watch::ChangeScope::Refs]);
-        }
+        });
     }
 
     fn status(&self, id: RepoId, status: FetchStatus) {
@@ -1085,33 +1092,74 @@ mod tests {
         assert_eq!(sent["by_hand"], serde_json::Value::Bool(true));
     }
 
-    /// A background fetch that changed the references leaves the report to the tab's
-    /// watcher; without one it reports itself.
+    /// A background fetch that changed the references is refreshed exactly once: by the
+    /// tab's watcher when it has one (the fetch's own report sends nothing), by the fetch's
+    /// report when it has none (never zero times).
     #[test]
     fn a_changed_background_fetch_is_reported_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap().join("repo");
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("repo");
         std::fs::create_dir_all(&root).unwrap();
-        assert!(
-            std::process::Command::new("git")
-                .args(["init", "-q"])
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(args)
                 .current_dir(&root)
+                .env("HOME", &base)
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "T")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "T")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
                 .status()
                 .unwrap()
-                .success()
-        );
-        let state = AppState::new(
-            dir.path().join("config"),
-            memegit_core::platform::locate_git(),
-        );
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        let state = AppState::new(base.join("config"), memegit_core::platform::locate_git());
         let id = state.open(&root).unwrap().id;
-        assert!(refresh_after_fetch(&state, id), "no watcher: reported here");
-        state.set_watcher(|_, repo| memegit_core::watch::watch(repo, |_| {}));
-        assert!(
-            !refresh_after_fetch(&state, id),
-            "watched: the watcher reports it"
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let count = || {
+            let refreshes = refreshes.clone();
+            move || {
+                refreshes.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+
+        // No watcher: the fetch's report refreshes, once.
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        report_fetch_change(Some(&state), id, count());
+        assert_eq!(
+            refreshes.load(Ordering::SeqCst),
+            1,
+            "not zero times unwatched"
         );
+
+        // Watched: the watcher's report is the one refresh; the fetch's sends nothing.
+        let seen = refreshes.clone();
+        state.set_watcher(move |_, repo| {
+            let seen = seen.clone();
+            memegit_core::watch::watch(repo, move |scopes| {
+                if scopes.contains(&memegit_core::watch::ChangeScope::Refs) {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        });
+        assert!(state.is_watched(id));
+        std::thread::sleep(Duration::from_millis(300));
+        refreshes.store(0, Ordering::SeqCst);
+        git(&["update-ref", "refs/remotes/origin/other", "HEAD"]);
+        report_fetch_change(Some(&state), id, count());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while refreshes.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Past the watcher's quiet time: nothing more comes.
+        std::thread::sleep(Duration::from_millis(800));
+        assert_eq!(refreshes.load(Ordering::SeqCst), 1, "exactly once watched");
     }
 }
