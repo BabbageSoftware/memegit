@@ -101,6 +101,19 @@ test("a read of HEAD that answers while a menu is open waits for the menu to clo
   expect(select).toHaveBeenCalledWith(HEAD);
 });
 
+test("a moment held under a menu when the tab is left shows when the tab is shown again", async () => {
+  const first = mount({ refs: refsAt(HEAD) });
+  await sendStatus(DIRTY);
+  first.set({ menuOpen: true });
+  await sendStatus(CLEAN);
+  first.view.unmount();
+  const again = mount();
+  await sendStatus(CLEAN);
+  again.set({ refs: refsAt(HEAD) });
+  await settle();
+  expect(again.select).toHaveBeenCalledWith(HEAD);
+});
+
 test("a tab left after the first status and before the first references read gets its first move when shown again", async () => {
   const first = mount();
   await sendStatus(CLEAN);

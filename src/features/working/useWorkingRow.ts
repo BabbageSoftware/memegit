@@ -27,7 +27,8 @@
  * (one unanswered for `LOST_READ_MS` is taken as lost); its answer moves the selection only
  * if the tree is still clean and idle with nothing selected, so a status that flips many
  * times a second moves it at most once. A moment that comes, or whose read answers, while a
- * menu is open is decided when the menu closes: the selection never moves under a menu.
+ * menu is open is decided when the menu closes: the selection never moves under a menu. One
+ * still held when the tab is left is decided when the tab is shown again, as a first status.
  */
 import { useEffect, useRef, useState } from "react";
 import { commands, type RepoId, type Refs_Serialize, type Status } from "../../ipc/bindings";
@@ -147,6 +148,8 @@ export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, sel
     alive.current = true;
     return () => {
       alive.current = false;
+      // A moment held under a menu that goes with the tab: decided when the tab is shown again.
+      if (heldMoment.current !== null) firstPending.add(repoId);
     };
   }, []);
   const leave = (moment: LeaveMoment) => {
