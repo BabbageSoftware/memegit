@@ -256,6 +256,47 @@ async fn the_look_counts_changed_files_and_commits_on_no_other_branch() {
     assert_eq!(look(&t, &folder).commits, 0);
 }
 
+/// B153: commits another worktree's detached HEAD still reaches are not lost with this one.
+#[tokio::test]
+async fn the_look_does_not_count_commits_another_worktrees_detached_head_reaches() {
+    let t = based();
+    let folder = beside(&t, "wt");
+    add_linked(&t, "feature", &folder);
+    in_worktree(&t, &folder, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    in_worktree(&t, &folder, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    assert_eq!(look(&t, &folder).commits, 2);
+    // A second worktree with its HEAD detached at the first worktree's tip.
+    let other = beside(&t, "wt-other");
+    t.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        &text(&other),
+        "feature",
+    ]);
+    assert_eq!(look(&t, &folder).commits, 0);
+}
+
+/// B153: a worktree gix cannot open gets the app's sentence, never Git's raw refusal.
+#[tokio::test]
+async fn a_worktree_that_cannot_be_opened_gets_the_apps_sentence() {
+    let t = based();
+    let folder = beside(&t, "wt");
+    add_linked(&t, "feature", &folder);
+    std::fs::write(
+        folder.join(".git"),
+        b"gitdir: /nowhere/memegit-not-a-repo\n",
+    )
+    .unwrap();
+    let err = worktree_ops::look(&t.repo(), &status_reader(), &text(&folder)).unwrap_err();
+    assert!(
+        err.message.starts_with("Could not open the worktree at ") && err.message.ends_with("wt."),
+        "{err:?}"
+    );
+    assert!(!err.message.contains("fatal"), "{err:?}");
+}
+
 #[tokio::test]
 async fn the_look_at_a_path_that_is_not_a_linked_worktree_is_refused() {
     let t = based();
