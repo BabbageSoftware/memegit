@@ -54,9 +54,10 @@ Each mount asks the core whether the folder is still there (`repo_gone`), and as
 repository shows "This repository is no longer available." and withdraws every menu, dialog and
 confirmation.
 
-The bottom panel's members are listed once (`MEMBERS`). The terminal's xterm instance and scrollback
-live in `terminal/sessions.ts`, so they keep processing output while hidden. The operation log is
-mounted only while shown.
+The bottom panel's members are listed once (`MEMBERS`). Each tab's xterm instance and scrollback
+live in `terminal/XtermHost.tsx`, kept while the tab is open, so they keep processing output while
+hidden; `terminal/sessions.ts` holds each tab's session id and queue of typed input. The operation
+log is mounted only while shown.
 
 ## Dialogs, menus and layers
 
@@ -95,14 +96,18 @@ the dialogs.
 - The top layer is the open layer of the highest rank (prompt, then confirmation, then dialog);
   within a rank, the one opened last.
 - Everything else in the page is inert while a layer is open. An element marked
-  `data-mg-above-layers` (the progress display, whose Cancel must stay reachable) is left alone.
-- Keys are handled at document level while a layer is open, so Escape and the Tab trap work even
-  with focus fallen to the page.
+  `data-mg-above-layers` (the progress display, whose Cancel must stay reachable, and the
+  notification cards) is left alone.
+- Keys are handled at document level, in the capture phase, while a layer is open, so Escape and
+  the Tab trap work even with focus fallen to the page. A capture listener on the window sees a
+  key before the layer stack does (`drag/drag.ts`, `graph/hoverCard.tsx`, `graph/sweep.ts`).
 - When a layer closes, focus goes back to what had it when the layer opened, if that is still in
   the page and not inert. A layer may forbid returning focus into a text field (the credential
   prompt, closed without the person's answer).
-- A layer is armed `ARMING_MS` = 400 ms after it comes on top. Its danger action or Send does
-  nothing before then, "so a key or click meant for something else never acts on it".
+- A layer is armed `ARMING_MS` = 400 ms after it comes on top. The layers that check it (the
+  confirmation's danger action, the credential prompt's Send, the pull request merge dialog) do
+  nothing before then, "so a key or click meant for something else never acts on it". Other
+  dialogs, those with a danger button among them, do not check it.
 
 `confirm/confirm.ts` is the one confirmation the destructive actions ask for, among them discard,
 hard reset, force delete of an unmerged branch, stash drop and force push. Closing a tab that would
@@ -191,11 +196,16 @@ repository's write gate (`layout/writeGate.ts`):
   sending nothing. Two writes of one repository are never in flight at once from the interface.
 - `useWriteInFlight` gives every component the running write's label, so they disable their write
   actions. The disabled reason reads `Wait for “…” to finish` (`busyText` in `actions/types.ts`).
-- Every write gets a fresh operation id (`crypto.randomUUID`), so any write can be cancelled
-  (`cancelWrite` sends `op_cancel`). Cancel is not a write and stays available.
-- Two writes have no gate because no tab exists for them yet: the clone (`remotes/ops.ts`, through
-  `track`) and `On GitHub`'s create from a folder (`github/NewRepositoryDialog.tsx`, which calls
-  `githubCreate` itself). Each still carries an operation id and can be cancelled with `op_cancel`.
+- Every write gets a fresh operation id (`crypto.randomUUID`). A write whose command takes it can
+  be asked to stop (`cancelWrite` sends `op_cancel`). Setting and removing an upstream and
+  dropping an undo step send commands that take no id (`set_upstream`, `unset_upstream` in
+  `commands/remote.rs`, `undo_drop` in `commands/steps.rs`): for them Cancel changes nothing, and
+  the write ends as it would have. Cancel is not a write and stays available.
+- Three creations have no gate because no tab exists for them yet: the clone (`remotes/ops.ts`,
+  through `track`), `git init` (`New repository`'s `Local only`, which calls `repoInitDialog`
+  directly, `initLocal` in `App.tsx`) and `On GitHub`'s create from a folder
+  (`github/NewRepositoryDialog.tsx`, which calls `githubCreate` itself). The clone and the create
+  carry an operation id and can be cancelled with `op_cancel`; `repoInitDialog` takes none.
 - A chain that must not be split (the steps of a git flow finish) takes one hold of the gate
   (`holdWrites`) for all its writes.
 - The gate lives outside React, keyed by repository, so it holds across a tab switch. It has no
@@ -287,12 +297,17 @@ How to run the whole check is in [../develop/index.md](../develop/index.md).
 ## Rules a change must keep
 
 - Every write to an open repository goes through the repository's write gate: `gatedWrite`, or
-  `runWrite` for a caller that reports itself (today `pulls/create.ts`). Only the clone and
-  `On GitHub`'s create, which come before a tab, go without it.
+  `runWrite` for a caller that reports itself (today `pulls/create.ts`). Only the clone, `git init`
+  and `On GitHub`'s create, which come before a tab, go without it.
 - After a write the interface reads the real state; it predicts nothing but the status store's early
   move.
-- Every name from a repository put in a sentence goes through `oneLine`; every multi-line text
-  through `visibleText`. No repository text is rendered as markup.
+- A name from a repository put in a sentence goes through `oneLine`; every multi-line text through
+  `visibleText`. This is a rule for new code. The code keeps it in most places (menu labels, the
+  close question, the Cancel button's label), but not everywhere: among the exceptions, the busy
+  notice (`notifyBusy`, `layout/gatedWrite.ts`), the two notices of the drop menu's two-step entries
+  (`actions/pairActions.ts`) and the dropped-tab notice (`App.tsx`) put a name in raw, so only the
+  card's `visibleText` cleans it, and it keeps line breaks. No repository text is rendered as
+  markup.
 - A rarely used dialog is a lazy dialog. CodeMirror and xterm.js are imported only behind their
   chunk modules. The initial bundle stays under the limit `scripts/check-bundle.sh` checks.
 - Every colour comes from a theme variable.

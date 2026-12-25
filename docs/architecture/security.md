@@ -52,7 +52,7 @@ Four sources are untrusted, and each is handled the same way wherever it enters.
   up in the repository's own settings); `stash_ops` (`stash@{index}` must still be the listed
   commit).
 - **Test:** worktrees: `only_a_linked_worktree_just_listed_is_removed`
-  (`crates/core/tests/worktree_ops.rs`); the merge tool:
+  (`crates/core/tests/it/worktree_ops.rs`); the merge tool:
   `nothing_runs_for_a_path_or_setting_the_core_does_not_accept` (`merge_tool.rs`, with `c.txt`
   not conflicted and `*.txt`); remotes: `a_token_shaped_name_reaches_no_log_no_step_and_no_error`
   (`active_remote.rs`, a name not listed) and
@@ -71,8 +71,8 @@ Four sources are untrusted, and each is handled the same way wherever it enters.
   `conflict_ops`, the reads and `steps/files.rs`) and `Repo::resolve_inside` (called by
   `conflict_ops::file_write`, line staging's file mode and `read/file.rs`). Discard makes its own
   checks on disk (see [What a removal may take](#what-a-removal-may-take)).
-- **Test:** `resolve_inside_rejects_a_symlink_that_leaves_the_repo` (`crates/core/tests/repo.rs`),
-  `file_write_outside_the_repo_is_refused` (`conflict_ops.rs`).
+- **Test:** `resolve_inside_rejects_a_symlink_that_leaves_the_repo`
+  (`crates/core/tests/it/repo.rs`), `file_write_outside_the_repo_is_refused` (`conflict_ops.rs`).
 
 ### A folder the core writes into is one a picker returned
 
@@ -98,7 +98,7 @@ Four sources are untrusted, and each is handled the same way wherever it enters.
   `remote_ops::push` (`The push changed since you confirmed it. Push again to see what it does
   now.`), `RepoWriter::undo_drop` (`This step changed while you were asked. Look again.`).
 - **Test:** `a_forced_push_is_refused_once_the_destination_changed`
-  (`crates/core/tests/active_remote.rs`), `a_stale_confirmation_deletes_nothing`
+  (`crates/core/tests/it/active_remote.rs`), `a_stale_confirmation_deletes_nothing`
   (`worktree_ops.rs`), `a_drop_that_would_give_up_more_than_was_named_is_refused`
   (`steps/files.rs`).
 
@@ -106,16 +106,17 @@ Four sources are untrusted, and each is handled the same way wherever it enters.
 
 - **Rule:** every write to an open repository is one public `RepoWriter` method that takes the
   repository's write turn; each is a step, except the methods `NOT_A_STEP` lists
-  (`push_target`, a read that takes the turn; `file_write`, the conflict editor's save, which has
-  its own undo; `background_fetch`, which never reaches the timeline). A clone and the checkout
+  (`push_target`, a read in-process that takes no turn and runs no Git; `file_write`, the
+  conflict editor's save, which has its own undo; `background_fetch`, which never reaches the
+  timeline). A clone and the checkout
   after a clone the sign-in answered are free functions with no repository turn
   (`FREE_FUNCTIONS`).
 - **Why:** checks, the command and the reading of its result happen with no other write in
   between (`write/queue.rs`); a step is recorded for undo (`steps/wrap.rs`).
 - **Where:** `RepoWriter::step` in `steps/wrap.rs`; `STEPS`, `NOT_A_STEP` and `FREE_FUNCTIONS` in
   `steps/spec.rs`.
-- **Test:** `every_public_write_method_is_a_step_or_listed` (`crates/core/tests/steps.rs`),
-  `writes_on_one_repo_never_overlap` (`crates/core/tests/runner.rs`).
+- **Test:** `every_public_write_method_is_a_step_or_listed` (`crates/core/tests/it/steps.rs`),
+  `writes_on_one_repo_never_overlap` (`crates/core/tests/it/runner.rs`).
 
 ## Running Git
 
@@ -129,7 +130,7 @@ Four sources are untrusted, and each is handled the same way wherever it enters.
   double-quoted for ssh. A key path holding `'`, `"`, `\`, `%`, `$` or a control character, or
   one that is not absolute or not UTF-8, gets no identity option (`runner::identity_option`).
   A change to that line keeps this: nothing but the key path is put in it.
-- **Test:** `arguments_are_never_interpreted_by_a_shell` (`crates/core/tests/runner.rs`).
+- **Test:** `arguments_are_never_interpreted_by_a_shell` (`crates/core/tests/it/runner.rs`).
 
 ### A name from the interface or a repository reaches Git after `--` or `--end-of-options`
 
@@ -169,7 +170,7 @@ Four sources are untrusted, and each is handled the same way wherever it enters.
 - **Where:** `runner::child_env`.
 - **Test:** `redirecting_variables_tracing_and_lc_all_are_replaced` and
   `removed_variables_never_reach_the_child_and_nothing_else_changes` (`runner.rs` unit tests),
-  `sets_every_required_environment_variable` (`crates/core/tests/runner.rs`),
+  `sets_every_required_environment_variable` (`crates/core/tests/it/runner.rs`),
   `delete_undo_writes_settings_only_to_the_repositorys_own_file` (`undo_refs.rs`),
   `git_config_in_the_environment_does_not_hide_a_blocking_setting` (`sign_in_plan.rs`).
 
@@ -183,7 +184,7 @@ Four sources are untrusted, and each is handled the same way wherever it enters.
 - **Why:** neither a pasted address nor one stored in a configuration (or a submodule's) can make
   Git run a program (`remote_ops.rs` module comment).
 - **Where:** `remote_ops::NO_PROGRAM_TRANSPORTS`; `clone_url::check_clone_url`.
-- **Test:** `clone_url_with_ext_transport_is_refused` (`crates/core/tests/remote_ops.rs`).
+- **Test:** `clone_url_with_ext_transport_is_refused` (`crates/core/tests/it/remote_ops.rs`).
 
 ### A cancelled command ends with everything it started
 
@@ -218,7 +219,7 @@ Four sources are untrusted, and each is handled the same way wherever it enters.
   `remote.origin.url` (`clone_url.rs`).
 - **Where:** `CloneUrl::parse` in `clone_url.rs`.
 - **Test:** `a_password_in_the_url_never_reaches_git_or_the_stored_address`
-  (`crates/core/tests/remote_ops.rs`), `a_password_in_the_url_is_asked_for_instead_of_used`
+  (`crates/core/tests/it/remote_ops.rs`), `a_password_in_the_url_is_asked_for_instead_of_used`
   (`crates/askpass/tests/remote_prompt.rs`).
 
 ### Remote names follow one rule
@@ -284,7 +285,7 @@ must pass it.
   configuration.
 - **Where:** `crates/core/src/read/refs.rs` (`remote_address::cut`, `cut_drops_user`).
 - **Test:** `the_references_read_gives_each_remote_its_address_cut_of_secrets`
-  (`crates/core/tests/remote_manage.rs`).
+  (`crates/core/tests/it/remote_manage.rs`).
 
 ## Secrets: what never reaches a command line, the log, a record or an error
 
@@ -310,7 +311,7 @@ must pass it.
 - **Why:** Git or a hook may echo what it was given.
 - **Where:** `PromptHub::attach_log` (`prompt/hub.rs`); `crates/askpass/src/main.rs`.
 - **Test:** `secret_answers_are_registered_for_redaction_before_delivery`
-  (`crates/core/tests/prompt.rs`), `answers_are_never_written_to_the_operation_log`
+  (`crates/core/tests/it/prompt.rs`), `answers_are_never_written_to_the_operation_log`
   (`crates/askpass/tests/roundtrip.rs`).
 
 ### Stored setting values an undo puts back
@@ -345,16 +346,17 @@ must pass it.
     `git config --local --add -- KEY <value>`. Git's output for the command, which the log keeps
     and an error shows as its detail, does not carry the value either: Git's failures for it
     name the key or the file, and Git's tracing, which would print the whole argument list, is
-    off for every run (see [No run carries Git's trace](#no-run-carries-gits-trace)).
+    off for every run of the runner (see
+    [No Git the runner starts carries Git's trace](#no-git-the-runner-starts-carries-gits-trace)).
   - Limits, not changed: a value that is not text (not valid UTF-8) is written back with each
     invalid byte replaced by U+FFFD, and the plan does not say so. An entry written without a
     value comes back as `KEY = true`: the same meaning for a boolean key, but a string key so
     written (`pushRemote` with no `=`, which Git reads as a missing value) then names `true`.
   - Acted on only under a key `branch.<name>.<var>` of exactly that branch, with a variable name
     Git reads (a letter, then letters, digits and `-`; no dot, so Git reads the subsection as the
-    name); any other key, or a name holding a newline, makes the undo not supported before
-    anything is written. Git escapes a `"` of the name in the section header. Git's own
-    `branch -D` leaves the section of a branch whose name holds a `]`, so the undo of that
+    name); any other key, or a name that is empty or holds a newline or a NUL, makes the undo not
+    supported before anything is written. Git escapes a `"` of the name in the section header.
+    Git's own `branch -D` leaves the section of a branch whose name holds a `]`, so the undo of that
     delete refuses with the line of settings that exist again.
 - **Why:** the value is untrusted configuration and may be anything (`steps/remotes.rs`,
   `kept_settings`).
@@ -375,7 +377,7 @@ must pass it.
   `remote_undo_keeps_a_value_it_puts_back_out_of_gits_trace` (`remote_manage.rs`);
   `branch_settings_back_keeps_to_the_branchs_own_section_and_hides_values` (`steps/refs.rs`).
 
-### No run carries Git's trace
+### No Git the runner starts carries Git's trace
 
 - **Rule:** every Git the runner starts loses the inherited `GIT_TRACE*` (`GIT_TRACE`,
   `GIT_TRACE_PACKET`, `GIT_TRACE_CURL`, `GIT_TRACE2*` among them) and `GIT_CURL_VERBOSE`, and
@@ -388,8 +390,15 @@ must pass it.
   output and an error shows it as its detail; the log's scrub reads only words holding `://`.
   So a value shown as `<value>` (an undo's put-back) or the token would be there in full. Trace
   lines would also break the parsing of Git's messages.
-- **Cost:** Git's own tracing does not record the Git commands memegit starts; the operation log
-  is the record of them.
+- **Cost:** Git's own tracing does not record the Git commands the runner starts; the operation
+  log is the record of them. That includes trace2 telemetry an organisation sets up with a
+  `trace2.*Target` in the system configuration file: the variables set to `0` win over it, so it
+  records none of these runs either.
+- **Not covered:** three Git starts do not go through the runner and keep an inherited
+  `GIT_TRACE*` or `GIT_CURL_VERBOSE`, with trace2 not set to `0`: the status read's
+  `git status` (`read/status.rs`, `run_git_status`), `git init` (`Repo::init`) and
+  `git --version` at launch (`platform/mod.rs`, `git_version`)
+  ([../reference/git-config.md](../reference/git-config.md#git-processes-started-outside-the-runner)).
 - **Where:** `runner::TRACE_VARS` and `runner::TRACE2_OFF`, in `runner::child_env`.
 - **Test:** `redirecting_variables_tracing_and_lc_all_are_replaced` (`runner.rs` unit tests);
   `delete_undo_keeps_a_value_out_of_gits_trace` (`undo_refs.rs`),
@@ -429,7 +438,7 @@ must pass it.
   `SIGN_IN_FAILED` "with nothing of Git's" (`runner.rs`).
 - **Where:** `GitRunner::failure`, `runner::sign_in_failure`, `runner::push_denied_failure`,
   `github::shown_text`.
-- **Test:** `a_failure_shows_no_secret_in_message_or_detail` (`crates/core/tests/runner.rs`)
+- **Test:** `a_failure_shows_no_secret_in_message_or_detail` (`crates/core/tests/it/runner.rs`)
   holds the redaction of what is quoted;
   `each_failure_is_one_sentence_without_githubs_text_or_the_token` (`repos.rs`) holds GitHub's
   side.
@@ -483,7 +492,7 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
 - **Where:** `visibleText` and `oneLine` in `src/features/oplog/text.ts`; `prompt::clean_text`;
   `progress::parse_line`.
 - **Test:** `prompt_text_is_capped_and_stripped_of_control_characters`
-  (`crates/core/tests/prompt.rs`); the interface's tests in `src/features/oplog/oplog.test.tsx`.
+  (`crates/core/tests/it/prompt.rs`); the interface's tests in `src/features/oplog/oplog.test.tsx`.
 
 ## The Keychain
 
@@ -624,15 +633,14 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
   environment from nothing: `PATH`, `HOME` set to an empty folder of the test's own, and the
   isolation variables.
 - **Network.** In tests built on `TestRepo`, Git may reach local folders only (`ONLY_FILES`,
-  `GIT_ALLOW_PROTOCOL=file`); each test in the app crate that starts the writes sets the same
-  variable, though some of them start from the process's own environment
-  (`std::env::vars()`, in `state.rs` and `commands/remote.rs`), so Git there reads the
-  developer's `HOME`. A test
-  that needs a local HTTP listener on 127.0.0.1 adds `http` (`ALLOW_LOCAL_HTTP`), never `https`; a
-  test with a stand-in `ssh` on `PATH` adds `ssh` (`ALLOW_STAND_IN_SSH`). Test:
-  `the_test_environment_refuses_https_before_connecting` (`net_runs.rs`). GitHub requests go to a
-  local server (`Endpoints::local`, `github/test_server.rs`); the agent then ignores a proxy from
-  the environment.
+  `GIT_ALLOW_PROTOCOL=file`); the app crate's tests take the same list from
+  `src-tauri/src/test_git.rs` ([../develop/checks.md](../develop/checks.md)). The app's own code
+  under test still opens repositories with `Repo::open`, which reads the developer's system, global
+  and XDG Git configuration in-process. A test that needs a local HTTP listener on 127.0.0.1 adds
+  `http` (`ALLOW_LOCAL_HTTP`), never `https`; a test with a stand-in `ssh` on `PATH` adds `ssh`
+  (`ALLOW_STAND_IN_SSH`). Test: `the_test_environment_refuses_https_before_connecting`
+  (`net_runs.rs`). GitHub requests go to a local server (`Endpoints::local`,
+  `github/test_server.rs`); the agent then ignores a proxy from the environment.
 - **Keychain.** Tests use `MemoryStore` (`github/mod.rs`) through `GithubAccount::new_at` or
   `AppState::use_github_store`. `KeychainStore` itself is compiled into test builds; nothing but
   these seams keeps a test from reaching it.

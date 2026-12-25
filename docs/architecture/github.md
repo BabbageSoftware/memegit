@@ -122,8 +122,10 @@ Where a copy of the token may go:
 Where it may not go, and what keeps it out:
 
 - The interface: `GithubStatus` and `ConnectStatus` hold the login name, the user code and the
-  key's fingerprint, never the token or the device code. `github_repos.rs`'s module comment says
-  so: "The token never leaves the core."
+  key's fingerprint, never the token or the device code. The token does pass through the app
+  crate: the closures the commands give `GithubAccount::with_token` and `with_token_noting`
+  (`commands/github_repos.rs`, `pulls.rs`, `pull_panel.rs`) receive it and hand it to the core's
+  request functions. No command returns it and no event carries it to the interface.
 - The operation log, errors and events: the token is registered with the redactions the moment
   it exists (`GithubAccount::new`'s `redact`, wired to `OpLog::add_redaction` in
   `AppState::github`). The errors of a connect and of making the key also pass through

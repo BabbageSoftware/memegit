@@ -7,15 +7,15 @@ reaches the interface is on [state-and-events.md](state-and-events.md).
 
 ## What a step is
 
-A step is one call of a public write method of `RepoWriter`. `steps/spec.rs` says what a step
-is a call of: `StepSpec` holds its `StepKind` and its `StepArgs`, and `spec::title` makes the
-title from them. `spec::STEPS` lists each public write method with the kinds it files.
-`NOT_A_STEP` lists the public write methods that are not steps: `push_target` (a read that
-takes a write turn), `file_write` (the conflict editor's save, which has its own undo) and
-`background_fetch` (which must never reach the timeline or the receipt). `FREE_FUNCTIONS` lists
-the public functions with no repository (a clone and the checkout after it) or that write
-nothing (`net_plan`). `every_public_write_method_is_a_step_or_listed`
-(`crates/core/tests/steps.rs`) fails when a public write method is in no list.
+A step is one call of a public write method of `RepoWriter`. `steps/spec.rs` says what a step is a
+call of: `StepSpec` holds its `StepKind` and its `StepArgs`, and `spec::title` makes the title from
+them. `spec::STEPS` lists each public write method with the kinds it files. `NOT_A_STEP` lists the
+public write methods that are not steps: `push_target` (a read, which takes no write turn: it reads
+in-process and runs no Git), `file_write` (the conflict editor's save, which has its own undo) and
+`background_fetch` (which must never reach the timeline or the receipt). `FREE_FUNCTIONS` lists the
+public functions with no repository (a clone and the checkout after it) or that write nothing
+(`net_plan`). `every_public_write_method_is_a_step_or_listed` (`crates/core/tests/it/steps.rs`)
+fails when a public write method is in no list.
 
 The timeline (`Timeline` in `steps/mod.rs`) keeps the newest `MAX_STEPS` (30) steps. It lives
 in the repository's `RepoWriter`, which exists once per open tab, so the steps end with the
@@ -75,12 +75,23 @@ the shared folder is removed as an entry, never followed.
 Limits: one step copies at most `MAX_COPY_BYTES` (256 MiB) and `MAX_COPY_FILES` (5,000) files.
 Above either, the step cannot be undone.
 
-While a kept step that can still be undone depends on unreachable objects, every Git command run
-through that repository's write turn (`WriteTurn::run_as`) runs with automatic gc off
-(`Timeline::holds_gc`, `GitCmd::hold_gc`), and the log says once: `memegit keeps Git's automatic gc
-off in this repository while this step can be undone`. Should a gc remove an object anyway, the
-undo's check refuses with `Cannot be undone: the data is gone (Git removed it).` rather than undo
-part of the step.
+What is protected from Git's garbage collection is narrow. Only the step kinds `refs::holds_gc`
+lists set the flag: a stash drop or pop, a branch delete, a remote removal, a worktree removal,
+the three resets, an amend, a rebase and a pull. While a kept step with the flag can be undone or
+finished (not while its operation is still open), every Git command run through that
+repository's write turn (`WriteTurn::run_as`) gets `gc.auto=0` and `maintenance.auto=false`
+(`Timeline::holds_gc`, `GitCmd::hold_gc`), and the log says once: `memegit keeps Git's automatic
+gc off in this repository while this step can be undone`. What is held is that setting, not an
+object:
+
+- The content a discard or a conflict step (take ours, take theirs, the merge tool) saves, and
+  blobs named only by an index copy (stage, unstage, staging or unstaging lines, mark resolved,
+  stash apply), are not held. They rely on Git's prune age alone.
+- A garbage collection or maintenance run by another program, by hand or on Git's own schedule
+  is not held either.
+
+Should a gc remove an object anyway, the undo's check refuses with `Cannot be undone: the data is
+gone (Git removed it).` rather than undo part of the step.
 
 ## The checks: what an undo compares with
 
@@ -143,8 +154,10 @@ the step.
 
 `RepoWriter::undo_drop` gives up a partly undone step whose checks could not be captured. The
 step then cannot be undone (`Cannot be undone: its undo stopped half-way and the step was
-dropped.`); nothing in the repository changes, but the saved content and staging area it had
-not put back are given up.
+dropped.`). The repository's working files, index and references do not change, but the saved
+content and staging area it had not put back are given up: `UndoStore::remove_step`
+(`steps/record.rs`) deletes the step's copies from the writer's folder under
+`<git dir>/memegit/undo/`.
 
 **What a confirmation must name:** the drop's confirmation names the paths and whether the
 staging area are given up (`UndoPlan::gives_up`, `UndoPlan::gives_up_staging`). Inside the

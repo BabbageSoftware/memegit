@@ -231,7 +231,7 @@ each naming its repository), the notifications (one list for the session), and t
 | steps | `steps/store.ts` | each repository's timeline of steps |
 | write gate | `layout/writeGate.ts` | the write running in each repository ([interface.md](interface.md)) |
 | view | `layout/viewState.ts` | per tab: selected commit, scroll position, pane widths, branch column width, search query, open diff |
-| panel | `layout/panelState.ts` | per tab: the bottom panel's member, collapsed or not, the log entry or step to mark |
+| panel | `layout/panelState.ts` | per tab: the bottom panel's member; for the whole window: collapsed or not, the log entry or step to mark |
 | ghost | `ghost/ghostStore.ts` | per tab: the forecast for the action about to be chosen |
 | operations | `remotes/ops.ts` | the clones, fetches, pulls and pushes of the session, each with its `op_id` |
 | fetch status | `remotes/autoFetch.ts` | each repository's fetch status |
@@ -242,8 +242,9 @@ each naming its repository), the notifications (one list for the session), and t
 | active refs | `status/activeRefs.ts` | the active workspace's last references read, for the status bar |
 
 **Objects outside React, per component.** The graph's `GraphView` class holds everything that
-changes per frame ([graph.md](graph.md)). The terminal's xterm instance and scrollback live in
-`terminal/sessions.ts` and go on processing output while hidden.
+changes per frame ([graph.md](graph.md)). Each tab's xterm instance and scrollback live in
+`terminal/XtermHost.tsx`, kept while the tab is open, and go on processing output while hidden;
+`terminal/sessions.ts` holds the session id and the queue of typed input.
 
 When a tab leaves the session (closed, dropped, or replaced under a new id), `forgetTab` in
 `App.tsx` acts once its view is gone. It ends the terminal and drops the panel, view, conflict
@@ -270,7 +271,8 @@ changes and the conflict banner):
   arrive in order.
 - A read is made when a listener subscribes (unless one is on its way), on every `RepoChanged` of
   the repository, whatever its scopes, and when `refreshStatus` asks, as after every write.
-- An answer equal to the last tells no one, so an unchanged status re-renders nothing.
+- An answer equal to the last tells no one, so an unchanged status re-renders nothing. After a
+  failed read, the next answer is told even when it is equal.
 - After a whole-file stage or unstage succeeds, `moveEarly` moves the rows at once from the held
   status, where that status determines the result (`earlyStatus`), unless the status held came
   from a read started after the write began. This is the one prediction the interface makes. The
@@ -313,12 +315,15 @@ Take a branch moved by `git commit` in a terminal outside the app.
    the row cache moves to the new generation, and the view keeps drawing the old rows until the new
    rows for the visible range arrive, then draws them in one frame.
 
-A write made in the app takes the same path from step 3: the write commands call
+A write made in the app takes the same path from step 3: most write commands call
 `events::repo_changed` with the scopes they may have changed as soon as they return, whether they
 succeeded or failed, directly or through a helper such as `after_push` (`commands/remote.rs`) ("so
-the interface refetches real state and never predicts it", `commands/index.rs`). The watcher then
-sees the same change on disk and reports it again; the second round finds the graph already replaced
-(or queues at most one more) and the status reads coalesce.
+the interface refetches real state and never predicts it", `commands/index.rs`). Some writes do not
+report their change themselves (a pull request checkout, which the watcher reports; dropping an undo
+step, which sends only `StepsChanged`; a clone and `git init`, which open a new tab; and others):
+the checked list is on [../reference/commands.md](../reference/commands.md#shared-rules). Where a
+write does report, the watcher then sees the same change on disk and reports it again; the second
+round finds the graph already replaced (or queues at most one more) and the status reads coalesce.
 
 A folder that disappears takes the other branch: the watcher calls `on_gone`, `mark_gone` marks the
 tab and ends its terminal, and `RepoGone` reaches the interface. The workspace then shows "This
@@ -330,7 +335,8 @@ repository is no longer available." and withdraws everything it had asked.
   `seq` order, and never edits its copy of the tabs.
 - Every change of a repository, from the watcher or from a write, goes through
   `events::repo_changed`. A new write command calls it as soon as it returns, on success and on
-  failure.
+  failure. The writes that do not call it themselves are listed, each with how its change reaches
+  the screen, on [../reference/commands.md](../reference/commands.md#shared-rules).
 - A new event is a type registered in `events::all()`; the bindings are regenerated
   (`npm run bindings`).
 - Nothing in the command layer waits on the interface. Locks are taken in the order above. No

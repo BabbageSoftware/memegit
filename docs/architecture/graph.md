@@ -72,11 +72,17 @@ walk thread.
 ## Publishing and progress
 
 The walk keeps placed rows to itself until a batch is ready, then publishes them under the store's
-write lock:
+write lock. It checks only when a same-time group ends (the next commit taken has another
+committer time), and publishes when either holds:
 
-- `FIRST_PUBLISH_ROWS` = 128 rows for the first batch (the first screenful);
-- `PUBLISH_ROWS` = 1,024 rows for later batches;
-- `PUBLISH_EVERY` = 20 ms at most between publishes.
+- the rows not yet shared reach `FIRST_PUBLISH_ROWS` = 128 for the first batch (the first
+  screenful), `PUBLISH_ROWS` = 1,024 for later ones;
+- `PUBLISH_EVERY` = 20 ms has passed since the last publish.
+
+`PUBLISH_EVERY` is therefore not a bound on the time between publishes: a long same-time group
+(many commits with one committer time) is placed whole before the next check. While the walk goes
+on, the last row placed is held back from `known`: its lines depend on the row after it
+(`Walk::publish`, `share_rows` in `store.rs`).
 
 Progress goes to the `on_progress` callback at most once every `REPORT_EVERY` = 100 ms. A report
 held back by that pacing is delivered by a timer thread (`memegit-graph-report`, started at the
@@ -278,13 +284,15 @@ from memory:
 | `RETRY_MS` | 1,000 ms | a failed page is not asked for again for this long |
 | `REQUEST_TIMEOUT_MS` | 5,000 ms | a request with no answer gives its slot back; a late answer is still taken |
 
-An index means something only within one generation. Every reply says which generation answered:
-an older one is dropped; a newer one moves the cache to it and calls `onNewerGeneration` (the view
-then reads `graph_len`). When the cache moves, the pages of the generation on screen are kept aside,
-so the view can keep drawing them until the new generation's rows for the same range arrive. The
-two are never mixed in one frame (`RowCache.view`). Past `MAX_PAGES`, the least recently used page
-not in the current plan is dropped. A page that arrived short while the core was still walking is
-fetched again once more rows are known (`setKnown`).
+An index means something only within one generation. Every reply says which generation answered. A
+reply from an older generation is never stored; when it answers a request sent since the cache last
+moved or was invalidated, its page is asked for again at once, once per generation, and when that
+reply is dropped too, the page rests for `RETRY_MS`. A newer one moves the cache to it and calls
+`onNewerGeneration` (the view then reads `graph_len`). When the cache moves, the pages of the
+generation on screen are kept aside, so the view can keep drawing them until the new generation's
+rows for the same range arrive. The two are never mixed in one frame (`RowCache.view`). Past
+`MAX_PAGES`, the least recently used page not in the current plan is dropped. A page that arrived
+short while the core was still walking is fetched again once more rows are known (`setKnown`).
 
 ### Other questions the view asks
 
@@ -294,11 +302,15 @@ fetched again once more rows are known (`setKnown`).
   "Showing all commits to show this one." A commit past the limit gets
   "That commit is older than the newest N commits loaded. Raise the limit in Settings to show it."
   (`limitText.ts`).
-- `fetchRow` asks for one row (`graph_rows(i, i + 1)`) when an arrow key moves to a row whose page
-  is not in memory. The answer is taken only if the generation is still the same.
+- `fetchRow` asks for one row (`graph_rows(i, i + 1)`) whose page is not in memory: for a row an
+  arrow key, a search match or a menu moves to, and for the selected commit once located. The
+  answer is taken only when it is of the graph in place when asked, that graph is still in place,
+  and the caller still wants the row (for example, the selection has not changed).
 - `RunAsks` (`runAsks.ts`) asks `graph_run`: one ask on its way at a time, at most one waiting,
-  which a newer ask replaces. An answer from another graph than the one in place is not taken; it is
-  asked again once the view has the newer graph. The run's ids are made into a set once
+  which a newer ask replaces. An answer from another graph than the one in place is not taken. When
+  it answers the newest ask, that ask goes again in the view's graph; when the answer came from a
+  newer graph, nothing is asked until the view has that graph. An answer to an older ask is
+  dropped. The run's ids are made into a set once
   (`runSet`), which each frame tests its rows against.
 - `SearchBox` (`SearchBox.tsx`) sends `graph_search` `SEARCH_PAUSE_MS` = 150 ms after typing stops.
   Only the newest query's answer is used. When the graph is replaced the matches are dropped and
