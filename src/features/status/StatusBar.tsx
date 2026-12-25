@@ -42,7 +42,8 @@ const FAILURE_RAISED_MS = 2000;
 /**
  * The error a failed step reported: the one linked to its main command's log entry; else,
  * when another of its commands failed, the newest error of this repository (or of none)
- * linked to a log entry and raised as the step ended.
+ * linked to a log entry, shown in the status bar (not a background fetch's), and raised as
+ * the step ended.
  */
 function failureOf(all: readonly Notification[], step: StepInfo, repoId: RepoId): Notification | null {
   if (step.ok) return null;
@@ -54,6 +55,8 @@ function failureOf(all: readonly Notification[], step: StepInfo, repoId: RepoId)
       (n) =>
         n.kind === "error" &&
         n.logEntry !== null &&
+        // Not a background fetch's failure: never in place of the receipt.
+        n.inStatusBar &&
         (n.repoId === null || n.repoId === repoId) &&
         n.at >= step.started_ms &&
         n.at <= end + FAILURE_RAISED_MS,

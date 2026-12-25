@@ -60,7 +60,7 @@ import { StatusBar } from "./StatusBar";
 import { readFileSync } from "node:fs";
 import { clearNotices, notifyError } from "../oplog/Notice";
 import { Toasts } from "../notify/Toasts";
-import { dismissCard, markAllRead, notifications } from "../notify/store";
+import { addNotification, dismissCard, markAllRead, notifications } from "../notify/store";
 import { resetAutoFetchForTests, startAutoFetch } from "../remotes/autoFetch";
 
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
@@ -300,6 +300,23 @@ test("a failed step whose failing command is not its main one opens the failure 
   fireEvent.click(receipt());
   expect(popover()!.textContent).toContain("The branch could not be deleted.");
   expect(showStep).not.toHaveBeenCalled();
+});
+
+test("an automatic fetch's failure raised while a step fails is never taken as that step's failure (B125)", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const started = 1_700_000_000_000;
+  lists.set(1, { steps: [step(7, { title: "Finish feature/y", ok: false, main_entry: 60, main_command: "git merge", main_exit_code: 0, started_ms: started, duration_ms: 4000 })], target: NOTHING });
+  render(<StatusBar repoId={1} head={{ Branch: "main" }} refs={null} />);
+  await settle();
+  // The step's own failure, then another repository's background fetch failing, both in the window.
+  vi.setSystemTime(started + 4010);
+  act(() => notifyError({ kind: "GitFailed", message: "The branch could not be deleted.", detail: null, log_entry: 62 }));
+  vi.setSystemTime(started + 4100);
+  act(() => void addNotification({ kind: "error", message: "Auto fetch of other failed.", detail: null, logEntry: 70, inStatusBar: false }));
+  act(() => markAllRead());
+  fireEvent.click(receipt());
+  expect(popover()!.textContent).toContain("The branch could not be deleted.");
+  expect(popover()!.textContent).not.toContain("Auto fetch");
 });
 
 test("an Escape with focus outside the failure's card goes where it was meant and leaves the card open", () => {
