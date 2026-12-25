@@ -460,7 +460,11 @@ struct Session {
     tabs: Vec<(RepoId, Tab)>,
     active: usize,
     next_id: u32,
+    /// The saved tabs have been reopened (the first restore of the run ran).
     restored: bool,
+    /// The tabs saved at launch, and the index of the active one: until they are
+    /// restored, every save keeps them, ahead of any tab opened meanwhile.
+    saved: (Vec<String>, usize),
     /// The last HEAD read of each tab, kept so a gone tab still shows it.
     heads: HashMap<RepoId, HeadState>,
     /// The `seq` of the last session answer.
@@ -542,6 +546,7 @@ impl AppState {
             notices: Mutex::new(Vec::new()),
             git,
             session: Mutex::new(Session {
+                saved: (settings.open_tabs.clone(), settings.active_tab),
                 settings,
                 tabs: Vec::new(),
                 active: 0,
@@ -1801,15 +1806,15 @@ impl AppState {
         Ok(state)
     }
 
-    /// Reopens the tabs saved in the settings, once per run, unless another change to
-    /// the session came first. A saved path that exists and is not a repository loses its
+    /// Reopens the tabs saved in the settings, once per run, ahead of any tab opened
+    /// before it (which stays active). A saved path that exists and is not a repository loses its
     /// tab and leaves the recent list; one that cannot be reached (missing, perhaps on a
     /// volume not mounted, or unreadable) keeps its tab as a gone tab and stays in the
     /// recent list. The paths are opened with no lock held.
     fn restore_saved(&self) -> Result<FirstRestore> {
         let saved = {
             let s = self.lock();
-            (!s.restored).then(|| (s.settings.open_tabs.clone(), s.settings.active_tab))
+            (!s.restored).then(|| s.saved.clone())
         };
         let Some((paths, saved_active)) = saved else {
             return Ok(FirstRestore::default());
@@ -1826,10 +1831,18 @@ impl AppState {
             if s.restored {
                 return Ok(());
             }
+            s.restored = true;
+            // Tabs opened before the restore: the saved tabs go ahead of them, and the
+            // active one stays active.
+            let meanwhile = std::mem::take(&mut s.tabs);
+            let active_meanwhile = s.active;
             s.active = 0;
             for (i, (path, saved)) in opened.into_iter().enumerate() {
-                if s.tabs.iter().any(|(_, tab)| tab.path() == Path::new(&path)) {
-                    continue; // saved twice
+                let open = |tabs: &[(RepoId, Tab)]| {
+                    tabs.iter().any(|(_, tab)| tab.path() == Path::new(&path))
+                };
+                if open(&s.tabs) || open(&meanwhile) {
+                    continue; // saved twice, or opened meanwhile
                 }
                 let tab = match saved {
                     Saved::Open(repo) => Tab::Open(repo),
@@ -1852,6 +1865,10 @@ impl AppState {
                 s.tabs.push((RepoId(s.next_id), tab));
                 s.next_id += 1;
             }
+            if !meanwhile.is_empty() {
+                s.active = s.tabs.len() + active_meanwhile;
+            }
+            s.tabs.extend(meanwhile);
             s.settings.recent.retain(|p| !first.dropped.contains(p));
             Ok(())
         })?;
@@ -1895,17 +1912,33 @@ impl AppState {
         let mut session = self.lock();
         let mut next = session.clone();
         let out = f(&mut next)?;
-        next.settings.open_tabs = next
+        let open: Vec<String> = next
             .tabs
             .iter()
             .map(|(_, tab)| path_string(tab.path()))
             .collect();
+        let active = open.get(next.active).cloned();
+        if next.restored {
+            next.settings.open_tabs = open;
+        } else {
+            // Not restored yet: the saved tabs stay saved, ahead of any opened meanwhile.
+            let mut tabs = next.saved.0.clone();
+            tabs.extend(open.into_iter().filter(|p| !next.saved.0.contains(p)));
+            next.settings.open_tabs = tabs;
+        }
+        next.settings.active_tab = match active {
+            Some(path) => next
+                .settings
+                .open_tabs
+                .iter()
+                .position(|p| *p == path)
+                .unwrap_or(0),
+            None if next.restored => 0,
+            None => next.saved.1,
+        };
         let tabs = &next.tabs;
         next.heads
             .retain(|id, _| tabs.iter().any(|(tab, _)| tab == id));
-        next.settings.active_tab = next.active;
-        // Saved tabs are reopened only if restoring is the first change.
-        next.restored = true;
         if let Some(dir) = &self.settings_dir
             && next.settings != session.settings
         {
@@ -2418,6 +2451,36 @@ pub(crate) mod tests {
             std::fs::read(f.config().join("settings.json")).unwrap(),
             before
         );
+    }
+
+    /// B3: a repository opened before the saved tabs are restored (in the moment between
+    /// the restore's check and its change, say) does not lose them: they stay in the
+    /// settings meanwhile, and the restore still opens them, ahead of it.
+    #[test]
+    fn a_repository_opened_before_the_restore_keeps_the_saved_tabs() {
+        let f = Fixture::new();
+        let (s1, s2, a) = (f.repo("s1"), f.repo("s2"), f.repo("a"));
+        {
+            let state = f.state();
+            state.open(&s1).unwrap();
+            state.open(&s2).unwrap();
+        }
+        let path = |p: &PathBuf| p.to_string_lossy().into_owned();
+        let state = f.state();
+        let opened = state.open(&a).unwrap().id;
+        let saved = settings::load(&f.config());
+        assert_eq!(saved.open_tabs, [path(&s1), path(&s2), path(&a)]);
+        assert_eq!(saved.active_tab, 2);
+        let s = state.restore().unwrap();
+        let names: Vec<_> = s.tabs.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["s1", "s2", "a"]);
+        assert_eq!(s.tabs[s.active as usize].id, opened, "the one just opened");
+        let saved = settings::load(&f.config());
+        assert_eq!(saved.open_tabs, [path(&s1), path(&s2), path(&a)]);
+        assert_eq!(saved.active_tab, 2);
+        // Restored once: a later answer opens nothing more.
+        state.close(opened).unwrap();
+        assert_eq!(state.restore().unwrap().tabs.len(), 2);
     }
 
     #[test]
