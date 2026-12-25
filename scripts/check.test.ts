@@ -20,7 +20,7 @@ test(
   TIMEOUT_MS,
 );
 
-test("check.sh runs every step the serial check ran, in the same order within each half", () => {
+test("check.sh runs its steps in the expected order within each half, the comment check right after tsc", () => {
   const text = readFileSync(script, "utf8");
   const steps = (half: string) => {
     const body = new RegExp(`^${half}_half\\(\\) \\{\\n([^}]*)^\\}`, "m").exec(text)?.[1] ?? "";
