@@ -25,8 +25,8 @@ What each step proves:
 - `cargo fmt --check`: the Rust is formatted.
 - `cargo clippy --workspace --all-targets -- -D warnings`: no clippy warning anywhere, tests and
   benches included.
-- `cargo test --workspace`: every Rust test passes, the bindings check among them (see "The
-  generated bindings" below).
+- `cargo test --workspace`: the Rust tests pass (those marked `#[ignore]` aside), the bindings
+  check among them (see "The generated bindings" below).
 
 The script's header says why the halves can run side by side: "A debug build does not embed dist/,
 so neither half reads what the other writes." The rust half runs its steps one after another,
@@ -198,9 +198,9 @@ Some tests are marked `#[ignore]` and do not run in `cargo test --workspace`:
 ### The feature `test-support`
 
 `crates/core/Cargo.toml` declares `test-support = []`. Code under
-`#[cfg(any(test, feature = "test-support"))]` or `#[cfg(feature = "test-support")]` exists in test
-builds only: the local GitHub test server and `Endpoints::local`, test-only counters (the watcher's,
-for example), and seams such as `GitRunner::force_sign_in_for_tests`. It is turned on as a
+`#[cfg(any(test, feature = "test-support"))]` or `#[cfg(feature = "test-support")]` is compiled
+only into test and bench builds: the local GitHub test server and `Endpoints::local`, test-only
+counters (the watcher's, for example), and seams such as `GitRunner::force_sign_in_for_tests`. It is turned on as a
 dev-dependency by the app crate, by the askpass crate ("The test seams (forced eligibility, an
 expected question for a local listener)"), and by the core for its own integration tests ("read the
 test-only counters"). The manifest's comment: "never enabled in a build of the app".

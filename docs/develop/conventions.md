@@ -44,8 +44,8 @@ What the code does today:
 
 ## Errors
 
-Every core operation returns `memegit_core::Result<T>`, whose error is `CoreError`
-(`crates/core/src/error.rs`). It has four fields:
+A core operation that can fail returns `memegit_core::Result<T>`, whose error is `CoreError`:
+"The one error type every core operation returns" (`crates/core/src/error.rs`). It has four fields:
 
 - `kind`: an `ErrorKind`, "for the interface to choose how to present it";
 - `message`: "The sentence shown to the person, in the app's own words";
