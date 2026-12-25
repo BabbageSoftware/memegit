@@ -305,7 +305,6 @@ const TARGET_CHANGED: &str = "The newest step changed. Press ⌘Z again.";
 const CAPTURE_FAILED: &str =
     "memegit could not look at the files where the undo stopped, so it does not finish it.";
 /// Why finishing is refused when the files where the undo stopped cannot be looked at.
-/// What a drop gives up, the confirmation of Drop step says.
 const STUCK_FILES: &str = "memegit could not look at the files where the undo stopped, so it \
      cannot finish it yet. Press ⌘Z again once they can be read, or drop the step.";
 /// Why finishing is refused when the staging area where the undo stopped cannot be read.
@@ -314,6 +313,8 @@ const STUCK_STAGING: &str = "memegit could not look at the staging area where th
 /// Follows what changed when a stuck finish refuses because something moved since.
 const STUCK_MOVED: &str = "The undo stopped half-way, so it can be finished only once that is \
      again as the step or the undo left it; or drop the step.";
+/// Why a drop is refused: what it would give up now is more than its confirmation named.
+const DROP_CHANGED: &str = "This step changed while you were asked. Look again.";
 /// Why a drop is refused: the step is not one whose undo is stuck.
 const NOT_STUCK: &str = "Nothing was dropped: this step's undo is not stuck.";
 /// The line logged before an undo's first action, its output the saved data it uses.
@@ -774,10 +775,43 @@ impl RepoWriter {
 
     /// Drops step `step` from what undo can do: a partly undone step whose checks could
     /// not be captured (its finish refuses until they can). It can then no longer be
-    /// undone; nothing in the repository changes. Waits for the write turn, so no undo
-    /// runs meanwhile.
-    pub async fn undo_drop(&self, step: u32) -> Result<()> {
+    /// undone; nothing in the repository changes, but the saved content and staging area
+    /// it had not put back are given up. Waits for the write turn, so no undo runs
+    /// meanwhile.
+    ///
+    /// `gives_up` and `gives_up_staging` are what the confirmation named (the plan's
+    /// fields). Inside the turn what the drop gives up is looked at again; when that is
+    /// more (a path not named, or the staging area not named), nothing is dropped. The
+    /// named paths come from outside: they are only compared, never acted on or shown.
+    pub async fn undo_drop(
+        &self,
+        step: u32,
+        gives_up: &[String],
+        gives_up_staging: bool,
+    ) -> Result<()> {
         let turn = self.turn().await?;
+        let t = {
+            let timeline = self.steps.timeline();
+            match timeline.get(step) {
+                Some(kept)
+                    if kept.undo == UndoState::PartlyUndone
+                        && kept.remaining.as_ref().is_some_and(|r| r.stuck()) =>
+                {
+                    self.targeted(&timeline, step)
+                }
+                _ => None,
+            }
+        };
+        let Some(t) = t else {
+            return Err(refused(NOT_STUCK));
+        };
+        let repo = turn.repo().clone();
+        let (now, staging) =
+            blocking(move || (files::not_put_back(&t.ctx(&repo)), staging_left(&t))).await?;
+        let named: std::collections::HashSet<&str> = gives_up.iter().map(String::as_str).collect();
+        if (staging && !gives_up_staging) || now.iter().any(|path| !named.contains(path.as_str())) {
+            return Err(refused(DROP_CHANGED));
+        }
         let dropped = {
             let mut timeline = self.steps.timeline();
             match timeline.get_mut(step) {
@@ -1429,7 +1463,7 @@ mod tests {
         let index = std::fs::read(dir.join(".git/index")).unwrap();
         let ran = stuck_at_one(&writer, Arc::new(AtomicBool::new(true)));
 
-        writer.undo_drop(1).await.unwrap();
+        writer.undo_drop(1, &[], true).await.unwrap();
         assert_eq!(ran.load(Ordering::SeqCst), 0);
         assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
         assert_eq!(
@@ -1438,7 +1472,10 @@ mod tests {
         );
         assert!(matches!(writer.steps().target, UndoTarget::Nothing { .. }));
         // Only a stuck step is dropped.
-        assert_eq!(writer.undo_drop(1).await.unwrap_err().message, NOT_STUCK);
+        assert_eq!(
+            writer.undo_drop(1, &[], true).await.unwrap_err().message,
+            NOT_STUCK
+        );
     }
 
     /// B97: whether an undo is a finish is read inside its turn: a step that became partly
@@ -1465,7 +1502,10 @@ mod tests {
     async fn a_step_that_can_be_undone_is_not_dropped() {
         let root = tempfile::tempdir().unwrap();
         let writer = staged_once(&root).await;
-        assert_eq!(writer.undo_drop(1).await.unwrap_err().message, NOT_STUCK);
+        assert_eq!(
+            writer.undo_drop(1, &[], false).await.unwrap_err().message,
+            NOT_STUCK
+        );
         assert_eq!(
             writer.steps.timeline().get(1).unwrap().undo,
             UndoState::CanBeUndone

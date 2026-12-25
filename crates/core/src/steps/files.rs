@@ -2809,6 +2809,92 @@ mod tests {
         assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
     }
 
+    /// The undo store's files of step `number` (its index copies).
+    fn copies_of(writer: &RepoWriter, number: u32) -> Vec<String> {
+        let prefix = format!("{number}-");
+        let mut names: Vec<String> = std::fs::read_dir(writer.steps.store.dir())
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|name| name.starts_with(&prefix))
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    /// Fix round 3: a drop goes ahead when what it gives up is what its confirmation
+    /// named.
+    #[tokio::test]
+    async fn a_drop_of_what_was_named_goes_ahead() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, writer) = discarded(&root).await;
+        stuck_at(&writer, 0);
+        // A stage made since keeps the finish refused, so the step is droppable.
+        write(&dir, "x.txt", b"x\n");
+        git(&dir, &["add", "x.txt"]);
+        let plan = writer.undo_plan().await.unwrap();
+        assert!(plan.droppable);
+        assert_eq!(plan.gives_up, ["a.txt"]);
+        assert!(plan.gives_up_staging);
+
+        writer.undo_drop(1, &plan.gives_up, true).await.unwrap();
+        assert_eq!(
+            writer.steps.timeline().get(1).unwrap().undo,
+            crate::steps::UndoState::Cannot(CannotUndo::Dropped)
+        );
+        assert!(copies_of(&writer, 1).is_empty());
+    }
+
+    /// Fix round 3: a path given up since the confirmation was shown refuses the drop;
+    /// the step and its saved copies stay. Paths sent that are not the step's (even
+    /// nonsense) are only compared.
+    #[tokio::test]
+    async fn a_drop_that_would_give_up_more_than_was_named_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, writer) = discarded(&root).await;
+        write(&dir, "a.txt", b"mine\n");
+        stuck_at(&writer, 0);
+        write(&dir, "x.txt", b"x\n");
+        git(&dir, &["add", "x.txt"]);
+        let plan = writer.undo_plan().await.unwrap();
+        assert!(plan.droppable);
+        assert!(plan.gives_up.is_empty());
+        let copies = copies_of(&writer, 1);
+        assert!(!copies.is_empty());
+
+        // a.txt is edited outside the app while the confirmation is open.
+        write(&dir, "a.txt", b"edited\n");
+        let sent = [
+            "../../etc/passwd".to_string(),
+            "\u{0}\n\u{1b}[31m".to_string(),
+        ];
+        let err = writer.undo_drop(1, &sent, true).await.unwrap_err();
+        assert_eq!(
+            err.message,
+            "This step changed while you were asked. Look again."
+        );
+        assert_eq!(
+            writer.steps.timeline().get(1).unwrap().undo,
+            crate::steps::UndoState::PartlyUndone
+        );
+        assert_eq!(copies_of(&writer, 1), copies);
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"edited\n");
+        // The staging area not named, though it is given up: refused too.
+        let err = writer
+            .undo_drop(1, &["a.txt".into()], false)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.message,
+            "This step changed while you were asked. Look again."
+        );
+        // Named as it now is: dropped.
+        writer.undo_drop(1, &["a.txt".into()], true).await.unwrap();
+    }
+
     /// I1: a `git add` between a later put-back's check and its lock stops the undo
     /// half-way; the finish then refuses too, and the terminal's staging stays.
     #[tokio::test]

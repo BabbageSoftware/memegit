@@ -228,7 +228,8 @@ test("a stuck finish offers Drop step, which asks first, then drops it in the co
   expect(document.activeElement).toBe(within(ask).getByRole("button", { name: "Cancel" }));
   confirmDrop();
   await settle();
-  expect(commands.undoDrop).toHaveBeenCalledWith(1, 7);
+  // Sent with exactly what the confirmation named.
+  expect(commands.undoDrop).toHaveBeenCalledWith(1, 7, [], false);
   // Busy while the gate holds it: the button says so, a second press sends nothing.
   expect(writeInFlight(1)).toBe("Dropping Discard 3 files");
   expect(dialog.getAttribute("aria-busy")).toBe("true");
@@ -292,6 +293,28 @@ test("Drop step names both the saved files and the saved staging area", async ()
   fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
   await settle();
   expect(commands.undoDrop).not.toHaveBeenCalled();
+});
+
+test("a drop the core refuses because the step changed while asked shows the plan as it is now", async () => {
+  commands.undoPlan.mockResolvedValueOnce({ ...PLAN, refusal: STUCK_FILES, droppable: true, gives_up: [], gives_up_staging: true });
+  commands.undoDrop.mockRejectedValue({ kind: "GitFailed", message: "This step changed while you were asked. Look again.", detail: null });
+  render(<Harness activeId={1} />);
+  cmdZ();
+  await settle();
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Drop step" }));
+  await settle();
+  commands.undoPlan.mockResolvedValueOnce({ ...PLAN, refusal: STUCK_FILES, droppable: true, gives_up: ["a.txt"], gives_up_staging: true });
+  confirmDrop();
+  await settle();
+  expect(commands.undoDrop).toHaveBeenCalledWith(1, 7, [], true);
+  expect(screen.getByRole("alert").textContent).toContain("This step changed while you were asked. Look again.");
+  // The dialog stays, with the fresh plan: Drop step now names a.txt.
+  expect(commands.undoPlan).toHaveBeenCalledTimes(2);
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Drop step" }));
+  await settle();
+  expect(screen.getByRole("alertdialog").textContent).toContain(`${FILES_LINE} 1 file.`);
+  fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+  await settle();
 });
 
 test("a refusal that is not stuck offers no Drop step; a failed drop is reported", async () => {

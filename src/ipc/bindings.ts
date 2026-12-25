@@ -212,9 +212,10 @@ export const commands = {
 	undoRun: (id: RepoId, step: number, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<UndoDone_Serialize>("undo_run", { id, step, opId }, options),
 	/**
 	 * Drops step `step`, a partly undone step whose finish cannot be checked, from what undo
-	 * can do: it can then no longer be undone. Nothing in the repository changes.
+	 * can do: it can then no longer be undone. `gives_up` and `gives_up_staging` are what
+	 * the confirmation named; the core refuses when the drop would give up more.
 	 */
-	undoDrop: (id: RepoId, step: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("undo_drop", { id, step }, options),
+	undoDrop: (id: RepoId, step: number, givesUp: string[], givesUpStaging: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("undo_drop", { id, step, givesUp, givesUpStaging }, options),
 	/** Whether the write a confirmation asks about (a discard, a hard reset) will be undoable. */
 	undoCover: (id: RepoId, request: CoverRequest, options?: InvokeOptions) => __TAURI_INVOKE<Cover_Serialize>("undo_cover", { id, request }, options),
 	/**

@@ -33,6 +33,10 @@ import { isComposing } from "../palette/shortcut";
 import { onUndoRequest, type UndoPlan } from "../steps/store";
 import { closeTabOf } from "../worktrees/worktrees";
 
+/** The core's refusal of a drop that would give up more than its confirmation named
+ * (engine.rs DROP_CHANGED): the dialog then shows a fresh plan. */
+const DROP_CHANGED = "This step changed while you were asked. Look again.";
+
 /** How many paths a line names before "and n more". */
 const PATHS_SHOWN = 5;
 
@@ -86,7 +90,16 @@ export function UndoDialog({ activeId }: { activeId: RepoId | null }) {
       open.current = null;
       return null;
     });
-  return <Dialog key={reads.current} id={shown.id} plan={shown.plan} onClose={close} />;
+  // A fresh plan in place of the shown one: a new dialog for it.
+  const replan = (plan: UndoPlan) =>
+    setShown((now) => {
+      if (now !== shown) return now;
+      reads.current++;
+      const next = { id: shown.id, plan };
+      open.current = next;
+      return next;
+    });
+  return <Dialog key={reads.current} id={shown.id} plan={shown.plan} onClose={close} onReplan={replan} />;
 }
 
 /** The step's own title from the plan's (`Undo: <title>` or `Finish undo: <title>`). */
@@ -115,7 +128,7 @@ function dropBody(givesUp: string[], staging: boolean): string {
   return lines.join("\n");
 }
 
-function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: () => void }) {
+function Dialog({ id, plan, onClose, onReplan }: { id: RepoId; plan: UndoPlan; onClose: () => void; onReplan: (plan: UndoPlan) => void }) {
   const first = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const drop = useRef<HTMLButtonElement>(null);
@@ -153,8 +166,17 @@ function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: ()
         return;
       }
       setDropping(true);
-      gatedWrite(id, `Dropping ${title}`, () => commands.undoDrop(id, stuck), { refresh: false }).then((r) => {
+      // Sent with exactly what the confirmation named: the core refuses when the drop
+      // would now give up more, and the dialog then shows the plan as it is now.
+      gatedWrite(id, `Dropping ${title}`, () => commands.undoDrop(id, stuck, plan.gives_up, plan.gives_up_staging), { refresh: false }).then((r) => {
         if (r?.ok) notifyInfo(`Dropped: ${oneLine(title)}. It can no longer be undone.`);
+        if (r && !r.ok && r.error.message === DROP_CHANGED) {
+          commands.undoPlan(id).then(onReplan, (e) => {
+            notifyError(toCoreError(e));
+            onClose();
+          });
+          return;
+        }
         onClose();
       });
     });
