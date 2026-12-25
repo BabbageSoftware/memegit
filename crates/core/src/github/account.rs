@@ -869,6 +869,9 @@ impl GithubAccount {
     /// permission (the sign-in is kept as one that cannot list). Only while the sign-in
     /// is still the one the listing used and the listing is current.
     fn refused(&self, id: u32, token: &Secret, can_list: Option<bool>) {
+        // Deciding and storing are one turn, as for a connect's save: a disconnect or a new
+        // connect meanwhile is never written over.
+        let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         let keep = {
             let mut state = self.lock();
             let current = state.listing.as_ref().is_some_and(|l| l.id == id);
@@ -2161,6 +2164,60 @@ mod tests {
             *self.value.lock().unwrap() = None;
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_disconnect_while_a_refused_listing_saves_is_never_written_over() {
+        // Signed in with `repo`; the listing finds the token lacks it and saves the sign-in
+        // as one that cannot list: that save is held while the person disconnects.
+        let cannot_list = format!("memegit-github-v2\noctocat\n-\n{TOKEN}");
+        let mut reply = repos_reply("o", "r", 1);
+        reply
+            .headers
+            .push(("X-OAuth-Scopes".into(), "write:public_key".into()));
+        let server = TestServer::start(vec![reply]);
+        let store = GatedStore {
+            value: Arc::new(Mutex::new(Some(format!(
+                "memegit-github-v2\noctocat\nrepo\n{TOKEN}"
+            )))),
+            first: cannot_list.clone(),
+            old: "never saved".into(),
+            release_first: Arc::new(AtomicBool::new(false)),
+            release_old: Arc::new(AtomicBool::new(false)),
+            saving_first: Arc::new(AtomicBool::new(false)),
+            saves: Arc::new(AtomicU32::new(0)),
+        };
+        let account = Arc::new(GithubAccount::with(
+            Endpoints::local(&server.base),
+            "c",
+            Box::new(store.clone()),
+            None,
+            Box::new(|_| {}),
+            Box::new(|_, _| true),
+        ));
+        assert!(account.status().can_list);
+        account.repos_start(false).unwrap();
+        let start = Instant::now();
+        while !store.saving_first.load(Ordering::SeqCst) {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let disconnecting = {
+            let account = account.clone();
+            std::thread::spawn(move || account.disconnect())
+        };
+        // Time for the disconnect to finish, were it not waiting for the save.
+        std::thread::sleep(Duration::from_millis(100));
+        store.release_first.store(true, Ordering::SeqCst);
+        disconnecting.join().unwrap().unwrap();
+        // The held save has run, whichever way.
+        let start = Instant::now();
+        while store.saves.load(Ordering::SeqCst) < 1 {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(store.value.lock().unwrap().clone(), None);
+        assert!(!account.status().connected);
     }
 
     #[test]
