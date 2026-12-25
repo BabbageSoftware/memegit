@@ -8,7 +8,9 @@
  * Focus starts on Undo, so Cmd+Z then Enter undoes. Enter anywhere in the dialog is taken
  * by the dialog (the focused button's own activation is prevented), so one Enter is one
  * undo; Enter on Cancel cancels. While the undo runs, another Enter or press does
- * nothing. When the core refuses, the dialog shows its sentence as given and only Close.
+ * nothing. When the core refuses, the dialog shows its sentence as given and only Close;
+ * when the refusal is of a partly undone step whose finish cannot be checked
+ * (`droppable`), also Drop step, which drops that step from what undo can do.
  * Afterwards the dialog closes either way: success is announced as a notice ("Undone:
  * …"), a failure is the write's own notice, and an undone commit's message goes back to
  * an empty commit box.
@@ -100,6 +102,7 @@ function pathsText(paths: string[]): string {
 function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: () => void }) {
   const first = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
+  const drop = useRef<HTMLButtonElement>(null);
   const running = useRef(false);
   const titleId = useId();
   const step = plan.refusal === null ? plan.step : null;
@@ -119,11 +122,28 @@ function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: ()
     });
   }
 
+  function dropStep() {
+    const stuck = plan.step;
+    if (stuck === null || running.current) return;
+    running.current = true;
+    commands.undoDrop(id, stuck).then(
+      () => {
+        notifyInfo(`Dropped: ${oneLine(stepTitle(plan.title))}. It can no longer be undone.`);
+        onClose();
+      },
+      (e) => {
+        notifyError(toCoreError(e));
+        onClose();
+      },
+    );
+  }
+
   function onKeyDown(e: ReactKeyboardEvent) {
     if (e.key !== "Enter" || isComposing(e.nativeEvent)) return;
     e.preventDefault();
     if (e.repeat) return;
-    if (step === null || e.target === cancel.current) onClose();
+    if (e.target === drop.current) dropStep();
+    else if (step === null || e.target === cancel.current) onClose();
     else undo();
   }
 
@@ -163,9 +183,16 @@ function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: ()
           {plan.refusal !== null && <p className="break-words">{oneLine(plan.refusal)}</p>}
           <div className="flex justify-end gap-2">
             {step === null ? (
-              <button ref={first} type="button" className={`${button} border-border hover:bg-surface`} onClick={() => top && onClose()}>
-                Close
-              </button>
+              <>
+                {plan.droppable && plan.step !== null && (
+                  <button ref={drop} type="button" className={`${button} border-border hover:bg-surface`} onClick={() => top && dropStep()}>
+                    Drop step
+                  </button>
+                )}
+                <button ref={first} type="button" className={`${button} border-border hover:bg-surface`} onClick={() => top && onClose()}>
+                  Close
+                </button>
+              </>
             ) : (
               <>
                 <button ref={cancel} type="button" className={`${button} border-border hover:bg-surface`} onClick={() => top && onClose()}>

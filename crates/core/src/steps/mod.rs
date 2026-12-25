@@ -159,6 +159,9 @@ pub enum CannotUndo {
     UpstreamNotKept,
     /// A merge on GitHub: it was done there, not in this repository.
     OnGithub,
+    /// Its undo stopped half-way, the checks to finish it could not be captured, and the
+    /// person dropped it.
+    Dropped,
 }
 
 /// Where a step stands.
@@ -259,6 +262,9 @@ pub struct UndoPlan {
     /// The Git commands, filled in, and the in-process actions in words.
     pub commands: Vec<String>,
     pub refusal: Option<String>,
+    /// The refusal is of a partly undone step whose checks cannot be captured: the person
+    /// may drop it (`undo_drop`).
+    pub droppable: bool,
 }
 
 /// An undo that was done.

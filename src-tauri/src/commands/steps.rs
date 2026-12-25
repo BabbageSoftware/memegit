@@ -64,6 +64,13 @@ pub async fn undo_run(
     result
 }
 
+/// Drops step `step`, a partly undone step whose finish cannot be checked, from what undo
+/// can do: it can then no longer be undone. Nothing in the repository changes.
+#[tauri::command]
+pub async fn undo_drop(state: State<'_, AppState>, id: RepoId, step: u32) -> Result<(), CoreError> {
+    state.writer(id)?.undo_drop(step).await
+}
+
 /// Whether the write a confirmation asks about (a discard, a hard reset) will be undoable.
 #[tauri::command]
 pub async fn undo_cover(

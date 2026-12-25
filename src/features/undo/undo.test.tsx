@@ -197,6 +197,44 @@ test("a refusal shows its reason and only Close", async () => {
   expect(commands.undoRun).not.toHaveBeenCalled();
 });
 
+test("a stuck finish offers Drop step, which drops it in the core and closes", async () => {
+  const refusal = "memegit could not look at the files where the undo stopped, so it cannot finish it.";
+  commands.undoPlan.mockResolvedValue({ ...PLAN, title: "Finish undo: Discard 3 files", refusal, droppable: true });
+  commands.undoDrop.mockResolvedValue(null);
+  render(<Harness activeId={1} />);
+  cmdZ();
+  await settle();
+  const dialog = screen.getByRole("dialog", { name: "Finish undo: Discard 3 files" });
+  expect(dialog.textContent).toContain(refusal);
+  expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Close" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Drop step" }));
+  await settle();
+  expect(commands.undoDrop).toHaveBeenCalledWith(1, 7);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText("Dropped: Discard 3 files. It can no longer be undone.")).toBeTruthy();
+  expect(commands.undoRun).not.toHaveBeenCalled();
+});
+
+test("a refusal that is not stuck offers no Drop step; a failed drop is reported", async () => {
+  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: "The staging area changed after this step.", droppable: false });
+  render(<Harness activeId={1} />);
+  cmdZ();
+  await settle();
+  expect(within(screen.getByRole("dialog")).queryByRole("button", { name: "Drop step" })).toBeNull();
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  await settle();
+
+  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: "Stuck.", droppable: true });
+  commands.undoDrop.mockRejectedValue({ kind: "GitFailed", message: "Nothing was dropped: this step's undo is not stuck.", detail: null });
+  cmdZ();
+  await settle();
+  fireEvent.keyDown(within(screen.getByRole("dialog")).getByRole("button", { name: "Drop step" }), { key: "Enter" });
+  await settle();
+  expect(commands.undoDrop).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain("Nothing was dropped: this step's undo is not stuck.");
+});
+
 test("with no step: Nothing to undo in this repository.", async () => {
   commands.undoPlan.mockResolvedValue({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." });
   render(<Harness activeId={1} />);

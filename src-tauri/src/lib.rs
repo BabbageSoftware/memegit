@@ -72,6 +72,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::steps::steps_list,
             commands::steps::undo_plan,
             commands::steps::undo_run,
+            commands::steps::undo_drop,
             commands::steps::undo_cover,
             commands::history::branch_create,
             commands::history::branch_switch,
