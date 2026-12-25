@@ -1054,3 +1054,36 @@ async fn a_switch_while_the_pull_waits_its_turn_never_pulls_another_branch() {
     assert_eq!(ours.git(&["rev-parse", "main"]), main_was);
     assert!(!ran(&oplog, " update-ref "));
 }
+
+/// B262: a push's choice of branch and destination reads the repository through one
+/// handle, in the confirmation's read and in the push itself.
+#[tokio::test]
+async fn a_push_and_its_target_each_open_one_handle() {
+    use memegit_core::write::history_ops::check_opens;
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    local.write("b.txt", b"b\n");
+    local.commit("b");
+    let (writer, _) = local.writer();
+    let git_dir = local.path().join(".git");
+    let before = check_opens(&git_dir);
+    let target = writer
+        .push_target(None, None, &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        (target.remote.as_str(), target.branch.as_str()),
+        ("origin", "main")
+    );
+    assert_eq!(check_opens(&git_dir) - before, 1, "the target's read");
+    let before = check_opens(&git_dir);
+    writer
+        .push(None, None, None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(check_opens(&git_dir) - before, 1, "the push's read");
+    assert_eq!(
+        remote.git(&["rev-parse", "refs/heads/main"]),
+        local.git(&["rev-parse", "HEAD"])
+    );
+}

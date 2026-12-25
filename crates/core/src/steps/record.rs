@@ -324,7 +324,7 @@ pub(crate) fn unsupported(repo: &Repo) -> Result<bool> {
     Ok(unsupported_in(&gix))
 }
 
-fn unsupported_in(gix: &gix::Repository) -> bool {
+pub(crate) fn unsupported_in(gix: &gix::Repository) -> bool {
     let config = gix.config_snapshot();
     if config.boolean("core.sparseCheckout") == Some(true)
         || config.boolean("core.splitIndex") == Some(true)

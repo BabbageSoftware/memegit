@@ -1155,6 +1155,17 @@ fn stuck_sentence(action: &Action) -> String {
     }
 }
 
+/// [`no_undo_here`], with the settings read through the handle `gix` of `repo`.
+pub(crate) fn no_undo_here_in(repo: &Repo, gix: &gix::Repository) -> Option<CannotUndo> {
+    if let Some(kind) = in_progress(repo.git_dir()) {
+        return Some(CannotUndo::MadeDuringOperation(kind));
+    }
+    if crate::steps::record::unsupported_in(gix) {
+        return Some(CannotUndo::NotSupported);
+    }
+    None
+}
+
 /// Why no write made now in `repo` could be undone, whatever its kind: an operation in
 /// progress, or a sparse checkout or split index. What a confirmation and the removal's
 /// look ask before the press; the step is filed so (see `wrap::undo_state`).

@@ -648,9 +648,12 @@ impl RepoWriter {
             },
         };
         self.step_cancellable(spec, cancel, async |turn| {
-            let branch = push_branch(turn.repo(), branch)?;
+            // One handle for the branch and the destination, in this turn (B262).
+            let gix = crate::write::history_ops::check_handle(turn.repo())?;
+            let branch = push_branch(&gix, branch)?;
             let remotes = remote_names(turn, cancel).await?;
-            let plan = push_plan(turn.repo(), &branch, to, &remotes)?;
+            let plan = push_plan(&gix, &branch, to, &remotes)?;
+            drop(gix);
             if let Some(to) = to {
                 check_new_branch_name(turn, &to.name).await?;
             }
@@ -767,10 +770,11 @@ impl RepoWriter {
         _cancel: &CancelToken,
     ) -> Result<PushTarget> {
         let repo = self.repo();
-        let branch = push_branch(repo, branch)?;
-        let gix = repo.gix_for_read()?;
+        // One handle for every read the choice makes (B262).
+        let gix = crate::write::history_ops::check_handle(repo)?;
+        let branch = push_branch(&gix, branch)?;
         let remotes = crate::read::refs::remote_names(&gix);
-        let plan = push_plan(repo, &branch, to, &remotes)?;
+        let plan = push_plan(&gix, &branch, to, &remotes)?;
         if let Some(to) = to
             && !crate::is_branch_name(&to.name)
         {
@@ -1293,12 +1297,11 @@ impl PushPlan {
 /// The local branch [`RepoWriter::push`] pushes for `branch` (`None`: the current
 /// branch), refused when there is none to push. One rule for every branch: the toolbar's
 /// Push is the case of the current one.
-fn push_branch(repo: &Repo, branch: Option<&str>) -> Result<String> {
-    let head = repo.head()?;
+fn push_branch(gix: &gix::Repository, branch: Option<&str>) -> Result<String> {
+    let head = crate::repo::head_state(gix)?;
     Ok(match (branch, head) {
         (Some(name), head) => {
-            let gix = repo.gix_for_read()?;
-            match find_branch(&gix, name) {
+            match find_branch(gix, name) {
                 Ok(_) => name.to_string(),
                 // The current branch, with no commits yet.
                 Err(_) if head == HeadState::Unborn(name.to_string()) => {
@@ -1310,8 +1313,7 @@ fn push_branch(repo: &Repo, branch: Option<&str>) -> Result<String> {
             }
         }
         (None, HeadState::Branch(name)) => {
-            let gix = repo.gix_for_read()?;
-            current_push_branch(&gix, &name)?;
+            current_push_branch(gix, &name)?;
             name
         }
         (None, HeadState::Detached(_)) => {
@@ -1332,7 +1334,7 @@ fn push_branch(repo: &Repo, branch: Option<&str>) -> Result<String> {
 /// [`push_branch`]) to with `to`, among the configured `remotes`. `to`'s name is the
 /// caller's to check.
 fn push_plan(
-    repo: &Repo,
+    gix: &gix::Repository,
     branch: &str,
     to: Option<&PushTo>,
     remotes: &[String],
@@ -1342,22 +1344,18 @@ fn push_plan(
             listed_remote(remotes, &to.remote)?;
             (to.remote.clone(), to.name.clone(), to.set_upstream)
         }
-        None => {
-            let gix = repo.gix_for_read()?;
-            match upstream_in(&gix, branch) {
-                Some(Upstream::Remote {
-                    remote,
-                    branch: upstream,
-                }) if remotes.contains(&remote) => (remote, upstream, false),
-                _ => {
-                    return Err(refused(format!(
-                        "{branch} has no upstream. Choose where to push it."
-                    )));
-                }
+        None => match upstream_in(gix, branch) {
+            Some(Upstream::Remote {
+                remote,
+                branch: upstream,
+            }) if remotes.contains(&remote) => (remote, upstream, false),
+            _ => {
+                return Err(refused(format!(
+                    "{branch} has no upstream. Choose where to push it."
+                )));
             }
-        }
+        },
     };
-    let gix = repo.gix_for_read()?;
     let source = format!("refs/heads/{branch}");
     // Read in-process: no Git command, so nothing for the operation log to keep.
     let source_oid = gix
@@ -1373,7 +1371,7 @@ fn push_plan(
         .detach()
         .to_string();
     let target = format!("refs/heads/{on_remote}");
-    let tracking = tracking_ref(&gix, &remote, &target);
+    let tracking = tracking_ref(gix, &remote, &target);
     Ok(PushPlan {
         remote,
         source,

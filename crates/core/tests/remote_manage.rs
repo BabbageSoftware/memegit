@@ -1388,3 +1388,18 @@ async fn the_look_says_when_push_default_names_the_remote() {
     writer.remote_remove("origin", &seen).await.unwrap();
     assert!(!repo.try_git(&["config", "remote.pushDefault"]));
 }
+
+/// B262: Remove remote's checks in its turn (the remote is configured here, the look
+/// is still the confirmed one, the upstream settings) read through one repository handle.
+#[tokio::test]
+async fn a_removal_checks_through_one_handle() {
+    use memegit_core::write::history_ops::check_opens;
+    let (repo, _) = with_origin();
+    let seen = look(&repo, "origin");
+    let (writer, _) = repo.writer();
+    let git_dir = repo.path().join(".git");
+    let before = check_opens(&git_dir);
+    writer.remote_remove("origin", &seen).await.unwrap();
+    assert_eq!(check_opens(&git_dir) - before, 1);
+    assert_eq!(repo.git(&["remote"]), "");
+}
