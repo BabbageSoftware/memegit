@@ -276,10 +276,15 @@ pub fn resolve_within(
 /// Runs `work` on a thread of its own with a [`STACK_BYTES`] stack, a panic caught:
 /// `None` when it panicked (or the thread could not be started).
 fn on_own_thread<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
+    on_own_thread_with(STACK_BYTES, work)
+}
+
+/// [`on_own_thread`] with a stack of `stack` bytes (a test measures the margin).
+fn on_own_thread_with<T: Send>(stack: usize, work: impl FnOnce() -> T + Send) -> Option<T> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("memegit-auto-resolve".into())
-            .stack_size(STACK_BYTES)
+            .stack_size(stack)
             .spawn_scoped(scope, || catch_unwind(AssertUnwindSafe(work)).ok())
             .ok()?
             .join()
@@ -1476,5 +1481,53 @@ mod tests {
         assert_eq!(kind_of("property"), KeptKind::Key);
         assert_eq!(kind_of("file"), KeptKind::File);
         assert_eq!(kind_of("something_else"), KeptKind::Item);
+    }
+
+    /// A side of `path` holding `head`, then `line_start` and a bracket-free chain
+    /// `a + a + …` as long as the size cap allows, then `line_end`.
+    fn chained(head: &str, line_start: &str, line_end: &str) -> String {
+        let room = MAX_SIDE_BYTES - head.len() - line_start.len() - line_end.len() - 8;
+        let chain = "a + ".repeat(room / 4);
+        format!("{head}{line_start}{chain}a{line_end}")
+    }
+
+    /// R-5: both sides add one operator chain with no bracket, as long as the size cap
+    /// allows; the library and the judge run on the production thread (64 MiB) and on a
+    /// quarter of it (16 MiB), and the process lives.
+    #[test]
+    fn a_bracket_free_operator_chain_at_the_size_cap_fits_the_stack() {
+        let cases = [
+            (
+                "chain.ts",
+                "export function f() {\n  return 1;\n}\n",
+                ["export function g() {\n  return ", ";\n}\n"],
+                ["export function h() {\n  return ", ";\n}\n"],
+            ),
+            (
+                "chain.py",
+                "def f():\n    return 1\n",
+                ["\n\ndef g():\n    return ", "\n"],
+                ["\n\ndef h():\n    return ", "\n"],
+            ),
+        ];
+        for (path, base, [os, oe], [ts, te]) in cases {
+            let ours = chained(base, os, oe);
+            let theirs = chained(base, ts, te);
+            assert!(ours.len() <= MAX_SIDE_BYTES && theirs.len() <= MAX_SIDE_BYTES);
+            let lang = language(path).unwrap();
+            assert!(!too_deep(&ours), "{path}: the chain has no bracket");
+            for stack in [STACK_BYTES, STACK_BYTES / 4] {
+                let verdict = on_own_thread_with(stack, || {
+                    let outcome = call_library(base, &ours, &theirs, path);
+                    judge(lang, path, [base, &ours, &theirs], outcome)
+                });
+                println!(
+                    "CHAIN {path} {} MiB, {} operators: {verdict:?}",
+                    stack >> 20,
+                    ours.matches(" + ").count()
+                );
+                assert!(verdict.is_some(), "{path} at {} MiB panicked", stack >> 20);
+            }
+        }
     }
 }
