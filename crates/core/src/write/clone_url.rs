@@ -209,11 +209,13 @@ impl CloneUrl {
 /// list (not the whole category): the soft hyphen, some Arabic and Syriac marks,
 /// zero-width and joiner characters, bidirectional marks, embeddings, overrides and
 /// isolates, invisible operators, the byte order mark, interlinear annotation and tag
-/// characters.
+/// characters; and the line and paragraph separators (U+2028, U+2029: categories Zl and
+/// Zp), which break a line as a line break does (B195).
 pub(crate) fn is_format_char(c: char) -> bool {
     matches!(c,
         '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{8e2}'
-        | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}' | '\u{2029}'
+        | '\u{202a}'..='\u{202e}'
         | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}'
         | '\u{fff9}'..='\u{fffb}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}')
 }
