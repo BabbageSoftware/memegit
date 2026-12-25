@@ -22,31 +22,9 @@ WATCHDOG_S=45
 work=""
 app_pid=""
 
-stop_app() {
-  [ -n "$app_pid" ] || return 0
-  local pids="$app_pid" next="$app_pid" kids p
-  while [ -n "$next" ]; do
-    kids=""
-    for p in $next; do kids="$kids $(pgrep -P "$p" || true)"; done
-    next="$(echo $kids)"
-    pids="$pids $next"
-  done
-  kill -TERM $pids 2>/dev/null || true
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    kill -0 "$app_pid" 2>/dev/null || break
-    sleep 0.2
-  done
-  kill -KILL $pids 2>/dev/null || true
-  wait "$app_pid" 2>/dev/null || true
-  app_pid=""
-}
-cleanup() {
-  stop_app
-  [ -z "$work" ] || rm -rf "$work"
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# stop_app, app_cleanup and the traps that run it, watch_app: scripts/lib/proc.sh.
+. "$root/scripts/lib/proc.sh"
+trap_app_cleanup
 
 # Judges a measurement file and the app's exit status; prints the numbers and every
 # reason the run fails. Exits 0 only on a pass.
@@ -120,21 +98,11 @@ git -C "$copy" update-index -q --refresh >/dev/null || true
 out="$work/measure.json"
 "$bin" --measure "$out" --repo "$copy" --stage &
 app_pid=$!
-waited=0
-while kill -0 "$app_pid" 2>/dev/null; do
-  if [ "$waited" -ge $((WATCHDOG_S * 10)) ]; then
-    echo "measure-stage: the app did not exit within ${WATCHDOG_S} s" >&2
-    stop_app
-    break
-  fi
-  sleep 0.1
-  waited=$((waited + 1))
-done
 status=0
-if [ -z "$app_pid" ]; then
-  status=watchdog
-else
+if watch_app measure-stage; then
   wait "$app_pid" || status=$?
   app_pid=""
+else
+  status=watchdog
 fi
 judge "$out" "$status"

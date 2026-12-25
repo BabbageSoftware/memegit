@@ -29,48 +29,17 @@ fi
 work="$(mktemp -d "${TMPDIR:-/tmp}/memegit-launch.XXXXXX")"
 app_pid=""
 
-# Stops the app and every process under it, by process ID.
-stop_app() {
-  [ -n "$app_pid" ] || return 0
-  local pids="$app_pid" next="$app_pid" kids p
-  while [ -n "$next" ]; do
-    kids=""
-    for p in $next; do kids="$kids $(pgrep -P "$p" || true)"; done
-    next="$(echo $kids)"
-    pids="$pids $next"
-  done
-  kill -TERM $pids 2>/dev/null || true
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    kill -0 "$app_pid" 2>/dev/null || break
-    sleep 0.2
-  done
-  kill -KILL $pids 2>/dev/null || true
-  wait "$app_pid" 2>/dev/null || true
-  app_pid=""
-}
-cleanup() {
-  stop_app
-  rm -rf "$work"
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# stop_app, app_cleanup and the traps that run it, watch_app: scripts/lib/proc.sh.
+. "$root/scripts/lib/proc.sh"
+trap_app_cleanup
 
 # Runs the app once and writes its launch_ms to <out>.ms, or explains the failure
 # on stderr. Not run in a subshell, so the traps always know the app's process ID.
 run_once() {
-  local out="$1" status=0 waited=0
+  local out="$1" status=0
   "$bin" --measure "$out" &
   app_pid=$!
-  while kill -0 "$app_pid" 2>/dev/null; do
-    if [ "$waited" -ge $((WATCHDOG_S * 10)) ]; then
-      echo "measure-launch: the app did not exit within ${WATCHDOG_S} s" >&2
-      stop_app
-      return 1
-    fi
-    sleep 0.1
-    waited=$((waited + 1))
-  done
+  watch_app measure-launch || return 1
   wait "$app_pid" || status=$?
   app_pid=""
   node - "$out" "$status" >"$out.ms" <<'JS'
