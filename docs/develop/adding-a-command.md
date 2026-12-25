@@ -181,11 +181,16 @@ a required operation id: `clone`, `fetch_all`, `fetch_remote`, `fetch_added_remo
 `pull_branch`, `push_branch` and `delete_remote_branch` in `commands/remote.rs`, `push_tag` in
 `commands/flow.rs`, the pull request create in `commands/pulls.rs`, its checkout and merge in
 `commands/pull_panel.rs`, and the repository create and fork in `commands/github_repos.rs` (the
-calls of `state.op_begin(` in `src-tauri/src/commands/`). They call `state.op_begin` first and pass
-the operation's `cancel_token()` and `op_progress(&app, &op_id)` (which sends `OpProgress` events)
-to the core method, as `fetch_all` does. `write/queue.rs` says such writes "take a token
-themselves". A few writes take no operation id and cannot be cancelled (`set_upstream` and
-`unset_upstream` in `commands/remote.rs`, `undo_drop` in `commands/steps.rs`).
+calls of `state.op_begin(` in `src-tauri/src/commands/`). Each of these fourteen takes a required
+`op_id: String`, calls `state.op_begin` first, and can be stopped through the operation's
+`cancel_token()`, in the way its own code does it: `fetch_all` passes the token to the core method,
+the pull request create takes its write turn with `turn_cancellable`, and the pull request merge
+checks whether it was cancelled before its request. Twelve also pass `op_progress(&app, &op_id)`
+(which sends `OpProgress` events): the eight in `commands/remote.rs`, `push_tag`, the pull request
+create and checkout, and the repository create (which passes them to its own steps, not to one core
+method). The pull request merge and the fork send no progress. `write/queue.rs` says such writes
+"take a token themselves". A few writes take no operation id and cannot be cancelled (`set_upstream`
+and `unset_upstream` in `commands/remote.rs`, `undo_drop` in `commands/steps.rs`).
 
 ### 4. The events that make the interface read again
 
@@ -233,10 +238,11 @@ Here `send` is `commands.stage` (or `commands.unstage`).
   `notifyBusy`'s notice ("… is still running. Try again when it has finished.").
 - The label (for example "Staging all files") is what the interface shows while the write runs.
 
-The fetch, pull and push writes go through `repoOp` in `src/features/remotes/ops.ts` instead,
-which calls `gatedWrite` with `track`: `track` registers the operation's progress and its Cancel.
-The pull request create calls `runWrite` itself (`src/features/pulls/create.ts`); the pull request
-checkout and merge use the dialogs' `write` helper (`PullsSection.tsx`, `MergePullDialog.tsx`).
+The fetch, pull and push writes go through `repoOp` in `src/features/remotes/ops.ts` instead, which
+calls `gatedWrite` with `track`: `track` registers the operation's progress and its Cancel. The pull
+request create calls `runWrite` itself (`src/features/pulls/create.ts`); the pull request checkout
+and merge use `write` in `src/features/refs/actions.ts`, a thin wrapper over `gatedWrite` (called
+from `PullsSection.tsx` and `MergePullDialog.tsx`).
 
 ### 7. The action: from a button to the call
 
@@ -334,16 +340,19 @@ For any new command:
   A read runs off the main thread: `blocking` in `commands/read.rs`, or `off_thread`
   (`commands/mod.rs`) with the module's own sentence. A local write takes `state.writer(id)` and
   runs through `run_as_op` with an optional `op_id`; a write that talks to a remote or to GitHub
-  takes a required `op_id`, `state.op_begin`, the operation's cancel token and `op_progress`, as
-  `fetch_all` does.
+  takes a required `op_id`, calls `state.op_begin` and stops on the operation's cancel token, and
+  passes `op_progress` where it can report progress, as `fetch_all` does.
 - [ ] A write calls `repo_changed` with the scopes it may have changed, after success and after
   failure.
 - [ ] The command listed in `specta_builder` (`src-tauri/src/lib.rs`); a new event in
   `events::all()`.
 - [ ] `npm run bindings`, and the new `src/ipc/bindings.ts` committed.
-- [ ] The interface calls it as `commands.<name>(…)` and handles the rejection. A write goes through
-  `gatedWrite` (a fetch, pull or push through `repoOp` in `remotes/ops.ts`). Repository text it
-  shows goes through `oneLine` or `visibleText`.
+- [ ] The interface calls it as `commands.<name>(…)` and handles the rejection. A write to an open
+  repository goes through `gatedWrite` (a fetch, pull or push through `repoOp` in `remotes/ops.ts`),
+  or `runWrite` for a caller that reports by itself; the clone and the creation of a repository on
+  GitHub from a folder go without a gate
+  ([../architecture/interface.md](../architecture/interface.md), "Rules a change must keep").
+  Repository text it shows goes through `oneLine` or `visibleText`.
 - [ ] A button or menu entry is an `Action` in `src/features/actions/`, disabled with `busyText`,
   with its `preview` key, placed in the palette and the menus it belongs to, and added to the two
   tests in `actions.test.tsx`.
