@@ -310,9 +310,8 @@ async fn the_log_line_of_an_accepted_address_holds_the_address_and_no_password()
             .into_iter()
             .rfind(|e| e.command.starts_with("git remote add"))
             .expect("the add's line");
-        // The log takes the user out of a URL, as it does for every command, and marks
-        // where it was.
-        let shown = url.replace("ssh://git@", "ssh://[…]@");
+        // The log takes the user out of a URL's authority, as it does for every command.
+        let shown = url.replace("ssh://git@", "ssh://");
         assert_eq!(line.command, format!("git remote add -- {name} {shown}"));
         assert_eq!(line.exit_code, Some(0));
         assert_eq!(repo.git(&["remote", "get-url", &name]), *url);

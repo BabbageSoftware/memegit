@@ -58,12 +58,16 @@ pub(crate) fn user_part(address: &str) -> Option<(usize, usize, bool)> {
 pub(crate) fn user_part_of_text(address: &str) -> Option<(usize, usize, bool)> {
     let at = address.rfind('@')?;
     let scheme = scheme_len(address);
-    let user = &address[scheme..at];
-    let plain = !user.is_empty()
+    let plain = is_plain_name(&address[scheme..at]);
+    Some((scheme, at, plain && !is_web(&address[..scheme])))
+}
+
+/// `user` is a plain name: `[A-Za-z0-9._-]+`, not empty.
+pub(crate) fn is_plain_name(user: &str) -> bool {
+    !user.is_empty()
         && user
             .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c));
-    Some((scheme, at, plain && !is_web(&address[..scheme])))
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
 /// `scheme_part` (`scheme://`) is HTTP(S) or FTP(S), in any case.

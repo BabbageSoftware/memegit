@@ -250,13 +250,14 @@ fn scrub(text: &str, secrets: &[String]) -> String {
 /// breaks). In a word holding `://`, the user part is read as a remote's address is read
 /// (without the local-path test: a word is not one address;
 /// [`crate::write::remote_address::user_part_of_text`]), dropped whole, a sign-in name too,
-/// and marked `[…]@` so the host that follows is not taken for the address's own; then
+/// and marked `[…]@` so the host that follows is not taken for the address's own (not when
+/// it is a plain name: what follows its `@` is the host, written as before); then
 /// the query and fragment go, decided on the original word
 /// ([`crate::write::remote_address::without_user`]). A word without `://` (an email
 /// address, `user@host:path` in prose) is left as it is. A second pass gives the same
 /// text. Linear in `text`.
 fn strip_url_credentials(text: &str) -> String {
-    use crate::write::remote_address::{user_part_of_text, without_user};
+    use crate::write::remote_address::{is_plain_name, user_part_of_text, without_user};
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while !rest.is_empty() {
@@ -266,7 +267,12 @@ fn strip_url_credentials(text: &str) -> String {
         let (word, after) = rest.split_at(word_len);
         if word.contains("://") {
             let dropped = user_part_of_text(word).map(|(scheme, at, _)| (scheme, at));
-            out.push_str(&without_user(word, dropped, "[…]@"));
+            // A plain name dropped: what follows the `@` is the host, so no marker.
+            let marker = match dropped {
+                Some((scheme, at)) if is_plain_name(&word[scheme..at]) => "",
+                _ => "[…]@",
+            };
+            out.push_str(&without_user(word, dropped, marker));
         } else {
             out.push_str(word);
         }
@@ -351,11 +357,11 @@ mod tests {
             ),
             (
                 "fetch from http://tok@host:8080 done",
-                "fetch from http://[…]@host:8080 done",
+                "fetch from http://host:8080 done",
             ),
             (
                 "'ssh://git@host/x' and https://h/p@q",
-                "'ssh://[…]@host/x' and https://[…]@q",
+                "'ssh://host/x' and https://[…]@q",
             ),
             ("git@github.com:o/r.git", "git@github.com:o/r.git"),
             ("no url here", "no url here"),
@@ -368,7 +374,19 @@ mod tests {
                 "From https://[…]@host/x.git\n * branch main",
             ),
             ("https://host?t=s3cret and more", "https://host and more"),
-            ("ssh://git@host/x?a=1#b x", "ssh://[…]@host/x x"),
+            ("ssh://git@host/x?a=1#b x", "ssh://host/x x"),
+            // A plain name dropped: what follows the `@` is the host, so no marker, as
+            // `main` wrote it.
+            (
+                "git remote add -- r5 ssh://git@github.com/o/r.git",
+                "git remote add -- r5 ssh://github.com/o/r.git",
+            ),
+            ("https://user@host/x", "https://host/x"),
+            ("git+ssh://git@host/x", "git+ssh://host/x"),
+            (
+                "https://ghp_x@github.com/o/r.git",
+                "https://github.com/o/r.git",
+            ),
             ("https://h/a https://h/b?t=1", "https://h/a https://h/b"),
             // R1: the query is cut on the original word, though its `://` was dropped.
             ("(https://u@h/x?token=S3CRET)", "[…]@h/x"),
@@ -554,12 +572,18 @@ mod tests {
                 continue;
             }
             // (a) the user part dropped whole (a sign-in name too, and with no local-path
-            // test: a word is not one address), marked `[…]@`; then the query and fragment,
-            // cut on the original word.
-            let want = query_cut_by_hand(&g, true, "[…]@");
+            // test: a word is not one address), marked `[…]@` unless it is a plain name
+            // (then what follows the `@` is the host); then the query and fragment, cut on
+            // the original word.
+            let plain = !g.user.is_empty()
+                && g.user
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c));
+            let marker = if plain { "" } else { "[…]@" };
+            let want = query_cut_by_hand(&g, true, marker);
             assert_eq!(word, want, "{:?}", g.address);
             // (b) no 3 characters of the dropped part, nor of a query token.
-            let marked = format!("{}[…]@", g.scheme);
+            let marked = format!("{}{marker}", g.scheme);
             assert!(
                 !shows_dropped(&word, &g.user, &marked, &g.after),
                 "{:?}",
