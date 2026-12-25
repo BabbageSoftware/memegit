@@ -168,8 +168,12 @@ When some files were accepted, the notice begins with `Accepted b.ts.` (with the
 An accept can be undone with ⌘Z, as **Save and mark resolved** can, also while the operation is
 stopped (see [Undo](undo.md)).
 The file is then conflicted again and keeps the resolved text.
-It is no longer marked as resolved automatically, and **Put the conflict back** is no longer
-offered: the copy of its earlier content went with the accept.
+While it still holds exactly what was written, it is marked as resolved automatically again, and
+its editor offers **Accept** and **Put the conflict back** again: memegit keeps the copy of its
+earlier content until the stop ends.
+The same holds for a file you mark resolved yourself.
+When the file holds your own edits, it is not marked as resolved automatically after the undo,
+and **Accept** is not offered.
 
 ## Put the conflict back
 
@@ -190,8 +194,10 @@ The file stays conflicted, and you resolve it by hand.
 
 Press **Put the conflict back** to go ahead.
 
-**Put the conflict back** is offered while the file holds exactly what was written.
+**Put the conflict back** is offered while the file is conflicted and holds exactly what was
+written.
 Once the file is accepted, changed on disk or resolved another way, the button goes.
+When an accept is undone, it comes back (see [Accept](#accept)).
 
 ## Which files it resolves
 
@@ -375,10 +381,12 @@ With an older Git, from the first file that reaches Git's own merge, every file 
   The copy memegit kept is gone. Take a side, or edit the file by hand.
 
 memegit keeps the copies it needs to put a conflict back in the repository's Git folder.
-It removes a file's copy when the file is accepted, when a side is taken, when it is saved and
-marked resolved in memegit, or when it is put back.
+It removes a file's copy when a side is taken or when it is put back.
+An accepted file, or a file marked resolved in memegit, keeps its copy until the stop ends, so
+that undoing the accept or the mark can offer **Put the conflict back** again.
 Once a continue, skip or abort you start in memegit has left the stop, every copy of that stop
-is removed.
+is removed; so is it after a commit or any other write in memegit that ends the operation or
+moves it to another stop.
 A file resolved with the merge tool or outside memegit keeps its copy until then.
 After an operation ended outside memegit, they go the next time a run starts, or the next time
 an operation is continued, skipped or aborted in memegit.
