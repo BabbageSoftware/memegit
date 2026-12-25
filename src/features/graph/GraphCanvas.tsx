@@ -135,7 +135,7 @@ import {
   visibleRange,
 } from "./draw";
 import { endLine, NO_EMAIL, noneMine, olderThanLoaded, SHOWING_ALL } from "./limitText";
-import { MARK_GAP, MARK_SIZE, marksOf, pillMarks, remoteKind, rowOnRemote, type BranchMarks, type PillMarks } from "./remoteMarks";
+import { MARK_GAP, MARK_SIZE, marksOf, pillMarks, remoteKind, rowOnRemote, sameMarks, type BranchMarks, type PillMarks } from "./remoteMarks";
 import { createRowCache, type RowCache } from "./rowCache";
 import { CAPPED, far, idsOf, runOf, sameRun, selectedText, shorter, type Run } from "./run";
 import { edgeStep, watchSweep } from "./sweep";
@@ -2312,31 +2312,4 @@ class GraphView {
   private report(e: unknown) {
     if (!this.disposed) this.hooks.current.onError?.(e);
   }
-}
-
-/** Whether two sets of pill marks draw, fold and say the same: every map entry, field by field. */
-function sameMarks(a: PillMarks | null, b: PillMarks | null): boolean {
-  if (a === null || b === null) return a === b;
-  return (
-    sameMap(a.local, b.local, sameBranchMarks) &&
-    sameMap(a.foldsInto, b.foldsInto, sameList) &&
-    sameMap(a.kindOf, b.kindOf, (x, y) => x === y)
-  );
-}
-
-function sameMap<T>(a: ReadonlyMap<string, T>, b: ReadonlyMap<string, T>, same: (x: T, y: T) => boolean): boolean {
-  if (a.size !== b.size) return false;
-  for (const [key, x] of a) {
-    const y = b.get(key);
-    if (y === undefined || !same(x, y)) return false;
-  }
-  return true;
-}
-
-function sameList<T>(a: readonly T[], b: readonly T[]): boolean {
-  return a.length === b.length && a.every((x, i) => x === b[i]);
-}
-
-function sameBranchMarks(a: BranchMarks, b: BranchMarks): boolean {
-  return a.more === b.more && a.total === b.total && a.spoken === b.spoken && sameList(a.kinds, b.kinds) && sameList(a.where, b.where);
 }
