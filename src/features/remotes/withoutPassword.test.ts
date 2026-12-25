@@ -17,11 +17,14 @@ test.each([
   // An "@" in the query or fragment is never the user part's end: the host stays.
   ["https://host?q=u:p@x", "https://host?q=u:p@x"],
   ["https://host/x#u:p@y", "https://host/x#u:p@y"],
-  // As a URL parser reads these, there is no user part ("u" is the host, "p" its port, the
-  // rest a query or fragment): kept as typed. The core refuses both ("?" or "#" before the
-  // first "/"), so neither reaches Git.
-  ["https://u:p?w@host/x", "https://u:p?w@host/x"],
-  ["https://u:p#w@host?q=a@b", "https://u:p#w@host?q=a@b"],
+  ["https://host:8080/x?m=a@b", "https://host:8080/x?m=a@b"],
+  // No "@" in the authority, but a ":" not followed by a port and an "@" later: a password
+  // holding "?", "#" or "/" unencoded. The reading that hides more wins: the user part runs to
+  // the address's last "@" and is dropped whole.
+  ["https://u:p?w@host/x", "https://host/x"],
+  ["https://u:p/w@host/x", "https://host/x"],
+  // An all-digit password reads as a port and is kept as typed: an accepted limit.
+  ["https://u:12345?w@host/x", "https://u:12345?w@host/x"],
   ["git@host:team/app.git", "git@host:team/app.git"],
   ["u:pw@host:team/app.git", "host:team/app.git"],
 ])("%s is retried as %s", (address, retried) => {
@@ -32,4 +35,12 @@ test("what an http(s) address carries before the host", () => {
   expect(userInfoShape("https://u:pw@host?q=a@b")).toBe("password");
   expect(userInfoShape("https://host?q=u:p@x")).toBe("none");
   expect(userInfoShape("https://host/app.git")).toBe("none");
+});
+
+test("hiding too much, never too little: the last \"@\" is in the query, so the host goes with the password", () => {
+  expect(withoutPassword("https://u:p#w@host?q=a@b")).toBe("https://b");
+});
+
+test("a password with an unencoded \"?\" is said to be a password", () => {
+  expect(userInfoShape("https://u:p?w@host/x")).toBe("password");
 });

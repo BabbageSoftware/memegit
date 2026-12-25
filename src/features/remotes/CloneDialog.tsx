@@ -32,20 +32,31 @@ type Props = {
 };
 
 /**
- * An address split around its user part, as a URL parser reads it: after `scheme://`, the
- * authority runs to the first `/`, `?` or `#`, and its user part ends at the LAST `@` in it
- * (a password may hold `@`); an `@` in the path, the query or the fragment is not the user
- * part's. Without `scheme://` (the scp-like `user@host:path`), the user part ends at the last
- * `@` before the first `/`. `info` is null when there is no `@`.
+ * An address split around its user part. After `scheme://`, the authority runs to the first
+ * `/`, `?` or `#`, as a URL parser reads it, and its user part ends at the LAST `@` in it (a
+ * password may hold `@`). Where that reading and another disagree, the one that hides more
+ * wins: an authority with no `@` but a `:` followed by something that is not a port (1 to 5
+ * digits), with an `@` later in the address, is not a host and port but a user part whose
+ * password holds `/`, `?` or `#`: everything up to the address's last `@` is the user part
+ * (`unsure`: it is dropped whole). An `@` after a host (or a host and numeric port) is not the
+ * user part's. Without `scheme://` (the scp-like `user@host:path`), the user part ends at the
+ * last `@` before the first `/`. `info` is null when there is no user part.
  */
-function splitUserInfo(address: string): { head: string; info: string | null; tail: string } {
+function splitUserInfo(address: string): { head: string; info: string | null; tail: string; unsure: boolean } {
   const scheme = /^\s*[A-Za-z][A-Za-z0-9+.-]*:\/\//.exec(address);
   const start = scheme ? scheme[0].length : address.length - address.trimStart().length;
   const stop = address.slice(start).search(scheme ? /[/?#]/ : /\//);
   const end = stop < 0 ? address.length : start + stop;
   const at = address.lastIndexOf("@", end - 1);
-  if (at < start) return { head: address, info: null, tail: "" };
-  return { head: address.slice(0, start), info: address.slice(start, at), tail: address.slice(at + 1) };
+  if (at >= start) return { head: address.slice(0, start), info: address.slice(start, at), tail: address.slice(at + 1), unsure: false };
+  const authority = address.slice(start, end);
+  const colon = authority.lastIndexOf(":");
+  const last = address.lastIndexOf("@");
+  // An all-digit password reads as a port and is kept as typed: an accepted limit.
+  if (scheme && colon >= 0 && !/^\d{1,5}$/.test(authority.slice(colon + 1)) && last > end) {
+    return { head: address.slice(0, start), info: address.slice(start, last), tail: address.slice(last + 1), unsure: true };
+  }
+  return { head: address, info: null, tail: "", unsure: false };
 }
 
 /** What the address carries before the `@` of an `http(s)://` authority, if anything. */
@@ -59,13 +70,13 @@ export function userInfoShape(address: string): "none" | "user" | "password" {
 /**
  * `address` with the password of its user part (everything after the first `:` of
  * `user:password@`) taken out, the user name and the rest kept, so a retry never shows
- * or holds it. In the scp-like form a user part with a `:` (where Git might read it as the
- * host) is dropped whole.
+ * or holds it. A user part read only by the reading that hides more (`unsure`), and in the
+ * scp-like form a user part with a `:` (where Git might read it as the host), is dropped whole.
  */
 export function withoutPassword(address: string): string {
-  const { head, info, tail } = splitUserInfo(address);
+  const { head, info, tail, unsure } = splitUserInfo(address);
   if (info === null || !info.includes(":")) return address;
-  if (!head.includes("://")) return head + tail;
+  if (unsure || !head.includes("://")) return head + tail;
   const user = info.slice(0, info.indexOf(":"));
   return user === "" ? head + tail : `${head}${user}@${tail}`;
 }
