@@ -367,7 +367,9 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
   );
   // The pull requests' section: where its list lives, and whether it is shown at all.
   const held = useHeldList(repoId);
-  const home = pulls ? pullsHome(refs) : null;
+  // Once per references read, not on each render (a scroll step renders).
+  const hasHost = pulls !== undefined;
+  const home = useMemo(() => (hasHost ? pullsHome(refs) : null), [hasHost, refs]);
   // The section's code, loaded the first time it has a home (`pullsChunk.ts`): not at launch.
   const [part, setPart] = useState(loadedPulls);
   useEffect(() => {

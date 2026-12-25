@@ -1,7 +1,8 @@
 /**
  * What a fold costs the panel (B239): the remote branches are grouped by remote once per
  * references read, not once more for the folds kept; and a fold rebuilds the lines of the
- * sections that fold (Local, Remote) only, not those of Tags, Stashes and Worktrees.
+ * sections that fold (Local, Remote) only, not those of Tags, Stashes and Worktrees. And
+ * where the pull requests live is worked out once per references read, not per render (B240).
  */
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -12,7 +13,11 @@ vi.mock("../../ipc/bindings", () => {
   const quiet = { listen: () => Promise.resolve(() => {}) };
   return { commands, events: { stepsChanged: quiet, repoChanged: quiet } };
 });
-const count = vi.hoisted(() => ({ remoteOf: 0, worktreeTarget: 0 }));
+const count = vi.hoisted(() => ({ remoteOf: 0, worktreeTarget: 0, pullsHome: 0 }));
+vi.mock("./pullsHome", async (original) => {
+  const real = await original<typeof import("./pullsHome")>();
+  return { pullsHome: (r: Parameters<typeof real.pullsHome>[0]) => (count.pullsHome++, real.pullsHome(r)) };
+});
 vi.mock("./remoteOf", async (original) => {
   const real = await original<typeof import("./remoteOf")>();
   return { remoteOf: (n: string, r: readonly string[]) => (count.remoteOf++, real.remoteOf(n, r)) };
@@ -55,6 +60,7 @@ beforeEach(() => {
   commands.refsList.mockResolvedValue(refs);
   count.remoteOf = 0;
   count.worktreeTarget = 0;
+  count.pullsHome = 0;
 });
 afterEach(() => {
   cleanup();
@@ -87,4 +93,19 @@ test("with a fold kept, a references read groups the remote branches once; a fol
   fireEvent.click(screen.getByRole("button", { name: "Branches of origin" }));
   expect(within(screen.getByRole("group", { name: /^Remote/ })).queryByText("b0")).toBeNull();
   expect(count.worktreeTarget).toBe(0);
+});
+
+test("where the pull requests live is worked out once per references read, not on each scroll step or fold (B240)", async () => {
+  const bench = { repoId: 5, refs: () => null, watch: () => ({ signal: new AbortController().signal, stop: () => {} }), openDialog: vi.fn() };
+  render(<RefsPanel repoId={5} onJump={() => {}} onAddRemote={() => {}} pulls={{ bench, name: "repo" }} />);
+  await screen.findByRole("group", { name: /^Local/ });
+  const after = count.pullsHome;
+  expect(after).toBeGreaterThan(0);
+  const nav = screen.getByRole("navigation", { name: "References" });
+  for (let i = 1; i <= 10; i++) {
+    nav.scrollTop = i * 26;
+    fireEvent.scroll(nav);
+  }
+  fireEvent.click(screen.getByRole("button", { name: /^feat, folder, / }));
+  expect(count.pullsHome).toBe(after);
 });
