@@ -6,8 +6,11 @@
  * is ever told: an answer to a request that is no longer current is dropped. Until the
  * new request is answered, the ghost before it stays current (the row keeps what it
  * showed). `null` clears the ghost at once. While a request stands, a change of the
- * repository's references asks the core again with the same arguments; with no request,
- * nothing listens for changes. A merge's request is asked again when the fast-forward
+ * repository's references asks the core again with the same arguments; with no request, a
+ * change asks nothing. The listener for changes starts with the first request and is kept
+ * while the repository's ghost has followers (the graph, the working row), so passing from
+ * item to item of a menu starts and stops none; with no request and no follower, nothing
+ * listens. A merge's request is asked again when the fast-forward
  * setting changes (`askGhostsAgain`).
  *
  * A forecast that fails shows no ghost and is not reported (the one stated exception to
@@ -26,7 +29,7 @@ type Entry = {
   /** Counts requests: an answer whose number is not the latest is dropped. */
   asked: number;
   listeners: Set<(ghost: Ghost | null) => void>;
-  /** Stops listening for changes; set while a request stands. */
+  /** Stops listening for changes; set from the first request while a request stands or anyone follows. */
   stopChanges: (() => void) | null;
 };
 
@@ -38,9 +41,12 @@ function entryOf(repoId: RepoId): Entry {
   return e;
 }
 
-/** Drops an entry that holds nothing and that no one follows. */
+/** Stops listening for changes when no request stands and no one follows; drops an entry that then holds nothing. */
 function tidy(repoId: RepoId, e: Entry) {
-  if (e.ask === null && e.ghost === null && e.listeners.size === 0 && entries.get(repoId) === e) entries.delete(repoId);
+  if (e.ask !== null || e.listeners.size > 0) return;
+  e.stopChanges?.();
+  e.stopChanges = null;
+  if (e.ghost === null && entries.get(repoId) === e) entries.delete(repoId);
 }
 
 function tell(e: Entry, ghost: Ghost | null) {
@@ -68,8 +74,6 @@ export function showGhost(repoId: RepoId, ask: GhostAsk | null): void {
   e.ask = ask;
   if (ask === null) {
     e.asked++;
-    e.stopChanges?.();
-    e.stopChanges = null;
     tell(e, null);
     tidy(repoId, e);
     return;

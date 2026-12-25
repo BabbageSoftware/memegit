@@ -19,7 +19,7 @@
  * flight is the chain's current step (between two steps, the one that just ended), so the
  * interface stays disabled throughout and a refusal names what is running.
  */
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { commands, type CoreError, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 
@@ -66,7 +66,9 @@ export function runningWrite(repoId: RepoId): RunningWrite | null {
 
 /** `runningWrite`, re-rendering when it changes. */
 export function useRunningWrite(repoId: RepoId): RunningWrite | null {
-  return useSyncExternalStore(subscribe(repoId), () => runningWrite(repoId));
+  // The same subscribe while the repository is the same: subscribed once, not every render.
+  const follow = useMemo(() => subscribe(repoId), [repoId]);
+  return useSyncExternalStore(follow, () => runningWrite(repoId));
 }
 
 /**

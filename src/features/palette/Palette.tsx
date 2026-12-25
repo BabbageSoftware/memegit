@@ -27,6 +27,7 @@ import { useRunningWrite } from "../layout/writeGate";
 import { oneLine, shortCommand } from "../oplog/text";
 import type { RefTarget } from "../refs/RefMenu";
 import { stepsOf, subscribeSteps } from "../steps/store";
+import { watchStatus } from "../changes/statusStore";
 import { useCommitSearch } from "./commitSearch";
 import type { Ranges } from "./match";
 import { previewText, usePreviews } from "./previews";
@@ -70,6 +71,10 @@ function PaletteDialog() {
     });
     return watch.stop;
   }, [ws]);
+  // Re-rendered on each status held, so a file committed or reverted elsewhere while open
+  // is gone from the rows (no request: the working changes read it).
+  const [, setStatusRead] = useState(0);
+  useEffect(() => (ws ? watchStatus(ws.bench.repoId, () => setStatusRead((n) => n + 1)) : undefined), [ws]);
   const [query, setQuery] = useState("");
   const [step, setStep] = useState<(Step & { back: string }) | null>(null);
   const [active, setActive] = useState(0);

@@ -27,7 +27,8 @@ import { readPullMode, resetPullModeForTests } from "../settings/pullMode";
 import { DeleteRemoteBranchDialog } from "./DeleteRemoteBranchDialog";
 import { pullsRemote } from "./upstream";
 import { cancelOp, remoteOps, resetOpsForTests } from "./ops";
-import { PushDialog } from "./PushDialog";
+import { pushOrAsk } from "./push";
+import { NAME_NOT_SHOWN, PushDialog } from "./PushDialog";
 import { Toolbar } from "./Toolbar";
 import { UpstreamDialog } from "./UpstreamDialog";
 
@@ -183,6 +184,27 @@ describe("Push", () => {
     expect(pushOf("side").label).toBe("Push side");
     // A local upstream: the dialog asks where, keeping it.
     expect(pushOf("dev").label).toBe("Push dev…");
+  });
+
+  test("on a branch with no commits yet, Push opens no dialog: the core refuses at once, in its words (B169)", async () => {
+    const unborn: Refs_Serialize = { ...REFS, head: { Unborn: "fresh" }, locals: [] };
+    const { button } = showToolbar(unborn);
+    // No dialog opens, so the tip promises none.
+    expect(button("Push").title).toBe("Push fresh");
+    const refusal = 'The branch "fresh" has no commits yet, so there is nothing to push.';
+    commands.pushBranch.mockRejectedValueOnce({ kind: "GitFailed", message: refusal, detail: null });
+    fireEvent.click(button("Push"));
+    await settle();
+    expect(opened).toEqual([]);
+    expect(commands.pushBranch).toHaveBeenCalledExactlyOnceWith(1, null, null, null, UUID);
+    // The core's own sentence reaches a notice.
+    expect(notices.notifyError).toHaveBeenCalledWith(expect.objectContaining({ message: refusal }));
+    // The branch's own Push NAME: the same.
+    commands.pushBranch.mockClear();
+    await act(async () => pushOrAsk(bench, "fresh", "fresh"));
+    await settle();
+    expect(opened).toEqual([]);
+    expect(commands.pushBranch).toHaveBeenCalledExactlyOnceWith(1, "fresh", null, null, UUID);
   });
 
   test("with no remote at all it stays disabled", () => {
@@ -400,6 +422,25 @@ describe("the Set upstream dialog", () => {
     first.unmount();
     render(<UpstreamDialog bench={bench} branch={"ev\u202Eil"} onClose={() => {}} />);
     expect((screen.getByLabelText("Branch") as HTMLInputElement).value).toBe("");
+  });
+
+  test("an empty field left so says why: the name cannot be shown and must be typed (B168)", () => {
+    refsNow = { ...REFS, locals: [...REFS.locals, branch("ev\u202Eil")] };
+    const first = render(<PushDialog bench={bench} branch={"ev\u202Eil"} local={"ev\u202Eil"} label="alpha" onClose={() => {}} />);
+    const push = screen.getByLabelText("Branch name") as HTMLInputElement;
+    expect(push.getAttribute("aria-describedby")).toBeTruthy();
+    expect(document.getElementById(push.getAttribute("aria-describedby")!)?.textContent).toBe(NAME_NOT_SHOWN);
+    // Typed: the line goes.
+    fireEvent.change(push, { target: { value: "evil" } });
+    expect(screen.queryByText(NAME_NOT_SHOWN)).toBeNull();
+    first.unmount();
+    const second = render(<UpstreamDialog bench={bench} branch={"ev\u202Eil"} onClose={() => {}} />);
+    const up = screen.getByLabelText("Branch") as HTMLInputElement;
+    expect(document.getElementById(up.getAttribute("aria-describedby")!)?.textContent).toBe(NAME_NOT_SHOWN);
+    second.unmount();
+    // A name that shows as it is: filled in, and no such line.
+    render(<PushDialog bench={bench} branch={null} local="feat" label="alpha" onClose={() => {}} />);
+    expect(screen.queryByText(NAME_NOT_SHOWN)).toBeNull();
   });
 
   test("the Push dialog's remotes are shown with their marks", () => {

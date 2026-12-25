@@ -19,6 +19,7 @@ import { useWriteInFlight } from "../layout/writeGate";
 import { oneLine } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
 import { remoteOf } from "../refs/remoteOf";
+import { NAME_NOT_SHOWN } from "./PushDialog";
 import { tracked } from "./upstream";
 
 /** A refusal by the core, made before any Git command whose failure is logged. */
@@ -49,7 +50,8 @@ export function UpstreamDialog({ bench, branch, onClose }: Props) {
     const remote = up?.kind === "Remote" ? up.remote : (refs?.active_remote ?? remotes[0] ?? "");
     const name = up?.kind === "Remote" ? up.branch : branch;
     // A text field shows its value as it is: a name that would not show as it is is not filled in.
-    return { refs, remotes, remote, name: oneLine(name) === name ? name : "" };
+    const hidden = oneLine(name) !== name;
+    return { refs, remotes, remote, name: hidden ? "" : name, hidden };
   });
   const [remote, setRemote] = useState(seen.remote);
   const [name, setName] = useState(seen.name);
@@ -64,6 +66,7 @@ export function UpstreamDialog({ bench, branch, onClose }: Props) {
   const listId = useId();
   const noteId = useId();
   const errorId = useId();
+  const hiddenId = useId();
 
   useEffect(() => {
     alive.current = true;
@@ -104,7 +107,8 @@ export function UpstreamDialog({ bench, branch, onClose }: Props) {
     });
   }
 
-  const described = [made ? noteId : null, error ? errorId : null].filter((d) => d !== null).join(" ");
+  const unshown = seen.hidden && name === "";
+  const described = [unshown ? hiddenId : null, made ? noteId : null, error ? errorId : null].filter((d) => d !== null).join(" ");
   return (
     <Modal rank="dialog" initialFocus={() => input.current} onEscape={onClose}>
       {() => (
@@ -164,6 +168,11 @@ export function UpstreamDialog({ bench, branch, onClose }: Props) {
                 <option key={n} value={n} />
               ))}
             </datalist>
+            {unshown && (
+              <p id={hiddenId} className="text-xs text-fg-muted">
+                {NAME_NOT_SHOWN}
+              </p>
+            )}
             {made && (
               <p id={noteId} className="text-xs break-words text-fg-muted">
                 {madeByPushLine(remote, trimmed, branch)}

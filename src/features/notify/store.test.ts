@@ -165,3 +165,26 @@ test("an action withdrawn, taken, or whose repository is forgotten loses its but
   expect(notifications().find((n) => n.id === c)).toMatchObject({ action: null, card: false });
   expect(hasAction(retry)).toBe(false);
 });
+
+test("information about a repository's view shows its card only while that tab is active (B191)", async () => {
+  const { setActiveRepo } = await import("./store");
+  const { notifyInfo } = await import("../oplog/Notice");
+  setRepoNames(new Map([[1, "alpha"], [2, "beta"]]));
+  setActiveRepo(1);
+  notifyInfo("Showing all commits to show this one.", null, 1);
+  expect(notifications()[0]).toMatchObject({ repoId: 1, repoName: "alpha", card: true });
+  // Another tab now: the card goes, the notification stays in the inbox under alpha.
+  setActiveRepo(2);
+  expect(notifications()[0]).toMatchObject({ repoId: 1, card: false, unread: true });
+  // Said by a tab that is not shown (a hidden graph): no card, named in the inbox.
+  notifyInfo("That commit is older than the newest 1,000 commits loaded.", null, 1);
+  expect(notifications()[0]).toMatchObject({ repoId: 1, card: false });
+  // Back on alpha: a card that went does not come back by itself.
+  setActiveRepo(1);
+  expect(notifications().every((n) => !n.card)).toBe(true);
+  // Information with no repository is shown whatever tab is active.
+  notifyInfo("Undone: Stage a");
+  setActiveRepo(2);
+  expect(notifications()[0]).toMatchObject({ repoId: null, card: true });
+  setActiveRepo(null);
+});

@@ -874,8 +874,8 @@ test("reference menus, on an unborn branch", () => {
         {
           "danger": false,
           "disabled": false,
-          "text": "Push main…",
-          "title": "Push main… (choose where)",
+          "text": "Push main",
+          "title": "Push main",
         },
         {
           "danger": false,

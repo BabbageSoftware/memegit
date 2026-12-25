@@ -53,6 +53,19 @@ type Entry = {
 
 const entries = new Map<RepoId, Entry>();
 
+/**
+ * Who only watches a repository's status (the palette while open): told each status the
+ * followers are told, never counted as one of them, so watching starts no read and keeps
+ * no entry.
+ */
+const watchers = new Map<RepoId, Set<() => void>>();
+
+/** Tells the followers of `repoId` and its watchers that status `s` is held now. */
+function tell(repoId: RepoId, e: Entry, s: Status) {
+  for (const l of [...e.listeners]) l.status(s);
+  for (const w of [...(watchers.get(repoId) ?? [])]) w();
+}
+
 function read(repoId: RepoId, e: Entry) {
   if (e.gone || e.dropped) return;
   if (e.running) {
@@ -79,7 +92,7 @@ function read(repoId: RepoId, e: Entry) {
         e.failed = false;
         e.last = s;
         e.lastFrom = number;
-        for (const l of [...e.listeners]) l.status(s);
+        tell(repoId, e, s);
       },
       (err) => {
         if (e.dropped || e.gone) return;
@@ -282,6 +295,22 @@ export function subscribeStatus(repoId: RepoId, listener: StatusListener): () =>
   };
 }
 
+/**
+ * Calls `cb` whenever a new status of `repoId` is held (`currentStatus` then has it),
+ * without following it: nothing is read for this, and no read is kept going by it.
+ * Returns the function that stops.
+ */
+export function watchStatus(repoId: RepoId, cb: () => void): () => void {
+  let set = watchers.get(repoId);
+  if (!set) watchers.set(repoId, (set = new Set()));
+  const mine = set;
+  mine.add(cb);
+  return () => {
+    mine.delete(cb);
+    if (mine.size === 0 && watchers.get(repoId) === mine) watchers.delete(repoId);
+  };
+}
+
 /** Reads `repoId`'s status again, for whoever follows it. */
 export function refreshStatus(repoId: RepoId): void {
   const e = entries.get(repoId);
@@ -302,7 +331,7 @@ export function moveEarly(repoId: RepoId, write: FileWrite, paths: string[], sin
   if (s === e.last) return;
   e.moves++;
   e.last = s;
-  for (const l of [...e.listeners]) l.status(s);
+  tell(repoId, e, s);
 }
 
 /** How many reads of `repoId`'s status have started: taken before a write, for `moveEarly`. */

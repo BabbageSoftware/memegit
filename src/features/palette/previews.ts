@@ -36,13 +36,13 @@ export function previewText(key: PreviewKey | null): string | null {
 
 /** The templates held now, re-rendering when they arrive. */
 export function usePreviews(): ReadonlyMap<PreviewKey, string> | null {
-  return useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => listeners.delete(cb);
-    },
-    () => templates,
-  );
+  return useSyncExternalStore(subscribe, () => templates);
+}
+
+/** One subscribe for every render: subscribed once while mounted, not every render. */
+function subscribe(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
 }
 
 /** Tests only: forgets the templates, as at start. */

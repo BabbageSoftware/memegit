@@ -411,6 +411,16 @@ test("disconnecting the account clears the chips at once", async () => {
   expect(screen.queryByRole("list", { name: "Pull requests" })).toBeNull();
 });
 
+test("a sign-out with no repository holding a key leaves the account known as signed out (B164)", async () => {
+  render(<GithubSection top />);
+  await flush();
+  await act(async () => screen.getByRole("button", { name: "Disconnect" }).click());
+  await flush();
+  // Nothing was asked of GitHub, and the entry reads the signed-out state at once.
+  expect(commands.prRefresh).not.toHaveBeenCalled();
+  expect(accountStanding()).toBe("SignIn");
+});
+
 test("a sign-in seen dropped after a failed GitHub action asks again", async () => {
   await show(refsOf());
   await answer([pr(12)]);

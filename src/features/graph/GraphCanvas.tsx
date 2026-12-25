@@ -102,7 +102,7 @@ import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useRef, useS
 import { commands, type GraphLength, type GraphRow, type GraphRun, type GraphScope, type HeadState, type RefLabel, type Refs_Serialize, type RepoId, type RunTo } from "../../ipc/bindings";
 import { onGraphProgress } from "../../ipc/events";
 import { markFirstGraphRows, scrollIfMeasuring } from "../../measure/measure";
-import { addDropSurface, currentDrag, subscribeDrag, useDrag, watchPress, type DragSource, type DropAt } from "../drag/drag";
+import { addDropSurface, currentDrag, inertNow, redoDropTarget, subscribeDrag, useDrag, watchPress, type DragSource, type DropAt } from "../drag/drag";
 import { currentGhost, subscribeGhost, type Ghost } from "../ghost/ghostStore";
 import { ghostMarks, type GhostMarks } from "../ghost/ghostText";
 import { HostIcon } from "../icons/HostIcon";
@@ -714,6 +714,10 @@ class GraphView {
   private target: { oid: string; name: string; kind: "Local" | "Remote" } | null = null;
   /** The references the marks were worked out from; undefined before the first. */
   private refsSeen: Refs_Serialize | null | undefined = undefined;
+  /** Rows arrived (a page, or a new graph) since the last frame: a drag's target is asked again once they are drawn. */
+  private rowsArrived = false;
+  /** The line below the rows as last handed to the owner (`onEnd`). */
+  private endTold: { row: number; text: string } | null = null;
   /**
    * What the pills carry and which remote labels fold (`pillMarks`), worked out once per
    * references read; null before the first read and with no references.
@@ -768,7 +772,10 @@ class GraphView {
     this.pendingTop = restoreTop > 0 ? restoreTop : null;
     scroller.dataset.blankRowsTotal = "0";
     this.cache = createRowCache(id, (repo, start, end) => commands.graphRows(repo, start, end), {
-      onRows: () => this.schedule(),
+      onRows: () => {
+        this.rowsArrived = true;
+        this.schedule();
+      },
       onError: (e) => this.report(e),
       // A reply from a newer graph: read its length to follow it.
       onNewerGeneration: () => this.refresh(),
@@ -866,7 +873,10 @@ class GraphView {
     // change (a push made while it stays selected). One row, once per references read.
     const row = this.run === null && this.selectedRow?.oid === this.selectedOid ? this.selectedRow : null;
     const before = row && this.spoken(row);
-    this.marks = refs === null ? null : pillMarks(refs);
+    const marks = refs === null ? null : pillMarks(refs);
+    // A read that moved no mark (most fetches) changes no pixel: no frame, no hover check.
+    if (sameMarks(marks, this.marks)) return;
+    this.marks = marks;
     if (row) {
       const after = this.spoken(row);
       if (after !== before) this.hooks.current.onLive(after);
@@ -929,6 +939,7 @@ class GraphView {
     // view never goes back to fewer rows, nor from complete to walking.
     if (!replaced && len.generation === this.generation && (len.known < this.known || (this.complete && !len.complete))) return;
     if (replaced) {
+      this.rowsArrived = true;
       this.held = Math.max(this.held, this.shownRows);
       // Its rows are other commits: the card of a row of the graph before goes.
       this.endHover();
@@ -945,7 +956,11 @@ class GraphView {
     this.complete = len.complete;
     this.truncated = len.complete && len.truncated === true;
     const end = this.endText();
-    this.hooks.current.onEnd(end);
+    // Handed on only when it changes: news that leaves it as it was renders nothing.
+    if (end?.row !== this.endTold?.row || end?.text !== this.endTold?.text) {
+      this.endTold = end;
+      this.hooks.current.onEnd(end);
+    }
     // The sentence of a Mine graph with no rows is said once, when it appears: nothing
     // else in the view would say it.
     const sentence = end && this.known === 0 ? end.text : null;
@@ -1123,7 +1138,7 @@ class GraphView {
               // the scope change would take it away.
               if (top === null) this.jumpTop = null;
               else this.jumpWhenLoaded(top, oid);
-              notifyInfo(SHOWING_ALL);
+              notifyInfo(SHOWING_ALL, null, this.id);
             } else {
               this.revealRow(index);
             }
@@ -1158,7 +1173,7 @@ class GraphView {
           // history) is not in the history the graph walks, so nothing is said.
           // A commit the scope left out (`outside_scope`) is only so for the commit to
           // reveal, above. N is the limit the graph was built with, not its rows.
-          if (past_limit) notifyInfo(olderThanLoaded(this.limit));
+          if (past_limit) notifyInfo(olderThanLoaded(this.limit), null, this.id);
           if (oid === this.revealOid) {
             this.revealOid = null;
             this.widenedFor = null;
@@ -1913,7 +1928,7 @@ class GraphView {
    */
   private dropAt(clientX: number, clientY: number): DropAt | null {
     const s = this.scroller;
-    if (s.closest("[inert]") !== null) return null;
+    if (inertNow(s)) return null;
     const box = s.getBoundingClientRect();
     if (clientX < box.left || clientX >= box.left + this.refsWidth || clientY < box.top || clientY >= box.top + s.clientHeight) return null;
     const label = this.pointAt(clientX, clientY, box)?.label;
@@ -2261,6 +2276,12 @@ class GraphView {
       this.scrollbar = scrollbar;
       this.hooks.current.onGraphWidth?.(result.graphWidth, result.meta, scrollbar);
     }
+    // New rows now drawn under a still pointer during a drag: the pill there gets its mark
+    // (once per arrival, never per frame).
+    if (this.rowsArrived) {
+      this.rowsArrived = false;
+      if (currentDrag()?.repoId === this.id) redoDropTarget(this.id);
+    }
     if (result.blank > 0) {
       this.blankTotal += result.blank;
       s.dataset.blankRowsTotal = String(this.blankTotal);
@@ -2290,4 +2311,31 @@ class GraphView {
   private report(e: unknown) {
     if (!this.disposed) this.hooks.current.onError?.(e);
   }
+}
+
+/** Whether two sets of pill marks draw, fold and say the same: every map entry, field by field. */
+function sameMarks(a: PillMarks | null, b: PillMarks | null): boolean {
+  if (a === null || b === null) return a === b;
+  return (
+    sameMap(a.local, b.local, sameBranchMarks) &&
+    sameMap(a.foldsInto, b.foldsInto, sameList) &&
+    sameMap(a.kindOf, b.kindOf, (x, y) => x === y)
+  );
+}
+
+function sameMap<T>(a: ReadonlyMap<string, T>, b: ReadonlyMap<string, T>, same: (x: T, y: T) => boolean): boolean {
+  if (a.size !== b.size) return false;
+  for (const [key, x] of a) {
+    const y = b.get(key);
+    if (y === undefined || !same(x, y)) return false;
+  }
+  return true;
+}
+
+function sameList<T>(a: readonly T[], b: readonly T[]): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+function sameBranchMarks(a: BranchMarks, b: BranchMarks): boolean {
+  return a.more === b.more && a.total === b.total && a.spoken === b.spoken && sameList(a.kinds, b.kinds) && sameList(a.where, b.where);
 }

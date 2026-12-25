@@ -2,11 +2,36 @@
  * What the interface says about steps: why one cannot be undone, why it waits, what a
  * timeline row says, what Cmd+Z would do or why it cannot act, and a confirmation's
  * reason. Titles come from the repository and go through `oneLine`. The refusals of
- * `undo_plan` and `undo_run` are the core's sentences, shown as given: none is composed here.
+ * `undo_plan` and `undo_run` are the core's sentences, shown as given (`refusalText`), but for
+ * the push refusal above a step that only changed a setting, which has words of its own.
  */
 import { OP_NAME } from "../conflicts/labels";
 import { oneLine } from "../oplog/text";
-import type { CannotUndo, StepInfo, UndoTarget, Wait } from "./store";
+import type { CannotUndo, StepInfo, StepKind, StepList, UndoTarget, Wait } from "./store";
+
+/** The core's refusal under a push (`PUBLISHED`, `steps/engine.rs`). */
+const PUBLISHED = "Everything before the push is published; undo stops here.";
+/** The same, for a step that only changed a setting: a setting is not published. */
+const AFTER_SETTING = "A push came after this setting; undo stops at the push.";
+
+/** Steps that change only this repository's settings: a push publishes nothing of them. */
+const SETTINGS: ReadonlySet<StepKind> = new Set<StepKind>([
+  "SetUpstream",
+  "UnsetUpstream",
+  "MatchUpstreams",
+  "RemoteAdd",
+  "RemoteSetActive",
+  "RemoteRename",
+  "RemoteSetAddress",
+  "RemoteRemove",
+  "FlowSetup",
+]);
+
+/** The kind of step `number` in `list`, when held. */
+const kindOf = (list: StepList | null | undefined, number: number) => list?.steps.find((s) => s.number === number)?.kind ?? null;
+
+/** Whether the push block is above a step that only changed a setting. */
+const settingUnderPush = (kind: StepKind | null) => kind !== null && SETTINGS.has(kind);
 
 /** Why a step cannot be undone, as a phrase. */
 export function cannotText(reason: CannotUndo): string {
@@ -57,9 +82,9 @@ export function cannotText(reason: CannotUndo): string {
 }
 
 /** Why a step that can be undone is not what Cmd+Z means now. */
-export function waitText(wait: Wait): string {
+export function waitText(wait: Wait, kind: StepKind | null = null): string {
   if (wait === "StepAbove") return "undo the step above first";
-  if (wait === "Push") return "everything before the push is published; undo stops here";
+  if (wait === "Push") return settingUnderPush(kind) ? "a push came after this setting; undo stops at the push" : "everything before the push is published; undo stops here";
   return `finish or abort the ${OP_NAME[wait.Operation]} first`;
 }
 
@@ -68,7 +93,7 @@ export function stateText(step: StepInfo): string {
   const undo = step.undo;
   if (undo === "Undone") return "undone";
   if (undo === "PartlyUndone") return "partly undone";
-  if (undo === "CanBeUndone") return step.waiting ? waitText(step.waiting) : "";
+  if (undo === "CanBeUndone") return step.waiting ? waitText(step.waiting, step.kind) : "";
   if ("InProgress" in undo) return "in progress";
   const reason = undo.Cannot;
   if (reason === "NothingToUndo") return "nothing to undo";
@@ -89,8 +114,8 @@ export function targetLabel(target: UndoTarget): string | null {
   return target.Step.finish ? `Finish undo: ${title}` : `Undo: ${title}`;
 }
 
-/** Why Cmd+Z cannot act, in the core's words; null when it can. */
-export function blockedText(target: UndoTarget): string | null {
+/** Why Cmd+Z cannot act, in the core's words; null when it can. `list` names the blocked step's kind. */
+export function blockedText(target: UndoTarget, list: StepList | null = null): string | null {
   if ("Nothing" in target && target.Nothing) {
     return target.Nothing.older
       ? "Nothing to undo in this repository: older steps are not kept (only the newest 30)."
@@ -98,10 +123,21 @@ export function blockedText(target: UndoTarget): string | null {
   }
   if ("Blocked" in target && target.Blocked) {
     const block = target.Blocked.block;
-    if (block === "Push") return "Everything before the push is published; undo stops here.";
+    if (block === "Push") return settingUnderPush(kindOf(list, target.Blocked.number)) ? AFTER_SETTING : PUBLISHED;
     return `A ${OP_NAME[block.Operation]} is in progress. Abort it to go back to where it started, or finish it.`;
   }
   return null;
+}
+
+/**
+ * The undo dialog's refusal: the core's sentence as given, except its push refusal above a
+ * step that only changed a setting (the held target names it), which is not published.
+ */
+export function refusalText(refusal: string, list: StepList | null): string {
+  if (refusal !== PUBLISHED) return refusal;
+  const target = list?.target;
+  const blocked = target && "Blocked" in target && target.Blocked && target.Blocked.block === "Push" ? target.Blocked.number : null;
+  return blocked !== null && settingUnderPush(kindOf(list, blocked)) ? AFTER_SETTING : refusal;
 }
 
 /** A confirmation's reason that the write it asks about cannot be undone. */

@@ -37,7 +37,8 @@
  * that lacks the permission), held once for the app, since the account is one: the
  * entry reads it when a menu or the palette is built, with no call. Null before the
  * first answer, and again from the moment the account changes (`refreshAllPulls`, which
- * a sign-in and a sign-out call) until an answer asked for since says how it stands; an
+ * a sign-in calls) until an answer asked for since says how it stands; a sign-out seen
+ * makes it `SignIn` at once, with or without a repository to ask; an
  * answer asked for before is not taken for it, nor one that does not say (the core reads
  * the account only for a repository on GitHub with a branch). Of answers asked together,
  * the first says how it stands, and a later one only when it finds an able account lost,

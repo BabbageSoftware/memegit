@@ -23,6 +23,7 @@ vi.mock("../oplog/Notice", () => ({ notifyError: (e: { kind: string; message: st
 
 import { passArming } from "../../test/clock";
 import { ARMING_MS } from "../layout/layers";
+import { useProvideApp } from "../actions/context";
 import { KEYBOARD_CLOSE_QUIET_MS, PromptLayer, resetPromptsForTests } from "./PromptDialog";
 
 async function settle() {
@@ -140,4 +141,30 @@ test("a failed answer to a prompt the core no longer lists, or withdrew meanwhil
   await userEvent.type(screen.getByLabelText("Secret answer"), "pw{Enter}");
   await settle();
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("two tabs with the same name: the title adds the asking repository's folder, on one line (B190)", async () => {
+  const tabs = [
+    { id: 1, name: "app", path: "/work/one/app", head: null },
+    { id: 2, name: "app", path: "/work/two/app\u202E", head: null },
+    { id: 3, name: "site", path: "/work/site", head: null },
+  ];
+  const app = { tabs, activeId: 1, recent: [], openRepo() {}, initRepo() {}, cloneRepo() {}, openSettings() {}, activateTab() {}, closeTab() {}, openRecent() {} };
+  function Harness() {
+    useProvideApp(app);
+    return <PromptLayer />;
+  }
+  render(<Harness />);
+  await settle();
+  await emit("promptRequested", prompt({ prompt_id: 7, context: { op_id: null, operation: "Fetch", asker: { kind: "Repository", id: 2, name: "app" } } }));
+  await settle();
+  expect(screen.getByRole("heading").textContent).toBe("Fetch in the repository “app” at /work/two/app[U+202E] asks for a secret");
+  cleanup();
+  // A name no other tab has: no folder.
+  resetPromptsForTests();
+  render(<Harness />);
+  await settle();
+  await emit("promptRequested", prompt({ prompt_id: 8, context: { op_id: null, operation: "Fetch", asker: { kind: "Repository", id: 3, name: "site" } } }));
+  await settle();
+  expect(screen.getByRole("heading").textContent).toBe("Fetch in the repository “site” asks for a secret");
 });

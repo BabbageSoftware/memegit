@@ -31,6 +31,9 @@ type Props = {
   onClose: () => void;
 };
 
+/** Under an empty name field whose name was not filled in because it would not show as it is. */
+export const NAME_NOT_SHOWN = "The branch's name cannot be shown as it is, so it is not filled in. Type the name.";
+
 const field = "rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent";
 
 export function PushDialog({ bench, branch, local, label, onClose }: Props) {
@@ -43,14 +46,17 @@ export function PushDialog({ bench, branch, local, label, onClose }: Props) {
   });
   const [remote, setRemote] = useState(seen.chosen);
   // A text field shows its value as it is: a name that would not show as it is is not filled in.
-  const [name, setName] = useState(oneLine(local) === local ? local : "");
+  const hidden = oneLine(local) !== local;
+  const [name, setName] = useState(hidden ? "" : local);
   const busy = busyText(useWriteInFlight(bench.repoId));
   const input = useRef<HTMLInputElement>(null);
   const titleId = useId();
   const remoteId = useId();
   const nameId = useId();
+  const noteId = useId();
 
   const trimmed = name.trim();
+  const unshown = hidden && name === "";
   const blocked = busy !== null || remote === "" || trimmed === "";
 
   function submit(e: FormEvent) {
@@ -97,9 +103,15 @@ export function PushDialog({ bench, branch, local, label, onClose }: Props) {
               autoCapitalize="off"
               autoCorrect="off"
               autoComplete="off"
+              aria-describedby={unshown ? noteId : undefined}
               onChange={(e) => setName(e.target.value)}
               className={field}
             />
+            {unshown && (
+              <p id={noteId} className="text-xs text-fg-muted">
+                {NAME_NOT_SHOWN}
+              </p>
+            )}
           </div>
           {busy && <p className="text-xs text-fg-muted">{busy}.</p>}
           <div className="flex justify-end gap-2">

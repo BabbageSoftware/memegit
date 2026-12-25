@@ -234,6 +234,43 @@ test("a Refs-only change does not read the chosen diff again", async () => {
   expect(commands.diffWorktreeFile).toHaveBeenCalledTimes(2);
 });
 
+test("changes told while the chosen diff is being read make one more read, not one each (B253)", async () => {
+  await show();
+  fireEvent.click(screen.getByText("b.txt"));
+  await settle();
+  expect(commands.diffWorktreeFile).toHaveBeenCalledTimes(1);
+  const first = deferred<FileDiff_Serialize>();
+  commands.diffWorktreeFile.mockReturnValueOnce(first.promise);
+  await emit("changed", { id: 1, scopes: ["Worktree"] });
+  expect(commands.diffWorktreeFile).toHaveBeenCalledTimes(2);
+  // Five more while that read is out: none is read yet.
+  for (let i = 0; i < 5; i++) await emit("changed", { id: 1, scopes: ["Worktree", "Index"] });
+  expect(commands.diffWorktreeFile).toHaveBeenCalledTimes(2);
+  // Its answer is shown, then one read for all five.
+  const last = deferred<FileDiff_Serialize>();
+  commands.diffWorktreeFile.mockReturnValueOnce(last.promise);
+  await act(async () => first.resolve(diff("b.txt", "s2", "second")));
+  await settle();
+  expect(screen.getByTestId("diff-editor").textContent).toContain("second");
+  expect(commands.diffWorktreeFile).toHaveBeenCalledTimes(3);
+  await act(async () => last.resolve(diff("b.txt", "s3", "third")));
+  await settle();
+  expect(screen.getByTestId("diff-editor").textContent).toContain("third");
+  expect(commands.diffWorktreeFile).toHaveBeenCalledTimes(3);
+  // Another file chosen while a read is out is read at once, and the old answer is not shown.
+  const old = deferred<FileDiff_Serialize>();
+  commands.diffWorktreeFile.mockReturnValueOnce(old.promise);
+  await emit("changed", { id: 1, scopes: ["Worktree"] });
+  commands.diffWorktreeFile.mockResolvedValueOnce(diff("a.txt", "a1", "staged one"));
+  fireEvent.click(screen.getByText("a.txt"));
+  await settle();
+  expect(commands.diffWorktreeFile).toHaveBeenCalledTimes(5);
+  expect(commands.diffWorktreeFile).toHaveBeenLastCalledWith(1, "a.txt", "Staged");
+  await act(async () => old.resolve(diff("b.txt", "s4", "stale")));
+  await settle();
+  expect(screen.getByTestId("diff-editor").textContent).toContain("staged one");
+});
+
 test("clicking Stage on a file calls stage with its path", async () => {
   await show();
   fireEvent.click(screen.getByRole("button", { name: "Stage b.txt" }));

@@ -30,7 +30,8 @@ import { Modal } from "../layout/Modal";
 import { notifyError, notifyInfo } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { isComposing } from "../palette/shortcut";
-import { onUndoRequest, type UndoPlan } from "../steps/store";
+import { onUndoRequest, stepsOf, type UndoPlan } from "../steps/store";
+import { refusalText } from "../steps/words";
 import { closeTabOf } from "../worktrees/worktrees";
 
 /** The core's refusal of a drop that would give up more than its confirmation named
@@ -109,6 +110,12 @@ function stepTitle(planTitle: string | null): string {
   return title;
 }
 
+/** What the undo runs as while it runs: `Finishing undo of <title>` for a partly undone step, else `Undoing <title>`. */
+function runLabel(planTitle: string | null): string {
+  const title = stepTitle(planTitle);
+  return planTitle?.startsWith("Finish undo: ") ? `Finishing undo of ${title}` : `Undoing ${title}`;
+}
+
 /** A line's paths, cut after five: "a, b, c, d, e and 3 more". */
 function pathsText(paths: string[]): string {
   const named = paths.slice(0, PATHS_SHOWN).map(oneLine).join(", ");
@@ -140,7 +147,7 @@ function Dialog({ id, plan, onClose, onReplan }: { id: RepoId; plan: UndoPlan; o
   function undo() {
     if (step === null || running.current) return;
     running.current = true;
-    gatedWrite(id, `Undoing ${stepTitle(plan.title)}`, (opId) => commands.undoRun(id, step, opId)).then((r) => {
+    gatedWrite(id, runLabel(plan.title), (opId) => commands.undoRun(id, step, opId)).then((r) => {
       const done = r?.ok ? r.value : null;
       if (done) {
         notifyInfo(`Undone: ${oneLine(done.title)}`);
@@ -225,7 +232,7 @@ function Dialog({ id, plan, onClose, onReplan }: { id: RepoId; plan: UndoPlan; o
               ))}
             </ul>
           )}
-          {plan.refusal !== null && <p className="break-words">{oneLine(plan.refusal)}</p>}
+          {plan.refusal !== null && <p className="break-words">{oneLine(refusalText(plan.refusal, stepsOf(id)))}</p>}
           <div className="flex justify-end gap-2">
             {step === null ? (
               <>
