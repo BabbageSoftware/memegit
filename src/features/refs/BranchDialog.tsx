@@ -11,6 +11,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { commands } from "../../ipc/bindings";
 import { Modal } from "../layout/Modal";
+import { oneLine } from "../oplog/text";
 import { useWriteInFlight } from "../layout/writeGate";
 import { write, type DialogRequest, type Workbench } from "./actions";
 
@@ -126,7 +127,7 @@ export function BranchDialog({ bench, request, onClose }: BranchDialogProps) {
   if (request.kind === "CreateBranch") {
     return (
       <NameDialog
-        title={`New branch from ${request.startLabel}`}
+        title={`New branch from ${oneLine(request.startLabel)}`}
         label="Branch name"
         action="Create branch"
         option={{ label: "Switch to the new branch", checked: true }}
@@ -140,7 +141,7 @@ export function BranchDialog({ bench, request, onClose }: BranchDialogProps) {
   }
   return (
     <NameDialog
-      title={`Rename ${request.name}`}
+      title={`Rename ${oneLine(request.name)}`}
       label="New name"
       initial={request.name}
       action="Rename"
