@@ -1,3 +1,7 @@
+/**
+ * Tests of each local branch's counterparts on the remotes (`branchRemotes.ts`): which branch
+ * counts on each remote, its commit id and its server.
+ */
 import { expect, test } from "vitest";
 import type { BranchInfo_Serialize, Refs_Serialize } from "../../ipc/bindings";
 import { counterparts } from "./branchRemotes";

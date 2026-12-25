@@ -1,8 +1,8 @@
 /**
- * What a fold costs the panel (B239): the remote branches are grouped by remote once per
+ * What a fold costs the panel: the remote branches are grouped by remote once per
  * references read, not once more for the folds kept; and a fold rebuilds the lines of the
  * sections that fold (Local, Remote) only, not those of Tags, Stashes and Worktrees. And
- * where the pull requests live is worked out once per references read, not per render (B240).
+ * where the pull requests live is worked out once per references read, not per render.
  */
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";

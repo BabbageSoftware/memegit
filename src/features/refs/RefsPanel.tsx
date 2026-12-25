@@ -111,7 +111,9 @@ const DEFAULT_VIEW = 800;
 
 /** The pull requests' section (`PULL REQUESTS`): shown only for a repository on GitHub. */
 const PULLS = "Pull requests";
+/** The panel's sections, in the order they are laid out. */
 const SECTIONS = ["Local", "Remote", PULLS, "Tags", "Stashes", "Worktrees"] as const;
+/** One of the panel's sections. */
 export type SectionName = (typeof SECTIONS)[number];
 
 /**
@@ -120,9 +122,12 @@ export type SectionName = (typeof SECTIONS)[number];
  * opened by a right-click on the heading, the context-menu key or Shift+F10 on it.
  */
 export type SectionHeading = {
+  /** Shown in the heading before the count, beside the fold button. */
   control?: ReactNode;
+  /** Opens the heading's menu at a point in the window. */
   onMenu?: (x: number, y: number) => void;
 };
+/** Each section's icon in its heading. */
 const ICONS: Record<SectionName, (props: { className?: string }) => ReactNode> = {
   Local: LocalIcon,
   Remote: RemoteIcon,
@@ -175,6 +180,7 @@ const DROP_MARK = "outline-2 -outline-offset-2 outline-accent bg-(--mg-selection
  * over a hovered line's background, and lets presses through to the line.
  */
 const CURRENT_TINT = "bg-accent/15";
+/** The current branch's 2 px accent bar (see `CURRENT_TINT`). */
 const CURRENT_BAR = "before:pointer-events-none before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-accent";
 
 /** No priority branches. */
@@ -234,10 +240,13 @@ export type RefsHandle = {
   refresh(): void;
 };
 
+/** What the workspace hands the panel of one tab. */
 type Props = {
+  /** The tab whose references are shown. */
   repoId: RepoId;
   /** A reference was chosen: show its commit. */
   onJump: (oid: string) => void;
+  /** Reading the references failed. */
   onError?: (e: unknown) => void;
   /** Every references read, as shown. */
   onRefs?: (refs: Refs_Serialize) => void;
@@ -255,9 +264,15 @@ type Props = {
   headings?: Partial<Record<SectionName, SectionHeading>>;
   /** What the pull requests' section acts with; without it the section is never shown. */
   pulls?: PullsHost;
+  /** Receives the handle other parts of the interface ask the panel through. */
   ref?: Ref<RefsHandle>;
 };
 
+/**
+ * The references sidebar of tab `repoId` (see the file's header): the filter field, then a
+ * virtual list of the sections' lines, only those in view in the document. Only the newest
+ * `refs_list` answer is shown; every one shown is handed to `onRefs`.
+ */
 export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote, onAddWorktree, onSwitch, priority = NO_PRIORITY, headings, pulls, ref }: Props) {
   const [refs, setRefs] = useState<Refs_Serialize | null>(null);
   const latest = useRef(0);
@@ -1008,7 +1023,9 @@ type PullActs = {
   more: () => void;
 };
 
+/** No section left out of the layout: the pull requests' section shows. */
 const NO_SECTIONS: ReadonlySet<SectionName> = new Set();
+/** The layout without the pull requests' section (not a repository on GitHub, or no `pulls`). */
 const WITHOUT_PULLS: ReadonlySet<SectionName> = new Set([PULLS]);
 
 /**
@@ -1104,7 +1121,9 @@ function indent(nested: boolean, depth: number) {
   return depth === 0 ? undefined : { paddingLeft: SECTION_INDENT + INDENT_STEP * depth };
 }
 
+/** What a line (`Item`) is given. */
 type ItemProps = {
+  /** The line stands for the current branch (or the worktree this window shows): bold, `aria-current`. */
   current?: boolean;
   /** A remote branch under its remote's line: starts under the remote's name. */
   nested?: boolean;
@@ -1112,6 +1131,7 @@ type ItemProps = {
   depth?: number;
   /** Keys pressed on the line or its menu's button. */
   onKeys?: (e: KeyboardEvent) => void;
+  /** Choosing the line; with it the line is a button. */
   onClick?: () => void;
   /** A double-click on the line (each of its clicks is a click too). */
   onDoubleClick?: () => void;
@@ -1121,7 +1141,9 @@ type ItemProps = {
   onMenu?: (x: number, y: number) => void;
   /** What the line's menu button is called: "Actions for main". */
   menuLabel?: string;
+  /** The line's tip. */
   title?: string;
+  /** The line's content. */
   children: ReactNode;
 };
 
@@ -1208,6 +1230,7 @@ function menuAtPointer(onMenu: (x: number, y: number) => void) {
   };
 }
 
+/** The `HEAD` chip at the end of the current branch's line, and of HEAD's own line when detached or unborn. */
 function HeadMark() {
   return (
     <span className="ml-auto shrink-0 rounded-sm bg-accent px-1 text-[10px] leading-4 font-semibold text-bg">HEAD</span>

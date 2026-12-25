@@ -4,22 +4,36 @@
  * import it and not each other.
  */
 
+/**
+ * What a menu, a drag or a palette row acts on, captured when it opened or started: by name
+ * and commit id, never by row.
+ */
 export type RefTarget =
+  /** A local branch at commit `oid`; `isHead`: it is the branch checked out. */
   | { kind: "Local"; name: string; oid: string; isHead: boolean }
+  /** A remote branch, by its full name (`origin/main`), at commit `oid`. */
   | { kind: "Remote"; name: string; oid: string }
   /** A configured remote itself (its line under REMOTE), not one of its branches. */
   | { kind: "RemoteRepo"; name: string }
+  /** A tag, at the commit `oid` it points to. */
   | { kind: "Tag"; name: string; oid: string }
+  /** A stash: its place in the stash list, its commit and its message. */
   | { kind: "Stash"; index: number; oid: string; message: string }
   /** A worktree of the repository (its line under WORKTREES, its pill in the graph): `name` is its folder's name. */
   | {
       kind: "Worktree";
+      /** The worktree's folder. */
       path: string;
       name: string;
+      /** The branch checked out there; null when detached. */
       branch: string | null;
+      /** The repository's main worktree. */
       isMain: boolean;
+      /** The worktree this tab is open in. */
       isCurrent: boolean;
+      /** Git holds it locked (`git worktree lock`). */
       locked: boolean;
+      /** Its folder is gone. */
       missing: boolean;
     };
 

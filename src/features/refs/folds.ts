@@ -9,15 +9,20 @@ import { useSyncExternalStore } from "react";
 import type { RepoId } from "../../ipc/bindings";
 import type { FoldKey } from "./tree";
 
+/** No key folded: one frozen set, so a repository with no fold always gives the same value (no render). */
 const NONE: ReadonlySet<FoldKey> = Object.freeze(new Set<FoldKey>());
 
+/** Each repository's folded keys; a repository with none has no entry. A change replaces the set, never edits it. */
 const folds = new Map<RepoId, ReadonlySet<FoldKey>>();
+/** The panels following the folds (`useFolds`). */
 const listeners = new Set<() => void>();
 
+/** Tells every follower that a fold changed; a copy is walked, so one may unsubscribe meanwhile. */
 function tell() {
   for (const l of [...listeners]) l();
 }
 
+/** Follows every change of fold, for `useSyncExternalStore`; returns the unsubscribe. */
 function subscribe(cb: () => void): () => void {
   listeners.add(cb);
   return () => void listeners.delete(cb);

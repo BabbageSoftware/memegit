@@ -1,3 +1,9 @@
+/**
+ * Tests of the reference and commit menus (`RefMenu.tsx`, `graph/CommitMenu.tsx`) and the
+ * actions they run: the entries offered, confirmations, ghosts of the focused entry,
+ * double-clicks that switch, the active remote and the priority branches, against stand-in
+ * core commands.
+ */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Refs_Serialize } from "../../ipc/bindings";

@@ -16,10 +16,17 @@
 /** A fold's key: the section, the remote (empty under LOCAL) and the folder's full prefix; a remote's own line has an empty prefix. */
 export type FoldKey = string;
 
+/** One line of a section in the left panel, in the order shown. */
 export type TreeLine =
   /** `index` is the branch's place in the section's list of names. */
   | { kind: "branch"; depth: number; short: string; full: string; index: number }
+  /**
+   * A folder: its own part of the names (`name`), the full `prefix` it stands for, its fold
+   * `key`, how many branches it holds, whether it is open, and whether it is folded over the
+   * current branch.
+   */
   | { kind: "folder"; depth: number; name: string; prefix: string; key: FoldKey; count: number; open: boolean; holdsCurrent: boolean }
+  /** A remote's own line under REMOTE: its name, its fold key, its number of branches and whether it is open; `foldersOf` never gives one. */
   | { kind: "remote"; name: string; key: FoldKey; count: number; open: boolean };
 
 /** The key of a folder (or, with `prefix` empty, of a remote's own line). */
@@ -78,7 +85,7 @@ function ordered(entries: readonly Entry[], names: readonly string[], offset: nu
 }
 
 /**
- * Folders by the spec's rules 1–3 and 12–13 over `names` (already in display order); a
+ * Folders by the rules of this file's header over `names` (already in display order); a
  * folded folder's lines are left out. `current` is the current branch's name in `names`,
  * if any: the outermost folded folder that holds it says so. `work`, for tests, counts the
  * names looked at.

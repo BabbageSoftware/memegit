@@ -1,6 +1,6 @@
 /**
  * The pull requests' code (`pulls/PullsSection.tsx`) is not in the launch bundle: the panel
- * loads it the first time the references name a home on GitHub (B251).
+ * loads it the first time the references name a home on GitHub.
  */
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";

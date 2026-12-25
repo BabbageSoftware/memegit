@@ -31,6 +31,7 @@ export type DialogRequest =
   | { kind: "CreateBranch"; start: string; startLabel: string }
   /** Renaming local branch `name`, which pointed at `oid` when asked. */
   | { kind: "RenameBranch"; name: string; oid: string }
+  /** Stashing the working changes, with a message (the stash dialog). */
   | { kind: "Stash" }
   /** Adding a remote. */
   | { kind: "AddRemote" }
@@ -65,7 +66,6 @@ export type DialogRequest =
    * entry was chosen; `target`, the branch the entry named, preset in Into.
    */
   | { kind: "CreatePull"; prepare: PrPrepare_Serialize; target: string | null }
-  /** The existing sign-in to GitHub (`Connect to GitHub`), as the Settings section runs it. */
   /** `Publish to GitHub…`: creating this repository on GitHub and adding it as a remote. */
   | { kind: "PublishGithub" }
   /** `Fork on GitHub…`: forking remote `remote`'s GitHub repository and adding the fork. */
@@ -82,17 +82,20 @@ export type DialogRequest =
 
 /** What actions need from the workspace they run in. */
 export type Workbench = {
+  /** The repository the actions act on. */
   repoId: RepoId;
   /** The references as last read; null before the first read. */
   refs(): Refs_Serialize | null;
   /** Watches a subject: `still` is asked on every references read. */
   watch(still: (refs: Refs_Serialize) => boolean): Watch;
+  /** Shows `request`'s dialog in the workspace. */
   openDialog(request: DialogRequest): void;
 };
 
 /** A commit as the commit menu captured it. */
 export type CommitTarget = { oid: string; summary: string; isMerge: boolean };
 
+/** A commit id's first seven characters, as labels and sentences show it. */
 export const short = (oid: string) => oid.slice(0, 7);
 
 /** The name of what HEAD is on: its branch, or "HEAD" when detached. */
@@ -127,6 +130,7 @@ export function write<T>(
 
 /** The confirmations whose cover is being asked, by repository and title: the ask's number and when. */
 const asking = new Map<string, { n: number; at: number }>();
+/** Counts the confirmations asked: each ask's number in `asking`. */
 let asked = 0;
 /** How long a question may be out before the same one asks again (checked when asked; no timer). */
 const ASK_AGAIN_MS = 5000;
@@ -163,8 +167,10 @@ function confirmWhile(
     });
 }
 
+/** A history write (merge, rebase, cherry-pick, revert, stash): one write whose outcome the core reports, run as `write` runs it. */
 const op = (bench: Workbench, label: string, call: (opId: string) => Promise<OpOutcome>) => write(bench, label, call);
 
+/** Switches to local branch `name`, as one write labelled with its name. */
 export const switchTo = (bench: Workbench, name: string) =>
   write(bench, `Switching to ${name}`, (opId) => commands.branchSwitch(bench.repoId, name, opId));
 
@@ -189,6 +195,7 @@ export const mergeInto = (bench: Workbench, fullName: string, name: string) =>
 export const rebaseOnto = (bench: Workbench, onto: string, name: string) =>
   op(bench, writeLabels.rebase(name), (opId) => commands.rebase(bench.repoId, onto, opId));
 
+/** Cherry-picks commit `c` onto HEAD. */
 export const cherryPick = (bench: Workbench, c: CommitTarget) =>
   op(bench, writeLabels.cherryPick(c), (opId) => commands.cherryPick(bench.repoId, c.oid, opId));
 
@@ -196,9 +203,11 @@ export const cherryPick = (bench: Workbench, c: CommitTarget) =>
 export const cherryPickRun = (bench: Workbench, run: Run) =>
   op(bench, writeLabels.cherryPickRun(run), (opId) => commands.cherryPickRun(bench.repoId, idsOf(run), opId));
 
+/** Reverts commit `c` with a new commit on HEAD. */
 export const revert = (bench: Workbench, c: CommitTarget) =>
   op(bench, writeLabels.revert(c), (opId) => commands.revert(bench.repoId, c.oid, opId));
 
+/** Detaches HEAD at commit `oid`, labelled with `name` (its short id by default). */
 export const checkout = (bench: Workbench, oid: string, name = short(oid)) =>
   write(bench, `Checking out ${name}`, (opId) => commands.checkoutDetached(bench.repoId, oid, opId));
 
@@ -255,9 +264,11 @@ export function reset(bench: Workbench, c: CommitTarget, mode: ResetMode) {
   });
 }
 
+/** Applies stash entry `index`, kept; the core refuses when the entry there is no longer commit `oid`. */
 export const stashApply = (bench: Workbench, index: number, oid: string) =>
   op(bench, `Applying stash ${index}`, (opId) => commands.stashApply(bench.repoId, index, oid, opId));
 
+/** Applies stash entry `index` and drops it; the core refuses when the entry there is no longer commit `oid`. */
 export const stashPop = (bench: Workbench, index: number, oid: string) =>
   op(bench, `Popping stash ${index}`, (opId) => commands.stashPop(bench.repoId, index, oid, opId));
 
