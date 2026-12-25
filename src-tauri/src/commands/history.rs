@@ -1,8 +1,10 @@
 //! Branches, merge, rebase, cherry-pick, revert, reset and stash, and finishing an
 //! operation that stopped: continue, skip, abort and resolving conflicts. Each write runs
 //! through the repository's write queue, then tells the interface what may have
-//! changed, whether it succeeded or not; a write refused before it reaches the queue (a
-//! tab no longer open, or no Git found, say) tells nothing.
+//! changed, whether it succeeded or not. When a command's own leading `state.writer`
+//! refuses (the tab is no longer open, or no usable Git was found, say), the interface is
+//! told nothing; `merge`, which gets its writer later, and a write refused later, a refused
+//! `op_id` included, still tell it.
 //!
 //! `op_id`, when given, names the write as an operation (a UUID the interface makes, as
 //! for fetch): `op_cancel` then stops it, ending it as `Cancelled`. Without one the write

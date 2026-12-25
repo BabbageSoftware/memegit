@@ -15,8 +15,8 @@ doctest = false
 
 [features]
 # Test seams (among them the local test server and `Endpoints::local`, call counters and
-# forced failures), turned on by the dev-dependencies of this crate's own tests, of
-# `memegit-askpass` and of the app crate; not in a build of the app, which takes no
+# forced failures), turned on by the dev-dependencies of this crate's own tests and benches,
+# of `memegit-askpass` and of the app crate; not in a build of the app, which takes no
 # dev-dependency.
 test-support = []
 

@@ -3,9 +3,8 @@
 //! `entity_merge_fmt` with plain Git-style markers and a host that grants nothing (never
 //! `validate_merge`, which reads files), and the checks around it.
 //!
-//! A result is taken only when every rule of the design's "When a result is taken"
-//! holds; otherwise the file is left exactly as Git wrote it, with the first rule that
-//! failed as the reason:
+//! A result is taken only when every rule below holds; otherwise the file is left exactly
+//! as Git wrote it, with the first rule that failed as the reason:
 //!
 //! 1. the library reports no conflict and no warning, and did not fall back to a line
 //!    merge ([`LeftReason::NotClean`]);
@@ -107,10 +106,10 @@ pub enum Verdict {
     },
 }
 
-/// Why a file was left as Git wrote it: a value for each rule of the design's "When a
-/// result is taken" (two for rule 7), and the reasons a file is not tried at all. Some are
-/// given only by the run on the repository (`ops`), which sees Git's attributes, the working
-/// file and Git's version; some by both.
+/// Why a file was left as Git wrote it: a value for each rule in this file's header (two
+/// for rule 7), and the reasons a file is not tried at all. Some are given only by the run
+/// on the repository (`ops`), which sees Git's attributes, the working file and Git's
+/// version; some by both.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LeftReason {
     /// A version is larger than [`MAX_SIDE_BYTES`]; the library was not called.
@@ -186,7 +185,12 @@ pub struct Kept {
     pub renamed_from: Option<String>,
 }
 
-/// The kind of a [`Kept`] thing.
+/// The kind of a `Kept` thing: the first of these whose word appears in the library's kind
+/// name, in this order (file, matched exactly; method, constructor, getter, setter; function,
+/// fn; interface; class; struct; enum; trait; impl; import, use; module, namespace, mod;
+/// type; property, key, field, pair, section, table, entry; variable, const, static, let,
+/// var), else `Item`. So `struct_field` is a `Struct`, and the variants below are the usual
+/// case.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum KeptKind {
     /// What the library calls a function (`fn` included) and not a method.

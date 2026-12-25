@@ -42,7 +42,7 @@ pub struct RepoInfo {
     /// The tab's handle, issued when the tab opened.
     pub id: RepoId,
     /// The tab's title: the last part of the tab's folder path (the whole path when it has
-    /// none), as the person's disk names it.
+    /// none), as the person's disk names it (a part that is not UTF-8 becomes U+FFFD).
     pub name: String,
     /// The working tree's root, as the settings save it (a part that is not UTF-8
     /// becomes U+FFFD).
@@ -103,7 +103,8 @@ pub struct GraphInputs {
     pub scope: GraphScope,
     /// The most commits it holds.
     pub limit: u32,
-    /// `user.email` as Git gave it when the graph started; `None` when unset.
+    /// `user.email` as read in-process when the graph started, trimmed; `None` when unset,
+    /// empty or unreadable.
     pub email: Option<String>,
 }
 
@@ -249,7 +250,8 @@ pub struct AppState {
     /// held, so writes reach the file one at a time and in the order of the changes.
     /// Lock order: taken alone or after `session`; no other lock is taken while it is held.
     saves: Mutex<Saves>,
-    /// The Git found at launch, or why none was found; not looked for again.
+    /// The Git found at launch, or why there is none to use (not found, or too old); not
+    /// looked for again.
     git: Result<GitLocation>,
     /// The tabs and the settings. Lock order: taken after `theme_order`, `watchers`,
     /// `writers`, `graphs` and the pull request locks when one of those is needed too;
@@ -529,8 +531,8 @@ impl Drop for RunningOp<'_> {
 struct Writes {
     /// The operation log the runner and `AppState::log_action` record to.
     oplog: Arc<OpLog>,
-    /// The runner every write, and a clone, runs `git` through; the error when no Git was
-    /// found at launch.
+    /// The runner every write, and a clone, runs `git` through; the error when no usable Git
+    /// was found at launch.
     runner: Result<Arc<GitRunner>>,
     /// The login-shell environment `git` children get; terminals start from it too.
     env: EnvSource,
@@ -550,7 +552,8 @@ struct Saves {
 }
 
 /// Tabs in order plus the settings they persist to. A tab change is made on a clone and
-/// swapped in whole (`AppState::change`), then saved: a failed save keeps the change, and
+/// swapped in whole (`AppState::change`), then saved, unless only the active tab changed
+/// (that waits for the next save or the exit): a failed save keeps the change, and
 /// memory stays ahead of the file until a later save. A settings change
 /// (`AppState::keep_settings`) is kept only once it is written, or at once when there is
 /// nowhere to save.
@@ -1744,8 +1747,8 @@ impl AppState {
 
     /// Branch `from` of open repository `id` was renamed to `to` in the app: when `from`
     /// is on the repository's priority list, `to` takes its place and every open tab of the
-    /// repository is returned, as [`AppState::set_priority_branches`] does. When it is not,
-    /// nothing is saved and no tab is returned.
+    /// repository whose folder is there is returned, as `AppState::set_priority_branches`
+    /// does. When it is not, nothing is saved and no tab is returned.
     pub fn rename_priority_branch(&self, id: RepoId, from: &str, to: &str) -> Result<Vec<RepoId>> {
         self.change_priority(id, |list| {
             let at = list.iter().position(|name| name == from)?;
@@ -1827,7 +1830,8 @@ impl AppState {
         self.set_theme_applied(theme, |_| {})
     }
 
-    /// [`AppState::set_theme`], then `apply` (the window's appearance) with the theme
+    /// Saves `theme` in the settings and touches nothing else (saved tabs not yet restored
+    /// are still restored), then runs `apply` (the window's appearance) with the theme
     /// saved, when it changed; the next theme is saved only after that, so the window
     /// takes them in the order they were saved. `apply` runs with no session lock held.
     pub fn set_theme_applied(&self, theme: Theme, apply: impl FnOnce(Theme)) -> Result<()> {
