@@ -21,16 +21,8 @@ WAIT_S=30
 started=""   # process IDs this script started, stopped on exit
 work=""
 
-# Prints every process under <pid>, one ID per line (children, grandchildren, ...).
-descendants() {
-  local next="$1" kids p
-  while [ -n "$next" ]; do
-    kids=""
-    for p in $next; do kids="$kids $(pgrep -P "$p" || true)"; done
-    next="$(echo $kids)"
-    for p in $next; do echo "$p"; done
-  done
-}
+# descendants <pid>: every process under <pid>, one ID per line (scripts/lib/proc.sh).
+. "$root/scripts/lib/proc.sh"
 
 # Succeeds when the executable path names a WebKit helper process.
 is_webkit_helper() {
