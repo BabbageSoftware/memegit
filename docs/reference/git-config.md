@@ -1,0 +1,188 @@
+# Git configuration keys
+
+This page lists the Git configuration keys memegit names in its own code: the keys it reads,
+the keys it writes to a repository's configuration, and the settings it gives one Git command
+only. Git and the library the core reads repositories with (gix) read many more keys
+themselves (`core.excludesFile` for the ignore rules, the keys a fetch refspec or an upstream
+lookup needs); those are not listed unless the app's code names them.
+
+Rules that hold across the page:
+
+- The app writes configuration to the repository's own file only: `git config --local`, and
+  in two undo actions `git config --add`, whose default file for a write is that same one.
+  The core holds no `--global` or `--system` write
+  ([../architecture/security.md](../architecture/security.md#the-persons-git-configuration-is-never-changed-outside-the-repository)).
+- A value read from the configuration is untrusted. Where the app acts on one, the check is
+  named in the tables below.
+- A name a key is built from (a branch, a remote) goes to Git after `--`, as every name does
+  ([../architecture/security.md](../architecture/security.md#a-name-from-the-interface-or-a-repository-reaches-git-after----or---end-of-options)).
+
+## Written to the repository's configuration
+
+| Key | How | Feature | Value written |
+| --- | --- | --- | --- |
+| `memegit.activeRemote` | `git config --local --replace-all -- memegit.activeRemote <name>` | choosing the active remote (`remote_set_active`); adding a remote (`remote_add`): the new remote when it is the first, or the remote active before when the add alone would change which one is active | refused unless the name is, byte for byte, one `git remote` lists, does not start with `-` and is not `.`; a name outside the remote name rule is logged as `<name>` |
+| `memegit.activeRemote` | `git config --local --unset-all -- memegit.activeRemote` | undo of choosing the active remote, and of adding a remote | see [Undo](#what-undo-does-with-a-key) |
+| `memegit.activeRemote` | removed by Git with the remote | removing the active remote (`git remote remove`) | — |
+| `branch.<b>.remote`, `branch.<b>.merge` | `git branch --set-upstream-to=<remote>/<name> -- <b>` when the remote branch is fetched here, else `git config --local --replace-all -- <key> <value>` for each | setting an upstream (`set_upstream`), a push that sets the upstream, matching upstreams after adding a remote | the remote is, byte for byte, one `git remote` listed in the turn and may reach Git; the name passes `git check-ref-format --branch` and the app's shape check; `merge` is `refs/heads/<name>`; when the second write fails the first is put back (`put_back`), each value logged as `<value>` |
+| `branch.<b>.remote`, `branch.<b>.merge` | `git branch --unset-upstream -- <b>` | removing an upstream | refused when none is configured |
+| `branch.<b>.remote`, `branch.<b>.merge` | written by Git | `git push --set-upstream`; checking out a remote branch (`git switch --create <local> --track`); a clone | — |
+| `remote.<n>.url`, `remote.<n>.fetch` and the rest of a remote's section | written by Git | `git remote add -- <name> <url>`, `git remote rename -- <old> <new>`, `git remote set-url -- <name> <url>`, `git remote remove -- <name>`; a clone | the address passes the add-remote check ([../architecture/security.md](../architecture/security.md#which-addresses-are-accepted)); Git's rename and removal also move or remove the `branch.<b>.remote`, `branch.<b>.pushRemote` and `remote.pushDefault` entries that name the remote |
+| `gitflow.branch.master`, `gitflow.branch.develop`, `gitflow.prefix.feature`, `gitflow.prefix.release`, `gitflow.prefix.hotfix`, `gitflow.prefix.versiontag` | `git config --local --replace-all -- <key> <value>`, one per key, in that order | setting up git flow (`flow_setup`) | refused before Git runs: no commits; the same branch twice; a branch that is not an existing local branch; an empty prefix, one that cannot begin a branch name, or one that begins another; a branch that begins with a prefix; a version tag prefix that cannot begin a tag name |
+| `gitflow.prefix.bugfix`, `gitflow.prefix.support` | as above | setting up git flow | `bugfix/` and `support/`, written only when unset in every scope |
+
+## Read
+
+| Key | Read how | Feature | How the value is treated |
+| --- | --- | --- | --- |
+| `memegit.activeRemote` | in-process, the repository's own file only (local, level 0: no include, no global or system file) | the active remote in the references read, every write that defaults to it | text only; compared, byte for byte, with the configured remotes' names that may reach Git (not empty, not starting with `-`, not `.`); no match: `origin`, else the first remote by name; never passed to Git |
+| `branch.<b>.remote` | in-process, every file Git reads; the last value | upstreams: the branch list, push, pull, the pull request dialog | counts only when it is `.` or, byte for byte, a configured remote that may reach Git; a value that is not text counts as unset; anything else is "no upstream" and is never carried ([../architecture/reads.md](../architecture/reads.md#upstreams)) |
+| `branch.<b>.merge` | in-process, every file Git reads | as above | counts only when set exactly once, as `refs/heads/NAME` with a valid NAME not starting with `-`; otherwise "no upstream"; a raw value that fails is never placed in an argument or logged |
+| `branch.<b>.mergeoptions` | in-process, presence only | the forecast | set for the current branch: a merge's forecast is `Unknown` |
+| `branch.<b>.pushRemote`, `remote.pushDefault` | in-process, the repository's own file | removing a remote: which branches track it and whether `remote.pushDefault` names it | compared, byte for byte, with the remote's name; never shown; a push does not read them |
+| `remote.<n>.url` | in-process, the first value | the references read, the pull request dialog, creating and forking on GitHub | UTF-8 only; shown with every part that may hold a user name, password or token cut out, and `holds_secret` set when one was there ([../architecture/security.md](../architecture/security.md#the-references-read-gives-each-remote-its-address-cut)); the owner and repository for pull requests only through the add-remote check |
+| `remote.<n>.pushurl` | in-process, presence | the references read (`separate_push`) | presence only |
+| `remote.<n>.url`, `remote.<n>.pushurl`, `url.<base>.insteadOf`, `url.<base>.pushInsteadOf` | in-process through gix's remote (`remote_addresses`) | which commands get the app's SSH key | rewrites applied; never shown or logged; compared with the `github.com` SSH address forms |
+| `remote.<n>.fetch` | in-process, every file | removing and renaming a remote: which remote branches go or move | destinations parsed (a leading `+` dropped, negative ones skipped); matched as refspec patterns |
+| `user.email` | in-process, every scope, the repository's own winning | the graph's `Mine` scope; sent in `GraphProgress` | trimmed; empty is none |
+| `merge.tool` | in-process, every scope, fresh each call | the merge tool (`merge_tool_name`) | given only in the strict shape: ASCII letters, digits, `.`, `_`, `-`, not starting with `-` |
+| `mergetool.keepBackup`, `mergetool.writeToTemp` | in-process | running the merge tool | true only when set to true; unset or unreadable is false |
+| `mergetool.<tool>.cmd`, `mergetool.<tool>.path` | in-process | whether the merge tool can start | decoded lossily; only looked for, never run by the core (Git runs it); an empty value counts as unset |
+| `merge.verifySignatures` | in-process | the forecast | true, or a value that cannot be read: a merge's forecast is `Unknown` |
+| `rebase.rebaseMerges` | in-process | the forecast | anything but unset or false: a rebase with merges ahead and nothing behind is `Unknown` |
+| `filter.<name>.clean`, `.smudge`, `.process` | in-process, every scope | the status read; staging part of a file | a driver set anywhere: the status is read by `git status` instead of in-process; staging lines of a file a driver applies to is refused |
+| `core.sparseCheckout`, `core.splitIndex` | in-process | undo | either true: no step can be undone in that repository |
+| `core.fileMode` | in-process, default true | staging lines of an untracked file | true and the file executable: mode `100755`, else `100644` |
+| `core.bare` | in-process | the worktree list, read from a linked worktree | true: the main repository has no working folder |
+| `core.sshCommand` | `git config --get core.sshCommand`, run with the environment the command would get; not logged | whether the app sets `GIT_SSH_COMMAND` | exit code 1 (unset): the app may set it; set, or any other answer: the person's setup is left as it is ([../architecture/writes.md](../architecture/writes.md#the-environment-of-a-git-process-the-runner-starts)) |
+| `gitflow.branch.*`, `gitflow.prefix.*` | in-process, every scope, the last value winning | git flow: the references read, the finish plan | a value that is not UTF-8 is shown lossily and never counted valid; `bugfix` and `support` read to see whether they are unset |
+| the keys of the next section | `git config -z --show-scope --get-regexp` | the GitHub sign-in | see below |
+
+### The GitHub sign-in read
+
+Before a foreground fetch, pull, push or clone, `net::net_plan` runs one
+`git config -z --show-scope --get-regexp <CONFIG_KEYS>` where the run will start (at `/` for a
+clone), with the environment the run gets less `SIGN_IN_ENV_REMOVE`. It asks for:
+
+- every key under `http.`, `url.`, `credential.`, `include.`, `includeIf.`, `protocol.`,
+  `bundle.`, `maintenance.`, `trace2.`;
+- `core.askPass`, `core.gitProxy`, `core.sshCommand`, `core.alternateRefsCommand`,
+  `core.fsmonitor`, `extensions.partialClone`, `fetch.bundleURI`, `transfer.bundleURI`,
+  `gc.recentObjectsHook`;
+- for any remote, `remote.<n>.url`, `.pushurl`, `.promisor`, `.partialCloneFilter`, `.vcs`,
+  `.proxy`, `.uploadpack`, `.receivepack`.
+
+How the answer is used:
+
+- A key of these families (all but `url`, `pushurl` and the `url.*.insteadOf` rewrites used
+  below) set in the repository's own files (scope `local` or `worktree`) keeps the sign-in out
+  of the run, and sends `GithubSignInBlocked` ([events.md](events.md#github-sign-in-notices)).
+  Only the key's presence and scope count. The global and system files are honoured.
+- `remote.<n>.url` (exactly one), `remote.<n>.pushurl` and the `url.<base>.insteadOf` and
+  `pushInsteadOf` rewrites give the run's addresses. Each must be exactly
+  `https://github.com/OWNER/REPO`, with an optional `.git`, accepted by the GitHub address
+  check.
+- An exit code other than 0 or 1, or any doubt: the run starts as before.
+
+The conditions and their reasons are on
+[../architecture/github.md](../architecture/github.md#when-the-token-answers-git).
+
+## Given to one command only
+
+Nothing here is written to a file. A setting given with `-c` appears in the command as logged;
+one given through the environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`,
+`GIT_CONFIG_VALUE_<n>`, numbered after the inherited ones) does not.
+
+| Key and value | How | Commands | Why |
+| --- | --- | --- | --- |
+| `protocol.ext.allow=never`, `protocol.fd.allow=never` | `-c`, before the subcommand (`NO_PROGRAM_TRANSPORTS`) | clone, fetch (also in a pull and a pull request checkout), push, deleting a remote branch, pushing a tag, the background fetch | no address can reach Git's program-running transports ([../architecture/security.md](../architecture/security.md#gits-program-running-transports-are-never-reached)) |
+| `credential.helper=` (empty), `credential.useHttpPath=false`, `credential.https://github.com.useHttpPath=false`, `credential.https://github.com.username=x-access-token` | `-c`, after the command's own leading `-c` settings (`NetPlan::apply`) | a run the GitHub sign-in answers | no helper is asked or told the token; the one question is the password question |
+| `http.sslVerify=true`, `http.proactiveAuth=basic`, `http.emptyAuth=false`, also as `http.<address>.<name>` for each of the run's addresses | as above | a run the sign-in answers | certificates checked; the answer spent before the first request |
+| `core.hooksPath=/dev/null`, `maintenance.auto=false`, `gc.auto=0` | as above | a fetch or clone the sign-in answers | no hook, maintenance or gc runs inside the run |
+| `push.recurseSubmodules=no` | as above | a push the sign-in answers | no submodule push inside the run |
+| `gc.auto=0`, `maintenance.auto=false` | environment (`hold_gc`) | every command of a write queue while a step that can be undone depends on unreachable objects | gc must not remove what an undo needs |
+| `commit.cleanup=verbatim`, `i18n.commitEncoding=UTF-8`, `rebase.updateRefs=false`, `rebase.rebaseMerges=false` | environment (`GitCmd::config`, `steering_config`) | every run of an interactive rebase the app started | each message's bytes kept as typed and labelled UTF-8; no other branch moved |
+| `mergetool.keepBackup=false` | `-c` | `git mergetool`, when the person's `mergetool.keepBackup` is not true | no `.orig` copy left beside the file |
+| `alias.memegit-tool-check=…` | `-c`, not logged | the check that the merge tool's program can be found | runs Git's own `get_merge_tool_path`; the tool's name is an argument, never part of the script |
+
+## What undo does with a key
+
+How each kind of step is undone, and what is never recorded, is on
+[../architecture/undo.md](../architecture/undo.md#what-is-never-recorded).
+
+| Key | Step | Undo |
+| --- | --- | --- |
+| `memegit.activeRemote` | choosing the active remote | the earlier value written back with `--replace-all`, or the key unset when there was none; refused when the key no longer holds what the step wrote, or the earlier remote is gone. A value is kept only when it passes the remote name rule and names a configured remote |
+| `memegit.activeRemote` | adding a remote | unset when the add wrote it, as the first remote or to keep the remote active before; the remote is then removed |
+| `branch.<b>.remote`, `branch.<b>.merge` | setting or removing an upstream | `git config --local --unset-all -- <key>` of what the step left, then `--add -- <key> <value>` of each earlier value, once they are still what the step left. Kept only when text, free of secrets and of the upstream shape |
+| `branch.<b>.remote`, `branch.<b>.merge` | matching upstreams | the upstreams it set that are still as it set them are removed |
+| every `branch.<name>.*` entry of the repository's file | deleting a branch; removing a worktree that deletes its branch | after the branch is made again, `git config --add <key> <value>` per entry, with neither `--local` nor `--`; only `remote` and `merge` are checked, by shape; the rest is written back unchecked and logged through the log's redaction ([../architecture/security.md](../architecture/security.md#stored-setting-values-an-undo-puts-back)) |
+| a remote's section, and the `branch.*` and `remote.pushDefault` entries Git changes with it | renaming, changing the address of, or removing a remote | put back after `--`, logged as `<value>`; when any value may hold a password or token, or the name is outside the rule, nothing is kept and the step cannot be undone |
+| a remote's section | adding a remote | `git remote remove -- <name>`; none of it is written back |
+| `gitflow.*` | setting up git flow | no undo: the step cannot be undone |
+| settings given to one command | — | nothing to undo |
+
+## The environment of every Git process
+
+The runner (`crates/core/src/write/runner.rs`, `child_env`) starts each Git child from an empty
+environment and gives it, in this order:
+
+1. The source environment: the person's login shell's, looked up once at launch
+   (`EnvSource::start`, `write/env.rs`, at most `LOOKUP_TIMEOUT` = 5 s), less `PWD`, `OLDPWD`,
+   `SHLVL` and `_`; or the environment memegit was started with when the lookup fails. From
+   it the runner removes:
+
+   | Removed | Why |
+   | --- | --- |
+   | `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE` (`REDIRECT_VARS`) | they would point Git at another repository, index or object store |
+   | `GIT_CONFIG_PARAMETERS`, `GIT_EXEC_PATH`, `GIT_QUARANTINE_PATH`, `GIT_PREFIX`, `GIT_REFLOG_ACTION` (`GIT_CHILD_VARS`) | Git sets them for its own children; inherited, they would change what Git does |
+   | `LC_ALL` | it would override `LC_MESSAGES`; its value is kept as `LANG` |
+   | `MEMEGIT_ASKPASS_SOCK`, `MEMEGIT_ASKPASS_TOKEN` | an inherited prompt socket or token is never used |
+   | each name in the command's `env_remove` | for a sign-in run: every `GIT_TRACE*`, `GIT_CURL_VERBOSE`, `GIT_SSL_NO_VERIFY`, `SSLKEYLOGFILE`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*` (`SIGN_IN_ENV_REMOVE`) |
+
+2. The required variables:
+
+   | Set | Value |
+   | --- | --- |
+   | `GIT_TERMINAL_PROMPT` | `0` |
+   | `GIT_ASKPASS`, `SSH_ASKPASS` | the prompt helper, or for a command whose prompts are refused the program that answers nothing |
+   | `SSH_ASKPASS_REQUIRE` | `force` |
+   | `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR` | `true` |
+   | `GIT_MERGE_AUTOEDIT` | `no` |
+   | `LC_MESSAGES` | `C` |
+
+3. With `hold_gc`, then the command's `config`: the settings of the previous section, as
+   `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` numbered after the inherited
+   `GIT_CONFIG_COUNT` settings, and the new `GIT_CONFIG_COUNT`.
+4. The prompt socket and the run's token (`MEMEGIT_ASKPASS_SOCK`, `MEMEGIT_ASKPASS_TOKEN`),
+   when the run has a token.
+5. The command's own variables (`extra_env`), last, so they win. The runner puts first among
+   them:
+   - `GIT_SSH_COMMAND`, the one the app composes, when the command contacts a remote and the
+     person has no SSH command of their own (`GIT_SSH_COMMAND` or `GIT_SSH` in the environment,
+     `core.sshCommand` in the arguments or the configuration); it holds `-o BatchMode=yes` for
+     a command whose prompts are refused, and the app's own key for a `github.com` SSH address
+     ([../architecture/security.md](../architecture/security.md#the-persons-ssh-command-wins));
+   - `GCM_INTERACTIVE=never` for a command whose prompts are refused.
+
+   Commands set their own:
+
+   | Variable | Commands |
+   | --- | --- |
+   | `GIT_LITERAL_PATHSPECS=1` | staging, unstaging and discarding paths (`index_ops`), the merge tool run, undo actions on paths |
+   | `GIT_OPTIONAL_LOCKS=0` | the merge tool run, the check that a resolved file changed (`conflict_ops`) |
+   | `GIT_SEQUENCE_EDITOR`, `GIT_EDITOR` and the rebase's own file variables | an interactive rebase, whose editors are the app's scripts |
+
+Each child leads a process group of its own (`platform::lead_own_group`), so a cancel ends
+everything it started.
+
+### Git processes started outside the runner
+
+| Process | Environment |
+| --- | --- |
+| `git status --porcelain=v2 -z` (the status read when a filter driver is configured) | the login shell's environment, less `REDIRECT_VARS` and `GIT_CHILD_VARS`, plus `NO_PROMPT_ENV` and `GIT_OPTIONAL_LOCKS=0`; stopped after 10 s |
+| `git init --quiet` (`Repo::init`) | the environment memegit was started with, plus `NO_PROMPT_ENV` |
+
+`NO_PROMPT_ENV` (`crates/core/src/repo.rs`) is `GIT_TERMINAL_PROMPT=0`,
+`SSH_ASKPASS_REQUIRE=force`, `GIT_EDITOR=true`, `GIT_SEQUENCE_EDITOR=true`,
+`GIT_MERGE_AUTOEDIT=no`, `LC_MESSAGES=C`.

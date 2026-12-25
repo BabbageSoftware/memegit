@@ -86,8 +86,8 @@ effect once the core has saved it; there is no **Save** button.
 
 | What | Where | Changed by |
 | --- | --- | --- |
-| The active remote of a repository | `memegit.activeRemote` in the repository's own Git configuration ([git-config.md](git-config.md#memegit-activeremote)) | the remote's menu, adding a first remote, removing the active remote |
-| Git flow's branches and prefixes | `gitflow.*` in the repository's own Git configuration ([git-config.md](git-config.md#git-flow)) | **Settings** › **This repository** › **Git flow**, and the `Set up git flow` dialog |
+| The active remote of a repository | `memegit.activeRemote` in the repository's own Git configuration ([git-config.md](git-config.md#written-to-the-repositorys-configuration)) | the remote's menu, adding a remote, removing the active remote |
+| Git flow's branches and prefixes | `gitflow.*` in the repository's own Git configuration ([git-config.md](git-config.md#written-to-the-repositorys-configuration)) | **Settings** › **This repository** › **Git flow**, and the `Set up git flow` dialog |
 | The app's SSH key | `ssh/memegit_ed25519` and `ssh/memegit_ed25519.pub` in the app's configuration folder (`github::key`) | **Settings** › **GitHub** ([../user/github.md](../user/github.md)) |
 | The GitHub token | the login Keychain, never the settings file or Git's configuration ([../architecture/github.md](../architecture/github.md#where-the-token-lives-and-where-it-may-go)) | connecting and disconnecting GitHub |
 
