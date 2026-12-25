@@ -52,6 +52,8 @@ export const PILL_HEIGHT = 18;
 /** A ghost's marks: dashed, 4 on and 3 off. */
 const GHOST_DASH = [4, 3];
 const NO_DASH: number[] = [];
+/** The accent bar at a selected row's left edge, in CSS px. */
+const SELECTED_BAR = 2;
 /** Text longer than this is cut before it is measured; nothing longer fits a row. */
 const TEXT_CAP = 400;
 
@@ -411,12 +413,15 @@ export function drawGraph(input: DrawInput): DrawResult {
   let blank = 0;
   let lanesUsed = 0;
 
-  // Selection behind everything.
+  // Selection behind everything, with an accent bar at the row's left edge: the fill alone
+  // is faint (1.16:1 in light). Only for the selected rows in view.
   for (let i = first; i < last; i++) {
     const r = row(i);
     if (r && (r.oid === selectedOid || run?.has(r.oid))) {
       ctx.fillStyle = theme.selection;
       ctx.fillRect(0, y(i), width, ROW_HEIGHT);
+      ctx.fillStyle = theme.accent;
+      ctx.fillRect(0, y(i), SELECTED_BAR, ROW_HEIGHT);
     }
   }
 

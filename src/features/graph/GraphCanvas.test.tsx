@@ -1639,6 +1639,12 @@ function drawRows(rows: GraphRow[], over: Partial<DrawInput> = {}) {
     ...over,
   });
 }
+test("a selected row has a 2 px accent bar at its left edge, behind nothing; other rows none", () => {
+  drawRows([row(0), row(1), row(2)], { selectedOid: row(1).oid });
+  const bars = calls.filter((c) => c.name === "fillRect" && c.fill === "accent");
+  expect(bars.map((c) => c.args)).toEqual([[0, ROW_HEIGHT, 2, ROW_HEIGHT]]);
+});
+
 /** The calls of the last frame from the first `name` call matching `match` on. */
 const after = (name: string, match: (c: Call) => boolean) => calls.slice(calls.findIndex((c) => c.name === name && match(c)));
 const filledTexts = () => calls.filter((c) => c.name === "fillText").map((c) => c.args[0] as string);
