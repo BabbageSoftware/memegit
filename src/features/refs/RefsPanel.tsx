@@ -497,12 +497,14 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
       const headingMenu = heading?.onMenu;
       // The fold button spans the row; the plus sits over the column before the count (a
       // heading's control, when it has one, over a column of its own between them), as a
-      // sibling (a button holds no button), so it neither folds nor renames the heading.
+      // sibling (a button holds no button), so it neither folds nor renames the heading. The
+      // row is a size container: below 288 px wide the control shows only while the pointer
+      // is over the row, the focus is inside it or its menu is open, so the name fits whole.
       shown.push(
         <div
           key="header"
           style={{ top: top * LINE_HEIGHT, height: LINE_HEIGHT }}
-          className={`absolute inset-x-0 grid ${heading?.control ? "grid-cols-[minmax(0,1fr)_auto_auto_auto]" : "grid-cols-[minmax(0,1fr)_auto_auto]"} border-b border-line bg-raised`}
+          className={`group absolute inset-x-0 grid @container ${heading?.control ? "grid-cols-[minmax(0,1fr)_auto_auto_auto]" : "grid-cols-[minmax(0,1fr)_auto_auto]"} border-b border-line bg-raised`}
         >
           <button
             aria-expanded={open}
@@ -529,11 +531,20 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
             <span className="flex min-w-0 items-center gap-1.5">
               <Chevron className="size-3 shrink-0" />
               <Icon className="size-3.5 shrink-0" />
-              {name}
+              {/* `truncate` spelled out: tests find a section's lines by their `span.truncate`. */}
+              <span className="overflow-hidden text-ellipsis whitespace-nowrap" title={name}>
+                {name}
+              </span>
             </span>{" "}
             <span className={`${heading?.control ? "col-start-4" : "col-start-3"} ml-auto font-normal text-accent tabular-nums`}>{count}</span>
           </button>
-          {heading?.control && <div className="col-start-3 row-start-1 flex items-center">{heading.control}</div>}
+          {heading?.control && (
+            <div
+              className={`col-start-3 row-start-1 flex items-center ${overlay?.kind === "Filter" ? "" : "@max-[288px]:hidden @max-[288px]:group-hover:flex @max-[288px]:group-focus-within:flex"}`}
+            >
+              {heading.control}
+            </div>
+          )}
           {name === "Remote" && (
             <button
               aria-label="Add remote"
