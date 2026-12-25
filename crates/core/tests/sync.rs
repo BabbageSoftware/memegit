@@ -1005,7 +1005,11 @@ async fn a_forced_push_whose_upstream_write_fails_is_still_the_push_that_happene
         "Pushed mine to origin, but could not make it the upstream."
     );
     assert!(
-        notice.detail.as_deref().unwrap_or_default().contains("could not lock"),
+        notice
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("could not lock"),
         "{notice:?}"
     );
     assert_eq!(tip(&origin, "other"), made);
@@ -1104,7 +1108,10 @@ case "$*" in *"-- branch.feat.merge "*) echo "error: could not lock config file"
             "an address with a password",
             b"[branch \"feat\"]\n\tremote = https://u:s3cret@host/r\n\tmerge = refs/heads/main\n",
         ),
-        ("not text", b"[branch \"feat\"]\n\tremote = or\xffigin\n\tmerge = refs/heads/main\n"),
+        (
+            "not text",
+            b"[branch \"feat\"]\n\tremote = or\xffigin\n\tmerge = refs/heads/main\n",
+        ),
     ];
     for (case, setting) in cases {
         let _ = local.try_git(&["config", "--remove-section", "branch.feat"]);
@@ -1130,7 +1137,10 @@ case "$*" in *"-- branch.feat.merge "*) echo "error: could not lock config file"
         .unwrap_err();
     assert!(err.message.contains("missing value"), "{err:?}");
     let ran_args = std::fs::read_to_string(&args).unwrap();
-    assert!(ran_args.contains("--unset-all -- branch.feat.remote"), "{ran_args}");
+    assert!(
+        ran_args.contains("--unset-all -- branch.feat.remote"),
+        "{ran_args}"
+    );
     assert!(!ran_args.contains("--add"), "{ran_args}");
     let shown = format!("{ran_args}\n{:?}\n{:?}", oplog.list(), writer.steps());
     assert!(!shown.contains("s3cret"), "{shown}");

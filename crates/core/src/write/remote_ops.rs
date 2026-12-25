@@ -699,7 +699,11 @@ impl RepoWriter {
                         write_upstream(turn, plan.source_branch(), &plan.remote, plan.branch())
                             .await
                 {
-                    return Ok(Some(upstream_not_set(plan.source_branch(), &plan.remote, e)));
+                    return Ok(Some(upstream_not_set(
+                        plan.source_branch(),
+                        &plan.remote,
+                        e,
+                    )));
                 }
                 return Ok(None);
             };

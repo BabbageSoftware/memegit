@@ -185,7 +185,10 @@ impl Pending {
         self.discard().map_err(|left| {
             CoreError::new(
                 ErrorKind::Io,
-                left.iter().map(|p| leftover(p)).collect::<Vec<_>>().join(" "),
+                left.iter()
+                    .map(|p| leftover(p))
+                    .collect::<Vec<_>>()
+                    .join(" "),
             )
         })
     }
@@ -293,7 +296,10 @@ mod tests {
         pending.commit().unwrap();
         assert!(exists(&dir));
         assert_eq!(mode(&private_path(&dir)), 0o600);
-        assert_eq!(names(&dir), [KEY_FILE.to_string(), format!("{KEY_FILE}.pub")]);
+        assert_eq!(
+            names(&dir),
+            [KEY_FILE.to_string(), format!("{KEY_FILE}.pub")]
+        );
         let private = std::fs::read_to_string(private_path(&dir)).unwrap();
         assert!(private.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----"));
         let fp = fingerprint(&dir).unwrap().unwrap();

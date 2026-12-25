@@ -386,9 +386,9 @@ async fn put_back(turn: &WriteTurn<'_>, key: &str, before: &[LocalSetting]) {
     };
     let usable = |s: &LocalSetting| {
         s.text
-            && s.value.as_deref().is_some_and(|v| {
-                v == "." || remotes.iter().any(|r| r == v && is_usable_remote(r))
-            })
+            && s.value
+                .as_deref()
+                .is_some_and(|v| v == "." || remotes.iter().any(|r| r == v && is_usable_remote(r)))
     };
     if before.is_empty() || !before.iter().all(usable) {
         let _ = turn
