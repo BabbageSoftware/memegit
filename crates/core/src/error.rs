@@ -59,8 +59,11 @@ pub enum ErrorKind {
     /// starts (the login shell, `ssh-keygen`), the Keychain, the browser, the clipboard or
     /// GitHub failed or refused; or a terminal is no longer open. The message says which.
     Io,
-    /// A request the core refuses (not valid, not possible now, or not ready yet), or a
-    /// read or command that stopped unexpectedly; the message says which.
+    /// A request the core refuses (not valid, not possible now, or not ready yet); a read
+    /// or command that stopped unexpectedly; or an answer or state the core does not expect
+    /// (a reply from GitHub or output from `ssh-keygen` it cannot use, a system service
+    /// that failed or could not start, a repository that seems damaged, a history too wide
+    /// to draw). The message says which.
     Internal,
     /// A push (not forced) that the remote refused because the remote branch has
     /// commits this one does not: Git's `[rejected]` with `non-fast-forward`, `fetch
