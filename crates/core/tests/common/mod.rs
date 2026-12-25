@@ -115,10 +115,26 @@ impl TestRepo {
             process_config: false,
         };
         repo.git(&["init", "-q", "-b", "main"]);
-        repo.git(&["config", "user.name", "Test"]);
-        repo.git(&["config", "user.email", "test@example.com"]);
-        repo.git(&["config", "commit.gpgsign", "false"]);
+        repo.add_identity();
         repo
+    }
+
+    /// Sets `user.name`, `user.email` and `commit.gpgsign` in the repository's own
+    /// configuration with one write in place of three `git config` processes (X-1),
+    /// leaving the file byte for byte as they would: `git init` and `git clone` leave
+    /// neither section, so both are appended, in the order Git would add them.
+    fn add_identity(&self) {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(self.path.join(".git/config"))
+            .and_then(|mut file| {
+                file.write_all(
+                    b"[user]\n\tname = Test\n\temail = test@example.com\n\
+                      [commit]\n\tgpgsign = false\n",
+                )
+            })
+            .expect("write .git/config");
     }
 
     /// The working tree root (canonical).
@@ -423,9 +439,7 @@ impl TestRepo {
             home,
             process_config: false,
         };
-        repo.git(&["config", "user.name", "Test"]);
-        repo.git(&["config", "user.email", "test@example.com"]);
-        repo.git(&["config", "commit.gpgsign", "false"]);
+        repo.add_identity();
         repo
     }
 

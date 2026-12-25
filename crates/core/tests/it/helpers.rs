@@ -8,6 +8,67 @@ use std::process::Command;
 
 use crate::common::{self, TestRepo};
 
+/// X-1: `TestRepo::new` writes its three keys into `.git/config` itself; the file is byte
+/// for byte what `git init` and three `git config` processes leave.
+#[test]
+fn a_new_test_repository_s_config_is_what_three_git_config_processes_leave() {
+    let t = TestRepo::new();
+    let by_processes = tempfile::tempdir().unwrap();
+    let dir = by_processes.path().join("repo");
+    std::fs::create_dir(&dir).unwrap();
+    let home = by_processes.path().join("home");
+    let git = |args: &[&str]| {
+        let ok = common::git_command(&home)
+            .args(args)
+            .current_dir(&dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "commit.gpgsign", "false"]);
+
+    let written = std::fs::read(t.path().join(".git/config")).unwrap();
+    let expected = std::fs::read(dir.join(".git/config")).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&written),
+        String::from_utf8_lossy(&expected)
+    );
+    assert_eq!(written, expected);
+}
+
+/// X-1 for a clone: [`TestRepo::clone_from`] writes the same three keys the same way.
+#[test]
+fn a_cloned_test_repository_s_config_is_what_three_git_config_processes_leave() {
+    let remote = TestRepo::new_bare();
+    let t = TestRepo::clone_from(&remote);
+    let by_processes = tempfile::tempdir().unwrap();
+    let home = by_processes.path().join("home");
+    let git = |dir: &Path, args: &[&str]| {
+        let out = common::git_command(&home)
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+    };
+    git(by_processes.path(), &["clone", "-q", &remote.url(), "repo"]);
+    let dir = by_processes.path().join("repo");
+    git(&dir, &["config", "user.name", "Test"]);
+    git(&dir, &["config", "user.email", "test@example.com"]);
+    git(&dir, &["config", "commit.gpgsign", "false"]);
+
+    let written = std::fs::read(t.path().join(".git/config")).unwrap();
+    let expected = std::fs::read(dir.join(".git/config")).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&written),
+        String::from_utf8_lossy(&expected)
+    );
+}
+
 /// The variables [`TestRepo::clean_env`] holds: these and nothing else.
 const CLEAN_KEYS: [&str; 8] = [
     "GIT_ALLOW_PROTOCOL",
