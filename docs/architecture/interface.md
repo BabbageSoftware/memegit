@@ -63,18 +63,35 @@ log is mounted only while shown.
 
 ### Lazy dialogs
 
-Dialogs opened rarely are each in a chunk of their own, out of the launch bundle. Most are made
-with `lazyDialog` (`layout/lazyDialog.tsx`, used in `App.tsx` and `layout/WorkspaceDialogs.tsx`).
+Dialogs opened rarely, and a few larger views, are each in a chunk of their own, out of the launch
+bundle. Most are made with `lazyDialog` (`layout/lazyDialog.tsx`). Its users:
+
+- `App.tsx`: the `New repository` and clone dialogs;
+- `layout/WorkspaceDialogs.tsx`: the tab's 16 dialogs, among them push, upstream, pull request,
+  the remote dialogs, the worktree dialogs, git flow, rebase and priority branches;
+- `changes/ChangesPanel.tsx`: the conflict editor;
+- `undo/undoRequests.tsx`: the undo dialog's view;
+- `palette/Palette.tsx`: the command palette.
+
 The settings dialog is a plain `React.lazy` chunk (`App.tsx`): it loads when first opened and is
 not fetched in the background.
 
-- `prefetchDialogs()` loads every `lazyDialog` in the background after the first frame and the first
-  graph rows (`Root.tsx`), one per idle callback, so no first open waits on its code.
+- `prefetchDialogs()` loads every `lazyDialog` in the background, one per idle callback, so a
+  first open after that does not wait on its code. `Root.tsx` starts it after the first frame, once the first graph
+  rows are shown or 3 seconds have passed (`PREFETCH_WAIT_MS`), whichever comes first.
 - A dialog whose code is in renders at once and never suspends. One opened before its code is in
-  shows when it arrives.
-- A load that fails is not kept; the next open tries again. A failed open says
-  "The dialog could not be loaded." (`DIALOG_NOT_LOADED`) and closes the dialog. A failed background
-  load says nothing.
+  shows when it arrives. Meanwhile it shows its `fallback`, if it gives one, else nothing.
+- A load that fails is not kept; the next open tries again. A failed open is told once, with the
+  dialog's own sentence if it gives one (`failed`), else "The dialog could not be loaded."
+  (`DIALOG_NOT_LOADED`), and closes the dialog. A failed background load says nothing.
+- The conflict editor gives the sentence "The editor could not be loaded."
+- The command palette gives a `fallback`: opened before its code is in, it holds its layer at once,
+  empty (`Waiting`). Everything behind it is inert, Escape or a second ⌘K closes it, and other
+  keys are dropped (keys still being composed are left alone): the palette's input starts empty when the code arrives. Closed while
+  waiting, the code arriving later shows nothing.
+- When the conflict editor opens over the graph while the focus is there, and its code is not in
+  yet, it takes the focus when it arrives, unless the person has put the focus on something live
+  meanwhile (`Workspace.tsx`).
 
 The two large libraries load the same way, each behind one module that is their only door:
 CodeMirror through `diff/editorChunk.ts` when an editor is first shown, xterm.js through

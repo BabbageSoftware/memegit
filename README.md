@@ -1,7 +1,8 @@
 # memegit
 
 memegit is a desktop Git client for working with local repositories: history graph,
-changes and staging, commits, branches, stashes, conflicts, remotes and a terminal per tab.
+changes and staging, commits, branches, stashes, conflicts (with automatic resolution of the
+files it can resolve safely), remotes and a terminal per tab.
 It runs on your machine only, with a Rust core and a React interface in a Tauri 2 window.
 
 ## Platform support
@@ -13,7 +14,8 @@ module stops the build with a message naming what is missing.
 
 - The Rust toolchain named in `rust-toolchain.toml` (rustup installs it on first use).
 - Node.js with npm.
-- Git 2.35 or later on the machine (memegit runs it for every write).
+- Git 2.35 or later on the machine (memegit runs it for every write). Automatic conflict
+  resolution needs Git 2.43 or later; with an older Git it leaves every file for you.
 
 ## Getting started
 
@@ -47,10 +49,10 @@ npm run bindings        # regenerate src/ipc/bindings.ts after changing a comman
 
 ```sh
 npm run fixtures                          # builds target/fixtures/history and tree
-cargo bench -p memegit-core -- --gate     # status, graph, diff, forecast and undo gates
+cargo bench -p memegit-core -- --gate     # gates: status, graph, diff, forecast, undo, auto_resolve
 ```
 
-The bench gates read the fixtures and fail when a measure is over its limit.
+The bench gates fail when a measure is over its limit. All but `auto_resolve` read the fixtures.
 
 The measure scripts start the release app and need an unlocked screen (windows appear
 briefly). Build the app first with `npm run tauri build`.
@@ -62,6 +64,11 @@ briefly). Build the app first with `npm run tauri build`.
   This script starts it with `--commits 100000`, so it walks the whole 100,000-commit
   fixture. The limit applies to that run only and is never saved.
 - `scripts/measure-stage.sh`: time for a staged file to show as staged.
+
+## Documentation
+
+[docs/README.md](docs/README.md) is the index of the documentation: the user guide, the
+architecture, the reference lists and the developer pages.
 
 ## Manual smoke checks
 

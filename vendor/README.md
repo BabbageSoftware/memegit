@@ -80,8 +80,9 @@ tries YAML files.
 
 1. Copy the new packages from `~/.cargo/registry/src/*/weave-core-<v>` and
    `.../sem-core-<v>` over these directories (keep the license files and this
-   README), and update the versions in the workspace's `[patch.crates-io]` and
-   in `crates/core/Cargo.toml` (`weave-core = "=<v>"`).
+   README), and update the versions in `crates/core/Cargo.toml`
+   (`weave-core = "=<v>"`, and `sem-core`'s `version`). The workspace's
+   `[patch.crates-io]` names only the two paths, so it needs no change.
 2. Redo change 1 in the new `weave-core/Cargo.toml`, and change 4 in the new
    `sem-core/Cargo.toml` and `facts_store.rs`.
 3. Redo changes 2 and 3 where the same reads now live, then search both copies:
@@ -90,4 +91,6 @@ tries YAML files.
    does not reach (sem-core's graph, session, differ, dataflow, system, index,
    persist and git modules today). Check by following weave-core's
    `use sem_core::` items.
-4. Run the resolver's tests: `cargo test -p memegit-core --test auto_resolve`.
+4. Run the resolver's tests: `cargo test -p memegit-core --test it auto_resolve`
+   (the `auto_resolve*` modules of `crates/core/tests/it/`) and
+   `cargo test -p memegit-core --test auto_resolve_cache`.

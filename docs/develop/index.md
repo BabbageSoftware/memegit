@@ -19,6 +19,8 @@ and do not repeat it.
   a change must keep, tests first, commit messages.
 - [adding-a-command.md](adding-a-command.md): one read and one write followed through every layer,
   and a checklist for a new command.
+- [adding-a-language.md](adding-a-language.md): where automatic conflict resolution's languages
+  are decided, what a new one needs, the cases to add and what to run.
 
 ## Map of the repository
 
@@ -30,6 +32,7 @@ The top level of the checkout:
 | `src-tauri/` | The app crate `memegit` (Tauri 2): `src/` (commands, state, events, settings, measurement mode), `build.rs` (builds the askpass helper first), `tauri.conf.json`, `capabilities/` (what the window may do), `icons/`. |
 | `crates/core/` | The library `memegit-core`, all Git logic: `src/`, `tests/` (integration tests), `benches/` (speed gates), `examples/` (`watch_memory.rs`). |
 | `crates/askpass/` | `memegit-askpass`, the helper Git and SSH run to ask the app for a password; `src/main.rs` and `tests/`. |
+| `vendor/` | `weave-core` and `sem-core`, the two crates automatic conflict resolution uses, copied and patched; `README.md` says what was changed and how to redo it ([building.md](building.md#vendored-crates-and-patches)). |
 | `crates/fixtures/` | `memegit-fixtures`, the tool that writes the benchmark repositories; `src/main.rs` and `tests/generate.rs`. |
 | `scripts/` | `check.sh` (`npm run check`), `check-bundle.sh`, the four `measure-*.sh` scripts, `lib/proc.sh` (process helpers they share), and the Vitest tests of the scripts. |
 | `public/` | Files served as they are: `theme-boot.js`. |
@@ -41,6 +44,7 @@ The top level of the checkout:
 | `tsconfig.json` | TypeScript settings; it covers `src`, `scripts` and `vite.config.ts`. |
 | `vite.config.ts` | The Vite build and dev server, and the Vitest projects. |
 | `README.md` | The short version of these pages. |
+| `THIRD-PARTY-NOTICES.md` | The packages automatic conflict resolution added to `Cargo.lock`, the two vendored crates among them, with their licences. |
 
 Not in the repository (`.gitignore`): `node_modules/`, `dist/` (what `vite build` writes),
 `target/` (cargo's output, and the fixtures under `target/fixtures/`), `src-tauri/gen/` and

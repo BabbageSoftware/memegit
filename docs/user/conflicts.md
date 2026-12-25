@@ -5,8 +5,9 @@ same lines.
 Applying a stash can leave conflicts too.
 This page explains how to resolve them in the app.
 
-Automatic resolution of the conflicts that can be resolved safely is described on
-[Automatic conflict resolution](auto-resolve.md).
+When an operation you start in memegit stops with conflicts, memegit can resolve some files for
+you, and nothing is accepted until you press **Accept**.
+This is described on [Automatic conflict resolution](auto-resolve.md).
 
 ## The banner
 
@@ -24,6 +25,9 @@ The sides are named this way:
 | Rebase | `Branch being rebased onto` | `Your commit` |
 
 The banner offers **Continue**, **Skip** (for a rebase, cherry-pick and revert) and **Abort**.
+While an operation is stopped with conflicted files, a line under it can show what automatic
+resolution did, with **Accept all** or **Resolve automatically**
+([Automatic conflict resolution](auto-resolve.md)).
 
 Conflicts left by applying a stash show `Applying a stash left conflicts.` with no buttons, and,
 for example, `Resolve each of the 2 conflicted files in the working changes; the stash was
@@ -45,6 +49,8 @@ The working changes list the files under **Conflicted**, with the line `Choose a
 it. Resolve them all before committing.`
 Click a file to open it in the conflict editor, in place of the diff.
 A file whose editor you left with unsaved edits says `unsaved edits` in the list.
+A file resolved automatically and not yet accepted says `resolved automatically, not accepted`
+or `resolved automatically, check it`; it stays conflicted until you accept it.
 See [Working changes](working-changes.md).
 
 ## The conflict editor

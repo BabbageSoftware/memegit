@@ -349,9 +349,10 @@ must pass it.
     off for every run of the runner (see
     [No Git the runner starts carries Git's trace](#no-git-the-runner-starts-carries-gits-trace)).
   - Limits, not changed: a value that is not text (not valid UTF-8) is written back with each
-    invalid byte replaced by U+FFFD, and the plan does not say so. An entry written without a
-    value comes back as `KEY = true`: the same meaning for a boolean key, but a string key so
-    written (`pushRemote` with no `=`, which Git reads as a missing value) then names `true`.
+    invalid sequence (one or more bytes) replaced by U+FFFD, and the plan does not say so. An
+    entry written without a value comes back as `KEY = true`: the same meaning for a boolean
+    key, but a string key so written (`pushRemote` with no `=`, which Git reads as a missing
+    value) then names `true`.
   - Acted on only under a key `branch.<name>.<var>` of exactly that branch, with a variable name
     Git reads (a letter, then letters, digits and `-`; no dot, so Git reads the subsection as the
     name); any other key, or a name that is empty or holds a newline or a NUL, makes the undo not
@@ -625,6 +626,128 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
   (`paths_late`).
 - **Test:** `undo_run_checks_again_and_refuses_what_moved_after_the_plan` (`undo_refs.rs`),
   `a_stuck_finish_refuses_a_tracked_file_edited_after_the_stop` (`steps/files.rs`).
+
+## Automatic conflict resolution
+
+The feature is described on [auto-resolve.md](auto-resolve.md). It reads three versions of a
+file from the index and the working file, all repository content. It writes the working file,
+its own record and saved copies under `<git dir>/memegit/auto-resolve/`, and, for a file added on
+both sides, an empty blob into the object store (`git hash-object -w`).
+
+### Repository content is merged behind caps, on a thread of its own
+
+- **Rule:** a version is merged only when it is at most 300 KiB, UTF-8 text, and nested at most
+  256 brackets deep (or 512 leading spaces or tabs); the library and every parse run on a thread
+  with a 64 MiB stack inside `catch_unwind`, and a run stops starting files after 200 files or
+  5 s.
+- **Why:** "a stack overflow cannot be caught", so depth is bounded before the library sees a
+  version; a panic leaves one file (`Panicked`) instead of ending the app, which is why the
+  release profile keeps `panic = "unwind"`; the size cap keeps one file near a tenth of a second
+  (`pure.rs` comments on `MAX_SIDE_BYTES`, `MAX_DEPTH`, `STACK_BYTES`).
+- **Where:** `resolve::pure::resolve_within`, `on_own_thread`, `too_deep`;
+  `resolve::ops::run` (`MAX_FILES`, `TIME_LIMIT`).
+- **Test:** `a_file_nested_ten_thousand_deep_is_left_before_the_library_and_the_process_lives`
+  (`auto_resolve_guards.rs`), `a_panic_in_the_library_leaves_the_file` and
+  `a_version_over_the_size_limit_is_left_without_calling_the_library` (`auto_resolve.rs`),
+  `a_bracket_free_operator_chain_at_the_size_cap_fits_the_stack` (`pure.rs`).
+
+### A path from the interface is one the core has just listed as conflicted
+
+- **Rule:** the run tries a path from the interface only when it is, byte for byte, a conflicted
+  path of the index listed in its turn; accept and put back act on a path only while the index
+  holds it as conflicted, with the stage ids the record was written for.
+- **Why:** as for every other path from the interface: the list may be stale, and a value from
+  outside must not name a file the person did not choose (`ops.rs` module comment).
+- **Where:** `resolve::ops::run` (the paths asked for are filtered against `conflicted_paths`),
+  `written_state` (accept), `put_back`; each calls `Repo::check_relative` or `stages_now`, which
+  does.
+- **Test:** `only_the_paths_asked_for_and_listed_now_are_tried` (`auto_resolve_write.rs`),
+  `each_path_not_accepted_is_answered_by_its_kind` (`auto_resolve_accept.rs`, with a `../`
+  path).
+
+### The run's record is untrusted
+
+- **Rule:** a record that cannot be read or parsed, or is of another stop, is an empty one; an
+  entry that does not parse is dropped; an entry is used only while the index's stage ids and the
+  working file's hash are those it recorded; the saved files are named from a hash of the path,
+  never from the record.
+- **Why:** the record is a file in the git directory that anything can write (`store.rs` module
+  comment: "The record is untrusted input").
+- **Where:** `resolve::store::load`, `readable_entries`, `original_path`; `resolve::ops::current`.
+- **Test:** `the_record_is_untrusted_input` (`auto_resolve_write.rs`: a forged path and a
+  malformed record), `an_unreadable_record_entry_does_not_hide_the_others` and
+  `a_record_of_another_conflict_is_never_used` (`auto_resolve_accept.rs`).
+
+### A file is written only after Git's word, and only over what was read
+
+- **Rule:** a resolved file is written only when Git merges it as text, writes it unconverted,
+  and its working bytes are what Git's own merge of the three versions leaves; its bytes are
+  saved and synced first; it is replaced only while it still holds what the run read, and never
+  when it is read-only.
+- **Why:** the merged text is in the stored form, so a file Git converts cannot take it; a file
+  changed after the conflict holds the person's work; the saved bytes are the only way back
+  (`ops.rs` module comment, `store.rs` `write_new`).
+- **Where:** `resolve::ops::try_file` (`attributes`, `converted`, `git_left`, `same_conflict`),
+  `write`; `write::conflict_ops::save_file_as` with `expected` and `person`.
+- **Test:** `a_file_git_writes_with_crlf_line_endings_is_left`,
+  `a_file_git_does_not_merge_as_text_is_left`, `a_conflict_block_resolved_by_hand_leaves_the_file`
+  (`auto_resolve_git.rs`), `a_read_only_file_is_not_replaced` (`auto_resolve_accept.rs`).
+
+### Accept stages only a file still as written
+
+- **Rule:** accept marks a file resolved only when, inside its own turn, it is still conflicted,
+  its record is of this conflict, and its working bytes hash to what was written; nothing is
+  staged for any other path.
+- **Why:** the file is marked resolved "only when, inside its turn, it is still conflicted, the
+  record of it belongs to this conflict … and the working file holds exactly the bytes written"
+  (`auto_accept` comment, `ops.rs`): what is staged is what the run wrote.
+- **Where:** `resolve::ops::auto_accept`, `written_state`.
+- **Test:** `accepting_marks_only_files_still_as_written` (`auto_resolve_accept.rs`).
+- **Limit:** `git update-index` reads the file again after the check, so a save by another
+  program in between is what is staged.
+
+### The library reads no environment and writes no file
+
+- **Rule:** the vendored library runs with a host that grants nothing (`Host::default()`: no
+  process, no attribute reader), `validate_merge` is never called, and the vendored copies read
+  no environment variable on the merge's path and keep their parse cache in memory only.
+- **Why:** "no library in memegit reads the environment or writes a file the person did not ask
+  for" (`vendor/README.md`, changes 2 and 3).
+- **Where:** `resolve::pure::call_library`; the `memegit:` changes in `vendor/`.
+- **Test:** none is named for the environment reads; `vendor/README.md` gives the search to run
+  when the crates are updated. The cache is emptied after each run:
+  `a_run_empties_the_parse_cache_when_it_ends` (`crates/core/tests/auto_resolve_cache.rs`).
+
+### What reaches the screen and the log
+
+- **Rule:** the run's Git commands are unlogged, and the log gets one line of counts. A failed
+  file carries its error's message (`Failed { message }`), not its `detail`. That message is the
+  app's sentence, or, for a failed Git command, what `failure_message` builds, redacted:
+  - usually `git <subcommand> failed: ` followed by one line of Git's standard error (its first
+    `fatal:` or `error:` line, else its last non-empty line);
+  - with no output, `git <subcommand> failed with exit code N.` (or `git <subcommand> ended
+    without an exit code.`);
+  - when standard error names `index.lock`, `Git could not lock the index: the file index.lock
+    exists. Another Git process may be running in this repository; if none is, delete index.lock
+    and try again.`
+
+  The interface shows the message in the failure notice's details, through `visibleText` like the
+  rest of a notice's text: hidden characters are shown as `[U+XXXX]`, and line breaks are kept.
+  Names the interface takes from the answer (paths, the names of what was kept and what to check)
+  reach the screen only through `oneLine`. No text of the library reaches the screen.
+- **Why:** sentences shown are the app's own where the code has one (see
+  [Sentences are the app's own](#sentences-are-the-apps-own)); a name from a repository can hold
+  line breaks and control characters.
+- **Limit:** the redaction removes the secrets registered with the log, and the credentials,
+  query and fragment of addresses (`OpLog::redact`, see
+  [What `scrub` does](#what-scrub-does-in-order)). It does not remove anything else from Git's line, such as a path or other repository text.
+- **Where:** `resolve::ops::git` (`unlogged`, `Prompts::Refuse`), `auto_resolve` (the log line),
+  `try_file` (`failed`), `GitRunner::failure` and `failure_message` (`write/runner.rs`); `Kept`
+  and `KeptKind` in `pure.rs`; `names`, `keptLine`, `checkLine` in
+  `src/features/conflicts/autoResolve.tsx`.
+- **Test:** `the kept line names what was kept from which side, in the operation's words` and
+  `a file left by the library is told plainly; the attributes and Git version reasons have their
+  own words` (`autoResolve.test.tsx`).
 
 ## How tests keep away from the real machine
 

@@ -10,8 +10,8 @@ undone with ⌘Z.
 
 - [Getting started](getting-started.md): open, create or clone a repository, and find your way
   around the window.
-- [Settings](settings.md): auto fetch, how many commits load, merging, the default pull and the
-  theme.
+- [Settings](settings.md): auto fetch, how many commits load, merging, the default pull,
+  automatic conflict resolution and the theme.
 
 ## Look at history
 

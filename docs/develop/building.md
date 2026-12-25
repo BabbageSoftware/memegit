@@ -38,14 +38,18 @@ The app crate (`src-tauri/Cargo.toml`) adds `tauri` `2.13.1`, `tauri-plugin-dial
 `tauri-specta` `=2.0.0-rc.30` (features `derive`, `typescript`), `specta-typescript` `0.0.16`,
 and the build dependency `tauri-build` `2.8.1`. The core (`crates/core/Cargo.toml`) adds
 `unicode-normalization` `0.1.26`, `portable-pty` `0.9.0`, `ureq` `3.6.0` (no default features;
-`rustls`), `libc` `0.2.192` on Unix, and `security-framework` `3.7.0` on macOS. The comment on
+`rustls`), `weave-core` `=0.7.0` and `sem-core` `=0.29.0` (the latter with no default features;
+`grammar-core`) for automatic conflict resolution, both vendored (see
+[Vendored crates and patches](#vendored-crates-and-patches)), `toml` `0.8.23`, `libc` `0.2.192`
+on Unix, and `security-framework` `3.7.0` on macOS. The comment on
 `ureq` says why it is set up so: "a blocking HTTPS client on rustls (aws-lc-rs, webpki roots), no
 async runtime of its own; without gzip, which GitHub's small JSON answers do not need." The askpass
 helper has no dependencies: "Started by Git and SSH many times: standard library only"
 (`crates/askpass/Cargo.toml`). The fixtures tool has none either (`crates/fixtures/Cargo.toml`).
 
-`Cargo.lock` (format `version = 4`) holds 534 packages: the four workspace crates and 530 from
-crates.io. No package comes from a git source or a path outside the workspace.
+`Cargo.lock` (format `version = 4`) holds 555 packages: the four workspace crates, the two
+vendored crates (`weave-core` and `sem-core`, path packages under `vendor/`) and 549 from
+crates.io. No package comes from a git source.
 
 ### Node.js and npm
 
@@ -87,8 +91,8 @@ npm ci
 
 ### Git
 
-The app, the tests, the benches and the fixtures tool run `git`. The app needs Git 2.35 or newer
-(see "What the app needs at run time" below).
+The app, the tests, the benches and the fixtures tool run `git`. The app needs Git 2.35 or newer,
+and automatic conflict resolution Git 2.43 or newer (see "What the app needs at run time" below).
 
 ## The commands
 
@@ -140,7 +144,8 @@ panic = "unwind"
 - `cargo bench` builds with this profile too: "the bench profile inherits it".
 - `panic = "unwind"` is cargo's default, written down "so nobody changes it". The app catches a
   library's panic on purpose with `catch_unwind` (the comment names the references read, the pull
-  requests, the graph store, the steps engine and the platform layer). `"abort"` would turn each
+  requests, the graph store, the steps engine, the platform layer and automatic conflict
+  resolution). `"abort"` would turn each
   of those into a crash.
 - There is no `strip`: "a panic's backtrace keeps its symbol names".
 
@@ -171,9 +176,39 @@ backtrace still names file and line". Dependencies get no debug info. The commen
 
 ## Vendored crates and patches
 
-This checkout has no `vendor/` folder, and the root `Cargo.toml` has no `[patch.crates-io]`
-section. Each package outside the workspace is the crates.io release `Cargo.lock` names. There is
-no patched source to mark.
+Two crates are copied into `vendor/` and patched: `weave-core` 0.7.0, the syntax-aware three-way
+merge automatic conflict resolution uses, and `sem-core` 0.29.0, the parser it is built on. Both
+are the crates.io releases of those versions, with four changes, each marked in the source with a
+comment that starts `memegit:` (`grep -rn "memegit:" vendor/`). `vendor/README.md` says what each
+change is and why; [../architecture/auto-resolve.md](../architecture/auto-resolve.md#the-vendored-library)
+sums them up.
+
+How they are wired in:
+
+- The root `Cargo.toml` has a `[patch.crates-io]` section that points `weave-core` and `sem-core`
+  at `vendor/weave-core` and `vendor/sem-core`. Its comment says "three changes"; there are four:
+  the fourth is the facts store (change 4 in `vendor/README.md`).
+- `crates/core/Cargo.toml` asks for `weave-core = "=0.7.0"` and
+  `sem-core = { version = "=0.29.0", default-features = false, features = ["grammar-core"] }`.
+  The exact versions keep the patch matching the copies.
+- The copies are path dependencies outside the workspace members, so the workspace's lints and
+  `cargo fmt` do not apply to them. `vendor/sem-core/Cargo.toml` has its own `[lints.rust]` table.
+- Every other package outside the workspace, the crates the two copies depend on included, is the
+  crates.io release `Cargo.lock` names. A build needs no network for the two copies; it needs the
+  crates.io registry for the rest.
+- The copies carry `LICENSE-MIT` and `LICENSE-APACHE`. memegit uses them under MIT. The crates
+  they bring are listed with their licences in `THIRD-PARTY-NOTICES.md`.
+
+To move to a new version, follow "Redoing the changes on a new version" in `vendor/README.md`.
+Its last step runs the resolver's tests, which are modules of the `it` program and one program
+of their own:
+
+```sh
+cargo test -p memegit-core --test it auto_resolve
+cargo test -p memegit-core --test auto_resolve_cache
+```
+
+To add a language, see [adding-a-language.md](adding-a-language.md).
 
 ## What the app needs at run time
 
@@ -184,7 +219,11 @@ macOS 13.3 or newer (`minimumSystemVersion` in `src-tauri/tauri.conf.json`).
 ### Git
 
 The app runs Git for every write, so it needs a `git` program of version 2.35 or newer
-(`MIN_GIT = (2, 35, 0)` in `crates/core/src/platform/mod.rs`).
+(`MIN_GIT = (2, 35, 0)` in `crates/core/src/platform/mod.rs`). Automatic conflict resolution runs
+`git merge-file --object-id --diff-algorithm=histogram`; the code's comment says a Git older than
+2.43 does not know those options. Such a Git answers with its usage exit (129): from the first
+file that reaches that command, each file is left as it is, with `Automatic resolution needs Git
+2.43 or newer.` No version number is read for this.
 
 `run` in `src-tauri/src/lib.rs` looks for it on a thread of its own while the window is made,
 with `platform::locate_git`:

@@ -11,13 +11,15 @@ The steps fall into two halves that share no inputs, and the two halves run at t
 
 | Half | Steps, in order |
 | --- | --- |
-| web | `tsc --noEmit`, `vitest run`, `vite build`, `scripts/check-bundle.sh` |
+| web | `tsc --noEmit`, `node scripts/check-comments.mjs`, `vitest run`, `vite build`, `scripts/check-bundle.sh` |
 | rust | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` |
 
 What each step proves:
 
 - `tsc --noEmit`: the TypeScript of `src`, `scripts` and `vite.config.ts` type checks
   (`tsconfig.json`, `strict` with `noUnusedLocals` and `noUnusedParameters`).
+- `node scripts/check-comments.mjs`: the interface's comments are there (see "The comment check"
+  below).
 - `vitest run`: the interface tests and the scripts' tests pass (see "Interface tests" below).
 - `vite build`: the interface builds into `dist/`.
 - `scripts/check-bundle.sh`: the interface loads less than its limit up front (see "The bundle
@@ -49,6 +51,36 @@ so neither half reads what the other writes." The rust half runs its steps one a
 
 `scripts/check.sh --self-test` runs the runner over stub steps, with no build, and prints
 `self-test PASS`. `scripts/check.test.ts` runs that self-test and the interrupt tests from Vitest.
+
+### The comment check
+
+`scripts/check-comments.mjs` checks that every `.ts` and `.tsx` file under `src/` opens with a
+comment, and that each declaration its rule names has a comment of its own:
+
+- every top-level function, class, `const`, type alias, interface and enum, exported or not;
+- every member of an exported interface, object type (nested ones included) or class that starts
+  a line of its own;
+- every `export default` of an expression.
+
+A comment counts when it ends on the declaration's line or the line before (a blank line in
+between detaches it) and says something: a tool directive, an empty comment or a divider of
+punctuation is not one. What it does not look at, as its header says:
+
+- test files and `src/test/` are checked for their header only;
+- the generated `src/ipc/bindings.ts` is skipped;
+- a member that shares its line with code before it (the declaration's comment describes it);
+- types: it parses each file and reads no types.
+
+It prints one line per finding (`path:line: <kind> <name> has no comment`, `path: does not
+parse`, or a stale entry of its list of files not yet documented), then their count and the
+number of files read. It exits 1 when there is a finding or no file to read, so any finding fails
+`npm run check`.
+
+Run it alone:
+
+```sh
+npm run check:comments
+```
 
 ## Interface tests
 
@@ -119,11 +151,12 @@ for all of them, in place of one program per file". Each file in the folder is a
 - `main.rs` brings in the shared helpers with `#[path = "../common/mod.rs"] mod common;`, so a
   test file reaches them as `crate::common`.
 
-### The four programs kept on their own
+### The five programs kept on their own
 
 A file whose tests need a process of their own stays a program beside `it`. `main.rs` gives the
-three reasons: "they set this process's environment, end every child of the process, or count its
-open descriptors". Each file's header says which:
+four reasons: "they set this process's environment, end every child of the process, count its
+open descriptors, or need the automatic resolution library's one parse cache to themselves". Each
+file's header says which:
 
 | Program | Why it is on its own |
 | --- | --- |
@@ -131,6 +164,7 @@ open descriptors". Each file's header says which:
 | `tests/terminal.rs` | The terminal tests "run one at a time ([`SERIAL`]) so descriptor counts are this test's own". |
 | `tests/active_remote_global.rs` | "it points this process's `GIT_CONFIG_GLOBAL` at the test's file, so the core's in-process reads see it, and no other test may share that." |
 | `tests/undo_remote_global.rs` | The same: it points this process's `GIT_CONFIG_GLOBAL` at the test's file. |
+| `tests/auto_resolve_cache.rs` | "the cache is one per process, and no other test may fill it meanwhile." |
 
 Run one with `cargo test -p memegit-core --test <name>`, for example `--test terminal`.
 
