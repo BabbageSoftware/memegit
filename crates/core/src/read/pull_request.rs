@@ -12,14 +12,12 @@ use gix::hash::ObjectId;
 use gix::revwalk::graph::Commit;
 use serde::Serialize;
 
-use super::refs::{self, WalkLimits};
+use super::refs::{self, WalkLimits, is_usable_remote};
 use super::upstream::home_remote_in;
 use super::{lossy, read_error};
 use crate::github::pulls::GithubRepo;
 use crate::write::github_remote::github_repo_of;
-use crate::write::remote_ops::{
-    current_push_branch, is_usable_remote, push_destination, tracking_ref,
-};
+use crate::write::remote_ops::{current_push_branch, push_destination, tracking_ref};
 use crate::{HeadState, Repo, Result};
 
 /// The most characters the preset title has, as the dialog's title field allows.

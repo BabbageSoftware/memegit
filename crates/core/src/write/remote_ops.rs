@@ -1063,32 +1063,9 @@ impl RepoWriter {
     }
 }
 
-/// The configuration key that holds the person's choice of active remote, in the
-/// repository's own configuration. Its value is never passed to Git: it is only compared
-/// with the configured remotes' names.
-pub const ACTIVE_REMOTE_KEY: &str = "memegit.activeRemote";
-
-/// Whether configured remote `name` can be the active remote: not empty, not starting with
-/// `-` (Git could read it as an option), and not `.` (Git reads `branch.<b>.remote = .` as
-/// this repository, so it would be taken for a local upstream). The read and the writes
-/// decide from this one rule, through [`choose_active_remote`] and
-/// [`RepoWriter::remote_set_active`].
-pub(crate) fn is_usable_remote(name: &str) -> bool {
-    !name.is_empty() && !name.starts_with('-') && name != "."
-}
-
-/// The active remote among `names` (the configured remotes): `chosen` (the value of
-/// [`ACTIVE_REMOTE_KEY`]) when it is, byte for byte, one of them; else `origin` when
-/// configured; else the first by name, in byte order; else none. Only a name
-/// [`is_usable_remote`] accepts is ever the active remote.
-pub(crate) fn choose_active_remote(chosen: Option<&str>, names: &[String]) -> Option<String> {
-    let usable = || names.iter().filter(|n| is_usable_remote(n));
-    chosen
-        .and_then(|chosen| usable().find(|n| *n == chosen))
-        .or_else(|| usable().find(|n| *n == "origin"))
-        .or_else(|| usable().min())
-        .cloned()
-}
+// Moved to the read side (B276); re-exported here so callers keep their paths.
+pub use crate::read::refs::ACTIVE_REMOTE_KEY;
+pub(crate) use crate::read::refs::{choose_active_remote, is_usable_remote};
 
 /// The active remote among `remotes` (from [`remote_names`], in this turn): the choice is
 /// read in-process, as the references read reads it
