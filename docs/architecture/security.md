@@ -498,9 +498,9 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
   its escape, as `{:?}` writes it (`\n`, `\u{202e}`); every other character, combining marks,
   quotes and backslashes included, is kept. The two sets are kept the same. So whatever an error
   sentence names (a path, a folder's name, a branch), it cannot add a line to the notice card or
-  carry a raw hidden character, and a sentence that already quotes a name with `{:?}` crosses
-  unchanged. Not covered: `detail` (Git's
-  or a library's output, shown through `visibleText` with its line breaks); what the core holds,
+  carry a raw hidden character, and an older core sentence that already quotes a name with
+  `{:?}` crosses unchanged. Not covered: `detail` (Git's or a library's output, shown through
+  `visibleText` with its line breaks); what the core holds,
   prints and logs (the message is cleaned only on its way out); and sentences carried as plain
   strings in other types (the session's notices, a step's refusal, an automatic resolution's
   failure), which follow their own rules.

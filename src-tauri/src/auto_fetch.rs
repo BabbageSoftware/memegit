@@ -461,14 +461,14 @@ impl FetchStatusChanged {
 }
 
 /// A background fetch of repository `id` failed after one that succeeded (or after none):
-/// notify once, with `error` (`Auto fetch failed for "REPOSITORY"`, Git's output, its log
+/// notify once, with `error` (`Auto fetch failed for REPOSITORY`, Git's output, its log
 /// line). Later failures in the same streak send nothing.
 #[derive(Serialize, specta::Type, tauri_specta::Event, Clone, Debug)]
 pub struct AutoFetchFailed {
     /// The tab whose repository's fetch failed.
     pub id: RepoId,
-    /// The fetch's error with its message replaced by `Auto fetch failed for "NAME"`, the
-    /// repository's name quoted as `{:?}` quotes it; the detail and log line are the core's.
+    /// The fetch's error with its message replaced by `Auto fetch failed for NAME`, the
+    /// repository's name; the detail and log line are the core's.
     pub error: CoreError,
 }
 
@@ -579,10 +579,9 @@ impl Host for AppHost {
 }
 
 /// The sentence of a failed auto fetch of the repository named `name` (its folder's
-/// name, which may hold a line break): the name quoted as `{:?}` quotes it, so the
-/// sentence stays one line.
+/// name, which may hold a line break; the message crosses to the interface as one line).
 fn failed_message(name: &str) -> String {
-    format!("Auto fetch failed for {name:?}")
+    format!("Auto fetch failed for {name}")
 }
 
 #[cfg(test)]
@@ -591,11 +590,14 @@ mod tests {
     use memegit_core::ErrorKind;
     use std::collections::{HashSet, VecDeque};
 
+    /// A repository name with a line feed and U+202E crosses to the interface in one line,
+    /// those characters escaped.
     #[test]
     fn a_repository_name_with_hidden_characters_is_named_in_one_line() {
-        assert_eq!(failed_message("work"), r#"Auto fetch failed for "work""#);
-        let message = failed_message("a\nb\u{202E}c");
-        assert_eq!(message, r#"Auto fetch failed for "a\nb\u{202e}c""#);
+        assert_eq!(failed_message("work"), "Auto fetch failed for work");
+        let error = CoreError::new(ErrorKind::GitFailed, failed_message("a\nb\u{202E}c"));
+        let crossed = serde_json::to_value(&error).unwrap();
+        assert_eq!(crossed["message"], r"Auto fetch failed for a\nb\u{202e}c");
     }
 
     /// What the stand-in host saw, with the time since the test started.

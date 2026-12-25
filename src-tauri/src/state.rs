@@ -2323,8 +2323,8 @@ fn tab_info(id: RepoId, tab: &Tab, head: Option<HeadState>) -> RepoInfo {
     }
 }
 
-/// Opens saved tab path `path` at launch and says what becomes of its tab; a notice names
-/// the path quoted as `{:?}` quotes it.
+/// Opens saved tab path `path` at launch and says what becomes of its tab; a notice's path
+/// and the core's reason in it are each made one line by [`memegit_core::one_line`].
 fn open_saved(path: &str) -> Saved {
     let dir = Path::new(path);
     let error = match Repo::open(dir) {
@@ -2333,12 +2333,13 @@ fn open_saved(path: &str) -> Saved {
         Ok(_) => None,
         Err(e) => Some(e),
     };
-    // The path quoted as the core quotes one (`{:?}`), and the core's reason made one
-    // line: neither can add a line to the notice or reorder it.
+    // The path and the core's reason made one line: neither can add a line to the notice
+    // or reorder it.
     let cannot = |why: String| {
         Saved::Unreachable(format!(
-            "{path:?} {why}. Its tab stays, unavailable, until you close it; open the folder \
-             again once it is back."
+            "{} {why}. Its tab stays, unavailable, until you close it; open the folder again \
+             once it is back.",
+            memegit_core::one_line(path)
         ))
     };
     match dir.try_exists() {
@@ -4254,11 +4255,9 @@ pub(crate) mod tests {
         assert_eq!(s.dropped, std::slice::from_ref(&d_path));
         assert_eq!(s.notices.len(), 1, "{:?}", s.notices);
         assert!(
-            s.notices
-                .iter()
-                .any(|n| n.starts_with(&format!("{c_path:?}"))
-                    && n.contains("cannot be found")
-                    && n.contains("not mounted")),
+            s.notices.iter().any(|n| n.starts_with(&c_path)
+                && n.contains("cannot be found")
+                && n.contains("not mounted")),
             "{:?}",
             s.notices
         );
@@ -4350,44 +4349,30 @@ pub(crate) mod tests {
         let said = |path: &str| {
             s.notices
                 .iter()
-                .find(|n| n.starts_with(&format!("{path:?} ")))
+                .find(|n| n.starts_with(&format!("{path} ")))
                 .cloned()
                 .unwrap_or_else(|| panic!("{path}: {:?}", s.notices))
         };
         assert_eq!(
             said(&inner),
             format!(
-                "{inner:?} could not be opened as a Git repository. Its tab stays, unavailable, \
+                "{inner} could not be opened as a Git repository. Its tab stays, unavailable, \
                  until you close it; open the folder again once it is back."
             )
         );
         assert_eq!(
             said(&hidden),
             format!(
-                "{hidden:?} cannot be reached: memegit is not allowed to look into its folder. \
+                "{hidden} cannot be reached: memegit is not allowed to look into its folder. \
                  Its tab stays, unavailable, until you close it; open the folder again once \
                  it is back."
             )
         );
     }
 
-    /// What Rust's `{:?}` makes of the characters a name may hide: each is escaped, so a
-    /// path quoted that way in a sentence keeps it on one line and in its order.
-    #[test]
-    fn debug_quoting_escapes_line_breaks_and_hidden_characters() {
-        assert_eq!(
-            format!("{:?}", "a\nb\u{202E}c\u{200B}d\te\u{7}"),
-            r#""a\nb\u{202e}c\u{200b}d\te\u{7}""#
-        );
-        assert_eq!(
-            memegit_core::one_line("a\nb\u{202E}\u{200B} \"x\" \\"),
-            r#"a\nb\u{202e}\u{200b} "x" \"#
-        );
-    }
-
     /// A saved tab whose path holds a line break or a hidden character is told in one
-    /// line with no raw hidden character: the path is quoted as `{:?}` quotes it, and the
-    /// core's reason, which may hold the path too, is made one line.
+    /// line with no raw hidden character: the path and the core's reason, which may hold
+    /// the path too, are made one line.
     #[test]
     fn a_saved_tab_with_a_hidden_character_in_its_path_is_told_in_one_line() {
         let f = Fixture::new();
@@ -4413,18 +4398,19 @@ pub(crate) mod tests {
                 "{n:?}"
             );
         }
-        let missing = missing.to_string_lossy().into_owned();
+        let missing = memegit_core::one_line(&missing.to_string_lossy());
+        assert!(missing.ends_with(r"/m\nn\u{202e}o"), "{missing}");
         assert_eq!(
             s.notices[0],
             format!(
-                "{missing:?} cannot be found: it was moved or deleted, or it is on a volume \
+                "{missing} cannot be found: it was moved or deleted, or it is on a volume \
                  that is not mounted. Its tab stays, unavailable, until you close it; open the \
                  folder again once it is back."
             )
         );
-        let broken = broken.to_string_lossy().into_owned();
+        let broken = memegit_core::one_line(&broken.to_string_lossy());
         assert!(
-            s.notices[1].starts_with(&format!("{broken:?} could not be opened")),
+            s.notices[1].starts_with(&format!("{broken} could not be opened")),
             "{:?}",
             s.notices[1]
         );

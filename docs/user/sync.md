@@ -130,7 +130,7 @@ The setting's help says: `0 turns it off. A background fetch never asks for a pa
 interrupts what you are doing.`
 
 When background fetches fail, the status bar shows `Auto fetch failing`, and one notification
-says `Auto fetch failed for "REPOSITORY"`.
+says `Auto fetch failed for REPOSITORY`.
 Later failures of the same streak stay quiet.
 The first fetch that succeeds clears it.
 

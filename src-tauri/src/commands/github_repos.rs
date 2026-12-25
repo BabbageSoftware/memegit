@@ -466,16 +466,20 @@ enum Place {
 
 /// The folder `folder` names when `On GitHub` can run `git init` in it: the folder the
 /// core's own picker returned last ([`github_pick_folder`]), still an existing folder, and
-/// not a Git repository already. A refusal names the folder quoted as `{:?}` quotes it.
+/// not a Git repository already.
 fn checked_folder(state: &AppState, folder: &str) -> Result<PathBuf> {
     let path = PathBuf::from(folder);
     state.check_create_folder(&path)?;
     if !path.is_absolute() || !std::fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
-        return Err(refused(format!("The folder {path:?} does not exist.")));
+        return Err(refused(format!(
+            "The folder {} does not exist.",
+            path.display()
+        )));
     }
     if std::fs::symlink_metadata(path.join(".git")).is_ok() {
         return Err(refused(format!(
-            "{path:?} is a Git repository already. Open it, then publish it to GitHub."
+            "{} is a Git repository already. Open it, then publish it to GitHub.",
+            path.display()
         )));
     }
     Ok(path)
@@ -1106,8 +1110,8 @@ mod tests {
         assert!(!folder.join(".git").exists());
     }
 
-    /// The folder's refusals name it quoted (`{:?}`): a name with a line feed or a hidden
-    /// character keeps the sentence one line and in its order.
+    /// The folder's refusals name it as it is, and cross to the interface as one line: a
+    /// line feed or U+202E in the name is escaped.
     #[test]
     fn a_refused_folder_is_named_in_one_line() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1115,18 +1119,21 @@ mod tests {
         let gone = tmp.path().join("g\no\u{202E}ne");
         state.create_folder_picked(gone.clone());
         let e = checked_folder(&state, gone.to_str().unwrap()).unwrap_err();
-        assert_eq!(e.message, format!("The folder {gone:?} does not exist."));
-        assert!(!e.message.contains(['\n', '\u{202E}']), "{:?}", e.message);
+        let crossed = |e: &CoreError| serde_json::to_value(e).unwrap()["message"].clone();
+        let name = memegit_core::one_line(gone.to_str().unwrap());
+        assert!(name.ends_with(r"/g\no\u{202e}ne"), "{name}");
+        assert_eq!(crossed(&e), format!("The folder {name} does not exist."));
 
         let repo = tmp.path().join("r\ne\u{202E}po");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         state.create_folder_picked(repo.clone());
         let e = checked_folder(&state, repo.to_str().unwrap()).unwrap_err();
+        let name = memegit_core::one_line(repo.to_str().unwrap());
+        assert!(name.ends_with(r"/r\ne\u{202e}po"), "{name}");
         assert_eq!(
-            e.message,
-            format!("{repo:?} is a Git repository already. Open it, then publish it to GitHub.")
+            crossed(&e),
+            format!("{name} is a Git repository already. Open it, then publish it to GitHub.")
         );
-        assert!(!e.message.contains(['\n', '\u{202E}']), "{:?}", e.message);
     }
 
     #[test]

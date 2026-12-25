@@ -35,24 +35,31 @@ fn open_rejects_a_bare_repository() {
     assert_eq!(Repo::open(&bare).unwrap_err().kind, ErrorKind::BareRepo);
 }
 
-/// Whether `message` is one line with no raw line break, U+202E or U+200B.
-fn one_line(message: &str) -> bool {
-    !message
-        .chars()
-        .any(|c| matches!(c, '\n' | '\r' | '\u{202E}' | '\u{200B}'))
+/// The message `e` crosses to the interface with: its serialized `message`.
+fn crossed(e: &memegit_core::CoreError) -> String {
+    serde_json::to_value(e).unwrap()["message"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
-/// A folder whose name holds a line feed and hidden characters is named quoted (`{:?}`) in
-/// `open`'s refusals, so the sentence stays one line and in its order.
+/// A folder whose name holds a line feed and hidden characters is named in `open`'s
+/// refusals as it is, and crosses to the interface as one line with those characters
+/// escaped.
 #[test]
-fn open_quotes_a_folder_name_with_hidden_characters() {
+fn open_names_a_folder_with_hidden_characters_in_one_line() {
     let tmp = tempfile::tempdir().unwrap();
     let plain = tmp.path().join("a\nb\u{202E}c\u{200B}");
     std::fs::create_dir(&plain).unwrap();
     let e = Repo::open(&plain).unwrap_err();
     assert_eq!(e.kind, ErrorKind::NotARepo);
-    assert_eq!(e.message, format!("{plain:?} is not a Git repository."));
-    assert!(one_line(&e.message), "{:?}", e.message);
+    let name = plain.to_str().unwrap();
+    assert_eq!(e.message, format!("{name} is not a Git repository."));
+    assert_eq!(
+        crossed(&e),
+        format!("{} is not a Git repository.", memegit_core::one_line(name))
+    );
+    assert!(crossed(&e).ends_with(r"/a\nb\u{202e}c\u{200b} is not a Git repository."));
 
     let bare = tmp.path().join("b\nare\u{202E}.git");
     let status = crate::common::git_output(
@@ -63,11 +70,9 @@ fn open_quotes_a_folder_name_with_hidden_characters() {
     assert!(status.success());
     let e = Repo::open(&bare).unwrap_err();
     assert_eq!(e.kind, ErrorKind::BareRepo);
-    assert!(
-        e.message
-            .ends_with(" is a bare repository, which has no working files to show.")
-    );
-    assert!(one_line(&e.message), "{:?}", e.message);
+    assert!(crossed(&e).ends_with(
+        r"/b\nare\u{202e}.git is a bare repository, which has no working files to show."
+    ));
 }
 
 #[test]

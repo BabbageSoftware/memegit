@@ -268,8 +268,8 @@ All three have the payload `{ id: Option<RepoId>, op_id: Option<String> }` and c
 - **Listener:** `remotes/autoFetch.ts` (`notifyAutoFetchFailed`) raises one error
   notification, kept out of the status bar, linked to the log line; a `SignInFailed` failure
   offers `Connect…`.
-- **Carries:** `message` `Auto fetch failed for "<name>"`, the repository's name quoted as
-  Rust's `{:?}` quotes it; `detail`; `log_entry`. `detail` is one of (`write/background_fetch.rs`):
+- **Carries:** `message` `Auto fetch failed for <name>`, the repository's name; `detail`;
+  `log_entry`. `detail` is one of (`write/background_fetch.rs`):
   - usually Git's standard error, redacted by the runner (`GitRunner::failure`);
   - for a fetch stopped at its time limit, Git's last 20 lines, redacted; for a sign-in run
     stopped there, none;

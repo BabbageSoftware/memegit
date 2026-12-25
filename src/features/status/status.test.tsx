@@ -409,12 +409,12 @@ test("a failing auto fetch says so in words and leaves the receipt of the person
   expect(screen.queryByText("Auto fetch failing")).toBeNull();
   emit("autoFetchFailed", {
     id: 1,
-    error: { kind: "GitFailed", message: 'Auto fetch failed for "memegit"', detail: "fatal: no", log_entry: 30 },
+    error: { kind: "GitFailed", message: "Auto fetch failed for memegit", detail: "fatal: no", log_entry: 30 },
   });
   emit("fetchStatusChanged", { id: 1, status: { failing: true, last_fetched_ms: null } });
   expect(screen.getByText("Auto fetch failing").className).toContain("text-danger");
   // The newest unread error is the auto fetch's, yet the receipt stays.
-  expect(notifications()[0].message).toBe('Auto fetch failed for "memegit"');
+  expect(notifications()[0].message).toBe("Auto fetch failed for memegit");
   const receipt = screen.getByRole("button", { name: "Last step: Stage src/a.ts, 31 ms. Show in the operation log." });
   expect(receipt.textContent).toBe("git add -- src/a.ts · 31 ms");
   // Another repository's streak says nothing here.

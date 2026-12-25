@@ -64,7 +64,7 @@ You need:
 ## 5. Failure
 
 - [ ] In a terminal: `cd ~/af-smoke/work && git remote set-url origin https://github.com/memegit-smoke/does-not-exist.git`.
-- [ ] Within ten seconds one notification `Auto fetch failed for "work"` appears, with Git's
+- [ ] Within ten seconds one notification `Auto fetch failed for work` appears, with Git's
   output and `Show in operation log`; no password dialog appears; the status bar shows
   `Auto fetch failing` in red, and the receipt of your last step is still beside it.
 - [ ] Wait thirty seconds: no further notification; the operation log keeps one automatic

@@ -1100,37 +1100,37 @@ export type AutoAccept = {
 
 /**
  *  A background fetch of repository `id` failed after one that succeeded (or after none):
- *  notify once, with `error` (`Auto fetch failed for "REPOSITORY"`, Git's output, its log
+ *  notify once, with `error` (`Auto fetch failed for REPOSITORY`, Git's output, its log
  *  line). Later failures in the same streak send nothing.
  */
 export type AutoFetchFailed = AutoFetchFailed_Serialize | AutoFetchFailed_Deserialize;
 
 /**
  *  A background fetch of repository `id` failed after one that succeeded (or after none):
- *  notify once, with `error` (`Auto fetch failed for "REPOSITORY"`, Git's output, its log
+ *  notify once, with `error` (`Auto fetch failed for REPOSITORY`, Git's output, its log
  *  line). Later failures in the same streak send nothing.
  */
 export type AutoFetchFailed_Deserialize = {
 	/**  The tab whose repository's fetch failed. */
 	id: RepoId,
 	/**
-	 *  The fetch's error with its message replaced by `Auto fetch failed for "NAME"`, the
-	 *  repository's name quoted as `{:?}` quotes it; the detail and log line are the core's.
+	 *  The fetch's error with its message replaced by `Auto fetch failed for NAME`, the
+	 *  repository's name; the detail and log line are the core's.
 	 */
 	error: CoreError_Deserialize,
 };
 
 /**
  *  A background fetch of repository `id` failed after one that succeeded (or after none):
- *  notify once, with `error` (`Auto fetch failed for "REPOSITORY"`, Git's output, its log
+ *  notify once, with `error` (`Auto fetch failed for REPOSITORY`, Git's output, its log
  *  line). Later failures in the same streak send nothing.
  */
 export type AutoFetchFailed_Serialize = {
 	/**  The tab whose repository's fetch failed. */
 	id: RepoId,
 	/**
-	 *  The fetch's error with its message replaced by `Auto fetch failed for "NAME"`, the
-	 *  repository's name quoted as `{:?}` quotes it; the detail and log line are the core's.
+	 *  The fetch's error with its message replaced by `Auto fetch failed for NAME`, the
+	 *  repository's name; the detail and log line are the core's.
 	 */
 	error: CoreError_Serialize,
 };
@@ -1671,11 +1671,12 @@ export type ConnectStatus =
  * 
  *  Every error reaches the interface by being serialized (a command's `Err`, or a field of
  *  an event or an answer), and serializing writes `message` through [`one_line`]: the
- *  interface never receives a message with a line break or a raw invisible or
- *  direction-changing character, whatever the sentence names. Only `message` is cleaned,
- *  and only on its way out: the value the core holds, its `Display` (what is printed or
- *  logged) and what code compares stay as written; `detail`, `kind` and `log_entry` cross
- *  as they are.
+ *  interface never receives a message with a line break, a control character or a raw
+ *  character of the hidden set the interface's `oneLine` marks (invisible and
+ *  direction-changing ones), whatever the sentence names; other characters, combining
+ *  marks included, cross as they are. Only `message` is cleaned, and only on its way out:
+ *  the value the core holds, its `Display` (what is printed or logged) and what code
+ *  compares stay as written; `detail`, `kind` and `log_entry` cross as they are.
  */
 export type CoreError = CoreError_Serialize | CoreError_Deserialize;
 
@@ -1684,11 +1685,12 @@ export type CoreError = CoreError_Serialize | CoreError_Deserialize;
  * 
  *  Every error reaches the interface by being serialized (a command's `Err`, or a field of
  *  an event or an answer), and serializing writes `message` through [`one_line`]: the
- *  interface never receives a message with a line break or a raw invisible or
- *  direction-changing character, whatever the sentence names. Only `message` is cleaned,
- *  and only on its way out: the value the core holds, its `Display` (what is printed or
- *  logged) and what code compares stay as written; `detail`, `kind` and `log_entry` cross
- *  as they are.
+ *  interface never receives a message with a line break, a control character or a raw
+ *  character of the hidden set the interface's `oneLine` marks (invisible and
+ *  direction-changing ones), whatever the sentence names; other characters, combining
+ *  marks included, cross as they are. Only `message` is cleaned, and only on its way out:
+ *  the value the core holds, its `Display` (what is printed or logged) and what code
+ *  compares stay as written; `detail`, `kind` and `log_entry` cross as they are.
  */
 export type CoreError_Deserialize = {
 	/**  What went wrong, for the interface to choose how to present it. */
@@ -1718,11 +1720,12 @@ export type CoreError_Deserialize = {
  * 
  *  Every error reaches the interface by being serialized (a command's `Err`, or a field of
  *  an event or an answer), and serializing writes `message` through [`one_line`]: the
- *  interface never receives a message with a line break or a raw invisible or
- *  direction-changing character, whatever the sentence names. Only `message` is cleaned,
- *  and only on its way out: the value the core holds, its `Display` (what is printed or
- *  logged) and what code compares stay as written; `detail`, `kind` and `log_entry` cross
- *  as they are.
+ *  interface never receives a message with a line break, a control character or a raw
+ *  character of the hidden set the interface's `oneLine` marks (invisible and
+ *  direction-changing ones), whatever the sentence names; other characters, combining
+ *  marks included, cross as they are. Only `message` is cleaned, and only on its way out:
+ *  the value the core holds, its `Display` (what is printed or logged) and what code
+ *  compares stay as written; `detail`, `kind` and `log_entry` cross as they are.
  */
 export type CoreError_Serialize = {
 	/**  What went wrong, for the interface to choose how to present it. */

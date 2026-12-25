@@ -76,22 +76,24 @@ impl Repo {
         Repo::opened(path, found)
     }
 
-    /// The repository [`Repo::open`] found at `path`, or why there is none (a sentence
-    /// naming `path` quoted as `{:?}` quotes it).
+    /// The repository [`Repo::open`] found at `path`, or why there is none.
     fn opened(
         path: &Path,
         found: std::result::Result<gix::ThreadSafeRepository, impl std::fmt::Display>,
     ) -> Result<Repo> {
         let sync = found.map_err(|e| CoreError {
             kind: ErrorKind::NotARepo,
-            message: format!("{path:?} is not a Git repository."),
+            message: format!("{} is not a Git repository.", path.display()),
             detail: Some(e.to_string()),
             log_entry: None,
         })?;
         let Some(workdir) = sync.work_dir() else {
             return Err(CoreError::new(
                 ErrorKind::BareRepo,
-                format!("{path:?} is a bare repository, which has no working files to show."),
+                format!(
+                    "{} is a bare repository, which has no working files to show.",
+                    path.display()
+                ),
             ));
         };
         let workdir = canonical(workdir)?;
