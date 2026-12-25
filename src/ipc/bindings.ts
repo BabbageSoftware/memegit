@@ -2292,11 +2292,14 @@ export type NewRepo_Serialize = {
 
 /**  Why there is no pull request to create from here. */
 export type NoPull = 
-/**
- *  HEAD is detached, or its branch has no commits (or cannot be pushed as it is):
- *  `Check out a branch first.`
- */
+/**  HEAD is detached, or its branch has no commits: `Check out a branch first.` */
 "NoBranch" | 
+/**
+ *  HEAD is on a branch the push refuses as it is: a link to another branch, or a name
+ *  starting with `-`: `This branch cannot be pushed as it is: it links to another
+ *  branch, or its name starts with "-".`
+ */
+"BranchRefused" | 
 /**
  *  No remote the branch pushes to (its upstream's, else the active one), or its address
  *  is not a GitHub repository's: `This branch's remote is not a GitHub repository.`

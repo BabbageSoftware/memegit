@@ -45,9 +45,12 @@ pub enum Standing {
 /// Why there is no pull request to create from here.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub enum NoPull {
-    /// HEAD is detached, or its branch has no commits (or cannot be pushed as it is):
-    /// `Check out a branch first.`
+    /// HEAD is detached, or its branch has no commits: `Check out a branch first.`
     NoBranch,
+    /// HEAD is on a branch the push refuses as it is: a link to another branch, or a name
+    /// starting with `-`: `This branch cannot be pushed as it is: it links to another
+    /// branch, or its name starts with "-".`
+    BranchRefused,
     /// No remote the branch pushes to (its upstream's, else the active one), or its address
     /// is not a GitHub repository's: `This branch's remote is not a GitHub repository.`
     NotGithub,
@@ -165,7 +168,11 @@ fn head_of(
     // A branch the push refuses (a link to another branch, a name starting with `-`) is
     // no branch to create a pull request from either.
     let Ok(local) = current_push_branch(gix, &branch) else {
-        return Ok(Err(NoPull::NoBranch));
+        return Ok(Err(if refused_as_is(gix, &branch) {
+            NoPull::BranchRefused
+        } else {
+            NoPull::NoBranch
+        }));
     };
     let Some(remote) = home_remote_in(gix, Some(&branch)) else {
         return Ok(Err(NoPull::NotGithub));
@@ -188,6 +195,27 @@ fn head_of(
         on_remote,
     };
     Ok(Ok((head, local, tracking)))
+}
+
+/// Whether the push refuses the branch HEAD names for what it is, not for being gone:
+/// the name HEAD points to (as [`current_push_branch`] reads it; `branch` when HEAD is not
+/// symbolic) starts with `-`, or is a link to another branch (a symbolic reference).
+fn refused_as_is(gix: &gix::Repository, branch: &str) -> bool {
+    let direct = gix
+        .find_reference("HEAD")
+        .ok()
+        .and_then(|head| match head.target() {
+            gix::refs::TargetRef::Symbolic(to) => Some(to.as_bstr().to_string()),
+            gix::refs::TargetRef::Object(_) => None,
+        })
+        .unwrap_or_else(|| format!("refs/heads/{branch}"));
+    let short = direct.strip_prefix("refs/heads/").unwrap_or(&direct);
+    short.starts_with('-')
+        || gix
+            .try_find_reference(direct.as_str())
+            .ok()
+            .flatten()
+            .is_some_and(|r| r.target().try_id().is_none())
 }
 
 /// [`pr_context`], on a `gix` handle.
@@ -484,7 +512,11 @@ mod tests {
             &["symbolic-ref", "refs/heads/link", "refs/heads/main"],
         );
         git(&dir, &["symbolic-ref", "HEAD", "refs/heads/link"]);
-        assert_eq!(no_pull(&dir), NoPull::NoBranch);
+        assert_eq!(no_pull(&dir), NoPull::BranchRefused);
+        // A branch whose name starts with `-`.
+        git(&dir, &["update-ref", "refs/heads/-dash", "refs/heads/main"]);
+        git(&dir, &["symbolic-ref", "HEAD", "refs/heads/-dash"]);
+        assert_eq!(no_pull(&dir), NoPull::BranchRefused);
     }
 
     #[test]

@@ -113,7 +113,7 @@ export function pullEntry(bench: Workbench, target: RefTarget | null, busy: stri
   };
 }
 
-const REASON = { NoBranch: CHECK_OUT_FIRST, NotGithub: NOT_GITHUB } as const;
+const REASON = { NoBranch: CHECK_OUT_FIRST, BranchRefused: 'This branch cannot be pushed as it is: it links to another branch, or its name starts with "-".', NotGithub: NOT_GITHUB } as const;
 
 /**
  * Asks the core what the entry offers now and acts on it: the dialog (with `target`

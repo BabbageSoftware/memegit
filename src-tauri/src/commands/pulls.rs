@@ -297,11 +297,15 @@ fn ready(state: &AppState, id: RepoId) -> Result<PrContext> {
             ErrorKind::Internal,
             match no {
                 NoPull::NoBranch => "Check out a branch first.",
+                NoPull::BranchRefused => BRANCH_REFUSED,
                 NoPull::NotGithub => "This branch's remote is not a GitHub repository.",
             },
         )
     })
 }
+
+/// Why a pull request cannot be made from a branch the push refuses as it is.
+const BRANCH_REFUSED: &str = "This branch cannot be pushed as it is: it links to another branch, or its name starts with \"-\".";
 
 /// The design's sentence for `problem` as an error.
 pub(super) fn problem_error(problem: PullProblem, branch: &str, target: &str) -> CoreError {
@@ -1186,6 +1190,23 @@ mod tests {
         assert_eq!(
             refused.message,
             "This branch's remote is not a GitHub repository."
+        );
+        // A branch that is a link to another: a branch is checked out, but cannot be pushed
+        // as it is.
+        repos.at(&["remote", "set-url", "origin", "https://github.com/o/r.git"]);
+        repos.at(&["symbolic-ref", "refs/heads/link", "refs/heads/feature"]);
+        repos.at(&["symbolic-ref", "HEAD", "refs/heads/link"]);
+        assert!(matches!(
+            entry(&a.state, a.id).unwrap(),
+            PrEntry::Disabled(NoPull::BranchRefused)
+        ));
+        let Err(refused) = ready(&a.state, a.id) else {
+            panic!("ready");
+        };
+        assert_eq!(
+            refused.message,
+            "This branch cannot be pushed as it is: it links to another branch, or its name \
+             starts with \"-\"."
         );
         assert!(server.seen().is_empty());
     }
