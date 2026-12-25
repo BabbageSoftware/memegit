@@ -343,6 +343,16 @@ export const commands = {
 	 */
 	fetchRemote: (id: RepoId, remote: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("fetch_remote", { id, remote, opId }, options),
 	/**
+	 * Fetches remote `remote` of repository `id` straight after it was added, as
+	 * [`fetch_remote`] does; when that fetch ended well and `remote` is still the repository's
+	 * only remote, its branches are matched by name (`RepoWriter::match_upstreams`, decided by
+	 * the core inside its own write turn). The number of branches matched. The name is
+	 * untrusted, as [`fetch_remote`] says; nothing else comes from the interface. A failed
+	 * fetch is the error; a match that fails after a fetch that ended well is not (the fetch
+	 * is done) and comes back as [`AddedFetch::unmatched`], its own sentence.
+	 */
+	fetchAddedRemote: (id: RepoId, remote: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<AddedFetch_Serialize>("fetch_added_remote", { id, remote, opId }, options),
+	/**
 	 * Pulls the current branch of repository `id` from its upstream: the upstream's remote
 	 * fetched, then a merge or rebase onto its branch, as `mode` says (`None`: the saved
 	 * `pull_mode` setting). Refused before Git runs when the branch has no upstream.
@@ -552,6 +562,14 @@ export const commands = {
 	githubConnectCancel: (connect: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("github_connect_cancel", { connect }, options),
 	/** Opens `https://github.com/login/device` in the default browser; no other address. */
 	githubOpenDevicePage: (options?: InvokeOptions) => __TAURI_INVOKE<null>("github_open_device_page", undefined, options),
+	/**
+	 * Connect `connect` has its code on show: the first call for it puts the user code on the
+	 * clipboard and opens GitHub's device page in the browser, and says whether each worked;
+	 * a later call for the same connect does neither and answers the same. `None` while
+	 * `connect` is not the current connect or has no code. The interface sends only the
+	 * connect's id: the code comes from the core.
+	 */
+	githubConnectShow: (connect: number, options?: InvokeOptions) => __TAURI_INVOKE<ConnectShown | null>("github_connect_show", { connect }, options),
 	/** Makes the app's SSH key and adds it to the account; on failure no key is left. */
 	githubGenerateKey: (options?: InvokeOptions) => __TAURI_INVOKE<GithubStatus_Serialize>("github_generate_key", undefined, options),
 	/** Deletes the app's SSH key from this Mac; it stays listed on GitHub. */
@@ -726,6 +744,31 @@ export const tauriEvents = {
 };
 
 /* Types */
+/**  What [`fetch_added_remote`] answers once the fetch ended well. */
+export type AddedFetch = AddedFetch_Serialize | AddedFetch_Deserialize;
+
+/**  What [`fetch_added_remote`] answers once the fetch ended well. */
+export type AddedFetch_Deserialize = {
+	/**  The branches matched by name with the remote. */
+	matched: number,
+	/**
+	 *  The match's failure, when it failed: `Fetched NAME, but could not match its branches
+	 *  by name.`, the failure itself in its detail. Branches matched before it stay matched.
+	 */
+	unmatched?: CoreError_Deserialize | null,
+};
+
+/**  What [`fetch_added_remote`] answers once the fetch ended well. */
+export type AddedFetch_Serialize = {
+	/**  The branches matched by name with the remote. */
+	matched: number,
+	/**
+	 *  The match's failure, when it failed: `Fetched NAME, but could not match its branches
+	 *  by name.`, the failure itself in its detail. Branches matched before it stay matched.
+	 */
+	unmatched: CoreError_Serialize | null,
+};
+
 /**
  *  A background fetch of repository `id` failed after one that succeeded (or after none):
  *  notify once, with `error` (`Auto fetch failed for REPOSITORY`, Git's output, its log
@@ -1007,6 +1050,15 @@ export type ConflictSide = "Ours" | "Theirs";
 export type ConflictSides = {
 	ours: SideText,
 	theirs: SideText,
+};
+
+/**
+ *  What the app did when a connect first had its code to show: whether GitHub's device
+ *  page opened in the browser, and whether the user code went on the clipboard.
+ */
+export type ConnectShown = {
+	opened: boolean,
+	copied: boolean,
 };
 
 /**  A connect, as the dialog shows it. */
@@ -3811,7 +3863,12 @@ export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Co
 /**  A branch's upstream set (`set_upstream`). */
 "SetUpstream" | 
 /**  A branch's upstream removed (`unset_upstream`). */
-"UnsetUpstream" | "Merge" | "Pull" | "PullBranch" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "MergeTool" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | 
+"UnsetUpstream" | 
+/**
+ *  The first remote's branches made the upstreams of the same-named local branches
+ *  that had none (`match_upstreams`).
+ */
+"MatchUpstreams" | "Merge" | "Pull" | "PullBranch" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "MergeTool" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | 
 /**  A branch deleted on a remote (`delete_remote_branch`). */
 "DeleteRemoteBranch" | "RemoteAdd" | "RemoteSetActive" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "WorktreeAdd" | "WorktreeRemove" | "FlowSetup" | 
 /**  An annotated tag (`tag_create`). */

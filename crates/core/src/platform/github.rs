@@ -1,6 +1,6 @@
 //! What GitHub sign-in needs from macOS: the Keychain (the token), the browser (GitHub's
-//! one device page), `/usr/bin/ssh-keygen` (the app's key pair), file modes and today's
-//! date.
+//! one device page), the pasteboard (the code to enter there), `/usr/bin/ssh-keygen` (the
+//! app's key pair), file modes and today's date.
 
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
@@ -177,6 +177,41 @@ fn open_in_browser(_address: &str) -> Result<()> {
     Err(CoreError::new(ErrorKind::Io, "No browser in tests."))
 }
 
+/// The one `pbcopy` used: the system's, never one found on `PATH`.
+#[cfg(not(test))]
+const PBCOPY: &str = "/usr/bin/pbcopy";
+
+/// Puts `text` (a connect's user code) on the pasteboard through `/usr/bin/pbcopy`, given
+/// on its standard input, never on a command line. Not compiled into tests: their twin
+/// copies nothing.
+#[cfg(not(test))]
+pub fn copy_text(text: &str) -> Result<()> {
+    use std::io::Write;
+    let failed = || CoreError::new(ErrorKind::Io, "Could not copy the code.");
+    let mut child = Command::new(PBCOPY)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| failed())?;
+    let written = child
+        .stdin
+        .take()
+        .map(|mut input| input.write_all(text.as_bytes()));
+    // Standard input is closed here (dropped above), so `pbcopy` ends.
+    let status = child.wait().map_err(|_| failed())?;
+    match written {
+        Some(Ok(())) if status.success() => Ok(()),
+        _ => Err(failed()),
+    }
+}
+
+/// The tests' twin of the pasteboard: runs nothing, copies nothing.
+#[cfg(test)]
+pub fn copy_text(_text: &str) -> Result<()> {
+    Err(CoreError::new(ErrorKind::Io, "No clipboard in tests."))
+}
+
 /// Whether `address` is exactly the address of a page memegit builds on GitHub, every
 /// part checked ([`GithubPage::parse`](crate::github::web::GithubPage::parse)): a
 /// repository, a branch, a commit, a pull request, or a repository's pull requests.
@@ -224,6 +259,14 @@ impl SecretStore for KeychainStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The browser and the pasteboard are not compiled into tests: their twins run nothing
+    /// and say so.
+    #[test]
+    fn tests_open_no_browser_and_copy_nothing() {
+        assert_eq!(open_device_page().unwrap_err().kind, ErrorKind::Io);
+        assert_eq!(copy_text("WDJB-MJHT").unwrap_err().kind, ErrorKind::Io);
+    }
 
     /// The pages the core builds are accepted.
     #[test]

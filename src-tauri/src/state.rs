@@ -266,6 +266,8 @@ pub struct AppState {
     ///
     /// [`open_github_page`]: memegit_core::platform::github::open_github_page
     opener: Mutex<Opener>,
+    /// What a connect does with its code: [`DEVICE_PAGE`], replaced by tests.
+    device_page: Mutex<DevicePage>,
 }
 
 /// Opens a page on GitHub, given the address the core built (`pulls::page_address`,
@@ -277,6 +279,27 @@ pub type Opener = fn(&str) -> Result<()>;
 const OPENER: Opener = memegit_core::platform::github::open_github_page;
 #[cfg(test)]
 const OPENER: Opener = |_| Err(CoreError::new(ErrorKind::Internal, "No browser in tests."));
+
+/// GitHub's device page and the pasteboard, for a connect's code: `open` opens the one
+/// device page in the browser, `copy` puts the code on the pasteboard.
+#[derive(Clone, Copy)]
+pub struct DevicePage {
+    pub open: fn() -> Result<()>,
+    pub copy: fn(&str) -> Result<()>,
+}
+
+/// The device page and pasteboard [`AppState`] starts with: the browser and the pasteboard
+/// in the app; in tests, neither (both refuse unless a test puts its own in place).
+#[cfg(not(test))]
+const DEVICE_PAGE: DevicePage = DevicePage {
+    open: memegit_core::platform::github::open_device_page,
+    copy: memegit_core::platform::github::copy_text,
+};
+#[cfg(test)]
+const DEVICE_PAGE: DevicePage = DevicePage {
+    open: || Err(CoreError::new(ErrorKind::Io, "No browser in tests.")),
+    copy: |_| Err(CoreError::new(ErrorKind::Io, "No clipboard in tests.")),
+};
 
 /// The open pull requests of one repository, for one owner and repository on GitHub and
 /// one head branch (the current branch's on the active remote) together: replaced whole
@@ -518,6 +541,7 @@ impl AppState {
             pr_kept: Mutex::new(HashMap::new()),
             pull_lists: Mutex::new(HashMap::new()),
             opener: Mutex::new(OPENER),
+            device_page: Mutex::new(DEVICE_PAGE),
             graphs: Mutex::new(Graphs::default()),
             graph_listener: Arc::new(OnceLock::new()),
             steps_listener: Arc::new(OnceLock::new()),
@@ -884,6 +908,17 @@ impl AppState {
     #[cfg(test)]
     pub fn use_opener(&self, opener: Opener) {
         *lock(&self.opener) = opener;
+    }
+
+    /// What opens GitHub's device page and copies a connect's code.
+    pub fn device_page(&self) -> DevicePage {
+        *lock(&self.device_page)
+    }
+
+    /// Tests only: `page` opens the device page and copies the code from now on.
+    #[cfg(test)]
+    pub fn use_device_page(&self, page: DevicePage) {
+        *lock(&self.device_page) = page;
     }
 
     /// The operation log, oldest entry first.

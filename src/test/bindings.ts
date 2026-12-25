@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act } from "@testing-library/react";
 import { vi, type Mock } from "vitest";
-import type { PrList_Serialize, PrRefresh_Serialize } from "../ipc/bindings";
+import type { AddedFetch_Serialize, PrList_Serialize, PrRefresh_Serialize } from "../ipc/bindings";
 
 const source = readFileSync(resolve(__dirname, "../ipc/bindings.ts"), "utf8");
 
@@ -97,6 +97,8 @@ export function resetBindings(): void {
   commands.prList.mockResolvedValue("NotGithub" satisfies PrList_Serialize);
   // Asked for when the new repository, publish or fork dialog opens: no account, no owners.
   commands.githubOwners.mockResolvedValue([]);
+  // Asked for after a remote is added: fetched, nothing matched by name.
+  commands.fetchAddedRemote.mockResolvedValue({ matched: 0, unmatched: null } satisfies AddedFetch_Serialize);
   // Asked for when the repository picker opens for a repository with a GitHub remote.
   commands.githubRelated.mockResolvedValue({ parent: null, forks: [] });
 }

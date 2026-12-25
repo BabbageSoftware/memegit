@@ -77,6 +77,14 @@ pub enum ConnectStatus {
     Failed { message: String },
 }
 
+/// What the app did when a connect first had its code to show: whether GitHub's device
+/// page opened in the browser, and whether the user code went on the clipboard.
+#[derive(Serialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConnectShown {
+    pub opened: bool,
+    pub copied: bool,
+}
+
 /// Waits the given time unless the flag is set first; false when it was.
 type Wait = Box<dyn Fn(Duration, &AtomicBool) -> bool + Send + Sync>;
 
@@ -99,6 +107,9 @@ struct State {
     generation: u32,
     /// The running connect's cancel flag.
     cancel: Option<Arc<AtomicBool>>,
+    /// The connect whose code was opened and copied ([`GithubAccount::connect_show`]), and
+    /// what that did; `None` inside while it is being done.
+    shown: Option<(u32, Option<ConnectShown>)>,
     /// The key's fingerprint, once read: `Some(None)` when there is no key.
     fingerprint: Option<Option<String>>,
     /// The session's list of repositories, kept in memory only: one at a time.
@@ -218,6 +229,7 @@ impl GithubAccount {
                 connect: ConnectStatus::Idle,
                 generation: 0,
                 cancel: None,
+                shown: None,
                 fingerprint: None,
                 listing: None,
                 listings: 0,
@@ -432,6 +444,46 @@ impl GithubAccount {
                 log_entry: None,
             })?;
         Ok(generation)
+    }
+
+    /// Connect `connect` has its code to show: the first call for it puts the user code on
+    /// the clipboard with `copy` and opens GitHub's device page with `open`, and says how
+    /// each went; a later call for the same connect does neither and gives the same
+    /// answer. `None`, doing nothing, while `connect` is not the current connect or has no
+    /// code (yet, or any more). Only the user code is given to `copy`: never the device code.
+    pub fn connect_show(
+        &self,
+        connect: u32,
+        open: impl FnOnce() -> Result<()>,
+        copy: impl FnOnce(&str) -> Result<()>,
+    ) -> Option<ConnectShown> {
+        let user_code = {
+            let mut state = self.lock();
+            if state.generation != connect {
+                return None;
+            }
+            let ConnectStatus::Waiting { user_code } = &state.connect else {
+                return None;
+            };
+            if let Some((shown, done)) = state.shown
+                && shown == connect
+            {
+                return done;
+            }
+            let user_code = user_code.clone();
+            state.shown = Some((connect, None));
+            user_code
+        };
+        // The code first: once the page is open the person only has to paste.
+        let shown = ConnectShown {
+            copied: copy(&user_code).is_ok(),
+            opened: open().is_ok(),
+        };
+        let mut state = self.lock();
+        if state.shown.is_some_and(|(s, _)| s == connect) {
+            state.shown = Some((connect, Some(shown)));
+        }
+        Some(shown)
     }
 
     /// Sets the connect's status while `generation` is still the current connect.
@@ -1326,6 +1378,76 @@ mod tests {
                 "/user"
             ]
         );
+    }
+
+    /// What [`GithubAccount::connect_show`] was asked to do, by the test's open and copy.
+    #[derive(Default)]
+    struct Shows {
+        opened: AtomicU32,
+        copied: Mutex<Vec<String>>,
+    }
+
+    #[test]
+    fn a_connect_opens_and_copies_once_when_it_first_has_its_code() {
+        let f = fixture(None, vec![code(), code(), token(), user()], "c");
+        f.hold.store(true, Ordering::SeqCst);
+        let shows = Shows::default();
+        let show = |connect: u32, open_ok: bool, copy_ok: bool| {
+            f.account.connect_show(
+                connect,
+                || {
+                    shows.opened.fetch_add(1, Ordering::SeqCst);
+                    if open_ok {
+                        Ok(())
+                    } else {
+                        Err(CoreError::new(ErrorKind::Io, "no browser"))
+                    }
+                },
+                |code: &str| {
+                    shows.copied.lock().unwrap().push(code.to_string());
+                    if copy_ok {
+                        Ok(())
+                    } else {
+                        Err(CoreError::new(ErrorKind::Io, "no clipboard"))
+                    }
+                },
+            )
+        };
+        let first = f.account.connect_start().unwrap();
+        // No code yet: nothing is done.
+        assert_eq!(show(first, true, true), None);
+        until_waiting(&f, 1);
+        // Another connect's id: nothing is done.
+        assert_eq!(show(first.wrapping_add(1), true, true), None);
+        assert_eq!(shows.opened.load(Ordering::SeqCst), 0);
+
+        let done = ConnectShown {
+            opened: true,
+            copied: false,
+        };
+        assert_eq!(show(first, true, false), Some(done));
+        // Asked again (the dialog drawn again, a second effect run): the same answer,
+        // nothing opened or copied a second time.
+        assert_eq!(show(first, true, true), Some(done));
+        assert_eq!(shows.opened.load(Ordering::SeqCst), 1);
+        // Only the user code is copied, never the device code.
+        assert_eq!(*shows.copied.lock().unwrap(), ["WDJB-MJHT"]);
+
+        // A new connect, with its own code: done once more, for it.
+        let second = f.account.connect_start().unwrap();
+        until_waiting(&f, 2);
+        assert_eq!(show(first, true, true), None);
+        let failed = ConnectShown {
+            opened: false,
+            copied: true,
+        };
+        assert_eq!(show(second, false, true), Some(failed));
+        assert_eq!(show(second, true, true), Some(failed));
+        assert_eq!(shows.opened.load(Ordering::SeqCst), 2);
+        assert_eq!(shows.copied.lock().unwrap().len(), 2);
+        f.account.connect_cancel(Some(second));
+        assert_eq!(show(second, true, true), None);
+        f.hold.store(false, Ordering::SeqCst);
     }
 
     #[test]
