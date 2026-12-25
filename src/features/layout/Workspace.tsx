@@ -231,6 +231,13 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   const [refsShown, setRefsShown] = useState<Refs_Serialize | null>(null);
   // The head line: the newest read given to the app (`onRefs`), else the tab's own head.
   const headShown = onRefs && refsShown ? refsShown.head : head;
+  // Each read is given to the app once this view shows it: the status bar's render, in the
+  // sync lane, then lands before the paint that shows the read here, never before it.
+  const onRefsNow = useRef(onRefs);
+  onRefsNow.current = onRefs;
+  useLayoutEffect(() => {
+    if (refsShown !== null) onRefsNow.current?.(refsShown);
+  }, [refsShown]);
   // The menu and the dialog open, in one state: a references read withdraws both in one update.
   const [{ menu, dialog }, setOpen] = useState<{ menu: OpenMenu | null; dialog: DialogRequest | null }>({ menu: null, dialog: null });
   const { setMenu, setDialog, closeDialog } = useMemo(
@@ -376,7 +383,6 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     refsNow.current = r;
     refsBehind.current = false;
     setRefsShown(r);
-    onRefs?.(r);
     // A drag under way is decided again on this read (`drag.ts`).
     dragRefsRead(repoId, r);
     // The graph dropped HEAD's commit before this read: if HEAD has moved, the drop stands.

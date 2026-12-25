@@ -65,3 +65,38 @@ test("a references read renders the status bar, not the whole app", async () => 
   expect(screen.getByRole("banner").textContent).toContain("topic");
   expect(renders()).toBe(0);
 });
+
+test("after a references read, no commit shows the new head in the status bar before the toolbar", async () => {
+  commands.refsList.mockResolvedValue(refsOn("main", 1));
+  render(<App />);
+  expect(await screen.findByRole("tab", { name: "alpha", selected: true })).toBeTruthy();
+  await settle();
+  const bar = screen.getByRole("contentinfo", { name: "Status bar" });
+  const header = screen.getByRole("banner");
+  expect(header.textContent).toContain("main");
+
+  // The read answers outside act, as in the app: React schedules its own renders.
+  let answer!: (refs: unknown) => void;
+  commands.refsList.mockReturnValue(new Promise((r) => (answer = r)));
+  await emit("repoChanged", { id: alpha.id, scopes: ["Refs"] });
+  const torn: string[] = [];
+  const seen: string[] = [];
+  const watch = new MutationObserver(() => {
+    seen.push(`${bar.textContent!.includes("topic")}/${header.textContent!.includes("topic")}`);
+    if (bar.textContent!.includes("topic") && !header.textContent!.includes("topic")) torn.push(header.textContent!);
+  });
+  watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+  const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  env.IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    answer(refsOn("topic", 3));
+    for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+  } finally {
+    env.IS_REACT_ACT_ENVIRONMENT = true;
+    watch.disconnect();
+  }
+  expect(bar.textContent).toContain("topic");
+  expect(header.textContent).toContain("topic");
+  expect(seen.length).toBeGreaterThan(0);
+  expect(torn).toEqual([]);
+});
