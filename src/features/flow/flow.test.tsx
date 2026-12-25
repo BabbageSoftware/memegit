@@ -322,6 +322,12 @@ describe("Set up git flow", () => {
     expect(screen.queryByText(/does not exist yet/)).toBeNull();
   });
 
+  it("the note on where develop is created from shows a remote's name on one line, with hidden characters as code points", () => {
+    const remote = "or\u202Eig\nin";
+    open({ ...PLAIN, active_remote: remote, remote_names: [remote], remotes: [...PLAIN.remotes, { name: `${remote}/develop`, oid: oid("b") }] });
+    expect(screen.getByText(/does not exist yet/).textContent).toBe("develop does not exist yet: it is created from or[U+202E]ig[U+000A]in/develop.");
+  });
+
   it("checks the settings, creates develop, then sets up", async () => {
     open(PLAIN);
     submit();

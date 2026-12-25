@@ -105,7 +105,8 @@ type Props = {
  * The git flow form. Its writes, the development branch's `branch_create` when that branch
  * does not exist and then `flow_setup`, go through the write gate (`write`); the check
  * before creating (`flow_setup_check`) writes nothing. Branch names in the production list
- * pass through `oneLine`, and the lines under the fields through `visibleText`.
+ * pass through `oneLine`, and so do the names in the note on where the development branch is
+ * created from; the reasons under the fields go through `visibleText`.
  */
 export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, productionRef, header, onCancel, formProps }: Props) {
   const refs = bench.refs();
@@ -248,7 +249,7 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
   const note =
     created !== null ? (
       <span id={noteId} className="text-xs break-words text-fg-muted">
-        {visibleText(`${settings.development} does not exist yet: it is created from ${created.label}.`)}
+        {`${oneLine(settings.development)} does not exist yet: it is created from ${oneLine(created.label)}.`}
       </span>
     ) : null;
   const button = (
