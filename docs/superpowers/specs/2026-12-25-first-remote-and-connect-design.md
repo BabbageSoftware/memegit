@@ -49,7 +49,7 @@ Publishing a repository is left as it is: its push already brings the remote's b
 - When an add leaves the repository with exactly one remote, the core records that remote as the
   active remote (the same setting `Set as active` writes), in the same write turn as the add, for
   every route that adds a remote (the dialog, fork, publish). So adding a second remote later
-  never moves the active mark by itself. Undoing the add leaves no active setting behind.
+  never moves the active mark by itself. Undoing the add leaves no active setting behind; once the fetch has brought the remote's branches the add can no longer be undone (the existing rule), and `Remove remote…` takes the remote and its active setting away.
 - When the fetch of goal 2 ends well and that remote is still the repository's only remote, each
   local branch that has no upstream setting at all (neither `branch.<b>.remote` nor
   `branch.<b>.merge`) and whose name is, byte for byte, the name of one of that remote's branches
@@ -65,6 +65,13 @@ the graph, Push and Pull, pull requests) works with no second rule and the refer
 nothing more. It does not run for a second remote (the branches usually have their upstreams by
 then, and matching to a remote that is not the active one would surprise), nor on later fetches.
 A branch made later gets its upstream from the Push dialog, as today.
+
+**4. A remote's branches read as its children.** (Added 2026-12-25, from the owner's screenshot
+of the left panel.) Under REMOTE, a branch line and a folder line under a remote's line start
+under the remote's name, not under its server's icon: the remote line's indent plus the icon's
+width plus the gap between icon and name (24 + 14 + 8 = 46 px), one named constant derived from
+those values; folder depth adds its usual step on top, and a folder's arrow still hangs in the
+indent. Lines under LOCAL and the branches of no configured remote do not move.
 
 ## Not goals
 

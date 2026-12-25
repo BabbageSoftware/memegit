@@ -1473,25 +1473,67 @@ async fn adding_origin_keeps_the_active_remote() {
     adding_keeps_the_active_remote("fork", "origin").await;
 }
 
-/// With no remote before, the new one is active by the default: nothing is written, and the
-/// undo only removes it. An add that would not move the active remote writes nothing either.
+/// With no remote before, the add also records the new remote as the active remote, in the
+/// same step (every route that adds a remote adds through `remote_add`). The undo removes the
+/// key it wrote, then the remote, and leaves no key behind. An add that would not move the
+/// active remote writes nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn the_first_remote_is_recorded_as_the_active_remote_and_its_undo_leaves_no_key() {
+    let repo = with_remotes(&[]);
+    let (writer, oplog) = repo.writer();
+    writer.remote_add("fork", &github("fork")).await.unwrap();
+    assert_eq!(key(&repo).as_deref(), Some("fork"));
+    assert_eq!(active_both(&repo).await.as_deref(), Some("fork"));
+    assert!(
+        last_command(&oplog, " config ")
+            .ends_with("config --local --replace-all -- memegit.activeRemote fork"),
+        "{}",
+        logged(&oplog)
+    );
+    let step = newest(&writer);
+    assert_eq!(step.kind, StepKind::RemoteAdd);
+    assert_eq!(step.title, "Add remote fork");
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None, "{plan:?}");
+    assert_eq!(
+        plan.commands,
+        [
+            "git config --local --unset-all -- memegit.activeRemote",
+            "git remote remove -- fork",
+        ]
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(key(&repo), None);
+    assert!(remote_list(&repo).is_empty());
+    assert_eq!(active(&repo), None);
+}
+
+/// A second remote never moves the active mark by itself: the key the first add wrote
+/// stays, nothing more is written, and the second add's undo only removes it.
 #[tokio::test(flavor = "current_thread")]
 async fn adding_a_remote_writes_the_key_only_when_the_add_would_move_the_active_remote() {
     let repo = with_remotes(&[]);
     let (writer, oplog) = repo.writer();
     writer.remote_add("fork", &github("fork")).await.unwrap();
-    assert_eq!(active(&repo).as_deref(), Some("fork"));
-    assert_eq!(key(&repo), None);
-    writer.remote_add("zed", &github("zed")).await.unwrap();
-    assert_eq!(active(&repo).as_deref(), Some("fork"));
-    assert_eq!(key(&repo), None);
-    assert!(
-        oplog.list().iter().all(|e| !e.command.contains(" config ")),
-        "{}",
-        logged(&oplog)
-    );
+    assert_eq!(key(&repo).as_deref(), Some("fork"));
+    let configs = || {
+        oplog
+            .list()
+            .iter()
+            .filter(|e| e.command.contains(" config "))
+            .count()
+    };
+    assert_eq!(configs(), 1, "{}", logged(&oplog));
+    for added in ["zed", "origin"] {
+        writer.remote_add(added, &github(added)).await.unwrap();
+        assert_eq!(active(&repo).as_deref(), Some("fork"));
+        assert_eq!(key(&repo).as_deref(), Some("fork"));
+    }
+    assert_eq!(configs(), 1, "{}", logged(&oplog));
     let plan = writer.undo_plan().await.unwrap();
-    assert_eq!(plan.commands, ["git remote remove -- zed"]);
+    assert_eq!(plan.commands, ["git remote remove -- origin"]);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(key(&repo).as_deref(), Some("fork"));
 
     // A choice that names a configured remote is never moved by an add.
     set_key(&repo, "zed");
@@ -1551,18 +1593,39 @@ async fn the_undo_of_an_add_says_when_it_removes_the_chosen_remote() {
     undo_newest(&writer).await.unwrap();
     assert_eq!(active(&repo).as_deref(), Some("origin"));
 
-    // No other remote: none is active after.
+    // No other remote: said plainly.
     let repo = with_remotes(&[]);
     let (writer, _) = repo.writer();
     writer.remote_add("fork", &github("fork")).await.unwrap();
     set_key(&repo, "fork");
     assert_eq!(
         lines(writer.undo_plan().await.unwrap()),
+        ["Removes the remote fork; the repository then has no remote."]
+    );
+}
+
+/// A key left naming a remote removed outside the app (so naming no remote) before the
+/// first add: the add replaces it, and the undo unsets it; it never survives naming the
+/// removed remote.
+#[tokio::test(flavor = "current_thread")]
+async fn the_undo_of_a_first_add_over_a_stale_key_leaves_no_key() {
+    let repo = with_remotes(&[]);
+    set_key(&repo, "gone");
+    let (writer, _) = repo.writer();
+    writer.remote_add("fork", &github("fork")).await.unwrap();
+    assert_eq!(key(&repo).as_deref(), Some("fork"));
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None, "{plan:?}");
+    assert_eq!(
+        plan.commands,
         [
-            "Removes the remote fork.",
-            "fork is the active remote now; once it is removed, there is no remote.",
+            "git config --local --unset-all -- memegit.activeRemote",
+            "git remote remove -- fork",
         ]
     );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(key(&repo), None);
+    assert!(remote_list(&repo).is_empty());
 }
 
 // ---- the tracking copy of a branch that is not the upstream's ----
