@@ -674,6 +674,8 @@ test("the force confirmation names and sends the source the push target gives, a
   await settle();
   expect(screen.queryByRole("alertdialog")).toBeNull();
   // Nor when it names another commit of the same branch.
+  clearNotices();
+  await rejectPush();
   commands.pushTarget.mockResolvedValueOnce({ source: "main", source_oid: "f".repeat(40), remote: "origin", branch: "main", tracking: "origin/main", tracking_oid: TRACKING, sets_upstream: false });
   fireEvent.click(within(rejection()).getByRole("button", { name: "Force push…" }));
   await settle();
@@ -768,6 +770,52 @@ test("after a rejection the references change: the notice stays and its confirma
   fireEvent.click(within(notice).getByRole("button", { name: "Force push…" }));
   await settle();
   expect(screen.getByRole("alertdialog").textContent).toContain(`still at ${"e".repeat(7)}`);
+});
+
+const MOVED = "The remote branch moved. Push again to see what a forced push does now.";
+const said = (text: string) => screen.queryAllByRole("status").concat(screen.queryAllByRole("alert")).some((n) => n.textContent?.includes(text));
+
+test("a force offer that no longer holds says so in words, in each of its three ways (B150)", async () => {
+  render(<Repo />);
+  await settle();
+  // (b) The confirmation is withdrawn because the remote-tracking branch moved (a background fetch).
+  commands.refsList.mockResolvedValue(REFS);
+  await openForceConfirmation();
+  expect(said(MOVED)).toBe(false);
+  await refsChange({ ...REFS, remotes: [{ name: "origin/main", oid: "c".repeat(40) }] });
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(said(MOVED)).toBe(true);
+  expect(screen.queryByRole("button", { name: "Force push…" })).toBeNull();
+  clearNotices();
+
+  // (a) The two reads disagree at the press: nothing opens, and the person is told.
+  commands.refsList.mockResolvedValue(REFS);
+  await rejectPush();
+  commands.pushTarget.mockResolvedValueOnce({ source: "other", source_oid: LOCAL, remote: "origin", branch: "main", tracking: "origin/main", tracking_oid: TRACKING, sets_upstream: false });
+  fireEvent.click(within(rejection()).getByRole("button", { name: "Force push…" }));
+  await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(said(MOVED)).toBe(true);
+  expect(screen.queryByRole("button", { name: "Force push…" })).toBeNull();
+  clearNotices();
+
+  // (c) The push would now go elsewhere: the stale offer is dismissed, and the person is told.
+  commands.refsList.mockResolvedValue(REFS);
+  const notice = await rejectPush();
+  commands.refsList.mockResolvedValue(upstreamOn("origin", "trunk"));
+  commands.pushTarget.mockResolvedValueOnce({ source: "main", source_oid: LOCAL, remote: "origin", branch: "trunk", tracking: "origin/trunk", tracking_oid: TRACKING, sets_upstream: false });
+  fireEvent.click(within(notice).getByRole("button", { name: "Force push…" }));
+  await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(said(MOVED)).toBe(true);
+  // Cancelled by the person: no words.
+  clearNotices();
+  commands.refsList.mockResolvedValue(REFS);
+  const dialog = await openForceConfirmation();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await settle();
+  expect(said(MOVED)).toBe(false);
+  expect(commands.pushBranch.mock.calls.every((c) => c[3] === null)).toBe(true);
 });
 
 test("toolbar buttons are disabled while an operation runs on that repository", async () => {

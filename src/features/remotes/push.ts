@@ -10,11 +10,17 @@ import { commands, type CoreError, type PushTo, type Refs_Serialize, type RepoId
 import { toCoreError } from "../../ipc/errors";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { confirm } from "../confirm/confirm";
-import { hasNoticeWith, notifyError, withdrawNotice, type NoticeAction } from "../oplog/Notice";
+import { hasNoticeWith, notifyError, notifyInfo, withdrawNotice, type NoticeAction } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { headName, headOid, short, type Workbench } from "../refs/actions";
 import { pushRepo } from "./ops";
 import { tracked } from "./upstream";
+
+/** Said when a force offer no longer holds: the push would now go elsewhere, or what it replaces moved. */
+export const REMOTE_MOVED = "The remote branch moved. Push again to see what a forced push does now.";
+
+/** Why a watch of the references ended: they no longer satisfy what it watched. */
+const MOVED = "moved";
 
 /**
  * What the core decides where a push of `branch` (null: the head branch) goes from, as a
@@ -96,7 +102,7 @@ function watchRefs(repoId: RepoId, still: (r: Refs_Serialize) => boolean): { sig
       if (!scopes.includes("Refs")) return;
       const n = ++asked;
       commands.refsList(repoId).then(
-        (now) => n === asked && !still(now) && ctrl.abort(),
+        (now) => n === asked && !still(now) && ctrl.abort(MOVED),
         (e) => {
           ctrl.abort();
           notifyError(toCoreError(e));
@@ -134,6 +140,7 @@ function offerForce(
       const inputs = destinationInputs(refs, pushed);
       if (refusedAt !== null && inputs !== refusedAt) {
         dismiss();
+        notifyInfo(REMOTE_MOVED);
         return;
       }
       const lease = target.tracking_oid ?? null;
@@ -164,9 +171,13 @@ function offerForce(
         tip(now) === local &&
         (now.remotes.find((r) => r.name === target.tracking)?.oid ?? null) === lease &&
         destinationInputs(now, pushed) === inputs;
-      // The two reads disagree (HEAD or the branch moved between them): nothing is asked;
-      // the notice stays until a read shows where the push would go now.
-      if (!still(refs)) return;
+      // The two reads disagree (HEAD or the branch moved between them): nothing is asked,
+      // and the offer, which no longer holds, goes with words.
+      if (!still(refs)) {
+        dismiss();
+        notifyInfo(REMOTE_MOVED);
+        return;
+      }
       const watch = watchRefs(repoId, still);
       return confirm({
         title: `Force push ${branch} to ${remoteBranch}?`,
@@ -187,6 +198,13 @@ function offerForce(
         signal: watch.signal,
       }).then((yes) => {
         watch.stop();
+        // Withdrawn because what it named moved: the offer goes with words. Withdrawn because
+        // the repository went, or a read failed (told already): nothing more.
+        if (watch.signal.aborted && watch.signal.reason === MOVED) {
+          dismiss();
+          notifyInfo(REMOTE_MOVED);
+          return;
+        }
         if (!yes || watch.signal.aborted) return;
         dismiss();
         return pushRepo(repoId, name, pushed, to, { lease, remote: target.remote, branch: target.branch, source: target.source, source_oid: target.source_oid }).then(
