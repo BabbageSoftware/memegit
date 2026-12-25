@@ -1829,26 +1829,31 @@ class GraphView {
   }
 
   /**
-   * Hands `label`'s branch on `row` to the owner to switch to; true for a remote branch and
-   * a local one that is not the current branch (on which a switch does nothing).
+   * Hands `label`'s branch on `row` to the owner to switch to; true when the owner will run
+   * something for it (the card hides then): not with no `onSwitch`, nor for the current
+   * branch, a remote branch whose local branch is the current one, or a worktree that is this
+   * tab's own or whose folder is gone, on which a switch does nothing.
    */
   private switchTo(row: GraphRow, label: RefLabel): boolean {
     const { name, kind } = label;
     const oid = row.oid;
+    const onSwitch = this.hooks.current.onSwitch;
+    if (!onSwitch) return false;
     // Another worktree's pill opens its tab.
     if (kind === "Worktree") {
       const target = this.refTarget(row, label);
-      if (target) this.hooks.current.onSwitch?.(target);
-      return target !== null;
+      if (target) onSwitch(target);
+      return target !== null && target.kind === "Worktree" && !target.isCurrent && !target.missing;
     }
     if (kind === "Local") {
       const isHead = name === this.headBranch();
-      this.hooks.current.onSwitch?.({ kind, name, oid, isHead });
+      onSwitch({ kind, name, oid, isHead });
       return !isHead;
     }
     if (kind !== "Remote") return false;
-    this.hooks.current.onSwitch?.({ kind, name, oid });
-    return true;
+    onSwitch({ kind, name, oid });
+    // The local branch a remote branch switches to is the part after the remote's name.
+    return name.slice(name.indexOf("/") + 1) !== this.headBranch();
   }
 
   /** A wheel turned over the card scrolls the graph by as much (lines are rows). */

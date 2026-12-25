@@ -2884,6 +2884,27 @@ describe("hovering the branch column", () => {
     expect(card()).not.toBeNull();
   });
 
+  test("a double-click on the card's pill of the current branch's remote branch, or with nothing to switch with, keeps the card", async () => {
+    for (const wired of [true, false]) {
+      core.rowAt = (i) => (i === 3 ? { ...row(i), refs: many } : row(i));
+      const { unmount } = render(
+        <GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} onSwitch={wired ? onSwitch : undefined} refs={() => refsOf(wired ? LONG : "main")} refsWidth={160} />,
+      );
+      await frame();
+      await frame();
+      await frame();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      move(40, at(3));
+      await wait(120);
+      // On `LONG`, its remote branch switches to nothing; with no `onSwitch`, no pill switches.
+      const pill = pills().find((p) => p.dataset.name === (wired ? `origin/${LONG}` : LONG))!;
+      fireEvent.doubleClick(pill);
+      expect(card(), String(wired)).not.toBeNull();
+      vi.useRealTimers();
+      unmount();
+    }
+  });
+
   test("the card does not show while the graph is inert or a menu is open, asked when it would show", async () => {
     await show();
     move(40, at(3));
