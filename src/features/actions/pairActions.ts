@@ -89,6 +89,13 @@ export function dropEntries(bench: Workbench, source: DragSource, busy: string |
   ];
 }
 
+/**
+ * Whether a failed write's message says its operation stays in progress: the core's own
+ * words for that (`still_in_progress` in `write/history_ops.rs`, `STOPPED` and the run's
+ * failure in `write/rebase_interactive.rs`), never Git's.
+ */
+const stillInProgress = (message: string) => message.endsWith("still in progress: continue or abort it.");
+
 /** The entries for `source` onto local branch `b`, which is not the current one. */
 function switchFirst(bench: Workbench, source: DragSource, busy: string | null, b: string): Action[] {
   if (!(bench.refs()?.locals.some((l) => l.name === b) ?? false)) return [];
@@ -104,7 +111,11 @@ function switchFirst(bench: Workbench, source: DragSource, busy: string | null, 
       switchTo(bench, b).then((r) => {
         if (!r?.ok) return undefined;
         return second().then((s) => {
-          if (!s?.ok) notifyInfo(`You are on ${b} now: the switch ran, “${secondLabel}” did not. Undo (⌘Z) switches back.`);
+          if (s?.ok) return;
+          // Undo is held while an operation is in progress: it cannot switch back until then.
+          if (s && stillInProgress(s.error.message)) {
+            notifyInfo(`You are on ${b} now: the switch ran, “${secondLabel}” stopped and is still in progress. Continue or abort it, then Undo (⌘Z) switches back.`);
+          } else notifyInfo(`You are on ${b} now: the switch ran, “${secondLabel}” did not. Undo (⌘Z) switches back.`);
         });
       }),
   });

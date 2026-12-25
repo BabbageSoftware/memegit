@@ -268,6 +268,24 @@ describe("pairEntries with a target", () => {
     }
   });
 
+  test("after the switch, a second step that fails but stays in progress does not offer Undo: undo waits for it", async () => {
+    const stopped = { kind: "GitFailed", message: "Git could not apply a commit. The rebase is still in progress: continue or abort it.", detail: null };
+    const hook = { kind: "GitFailed", message: "The hook refused. The cherry-pick is still in progress: continue or abort it.", detail: null };
+    for (const [source, i, command, error, label] of [
+      [feature, 1, commands.rebase, stopped, "Rebasing onto feature"],
+      [commitOf(), 0, commands.cherryPick, hook, "Cherry-picking ddddddd"],
+    ] as const) {
+      notice.notifyInfo.mockClear();
+      command.mockRejectedValueOnce(error);
+      pairEntries(bench, source, null, { name: "release" })[i].run();
+      await settle();
+      await settle();
+      expect(notice.notifyInfo.mock.calls, label).toEqual([
+        [`You are on release now: the switch ran, “${label}” stopped and is still in progress. Continue or abort it, then Undo (⌘Z) switches back.`],
+      ]);
+    }
+  });
+
   test("after the switch, a second step that succeeds or stops in a conflict adds no notice", async () => {
     commands.merge.mockResolvedValueOnce("Conflicts");
     pairEntries(bench, feature, null, { name: "release" })[0].run();
