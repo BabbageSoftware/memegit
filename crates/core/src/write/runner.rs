@@ -2295,11 +2295,8 @@ mod tests {
         assert_eq!(env["GIT_CONFIG_COUNT"], "3");
 
         let dir = tempfile::tempdir().unwrap();
-        let mut vars: HashMap<String, String> = std::env::vars().collect();
-        vars.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        vars.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
-        vars.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
-        vars.remove("GIT_CONFIG_COUNT");
+        // Built from nothing: no GIT_CONFIG_COUNT of this process's.
+        let vars = crate::test_env::git_env(dir.path());
         let oplog = Arc::new(OpLog::new(|_| {}));
         let runner = GitRunner::new(
             platform::locate_git().unwrap(),

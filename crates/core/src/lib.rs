@@ -10,6 +10,8 @@ pub mod read;
 pub mod repo;
 pub mod steps;
 pub mod terminal;
+#[cfg(test)]
+mod test_env;
 pub mod watch;
 pub mod write;
 

@@ -63,12 +63,15 @@ impl Repo {
     }
 
     /// Tests and benches: [`Repo::open`] reading no configuration but the repository's own
-    /// (no system, global or XDG file, no environment), so the developer's configuration
-    /// cannot change what a test or bench reads in-process.
+    /// and the files it includes (`include.path`, `includeIf`, as the app follows them),
+    /// with no system, global or XDG file and no environment, so the developer's
+    /// configuration cannot change what a test or bench reads in-process.
     #[cfg(any(test, feature = "test-support"))]
     pub fn open_isolated(path: &Path) -> Result<Repo> {
+        let mut permissions = gix::open::Permissions::isolated();
+        permissions.config.includes = true;
         let found = gix::ThreadSafeRepository::discover_opts(path, Default::default(), |_, _| {
-            gix::open::Options::isolated()
+            gix::open::Options::isolated().permissions(permissions)
         });
         Repo::opened(path, found)
     }

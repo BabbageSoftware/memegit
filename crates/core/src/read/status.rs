@@ -184,6 +184,19 @@ pub fn status_with_git(repo: &Repo, git: &GitLocation) -> Result<Status> {
     run_git_status(repo, git, None)
 }
 
+/// Tests: [`status_with_git`] with the child's environment replaced by `env`, as the
+/// runner's route ([`status`]) runs it: so a test's Git sees only the environment the test
+/// built, never the developer's. Not in a build of the app.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn status_with_git_env(
+    repo: &Repo,
+    git: &GitLocation,
+    env: &HashMap<String, String>,
+) -> Result<Status> {
+    run_git_status(repo, git, Some(env))
+}
+
 /// [`status_with_git`], with the child's environment replaced by `env` when given.
 fn run_git_status(
     repo: &Repo,
@@ -828,20 +841,17 @@ u UU N... 100644 100644 100644 100644 aa bb cc both\0\
     #[test]
     fn a_status_read_opens_one_handle() {
         let dir = tempfile::tempdir().unwrap();
-        let ok = Command::new("git")
+        let ok = crate::test_env::git(dir.path())
             .args(["init", "-q"])
-            .current_dir(dir.path())
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .status()
             .unwrap()
             .success();
         assert!(ok);
         std::fs::write(dir.path().join("a.txt"), "a\n").unwrap();
-        let repo = Repo::open(dir.path()).unwrap();
+        let repo = Repo::open_isolated(dir.path()).unwrap();
         let git = GitStatus {
             git: crate::platform::locate_git().unwrap(),
-            env: EnvSource::fixed(HashMap::new()),
+            env: EnvSource::fixed(crate::test_env::git_env(dir.path())),
         };
         let opened = || crate::repo::HANDLES_OPENED.with(|n| n.get());
         let before = opened();

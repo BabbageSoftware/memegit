@@ -657,17 +657,7 @@ mod tests {
 
     /// `git args` in `dir` with no user or system config; returns trimmed stdout.
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            // No file of the developer's: `~/.config/git/ignore` and `attributes` too.
-            .env("HOME", dir)
-            .env("XDG_CONFIG_HOME", dir.join(".no-config"))
-            .env("GIT_ALLOW_PROTOCOL", "file")
-            .output()
-            .unwrap();
+        let out = crate::test_env::git(dir).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}");
         String::from_utf8_lossy(&out.stdout).trim_end().to_string()
     }
@@ -680,12 +670,10 @@ mod tests {
         std::fs::write(dir.join("f.txt"), "before\n").unwrap();
         std::fs::write(dir.join("new.txt"), "new\n").unwrap();
         git(&dir, &["add", "f.txt"]);
-        let repo = Repo::open(&dir).unwrap();
+        let repo = Repo::open_isolated(&dir).unwrap();
         let before = index_entry(&repo, "f.txt").unwrap();
         let oplog = Arc::new(OpLog::new(|_| {}));
-        let env = std::env::vars()
-            .chain([("GIT_ALLOW_PROTOCOL".to_string(), "file".to_string())])
-            .collect();
+        let env = crate::test_env::git_env(&dir);
         let git_at = platform::locate_git().unwrap();
         let runner = GitRunner::new(git_at, EnvSource::fixed(env), oplog.clone(), None, None);
         let writer = RepoWriter::new(repo.clone(), Arc::new(runner), 1);
@@ -733,11 +721,9 @@ mod tests {
         git(&dir, &["init", "-q"]);
         std::fs::write(dir.join("f.txt"), "wrong\n").unwrap();
         git(&dir, &["add", "f.txt"]);
-        let repo = Repo::open(&dir).unwrap();
+        let repo = Repo::open_isolated(&dir).unwrap();
         let oplog = Arc::new(OpLog::new(|_| {}));
-        let env = std::env::vars()
-            .chain([("GIT_ALLOW_PROTOCOL".to_string(), "file".to_string())])
-            .collect();
+        let env = crate::test_env::git_env(&dir);
         let git_at = platform::locate_git().unwrap();
         let runner = GitRunner::new(git_at, EnvSource::fixed(env), oplog, None, None);
         let writer = RepoWriter::new(repo.clone(), Arc::new(runner), 1);
@@ -768,10 +754,8 @@ mod tests {
         for (name, content) in files {
             std::fs::write(dir.join(name), content).unwrap();
         }
-        let repo = Repo::open(dir).unwrap();
-        let env = std::env::vars()
-            .chain([("GIT_ALLOW_PROTOCOL".to_string(), "file".to_string())])
-            .collect();
+        let repo = Repo::open_isolated(dir).unwrap();
+        let env = crate::test_env::git_env(dir);
         let runner = GitRunner::new(
             platform::locate_git().unwrap(),
             EnvSource::fixed(env),

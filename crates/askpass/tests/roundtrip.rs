@@ -4,7 +4,6 @@
 #[path = "../../core/tests/common/mod.rs"]
 mod common;
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
@@ -54,8 +53,7 @@ fn setup() -> Setup {
         let _ = tx.send(e);
     })
     .unwrap();
-    let mut env: HashMap<String, String> = std::env::vars().collect();
-    env.extend(repo.isolation_env());
+    let env = repo.clean_env();
     let oplog = Arc::new(OpLog::new(|_| {}));
     let runner = GitRunner::new(
         locate_git().unwrap(),

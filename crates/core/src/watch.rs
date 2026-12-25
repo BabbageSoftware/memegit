@@ -576,12 +576,8 @@ mod tests {
     fn a_burst_matches_one_worktree_path_against_the_ignore_rules() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().canonicalize().unwrap();
-        let ok = std::process::Command::new("git")
+        let ok = crate::test_env::git(&dir)
             .args(["init", "-q"])
-            .current_dir(&dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("HOME", &dir)
             .status()
             .unwrap()
             .success();

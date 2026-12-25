@@ -2607,15 +2607,8 @@ mod tests {
 
     /// `git args` in `dir` with no user or system config; returns trimmed stdout.
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
+        let out = crate::test_env::git(dir)
             .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            // No file of the developer's: `~/.config/git/ignore` and `attributes` too.
-            .env("HOME", dir)
-            .env("XDG_CONFIG_HOME", dir.join(".no-config"))
-            .env("GIT_ALLOW_PROTOCOL", "file")
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "Test")
@@ -2637,15 +2630,7 @@ mod tests {
         let dir = root.path().canonicalize().unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);
         git(&dir, &["config", "commit.gpgsign", "false"]);
-        let mut env: HashMap<String, String> = std::env::vars().collect();
-        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
-        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
-        env.insert("HOME".into(), dir.display().to_string());
-        env.insert(
-            "XDG_CONFIG_HOME".into(),
-            dir.join(".no-config").display().to_string(),
-        );
+        let env = crate::test_env::git_env(&dir);
         let runner = GitRunner::new(
             platform::locate_git().unwrap(),
             EnvSource::fixed(env),
@@ -2653,7 +2638,7 @@ mod tests {
             None,
             None,
         );
-        let writer = RepoWriter::new(Repo::open(&dir).unwrap(), Arc::new(runner), 1);
+        let writer = RepoWriter::new(Repo::open_isolated(&dir).unwrap(), Arc::new(runner), 1);
         (dir, writer)
     }
 

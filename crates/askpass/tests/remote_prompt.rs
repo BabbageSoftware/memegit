@@ -7,7 +7,6 @@
 #[path = "../../core/tests/common/mod.rs"]
 mod common;
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -48,10 +47,8 @@ fn setup() -> Setup {
         let _ = tx.send(e);
     })
     .unwrap();
-    let mut env: HashMap<String, String> = std::env::vars().collect();
-    env.extend(config.isolation_env());
     // Every run here talks to the local HTTP listener below.
-    env.extend([common::pair(common::ALLOW_LOCAL_HTTP)]);
+    let env = config.clean_env_with(&[common::ALLOW_LOCAL_HTTP]);
     let oplog = Arc::new(OpLog::new(|_| {}));
     let runner = Arc::new(GitRunner::new(
         locate_git().unwrap(),
