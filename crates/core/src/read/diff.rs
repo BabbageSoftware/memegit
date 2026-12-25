@@ -134,7 +134,7 @@ pub fn commit_file(repo: &Repo, oid: &str, path: &str) -> Result<FileDiff> {
     };
     let mut old_path = None;
     if let (Some(parent), Some(_), None) = (&parent_tree, new, old)
-        && let Some((source, entry)) = rename_source(&gix, id, parent, &tree, path)?
+        && let Some((source, entry)) = rename_source(&gix, parent, &tree, path)?
     {
         old_path = Some(source);
         old = Some(entry);
@@ -369,18 +369,16 @@ fn head_entry(gix: &gix::Repository, path: &str) -> Result<Option<Entry>> {
     tree_entry(&tree, path)
 }
 
-/// The path and entry `path` was renamed from between `parent` and `tree` (commit `id`
-/// and its first parent), if any, found as the commit's file list finds it
-/// (`read::renames`), so the two always agree: the renames the file list just found for
-/// the commit are used when they are remembered.
+/// The path and entry `path` was renamed from between `parent` and `tree`, if any, found
+/// as the commit's file list finds it (`read::renames`), so the two always agree: the
+/// renames the file list just found between these two trees are used when they are kept.
 fn rename_source(
     gix: &gix::Repository,
-    id: ObjectId,
     parent: &gix::Tree<'_>,
     tree: &gix::Tree<'_>,
     path: &str,
 ) -> Result<Option<(String, Entry)>> {
-    let found = match renames::remembered(gix, id, true) {
+    let found = match renames::remembered(gix, tree.id, Some(parent.id)) {
         Some(found) => found,
         None => {
             let options = gix::diff::Options::default().with_rewrites(None);
@@ -388,7 +386,7 @@ fn rename_source(
                 .diff_tree_to_tree(Some(parent), tree, options)
                 .map_err(|e| read_error("Could not look for renamed files.", e))?;
             let found = std::sync::Arc::new(renames::find(gix, &changes)?);
-            renames::remember(gix, id, true, found.clone());
+            renames::remember(gix, tree.id, Some(parent.id), found.clone());
             found
         }
     };
@@ -941,7 +939,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (dir, parent, child) = two_commits(&root);
         lose_object(&dir, &parent);
-        let repo = Repo::open(&dir).unwrap();
+        let repo = Repo::open_isolated(&dir).unwrap();
         let sentence = format!(
             "The parent of commit {child} is missing from the repository: it may be damaged."
         );
@@ -959,7 +957,7 @@ mod tests {
         let (dir, parent, child) = two_commits(&root);
         lose_object(&dir, &parent);
         std::fs::write(dir.join(".git/shallow"), format!("{child}\n")).unwrap();
-        let repo = Repo::open(&dir).unwrap();
+        let repo = Repo::open_isolated(&dir).unwrap();
         let listed = crate::read::commits::details(&repo, &child).unwrap();
         let paths: Vec<(&str, ChangeKind)> = listed
             .files
@@ -977,7 +975,7 @@ mod tests {
 
         let root2 = tempfile::tempdir().unwrap();
         let (dir, parent, _) = two_commits(&root2);
-        let repo = Repo::open(&dir).unwrap();
+        let repo = Repo::open_isolated(&dir).unwrap();
         let listed = crate::read::commits::details(&repo, &parent).unwrap();
         assert_eq!(listed.files.len(), 1);
         assert_eq!(listed.files[0].kind, ChangeKind::Added);
@@ -1017,7 +1015,7 @@ mod tests {
         let _alone = commits_alone();
         let root = tempfile::tempdir().unwrap();
         let (dir, _, child) = renaming_commit(&root);
-        let repo = Repo::open(&dir).unwrap();
+        let repo = Repo::open_isolated(&dir).unwrap();
         let start = finds();
         let listed = crate::read::commits::details(&repo, &child).unwrap();
         assert!(
@@ -1048,7 +1046,7 @@ mod tests {
         let bytes = std::fs::read(&object).unwrap();
         lose_object(&dir, &parent);
         std::fs::write(dir.join(".git/shallow"), format!("{child}\n")).unwrap();
-        let repo = Repo::open(&dir).unwrap();
+        let repo = Repo::open_isolated(&dir).unwrap();
         let listed = crate::read::commits::details(&repo, &child).unwrap();
         assert!(listed.files.iter().all(|f| f.kind == ChangeKind::Added));
 
@@ -1057,5 +1055,86 @@ mod tests {
         let moved = commit_file(&repo, &child, "moved.txt").unwrap();
         assert_eq!(moved.kind, ChangeKind::Renamed);
         assert_eq!(moved.old_path.as_deref(), Some("a.txt"));
+    }
+
+    /// CORE-4: the renames are kept for the trees they were found between, so a parent
+    /// replaced (`git replace`) after the file list was read gets its own answer.
+    #[test]
+    fn a_replaced_parent_is_searched_again() {
+        let _alone = commits_alone();
+        let root = tempfile::tempdir().unwrap();
+        let (dir, parent, child) = renaming_commit(&root);
+        let repo = Repo::open_isolated(&dir).unwrap();
+        let listed = crate::read::commits::details(&repo, &child).unwrap();
+        assert!(
+            listed
+                .files
+                .iter()
+                .any(|f| f.old_path.as_deref() == Some("a.txt"))
+        );
+
+        // A stand-in parent that holds the same content as `b.txt`.
+        let blob = git(&dir, &["rev-parse", &format!("{parent}:a.txt")]);
+        let tree = std::process::Command::new("git")
+            .args(["mktree"])
+            .current_dir(&dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("HOME", &dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                use std::io::Write;
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(format!("100644 blob {blob}\tb.txt\n").as_bytes())?;
+                child.wait_with_output()
+            })
+            .unwrap();
+        let tree = String::from_utf8(tree.stdout).unwrap().trim().to_string();
+        let stand_in = git(&dir, &["commit-tree", &tree, "-m", "stand-in"]);
+        git(&dir, &["replace", &parent, &stand_in]);
+
+        let moved = commit_file(&repo, &child, "moved.txt").unwrap();
+        assert_eq!(moved.kind, ChangeKind::Renamed);
+        assert_eq!(moved.old_path.as_deref(), Some("b.txt"));
+    }
+
+    /// CORE-4: a commit whose renames are larger than the cache keeps is answered right,
+    /// and not kept.
+    #[test]
+    fn renames_above_the_bound_are_answered_but_not_kept() {
+        let _alone = commits_alone();
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        let (from, to) = ("a".repeat(200), "b".repeat(200));
+        std::fs::create_dir(dir.join(&from)).unwrap();
+        for i in 0..600 {
+            std::fs::write(
+                dir.join(&from).join(format!("f{i}.txt")),
+                format!("file {i}\n"),
+            )
+            .unwrap();
+        }
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "root"]);
+        git(&dir, &["mv", &from, &to]);
+        git(&dir, &["commit", "-q", "-m", "move"]);
+        let child = git(&dir, &["rev-parse", "HEAD"]);
+        let repo = Repo::open_isolated(&dir).unwrap();
+
+        let start = finds();
+        let listed = crate::read::commits::details(&repo, &child).unwrap();
+        assert_eq!(listed.files.len(), 600);
+        assert!(listed.files.iter().all(|f| f.kind == ChangeKind::Renamed));
+        let path = format!("{to}/f7.txt");
+        let moved = commit_file(&repo, &child, &path).unwrap();
+        assert_eq!(moved.old_path, Some(format!("{from}/f7.txt")));
+        // Not kept: the click searched again.
+        assert_eq!(finds() - start, 2);
     }
 }

@@ -48,37 +48,46 @@ struct Candidate<'a> {
     mode: EntryMode,
 }
 
-/// The renames last found for one commit, with what they depend on: the repository's
-/// common directory, the commit's id, and whether its first parent's tree was found. A
-/// commit's trees never change under its id; the last part tells a shallow boundary read
-/// as a root from the same commit once its parent has arrived.
-type Remembered = (PathBuf, ObjectId, bool, Arc<Vec<Rename>>);
+/// The renames last found between two trees, with what they are computed from: the
+/// repository (its common directory), the commit's tree and its first parent's tree
+/// (`None`: diffed as a root, as a shallow boundary is). Keyed by the trees, not the commit:
+/// a parent replaced (`git replace`) or arriving later changes the key.
+type Remembered = (PathBuf, ObjectId, Option<ObjectId>, Arc<Vec<Rename>>);
 
 /// One commit's renames, kept so a click on one of its added files does not search again
-/// what the commit's file list just found (a few KB).
+/// what the commit's file list just found. At most [`MAX_KEPT_RENAME_BYTES`].
 static LAST: Mutex<Option<Remembered>> = Mutex::new(None);
 
-/// Keeps `found`, the renames of commit `id` diffed against its first parent's tree
-/// (`parent_found`) or as a root, in place of what was kept before.
+/// Renames whose paths and entries take more than this many bytes are not kept: they are
+/// found again on each read.
+pub(crate) const MAX_KEPT_RENAME_BYTES: usize = 256 * 1024;
+
+/// Keeps `found`, the renames between `parent` (`None`: none) and `tree`, in place of what
+/// was kept before; when `found` is larger than [`MAX_KEPT_RENAME_BYTES`], keeps nothing.
 pub(crate) fn remember(
     gix: &gix::Repository,
-    id: ObjectId,
-    parent_found: bool,
+    tree: ObjectId,
+    parent: Option<ObjectId>,
     found: Arc<Vec<Rename>>,
 ) {
-    let entry = (gix.common_dir().to_path_buf(), id, parent_found, found);
-    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(entry);
+    let bytes: usize = found
+        .iter()
+        .map(|r| std::mem::size_of::<Rename>() + r.from.len() + r.to.len())
+        .sum();
+    let entry = (bytes <= MAX_KEPT_RENAME_BYTES)
+        .then(|| (gix.common_dir().to_path_buf(), tree, parent, found));
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = entry;
 }
 
-/// The renames kept for commit `id` of this repository, diffed as `parent_found` says.
+/// The renames kept for `parent` → `tree` in this repository.
 pub(crate) fn remembered(
     gix: &gix::Repository,
-    id: ObjectId,
-    parent_found: bool,
+    tree: ObjectId,
+    parent: Option<ObjectId>,
 ) -> Option<Arc<Vec<Rename>>> {
     let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let (dir, kept, found, renames) = last.as_ref()?;
-    (*kept == id && *found == parent_found && dir.as_path() == gix.common_dir())
+    let (dir, kept_tree, kept_parent, renames) = last.as_ref()?;
+    (*kept_tree == tree && *kept_parent == parent && dir.as_path() == gix.common_dir())
         .then(|| renames.clone())
 }
 
