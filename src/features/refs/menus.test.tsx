@@ -332,7 +332,7 @@ test("the pointer gives an enabled item the focus, and never a disabled one", as
 
 test("a double-click on a branch runs its menu's switch: a local branch, and a remote one by its own name", async () => {
   commands.branchSwitch.mockResolvedValue("Done");
-  switchOnDoubleClick(bench, { kind: "Local", name: "feat", oid: oid("b"), isHead: false });
+  expect(switchOnDoubleClick(bench, { kind: "Local", name: "feat", oid: oid("b"), isHead: false })).toBe(true);
   await settle();
   expect(commands.branchSwitch).toHaveBeenLastCalledWith(1, "feat", expect.any(String));
   switchOnDoubleClick(bench, { kind: "Remote", name: "origin/feat", oid: oid("b") });
@@ -343,15 +343,31 @@ test("a double-click on a branch runs its menu's switch: a local branch, and a r
 
 test("a double-click on the current branch's remote branch does nothing; its menu still offers the switch", async () => {
   const origin: RefTarget = { kind: "Remote", name: "origin/main", oid: oid("a") };
-  switchOnDoubleClick(bench, origin);
+  expect(switchOnDoubleClick(bench, origin)).toBe(false);
   await settle();
   expect(commands.branchSwitch).not.toHaveBeenCalled();
   expect(refMenuEntries(bench, origin, null).some((e) => e !== "separator" && e.id === "ref.switch")).toBe(true);
 });
 
+test("a double-click on a branch checked out in a worktree whose folder is gone runs nothing, and says so", async () => {
+  const before = current;
+  current = {
+    ...refs,
+    locals: refs.locals.map((b) => (b.name === "feat" ? { ...b, worktree: "/r/app-feat" } : b)),
+    worktrees: [{ path: "/r/app-feat", name: "app-feat", branch: "feat", head: oid("b"), is_main: false, is_current: false, locked: false, missing: true }],
+  };
+  try {
+    expect(switchOnDoubleClick(bench, { kind: "Local", name: "feat", oid: oid("b"), isHead: false })).toBe(false);
+    await settle();
+    expect(commands.branchSwitch).not.toHaveBeenCalled();
+  } finally {
+    current = before;
+  }
+});
+
 test("a double-click on the current branch, a tag or a stash does nothing", async () => {
-  switchOnDoubleClick(bench, { kind: "Local", name: "main", oid: oid("a"), isHead: true });
-  switchOnDoubleClick(bench, { kind: "Tag", name: "v1", oid: oid("a") });
+  expect(switchOnDoubleClick(bench, { kind: "Local", name: "main", oid: oid("a"), isHead: true })).toBe(false);
+  expect(switchOnDoubleClick(bench, { kind: "Tag", name: "v1", oid: oid("a") })).toBe(false);
   switchOnDoubleClick(bench, { kind: "Stash", index: 0, oid: oid("c"), message: "WIP on main: tidy" });
   await settle();
   for (const c of Object.values(commands)) if (c !== commands.status) expect(c).not.toHaveBeenCalled();

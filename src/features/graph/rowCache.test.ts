@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import type { GraphPage, GraphRow } from "../../ipc/bindings";
-import { createRowCache, MAX_IN_FLIGHT, MAX_PAGES, PAGE_SIZE, RETRY_MS } from "./rowCache";
+import { createRowCache, MAX_IN_FLIGHT, MAX_PAGES, PAGE_SIZE, REQUEST_TIMEOUT_MS, RETRY_MS } from "./rowCache";
 
 function row(index: number, tag = "a"): GraphRow {
   return {
@@ -104,25 +104,92 @@ test("invalidate drops pages and refetches the visible range", async () => {
   expect(cache.get(3)?.oid).toBe("a3");
 });
 
-test("a reply from an older generation is dropped", async () => {
+test("a reply from an older generation is dropped; its page is asked for again at once, and after a second such reply only after the backoff", async () => {
+  vi.useFakeTimers();
+  try {
+    const current = { generation: 4, tag: "old" };
+    const { fetch, pending } = manualFetch(100_000, current);
+    const onRows = vi.fn();
+    const cache = createRowCache(1, fetch, { onRows });
+    cache.setKnown(100_000);
+    cache.setGeneration(5);
+    cache.ensure(0, 30);
+    const page0 = () => ranges(fetch).filter(([s]) => s === 0).length;
+    expect(page0()).toBe(1);
+    // The core answers from generation 4 (its progress came before the new graph was installed).
+    pending.splice(0).forEach((p) => p.resolve());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cache.get(3)).toBeUndefined();
+    expect(cache.view(0, 30).row(3)).toBeUndefined();
+    // Asked again at once, with no `ensure`.
+    expect(page0()).toBe(2);
+    // The second answer is old too: now the page waits out the backoff.
+    pending.splice(0).forEach((p) => p.resolve());
+    await vi.advanceTimersByTimeAsync(RETRY_MS - 1);
+    expect(page0()).toBe(2);
+    current.generation = 5;
+    current.tag = "new";
+    await vi.advanceTimersByTimeAsync(1);
+    expect(page0()).toBe(3);
+    pending.splice(0).forEach((p) => p.resolve());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cache.get(3)?.oid).toBe("new3");
+    expect(onRows).toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a dropped reply from an older generation gives its slot to another page wanted", async () => {
   const current = { generation: 4, tag: "old" };
-  const { fetch, pending, flush } = manualFetch(100_000, current);
+  const { fetch, pending } = manualFetch(100_000, current);
   const cache = createRowCache(1, fetch);
   cache.setKnown(100_000);
   cache.setGeneration(5);
-  cache.ensure(0, 30);
-  // The core answers from generation 4 (the request crossed the replacement).
-  const held = pending.splice(0);
-  held.forEach((p) => p.resolve());
+  // Six pages wanted: four asked for, two waiting for a slot.
+  cache.ensure(PAGE_SIZE, 5 * PAGE_SIZE);
+  expect(fetch).toHaveBeenCalledTimes(MAX_IN_FLIGHT);
+  // Page 1 answered old: asked again at once; answered old again: it rests, and its slot goes
+  // to page 5, which was waiting.
+  pending.shift()!.resolve();
   await new Promise((r) => setTimeout(r, 0));
-  expect(cache.get(3)).toBeUndefined();
-  expect(cache.view(0, 30).row(3)).toBeUndefined();
-  // Its slot is free again and the page is still wanted: asked for once more.
-  current.generation = 5;
-  current.tag = "new";
-  cache.ensure(0, 30);
-  await flush();
-  expect(cache.get(3)?.oid).toBe("new3");
+  expect(fetch).toHaveBeenCalledTimes(MAX_IN_FLIGHT + 1);
+  expect(fetch).toHaveBeenLastCalledWith(1, PAGE_SIZE, 2 * PAGE_SIZE);
+  pending.pop()!.resolve();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(fetch).toHaveBeenCalledTimes(MAX_IN_FLIGHT + 2);
+  expect(fetch).toHaveBeenLastCalledWith(1, 5 * PAGE_SIZE, 6 * PAGE_SIZE);
+  cache.dispose();
+});
+
+test("a request with no answer for a while frees its slot: the other pages wanted are asked for, and it is asked again after the backoff", async () => {
+  vi.useFakeTimers();
+  try {
+    const answers: ((p: GraphPage) => void)[] = [];
+    const fetch = vi.fn((_id: number, start: number, end: number) =>
+      start < MAX_IN_FLIGHT * PAGE_SIZE
+        ? new Promise<GraphPage>((resolve) => answers.push(resolve))
+        : Promise.resolve(page(Array.from({ length: end - start }, (_, i) => row(start + i)))),
+    );
+    const cache = createRowCache(1, fetch);
+    cache.setKnown(100_000);
+    cache.setGeneration(0);
+    // Pages 0..5 wanted; the first four never answer.
+    cache.ensure(0, 5 * PAGE_SIZE);
+    expect(fetch).toHaveBeenCalledTimes(MAX_IN_FLIGHT);
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    expect(ranges(fetch)).toContainEqual([4 * PAGE_SIZE, 5 * PAGE_SIZE]);
+    expect(cache.get(4 * PAGE_SIZE + 1)?.oid).toBe(`a${4 * PAGE_SIZE + 1}`);
+    const before = ranges(fetch).filter(([s]) => s === 0).length;
+    await vi.advanceTimersByTimeAsync(RETRY_MS);
+    expect(ranges(fetch).filter(([s]) => s === 0).length).toBe(before + 1);
+    // A late answer to the first request is still taken.
+    answers[0](page(Array.from({ length: PAGE_SIZE }, (_, i) => row(i))));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cache.get(3)?.oid).toBe("a3");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("a new generation refetches the range in view and keeps the old rows until it is covered", async () => {
@@ -334,4 +401,22 @@ test("a new generation that knows few rows yet keeps the old rows that covered t
   const v = cache.view(0, 26, 26);
   expect(v.stale).toBe(true);
   expect(v.row(12)?.oid).toBe("old12");
+});
+
+test("a view kept after the cache moves to a newer generation still answers with the rows it was made from", async () => {
+  const current = { generation: 0, tag: "old" };
+  const { fetch, flush } = manualFetch(100_000, current);
+  const cache = createRowCache(1, fetch);
+  cache.setKnown(100_000);
+  cache.setGeneration(0);
+  cache.ensure(0, 30);
+  await flush();
+  const drawn = cache.view(0, 30);
+  expect(drawn.row(3)?.oid).toBe("old3");
+  current.generation = 1;
+  current.tag = "new";
+  cache.setGeneration(1);
+  await flush();
+  expect(cache.get(3)?.oid).toBe("new3");
+  expect(drawn.row(3)?.oid).toBe("old3");
 });

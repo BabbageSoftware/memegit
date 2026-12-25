@@ -158,3 +158,58 @@ fn throttle_flush_with_nothing_held_back_delivers_nothing() {
     throttle.flush();
     assert_eq!(*count.borrow(), 1, "delivered at once, nothing held back");
 }
+
+/// B142: an update held back is delivered once the interval has passed even when no
+/// other update follows, so a quiet stretch does not show a stale value.
+#[test]
+fn a_trailing_throttle_delivers_what_it_held_back_after_a_quiet_stretch() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    let mut throttle = Throttle::trailing(move |p: Progress| sink.lock().unwrap().push(p.percent));
+    let update = |percent| Progress {
+        phase: "Receiving objects".into(),
+        percent: Some(percent),
+    };
+    throttle.push(update(1));
+    throttle.push(update(2));
+    throttle.push(update(3));
+    assert_eq!(*seen.lock().unwrap(), [Some(1)]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while seen.lock().unwrap().len() < 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(*seen.lock().unwrap(), [Some(1), Some(3)]);
+    // Nothing is left for the end, and nothing is delivered twice.
+    throttle.flush();
+    std::thread::sleep(Throttle::<fn(Progress)>::INTERVAL * 2);
+    assert_eq!(*seen.lock().unwrap(), [Some(1), Some(3)]);
+}
+
+/// B142, review: a transfer's worth of updates (two seconds of them, many held back)
+/// starts one timer thread, and dropping the throttle ends it.
+#[test]
+fn a_trailing_throttle_starts_one_timer_for_a_whole_transfer() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    let mut throttle = Throttle::trailing(move |p: Progress| sink.lock().unwrap().push(p.percent));
+    let started = Instant::now();
+    let mut percent = 0u8;
+    while started.elapsed() < Duration::from_secs(2) {
+        throttle.push(Progress {
+            phase: "Receiving objects".into(),
+            percent: Some(percent),
+        });
+        percent = (percent + 1) % 100;
+        // Bursts and quiet stretches, so the timer delivers many times.
+        let pause = if percent.is_multiple_of(10) { 250 } else { 5 };
+        std::thread::sleep(Duration::from_millis(pause));
+    }
+    assert_eq!(throttle.timers_started(), 1);
+    assert!(seen.lock().unwrap().len() > 5);
+    let ended = Instant::now();
+    drop(throttle);
+    assert!(
+        ended.elapsed() < Duration::from_secs(1),
+        "drop waited on the timer"
+    );
+}

@@ -95,7 +95,9 @@ impl Repo {
             return Err(CoreError {
                 kind: ErrorKind::GitFailed,
                 message: format!("git init failed in {}.", path.display()),
-                detail: Some(String::from_utf8_lossy(&out.stderr).into_owned()),
+                detail: Some(crate::oplog::redact_anywhere(&String::from_utf8_lossy(
+                    &out.stderr,
+                ))),
                 log_entry: None,
             });
         }

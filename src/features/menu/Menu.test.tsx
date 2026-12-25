@@ -45,7 +45,7 @@ test("scrolling or turning the wheel outside the menu closes it; inside, it stay
     </>,
   );
   const menu = screen.getByRole("menu", { name: "Actions" });
-  await act(async () => new Promise((r) => requestAnimationFrame(() => r(null))));
+  await act(async () => new Promise<void>((r) => requestAnimationFrame(() => r())));
   fireEvent.scroll(menu);
   fireEvent.wheel(menu);
   expect(screen.getByRole("menu")).toBeTruthy();
@@ -68,7 +68,7 @@ test("the scroll its opener made just before (a row scrolled into view) does not
   // The opener set the scroll position; its event arrives after the menu is mounted.
   fireEvent.scroll(graph);
   expect(screen.getByRole("menu")).toBeTruthy();
-  await act(async () => new Promise((r) => requestAnimationFrame(() => r(null))));
+  await act(async () => new Promise<void>((r) => requestAnimationFrame(() => r())));
   fireEvent.scroll(graph);
   expect(screen.queryByRole("menu")).toBeNull();
 });
