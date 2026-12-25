@@ -8,12 +8,23 @@ vi.mock("./match", async (original) => {
   const actual = await original<typeof import("./match")>();
   return { ...actual, rankItems: vi.fn(actual.rankItems), fuzzyMatch: vi.fn(actual.fuzzyMatch) };
 });
+// The palette's action list as it is, counted.
+vi.mock("../actions/paletteActions", async (original) => {
+  const actual = await original<typeof import("../actions/paletteActions")>();
+  return { ...actual, paletteActions: vi.fn(actual.paletteActions) };
+});
+// A reference's menu entries as they are, counted.
+vi.mock("../actions/refActions", async (original) => {
+  const actual = await original<typeof import("../actions/refActions")>();
+  return { ...actual, refMenuEntries: vi.fn(actual.refMenuEntries) };
+});
 
 import type { Refs_Serialize, Status } from "../../ipc/bindings";
 import { commands, emit, resetBindings } from "../../test/bindings";
 import { passArming } from "../../test/clock";
 import { appContext, useProvideApp, useProvideWorkspace, workspaceContext, type AppContext, type WorkspaceContext } from "../actions/context";
 import { paletteActions } from "../actions/paletteActions";
+import { refMenuEntries } from "../actions/refActions";
 import { onChangesRequest } from "../changes/requests";
 import { confirm, resetConfirmsForTests } from "../confirm/confirm";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
@@ -1560,4 +1571,248 @@ test("the palette's Amend last commit… turns Amend on and never off", async ()
   key("Enter");
   await settle();
   expect(box().checked).toBe(true);
+});
+
+/** Every section as shown: its heading, then each row's label, whether it is disabled, and its right side. */
+function shownRows(): string[][] {
+  return screen.queryAllByRole("group").map((g) => [
+    document.getElementById(g.getAttribute("aria-labelledby")!)!.textContent!,
+    ...within(g)
+      .queryAllByRole("option")
+      .map((o) => `${labelOf(o)} | ${o.getAttribute("aria-disabled")} | ${o.children[1]?.textContent ?? ""}`),
+  ]);
+}
+
+/** What the palette showed for each query before its sections were kept between renders (UI-4): label | disabled | right side. */
+const ROWS_SHOWN: Record<string, string[][]> = {
+  "": [
+    [
+      "Actions",
+      "Fetch | false | git -c … fetch --all --prune --progress",
+      "Pull | false | git -c … fetch --all --prune --progress",
+      "Push | false | ",
+      "Commit… | false | ",
+      "New branch… | false | ",
+      "Stash changes… | false | ",
+      "Amend last commit… | false | ",
+      "Stage all | false | ",
+    ],
+    [
+      "Branches and tags",
+      "feat | false | ",
+      "main | false | ",
+      "origin/main | false | ",
+      "v1 | false | ",
+      "Stash 0: WIP on main: tidy | false | ",
+    ],
+    [
+      "Changed files",
+      "src/s.ts | false | staged",
+      "src/a.ts | false | unstaged",
+    ],
+    [
+      "Repositories",
+      "alpha | false | ",
+      "beta | false | ",
+      "/r/gamma | false | ",
+    ],
+  ],
+  "e": [
+    [
+      "Actions",
+      "Fetch | false | git -c … fetch --all --prune --progress",
+      "New branch… | false | ",
+      "Stash changes… | false | ",
+      "Amend last commit… | false | ",
+      "Stage all | false | ",
+      "Unstage all | false | ",
+      "Add a remote… | false | ",
+      "Set upstream… | false | ",
+    ],
+    [
+      "Branches and tags",
+      "feat | false | ",
+    ],
+    [
+      "Repositories",
+      "beta | false | ",
+    ],
+  ],
+  "merge": [
+    [
+      "Actions",
+      "Merge into main… | false | ",
+    ],
+  ],
+  "fe": [
+    [
+      "Actions",
+      "Fetch | false | git -c … fetch --all --prune --progress",
+      "Rebase interactively from here… | false | ",
+      "Git flow: set up… | false | ",
+    ],
+    [
+      "Branches and tags",
+      "feat | false | ",
+    ],
+  ],
+  "main": [
+    [
+      "Actions",
+      "Merge into main… | false | ",
+      "Rebase main onto… | false | ",
+      "Rebase main interactively onto… | false | ",
+      "Rebase main interactively from… | false | ",
+      "Reset main here: soft | false | ",
+      "Reset main here: mixed | false | ",
+      "Reset main here: hard… | false | ",
+    ],
+    [
+      "Branches and tags",
+      "main | false | ",
+      "origin/main | false | ",
+      "Stash 0: WIP on main: tidy | false | ",
+    ],
+  ],
+  "push": [
+    [
+      "Actions",
+      "Push | false | ",
+      "Push a branch… | false | ",
+      "Push a tag… | false | ",
+      "Publish to GitHub… | false | ",
+    ],
+  ],
+  "src": [
+    [
+      "Actions",
+      "Search commits | false | ",
+      "Push a branch… | false | ",
+      "Rebase interactively from here… | false | ",
+      "Graph: show current branch | true | ",
+      "Rebase main interactively onto… | false | ",
+      "Rebase main interactively from… | false | ",
+    ],
+    [
+      "Changed files",
+      "src/s.ts | false | staged",
+      "src/a.ts | false | unstaged",
+    ],
+  ],
+  "zzzz": [],
+  "step:merge into": [
+    [
+      "Merge into main: choose a branch",
+      "feat | false | ",
+      "origin/main | false | ",
+      "v1 | false | ",
+    ],
+  ],
+  "step:merge into/f": [
+    [
+      "Merge into main: choose a branch",
+      "feat | false | ",
+    ],
+  ],
+  "menu:feat": [
+    [
+      "feat: choose an action",
+      "Switch to feat | false | ",
+      "Merge feat into main | false | ",
+      "Rebase main onto feat | false | ",
+      "Rebase interactively onto feat… | false | ",
+      "Pull feat | true | ",
+      "Push feat… | false | ",
+      "Set upstream… | false | ",
+      "New branch from feat… | false | ",
+      "Open feat in a new worktree… | false | ",
+      "Rename feat… | false | ",
+      "Delete feat | false | ",
+      "Make feat a priority branch | false | ",
+      "Priority branches… | false | ",
+    ],
+  ],
+};
+
+test("the palette shows the same rows in the same order for each query, in step one, a picker's step two and a reference's menu (UI-4)", async () => {
+  render(<Harness app={makeApp()} ws={workspace({ selected: () => ({ oid: oid("a"), summary: "Start", isMerge: false }) })} />);
+  await settle();
+  pressK();
+  const out: Record<string, string[][]> = {};
+  for (const q of ["", "e", "merge", "fe", "main", "push", "src", "zzzz"]) {
+    type(q);
+    out[q] = shownRows();
+  }
+  type("merge into");
+  key("Enter");
+  out["step:merge into"] = shownRows();
+  type("f");
+  out["step:merge into/f"] = shownRows();
+  type("");
+  key("Backspace");
+  type("feat");
+  fireEvent.keyDown(combobox(), { key: "Tab" });
+  out["menu:feat"] = shownRows();
+  expect(out).toEqual(ROWS_SHOWN);
+});
+
+test("moving the active row works out no row again: no action list or reference's menu is read per arrow key or pointer move (UI-4)", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  const reads = () => vi.mocked(refMenuEntries).mock.calls.length + vi.mocked(paletteActions).mock.calls.length;
+  const clear = () => {
+    vi.mocked(refMenuEntries).mockClear();
+    vi.mocked(paletteActions).mockClear();
+  };
+  // Step one: the actions, and a menu for each reference row.
+  type("e");
+  clear();
+  key("ArrowDown");
+  key("ArrowDown");
+  fireEvent.mouseMove(options()[3]);
+  expect(reads()).toBe(0);
+  // A picker's step two: the actions, twice.
+  type("merge into");
+  key("Enter");
+  expect(labels()).toEqual(["feat", "origin/main", "v1"]);
+  clear();
+  key("ArrowDown");
+  key("ArrowDown");
+  key("Home");
+  fireEvent.mouseMove(options()[2]);
+  expect(reads()).toBe(0);
+  // A reference's menu in step two: its entries.
+  type("");
+  key("Backspace");
+  type("feat");
+  fireEvent.keyDown(combobox(), { key: "Tab" });
+  expect(labels()[0]).toBe("Switch to feat");
+  clear();
+  key("ArrowDown");
+  key("ArrowDown");
+  key("End");
+  fireEvent.mouseMove(options()[1]);
+  expect(reads()).toBe(0);
+  // Typing still works the rows out again.
+  type("p");
+  expect(reads()).toBeGreaterThan(0);
+});
+
+test("a write that starts while the palette is open disables its rows at once, with no key pressed (UI-4)", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  type("fetch");
+  expect(optionNamed("Fetch")!.getAttribute("aria-disabled")).toBe("false");
+  act(() => {
+    runWrite(1, "Pushing alpha", () => new Promise<void>((r) => (release = r)));
+  });
+  expect(optionNamed("Fetch")!.getAttribute("aria-disabled")).toBe("true");
+  await act(async () => {
+    release!();
+    release = null;
+  });
+  await settle();
+  expect(optionNamed("Fetch")!.getAttribute("aria-disabled")).toBe("false");
 });

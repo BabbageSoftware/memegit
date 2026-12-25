@@ -16,7 +16,7 @@
  * step two's title at once. Why the active row is disabled is shown at its right and
  * said when Enter is pressed on it.
  */
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { useActionContext, type WorkspaceContext } from "../actions/context";
 import { paletteActions } from "../actions/paletteActions";
@@ -57,12 +57,12 @@ function PaletteDialog() {
   const write = useRunningWrite(ws?.bench.repoId ?? NO_REPO);
   const busy = ws ? busyText(write?.label ?? null) : null;
   // Re-rendered when the core's templates arrive, so rows show them without a key.
-  usePreviews();
+  const previews = usePreviews();
   // Re-rendered when the held steps change, so Undo names what Cmd+Z would undo now.
-  useSyncExternalStore(subscribeSteps, () => (ws ? stepsOf(ws.bench.repoId) : null));
+  const steps = useSyncExternalStore(subscribeSteps, () => (ws ? stepsOf(ws.bench.repoId) : null));
   // Re-rendered on each references read, so a branch deleted or added elsewhere while
   // open is gone from, or shown in, the rows (no request: the workspace reads them).
-  const [, setRefsRead] = useState(0);
+  const [refsRead, setRefsRead] = useState(0);
   useEffect(() => {
     if (!ws) return;
     const watch = ws.bench.watch(() => {
@@ -73,7 +73,7 @@ function PaletteDialog() {
   }, [ws]);
   // Re-rendered on each status held, so a file committed or reverted elsewhere while open
   // is gone from the rows (no request: the working changes read it).
-  const [, setStatusRead] = useState(0);
+  const [statusRead, setStatusRead] = useState(0);
   useEffect(() => (ws ? watchStatus(ws.bench.repoId, () => setStatusRead((n) => n + 1)) : undefined), [ws]);
   const [query, setQuery] = useState("");
   const [step, setStep] = useState<(Step & { back: string }) | null>(null);
@@ -83,13 +83,24 @@ function PaletteDialog() {
   const titleSaid = useRef(false);
   const listId = useId();
 
+  // Everything the rows are worked out from: what the person typed and where they are, the
+  // contexts, the write gate, and each re-render tick above (templates, steps, references read,
+  // status read). Not the active row: moving it, by key or pointer, works out no row again.
   const commits = useCommitSearch(step ? null : ws, step ? "" : query);
-  const rebaseStarts = useStarts(ws?.bench.repoId ?? null, step?.kind === "pick" && ws !== null && isCommitPicker(step.id));
-  const sections: Section[] = step && ws ? [{ id: "refs", heading: step.title, rows: stepRows(step, ws) }] : buildSections(query, app, ws, busy, commits);
-  const rows = sections.flatMap((s) => s.rows);
+  // A picker's definition as it is now (the write gate included), looked up once per change.
+  const picker = useMemo(
+    () => (step?.kind === "pick" && ws ? (paletteActions(app, ws).find((e): e is RefPicker | CommitPicker => (e.kind === "pick" || e.kind === "pickCommit") && e.id === step.id) ?? null) : null),
+    [step, app, ws, write, busy, previews, steps, refsRead, statusRead],
+  );
+  const rebaseStarts = useStarts(ws?.bench.repoId ?? null, picker?.kind === "pickCommit");
+  const sections: Section[] = useMemo(
+    () => (step && ws ? [{ id: "refs", heading: step.title, rows: stepRows(step, ws) }] : buildSections(query, app, ws, busy, commits)),
+    [query, step, picker, commits, rebaseStarts, app, ws, write, busy, previews, steps, refsRead, statusRead],
+  );
+  const rows = useMemo(() => sections.flatMap((s) => s.rows), [sections]);
   const at = Math.max(0, Math.min(active, rows.length - 1));
   const rowId = (i: number) => `${listId}-${i}`;
-  const resultsKey = rows.map((r) => r.key).join("\n");
+  const resultsKey = useMemo(() => rows.map((r) => r.key).join("\n"), [rows]);
 
   useEffect(() => {
     if (titleSaid.current) {
@@ -107,13 +118,8 @@ function PaletteDialog() {
   /** Step two's rows, from the definitions as they are now (the write gate included). */
   function stepRows(s: Step, w: WorkspaceContext): Row[] {
     if (s.kind === "menu") return menuRows(query, w, s.target, busy);
-    const entry = paletteActions(app, w).find((e): e is RefPicker | CommitPicker => (e.kind === "pick" || e.kind === "pickCommit") && e.id === s.id);
-    if (entry?.kind === "pickCommit") return commitPickerRows(query, entry, rebaseStarts);
-    return entry ? pickerRows(query, w, entry) : [];
-  }
-
-  function isCommitPicker(id: string): boolean {
-    return paletteActions(app, ws).some((e) => e.kind === "pickCommit" && e.id === id);
+    if (picker?.kind === "pickCommit") return commitPickerRows(query, picker, rebaseStarts);
+    return picker ? pickerRows(query, w, picker) : [];
   }
 
   function change(text: string) {
@@ -253,7 +259,7 @@ function PaletteDialog() {
   }
 
   // Each section's first row number, for the rows' ids.
-  const starts = sections.map((_, k) => sections.slice(0, k).reduce((n, s) => n + s.rows.length, 0));
+  const starts = useMemo(() => sections.map((_, k) => sections.slice(0, k).reduce((n, s) => n + s.rows.length, 0)), [sections]);
   return (
     <Modal rank="dialog" initialFocus={() => input.current} onEscape={() => (step ? back() : closePalette())} onKey={onLayerKey}>
       {() => (
@@ -316,6 +322,9 @@ function PaletteDialog() {
   );
 }
 
+/** No commits: one array, so the rows worked out from it are kept while no commit picker is open. */
+const NO_STARTS: RebaseStart[] = [];
+
 /** The commits a commit picker lists, read from the core while its step is open (`rebase_starts`). */
 function useStarts(repoId: number | null, open: boolean): RebaseStart[] {
   const [starts, setStarts] = useState<RebaseStart[]>([]);
@@ -330,7 +339,7 @@ function useStarts(repoId: number | null, open: boolean): RebaseStart[] {
       alive = false;
     };
   }, [repoId, open]);
-  return open ? starts : [];
+  return open ? starts : NO_STARTS;
 }
 
 type OptionProps = {
