@@ -110,7 +110,7 @@ async fn a_run_writes_what_it_resolves_and_leaves_the_rest() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn accepting_marks_the_file_resolved_and_drops_what_was_kept() {
+async fn accepting_marks_the_file_resolved_and_keeps_what_was_kept_for_the_stop() {
     let repo = merged(&[ADD_FNS, REAL]).await;
     let (writer, _) = repo.writer();
     writer.auto_resolve(None).await.unwrap();
@@ -121,9 +121,14 @@ async fn accepting_marks_the_file_resolved_and_drops_what_was_kept() {
         repo.index_content("src/lib.rs"),
         fixture("a_rust_add_fns", "weave")
     );
+    // No longer conflicted: not listed as waiting to be accepted.
     assert!(auto_resolved(&repo.repo()).unwrap().is_empty());
-    // The last record gone, the folder goes.
-    assert!(!store(&repo).exists());
+    // Its entry and saved bytes stay until the stop ends, for the undo of the mark.
+    assert!(store(&repo).exists());
+    // A put back finds no conflict to put back.
+    let err = writer.auto_put_back("src/lib.rs", true).await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert_eq!(repo.read("src/lib.rs"), fixture("a_rust_add_fns", "weave"));
 }
 
 #[tokio::test(flavor = "current_thread")]

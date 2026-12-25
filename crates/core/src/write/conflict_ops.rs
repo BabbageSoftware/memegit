@@ -392,7 +392,8 @@ impl RepoWriter {
     /// deleted, its removal. Conflict markers left in the file are staged as they are,
     /// as Git allows; the interface warns about them. Refused, with nothing changed,
     /// when `path` is not conflicted. This is also how a file resolved automatically is
-    /// accepted: its record and saved bytes go (see [`crate::resolve`]).
+    /// accepted: its record and saved bytes stay until the stop ends, so the undo of this
+    /// step leaves it resolved automatically and not accepted (see [`crate::resolve`]).
     pub async fn conflict_mark_resolved(&self, path: &str) -> Result<()> {
         let spec = StepSpec {
             kind: StepKind::MarkResolved,
@@ -515,8 +516,9 @@ pub(crate) async fn mark_resolved_in(turn: &WriteTurn<'_>, path: &str) -> Result
         path,
     ]))
     .await?;
-    // Accepting a file resolved automatically: its record and saved bytes go.
-    crate::resolve::ops::forget(repo, path);
+    // What automatic resolution kept of the file stays until its stop ends, so the undo
+    // of this step leaves the file as resolved automatically and not accepted, with its
+    // conflict to put back (see `crate::resolve::store`).
     Ok(())
 }
 
