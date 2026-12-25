@@ -1,7 +1,8 @@
 # memegit
 
 memegit is a desktop Git client for working with local repositories: history graph,
-changes and staging, commits, branches, stashes, conflicts, remotes and a terminal per tab.
+changes and staging, commits, branches, stashes, conflicts (with automatic resolution of the
+files it can resolve safely), remotes and a terminal per tab.
 It runs on your machine only, with a Rust core and a React interface in a Tauri 2 window.
 
 ## Platform support
@@ -13,7 +14,8 @@ module stops the build with a message naming what is missing.
 
 - The Rust toolchain named in `rust-toolchain.toml` (rustup installs it on first use).
 - Node.js with npm.
-- Git 2.35 or later on the machine (memegit runs it for every write).
+- Git 2.35 or later on the machine (memegit runs it for every write). Automatic conflict
+  resolution needs Git 2.43 or later; with an older Git it leaves every file for you.
 
 ## Getting started
 
