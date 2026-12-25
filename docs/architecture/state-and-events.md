@@ -119,7 +119,8 @@ Reading (`settings::read`):
   saves nothing (`settings_dir` is `None`), and says once: "Settings could not be read, so this run
   uses the defaults and saves nothing. Your settings file is unchanged."
 
-Writing (`settings::save`) is atomic: a temporary file, then a rename. With `sync`, the file reaches
+Writing (`settings::save`) is atomic: a new, randomly named file created only if nothing has that
+name (never through a symbolic link, never shared with another running copy), then a rename. With `sync`, the file reaches
 the disk (`sync_all`) before the rename, "so a power loss never leaves an empty file"
 (`needs_sync`).
 

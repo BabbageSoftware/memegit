@@ -11,8 +11,12 @@ its fields, and what is kept elsewhere. How to change a setting is on
   identifier is `com.memegit.app` (`src-tauri/tauri.conf.json`), so on macOS the file is
   `~/Library/Application Support/com.memegit.app/settings.json`.
 - **Format:** JSON, written pretty-printed (`serde_json::to_vec_pretty`).
-- **How it is written** (`settings::save`): to `settings.json.tmp` in the same folder, then
-  renamed over `settings.json`. The folder is created when missing. Every save reaches the
+- **How it is written** (`settings::save`): to a new, randomly named file in the same folder
+  (`.memegit-<random>.tmp`, through the core's `create_temp`), created only if nothing has that
+  name, so a symbolic link is never followed and two running copies of the app never write into
+  one file; then renamed over `settings.json`. A failed save removes that file. When
+  `settings.json` is a symbolic link, a read follows it, and a save replaces the link with a plain
+  file and leaves what it pointed to unchanged. The folder is created when missing. Every save reaches the
   disk (`sync_all`) before the rename, except a save whose only change is the active tab
   (`needs_sync`), which is written with the next save or at exit.
 - **When it is written:** a setting changed on the settings screen; a priority list changed,

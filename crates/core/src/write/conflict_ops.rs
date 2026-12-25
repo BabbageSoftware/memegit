@@ -708,8 +708,8 @@ fn replace_file(
 }
 
 /// A new, randomly named file in `dir`, created only if nothing has that name (a
-/// symbolic link included).
-pub(crate) fn create_temp(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+/// symbolic link included). The caller removes it when it is not renamed away.
+pub fn create_temp(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
     let mut last = None;
     for _ in 0..8 {
         let mut random = [0u8; 6];
