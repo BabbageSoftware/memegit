@@ -7,11 +7,10 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Refs_Serialize } from "../../ipc/bindings";
 
-const commands = vi.hoisted(() => ({
-  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+const commands = await vi.hoisted(async () => ({
+  ...(await import("../../test/steps")).stepsStandIns(),
   undoPlan: vi.fn(),
   undoRun: vi.fn(),
-  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   status: vi.fn(() => Promise.resolve({ staged: [], unstaged: [], conflicted: [], in_progress: null })),
   pull: vi.fn(),
   pullBranch: vi.fn(),

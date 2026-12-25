@@ -6,8 +6,8 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Refs_Serialize } from "../../ipc/bindings";
 
-const commands = vi.hoisted(() => ({
-  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+const commands = await vi.hoisted(async () => ({
+  stepsList: (await import("../../test/steps")).stepsStandIns().stepsList,
   forecast: vi.fn(() => Promise.resolve({ Adds: { parents: ["a".repeat(40), "b".repeat(40)], joins: 1 } })),
 }));
 vi.mock("../../ipc/bindings", () => ({
