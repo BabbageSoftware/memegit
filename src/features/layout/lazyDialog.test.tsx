@@ -92,3 +92,27 @@ test("the background load fetches each dialog once, one per idle moment, and tel
   expect(fine).toHaveBeenCalledTimes(1);
   expect(told).not.toHaveBeenCalled();
 });
+
+test("a load that fails after its dialog was closed is told once, and the very next open loads again", async () => {
+  let fail!: (e: unknown) => void;
+  const load = vi
+    .fn<() => Promise<typeof Real>>()
+    .mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)))
+    .mockResolvedValue(Real);
+  const Dialog = lazyDialog(load);
+  const { rerender } = render(<Dialog label="Gone" onClose={() => {}} />);
+  // Withdrawn while its code loads.
+  rerender(<></>);
+  await act(async () => fail(new Error("chunk gone")));
+  await settle();
+  expect(told).toHaveBeenCalledTimes(1);
+  expect(told.mock.calls[0][0]).toMatchObject({ message: DIALOG_NOT_LOADED });
+
+  const onClose = vi.fn();
+  rerender(<Dialog label="Gone" onClose={onClose} />);
+  await settle();
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("dialog", { name: "Gone" })).toBeTruthy();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(told).toHaveBeenCalledTimes(1);
+});

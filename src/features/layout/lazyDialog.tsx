@@ -35,10 +35,9 @@ export function lazyDialog<P extends { onClose: () => void }>(load: () => Promis
       },
     ));
 
-  /** Closes the dialog that could not load; the next open makes a new lazy one. */
+  /** Closes the dialog that could not load. */
   function Failed({ onClose }: P) {
     useEffect(() => {
-      waiting = waitFor();
       onClose();
     }, [onClose]);
     return null;
@@ -49,7 +48,9 @@ export function lazyDialog<P extends { onClose: () => void }>(load: () => Promis
       fetch().then(
         (c) => ({ default: c }),
         (e) => {
-          // Told here, once per failed open.
+          // Told here, once per failed open, whether or not the dialog is still open; the
+          // next open makes a new lazy one, which loads again.
+          waiting = waitFor();
           notifyError({ kind: "Internal", message: DIALOG_NOT_LOADED, detail: String(e) });
           return { default: Failed };
         },
