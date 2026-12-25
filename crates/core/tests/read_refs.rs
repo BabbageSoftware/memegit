@@ -392,6 +392,45 @@ fn details_detects_a_rename() {
     );
 }
 
+/// B140: as Git does, symbolic links are matched as renames only when exact, and a file
+/// renamed from CRLF to LF line endings is a rename.
+#[test]
+fn details_matches_links_exactly_and_ignores_crlf_in_similarity() {
+    let t = TestRepo::new();
+    let body: String = (0..20).map(|i| format!("line number {i}\r\n")).collect();
+    t.write("crlf.txt", body.as_bytes());
+    // Targets that share their first 128 bytes: similar by content, never exact.
+    let prefix = "long/".repeat(26);
+    std::os::unix::fs::symlink(format!("{prefix}one"), t.path().join("old-link")).unwrap();
+    t.commit("base");
+    t.git(&["rm", "-q", "crlf.txt", "old-link"]);
+    t.write("lf.txt", body.replace("\r\n", "\n").as_bytes());
+    std::os::unix::fs::symlink(format!("{prefix}two"), t.path().join("new-link")).unwrap();
+    let oid = t.commit("rename");
+
+    let d = commits::details(&t.repo(), &oid).unwrap();
+
+    assert_eq!(
+        d.files,
+        [
+            change("lf.txt", Some("crlf.txt"), ChangeKind::Renamed),
+            change("new-link", None, ChangeKind::Added),
+            change("old-link", None, ChangeKind::Deleted),
+        ]
+    );
+    // Git agrees.
+    let git = t.git(&["show", "--format=", "--name-status", "-M", &oid]);
+    let mut lines: Vec<&str> = git.lines().collect();
+    lines.sort();
+    assert_eq!(lines.len(), 3, "{git}");
+    assert!(lines[0].starts_with("A\tnew-link"), "{git}");
+    assert!(lines[1].starts_with("D\told-link"), "{git}");
+    assert!(
+        lines[2].starts_with('R') && lines[2].ends_with("crlf.txt\tlf.txt"),
+        "{git}"
+    );
+}
+
 #[test]
 fn details_reports_a_type_change() {
     let t = TestRepo::new();
