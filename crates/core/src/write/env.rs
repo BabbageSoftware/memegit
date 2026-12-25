@@ -80,11 +80,6 @@ impl EnvSource {
         }
     }
 
-    /// True once the lookup has ended in falling back to the inherited environment.
-    pub fn fell_back(&self) -> bool {
-        self.fallback_reason().is_some()
-    }
-
     /// Why the inherited environment is used; `None` while the lookup runs or when
     /// it succeeded.
     pub fn fallback_reason(&self) -> Option<String> {
