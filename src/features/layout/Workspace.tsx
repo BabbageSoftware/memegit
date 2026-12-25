@@ -166,6 +166,9 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   // selected, and decided again when the references are next read (any other selection
   // change forgets it).
   const keptDrop = useRef<string | null>(null);
+  // A references change was told and its read has not answered yet: `refsNow` may name the
+  // HEAD before it. A commit the graph drops meanwhile is kept, as HEAD's is, for that read.
+  const refsBehind = useRef(false);
   // The commit the app chose when the graph dropped the selection, and when, while still
   // selected by nobody else (`useWorkingRow`'s `dropPick`): a status of the same change
   // (within `DROP_STATUS_MS`) that has files takes it back.
@@ -398,12 +401,14 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       for (const w of open) w.ctrl.abort();
       open.clear();
       refsNow.current = null;
+      refsBehind.current = false;
     };
   }, [repoId]);
 
   /** A references read: menus, dialogs and confirmations whose subject went are withdrawn. */
   function takeRefs(r: Refs_Serialize) {
     refsNow.current = r;
+    refsBehind.current = false;
     setRefsShown(r);
     // A drag under way is decided again on this read (`drag.ts`).
     dragRefsRead(repoId, r);
@@ -500,7 +505,10 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     // progress events carry the new generation.
     const stops = [
       onRepoChanged(repoId, (scopes) => {
-        if (scopes.includes("Refs")) refs.current?.refresh();
+        if (scopes.includes("Refs")) {
+          refsBehind.current = true;
+          refs.current?.refresh();
+        }
       }),
       onRepoGone(repoId, () => {
         setGone(true);
@@ -650,10 +658,12 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
                 // The graph drops a selection it has no row for. HEAD's commit, as the
                 // references last read say, stays selected all the same, its details shown
                 // (spec, Part 4); the next references read decides again. Any other goes for
-                // HEAD's commit on a clean, idle tree, else none (`afterDrop`).
+                // HEAD's commit on a clean, idle tree, else none (`afterDrop`). While a
+                // references read is still out, HEAD may have moved: any dropped commit is
+                // kept for that read, so the HEAD before it is never selected for a moment.
                 const head = headOid(refsNow.current);
-                if (selectedNow.current !== null && selectedNow.current === head) {
-                  keptDrop.current = head;
+                if (selectedNow.current !== null && (selectedNow.current === head || refsBehind.current)) {
+                  keptDrop.current = selectedNow.current;
                   return;
                 }
                 dropTo(head);

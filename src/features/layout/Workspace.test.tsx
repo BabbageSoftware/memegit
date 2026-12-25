@@ -2149,6 +2149,43 @@ describe("the working row steps aside (spec, Part 4)", () => {
       }
     });
 
+    test("another commit dropped while a references read is still out keeps its place until the read: the old HEAD is never selected (B194)", async () => {
+      await open();
+      // Another commit selected: the 6th row.
+      fireEvent.click(graph(), { clientX: 400, clientY: at(5) });
+      await frame();
+      const picked = oidOf(5);
+      expect(selected()).toBe(picked);
+      // A rebase moves HEAD: the references change is told, its read is still out...
+      const refs = held<object>();
+      commands.refsList.mockReturnValue(refs.promise);
+      await emit("changed", { id: 7, scopes: ["Refs"] });
+      await act(async () => {});
+      const headDetails = detailsOf(HEAD);
+      // ...when the graph answers without the picked commit nor the old HEAD.
+      commands.graphLen.mockResolvedValue({ generation: 1, known: 100_000, complete: true });
+      commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
+        Promise.resolve({ generation: 1, rows: Array.from({ length: end - start }, (_, i) => row(start + i + 1)) }),
+      );
+      commands.graphIndexOf.mockImplementation((_id: number, oid: string) =>
+        Promise.resolve({ generation: 1, index: oid === HEAD || oid === picked ? null : Number(oid) - 1 }),
+      );
+      await emit("progress", { id: 7, generation: 1, known: 100_000, complete: true, truncated: false, scope: "All", limit: 100_000, email: null });
+      await frame();
+      await frame();
+      await act(async () => {});
+      expect(selected()).toBe(picked);
+      expect(detailsOf(HEAD)).toBe(headDetails);
+      // The read answers: the new HEAD's commit, chosen once.
+      await act(async () => refs.resolve(refsAt({ Branch: "main" }, 1)));
+      await act(async () => {});
+      await act(async () => {});
+      expect(selected()).toBe(NEW_HEAD);
+      expect(detailsOf(HEAD)).toBe(headDetails);
+      expect(await screen.findByText("message of 1")).toBeTruthy();
+      expect(detailsOf(NEW_HEAD)).toBe(1);
+    });
+
     /** Graph, then references, with the status read they start still out; it then answers `after`. */
     async function graphRefsThenStatus(after: object, between?: () => Promise<void>) {
       await open();
