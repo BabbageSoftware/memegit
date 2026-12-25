@@ -422,13 +422,6 @@ impl UpstreamSettings {
     pub fn configured(&self) -> bool {
         self.remote.is_some() || self.merge.is_some()
     }
-
-    /// Whether `branch.<name>.remote` is `name`, byte for byte.
-    pub fn remote_is(&self, name: &str) -> bool {
-        self.remote
-            .as_ref()
-            .is_some_and(|r| r.as_slice() == name.as_bytes())
-    }
 }
 
 /// `branch.<name>.remote` and `.merge`, from the configuration (every file Git reads, as

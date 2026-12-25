@@ -979,7 +979,15 @@ type Change = fn(&TestRepo, &Branches);
 
 #[test]
 fn current_branch_is_head_alone_without_a_usable_upstream() {
-    let cases: [(&str, Change); 4] = [
+    let cases: [(&str, Change); 6] = [
+        // As push and pull read it (design, constraint 3): Git reports no upstream for a
+        // short merge value with a named remote.
+        ("a short merge value", |t, _| {
+            t.git(&["config", "branch.main.merge", "main"]);
+        }),
+        ("a merge value set twice", |t, _| {
+            t.git(&["config", "--add", "branch.main.merge", "refs/heads/main"]);
+        }),
         ("no upstream configured", |t, _| {
             t.git(&["config", "--unset", "branch.main.remote"]);
             t.git(&["config", "--unset", "branch.main.merge"]);

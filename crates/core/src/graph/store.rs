@@ -1337,28 +1337,28 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// The commit the upstream of local branch `branch` points at: the reference
-/// `branch.<name>.merge` names when `branch.<name>.remote` is `.` (a local branch),
-/// otherwise its remote-tracking reference. `None` when no upstream is configured, the
-/// remote or the reference does not exist, or anything on the way fails, and when
-/// `branch.<name>.remote` is not UTF-8 (gix's lookups panic on it; it counts as unset).
+/// The commit the upstream of local branch `branch` points at, as push and pull read the
+/// upstream (validated, design constraint 3: [`validated`](crate::read::upstream::validated)):
+/// `refs/heads/NAME` for an upstream in this repository (`branch.<name>.remote` is `.`),
+/// otherwise the remote branch's remote-tracking reference ([`tracking_ref`]). `None` when
+/// no valid upstream is configured (a short or repeated `merge` value, a remote not
+/// listed, a value that is not UTF-8), the reference does not exist, or anything on the
+/// way fails.
+///
+/// [`tracking_ref`]: crate::write::remote_ops::tracking_ref
 pub(super) fn upstream_of(
     gix: &gix::Repository,
     branch: &gix::refs::FullNameRef,
 ) -> Option<ObjectId> {
-    use gix::remote::Direction;
-    let settings = crate::read::refs::upstream_settings(gix, branch.shorten());
-    if !settings.remote_is_text {
-        return None;
-    }
-    let local = settings.remote_is(".");
-    let name = if local {
-        gix.branch_remote_ref_name(branch, Direction::Fetch)?.ok()?
-    } else {
-        gix.branch_remote_tracking_ref_name(branch, Direction::Fetch)?
-            .ok()?
+    use crate::read::upstream::Upstream;
+    let short = branch.shorten().to_str().ok()?;
+    let name = match crate::read::upstream::validated(gix, short)? {
+        Upstream::Local { branch } => format!("refs/heads/{branch}"),
+        Upstream::Remote { remote, branch } => {
+            crate::write::remote_ops::tracking_ref(gix, &remote, &format!("refs/heads/{branch}"))
+        }
     };
-    let mut reference = gix.try_find_reference(name.as_ref()).ok()??;
+    let mut reference = gix.try_find_reference(name.as_str()).ok()??;
     Some(reference.peel_to_id().ok()?.detach())
 }
 
