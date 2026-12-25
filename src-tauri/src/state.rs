@@ -23,6 +23,11 @@ use crate::settings::{self, Settings, Theme};
 /// How many recent repositories the settings remember.
 const RECENT_LIMIT: usize = 10;
 
+/// Said when a session change could not be saved; the next change tries again.
+const SETTINGS_UNSAVED: &str = "Your open tabs and recent repositories could not be saved. \
+                                memegit keeps them for this run and tries again at the next \
+                                change.";
+
 /// Said once when the settings file is there and cannot be read.
 const SETTINGS_UNREADABLE: &str = "Settings could not be read, so this run uses the defaults \
                                    and saves nothing. Your settings file is unchanged.";
@@ -465,6 +470,9 @@ struct Session {
     /// The tabs saved at launch, and the index of the active one: until they are
     /// restored, every save keeps them, ahead of any tab opened meanwhile.
     saved: (Vec<String>, usize),
+    /// `settings` holds a change not written yet (the active tab, or a save that failed):
+    /// the next save writes it, or [`AppState::save_at_exit`].
+    unsaved: bool,
     /// The last HEAD read of each tab, kept so a gone tab still shows it.
     heads: HashMap<RepoId, HeadState>,
     /// The `seq` of the last session answer.
@@ -552,6 +560,7 @@ impl AppState {
                 active: 0,
                 next_id: 1,
                 restored: false,
+                unsaved: false,
                 heads: HashMap::new(),
                 answers: 0,
             }),
@@ -1401,10 +1410,7 @@ impl AppState {
             }
             let mut next = session.settings.clone();
             next.graph_commit_limit = limit;
-            if let Some(dir) = &self.settings_dir {
-                settings::save(dir, &next, true)?;
-            }
-            session.settings = next;
+            self.keep_settings(&mut session, next)?;
         }
         let open: Vec<RepoId> = self.lock_graphs().slots.keys().copied().collect();
         for id in open {
@@ -1439,10 +1445,7 @@ impl AppState {
         }
         let mut next = session.settings.clone();
         next.merge_fast_forward = on;
-        if let Some(dir) = &self.settings_dir {
-            settings::save(dir, &next, true)?;
-        }
-        session.settings = next;
+        self.keep_settings(&mut session, next)?;
         Ok(())
     }
 
@@ -1460,10 +1463,7 @@ impl AppState {
         }
         let mut next = session.settings.clone();
         next.pull_mode = mode;
-        if let Some(dir) = &self.settings_dir {
-            settings::save(dir, &next, true)?;
-        }
-        session.settings = next;
+        self.keep_settings(&mut session, next)?;
         Ok(())
     }
 
@@ -1483,10 +1483,7 @@ impl AppState {
         }
         let mut next = session.settings.clone();
         next.auto_fetch_seconds = seconds;
-        if let Some(dir) = &self.settings_dir {
-            settings::save(dir, &next, true)?;
-        }
-        session.settings = next;
+        self.keep_settings(&mut session, next)?;
         Ok(seconds)
     }
 
@@ -1580,10 +1577,7 @@ impl AppState {
             } else {
                 settings.priority_branches.insert(key.clone(), list);
             }
-            if let Some(dir) = &self.settings_dir {
-                settings::save(dir, &settings, true)?;
-            }
-            session.settings = settings;
+            self.keep_settings(&mut session, settings)?;
             session
                 .tabs
                 .iter()
@@ -1614,10 +1608,7 @@ impl AppState {
         }
         let mut next = session.settings.clone();
         next.theme = theme;
-        if let Some(dir) = &self.settings_dir {
-            settings::save(dir, &next, true)?;
-        }
-        session.settings = next;
+        self.keep_settings(&mut session, next)?;
         Ok(())
     }
 
@@ -1906,8 +1897,34 @@ impl AppState {
         }
     }
 
+    /// Saves `next` as the settings and keeps it in `session`, with what was not written
+    /// yet. Kept for this run only when there is nowhere to save (measurement mode, or a
+    /// settings file that could not be read).
+    fn keep_settings(&self, session: &mut Session, next: Settings) -> Result<()> {
+        if let Some(dir) = &self.settings_dir {
+            settings::save(dir, &next, true)?;
+        }
+        session.settings = next;
+        session.unsaved = false;
+        Ok(())
+    }
+
+    /// Writes what is not written yet (a change of the active tab, or a save that failed),
+    /// at exit.
+    pub fn save_at_exit(&self) {
+        let mut session = self.lock();
+        let Some(dir) = self.settings_dir.as_ref().filter(|_| session.unsaved) else {
+            return;
+        };
+        match settings::save(dir, &session.settings, true) {
+            Ok(()) => session.unsaved = false,
+            Err(e) => eprintln!("memegit: {}", e.message),
+        }
+    }
+
     /// Applies `f` to a copy of the session, saves the settings it implies, and keeps
-    /// the copy only if both succeed.
+    /// the copy if `f` succeeds. A save that fails is said in the next session answer
+    /// (once until that answer) and tried again at the next change.
     fn change<T>(&self, f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
         let mut session = self.lock();
         let mut next = session.clone();
@@ -1939,14 +1956,26 @@ impl AppState {
         let tabs = &next.tabs;
         next.heads
             .retain(|id, _| tabs.iter().any(|(tab, _)| tab == id));
+        let mut unsaved = false;
         if let Some(dir) = &self.settings_dir
             && next.settings != session.settings
         {
-            let sync = settings::needs_sync(&session.settings, &next.settings);
-            settings::save(dir, &next.settings, sync)?;
+            // A change of the active tab alone waits for the next save, or the exit.
+            next.unsaved = true;
+            if settings::needs_sync(&session.settings, &next.settings) {
+                // The change is kept either way; a failed save is said, and tried again.
+                unsaved = settings::save(dir, &next.settings, true).is_err();
+                next.unsaved = unsaved;
+            }
         }
         *session = next;
         drop(session);
+        if unsaved {
+            let mut notices = lock(&self.notices);
+            if !notices.iter().any(|n| n == SETTINGS_UNSAVED) {
+                notices.push(SETTINGS_UNSAVED.into());
+            }
+        }
         self.sync_watchers();
         self.sync_graphs();
         self.session_changed();
@@ -2451,6 +2480,65 @@ pub(crate) mod tests {
             std::fs::read(f.config().join("settings.json")).unwrap(),
             before
         );
+    }
+
+    /// B31: a session change whose save fails still happens; the failure is said once,
+    /// in the next session answer, and the next change tries the save again.
+    #[test]
+    fn a_failed_save_keeps_the_change_and_says_so_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new();
+        let (a, b) = (f.repo("a"), f.repo("b"));
+        let state = f.state();
+        state.open(&a).unwrap();
+        let config = f.config();
+        let mode = |m| std::fs::set_permissions(&config, std::fs::Permissions::from_mode(m));
+        mode(0o500).unwrap();
+        let opened = state.open(&b);
+        let s = state.restore();
+        let again = state.restore();
+        mode(0o700).unwrap();
+        let b = opened.unwrap().id;
+        let s = s.unwrap();
+        assert_eq!(s.tabs.len(), 2);
+        assert_eq!(s.notices, [SETTINGS_UNSAVED]);
+        assert!(again.unwrap().notices.is_empty(), "said once");
+        assert_eq!(settings::load(&f.config()).open_tabs.len(), 1);
+        // Writable again: the next change saves everything.
+        state.close(b).unwrap();
+        state.open(&f.repo("c")).unwrap();
+        assert_eq!(settings::load(&f.config()).open_tabs.len(), 2);
+    }
+
+    /// B17: a change of the active tab alone is not written at once (every write reaches
+    /// the disk before it replaces the file, and a tab click is not worth that): it goes
+    /// with the next save, or at exit.
+    #[test]
+    fn a_change_of_the_active_tab_alone_is_saved_with_the_next_save_or_at_exit() {
+        let f = Fixture::new();
+        let state = f.state();
+        let a = state.open(&f.repo("a")).unwrap().id;
+        let b = state.open(&f.repo("b")).unwrap().id;
+        let file = f.config().join("settings.json");
+        let before = std::fs::read_to_string(&file).unwrap();
+        state.activate(a).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            before,
+            "not written"
+        );
+        assert_eq!(state.restore().unwrap().active, 0);
+        state.save_at_exit();
+        assert_eq!(settings::load(&f.config()).active_tab, 0);
+        // With nothing left unsaved, exit writes nothing.
+        std::fs::remove_file(&file).unwrap();
+        state.save_at_exit();
+        assert!(!file.exists());
+        // The next save takes it along.
+        state.activate(b).unwrap();
+        assert!(!file.exists());
+        state.set_theme(Theme::Dark).unwrap();
+        assert_eq!(settings::load(&f.config()).active_tab, 1);
     }
 
     /// B3: a repository opened before the saved tabs are restored (in the moment between

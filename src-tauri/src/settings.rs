@@ -181,6 +181,7 @@ fn true_or_false<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<
 }
 
 /// Reads the settings in `dir`, as [`read`] does; defaults when the file cannot be read.
+#[cfg(test)]
 pub fn load(dir: &Path) -> Settings {
     read(dir).unwrap_or_default()
 }
@@ -206,9 +207,11 @@ pub fn read(dir: &Path) -> std::io::Result<Settings> {
     }
 }
 
-/// Whether a save must reach the disk before the file is replaced: when anything but the
-/// active tab changed. Losing a change of the active tab to a crash costs nothing, and it
-/// happens on every tab click, so it is not worth an `fsync`.
+/// Whether a change must be written at once: when anything but the active tab changed.
+/// Every write reaches the disk (`sync_all`) before the file is replaced, so a power loss
+/// never leaves an empty file; a change of the active tab alone happens on every tab click
+/// and is not worth that: it is written with the next save, or at exit, and losing it to a
+/// crash costs nothing.
 pub fn needs_sync(saved: &Settings, next: &Settings) -> bool {
     let only_active = Settings {
         active_tab: saved.active_tab,
