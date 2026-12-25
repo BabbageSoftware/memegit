@@ -20,6 +20,7 @@ import type { RebasePreset } from "../rebase/plan";
 import { NO_HEAD } from "./commitActions";
 import type { Action, Entry } from "./types";
 
+/** An entry before `item` adds its kind and its disabled reason. */
 type Item = Omit<Action, "kind" | "disabled">;
 
 /** Why a run holding a merge cannot be cherry-picked. */
@@ -27,6 +28,13 @@ export const RUN_HOLDS_MERGE = "These commits include a merge.";
 /** Why the newest commits of the current branch are not dropped. */
 export const newestOfBranch = (branch: string) => `These are the newest commits of ${branch}. Reset ${branch} to the commit below them instead.`;
 
+/**
+ * The run menu's entries for `run`, in its order, separators included; the palette lists them
+ * while a run is selected, and the drop menu takes the cherry-pick. Cherry-pick writes
+ * through the write gate; squash, drop and the rebase open the interactive rebase dialog,
+ * which writes when confirmed there; copy puts the ids on the clipboard. Labels hold no repository text; tips put the branch's
+ * name through `oneLine`.
+ */
 export function runMenuEntries(bench: Workbench, run: Run, busy: string | null): Entry[] {
   const refs = bench.refs();
   const head = refs?.head;

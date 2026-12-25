@@ -1,3 +1,9 @@
+/**
+ * The action definitions as the surfaces read them: the reference, commit and run menus'
+ * entries, the palette's list and pickers, the toolbar's and the Pull menu's tips, previews
+ * and filled-in commands, the scope and view actions, the busy reason a running write puts on
+ * every write, repository text in titles, and the published app and workspace contexts.
+ */
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { GraphScope, OpKind, Refs_Serialize, Status } from "../../ipc/bindings";

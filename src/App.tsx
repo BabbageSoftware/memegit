@@ -1,3 +1,24 @@
+/**
+ * The app's window. On mount it asks the core for its version and runs the startup check;
+ * until a failed check, it draws the tab bar, the app-wide layers (notifications, inbox,
+ * confirmation, credential prompt, sign-in, progress, palette, undo), the active tab's
+ * `Workspace` (keyed by its id, so only that one is mounted) or, with no tab active, the
+ * welcome page and its own bottom panel, and the status bar. A failed check shows only the
+ * failure screen, with Retry.
+ *
+ * The tabs, the active tab and the recent list are the core's: the app shows its session
+ * answers, dropping one older than the last applied. When a tab leaves the session, what the
+ * interface keeps for it is dropped (`forgetTab`).
+ *
+ * Lazy: the settings screen (`React.lazy`, loaded when first opened) and the `New repository`
+ * and clone dialogs (`lazyDialog`). The shortcuts (palette, undo) and the guards (right
+ * button, text selection) are installed once on mount and removed on unmount.
+ *
+ * Repository text: the failure screen's message and detail go through `visibleText`, the
+ * close confirmation's name and losses through `oneLine`; the welcome page's recent paths
+ * are shown as they are, and a dropped tab's path is put in its notice as it is (the
+ * notification card shows it through `visibleText`).
+ */
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { commands, type CoreError, type RepoId, type RepoInfo, type SessionState } from "./ipc/bindings";
 import { toCoreError } from "./ipc/errors";
@@ -40,13 +61,17 @@ import { Toasts } from "./features/notify/Toasts";
 import { SignInLayer } from "./features/github/SignInLayer";
 import { lazyDialog } from "./features/layout/lazyDialog";
 
+/** The settings screen, in its own chunk, loaded when first opened. */
 const SettingsDialog = lazy(() => import("./features/settings/SettingsDialog"));
 // Each in its own chunk, loaded in the background after the first frame (`lazyDialog.tsx`).
 const NewRepositoryDialog = lazyDialog(() => import("./features/github/NewRepositoryDialog").then((m) => m.default));
+/** The clone dialog, loaded the same way. */
 const CloneDialog = lazyDialog(() => import("./features/remotes/CloneDialog").then((m) => m.CloneDialog));
 
+/** The startup check: running, passed, or failed with the core's error. */
 type Startup = { state: "checking" } | { state: "ready" } | { state: "failed"; error: CoreError };
 
+/** The whole window; see the file's comment. */
 export default function App() {
   const [startup, setStartup] = useState<Startup>({ state: "checking" });
   const [version, setVersion] = useState<string | null>(null);

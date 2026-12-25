@@ -6,7 +6,8 @@
  * Reads never overlap: one asked for while another runs is made once that one ends, so
  * answers arrive in order and an older status never replaces a newer one.
  * A read that answers exactly what was read last tells no one, so an unchanged status
- * re-renders nothing.
+ * re-renders nothing; after a failed read, the next answer is told even when unchanged.
+ * A failed read is shown as a notice, and each follower's `failed` is called.
  *
  * The one prediction the interface makes lives here: when a whole-file stage or unstage
  * succeeds, `moveEarly` moves its rows at once, from the status held, where that status
@@ -27,6 +28,7 @@ import { toCoreError } from "../../ipc/errors";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { notifyError } from "../oplog/Notice";
 
+/** One follower of a repository's status (`subscribeStatus`). */
 export type StatusListener = {
   /** A status was read. */
   status: (s: Status) => void;
@@ -34,23 +36,33 @@ export type StatusListener = {
   failed?: () => void;
 };
 
+/** What is held for one followed repository, from its first follower to its last leaving. */
 type Entry = {
+  /** The status as last read (or moved early); null until the first answer. */
   last: Status | null;
   /** The last read failed: the next answer is told even if it is unchanged. */
   failed: boolean;
+  /** The followers told of each new status. */
   listeners: Set<StatusListener>;
+  /** A read is on its way. */
   running: boolean;
+  /** One more read was asked for while one ran: made when it ends. */
   again: boolean;
   /** Early moves made so far: a read started before the latest one is not applied. */
   moves: number;
   /** Reads started so far, and the number of the read whose answer `last` is (0: none). */
   started: number;
+  /** The number of the read whose answer `last` is (0: none). */
   lastFrom: number;
+  /** The repository's folder went (`RepoGone`): nothing more is read. */
   gone: boolean;
+  /** The last follower left: this entry is no longer the repository's, and answers are dropped. */
   dropped: boolean;
+  /** Stop the entry's `RepoChanged` and `RepoGone` listeners. */
   stops: (() => void)[];
 };
 
+/** The followed repositories' entries; a repository with no follower has none. */
 const entries = new Map<RepoId, Entry>();
 
 /**
@@ -66,6 +78,11 @@ function tell(repoId: RepoId, e: Entry, s: Status) {
   for (const w of [...(watchers.get(repoId) ?? [])]) w();
 }
 
+/**
+ * Reads `repoId`'s status for entry `e`, or, while a read runs, asks for one more after it.
+ * Nothing once the repository is gone or the entry dropped; an answer that comes after either
+ * is ignored, and so is one started before an early move (it is read again).
+ */
 function read(repoId: RepoId, e: Entry) {
   if (e.gone || e.dropped) return;
   if (e.running) {
@@ -110,6 +127,7 @@ function read(repoId: RepoId, e: Entry) {
     });
 }
 
+/** Whether two file lists hold the same paths, kinds and old paths, in the same order. */
 const sameFiles = (a: Status["staged"], b: Status["staged"]) =>
   a.length === b.length && a.every((f, i) => f.path === b[i].path && f.kind === b[i].kind && (f.old_path ?? null) === (b[i].old_path ?? null));
 
@@ -132,6 +150,7 @@ function sameStatus(a: Status, b: Status): boolean {
 /** A whole-file write whose rows move early: `commands.stage` or `commands.unstage`. */
 export type FileWrite = "stage" | "unstage";
 
+/** A file's change kind, as the status lists it. */
 type Kind = FileChange["kind"];
 /** A file's entries after the write; undefined when the held status does not determine them. */
 type Outcome = { staged: Kind | null; unstaged: Kind | null } | undefined;
@@ -183,6 +202,7 @@ function ancestors(path: string): string[] {
   return out;
 }
 
+/** Whether UTF-16 unit `c` is half of a surrogate pair. */
 const isSurrogate = (c: number) => c >= 0xd800 && c <= 0xdfff;
 
 /** The core's order: by the paths' UTF-8 bytes, which is code point order. */

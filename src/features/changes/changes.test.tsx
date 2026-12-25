@@ -1,3 +1,10 @@
+/**
+ * The working changes panel mounted: its lists and counts, staging and unstaging (whole files
+ * and selected lines, with the early move of the rows), discarding and its confirmation, the
+ * conflicted files, the chosen diff and its reads, the write gate's refusals, the commit box
+ * (its fields, keys, paste, counter, Amend, an undone commit's message, the draft per tab),
+ * and how many rows and renders it costs.
+ */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { resetViews } from "../layout/viewState";

@@ -1,5 +1,5 @@
 /**
- * `Pull NAME` and `Push NAME` on every local branch (design `2026-12-23-branch-push-pull`):
+ * `Pull NAME` and `Push NAME` on every local branch:
  * where the menu offers them, what their tips and commands say (the toolbar's own
  * description with the branch given), why they are disabled, and what they run.
  */

@@ -7,6 +7,23 @@
  * The reference is captured when the entries are built (its name, its commit, its
  * stash index and commit); revisions go to the core as full reference names, so a
  * branch and a tag of the same name are never confused.
+ *
+ * Read by the reference menu, the palette (its pickers, and a reference row's own entries),
+ * the drop menu (merge and rebase, `pairActions.ts`) and a double-click on a reference
+ * (`switchOnDoubleClick`). Among the entries that write through the write gate: switches,
+ * merges, rebases, checkouts, stash entries, fetches, pulls, pushes, making a remote the
+ * active one and removing an upstream (`refs/actions.ts`, `remotes/ops.ts`); dropping a stash
+ * asks a confirmation first, and deleting a branch asks one only when Git refuses it as not
+ * merged (a branch checked out in a linked worktree opens that worktree's removal dialog
+ * instead). Among the entries that open a dialog: renames, the remote's address and removal,
+ * deleting a remote branch, new branches, new worktrees, removing a worktree, the interactive
+ * rebase, Set upstream…, Fork on GitHub…, Create pull request…, a git flow finish and
+ * Priority branches…; Open in a tab and Open its worktree open a tab. The
+ * priority entries change the app's setting, not the repository.
+ *
+ * Labels hold reference names as they are, except a remote's own line's and `Delete
+ * REMOTE/NAME…`, which put them through `oneLine` here; the menu and the palette show every
+ * label through `oneLine`.
  */
 import {
   checkout,
@@ -40,6 +57,7 @@ import { branchRemoteActions, remoteDisabled, upstreamActions } from "./repoActi
 import { localBranchOpen, remoteBranchOpen, remoteGithubEntries } from "../github/githubActions";
 import type { Action, Entry, RefPicker } from "./types";
 
+/** An entry before `w` adds its kind and its disabled reason. */
 type Item = Omit<Action, "kind" | "disabled">;
 
 /** The reference menu's entries for `target`, in its order; `busy` disables each. */

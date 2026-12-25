@@ -8,14 +8,19 @@ import { useId, type ReactNode } from "react";
 /** The muted help under a control. */
 export const HELP = "text-xs text-fg-muted";
 
+/** A row's props. */
 type RowProps = {
+  /** The row's name, in the left column. */
   label: string;
   /** The control the label names; without it the label is plain text (`labelId` names a group). */
   htmlFor?: string;
+  /** The label's element id, for a group or control that names itself by it. */
   labelId?: string;
+  /** The control, its help and its error, stacked in the right column. */
   children: ReactNode;
 };
 
+/** One row: `label` on the left (a `label` element for `htmlFor`, else plain text), `children` on the right. */
 export function Row({ label, htmlFor, labelId, children }: RowProps) {
   const labelClass = "pt-1 text-right text-fg-muted";
   return (

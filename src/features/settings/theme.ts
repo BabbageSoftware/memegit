@@ -1,5 +1,5 @@
 /**
- * The theme (§7.6 Appearance): Light, Dark, or System, which follows the OS live. The
+ * The theme (the settings' `Appearance` section): Light, Dark, or System, which follows the OS live. The
  * one switch is `data-theme` on `<html>` ("light" or "dark"); the stylesheet, the
  * graph, the diff editor and the terminal all read it.
  *
@@ -12,19 +12,25 @@ import { useSyncExternalStore } from "react";
 import { commands, type Settings, type Theme } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 
+/** The media query that says the OS is in dark mode. */
 const DARK_QUERY = "(prefers-color-scheme: dark)";
 
+/** The choice as the core last confirmed it (read at launch, or saved); System until then. */
 let choice: Theme = "System";
 /** Increases with each choice, so a launch read answered late never undoes one. */
 let chosen = 0;
+/** The OS's dark mode query, followed once `startTheme` has run. */
 let query: MediaQueryList | null = null;
+/** The renders following the choice (`useThemeChoice`). */
 const listeners = new Set<() => void>();
 
+/** Sets `data-theme` from the choice and, for System, the OS's mode now. */
 function apply() {
   const dark = choice === "Dark" || (choice === "System" && (query?.matches ?? false));
   document.documentElement.dataset.theme = dark ? "dark" : "light";
 }
 
+/** Holds `next`, applies it and tells the followers. */
 function set(next: Theme) {
   choice = next;
   apply();

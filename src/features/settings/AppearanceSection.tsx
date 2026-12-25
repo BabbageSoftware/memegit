@@ -7,12 +7,14 @@ import type { Theme } from "../../ipc/bindings";
 import { HELP, Row } from "./Row";
 import { chooseTheme, useThemeChoice } from "./theme";
 
+/** The three choices, in the order shown. */
 const THEMES: { value: Theme; label: string }[] = [
   { value: "Light", label: "Light" },
   { value: "Dark", label: "Dark" },
   { value: "System", label: "System" },
 ];
 
+/** The section's props, as the settings screen passes them to each section. */
 type Props = {
   /** Whether the settings are the top layer: only then does a choice act. */
   top: boolean;
@@ -20,6 +22,7 @@ type Props = {
   fail: (e: unknown) => void;
 };
 
+/** The `Theme` row: three radio buttons, the one checked being the saved choice. */
 export function AppearanceSection({ top, fail }: Props) {
   const theme = useThemeChoice();
   const name = useId();

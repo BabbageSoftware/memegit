@@ -5,7 +5,10 @@
  * graph's heading line, the list headings) is `SECOND_BAR` tall on `raised`. Both
  * include their 1 px `line` divider underneath.
  */
+
+/** A pane's first bar's height, in pixels, its divider included. */
 export const FIRST_BAR = 30;
+/** A pane's second bar's height, in pixels, its divider included. */
 export const SECOND_BAR = 26;
 
 /** The height of the text fields in a first bar: the references' filter and the commits' search. */

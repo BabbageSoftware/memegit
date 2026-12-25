@@ -1,5 +1,5 @@
 /**
- * What the bottom panel shows (§7.8), kept outside React so a notice anywhere can open
+ * What the bottom panel shows, kept outside React so a notice anywhere can open
  * it on an operation log entry or a step: each tab's chosen member, whether the panel is
  * collapsed, the log entry or step to mark, and the entries a link asked for that the log
  * no longer keeps.
@@ -15,6 +15,7 @@
 import { useSyncExternalStore } from "react";
 import type { RepoId } from "../../ipc/bindings";
 
+/** A member of the bottom panel: the terminal or the operation log. */
 export type Member = "terminal" | "oplog";
 
 /** A tab, or `null` for the window with no repository open. */
@@ -26,11 +27,13 @@ export type StepLink = { repo: RepoId; step: number };
 /** What a followed link asks the log to show: an entry or a step. */
 export type Link = { seq: number } | StepLink;
 
+/** Everything the bottom panel's store holds; replaced whole on each change. */
 export type PanelState = {
   /** Each tab's last choice and when it was made. */
   choices: ReadonlyMap<PanelTab, { member: Member; at: number }>;
   /** When a log link was last followed; 0 for never. */
   linkAt: number;
+  /** Whether the panel shows only its strip; one value for the whole window, not per tab. */
   collapsed: boolean;
   /** The operation log entry (`seq`) to mark and scroll to; `null` for none. */
   target: number | null;
@@ -42,21 +45,28 @@ export type PanelState = {
   missing: ReadonlySet<number>;
 };
 
+/** At launch: nothing chosen, expanded, nothing marked. */
 const initial: PanelState = { choices: new Map(), linkAt: 0, collapsed: false, target: null, step: null, asked: 0, missing: new Set() };
+/** The state now. */
 let state = initial;
+/** Stamps each choice and each followed link, so the newer wins (`memberOf`). */
 let clock = 0;
+/** The renders following the panel (`useBottomPanel`). */
 const listeners = new Set<() => void>();
 
+/** Replaces the state with `next` merged in and tells every follower. */
 function set(next: Partial<PanelState>) {
   state = { ...state, ...next };
   for (const l of [...listeners]) l();
 }
 
+/** Follows the state; returns the function that stops. */
 function subscribe(cb: () => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);
 }
 
+/** The panel's state, re-rendering on every change. */
 export function useBottomPanel(): PanelState {
   return useSyncExternalStore(subscribe, () => state);
 }
@@ -75,6 +85,7 @@ export function chooseMember(member: Member, tab: PanelTab): void {
   set({ choices, collapsed: false });
 }
 
+/** Collapses the panel to its strip (true) or expands it (false), in every tab. */
 export function setCollapsed(collapsed: boolean): void {
   set({ collapsed });
 }

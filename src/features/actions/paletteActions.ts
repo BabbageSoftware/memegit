@@ -36,6 +36,12 @@ import { busyTitle } from "./busyTitle";
 import type { Action, PaletteEntry } from "./types";
 import { undoAction } from "./undoAction";
 
+/**
+ * The palette's first-step entries for the app's context `app` and the shown workspace's
+ * `ws` (either null while not provided), built from what both hold when called. Write entries
+ * take the repository's busy reason (`busyTitle`); the running write's own Cancel is listed
+ * only while one runs. Read by the palette's sections and its step two.
+ */
 export function paletteActions(app: AppContext | null, ws: WorkspaceContext | null): PaletteEntry[] {
   const repos = app ? [...tabBarActions(app), notificationsAction()] : [];
   if (!ws) return repos;

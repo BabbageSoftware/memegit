@@ -11,13 +11,19 @@
 import type { RepoId } from "../../ipc/bindings";
 import { REFS_DEFAULT } from "../graph/draw";
 
+/** One tab's kept view. */
 export type TabView = {
+  /** The selected commit's id; null when no commit is selected. */
   selectedOid: string | null;
+  /** The graph's scroll position, in pixels. */
   scrollTop: number;
+  /** The left pane's width, in pixels. */
   left: number;
+  /** The right pane's width, in pixels. */
   right: number;
   /** The graph's branch column's width. */
   refsCol: number;
+  /** The commit search box's text. */
   query: string;
   /** The working-changes file whose diff was open. */
   changesFile: { side: "Unstaged" | "Staged"; path: string } | null;
@@ -25,8 +31,10 @@ export type TabView = {
   commitFile: { oid: string; path: string } | null;
 };
 
+/** A tab not seen yet: nothing selected, at the top, panes 220 and 320 px wide. */
 const DEFAULT: TabView = { selectedOid: null, scrollTop: 0, left: 220, right: 320, refsCol: REFS_DEFAULT, query: "", changesFile: null, commitFile: null };
 
+/** Each tab's view as last saved. */
 const views = new Map<RepoId, TabView>();
 
 /** Tab `repoId`'s view as last left; the defaults for a tab not seen yet. */
@@ -34,6 +42,7 @@ export function viewOf(repoId: RepoId): TabView {
   return views.get(repoId) ?? DEFAULT;
 }
 
+/** Records `change` over tab `repoId`'s view; renders nothing. */
 export function saveView(repoId: RepoId, change: Partial<TabView>): void {
   views.set(repoId, { ...viewOf(repoId), ...change });
 }

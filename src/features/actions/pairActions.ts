@@ -36,7 +36,9 @@ import type { WriteResult } from "../layout/writeGate";
 
 /** The drop menu's actions, in its order. */
 const REF_PAIR = ["ref.merge", "ref.rebase"];
+/** The commit menu's entries a commit dropped on the working row or the current branch offers, in the drop menu's order. */
 const COMMIT_PAIR = ["commit.cherryPick", "commit.revert", "commit.reset.soft", "commit.reset.mixed", "commit.reset.hard"];
+/** The run menu's entry a run dropped there offers. */
 const RUN_PAIR = ["run.cherryPick"];
 
 /** The title of every entry that switches first. */
@@ -97,7 +99,12 @@ export function dropEntries(bench: Workbench, source: DragSource, busy: string |
  */
 const stillInProgress = (message: string) => message.endsWith("still in progress: continue or abort it.");
 
-/** The entries for `source` onto local branch `b`, which is not the current one. */
+/**
+ * The entries for `source` onto local branch `b`, which is not the current one; none when
+ * `b` is not among the local branches read. Labels and the notices hold branch names and
+ * write labels as they are: the drop menu shows labels through `oneLine`, a notice's card
+ * its message through `visibleText`.
+ */
 function switchFirst(bench: Workbench, source: DragSource, busy: string | null, b: string): Action[] {
   if (!(bench.refs()?.locals.some((l) => l.name === b) ?? false)) return [];
   /** `second` runs under `secondLabel`, the label its write carries. */
