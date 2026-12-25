@@ -5,26 +5,32 @@
  * top-level function, class, `const`, type alias, interface and enum, exported or not; every
  * member of an exported interface, object type (nested ones included) or class that starts
  * a line of its own (a member sharing its line with code before it cannot take a comment
- * without re-wrapping code, so the declaration's comment describes it). A comment counts
- * when it ends on the declaration's line or the line before; a blank line in between
- * detaches it. Test files and `src/test/` are checked for their header only; the generated
- * `src/ipc/bindings.ts` and `.d.ts` files are skipped.
+ * without re-wrapping code, so the declaration's comment describes it); every
+ * `export default` of an expression. A comment counts when it ends on the declaration's line
+ * or the line before (a blank line in between detaches it) and says something: a tool
+ * directive, an empty comment or a divider of punctuation is not one. Test files and
+ * `src/test/` are checked for their header only; the generated `src/ipc/bindings.ts` is
+ * skipped. A file that does not parse fails the check.
  *
  * Parses each file with the TypeScript package's parser (one parser process for the run)
  * and reads no types, so the whole of `src/` takes well under a second.
  *
  * Usage: node scripts/check-comments.mjs [root]   checks <root>/src (default: this
- * repository). Prints `path:line: <kind> <name> has no comment` per finding, sorted, then
- * their count; exit status 1 when there is one, else 0.
+ * repository). Prints one line per finding, sorted (`path:line: <kind> <name> has no
+ * comment`, `path: does not parse`, or a stale entry of the list below), then their count
+ * and the number of files read; exit status 1 when there is a finding or no file to read,
+ * else 0. CHECK_COMMENTS_SKIP, a JSON array of paths, replaces the list below (for tests).
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { NodeFlags, SyntaxKind } from "typescript/ast";
 import { getLeadingCommentRanges } from "typescript/ast/scanner";
 import { API } from "typescript/sync";
 
 // Files the comment pass has not reached yet, as paths under the root. Each entry is
-// removed when its file is documented; the check then holds that file too.
+// removed when its file is documented: an entry whose file has no finding left, or does not
+// exist, is itself a finding.
 const notYetDocumented = [
   "src/features/changes/ChangesPanel.tsx",
   "src/features/conflicts/ConflictBanner.tsx",
@@ -47,13 +53,21 @@ const notYetDocumented = [
   "src/features/settings/settings.test.tsx",
 ];
 
-/** Generated folders: none of their files is checked. */
-const GENERATED_DIRS = new Set(["vendor", "dist", "target", "gen"]);
+/** The one generated file under `src/` (written from the Rust types): never checked. */
+const GENERATED = "src/ipc/bindings.ts";
 
-/** Whether `path` (under the root, `/`-separated) is skipped whole: generated, or declarations only. */
-function skipped(path) {
-  if (path === "src/ipc/bindings.ts" || path.endsWith(".d.ts")) return true;
-  return path.split("/").some((part) => GENERATED_DIRS.has(part));
+/**
+ * Whether a comment's text says nothing: once its markers are taken off it holds no letter
+ * (empty, or a divider such as `// -----`), or it is a tool directive.
+ */
+function empty(comment) {
+  const body = comment
+    .replace(/^\/\*+|\*+\/$/g, "")
+    .replace(/^\/\/+/, "")
+    .replace(/^[ \t]*\*+/gm, "")
+    .trim();
+  if (!/\p{L}/u.test(body)) return true;
+  return /^(<reference\b|eslint\b|eslint-|@ts-|prettier-ignore|istanbul\b|[vc]8\s+ignore|@vitest-environment|@jest-environment|@jsx|jshint|global\s|#region|#endregion)/.test(body);
 }
 
 /** Whether `path` is a test file or a test helper: checked for its header only. */
@@ -81,16 +95,26 @@ function check(path, text, sourceFile) {
   const lineOf = (pos) => sourceFile.getLineAndCharacterOfPosition(pos).line + 1;
   const report = (node, kind, name) => found.push({ line: lineOf(node.getStart()), text: `${kind} ${name} has no comment` });
 
-  // The header: the file's first token is a comment.
-  if (!(getLeadingCommentRanges(text, 0) ?? []).length) found.push({ line: 1, text: "file header has no comment" });
+  const says = (r) => !empty(text.slice(r.pos, r.end));
+  // The header: the file opens with comments, and one of them says something.
+  if (!(getLeadingCommentRanges(text, 0) ?? []).some(says)) found.push({ line: 1, text: "file header has no comment" });
   if (isTest(path)) return found;
 
-  /** Whether the last comment before `node` ends on its line or the line before. */
+  /** How many line breaks lie between `from` and `to`. */
+  const breaks = (from, to) => (text.slice(from, to).match(/\n/g) ?? []).length;
+  /**
+   * Whether `node` has a comment: one that says something, in the run of comments that ends
+   * on its line or the line before, with no blank line inside the run.
+   */
   const hasComment = (node) => {
     const ranges = getLeadingCommentRanges(text, node.pos) ?? [];
-    if (!ranges.length) return false;
-    const gap = text.slice(ranges[ranges.length - 1].end, node.getStart());
-    return (gap.match(/\n/g) ?? []).length <= 1;
+    let next = node.getStart();
+    for (let i = ranges.length - 1; i >= 0; i--) {
+      if (breaks(ranges[i].end, next) > 1) return false;
+      if (says(ranges[i])) return true;
+      next = ranges[i].pos;
+    }
+    return false;
   };
   /** Whether `node` starts a line: only spaces before it on its line. */
   const ownLine = (node) => {
@@ -177,38 +201,75 @@ function check(path, text, sourceFile) {
       case SyntaxKind.EnumDeclaration:
         if (!hasComment(s)) report(s, "enum", nameOf(s.name));
         break;
+      case SyntaxKind.ExportAssignment:
+        if (s.expression.kind !== SyntaxKind.Identifier && !hasComment(s)) report(s, "export", "default");
+        break;
     }
   }
   return found;
 }
 
-/** Runs the check on `<root>/src`; returns the sorted finding lines. */
-function run(root) {
-  const skip = new Set(notYetDocumented);
-  const paths = sources(root, join(root, "src"))
-    .filter((p) => !skipped(p) && !skip.has(p))
-    .sort();
-  const api = new API();
+/**
+ * Whether the parser marked a node under `node` as holding a syntax error (the flag it sets
+ * with each of its diagnostics; the remote API serves no parse diagnostics of its own).
+ */
+function hasParseError(node) {
+  if ((node.flags & NodeFlags.ThisNodeHasError) !== 0) return true;
+  return node.forEachChild(hasParseError) === true;
+}
+
+/**
+ * Runs the check on `<root>/src` with `skipList` as the files not yet documented; returns
+ * the sorted finding lines and the number of files read, or null when there is no file.
+ */
+function run(root, skipList) {
+  let paths;
+  try {
+    paths = sources(root, join(root, "src"))
+      .filter((p) => p !== GENERATED)
+      .sort();
+  } catch {
+    return null;
+  }
+  if (!paths.length) return null;
+  const skip = new Set(skipList);
   const lines = [];
+  const api = new API();
   try {
     for (const path of paths) {
       const text = readFileSync(join(root, path), "utf8");
+      let found;
       const retained = api.createSourceFile(join(root, path), text);
       try {
-        for (const f of check(path, text, retained.sourceFile)) lines.push({ path, ...f });
+        // A syntax error leaves a partial tree, so such a file is reported whole and its
+        // tree is not read.
+        found = hasParseError(retained.sourceFile) ? [{ line: 0, text: "does not parse" }] : check(path, text, retained.sourceFile);
       } finally {
         retained.dispose();
       }
+      if (!skip.has(path)) for (const f of found) lines.push({ path, ...f });
+      else if (!found.length) lines.push({ path, line: 0, text: "listed as not yet documented, but it has no finding" });
     }
   } finally {
     api[Symbol.dispose]();
   }
+  const read = new Set(paths);
+  for (const path of skip) {
+    if (!read.has(path)) lines.push({ path, line: 0, text: "listed as not yet documented, but it does not exist" });
+  }
   lines.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : a.line - b.line));
-  return lines.map((f) => `${f.path}:${f.line}: ${f.text}`);
+  return { lines: lines.map((f) => (f.line ? `${f.path}:${f.line}: ${f.text}` : `${f.path}: ${f.text}`)), read: paths.length };
 }
 
-const root = process.argv[2] ?? join(dirname(new URL(import.meta.url).pathname), "..");
-const findings = run(root);
-for (const line of findings) console.log(line);
-console.log(`check-comments: ${findings.length} ${findings.length === 1 ? "declaration" : "declarations"} without a comment`);
-process.exitCode = findings.length === 0 ? 0 : 1;
+const root = process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), "..");
+const skipList = process.env.CHECK_COMMENTS_SKIP ? JSON.parse(process.env.CHECK_COMMENTS_SKIP) : notYetDocumented;
+const result = run(root, skipList);
+if (result === null) {
+  console.log(`check-comments: no .ts or .tsx file under ${join(root, "src")}`);
+  process.exitCode = 1;
+} else {
+  const n = result.lines.length;
+  for (const line of result.lines) console.log(line);
+  console.log(`check-comments: ${n} ${n === 1 ? "finding" : "findings"} in ${result.read} ${result.read === 1 ? "file" : "files"} read`);
+  process.exitCode = n === 0 ? 0 : 1;
+}

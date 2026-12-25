@@ -4,7 +4,7 @@
  * the script on that folder as plain node would, and reads its lines and its exit status.
  */
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
@@ -26,9 +26,17 @@ function tree(files: Record<string, string>): string {
   return root;
 }
 
-/** Runs the script on `root`: its exit status and its output lines. */
-function run(root: string): { status: number | null; lines: string[]; stderr: string } {
-  const r = spawnSync(process.execPath, [script, root], { encoding: "utf8" });
+/** The result of one run of the script. */
+type Run = { status: number | null; lines: string[]; stderr: string };
+
+/**
+ * Runs the script on `root` (or, with `root` null, on the repository the script sits in):
+ * its exit status and its output lines. `skip` replaces the script's list of files not yet
+ * documented (whose paths belong to the repository, not to the test's trees).
+ */
+function run(root: string | null, skip: string[] = [], file = script): Run {
+  const env = { ...process.env, CHECK_COMMENTS_SKIP: JSON.stringify(skip) };
+  const r = spawnSync(process.execPath, root === null ? [file] : [file, root], { encoding: "utf8", env });
   return { status: r.status, lines: r.stdout.split("\n").filter(Boolean), stderr: r.stderr };
 }
 
@@ -93,9 +101,30 @@ const cases: Record<string, string> = {
   "src/thing.test.ts": "const bare = 1;\nexport function helper(): void {}\n",
   "src/thing.test.tsx": H + "const bare = 1;\nexport function helper(): void {}\n",
   "src/test/helper.ts": H + "export function helper(): void {}\n",
-  // Generated and declaration files are skipped whole.
+  // The generated bindings are skipped whole; a .d.ts file is checked like any other, and
+  // so is a folder named like a generated one.
   "src/ipc/bindings.ts": "export function generated(): void {}\n",
   "src/env.d.ts": "declare const flag: boolean;\n",
+  "src/features/target/gen.ts": H + "export const inTarget = 1;\n",
+  // Comments that say nothing: directives, empty comments and dividers.
+  "src/directives.ts":
+    "/* eslint-disable */\n" +
+    'import { x } from "./x";\n\n' +
+    "// eslint-disable-next-line no-console\nexport const a = x;\n" +
+    "// @ts-expect-error\nconst b: number = \"b\";\n" +
+    "//\nconst c = 1;\n" +
+    "/* */\nconst d = 1;\n" +
+    "/** */\nconst e = 1;\n" +
+    "// -----\nconst f = 1;\n" +
+    "/** For g. */\n// eslint-disable-next-line no-console\nconst g = 1;\n" +
+    "/// <reference types=\"node\" />\nconst h = 1;\n",
+  // A directive before a header is not the header; the header after it is.
+  "src/directiveFirst.test.ts": "// @vitest-environment jsdom\n/** The header. */\nimport { x } from \"./x\";\n",
+  "src/directiveOnly.test.ts": "// @vitest-environment jsdom\nimport { x } from \"./x\";\n",
+  // A default export of an expression is a declaration; of a name, it is not.
+  "src/defaults.tsx": H + "export default () => <div />;\n",
+  "src/defaultDocumented.tsx": H + "/** The view. */\nexport default () => <div />;\n",
+  "src/defaultName.ts": H + "/** For n. */\nconst n = 1;\nexport default n;\n",
   // A component in a .tsx file.
   "src/View.tsx": H + "export function View() {\n  return <div />;\n}\n",
 };
@@ -112,7 +141,7 @@ afterAll(() => {
 
 /** The report's findings for one file; fails when the run did not end with its count. */
 const of = (path: string) => {
-  expect(report.lines.at(-1)).toMatch(/^check-comments: \d+ declarations? without a comment$/);
+  expect(report.lines.at(-1)).toMatch(/^check-comments: \d+ findings? in \d+ files? read$/);
   return report.lines.filter((l) => l.startsWith(`${path}:`));
 };
 
@@ -168,9 +197,31 @@ test("test files and src/test are checked for their header only", () => {
   expect(of("src/test/helper.ts")).toEqual([]);
 });
 
-test("the generated bindings and .d.ts files are skipped", () => {
+test("the generated bindings are skipped; .d.ts files and folders named target are checked", () => {
   expect(of("src/ipc/bindings.ts")).toEqual([]);
-  expect(of("src/env.d.ts")).toEqual([]);
+  expect(of("src/env.d.ts")).toEqual(["src/env.d.ts:1: file header has no comment", "src/env.d.ts:1: const flag has no comment"]);
+  expect(of("src/features/target/gen.ts")).toEqual(["src/features/target/gen.ts:3: const inTarget has no comment"]);
+});
+
+test("directives, empty comments and dividers are not comments, as a header or a declaration's", () => {
+  expect(of("src/directives.ts")).toEqual([
+    "src/directives.ts:1: file header has no comment",
+    "src/directives.ts:5: const a has no comment",
+    "src/directives.ts:7: const b has no comment",
+    "src/directives.ts:9: const c has no comment",
+    "src/directives.ts:11: const d has no comment",
+    "src/directives.ts:13: const e has no comment",
+    "src/directives.ts:15: const f has no comment",
+    "src/directives.ts:20: const h has no comment",
+  ]);
+  expect(of("src/directiveFirst.test.ts")).toEqual([]);
+  expect(of("src/directiveOnly.test.ts")).toEqual(["src/directiveOnly.test.ts:1: file header has no comment"]);
+});
+
+test("export default of an expression needs a comment; of a name declared above, it does not", () => {
+  expect(of("src/defaults.tsx")).toEqual(["src/defaults.tsx:3: export default has no comment"]);
+  expect(of("src/defaultDocumented.tsx")).toEqual([]);
+  expect(of("src/defaultName.ts")).toEqual([]);
 });
 
 test("a .tsx component without a comment is reported", () => {
@@ -189,8 +240,8 @@ test("the findings are sorted, followed by their count, and the exit status is 1
     return pa < pb ? -1 : pa > pb ? 1 : la - lb;
   });
   expect(findings).toEqual(sorted);
-  expect(findings.length).toBe(19);
-  expect(report.lines.at(-1)).toBe("check-comments: 19 declarations without a comment");
+  expect(findings.length).toBe(32);
+  expect(report.lines.at(-1)).toBe(`check-comments: 32 findings in ${Object.keys(cases).length - 1} files read`);
   expect(report.stderr).toBe("");
   expect(report.status).toBe(1);
 });
@@ -199,7 +250,7 @@ test(
   "a tree where everything has its comment exits 0 and says so",
   () => {
     const r = run(tree({ "src/ok.ts": "/** The file. */\n\n/** For a. */\nexport const a = 1;\n" }));
-    expect(r.lines).toEqual(["check-comments: 0 declarations without a comment"]);
+    expect(r.lines).toEqual(["check-comments: 0 findings in 1 file read"]);
     expect(r.status).toBe(0);
   },
   TIMEOUT_MS,
@@ -209,8 +260,75 @@ test(
   "one finding is counted in the singular",
   () => {
     const r = run(tree({ "src/one.ts": "/** The file. */\n\nexport const a = 1;\n" }));
-    expect(r.lines).toEqual(["src/one.ts:3: const a has no comment", "check-comments: 1 declaration without a comment"]);
+    expect(r.lines).toEqual(["src/one.ts:3: const a has no comment", "check-comments: 1 finding in 1 file read"]);
     expect(r.status).toBe(1);
+  },
+  TIMEOUT_MS,
+);
+
+test(
+  "the list of files not yet documented hides their findings, and an entry that is gone or done is reported",
+  () => {
+    const root = tree({
+      "src/todo.ts": "export const later = 1;\n",
+      "src/done.ts": H + "/** For d. */\nexport const d = 1;\n",
+    });
+    const r = run(root, ["src/todo.ts", "src/done.ts", "src/gone.ts"]);
+    expect(r.lines).toEqual([
+      "src/done.ts: listed as not yet documented, but it has no finding",
+      "src/gone.ts: listed as not yet documented, but it does not exist",
+      "check-comments: 2 findings in 2 files read",
+    ]);
+    expect(r.status).toBe(1);
+    const clean = run(root, ["src/todo.ts"]);
+    expect(clean.lines).toEqual(["check-comments: 0 findings in 2 files read"]);
+    expect(clean.status).toBe(0);
+  },
+  TIMEOUT_MS,
+);
+
+test(
+  "a file that does not parse is reported as such and fails the check",
+  () => {
+    const r = run(
+      tree({
+        "src/broken.ts": H + "/** For a. */\nexport const a = `open;\n",
+        "src/broken.tsx": H + "/** For V. */\nexport function V() {\n  return <div>;\n}\n",
+      }),
+    );
+    expect(r.lines).toEqual(["src/broken.ts: does not parse", "src/broken.tsx: does not parse", "check-comments: 2 findings in 2 files read"]);
+    expect(r.status).toBe(1);
+  },
+  TIMEOUT_MS,
+);
+
+test(
+  "a root with no source file, or no src folder, fails with a message",
+  () => {
+    const empty = run(tree({ "src/notes.md": "no source here\n" }));
+    expect(empty.lines).toEqual([expect.stringMatching(/^check-comments: no \.ts or \.tsx file under .+src$/)]);
+    expect(empty.status).toBe(1);
+    const none = run(tree({ "README.md": "no src\n" }));
+    expect(none.lines).toEqual([expect.stringMatching(/^check-comments: no \.ts or \.tsx file under .+src$/)]);
+    expect(none.status).toBe(1);
+  },
+  TIMEOUT_MS,
+);
+
+test(
+  "with no root given, it checks the checkout it sits in, even under a path with a space",
+  () => {
+    const root = tree({ "src/ok.ts": "/** The file. */\n\n/** For a. */\nexport const a = 1;\n" });
+    const spaced = join(root, "a checkout");
+    mkdirSync(join(spaced, "scripts"), { recursive: true });
+    copyFileSync(script, join(spaced, "scripts", "check-comments.mjs"));
+    symlinkSync(join(import.meta.dirname, "..", "node_modules"), join(spaced, "node_modules"));
+    mkdirSync(join(spaced, "src"));
+    writeFileSync(join(spaced, "src", "ok.ts"), "/** The file. */\n\n/** For a. */\nexport const a = 1;\n");
+    const r = run(null, [], join(spaced, "scripts", "check-comments.mjs"));
+    expect(r.stderr).toBe("");
+    expect(r.lines).toEqual(["check-comments: 0 findings in 1 file read"]);
+    expect(r.status).toBe(0);
   },
   TIMEOUT_MS,
 );

@@ -1,7 +1,9 @@
 /**
  * Tests for the root component's launch order: the core hears that the window is visible
- * only after the first frame is marked, once, and the dialogs' code is fetched once, only
- * after the first frame and the first graph rows are marked.
+ * only after the first frame is marked, once; and the dialogs' code is not fetched while only
+ * the first frame is marked, is fetched once the first graph rows are marked too, and is not
+ * fetched again when the root mounts again. The wait that also releases it when the rows
+ * never come (`PREFETCH_WAIT_MS` in `Root.tsx`) is not tested here.
  */
 import { StrictMode } from "react";
 import { act, render } from "@testing-library/react";
