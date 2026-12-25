@@ -614,7 +614,8 @@ pub fn lead_own_group(cmd: &mut tokio::process::Command) {
 }
 
 /// [`lead_own_group`] for a child run without the async runtime (the status read's
-/// `git status`); see [`ChildGroup::adopt_std`].
+/// `git status`): its own process group, started without giving up `posix_spawn`; see
+/// [`ChildGroup::adopt_std`].
 pub fn lead_own_group_std(cmd: &mut std::process::Command) {
     imp::lead_own_group_std(cmd);
 }

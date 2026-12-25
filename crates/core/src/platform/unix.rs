@@ -109,10 +109,11 @@ pub(super) fn lead_own_group(cmd: &mut tokio::process::Command) {
     unsafe { cmd.pre_exec(new_session) };
 }
 
-/// [`lead_own_group`] for a child run without the async runtime.
+/// Makes a child run without the async runtime the leader of a new process group, so
+/// [`kill_group`] reaches it and everything it starts. `process_group`, not a new session
+/// through `pre_exec`: std then still starts it with `posix_spawn`, not `fork` + `exec`.
 pub(super) fn lead_own_group_std(cmd: &mut std::process::Command) {
-    // SAFETY: as in `spawn_login_shell`.
-    unsafe { cmd.pre_exec(new_session) };
+    cmd.process_group(0);
 }
 
 /// Sends `SIGKILL` to every process in the group led by `pid`.
