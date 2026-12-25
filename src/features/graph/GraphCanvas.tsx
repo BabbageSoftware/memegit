@@ -673,6 +673,11 @@ class GraphView {
    */
   private jumpTop: number | null = null;
   /**
+   * The commit `jumpTop` was worked out for, in the graph then in place; null for a jump to the
+   * top. A graph replacing that one has the commit elsewhere: it is found there again.
+   */
+  private jumpOid: string | null = null;
+  /**
    * What the last frame drew: its rows (all of one graph, held as they were drawn), how many,
    * and whether they are the graph before's, kept on screen until the graph in place has
    * its rows there. A press, a click, the card and a key resolve against these, never
@@ -945,6 +950,13 @@ class GraphView {
     this.cache.setKnown(len.known);
     this.cache.setGeneration(len.generation);
     if (replaced) this.selectedIndex = -1;
+    // A jump to the selected commit still waiting for its rows was worked out in the graph
+    // before (a graph in another scope already dropped it): the commit is found in this one
+    // and the view goes to it then.
+    if (replaced && this.jumpTop !== null && this.jumpOid !== null) {
+      if (this.jumpOid === this.selectedOid) this.scopeMoved = true;
+      this.jumpTop = null;
+    }
     // Find the selected commit in this graph, or the one to scroll to, until it is known
     // or the walk completes without it.
     if ((this.selectedOid && this.selectedIndex < 0) || this.revealOid) this.locate();
@@ -1106,7 +1118,7 @@ class GraphView {
               // Already in view where the view is: a jump to the top left pending by
               // the scope change would take it away.
               if (top === null) this.jumpTop = null;
-              else this.jumpWhenLoaded(top);
+              else this.jumpWhenLoaded(top, oid);
               notifyInfo(SHOWING_ALL);
             } else {
               this.revealRow(index);
@@ -1211,7 +1223,7 @@ class GraphView {
   private landAfterScopeChange(index: number) {
     if (!this.scopeMoved) return;
     this.scopeMoved = false;
-    this.jumpWhenLoaded(this.revealTop(index));
+    this.jumpWhenLoaded(this.revealTop(index), this.selectedOid);
   }
 
   /**
@@ -2113,10 +2125,11 @@ class GraphView {
     return Math.max(0, top - s.clientHeight / 2);
   }
 
-  /** Scrolls to `top` (if not null) in the first frame that has the new rows there. */
-  private jumpWhenLoaded(top: number | null) {
+  /** Scrolls to `top` (if not null), worked out for commit `oid` (null: none), in the first frame that has the new rows there. */
+  private jumpWhenLoaded(top: number | null, oid: string | null = null) {
     if (top === null) return;
     this.jumpTop = top;
+    this.jumpOid = oid;
     this.schedule();
   }
 

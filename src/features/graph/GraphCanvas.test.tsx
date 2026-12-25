@@ -1301,6 +1301,23 @@ test("two scope changes before any rows arrive land where the second one says", 
   expect(onSelect).not.toHaveBeenCalled();
 });
 
+test("a jump to the kept selection still waiting for its rows when a graph in the same scope replaces that one lands where the selection is in the new graph", async () => {
+  const onSelect = vi.fn();
+  const scroller = await selectedFar(onSelect);
+  const rows = holdRows();
+  core = { generation: 1, rowAt: (i) => (i === 3000 ? row(400) : row(i, "m")), indexOf: (oid) => (oid === row(400).oid ? 3000 : null) };
+  await replaceGraph(1, 5000, true, false, { scope: "Mine", email: ANA });
+  await frame();
+  await frame();
+  // The same scope again before the jump's rows arrived: the commit is at row 10 now.
+  core = { generation: 2, rowAt: (i) => (i === 10 ? row(400) : row(i, "c")), indexOf: (oid) => (oid === row(400).oid ? 10 : null) };
+  await replaceGraph(2, 5000, true, false, { scope: "Mine", email: ANA });
+  for (let i = 0; i < 4; i++) await rows.release();
+  expect(10 * ROW_HEIGHT).toBeGreaterThanOrEqual(scroller.scrollTop);
+  expect(11 * ROW_HEIGHT).toBeLessThanOrEqual(scroller.scrollTop + VIEWPORT);
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
 test("a kept selection keeps the old rows in place while a shorter graph locates it", async () => {
   const onSelect = vi.fn();
   const scroller = await selectedFar(onSelect);
