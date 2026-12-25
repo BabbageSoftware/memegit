@@ -3,8 +3,12 @@
 //!
 //! The connect runs in Rust, in a thread of its own; the interface polls
 //! [`github_connect_status`] (once a second while the dialog is open) and never gets the
-//! token or the device code: only the user code, connected or not, the login name and the
-//! key's fingerprint.
+//! token or the device code. What it gets is what the core's `GithubStatus`,
+//! `ConnectStatus`, `ConnectShown` and `RepoPage` hold, among it the user code, whether a
+//! sign-in is held, the login name and the key's fingerprint; those types, in
+//! `memegit_core::github`, are where that rule is kept. The one thing these commands put
+//! on the clipboard is the short user code (`github_connect_show`). None of them takes a
+//! repository's write turn.
 
 use memegit_core::CoreError;
 use memegit_core::github::{ConnectShown, ConnectStatus, GithubStatus, RepoPage};
