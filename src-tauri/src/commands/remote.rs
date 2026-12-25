@@ -491,10 +491,10 @@ pub async fn delete_remote_branch(
 /// never taken for it.
 ///
 /// Checks the tab id; inside the write turn, `name` must not start with `-`, must pass `git
-/// check-ref-format --branch`, and `refs/remotes/<name>` must exist. One step, which undo can take back. Runs
-/// as an operation, and can be cancelled, only when `op_id` is given (`AppState::run_as_op`,
-/// which checks it). Sends `RepoChanged` with `Worktree`, `Index` and `Refs` whatever the
-/// outcome.
+/// check-ref-format --branch`, and `refs/remotes/<name>` must exist. One step, which undo
+/// can take back. Runs as an operation, and can be cancelled, only when `op_id` is given
+/// (`AppState::run_as_op`, which checks it). Sends `RepoChanged` with `Worktree`, `Index`
+/// and `Refs` whatever the outcome.
 #[tauri::command]
 pub async fn remote_branch_switch(
     app: AppHandle,
