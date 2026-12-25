@@ -21,7 +21,7 @@ use gix::bstr::{BStr, ByteSlice};
 
 use crate::read::commits::ChangeKind;
 use crate::read::diff::{TreeEntry, blob_id, tree_entry_at};
-use crate::read::status::{StatusRoute, status_route, status_with_gix};
+use crate::read::status::in_process_status;
 use crate::steps::engine::{
     Action, ActionRun, Check, Guard, Late, LateCheck, PlanCtx, Planned, Reads, Refusal, WorkFailed,
     cut_list,
@@ -2350,10 +2350,9 @@ struct Changes {
 /// [`changes_by_times`] instead, which lists more than changed, never less.
 fn changes(repo: &Repo) -> Result<Changes> {
     count("changes", repo.git_dir());
-    if status_route(repo)? == StatusRoute::Git {
+    let Some(status) = in_process_status(repo)? else {
         return changes_by_times(repo);
-    }
-    let status = status_with_gix(repo)?;
+    };
     let mut changes = Changes {
         tracked: status.conflicted.iter().cloned().collect(),
         untracked: Vec::new(),
@@ -3152,5 +3151,18 @@ mod tests {
         let created = with_ctx(&writer, 1, created_paths);
         assert_eq!(created, ["new.txt", "untracked.txt"]);
         assert!(with_ctx(&writer, 1, |ctx| present(ctx).is_empty()));
+    }
+
+    /// CORE-5: a changes read opens one repository handle, for the route and the read.
+    #[test]
+    fn a_changes_read_opens_one_handle() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, writer) = repo_and_writer(&root);
+        write(&dir, "a.txt", b"a\n");
+        let opened = || crate::repo::HANDLES_OPENED.with(|n| n.get());
+        let before = opened();
+        let read = changes(writer.repo()).unwrap();
+        assert_eq!(read.untracked, ["a.txt"]);
+        assert_eq!(opened() - before, 1);
     }
 }

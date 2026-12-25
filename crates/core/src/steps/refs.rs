@@ -17,7 +17,7 @@ use std::sync::Arc;
 use gix::ObjectId;
 use gix::bstr::{BStr, ByteSlice};
 
-use crate::read::status::{StatusRoute, status_route, status_with_git, status_with_gix};
+use crate::read::status::{in_process_status, status_with_git};
 use crate::read::{lossy, read_error};
 use crate::steps::engine::{
     Action, ActionRun, Check, Late, PlanCtx, Planned, Reads, Refusal, cut_list,
@@ -1220,9 +1220,9 @@ fn changed_paths(
 pub(super) fn current_status(
     repo: &Repo,
 ) -> std::result::Result<crate::read::status::Status, Refusal> {
-    match status_route(repo).map_err(failed)? {
-        StatusRoute::InProcess => status_with_gix(repo).map_err(failed),
-        StatusRoute::Git => {
+    match in_process_status(repo).map_err(failed)? {
+        Some(status) => Ok(status),
+        None => {
             let git = crate::platform::locate_git().map_err(failed)?;
             status_with_git(repo, &git).map_err(failed)
         }
@@ -2075,5 +2075,21 @@ mod tests {
         assert_eq!(WALKS.with(Cell::get), 0, "the list read walked history");
         // The plan still asks, on the blocking pool (undo_refs.rs covers its answer).
         assert_eq!(writer.undo_plan().await.unwrap().refusal, None);
+    }
+
+    /// CORE-5: the undo checks' status read opens one repository handle, for the route
+    /// and the read.
+    #[test]
+    fn an_undo_check_status_read_opens_one_handle() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        let repo = Repo::open(&dir).unwrap();
+        let opened = || crate::repo::HANDLES_OPENED.with(|n| n.get());
+        let before = opened();
+        let status = super::current_status(&repo).ok().unwrap();
+        assert_eq!(status.unstaged.len(), 1);
+        assert_eq!(opened() - before, 1);
     }
 }
