@@ -1775,6 +1775,11 @@ async fn a_remote_named_dot_is_never_the_active_remote() {
         .as_bytes(),
     );
     assert_eq!(remote_list(&local), [".", "fork"]);
+    // Not listed as a remote: nothing can be done with it ("Set as active" was offered,
+    // then refused).
+    let read = refs::list(&local.repo()).unwrap();
+    assert_eq!(read.remote_names, ["fork"]);
+    assert_eq!(read.remote_addresses.len(), 1);
     local.git(&["switch", "-q", "-c", "side"]);
     local.git(&["switch", "-q", "main"]);
     local.git(&["config", "branch.main.remote", "."]);

@@ -101,7 +101,8 @@ pub struct Refs {
     pub tags: Vec<RefTarget>,
     pub stashes: Vec<StashInfo>,
     /// The names of the configured remotes, sorted, whether or not any of their branches
-    /// has been fetched (a remote added a moment ago has none).
+    /// has been fetched (a remote added a moment ago has none). A hand-written `[remote
+    /// "."]` is left out: Git reads `.` as this repository, so nothing can be done with it.
     pub remote_names: Vec<String>,
     /// The active remote: only a default now (the first push's and the set-upstream
     /// dialog's choice, `Push tag`, and the pull requests of a branch with no upstream): see
@@ -254,6 +255,8 @@ pub fn list(repo: &Repo) -> Result<Refs> {
     };
 
     let flow = flow::read(&gix, |name| locals.iter().any(|b| b.name == name));
+    let active_remote = active_remote(&gix, &remote_names);
+    let listed: Vec<String> = remote_names.into_iter().filter(|n| n != ".").collect();
 
     Ok(Refs {
         head,
@@ -263,9 +266,9 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         remotes,
         tags,
         stashes: stashes(&gix)?,
-        active_remote: active_remote(&gix, &remote_names),
-        remote_addresses: remote_addresses(&gix, &remote_names),
-        remote_names,
+        active_remote,
+        remote_addresses: remote_addresses(&gix, &listed),
+        remote_names: listed,
         worktrees,
     })
 }
