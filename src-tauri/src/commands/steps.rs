@@ -3,7 +3,8 @@
 //!
 //! `undo_plan` and `undo_cover` change nothing. `undo_run` is a write like any other:
 //! with an `op_id` it can be cancelled, and it reports every view as changed when it
-//! returns, whether it succeeded or not.
+//! returns, whether it succeeded or not, unless `state.writer` refuses first (the tab is
+//! no longer open, or no usable Git was found, say): then nothing is reported.
 
 use memegit_core::steps::{Cover, CoverRequest, StepList, UndoDone, UndoPlan};
 use memegit_core::watch::ChangeScope;

@@ -189,7 +189,8 @@ pub struct Kept {
 /// name, in this order (file, matched exactly; method, constructor, getter, setter; function,
 /// fn; interface; class; struct; enum; trait; impl; import, use; module, namespace, mod;
 /// type; property, key, field, pair, section, table, entry; variable, const, static, let,
-/// var), else `Item`. So `struct_field` is a `Struct`, and the variants below are the usual
+/// var), else `Item`; `Member` is given instead to the members the library's sibling
+/// advisory names. So `struct_field` is a `Struct`, and the variants below are the usual
 /// case.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum KeptKind {
