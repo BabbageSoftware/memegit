@@ -12,8 +12,14 @@ import type { GraphHandle, GraphInfo } from "../graph/GraphCanvas";
 import type { Run } from "../graph/run";
 import type { CommitTarget, Workbench } from "../refs/actions";
 
+/**
+ * What the palette may do in the workspace shown. Its functions read what is current when
+ * called (the workspace's own refs), so one object serves the workspace's whole mount.
+ */
 export type WorkspaceContext = {
+  /** The repository's workbench: its id, its references as last read, its dialogs. */
   bench: Workbench;
+  /** The tab's name, read when asked (a getter in the workspace's context); shown as repository text. */
   name: string;
   /** The status as last read; null before the first read. */
   status: () => Status | null;
@@ -30,6 +36,7 @@ export type WorkspaceContext = {
    * workspace's always does.
    */
   run?: () => Run | null;
+  /** The graph in place (to set its scope); null while it is not mounted. */
   graph: () => GraphHandle | null;
   /**
    * The scope, limit and e-mail of the graph in place, as it last reported them; null
@@ -37,12 +44,17 @@ export type WorkspaceContext = {
    * it; the workspace's always does.
    */
   graphInfo?: () => GraphInfo | null;
+  /** Leaves any selected commit and asks the working changes to show `path`'s diff on `side`. */
   showFileDiff: (side: "Unstaged" | "Staged", path: string) => void;
+  /** Leaves any selected commit and asks the commit box to take focus. */
   focusCommitBox: () => void;
   /** Asks the commit box to turn Amend on (never off) and moves focus to the message. */
   toggleAmend: () => void;
+  /** Closes an open diff, then focuses the commit search box. */
   focusCommitSearch: () => void;
+  /** Clears the selected commit or run, so the working changes are shown. */
   backToWorkingChanges: () => void;
+  /** Cancel of the running write, as the workspace's band offers it (a fetch, pull or push through its operation). */
   cancelRunning: () => void;
   /**
    * Asks the core what creating a pull request offers now and opens it (the dialog, with
@@ -52,38 +64,56 @@ export type WorkspaceContext = {
   openCreatePull?: (target?: string) => void;
 };
 
+/** What the app offers the palette, with or without a workspace shown. */
 export type AppContext = {
+  /** The open tabs, as the core's session last answered. */
   tabs: RepoInfo[];
+  /** The active tab; null when none. */
   activeId: RepoId | null;
+  /** The recent repositories' paths, in the core's order. */
   recent: string[];
+  /** Asks the core's folder dialog for a repository to open. */
   openRepo: () => void;
+  /** Opens the `New repository` dialog. */
   initRepo: () => void;
+  /** Opens the clone dialog. */
   cloneRepo: () => void;
+  /** Opens Settings. */
   openSettings: () => void;
+  /** Makes tab `id` the active one. */
   activateTab: (id: RepoId) => void;
+  /** Closes tab `id`, asking first when it would lose something. */
   closeTab: (id: RepoId) => void;
+  /** Opens the recent repository at `index`. */
   openRecent: (index: number) => void;
 };
 
+/** Both contexts as published; replaced whole on each change, so a reader compares by identity. */
 type Snapshot = { app: AppContext | null; workspace: WorkspaceContext | null };
 
+/** The contexts published now. */
 let snapshot: Snapshot = { app: null, workspace: null };
+/** Who follows the contexts: the palette's store, the settings screen, `useActionContext`. */
 const listeners = new Set<() => void>();
 
+/** Publishes `next` over the snapshot and tells every follower. */
 function set(next: Partial<Snapshot>) {
   snapshot = { ...snapshot, ...next };
   for (const l of [...listeners]) l();
 }
 
+/** Follows both contexts; returns the function that stops. */
 export function subscribeContext(cb: () => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);
 }
 
+/** The app's context as published now; null while the app is not mounted. */
 export function appContext(): AppContext | null {
   return snapshot.app;
 }
 
+/** The shown workspace's context; null while none provides one. */
 export function workspaceContext(): WorkspaceContext | null {
   return snapshot.workspace;
 }

@@ -10,7 +10,11 @@
  *
  * Every local branch also has `Pull NAME` and `Push NAME` (`branchRemoteActions`), described
  * by the same functions with the branch given: the toolbar is the case "the current branch".
- * Nothing here asks the core: every tip and command is built from what the interface holds.
+ * Building these entries asks the core nothing: every tip and command is built from what
+ * the interface holds (the references, the status, the saved pull, the command templates).
+ * What their `run` starts does: the writes go through the write gate (`gatedWrite`, `write`,
+ * or `remotes/ops.ts`), Skip and Abort after a confirmation (`conflicts/finish.ts`); New
+ * branch…, Stash changes…, Set upstream…, Add a remote… and New worktree… open their dialog.
  */
 import { commands, type PullMode, type RepoId, type Refs_Serialize, type Status } from "../../ipc/bindings";
 import { moveEarly, refreshStatus, statusReads, type FileWrite } from "../changes/statusStore";
@@ -281,6 +285,7 @@ export function upstreamActions(bench: Workbench, branch: string, busy: string |
     label: "Remove upstream",
     disabled: busy,
     preview: "UpstreamUnset",
+    // The core's `unset_upstream` takes no operation id: this write cannot be cancelled.
     run: () => void write(bench, `Removing the upstream of ${branch}`, () => commands.unsetUpstream(bench.repoId, branch)),
   };
   return [set, remove];
@@ -423,7 +428,7 @@ export function finishActions(repoId: RepoId, status: Status | null, busy: strin
       short: "Continue",
       disabled: busy ?? (conflicted > 0 ? `Resolve ${conflictedFiles(conflicted)} first` : null),
       // At a rebase stop where a hook or signing refused the typed message, the core amends
-      // the message first (`RebaseContinueAmend`), then runs `git rebase --continue` (B187).
+      // the message first (`RebaseContinueAmend`), then runs `git rebase --continue`.
       // The key names the amend alone; `command` shows both, in the order they run.
       preview: amendFirst ? "RebaseContinueAmend" : `${op}Continue`,
       ...(amendFirst ? { command: amendThenContinue() } : {}),

@@ -11,6 +11,7 @@ import { openInbox } from "../notify/Inbox";
 import type { WorkspaceContext } from "./context";
 import type { Action } from "./types";
 
+/** What the tab bar's buttons run: the app's own functions; Settings only where the caller offers it. */
 type Fns = { openRepo: () => void; initRepo: () => void; cloneRepo: () => void; openSettings?: () => void };
 
 /** Open, New and Clone, then Settings when it is offered: the tab bar's buttons. */
@@ -37,7 +38,11 @@ export function notificationsAction(): Action {
   return { kind: "run", id: "notifications.show", label: "Show notifications", disabled: null, preview: null, run: openInbox };
 }
 
-/** Closes tab `id`, named `name`, as its × does. */
+/**
+ * Closes tab `id`, named `name`, as its × does (`closeTab` asks first when closing would lose
+ * something). The label holds `name` as it is; the menu and the palette show labels through
+ * `oneLine`; the tab bar's × puts it in its `aria-label` and tooltip as it is.
+ */
 export function closeTabAction(id: RepoId, name: string, closeTab: (id: RepoId) => void): Action {
   return { kind: "run", id: "repo.close", label: `Close ${name}`, disabled: null, preview: null, run: () => closeTab(id) };
 }
