@@ -106,6 +106,7 @@ import { passArming } from "../../test/clock";
 import App from "../../App";
 import { resetBottomPanel } from "../layout/panelState";
 import { clearNotices } from "../oplog/Notice";
+import { MARKER_WAIT_MS } from "./sessions";
 
 const tab = (id: number, name: string): RepoInfo => ({ id, name, path: `/work/${name}`, head: { Branch: "main" } });
 
@@ -295,6 +296,25 @@ test("a session the core says has ended takes no more input, without an error, u
   expect(xterm.written.slice(-4)).toEqual([108, 97, 115, 116]);
   act(() => channels[0].onmessage(new ArrayBuffer(0)));
   expect(screen.getByRole("status").textContent).toBe("The shell has exited.");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a session the core ended with no marker (its write refused) is said to have ended after a short wait (B42)", async () => {
+  restoring([tab(15, "mu")]);
+  commands.termOpen.mockResolvedValueOnce(151);
+  render(<App />);
+  await screen.findByRole("tab", { name: "mu" });
+  fireEvent.click(toggle());
+  await waitFor(() => expect(commands.termOpen).toHaveBeenCalledTimes(1));
+  await act(async () => {});
+
+  // The core ended the session itself: the write is refused and no marker ever comes.
+  commands.termWrite.mockResolvedValueOnce(false);
+  await act(async () => xterm.io!.input(new TextEncoder().encode("a")));
+  expect(screen.queryByRole("status")).toBeNull();
+  await act(async () => new Promise((r) => setTimeout(r, MARKER_WAIT_MS)));
+  expect(screen.getByRole("status").textContent).toBe("The shell has exited.");
+  expect(screen.getByRole("button", { name: "Start a new session" })).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
 });
 

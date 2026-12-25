@@ -103,6 +103,14 @@ pub fn status(repo: &Repo, git: &GitStatus) -> Result<Status> {
         StatusRoute::InProcess => status_with_gix(repo),
         StatusRoute::Git => run_git_status(repo, &git.git, Some(&git.env.get_blocking())),
     }
+    .map_err(redacted)
+}
+
+/// `err` with its detail redacted: it can hold Git's output or a configured filter's
+/// command, which may name a URL with credentials.
+fn redacted(mut err: CoreError) -> CoreError {
+    err.detail = err.detail.map(|d| crate::oplog::redact_anywhere(&d));
+    err
 }
 
 /// Which implementation [`status`] uses for `repo`: [`StatusRoute::Git`] when any
@@ -153,6 +161,8 @@ fn run_git_status(
     {
         command.env_remove(var);
     }
+    // Its own group, so a timeout or the app's exit ends a hung filter driver with it.
+    crate::platform::lead_own_group_std(&mut command);
     let mut child = command
         .args([
             "status",
@@ -169,13 +179,13 @@ fn run_git_status(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| read_error("Could not run git status.", e))?;
+    let group = crate::platform::ChildGroup::adopt_std(&child);
     let stdout = child.stdout.take().map(drain);
     let stderr = child.stderr.take().map(drain);
     let output = match stdout.map(|rx| rx.recv_timeout(GIT_STATUS_TIMEOUT)) {
         Some(Ok(bytes)) => bytes,
         _ => {
-            let _ = child.kill();
-            let _ = child.wait();
+            group.end_std(&mut child, crate::platform::CHILD_TERM_GRACE);
             return Err(CoreError::new(
                 ErrorKind::GitFailed,
                 format!(
@@ -185,13 +195,15 @@ fn run_git_status(
             ));
         }
     };
-    let exit = child
-        .wait()
+    let exit = group
+        .wait_std(&mut child)
         .map_err(|e| read_error("Could not run git status.", e))?;
     if !exit.success() {
         let detail = stderr
             .and_then(|rx| rx.recv_timeout(Duration::from_secs(1)).ok())
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+            // Shown to the person: a filter driver's output can name a URL with
+            // credentials, so redacted before anything else is done with it.
+            .map(|bytes| crate::oplog::redact_anywhere(&String::from_utf8_lossy(&bytes)));
         return Err(CoreError {
             kind: ErrorKind::GitFailed,
             message: "git status failed.".into(),

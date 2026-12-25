@@ -10,8 +10,9 @@
  *
  * The one prediction the interface makes lives here: when a whole-file stage or unstage
  * succeeds, `moveEarly` moves its rows at once, from the status held, where that status
- * determines the result (`earlyStatus`). The read made after the write replaces them; a
- * read that started before the move is not applied, and is made again.
+ * determines the result (`earlyStatus`), unless the status held came from a read started
+ * after the write began (it may already show the write, and more). The read made after the
+ * write replaces them; a read that started before the move is not applied, and is made again.
  *
  * The status is read when a listener subscribes (unless a read is already on its way,
  * whose answer it then gets), on every `RepoChanged` of the repository (the operation
@@ -42,6 +43,9 @@ type Entry = {
   again: boolean;
   /** Early moves made so far: a read started before the latest one is not applied. */
   moves: number;
+  /** Reads started so far, and the number of the read whose answer `last` is (0: none). */
+  started: number;
+  lastFrom: number;
   gone: boolean;
   dropped: boolean;
   stops: (() => void)[];
@@ -57,6 +61,7 @@ function read(repoId: RepoId, e: Entry) {
   }
   e.running = true;
   const moves = e.moves;
+  const number = ++e.started;
   commands
     .status(repoId)
     .then(
@@ -67,9 +72,13 @@ function read(repoId: RepoId, e: Entry) {
           e.again = true;
           return;
         }
-        if (!e.failed && e.last && sameStatus(e.last, s)) return;
+        if (!e.failed && e.last && sameStatus(e.last, s)) {
+          e.lastFrom = number;
+          return;
+        }
         e.failed = false;
         e.last = s;
+        e.lastFrom = number;
         for (const l of [...e.listeners]) l.status(s);
       },
       (err) => {
@@ -252,7 +261,7 @@ export function earlyStatus(s: Status, write: FileWrite, paths: string[]): Statu
 export function subscribeStatus(repoId: RepoId, listener: StatusListener): () => void {
   let e = entries.get(repoId);
   if (!e) {
-    const entry: Entry = { last: null, failed: false, listeners: new Set(), running: false, again: false, moves: 0, gone: false, dropped: false, stops: [] };
+    const entry: Entry = { last: null, failed: false, listeners: new Set(), running: false, again: false, moves: 0, started: 0, lastFrom: 0, gone: false, dropped: false, stops: [] };
     entry.stops = [
       onRepoChanged(repoId, () => read(repoId, entry)),
       onRepoGone(repoId, () => (entry.gone = true)),
@@ -283,16 +292,22 @@ export function refreshStatus(repoId: RepoId): void {
  * After a successful whole-file `write` of `paths`: moves their rows between the lists at
  * once (see {@link earlyStatus}), without waiting for the status read. The caller reads
  * the status after every write all the same; that read confirms or corrects the move.
- * Nothing moves while no status is held.
+ * Nothing moves while no status is held, nor when the status held is from a read started
+ * after `since` (`statusReads` taken before the write began).
  */
-export function moveEarly(repoId: RepoId, write: FileWrite, paths: string[]): void {
+export function moveEarly(repoId: RepoId, write: FileWrite, paths: string[], since: number): void {
   const e = entries.get(repoId);
-  if (!e?.last || e.gone || e.dropped) return;
+  if (!e?.last || e.gone || e.dropped || e.lastFrom > since) return;
   const s = earlyStatus(e.last, write, paths);
   if (s === e.last) return;
   e.moves++;
   e.last = s;
   for (const l of [...e.listeners]) l.status(s);
+}
+
+/** How many reads of `repoId`'s status have started: taken before a write, for `moveEarly`. */
+export function statusReads(repoId: RepoId): number {
+  return entries.get(repoId)?.started ?? 0;
 }
 
 /** The status of `repoId` as last read (or moved early); null while none is held. */

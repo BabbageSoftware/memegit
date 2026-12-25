@@ -500,6 +500,49 @@ async fn cancel_kills_the_child_and_its_children_within_one_second() {
     assert!(last.command.contains("status"));
 }
 
+/// B34: a cancel during the drain after Git exited still ends what a hook left running in
+/// the background: Git's exit is seen without reaping it, so its group can be signalled.
+#[tokio::test]
+async fn a_cancel_during_the_drain_after_git_exits_ends_the_hook_s_background_process() {
+    let s = setup();
+    let pid_file = s.repo.path().join("bg.pid");
+    // The background sleep keeps Git's stderr open, so the runner drains after the exit.
+    s.repo.hook(
+        "post-commit",
+        &format!(
+            "#!/bin/sh\nsleep 30 &\necho $! > '{}'\n",
+            pid_file.display()
+        ),
+    );
+    let cancel = CancelToken::new();
+    let (result, (cancelled_at, pid)) = tokio::join!(
+        s.writer
+            .run_cancellable(cmd(&["commit", "--allow-empty", "-q", "-m", "x"]), &cancel),
+        async {
+            let pid = wait_for_file(&pid_file).await;
+            // Git has exited by now (the hook was its last work); the drain lasts a second.
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            cancel.cancel();
+            (Instant::now(), pid)
+        }
+    );
+    let survived = {
+        let deadline = cancelled_at + Duration::from_secs(1);
+        while alive(&pid) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        alive(&pid)
+    };
+    if survived {
+        let _ = Command::new("kill").arg(&pid).status();
+    }
+    assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+    assert!(
+        !survived,
+        "the hook's background process survived the cancel"
+    );
+}
+
 /// Waits up to a second from `since` for every process in `pids` to be gone.
 async fn all_gone(pids: &str, since: Instant) {
     for pid in pids.split_whitespace() {

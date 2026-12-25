@@ -341,6 +341,80 @@ async fn unstage_lines_reverses_stage_lines() {
     assert_eq!(repo.read("f.txt"), changed.as_bytes());
 }
 
+/// B5: every line of a file deleted in the working tree, staged by lines, stages the
+/// deletion, not an empty file; every line of an added file, unstaged by lines, removes
+/// its entry, not leaves an empty one.
+#[tokio::test]
+async fn every_line_of_a_deleted_or_added_file_stages_or_unstages_the_whole_file() {
+    let repo = TestRepo::new();
+    repo.write("gone.txt", numbered(1..=3).as_bytes());
+    repo.commit("init");
+    std::fs::remove_file(repo.path().join("gone.txt")).unwrap();
+    repo.write("new.txt", numbered(1..=2).as_bytes());
+    repo.git(&["add", "new.txt"]);
+    let (writer, _) = repo.writer();
+
+    let d = unstaged(&repo, "gone.txt");
+    writer
+        .stage_lines("gone.txt", &d.stamp, &[whole_hunk(&d, 0)])
+        .await
+        .unwrap();
+    let s = staged(&repo, "new.txt");
+    writer
+        .unstage_lines("new.txt", &s.stamp, &[whole_hunk(&s, 0)])
+        .await
+        .unwrap();
+
+    let (staged, unstaged) = changes(&repo);
+    assert_eq!(staged, [("gone.txt".to_string(), ChangeKind::Deleted)]);
+    assert_eq!(unstaged, [("new.txt".to_string(), ChangeKind::Untracked)]);
+    assert!(
+        repo.git(&["ls-files", "--", "gone.txt", "new.txt"])
+            .trim()
+            .is_empty()
+    );
+    assert_eq!(repo.read("new.txt"), numbered(1..=2).as_bytes());
+}
+
+/// B13: a file a filter driver manages (as Git LFS) is not staged or unstaged by lines:
+/// the unstaged diff compares the stored form with the raw file, so a patch would put
+/// raw content into the index, bypassing the filter.
+#[tokio::test]
+async fn line_staging_a_file_managed_by_a_filter_is_refused() {
+    let repo = TestRepo::new();
+    repo.write(".gitattributes", b"*.bin filter=lfs-like\n");
+    repo.git(&["config", "filter.lfs-like.clean", "cat"]);
+    repo.git(&["config", "filter.lfs-like.smudge", "cat"]);
+    repo.write("a.bin", numbered(1..=3).as_bytes());
+    repo.commit("init");
+    repo.write("a.bin", numbered(1..=4).as_bytes());
+    let (writer, oplog) = repo.writer();
+    let before = index_file(&repo);
+
+    let d = unstaged(&repo, "a.bin");
+    let err = writer
+        .stage_lines("a.bin", &d.stamp, &[whole_hunk(&d, 0)])
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("\"a.bin\""), "{err:?}");
+    assert!(err.message.contains("managed by a filter"), "{err:?}");
+
+    repo.git(&["add", "a.bin"]);
+    let s = staged(&repo, "a.bin");
+    let staged_index = index_file(&repo);
+    let err = writer
+        .unstage_lines("a.bin", &s.stamp, &[whole_hunk(&s, 0)])
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("managed by a filter"), "{err:?}");
+    assert_eq!(index_file(&repo), staged_index);
+    assert_ne!(before, staged_index);
+    assert!(
+        !oplog.list().iter().any(|e| e.command.contains("apply")),
+        "no patch may be applied"
+    );
+}
+
 #[tokio::test]
 async fn partial_stage_of_a_new_untracked_file() {
     let repo = TestRepo::new();
@@ -1041,6 +1115,68 @@ async fn discard_with_a_submodule_restores_the_file_and_leaves_the_submodule_alo
         b"untracked in the submodule\n"
     );
     assert!(repo.path().join("sub/.git").is_dir());
+}
+
+/// B4: a tracked submodule whose path is now a file or a symbolic link is refused: Git's
+/// restore would put an empty folder there and the file's content would be lost.
+#[tokio::test]
+async fn discard_refuses_a_submodule_path_that_is_now_a_file_or_a_link() {
+    let repo = TestRepo::new();
+    repo.write("f.txt", b"head\n");
+    repo.commit("init");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    for sub in ["s1", "s2"] {
+        repo.git(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{},{sub}", head.trim()),
+        ]);
+    }
+    // Not `commit`: its `add -A` would drop the gitlinks, which have no folder on disk.
+    repo.git(&["commit", "-q", "-m", "submodules"]);
+    repo.write("s1", b"a file the person wrote\n");
+    std::os::unix::fs::symlink("f.txt", repo.path().join("s2")).unwrap();
+    let (writer, oplog) = repo.writer();
+
+    for path in ["s1", "s2"] {
+        let err = writer.discard(&paths(&[path])).await.unwrap_err();
+        assert!(err.message.contains(&format!("\"{path}\"")), "{err:?}");
+        assert!(err.message.contains("Nothing was discarded"), "{err:?}");
+    }
+
+    assert!(oplog.list().is_empty(), "no Git command may run");
+    assert_eq!(repo.read("s1"), b"a file the person wrote\n");
+    assert!(
+        repo.path()
+            .join("s2")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+/// B15: a path that cannot be looked at (no permission on its folder) is refused, not
+/// taken as missing.
+#[tokio::test]
+async fn discard_refuses_a_path_it_cannot_look_at() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = TestRepo::new();
+    repo.write("locked/f.txt", b"head\n");
+    repo.commit("init");
+    repo.write("locked/f.txt", b"changed\n");
+    let locked = repo.path().join("locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let (writer, oplog) = repo.writer();
+
+    let err = writer.discard(&paths(&["locked/f.txt"])).await.unwrap_err();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(err.message.contains("\"locked/f.txt\""), "{err:?}");
+    assert!(err.message.contains("Nothing was discarded"), "{err:?}");
+    assert!(oplog.list().is_empty(), "no Git command may run");
+    assert_eq!(repo.read("locked/f.txt"), b"changed\n");
 }
 
 #[tokio::test]

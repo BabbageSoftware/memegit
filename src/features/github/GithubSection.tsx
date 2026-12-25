@@ -36,9 +36,9 @@ import { refreshAllPulls } from "../pulls/store";
 import { Row } from "../settings/Row";
 import { tellAccount } from "./account";
 import { ConnectDialog } from "./ConnectDialog";
+import { CANNOT_LIST, NOT_SET_UP } from "./sentences";
 
-export const NOT_SET_UP = "GitHub sign-in is not set up in this build.";
-export const CANNOT_LIST = "memegit cannot list your repositories yet.";
+export { CANNOT_LIST, NOT_SET_UP } from "./sentences";
 export const KEY_REMOVED = "The key is still listed on GitHub. Delete it there: github.com/settings/keys.";
 export const HTTPS_LINE = "HTTPS to github.com uses this sign-in.";
 

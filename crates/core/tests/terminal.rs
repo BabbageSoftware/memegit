@@ -366,6 +366,41 @@ fn exit_in_the_shell_calls_on_exit() {
     );
 }
 
+/// B132: after a shell exits by itself, a job it left printing to the terminal keeps
+/// running while the tab stays open: its output is still drained past
+/// `DISCARD_LIMIT`, so it never stalls on a full terminal.
+#[test]
+fn a_job_left_by_a_shell_that_exited_keeps_running_while_the_session_is_open() {
+    let _serial = serial();
+    let repo = TestRepo::new();
+    let started = Started::sh(repo.path());
+    started.shell_pid();
+    let counter = started.file("count");
+    let job = started.start_job_running(
+        "i=0",
+        &format!(
+            "i=$((i+1)); echo $i > '{}'; printf '%0500d\\n' 0",
+            counter.display()
+        ),
+    );
+    started.type_line("exit");
+    started
+        .exited
+        .recv_timeout(WITHIN)
+        .expect("on_exit was never called");
+    let count = || -> u64 {
+        std::fs::read_to_string(&counter)
+            .ok()
+            .and_then(|s| s.lines().rev().find_map(|l| l.trim().parse().ok()))
+            .unwrap_or(0)
+    };
+    std::thread::sleep(memegit_core::terminal::DISCARD_LIMIT + Duration::from_secs(1));
+    let before = count();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(started.job_runs(job));
+    assert!(count() > before, "the job stalled at {before}");
+}
+
 #[test]
 fn dropping_the_session_ends_the_shell_process() {
     let _serial = serial();

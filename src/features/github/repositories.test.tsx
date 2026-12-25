@@ -279,22 +279,22 @@ describe("New repository", () => {
     expect((screen.getByRole("button", { name: "Create" }) as HTMLButtonElement).disabled).toBe(true);
 
     commands.githubPickFolder.mockResolvedValue("/work/new-app");
-    fireEvent.click(screen.getByRole("button", { name: "Choose…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose folder…" }));
     await settle();
     expect(screen.getByTestId("github-folder").textContent).toBe("/work/new-app");
     expect(box("Name").value).toBe("new-app");
     commands.githubPickFolder.mockResolvedValue("/work/other");
-    fireEvent.click(screen.getByRole("button", { name: "Choose…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose folder…" }));
     await settle();
     expect(box("Name").value).toBe("other");
     fireEvent.change(box("Name"), { target: { value: "mine" } });
     commands.githubPickFolder.mockResolvedValue("/work/third");
-    fireEvent.click(screen.getByRole("button", { name: "Choose…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose folder…" }));
     await settle();
     expect(box("Name").value).toBe("mine");
     // Cancelled: the folder chosen stays.
     commands.githubPickFolder.mockResolvedValue(null);
-    fireEvent.click(screen.getByRole("button", { name: "Choose…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose folder…" }));
     await settle();
     expect(screen.getByTestId("github-folder").textContent).toBe("/work/third");
   });
@@ -303,7 +303,7 @@ describe("New repository", () => {
     await open();
     fireEvent.click(radio("On GitHub"));
     commands.githubPickFolder.mockResolvedValue("/work/a\u202eb");
-    fireEvent.click(screen.getByRole("button", { name: "Choose…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose folder…" }));
     await settle();
     expect(box("Name").value).not.toContain("\u202e");
     expect(screen.getByTestId("github-folder").textContent).not.toContain("\u202e");
@@ -313,7 +313,7 @@ describe("New repository", () => {
     await open();
     fireEvent.click(radio("On GitHub"));
     commands.githubPickFolder.mockResolvedValue("/work/app");
-    fireEvent.click(screen.getByRole("button", { name: "Choose…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose folder…" }));
     await settle();
     const create = screen.getByRole("button", { name: "Create" }) as HTMLButtonElement;
     expect(create.disabled).toBe(false);
@@ -350,7 +350,7 @@ describe("New repository", () => {
     const { onClose, onCreated } = await open();
     fireEvent.click(radio("On GitHub"));
     commands.githubPickFolder.mockResolvedValue("/work/app");
-    fireEvent.click(screen.getByRole("button", { name: "Choose…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose folder…" }));
     await settle();
     fireEvent.change(owner(), { target: { value: "acme" } });
     fireEvent.change(box("Description"), { target: { value: "A tool" } });
@@ -377,7 +377,7 @@ describe("New repository", () => {
     await open();
     fireEvent.click(radio("On GitHub"));
     commands.githubPickFolder.mockResolvedValue("/work/app");
-    fireEvent.click(screen.getByRole("button", { name: "Choose…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose folder…" }));
     await settle();
     let refuse!: (e: unknown) => void;
     commands.githubCreate.mockReturnValue(new Promise((_, reject) => (refuse = reject)));
@@ -396,7 +396,7 @@ describe("New repository", () => {
     const { onClose, onCreated } = await open();
     fireEvent.click(radio("On GitHub"));
     commands.githubPickFolder.mockResolvedValue("/work/app");
-    fireEvent.click(screen.getByRole("button", { name: "Choose…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose folder…" }));
     await settle();
     const notice = "GitHub did not accept that. The local repository was created and opened, without a remote.";
     commands.githubCreate.mockResolvedValue({ repo: { id: 3, name: "app", path: "/work/app", head: { Unborn: "main" } }, owner: "octo", name: "app", on_github: false, remote: null, pushed: false, notice });

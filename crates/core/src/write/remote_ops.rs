@@ -1998,7 +1998,7 @@ fn with_progress<F: Fn(Progress) + Send + 'static>(
     mut cmd: GitCmd,
     on_progress: F,
 ) -> (GitCmd, Pacer<F>) {
-    let pacer = Arc::new(Mutex::new(Throttle::new(on_progress)));
+    let pacer = Arc::new(Mutex::new(Throttle::trailing(on_progress)));
     let feed = pacer.clone();
     cmd.on_stderr_line = Some(Box::new(move |line: &str| {
         if let Some(update) = parse_line(line) {

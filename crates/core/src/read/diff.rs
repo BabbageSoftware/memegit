@@ -534,6 +534,42 @@ fn read_file(full: &Path, size: u64) -> std::io::Result<Content> {
     Ok(Content::Bytes(data))
 }
 
+/// Whether a configured filter driver (`filter.<name>.clean`, `smudge` or `process`, as
+/// Git LFS sets) applies to `path` by its `filter` attribute. The diff of such a file
+/// compares the stored form with the raw file (see [`to_git_form`]), so nothing may be
+/// built on it line by line. Runs no driver.
+pub(crate) fn filter_driver_applies(
+    gix: &gix::Repository,
+    index: &gix::index::State,
+    path: &str,
+) -> Result<bool> {
+    use gix::worktree::stack::state::attributes::Source;
+
+    let failed = |e: &dyn std::fmt::Display| {
+        read_error(format!("Could not read the attributes of {path:?}."), e)
+    };
+    let options = gix::filter::Pipeline::options(gix).map_err(|e| failed(&e))?;
+    let configured = |name: &BStr| {
+        options.drivers.iter().any(|d| {
+            d.name == name && (d.clean.is_some() || d.smudge.is_some() || d.process.is_some())
+        })
+    };
+    if options.drivers.is_empty() {
+        return Ok(false);
+    }
+    let mut attributes = gix
+        .attributes_only(index, Source::WorktreeThenIdMapping)
+        .map_err(|e| failed(&e))?;
+    let mut outcome = attributes.selected_attribute_matches(["filter"]);
+    attributes
+        .at_path(path, Some(Mode::FILE))
+        .map_err(|e| failed(&e))?
+        .matching_attributes(&mut outcome);
+    Ok(outcome
+        .iter_selected()
+        .any(|m| m.assignment.state.as_bstr().is_some_and(configured)))
+}
+
 /// Converts working-tree bytes to the form Git stores, as `git add` would, using only the
 /// built-in conversions (line endings, `working-tree-encoding`, `ident`). Filter drivers
 /// such as Git LFS are never started: their files are compared as they are on disk.

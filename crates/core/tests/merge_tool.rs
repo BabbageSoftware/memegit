@@ -612,6 +612,35 @@ fn run_stoppable(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn b80_a_stop_during_gits_copy_back_puts_the_whole_file_back() {
+    let (repo, marks) = conflicted("#!/bin/sh\nprintf 'resolved\\n' > \"$1\"\n");
+    // This `cp` writes three bytes of the copy back, then waits there until it is ended.
+    let bin = marks.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    write_executable(
+        &bin.join("cp"),
+        &format!(
+            "#!/bin/sh\ncase \"$2\" in *_BACKUP_*) head -c 3 \"$2\" > \"$3\"; echo $$ > '{m}/cp.pid'; exec sleep 600;; esac\n\
+             exec /bin/cp \"$@\"\n",
+            m = marks.display()
+        ),
+    );
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let before = repo.read("a.txt");
+    let (writer, _) = writer_with_path(&repo, &path);
+    let writer = Arc::new(writer);
+    let (cancel, run) = run_stoppable(&writer);
+    wait_for(&marks.join("cp.pid")).await;
+    assert_eq!(repo.read("a.txt").len(), 3);
+    cancel.cancel();
+    let e = run.await.unwrap().unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Cancelled);
+    assert_eq!(repo.read("a.txt"), before);
+    assert_eq!(top_names(&repo), FILES);
+    assert_eq!(conflicted_now(&repo), ["a.txt", "b.txt", "gone.txt"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_stop_between_gits_move_of_the_file_and_its_copy_back_puts_the_file_back() {
     for to_temp in [false, true] {
         let (repo, marks) = conflicted("#!/bin/sh\nprintf 'resolved\\n' > \"$1\"\n");

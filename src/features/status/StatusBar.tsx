@@ -10,7 +10,9 @@
  * in the operation log. A failure carries the cross mark and the danger colour, its
  * background flashes once when it arrives (not under reduced motion: `theme.css`), and
  * pressing it opens its card upward (`notify/Popover.tsx`). A failed step's card is the
- * error that names its main command's log entry; with none, it opens the log as before.
+ * error that names its main command's log entry, else the error raised as it ended that
+ * names another log entry (another of its commands failed); with none, it opens the log
+ * as before.
  *
  * While the active repository's background fetches are failing, `Auto fetch failing`
  * stands before the result, in the danger colour. The notification of that failure is
@@ -31,10 +33,35 @@ import { middleCut, RECEIPT_MAX_CHARS, stepReceipt } from "./receipt";
 
 export const STATUS_BAR_HEIGHT = "h-6";
 
-/** The error a failed step reported: the one linked to its main command's log entry. */
-function failureOf(all: readonly Notification[], step: StepInfo): Notification | null {
-  if (step.ok || step.main_entry === null) return null;
-  return all.find((n) => n.kind === "error" && n.logEntry === step.main_entry) ?? null;
+/**
+ * How long after a step ends the error it reported may be raised: the write's answer
+ * arrives right after the step is recorded.
+ */
+const FAILURE_RAISED_MS = 2000;
+
+/**
+ * The error a failed step reported: the one linked to its main command's log entry; else,
+ * when another of its commands failed, the newest error of this repository (or of none)
+ * linked to a log entry, shown in the status bar (not a background fetch's), and raised as
+ * the step ended.
+ */
+function failureOf(all: readonly Notification[], step: StepInfo, repoId: RepoId): Notification | null {
+  if (step.ok) return null;
+  const main = step.main_entry === null ? null : all.find((n) => n.kind === "error" && n.logEntry === step.main_entry);
+  if (main) return main;
+  const end = step.started_ms + step.duration_ms;
+  return (
+    all.find(
+      (n) =>
+        n.kind === "error" &&
+        n.logEntry !== null &&
+        // Not a background fetch's failure: never in place of the receipt.
+        n.inStatusBar &&
+        (n.repoId === null || n.repoId === repoId) &&
+        n.at >= step.started_ms &&
+        n.at <= end + FAILURE_RAISED_MS,
+    ) ?? null
+  );
 }
 
 export function StatusBar({ repoId, head, refs }: { repoId: RepoId | null; head: HeadState | null | undefined; refs: Refs_Serialize | null }) {
@@ -47,7 +74,7 @@ export function StatusBar({ repoId, head, refs }: { repoId: RepoId | null; head:
   // The list is newest first: the first unread error (of this repository, or of none).
   const unread = all.find((n) => n.kind === "error" && n.unread && n.inStatusBar && (n.repoId === null || n.repoId === repoId)) ?? null;
   const error = unread !== null && unread.at > stepEnd ? unread : null;
-  const failure = error ?? (newest && r?.failed ? failureOf(all, newest) : null);
+  const failure = error ?? (newest && r?.failed && repoId !== null ? failureOf(all, newest, repoId) : null);
   // What is shown as a failure, for the flash: a new one flashes.
   const failKey = error ? `e${error.id}:${error.count}` : r?.failed ? `s${repoId}:${r.step}` : null;
   const flashed = useFlash(repoId, steps !== null, failKey);

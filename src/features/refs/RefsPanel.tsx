@@ -332,7 +332,8 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
 
   const press: Press = (target) => (e) => {
     const list = scroller.current;
-    if (list) watchPress(repoId, e.nativeEvent, list, () => ({ kind: "Ref", target }));
+    // A watched press cancels its default, focus included: the line takes the focus itself, as the graph's scroller does.
+    if (list && watchPress(repoId, e.nativeEvent, list, () => ({ kind: "Ref", target })) && e.currentTarget instanceof HTMLElement) e.currentTarget.focus({ preventScroll: true });
   };
   /** Sets the field's text; new text starts with every section open, and the list at its top. */
   function filter(next: string) {
@@ -459,7 +460,7 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
       const heading: SectionHeading | undefined =
         name === PULLS ?
           {
-            control: <FilterControl filter={held.filter} onOpen={(x, y) => setOverlay({ kind: "Filter", x, y })} />,
+            control: <FilterControl filter={held.filter} open={overlay?.kind === "Filter"} onOpen={(x, y) => setOverlay({ kind: "Filter", x, y })} />,
             onMenu: (x, y) => setOverlay({ kind: "Heading", x, y }),
           }
         : headings?.[name];
@@ -722,7 +723,7 @@ function lines(
     });
   }
   if ("Unborn" in head && head.Unborn !== undefined) {
-    const name = head.Unborn;
+    const name = oneLine(head.Unborn);
     local.push({
       draw: () => (
         <Item current>
@@ -739,7 +740,7 @@ function lines(
     const b = refs.locals[at];
     const target: RefTarget = { kind: "Local", name: b.name, oid: b.oid, isHead: b.is_head };
     // Inside a folder the line shows part of the name: its tip starts with the whole.
-    const tip = [short === b.name ? null : oneLine(b.name), b.upstream, b.worktree == null ? null : checkedOutAt(b.worktree)].filter((t) => t != null).join("\n");
+    const tip = [short === b.name ? null : oneLine(b.name), b.upstream == null ? null : oneLine(b.upstream), b.worktree == null ? null : checkedOutAt(b.worktree)].filter((t) => t != null).join("\n");
     if (b.is_head) current = local.length;
     localLine.set(b.name, local.length);
     local.push({
@@ -752,17 +753,17 @@ function lines(
           onDoubleClick={switchTo(target)}
           onPress={press(target)}
           onMenu={menu(target)}
-          menuLabel={`Actions for ${b.name}`}
+          menuLabel={`Actions for ${oneLine(b.name)}`}
           title={tip || undefined}
         >
           {slot(numbers.get(b.name), b.is_head)}
-          <span className="truncate">{short === b.name ? b.name : oneLine(short)}</span>
+          <span className="truncate">{oneLine(short)}</span>
           {b.worktree != null && <WorktreeMark />}
           {(b.ahead > 0 || b.behind > 0) && (
             <span
               // On the current branch's tint secondary text is fg: fg-muted would not keep 4.5:1.
               className={`shrink-0 text-xs tabular-nums ${b.is_head ? "text-fg" : "text-fg-muted"}`}
-              title={`${b.ahead} ahead of and ${b.behind} behind ${b.upstream ?? "its upstream"}`}
+              title={`${b.ahead} ahead of and ${b.behind} behind ${b.upstream == null ? "its upstream" : oneLine(b.upstream)}`}
             >
               {b.ahead > 0 && `↑${b.ahead}`}
               {b.ahead > 0 && b.behind > 0 && " "}
@@ -805,9 +806,9 @@ function lines(
             onClick={t.oid ? () => onJump(t.oid!) : undefined}
             onPress={t.oid ? press({ kind: "Tag", name: t.name, oid: t.oid }) : undefined}
             onMenu={t.oid ? menu({ kind: "Tag", name: t.name, oid: t.oid }) : undefined}
-            menuLabel={`Actions for ${t.name}`}
+            menuLabel={`Actions for ${oneLine(t.name)}`}
           >
-            <span className="truncate">{t.name}</span>
+            <span className="truncate">{oneLine(t.name)}</span>
           </Item>
         ),
       })),
@@ -851,10 +852,10 @@ function lines(
             onClick={() => onJump(st.oid)}
             onMenu={menu({ kind: "Stash", index: st.index, oid: st.oid, message: st.message })}
             menuLabel={`Actions for stash ${st.index}`}
-            title={st.message}
+            title={oneLine(st.message)}
           >
             <span className="shrink-0 text-fg-muted tabular-nums">{st.index}</span>
-            <span className="truncate">{st.message}</span>
+            <span className="truncate">{oneLine(st.message)}</span>
           </Item>
         ),
       })),
@@ -892,10 +893,10 @@ function remoteLines(
         onDoubleClick={r.oid ? switchTo({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
         onPress={r.oid ? press({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
         onMenu={r.oid ? menu({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
-        menuLabel={`Actions for ${r.name}`}
+        menuLabel={`Actions for ${oneLine(r.name)}`}
         title={nested ? oneLine(r.name) : undefined}
       >
-        <span className="truncate">{nested ? oneLine(short) : r.name}</span>
+        <span className="truncate">{oneLine(short)}</span>
       </Item>
     ),
   });
@@ -941,7 +942,7 @@ function remoteLines(
           {said !== null && <span className="sr-only">, on {said}</span>}
           {count === 0 && <span className="shrink-0 text-xs text-fg-muted">no branches yet</span>}
           {active && <ActiveMark />}
-          {count > 0 && <span className={`${active ? "" : "ml-auto"} shrink-0 text-xs text-fg-muted tabular-nums`}>{count}</span>}
+          {count > 0 && <span className={`${active ? "" : "ml-auto"} shrink-0 text-xs text-fg-muted tabular-nums`}>{count}<span className="sr-only">{count === 1 ? " branch" : " branches"}</span></span>}
         </Item>
       ),
     });

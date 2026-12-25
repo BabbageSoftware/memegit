@@ -20,7 +20,9 @@
  * A notice's link (an entry) opens the row holding that entry, a step row or a plain
  * row, and marks the entry; the receipt's link (`showStep`) marks the step row. Either is
  * opened, scrolled to and focused, once per link followed; an entry the log no longer
- * keeps is told so and nothing is marked.
+ * keeps is told so and nothing is marked. An entry of a step waits for the timeline, so
+ * its step row is the one opened. An entry this timeline does not show (another
+ * repository's) is said to be there, and nothing is marked.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { commands, events, type OpLogEntry, type RepoId } from "../../ipc/bindings";
@@ -70,6 +72,8 @@ export function OpLogPanel({ repoId }: { repoId: RepoId | null }) {
   // A link was acted on: scroll to and focus the marked row once it is drawn (a step's
   // entry is drawn only after its step opens).
   const reveal = useRef(false);
+  // The link followed is to an entry of another repository's timeline: said, not marked.
+  const [elsewhere, setElsewhere] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -100,18 +104,22 @@ export function OpLogPanel({ repoId }: { repoId: RepoId | null }) {
 
   // The link followed, once (not again as entries arrive, so a row the person closed
   // stays closed): its row opened, then scrolled to and focused; an entry the log no
-  // longer keeps is reported missing. A step's link waits for the timeline.
+  // longer keeps is reported missing. A step's link, and an entry of a step, wait for the
+  // timeline.
   useEffect(() => {
-    if (entries === null || (stepLink !== null && repoId !== null && list === null)) return;
+    if (entries === null) return;
+    const ofStep = stepLink !== null || (target !== null && entries.some((x) => x.seq === target && x.step != null));
+    if (ofStep && repoId !== null && list === null) return;
     const link = takeLink();
     if (link === null) return;
+    setElsewhere(false);
     if ("seq" in link) {
       const e = entries.find((x) => x.seq === link.seq);
       if (!e) return entryMissing(link.seq);
       const repo = e.repo ?? null;
       const step = e.step ?? null;
       // Kept, but another repository's: this tab's timeline does not show it.
-      if (repoId === null ? step !== null : repo !== repoId && repo !== null) return;
+      if (repoId === null ? step !== null : repo !== repoId && repo !== null) return setElsewhere(true);
       setOpen((o) => add(o, link.seq));
       if (repoId !== null && step !== null) setOpenSteps((o) => add(o, step));
     } else {
@@ -119,7 +127,7 @@ export function OpLogPanel({ repoId }: { repoId: RepoId | null }) {
       setOpenSteps((o) => add(o, link.step));
     }
     reveal.current = true;
-  }, [target, stepLink, asked, entries, list]);
+  }, [target, stepLink, asked, entries, list, repoId]);
 
   useEffect(() => {
     if (!reveal.current || !marked.current) return;
@@ -133,40 +141,55 @@ export function OpLogPanel({ repoId }: { repoId: RepoId | null }) {
   const toggleStep = useCallback((n: number) => setOpenSteps((o) => flip(o, n)), []);
 
   if (entries === null) return <p className="p-3 text-xs text-fg-muted">Reading the operation log…</p>;
-  if (rows.length === 0) return <p className="p-3 text-xs text-fg-muted">No Git command has run yet.</p>;
+  const note = elsewhere ? (
+    <p role="status" className="shrink-0 border-b border-line px-3 py-1 text-xs text-fg-muted">
+      That entry is in another repository's log. Open its tab to see it.
+    </p>
+  ) : null;
+  if (rows.length === 0) {
+    return (
+      <>
+        {note}
+        <p className="p-3 text-xs text-fg-muted">No Git command has run yet.</p>
+      </>
+    );
+  }
 
   const undoTarget = list && "Step" in list.target && list.target.Step ? list.target.Step : null;
   const markedStep = stepLink !== null && stepLink.repo === repoId ? stepLink.step : null;
   return (
-    <ul aria-label="Operation log" className="h-full overflow-y-auto font-mono text-xs">
-      {rows.map((row) =>
-        row.kind === "entry" ? (
-          <EntryRow
-            key={`e${row.entry.seq}`}
-            entry={row.entry}
-            expanded={open.has(row.entry.seq)}
-            marked={row.entry.seq === target}
-            markRef={marked}
-            onToggle={toggle}
-          />
-        ) : (
-          <StepRow
-            key={`s${row.step.number}`}
-            repoId={repoId!}
-            step={row.step}
-            entries={row.entries}
-            undoLabel={undoTarget?.number === row.step.number ? targetLabel(list!.target) : null}
-            finish={undoTarget?.number === row.step.number && undoTarget.finish}
-            expanded={openSteps.has(row.step.number)}
-            marked={row.step.number === markedStep}
-            markedSeq={target}
-            open={open}
-            markRef={marked}
-            onToggle={toggleStep}
-            onToggleEntry={toggle}
-          />
-        ),
-      )}
-    </ul>
+    <div className="flex h-full flex-col">
+      {note}
+      <ul aria-label="Operation log" className="min-h-0 flex-1 overflow-y-auto font-mono text-xs">
+        {rows.map((row) =>
+          row.kind === "entry" ? (
+            <EntryRow
+              key={`e${row.entry.seq}`}
+              entry={row.entry}
+              expanded={open.has(row.entry.seq)}
+              marked={row.entry.seq === target}
+              markRef={marked}
+              onToggle={toggle}
+            />
+          ) : (
+            <StepRow
+              key={`s${row.step.number}`}
+              repoId={repoId!}
+              step={row.step}
+              entries={row.entries}
+              undoLabel={undoTarget?.number === row.step.number ? targetLabel(list!.target) : null}
+              finish={undoTarget?.number === row.step.number && undoTarget.finish}
+              expanded={openSteps.has(row.step.number)}
+              marked={row.step.number === markedStep}
+              markedSeq={target}
+              open={open}
+              markRef={marked}
+              onToggle={toggleStep}
+              onToggleEntry={toggle}
+            />
+          ),
+        )}
+      </ul>
+    </div>
   );
 }

@@ -291,6 +291,73 @@ test("a new generation refetches the range in view; the old rows stay drawn unti
   expect(Number(scroller.dataset.blankRowsTotal)).toBe(blank);
 });
 
+/**
+ * Scrolled to row `top`, then the core replaces the graph with one whose row i is commit
+ * i + 500; of its pages only those `served` answer, the others are held.
+ */
+async function replacedUnderView(top: number, served: (page: number) => boolean, onSelect: (oid: string | null) => void) {
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} />);
+  await frame();
+  const scroller = screen.getByLabelText("Commit graph");
+  scroller.scrollTop = top * ROW_HEIGHT;
+  fireEvent.scroll(scroller);
+  await frame();
+  await frame();
+  core = { generation: 1, rowAt: (i) => row(i + 500), indexOf: (oid) => (plainIndex(oid) === null ? null : plainIndex(oid)! - 500) };
+  commands.graphLen.mockResolvedValue(len({ generation: 1 }));
+  commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
+    served(start / PAGE_SIZE)
+      ? Promise.resolve({ generation: 1, rows: Array.from({ length: end - start }, (_, i) => row(start + i + 500)) })
+      : new Promise(() => {}),
+  );
+  await replaceGraph(1);
+  await frame();
+  await frame();
+  return scroller;
+}
+
+test("while the graph before is still drawn, a click selects the row drawn under it, not the new graph's row at that number", async () => {
+  const onSelect = vi.fn();
+  // The view spans pages 0 and 1; the new graph's page 0 has arrived, its page 1 has not.
+  const scroller = await replacedUnderView(190, (page) => page === 0, onSelect);
+  expect(shown("summary 195")).toBe(true);
+  fireEvent.click(scroller, { clientY: 5 * ROW_HEIGHT + 2 });
+  expect(onSelect).toHaveBeenCalledWith(row(195).oid);
+  expect(onSelect).not.toHaveBeenCalledWith(row(695).oid);
+});
+
+test("while the graph before is still drawn and none of the new graph's rows have arrived, a click and a key still select the rows drawn", async () => {
+  const onSelect = vi.fn();
+  const scroller = await replacedUnderView(0, () => false, onSelect);
+  expect(shown("summary 3")).toBe(true);
+  fireEvent.click(scroller, { clientY: 3 * ROW_HEIGHT + 2 });
+  expect(onSelect).toHaveBeenLastCalledWith(row(3).oid);
+  fireEvent.keyDown(scroller, { key: "ArrowDown" });
+  expect(onSelect).toHaveBeenLastCalledWith(row(4).oid);
+});
+
+test("Down after scrolling far from the selection asks for the next row and selects it", async () => {
+  const onSelect = vi.fn();
+  render(<GraphCanvas repoId={3} selectedOid={row(4).oid} onSelect={onSelect} />);
+  await frame();
+  await frame();
+  await frame();
+  const scroller = screen.getByLabelText("Commit graph");
+  // Far enough, twice, that the selection's page leaves memory.
+  for (const at of [FAR, FAR / 2]) {
+    scroller.scrollTop = at * ROW_HEIGHT;
+    fireEvent.scroll(scroller);
+    await frame();
+    await frame();
+  }
+  commands.graphRows.mockClear();
+  fireEvent.keyDown(scroller, { key: "ArrowDown" });
+  await act(async () => {});
+  expect(commands.graphRows).toHaveBeenCalledWith(3, 5, 6);
+  expect(onSelect).toHaveBeenCalledWith(row(5).oid);
+  expect(scroller.scrollTop).toBe(5 * ROW_HEIGHT);
+});
+
 test("a reply from an older generation is never drawn", async () => {
   core.generation = 2;
   commands.graphLen.mockResolvedValue({ generation: 2, known: 100_000, complete: true });
@@ -339,6 +406,26 @@ test("a selected commit that is gone after a new generation is deselected", asyn
   await replaceGraph(1, 100_000, true);
   await frame();
   expect(onSelect).toHaveBeenCalledWith(null);
+});
+
+test("an answer of no row computed while the walk ran, arriving after the walk completed, is asked again: the selection stays", async () => {
+  const onSelect = vi.fn();
+  render(<GraphCanvas repoId={3} selectedOid={row(2).oid} onSelect={onSelect} />);
+  await frame();
+  await frame();
+  core = { generation: 1, rowAt: (i) => (i === 700 ? row(2) : row(i + 1000)), indexOf: (oid) => (oid === row(2).oid ? 700 : null) };
+  // The first answer was computed while the walk had not reached the commit; it arrives late.
+  let late!: () => void;
+  commands.graphIndexOf.mockImplementationOnce(
+    () => new Promise((resolve) => (late = () => resolve({ generation: 1, index: null, past_limit: false, outside_scope: false }))),
+  );
+  await replaceGraph(1, 600, false);
+  await replaceGraph(1, 100_000, true);
+  await act(async () => late());
+  await frame();
+  await frame();
+  expect(onSelect).not.toHaveBeenCalledWith(null);
+  expect(liveText()).toContain("summary 2");
 });
 
 test("reveal scrolls to a commit, waiting for the walk to reach it", async () => {
@@ -459,6 +546,16 @@ test("a new graph arriving while the old rows in view had not arrived keeps the 
   expect(spacerHeight()).toBe(`${100_000 * ROW_HEIGHT}px`);
 });
 
+test("a new graph still walking whose rows cover the view before its length does keeps the position", async () => {
+  const scroller = await scrolledFar();
+  // The core has laid out more rows than its last word on the length: the pages come full.
+  core = { generation: 1, rowAt: (i) => row(i, "n"), indexOf: () => null };
+  await replaceGraph(1, FAR + 10, false);
+  for (let i = 0; i < 3; i++) await frame();
+  expect(scroller.scrollTop).toBe(FAR * ROW_HEIGHT);
+  expect(Number(spacerHeight().slice(0, -2))).toBeGreaterThanOrEqual(FAR * ROW_HEIGHT + VIEWPORT);
+});
+
 test("a new graph that completes above the position ends the view at its last rows", async () => {
   const scroller = await scrolledFar();
   serveNew(1000);
@@ -510,6 +607,80 @@ test("a pending reveal is cancelled by scrolling by hand, choosing a row, or ano
     unmount();
     core.indexOf = plainIndex;
   }
+});
+
+test("Space and Shift+Space cancel a pending reveal, and let the scroller scroll", async () => {
+  for (const shiftKey of [false, true]) {
+    const onSelect = vi.fn();
+    const handle = createRef<GraphHandle>();
+    commands.graphLen.mockResolvedValue({ generation: 0, known: 1000, complete: false });
+    core.indexOf = () => null;
+    const { unmount } = render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={onSelect} />);
+    await frame();
+    await act(async () => handle.current!.reveal(row(40_000).oid));
+    const scroller = screen.getByLabelText("Commit graph");
+    const used = !fireEvent.keyDown(scroller, { key: " ", shiftKey });
+    expect(used).toBe(false);
+    core.indexOf = plainIndex;
+    await replaceGraph(0, 50_000, false);
+    await frame();
+    expect(onSelect).not.toHaveBeenCalledWith(row(40_000).oid);
+    unmount();
+  }
+});
+
+test("the tail of a wheel gesture begun before a reveal does not cancel it; a new gesture does", async () => {
+  let now = 1000;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const onSelect = vi.fn();
+  const handle = createRef<GraphHandle>();
+  commands.graphLen.mockResolvedValue({ generation: 0, known: 1000, complete: false });
+  core.indexOf = () => null;
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={onSelect} />);
+  await frame();
+  const scroller = screen.getByLabelText("Commit graph");
+  fireEvent.wheel(scroller);
+  now = 1050;
+  await act(async () => handle.current!.reveal(row(40_000).oid));
+  // The trackpad's inertia goes on after the reveal.
+  for (now = 1066; now < 1300; now += 16) fireEvent.wheel(scroller);
+  core.indexOf = plainIndex;
+  await replaceGraph(0, 50_000, false);
+  await frame();
+  expect(onSelect).toHaveBeenCalledWith(row(40_000).oid);
+  // A gesture begun after the reveal cancels the next one.
+  core.indexOf = () => null;
+  await act(async () => handle.current!.reveal(row(45_000).oid));
+  now = 2000;
+  fireEvent.wheel(scroller);
+  core.indexOf = plainIndex;
+  await replaceGraph(0, 60_000, false);
+  await frame();
+  expect(onSelect).not.toHaveBeenCalledWith(row(45_000).oid);
+});
+
+test("moved to a display with another pixel ratio, the canvas is drawn again at it, with no scroll or resize", async () => {
+  const queries: { media: string; listeners: (() => void)[] }[] = [];
+  vi.stubGlobal("matchMedia", (media: string) => {
+    const q = { media, listeners: [] as (() => void)[] };
+    queries.push(q);
+    return { media, addEventListener: (_: string, l: () => void) => q.listeners.push(l), removeEventListener: (_: string, l: () => void) => (q.listeners = q.listeners.filter((x) => x !== l)) };
+  });
+  vi.stubGlobal("devicePixelRatio", 1);
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  await frame();
+  const canvas = document.querySelector("canvas")!;
+  expect(canvas.width).toBe(800);
+  expect(queries.at(-1)!.media).toBe("(resolution: 1dppx)");
+  vi.stubGlobal("devicePixelRatio", 2);
+  await act(async () => queries.at(-1)!.listeners.forEach((l) => l()));
+  await frame();
+  expect(canvas.width).toBe(1600);
+  // Watched again at the new ratio.
+  expect(queries.at(-1)!.media).toBe("(resolution: 2dppx)");
+  expect(queries.at(-1)!.listeners).toHaveLength(1);
+  expect(queries.at(-2)!.listeners).toHaveLength(0);
 });
 
 test("the graph's focusable element has a role and a name", async () => {
@@ -1088,6 +1259,23 @@ test("the Mine sentences of a graph with no rows are announced when they appear"
   expect(liveText()).toBe(NONE_MINE);
 });
 
+test("with a commit selected, choosing Mine where none are yours: the sentence stays in the live region once the selection is dropped", async () => {
+  commands.graphLen.mockResolvedValue(len({ email: ANA }));
+  const handle = createRef<GraphHandle>();
+  function Owner() {
+    const [selected, setSelected] = useState<string | null>(row(2).oid);
+    return <GraphCanvas ref={handle} repoId={3} selectedOid={selected} onSelect={setSelected} />;
+  }
+  render(<Owner />);
+  for (let i = 0; i < 3; i++) await frame();
+  expect(liveText()).toContain("summary 2");
+  core = { generation: 1, rowAt: (i) => row(i), indexOf: () => null };
+  commands.graphSetScope.mockResolvedValue(len({ generation: 1, known: 0, complete: true, scope: "Mine", limit: 100_000, email: ANA }));
+  await act(async () => handle.current!.setScope("Mine"));
+  for (let i = 0; i < 3; i++) await frame();
+  expect(liveText()).toBe(NONE_MINE);
+});
+
 test("a widened reveal whose row is in view at the old position stays there, not at the top", async () => {
   serveCurrentBranch({ reached: () => true, at: 30 });
   const onSelect = vi.fn();
@@ -1134,6 +1322,23 @@ test("two scope changes before any rows arrive land where the second one says", 
   expect(onSelect).not.toHaveBeenCalled();
 });
 
+test("a jump to the kept selection still waiting for its rows when a graph in the same scope replaces that one lands where the selection is in the new graph", async () => {
+  const onSelect = vi.fn();
+  const scroller = await selectedFar(onSelect);
+  const rows = holdRows();
+  core = { generation: 1, rowAt: (i) => (i === 3000 ? row(400) : row(i, "m")), indexOf: (oid) => (oid === row(400).oid ? 3000 : null) };
+  await replaceGraph(1, 5000, true, false, { scope: "Mine", email: ANA });
+  await frame();
+  await frame();
+  // The same scope again before the jump's rows arrived: the commit is at row 10 now.
+  core = { generation: 2, rowAt: (i) => (i === 10 ? row(400) : row(i, "c")), indexOf: (oid) => (oid === row(400).oid ? 10 : null) };
+  await replaceGraph(2, 5000, true, false, { scope: "Mine", email: ANA });
+  for (let i = 0; i < 4; i++) await rows.release();
+  expect(10 * ROW_HEIGHT).toBeGreaterThanOrEqual(scroller.scrollTop);
+  expect(11 * ROW_HEIGHT).toBeLessThanOrEqual(scroller.scrollTop + VIEWPORT);
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
 test("a kept selection keeps the old rows in place while a shorter graph locates it", async () => {
   const onSelect = vi.fn();
   const scroller = await selectedFar(onSelect);
@@ -1157,6 +1362,34 @@ test("a kept selection keeps the old rows in place while a shorter graph locates
   expect(4 * ROW_HEIGHT).toBeLessThanOrEqual(scroller.scrollTop + VIEWPORT);
   drawnWithoutBlank(scroller, blank, "summary m4");
   expect(onSelect).not.toHaveBeenCalled();
+});
+
+test("while a kept selection waits for its row after a scope change, Down moves over the rows drawn", async () => {
+  const onSelect = vi.fn();
+  const scroller = await selectedFar(onSelect);
+  holdIndexOf();
+  // The new graph's rows at the position have not arrived: the old rows stay drawn there.
+  serveNew(100);
+  await replaceGraph(1, 100, false, false, { scope: "Mine", email: ANA });
+  for (let i = 0; i < 3; i++) await frame();
+  expect(shown("summary 401")).toBe(true);
+  fireEvent.keyDown(scroller, { key: "ArrowDown" });
+  expect(onSelect).toHaveBeenCalledWith(row(401).oid);
+});
+
+test("while a kept selection waits for its row after a scope change, a scroll to where no rows are drawn asks for the new graph's rows there", async () => {
+  const scroller = await selectedFar(() => {});
+  holdIndexOf();
+  // Other commits: the selected one is not among the new graph's rows loaded.
+  core = { generation: 1, rowAt: (i) => row(i + 200_000), indexOf: () => null };
+  await replaceGraph(1, 100_000, false, false, { scope: "Mine", email: ANA });
+  for (let i = 0; i < 3; i++) await frame();
+  commands.graphRows.mockClear();
+  scroller.scrollTop = FAR * ROW_HEIGHT;
+  fireEvent.scroll(scroller);
+  for (let i = 0; i < 3; i++) await frame();
+  expect(ranges()).toContainEqual([FAR - (FAR % PAGE_SIZE), FAR - (FAR % PAGE_SIZE) + PAGE_SIZE]);
+  expect(shown(`summary ${FAR + 200_000}`)).toBe(true);
 });
 
 test("a failed locate after a scope change stops the wait: a shorter new graph is drawn at its end", async () => {
@@ -1427,6 +1660,12 @@ function drawRows(rows: GraphRow[], over: Partial<DrawInput> = {}) {
     ...over,
   });
 }
+test("a selected row has a 2 px accent bar at its left edge, behind nothing; other rows none", () => {
+  drawRows([row(0), row(1), row(2)], { selectedOid: row(1).oid });
+  const bars = calls.filter((c) => c.name === "fillRect" && c.fill === "accent");
+  expect(bars.map((c) => c.args)).toEqual([[0, ROW_HEIGHT, 2, ROW_HEIGHT]]);
+});
+
 /** The calls of the last frame from the first `name` call matching `match` on. */
 const after = (name: string, match: (c: Call) => boolean) => calls.slice(calls.findIndex((c) => c.name === name && match(c)));
 const filledTexts = () => calls.filter((c) => c.name === "fillText").map((c) => c.args[0] as string);
@@ -1708,6 +1947,50 @@ test("the menu by keyboard opens right of the branch column", async () => {
   fireEvent.keyDown(screen.getByLabelText("Commit graph"), { key: "ContextMenu" });
   expect(onMenu).toHaveBeenCalledTimes(1);
   expect(onMenu.mock.calls[0][1]).toBe(200 + 48);
+});
+
+test("the menu by keyboard, with the selected row's page no longer in memory, asks for the row and opens on it", async () => {
+  const onMenu = vi.fn();
+  render(<GraphCanvas repoId={3} selectedOid={row(4).oid} onSelect={() => {}} onMenu={onMenu} />);
+  await frame();
+  await frame();
+  await frame();
+  const scroller = screen.getByLabelText("Commit graph");
+  for (const at of [FAR, FAR / 2]) {
+    scroller.scrollTop = at * ROW_HEIGHT;
+    fireEvent.scroll(scroller);
+    await frame();
+    await frame();
+  }
+  commands.graphRows.mockClear();
+  fireEvent.keyDown(scroller, { key: "ContextMenu" });
+  await act(async () => {});
+  expect(commands.graphRows).toHaveBeenCalledWith(3, 4, 5);
+  expect(onMenu).toHaveBeenCalledTimes(1);
+  expect(onMenu.mock.calls[0][0]).toEqual({ oid: row(4).oid, summary: "summary 4", isMerge: false });
+  expect(scroller.scrollTop).toBe(4 * ROW_HEIGHT);
+});
+
+test("the menu by keyboard never opens on another commit at the selected row's number, while the view has not yet followed a newer graph", async () => {
+  const onMenu = vi.fn();
+  render(<GraphCanvas repoId={3} selectedOid={row(2).oid} onSelect={() => {}} onMenu={onMenu} />);
+  await frame();
+  await frame();
+  await frame();
+  // The core replaces the graph; the view's read of its length is still on its way.
+  core = { generation: 1, rowAt: (i) => row(i + 500, "n"), indexOf: () => null };
+  commands.graphLen.mockReturnValue(new Promise(() => {}));
+  const scroller = screen.getByLabelText("Commit graph");
+  scroller.scrollTop = FAR * ROW_HEIGHT;
+  fireEvent.scroll(scroller);
+  await frame();
+  await frame();
+  scroller.scrollTop = 0;
+  fireEvent.scroll(scroller);
+  await frame();
+  await frame();
+  fireEvent.keyDown(scroller, { key: "ContextMenu" });
+  expect(onMenu).not.toHaveBeenCalledWith(expect.objectContaining({ oid: row(502).oid }), expect.anything(), expect.anything());
 });
 
 test("in a narrow graph author and date are not drawn, and nothing leaves its column", () => {
@@ -2665,6 +2948,44 @@ describe("hovering the branch column", () => {
     expect(pills()[0].textContent).toBe("✓ main");
     fireEvent.doubleClick(pills()[0]);
     expect(card()).not.toBeNull();
+  });
+
+  test("a double-click on the card's pill of the current branch's remote branch, or with nothing to switch with, keeps the card", async () => {
+    for (const wired of [true, false]) {
+      core.rowAt = (i) => (i === 3 ? { ...row(i), refs: many } : row(i));
+      const { unmount } = render(
+        <GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} onSwitch={wired ? onSwitch : undefined} refs={() => refsOf(wired ? LONG : "main")} refsWidth={160} />,
+      );
+      await frame();
+      await frame();
+      await frame();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      move(40, at(3));
+      await wait(120);
+      // On `LONG`, its remote branch switches to nothing; with no `onSwitch`, no pill switches.
+      const pill = pills().find((p) => p.dataset.name === (wired ? `origin/${LONG}` : LONG))!;
+      fireEvent.doubleClick(pill);
+      expect(card(), String(wired)).not.toBeNull();
+      vi.useRealTimers();
+      unmount();
+    }
+  });
+
+  test("a double-click on a card's pill whose switch the owner says ran nothing keeps the card; one it says ran hides it", async () => {
+    for (const ran of [false, true]) {
+      core.rowAt = (i) => (i === 3 ? { ...row(i), refs: many } : row(i));
+      const { unmount } = render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} onSwitch={() => ran} refs={() => refsOf("main")} refsWidth={160} />);
+      await frame();
+      await frame();
+      await frame();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      move(40, at(3));
+      await wait(120);
+      fireEvent.doubleClick(pills().find((p) => p.dataset.name === LONG)!);
+      expect(card() === null, String(ran)).toBe(ran);
+      vi.useRealTimers();
+      unmount();
+    }
   });
 
   test("the card does not show while the graph is inert or a menu is open, asked when it would show", async () => {

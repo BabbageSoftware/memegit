@@ -222,6 +222,35 @@ test("the 6 seconds wait while the pointer is over the card or focus is inside i
   expect(screen.queryByRole("status")).toBeNull();
 });
 
+test("the window losing focus keeps a card with focus in it: it does not leave, nor lose its place (B124)", () => {
+  vi.useFakeTimers();
+  render(<Toasts />);
+  act(() => notifyInfo("Undone: Stage a"));
+  const dismiss = within(cards()[0]).getByRole("button", { name: "Dismiss" });
+  act(() => dismiss.focus());
+  // Another app takes the focus: a blur with nowhere it went, and the document unfocused.
+  const unfocused = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  fireEvent.blur(dismiss, { relatedTarget: null });
+  fireEvent.focusOut(dismiss, { relatedTarget: null });
+  act(() => void vi.advanceTimersByTime(20_000));
+  expect(screen.getByRole("status")).toBeTruthy();
+  unfocused.mockRestore();
+  // Focus really leaving still starts the wait.
+  act(() => dismiss.blur());
+  act(() => void vi.advanceTimersByTime(INFO_LEAVES_MS));
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+test("each card's Dismiss is described by its own message, so several are told apart (B209)", () => {
+  render(<Toasts />);
+  fail("The push was refused.");
+  fail("The fetch failed.");
+  const described = within(stack())
+    .getAllByRole("button", { name: "Dismiss" })
+    .map((b) => document.getElementById(b.getAttribute("aria-describedby")!)!.textContent);
+  expect(described).toEqual(["The fetch failed.", "The push was refused."]);
+});
+
 test("the startup notices do not leave by themselves; dismissed, they wait in the inbox", async () => {
   commands.shellEnvFallback.mockResolvedValue("shell timed out");
   render(<Toasts />);

@@ -157,10 +157,12 @@ pub fn message_editor() -> String {
 }
 
 /// What every run of an interactive rebase the app started is given: Git keeps each
-/// message's bytes as they are, and moves no other branch.
+/// message's bytes as they are and labels them as the UTF-8 they are (whatever
+/// `i18n.commitEncoding` the repository sets), and moves no other branch.
 fn steering_config() -> Vec<(String, String)> {
     vec![
         ("commit.cleanup".into(), "verbatim".into()),
+        ("i18n.commitEncoding".into(), "UTF-8".into()),
         ("rebase.updateRefs".into(), "false".into()),
         ("rebase.rebaseMerges".into(), "false".into()),
     ]
@@ -496,13 +498,70 @@ fn path_text(path: &Path) -> Result<String> {
     })
 }
 
-/// Removes what an interrupted run left, keeping it for a stopped rebase: see the module's
-/// notes. Called before a continue, skip or abort.
+/// Removes what an interrupted run left, keeping it for a stopped rebase that run began:
+/// see the module's notes. A rebase whose lines do not hold every commit the folder names
+/// was begun elsewhere (in a terminal, after a start killed before Git began): the folder
+/// is removed, not taken into it. Called before a continue, skip or abort.
 pub(crate) fn tidy(git_dir: &Path) {
     let staging = git_dir.join(STAGING);
-    if staging.exists() {
-        keep_or_remove(git_dir);
+    if !staging.exists() {
+        return;
     }
+    if git_dir.join("rebase-merge").is_dir() && !began_with(git_dir, &staging) {
+        remove_folder(&staging);
+        return;
+    }
+    keep_or_remove(git_dir);
+}
+
+/// Whether the rebase in progress can be the one the folder at `staging` was written for:
+/// every commit the folder names (its todo list's lines that are not `drop`, and its
+/// message files, which are `reword` lines) is on a line of Git's lists, done or to do,
+/// with the same command (Git keeps the full ids and the words the app wrote).
+fn began_with(git_dir: &Path, staging: &Path) -> bool {
+    let full = |word: &str| -> String {
+        match word {
+            "p" => "pick",
+            "r" => "reword",
+            "e" => "edit",
+            "s" => "squash",
+            "f" => "fixup",
+            "d" => "drop",
+            w => w,
+        }
+        .to_string()
+    };
+    let lines_in = |text: &str| -> Vec<(String, ObjectId)> {
+        text.lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                let word = full(words.next()?);
+                Some((word, ObjectId::from_hex(words.next()?.as_bytes()).ok()?))
+            })
+            .collect()
+    };
+    let mut named: Vec<(String, ObjectId)> = std::fs::read_to_string(staging.join(TODO))
+        .map(|todo| lines_in(&todo))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(word, _)| word != "drop")
+        .collect();
+    named.extend(
+        std::fs::read_dir(staging)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| ObjectId::from_hex(e.file_name().as_encoded_bytes()).ok())
+            .map(|id| ("reword".to_string(), id)),
+    );
+    let rebase = git_dir.join("rebase-merge");
+    let mut lines = Vec::new();
+    for list in ["done", "git-rebase-todo"] {
+        if let Ok(text) = std::fs::read_to_string(rebase.join(list)) {
+            lines.extend(lines_in(&text));
+        }
+    }
+    !named.is_empty() && named.iter().all(|line| lines.contains(line))
 }
 
 /// The Git folders where a writer found a run's folder left while a rebase was in
@@ -881,11 +940,12 @@ pub(crate) async fn record_stop(turn: &WriteTurn<'_>) {
     };
     // `MERGE_MSG` is read here only, at the moment of the stop: a later reset or stash
     // removes it, but cannot have happened yet.
+    let merge_msg = repo.git_dir().join("MERGE_MSG").exists();
     let kind = if !status.conflicted.is_empty() {
         "conflict"
-    } else if refused_now(repo, &rebase, line, head) {
+    } else if refused_now(repo, &rebase, line, head, merge_msg) {
         "refused"
-    } else if repo.git_dir().join("MERGE_MSG").exists() {
+    } else if merge_msg {
         // Git left the pending commit's message and made no commit: rerere resolved the
         // conflict and staged it, or the commit failed without a conflict.
         "conflict"
@@ -898,13 +958,25 @@ pub(crate) async fn record_stop(turn: &WriteTurn<'_>) {
 /// Whether the stop of `line`, with nothing conflicted, is a refused message: the line
 /// carries a typed or joined message (the app's file for it), Git did not put the line back
 /// to run again (an untracked file in the way, say), and HEAD (`head`) is the commit Git
-/// made for it before the amend: the line's own commit, or one with its message and author.
-fn refused_now(repo: &Repo, rebase: &Path, line: ObjectId, head: ObjectId) -> bool {
+/// made for it before the amend: the line's own commit (Git fast-forwarded it), or, when
+/// Git left no `MERGE_MSG` (`merge_msg`: a commit Git made removes it), one with its
+/// message and author. With `MERGE_MSG` there Git made no commit, and HEAD is the commit
+/// before, which may share the line's message and author.
+fn refused_now(
+    repo: &Repo,
+    rebase: &Path,
+    line: ObjectId,
+    head: ObjectId,
+    merge_msg: bool,
+) -> bool {
     if !rebase.join(KEPT).join(line.to_string()).is_file() || rescheduled(rebase, line) {
         return false;
     }
     if head == line {
         return true;
+    }
+    if merge_msg {
+        return false;
     }
     let Ok(gix) = repo.gix_for_read() else {
         return false;
