@@ -63,14 +63,17 @@ new number, change the constant in the bench program and say why in the commit.
 The benches' own plain `git` calls (in `diff`, `refs`, `watch`, `undo`, `runner`, `graph` and
 `forecast`) inherit your shell's whole environment, with the variables above added where a bench
 sets them. `runner.rs` and `undo.rs` start from `std::env::vars()`, and `status` runs the shipped
-status with `EnvSource::fixed(std::env::vars().collect())`. Git started through the core's runner or
-status read gets the environment the core builds for it
+status with `EnvSource::fixed(std::env::vars().collect())`. Git started through the core's runner
+gets the environment the runner builds for it
 ([../architecture/security.md](../architecture/security.md), "No prompt or editor opens, and the
-environment cannot redirect Git"). `status`, `graph`, `forecast` and the `watch_memory` example open
-the fixture with `Repo::open`, which reads your global Git configuration. `graph` and `forecast`
-also run plain `git` with no isolation at all (`forecast`'s `git` helper, `graph`'s
-`priority_branches` and the `rev-parse` in `make_upstream_fixture`). Run the benches from a shell
-with no Git variables set, and know that your `~/.gitconfig` is read.
+environment cannot redirect Git"); the status read's `git status` removes less, and keeps an
+inherited `GIT_TRACE*`
+([../reference/git-config.md](../reference/git-config.md#git-processes-started-outside-the-runner)).
+`status`, `graph`, `forecast` and the `watch_memory` example open the fixture with `Repo::open`,
+which reads your global Git configuration. `graph` and `forecast` also run plain `git` with no
+isolation at all (`forecast`'s `git` helper, `graph`'s `priority_branches` and the `rev-parse` in
+`make_upstream_fixture`). Run the benches from a shell with no Git variables set, and know that your
+`~/.gitconfig` is read.
 
 ### The memory example
 
