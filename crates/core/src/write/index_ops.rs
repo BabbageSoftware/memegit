@@ -315,6 +315,12 @@ fn line_patch(
             "{path:?} is a symbolic link or submodule; stage the whole file instead."
         ));
     }
+    if filter_managed(repo, path)? {
+        return refuse(format!(
+            "{path:?} is managed by a filter (such as Git LFS); {} the whole file instead.",
+            if reverse { "unstage" } else { "stage" }
+        ));
+    }
     if reverse && diff.kind == ChangeKind::Deleted {
         return refuse(format!(
             "{path:?} is staged for deletion; unstage the whole file instead."
@@ -356,6 +362,15 @@ fn line_patch(
         },
         removes,
     })
+}
+
+/// Whether a filter driver manages `path` ([`diff::filter_driver_applies`]).
+fn filter_managed(repo: &Repo, path: &str) -> Result<bool> {
+    let gix = repo.gix_for_read()?;
+    let index = gix
+        .index_or_empty()
+        .map_err(|e| crate::read::read_error("Could not read the index.", e))?;
+    diff::filter_driver_applies(&gix, &index, path)
 }
 
 /// One unconflicted index entry.

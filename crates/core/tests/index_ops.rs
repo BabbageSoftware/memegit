@@ -376,6 +376,45 @@ async fn every_line_of_a_deleted_or_added_file_stages_or_unstages_the_whole_file
     assert_eq!(repo.read("new.txt"), numbered(1..=2).as_bytes());
 }
 
+/// B13: a file a filter driver manages (as Git LFS) is not staged or unstaged by lines:
+/// the unstaged diff compares the stored form with the raw file, so a patch would put
+/// raw content into the index, bypassing the filter.
+#[tokio::test]
+async fn line_staging_a_file_managed_by_a_filter_is_refused() {
+    let repo = TestRepo::new();
+    repo.write(".gitattributes", b"*.bin filter=lfs-like\n");
+    repo.git(&["config", "filter.lfs-like.clean", "cat"]);
+    repo.git(&["config", "filter.lfs-like.smudge", "cat"]);
+    repo.write("a.bin", numbered(1..=3).as_bytes());
+    repo.commit("init");
+    repo.write("a.bin", numbered(1..=4).as_bytes());
+    let (writer, oplog) = repo.writer();
+    let before = index_file(&repo);
+
+    let d = unstaged(&repo, "a.bin");
+    let err = writer
+        .stage_lines("a.bin", &d.stamp, &[whole_hunk(&d, 0)])
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("\"a.bin\""), "{err:?}");
+    assert!(err.message.contains("managed by a filter"), "{err:?}");
+
+    repo.git(&["add", "a.bin"]);
+    let s = staged(&repo, "a.bin");
+    let staged_index = index_file(&repo);
+    let err = writer
+        .unstage_lines("a.bin", &s.stamp, &[whole_hunk(&s, 0)])
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("managed by a filter"), "{err:?}");
+    assert_eq!(index_file(&repo), staged_index);
+    assert_ne!(before, staged_index);
+    assert!(
+        !oplog.list().iter().any(|e| e.command.contains("apply")),
+        "no patch may be applied"
+    );
+}
+
 #[tokio::test]
 async fn partial_stage_of_a_new_untracked_file() {
     let repo = TestRepo::new();
