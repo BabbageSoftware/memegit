@@ -42,7 +42,7 @@ import { askChanges, onChangesRequest } from "../changes/requests";
 import type { GraphHandle, GraphInfo } from "../graph/GraphCanvas";
 import { NO_EMAIL } from "../graph/limitText";
 import { runWrite } from "../layout/writeGate";
-import type { CommitTarget, Workbench } from "../refs/actions";
+import { headName, type CommitTarget, type Workbench } from "../refs/actions";
 import { RefMenu, type RefTarget } from "../refs/RefMenu";
 import { commitMenuEntries } from "./commitActions";
 import { useProvideWorkspace, workspaceContext, type AppContext, type WorkspaceContext } from "./context";
@@ -222,6 +222,16 @@ test("the palette closes the active tab with the words of its ×", () => {
   expect([close.id, close.disabled, close.preview]).toEqual(["repo.close", null, null]);
   close.run();
   expect(app.closeTab).toHaveBeenCalledWith(1);
+});
+
+test("HEAD's name is its branch's, an unborn one's too; HEAD when detached or not known", () => {
+  expect([headName({ Branch: "main" }), headName({ Unborn: "trunk" }), headName({ Detached: oid("a") }), headName(null), headName(undefined)]).toEqual([
+    "main",
+    "trunk",
+    "HEAD",
+    "HEAD",
+    "HEAD",
+  ]);
 });
 
 test("with no workspace only the app actions are listed", () => {

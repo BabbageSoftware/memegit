@@ -12,6 +12,7 @@ import { publishAction } from "../github/githubActions";
 import { openCreatePull, pullEntry } from "../pulls/entry";
 import { runningWrite } from "../layout/writeGate";
 import { remoteOps } from "../remotes/ops";
+import { isUnborn } from "../status/head";
 import { stepsOf } from "../steps/store";
 import { closeTabAction, notificationsAction, tabBarActions, viewActions } from "./appActions";
 import { commitMenuEntries, commitPickers } from "./commitActions";
@@ -45,7 +46,7 @@ export function paletteActions(app: AppContext | null, ws: WorkspaceContext | nu
   const refs = bench.refs();
   const status = ws.status();
   const head = refs?.head;
-  const unborn = head !== undefined && "Unborn" in head && head.Unborn !== undefined;
+  const unborn = isUnborn(head);
   const [fetch, pull, push, newBranch, stash] = toolbarActions(bench, refs, ws.name, busy);
 
   const write = runningWrite(repoId);

@@ -1,12 +1,25 @@
-/** HEAD in words, for the header and the status bar. */
+/** HEAD: whether its branch has no commit yet, and in words for the header and the status bar. */
 import type { HeadState, Refs_Serialize } from "../../ipc/bindings";
 import { oneLine } from "../oplog/text";
+
+/** HEAD on a branch with no commit yet ("unborn"). */
+export type UnbornHead = Extract<HeadState, { Unborn: string }>;
+
+/** Whether HEAD is on a branch with no commit yet ("unborn"); false when HEAD is not known. */
+export function isUnborn(head: HeadState | null | undefined): head is UnbornHead {
+  return head !== null && head !== undefined && "Unborn" in head && head.Unborn !== undefined;
+}
+
+/** The branch HEAD is on when it has no commit yet; null when it has one, is detached or is not known. */
+export function unbornBranch(head: HeadState | null | undefined): string | null {
+  return isUnborn(head) ? head.Unborn : null;
+}
 
 /** HEAD as the header says it: the branch, `main (no commits yet)` or `detached at abc1234`. */
 export function describeHead(head: HeadState | null | undefined): string {
   if (!head) return "unavailable";
   if ("Branch" in head && head.Branch !== undefined) return head.Branch;
-  if ("Unborn" in head && head.Unborn !== undefined) return `${head.Unborn} (no commits yet)`;
+  if (isUnborn(head)) return `${head.Unborn} (no commits yet)`;
   return `detached at ${head.Detached.slice(0, 7)}`;
 }
 
