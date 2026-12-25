@@ -1027,7 +1027,9 @@ class GraphView {
   private setShownRows() {
     const rows = Math.max(this.known, this.held);
     // The end line takes one more row's height below the rows.
-    const height = (rows + (this.endText() && !this.held ? 1 : 0)) * ROW_HEIGHT;
+    // The line as last handed on is the current graph's: what it is worked out from changes only
+    // where it is handed on, so it is not worked out again here.
+    const height = (rows + (this.endTold && !this.held ? 1 : 0)) * ROW_HEIGHT;
     if (rows === this.shownRows && this.spacer.style.height === `${height}px`) return;
     this.shownRows = rows;
     this.spacer.style.height = `${height}px`;

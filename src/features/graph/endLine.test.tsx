@@ -31,6 +31,18 @@ vi.mock("../../ipc/bindings", () => ({
   },
 }));
 
+const lines = vi.hoisted(() => ({ endLine: 0 }));
+vi.mock("./limitText", async (original) => {
+  const real = await original<typeof import("./limitText")>();
+  return {
+    ...real,
+    endLine: (...args: Parameters<typeof real.endLine>) => {
+      lines.endLine++;
+      return real.endLine(...args);
+    },
+  };
+});
+
 import { resetViews } from "../layout/viewState";
 import { GraphCanvas } from "./GraphCanvas";
 
@@ -90,4 +102,17 @@ test("news that leaves the end line as it was renders nothing; a change of it st
   await frame();
   expect(renders).toBeGreaterThan(before);
   expect(screen.getByText(/20/)).toBeTruthy();
+});
+
+test("each piece of news about the graph works out the end line once", async () => {
+  render(<GraphCanvas repoId={4} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  await frame();
+  expect(await screen.findByText(/30/)).toBeTruthy();
+  lines.endLine = 0;
+  for (let i = 0; i < 10; i++) {
+    await act(async () => progress.send!({ payload: { id: 4, ...LEN } }));
+    await frame();
+  }
+  expect(lines.endLine).toBe(10);
 });

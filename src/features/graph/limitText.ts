@@ -8,11 +8,11 @@
 import type { GraphScope } from "../../ipc/bindings";
 import { oneLine } from "../oplog/text";
 
-/** The chips above the graph, in their order. */
-export const SCOPES: { scope: GraphScope; label: string }[] = [
-  { scope: "All", label: "All" },
-  { scope: "CurrentBranch", label: "Current branch" },
-  { scope: "Mine", label: "Mine" },
+/** The chips above the graph, in their order, each with its palette action's id and label. */
+export const SCOPES: { scope: GraphScope; label: string; action: { id: string; label: string } }[] = [
+  { scope: "All", label: "All", action: { id: "view.scope.all", label: "Graph: show all commits" } },
+  { scope: "CurrentBranch", label: "Current branch", action: { id: "view.scope.branch", label: "Graph: show current branch" } },
+  { scope: "Mine", label: "Mine", action: { id: "view.scope.mine", label: "Graph: show my commits" } },
 ];
 
 /** Why Mine cannot be chosen: Git has no `user.email` for the repository. */

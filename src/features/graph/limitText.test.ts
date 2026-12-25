@@ -25,7 +25,7 @@ test("the fixed sentences and the chips", () => {
   expect(NO_EMAIL).toBe("Set user.email in Git to see your commits.");
   expect(SHOWING_ALL).toBe("Showing all commits to show this one.");
   expect(olderThanLoaded(1000)).toBe("That commit is older than the newest 1,000 commits loaded. Raise the limit in Settings to show it.");
-  expect(SCOPES).toEqual([
+  expect(SCOPES.map(({ scope, label }) => ({ scope, label }))).toEqual([
     { scope: "All", label: "All" },
     { scope: "CurrentBranch", label: "Current branch" },
     { scope: "Mine", label: "Mine" },
