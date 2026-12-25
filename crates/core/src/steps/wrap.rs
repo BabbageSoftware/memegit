@@ -86,6 +86,18 @@ impl RepoWriter {
         self.steps.store.set_file_limit(files);
     }
 
+    /// Tests: whether a write holds this repository's turn now.
+    #[doc(hidden)]
+    pub fn turn_held(&self) -> bool {
+        self.try_idle_turn().is_none()
+    }
+
+    /// Tests: how many times a timeline read ran the target's planner (B258).
+    #[doc(hidden)]
+    pub fn planner_runs(&self) -> u32 {
+        self.steps.planner_runs()
+    }
+
     /// Tests: the folder where this writer keeps its index copies.
     #[doc(hidden)]
     pub fn undo_folder(&self) -> std::path::PathBuf {
@@ -208,7 +220,8 @@ impl RepoWriter {
         if spec.kind == StepKind::Undo && !ok && scope.unchanged() {
             self.steps.timeline().skip(number);
             drop(turn);
-            if closed_outside {
+            // A check that marked a step's data gone told no one inside the turn.
+            if closed_outside || self.steps.take_pending() {
                 self.steps.notify();
             }
             return result;

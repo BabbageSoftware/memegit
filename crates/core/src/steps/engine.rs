@@ -616,8 +616,9 @@ pub(crate) async fn blocking<T: Send + 'static>(
 
 impl RepoWriter {
     /// The repository's steps, newest first, and what Cmd+Z means. The target's first
-    /// command comes from its planner, without running any check. An operation finished
-    /// or aborted outside the app since the last write is noticed first.
+    /// command comes from its planner, without running any check, once per change of the
+    /// timeline (a later read shows the same command). An operation finished or aborted
+    /// outside the app since the last write is noticed first.
     pub fn steps(&self) -> StepList {
         self.notice_ended_outside();
         let (steps, mut target, probe) = {
@@ -632,9 +633,11 @@ impl RepoWriter {
         if let (UndoTarget::Step { first_command, .. }, Some(t)) = (&mut target, probe) {
             let first = match &t.remaining {
                 Some(remaining) => remaining.actions.first().map(|a| a.shown()),
-                None => planner(t.kind)
-                    .and_then(|plan| plan(&t.ctx(self.repo())).ok())
-                    .and_then(|planned| planned.actions.first().map(Action::shown)),
+                None => self.steps.first_command(t.number, || {
+                    planner(t.kind)
+                        .and_then(|plan| plan(&t.ctx(self.repo())).ok())
+                        .and_then(|planned| planned.actions.first().map(Action::shown))
+                }),
             };
             *first_command = first.map(|text| self.redact(&text));
         }
@@ -708,7 +711,7 @@ impl RepoWriter {
             ),
             Err(stop) => {
                 if matches!(stop, Stop::DataGone) {
-                    self.data_gone(t.number);
+                    self.data_gone(t.number, true);
                 }
                 let droppable = matches!(stop, Stop::Stuck(_));
                 plan(Vec::new(), Vec::new(), Some(stop.sentence()), droppable)
@@ -838,8 +841,9 @@ impl RepoWriter {
         Ok(())
     }
 
-    /// A check found that Git removed data step `number` needs.
-    fn data_gone(&self, number: u32) {
+    /// A check found that Git removed data step `number` needs. Told to the listener now
+    /// when `tell` (no turn held), else when the write holding the turn frees it.
+    fn data_gone(&self, number: u32, tell: bool) {
         let changed = {
             let mut timeline = self.steps.timeline();
             match timeline.get_mut(number) {
@@ -850,8 +854,10 @@ impl RepoWriter {
                 _ => false,
             }
         };
-        if changed {
+        if changed && tell {
             self.steps.notify();
+        } else if changed {
+            self.steps.mark_pending();
         }
     }
 }
@@ -882,7 +888,8 @@ pub(crate) async fn run(writer: &RepoWriter, turn: &WriteTurn<'_>, step: u32) ->
         Ok(prepared) => prepared,
         Err(stop) => {
             if matches!(stop, Stop::DataGone) {
-                writer.data_gone(t.number);
+                // Inside the Undo step's turn: told when the turn is free.
+                writer.data_gone(t.number, false);
             }
             mark_unchanged();
             return Err(stop.into_error());

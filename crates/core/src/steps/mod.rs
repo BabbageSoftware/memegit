@@ -568,6 +568,16 @@ pub(crate) struct Steps {
     listener: OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// The time the newest step's before and after records took.
     last_cost: Mutex<Option<Duration>>,
+    /// How many times a timeline read ran the target's planner: see
+    /// [`Steps::first_command`].
+    planner_runs: std::sync::atomic::AtomicU32,
+    /// A change made inside a write's turn, for the write to tell once it is free.
+    pending: std::sync::atomic::AtomicBool,
+    /// Bumped each time the listener is told the timeline changed.
+    generation: std::sync::atomic::AtomicU64,
+    /// The target's first command as a timeline read last found it: the generation it was
+    /// found in, the target's number, and the command (B258).
+    first_command: Mutex<Option<(u64, u32, Option<String>)>>,
 }
 
 impl Steps {
@@ -577,7 +587,42 @@ impl Steps {
             store: Arc::new(UndoStore::new(git_dir)),
             listener: OnceLock::new(),
             last_cost: Mutex::new(None),
+            planner_runs: std::sync::atomic::AtomicU32::new(0),
+            pending: std::sync::atomic::AtomicBool::new(false),
+            generation: std::sync::atomic::AtomicU64::new(0),
+            first_command: Mutex::new(None),
         }
+    }
+
+    /// The first command of the undo of target step `number`, as shown in the timeline:
+    /// found by `find` (which runs the step's planner) once per change of the timeline,
+    /// not on every read (B258). Only shown; the undo itself runs every check again.
+    pub(crate) fn first_command(
+        &self,
+        number: u32,
+        find: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        use std::sync::atomic::Ordering;
+        let generation = self.generation.load(Ordering::SeqCst);
+        {
+            let cached = self.first_command.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((g, n, command)) = cached.as_ref()
+                && *g == generation
+                && *n == number
+            {
+                return command.clone();
+            }
+        }
+        self.planner_runs.fetch_add(1, Ordering::SeqCst);
+        let command = find();
+        *self.first_command.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((generation, number, command.clone()));
+        command
+    }
+
+    /// See [`Steps::first_command`].
+    pub(crate) fn planner_runs(&self) -> u32 {
+        self.planner_runs.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The timeline, locked. Never held across an await or while the listener runs.
@@ -598,9 +643,28 @@ impl Steps {
 
     /// Tells the listener the timeline changed. Call with no lock held.
     pub(crate) fn notify(&self) {
+        self.pending
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Some(listener) = self.listener.get() {
             listener();
         }
+    }
+
+    /// Notes a change made inside a write's turn: the write tells the listener when it
+    /// frees the turn ([`Steps::notify`] there covers it), never while it holds it.
+    pub(crate) fn mark_pending(&self) {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.pending
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether a change is waiting to be told; clears it.
+    pub(crate) fn take_pending(&self) -> bool {
+        self.pending
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
     }
 
     pub(crate) fn set_last_cost(&self, cost: Duration) {
