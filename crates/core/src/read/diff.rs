@@ -134,7 +134,7 @@ pub fn commit_file(repo: &Repo, oid: &str, path: &str) -> Result<FileDiff> {
     };
     let mut old_path = None;
     if let (Some(parent), Some(_), None) = (&parent_tree, new, old)
-        && let Some((source, entry)) = rename_source(&gix, parent, &tree, path)?
+        && let Some((source, entry)) = rename_source(&gix, id, parent, &tree, path)?
     {
         old_path = Some(source);
         old = Some(entry);
@@ -369,20 +369,31 @@ fn head_entry(gix: &gix::Repository, path: &str) -> Result<Option<Entry>> {
     tree_entry(&tree, path)
 }
 
-/// The path and entry `path` was renamed from between `parent` and `tree`, if any, found
-/// as the commit's file list finds it (`read::renames`), so the two always agree.
+/// The path and entry `path` was renamed from between `parent` and `tree` (commit `id`
+/// and its first parent), if any, found as the commit's file list finds it
+/// (`read::renames`), so the two always agree: the renames the file list just found for
+/// the commit are used when they are remembered.
 fn rename_source(
     gix: &gix::Repository,
+    id: ObjectId,
     parent: &gix::Tree<'_>,
     tree: &gix::Tree<'_>,
     path: &str,
 ) -> Result<Option<(String, Entry)>> {
-    let options = gix::diff::Options::default().with_rewrites(None);
-    let changes = gix
-        .diff_tree_to_tree(Some(parent), tree, options)
-        .map_err(|e| read_error("Could not look for renamed files.", e))?;
-    Ok(renames::find(gix, &changes)?
-        .into_iter()
+    let found = match renames::remembered(gix, id, true) {
+        Some(found) => found,
+        None => {
+            let options = gix::diff::Options::default().with_rewrites(None);
+            let changes = gix
+                .diff_tree_to_tree(Some(parent), tree, options)
+                .map_err(|e| read_error("Could not look for renamed files.", e))?;
+            let found = std::sync::Arc::new(renames::find(gix, &changes)?);
+            renames::remember(gix, id, true, found.clone());
+            found
+        }
+    };
+    Ok(found
+        .iter()
         .find(|r| r.to.as_slice() == path.as_bytes())
         .and_then(|r| Some((lossy(r.from.as_ref()), Entry::new(r.from_id, r.from_mode)?))))
 }
@@ -875,6 +886,14 @@ mod tests {
         assert_eq!(text_hunks(b"a\nb\n", b"a\nb\n"), (Vec::new(), false));
     }
 
+    /// Held by the tests that read commits: the rename cache keeps one commit for the
+    /// whole process, and a test running alongside would replace it.
+    static COMMITS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn commits_alone() -> std::sync::MutexGuard<'static, ()> {
+        COMMITS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// `git args` in `dir` with no user or system config; returns trimmed stdout.
     fn git(dir: &Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
@@ -918,6 +937,7 @@ mod tests {
     /// file diff as in the file list, with the same sentence.
     #[test]
     fn a_missing_parent_is_refused_by_the_file_list_and_the_file_diff() {
+        let _alone = commits_alone();
         let root = tempfile::tempdir().unwrap();
         let (dir, parent, child) = two_commits(&root);
         lose_object(&dir, &parent);
@@ -934,6 +954,7 @@ mod tests {
     /// A shallow boundary and a root commit still show every file as added, in both.
     #[test]
     fn a_shallow_boundary_and_a_root_commit_show_everything_added() {
+        let _alone = commits_alone();
         let root = tempfile::tempdir().unwrap();
         let (dir, parent, child) = two_commits(&root);
         lose_object(&dir, &parent);
@@ -964,5 +985,77 @@ mod tests {
             commit_file(&repo, &parent, "a.txt").unwrap().kind,
             ChangeKind::Added
         );
+    }
+
+    /// A commit that renames `a.txt` to `moved.txt` and adds `n1.txt` to `n3.txt`, on a
+    /// parent holding `a.txt`; returns the folder, the parent's and the commit's ids.
+    fn renaming_commit(root: &tempfile::TempDir) -> (std::path::PathBuf, String, String) {
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-q", "-m", "root"]);
+        let parent = git(&dir, &["rev-parse", "HEAD"]);
+        git(&dir, &["mv", "a.txt", "moved.txt"]);
+        for i in 1..=3 {
+            std::fs::write(dir.join(format!("n{i}.txt")), format!("new {i}\n")).unwrap();
+        }
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "child"]);
+        let child = git(&dir, &["rev-parse", "HEAD"]);
+        (dir, parent, child)
+    }
+
+    fn finds() -> u32 {
+        renames::FINDS.with(std::cell::Cell::get)
+    }
+
+    /// CORE-4: the file list's rename search serves the clicks on the commit's added
+    /// files that follow it: one search, not one per click.
+    #[test]
+    fn details_then_three_added_files_search_renames_once() {
+        let _alone = commits_alone();
+        let root = tempfile::tempdir().unwrap();
+        let (dir, _, child) = renaming_commit(&root);
+        let repo = Repo::open(&dir).unwrap();
+        let start = finds();
+        let listed = crate::read::commits::details(&repo, &child).unwrap();
+        assert!(
+            listed
+                .files
+                .iter()
+                .any(|f| f.path == "moved.txt" && f.old_path.as_deref() == Some("a.txt"))
+        );
+        commit_file(&repo, &child, "n1.txt").unwrap();
+        commit_file(&repo, &child, "n2.txt").unwrap();
+        let moved = commit_file(&repo, &child, "moved.txt").unwrap();
+        assert_eq!(moved.kind, ChangeKind::Renamed);
+        assert_eq!(moved.old_path.as_deref(), Some("a.txt"));
+        assert_eq!(finds() - start, 1);
+    }
+
+    /// CORE-4: a commit read as a root (a shallow boundary) and then given its parent is
+    /// not answered from what was found without the parent.
+    #[test]
+    fn a_boundary_commit_given_its_parent_is_searched_again() {
+        let _alone = commits_alone();
+        let root = tempfile::tempdir().unwrap();
+        let (dir, parent, child) = renaming_commit(&root);
+        let object = dir
+            .join(".git/objects")
+            .join(&parent[..2])
+            .join(&parent[2..]);
+        let bytes = std::fs::read(&object).unwrap();
+        lose_object(&dir, &parent);
+        std::fs::write(dir.join(".git/shallow"), format!("{child}\n")).unwrap();
+        let repo = Repo::open(&dir).unwrap();
+        let listed = crate::read::commits::details(&repo, &child).unwrap();
+        assert!(listed.files.iter().all(|f| f.kind == ChangeKind::Added));
+
+        std::fs::write(&object, bytes).unwrap();
+        std::fs::remove_file(dir.join(".git/shallow")).unwrap();
+        let moved = commit_file(&repo, &child, "moved.txt").unwrap();
+        assert_eq!(moved.kind, ChangeKind::Renamed);
+        assert_eq!(moved.old_path.as_deref(), Some("a.txt"));
     }
 }

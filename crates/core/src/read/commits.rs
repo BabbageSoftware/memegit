@@ -91,10 +91,13 @@ pub fn details(repo: &Repo, oid: &str) -> Result<CommitDetails> {
     let changes = gix
         .diff_tree_to_tree(parent_tree.as_ref(), &tree, options)
         .map_err(|e| read_error(format!("Could not list the files commit {oid} changed."), e))?;
+    let found = std::sync::Arc::new(renames::find(&gix, &changes)?);
+    // Kept for the diffs of the commit's files, which a click asks for next.
+    renames::remember(&gix, id, parent_tree.is_some(), found.clone());
     // Keyed by the paths' bytes: two paths that are not UTF-8 can read the same.
-    let renamed: HashMap<BString, BString> = renames::find(&gix, &changes)?
-        .into_iter()
-        .map(|r| (r.from, r.to))
+    let renamed: HashMap<BString, BString> = found
+        .iter()
+        .map(|r| (r.from.clone(), r.to.clone()))
         .collect();
     let sources: HashMap<&BStr, &BString> = renamed
         .iter()

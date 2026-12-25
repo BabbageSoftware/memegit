@@ -10,6 +10,8 @@
 //! [`MAX_RENAME_LOOKUPS`] gets no similarity search: its files stay Added and Deleted.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use gix::bstr::BString;
 use gix::hash::ObjectId;
@@ -46,8 +48,50 @@ struct Candidate<'a> {
     mode: EntryMode,
 }
 
+/// The renames last found for one commit, with what they depend on: the repository's
+/// common directory, the commit's id, and whether its first parent's tree was found. A
+/// commit's trees never change under its id; the last part tells a shallow boundary read
+/// as a root from the same commit once its parent has arrived.
+type Remembered = (PathBuf, ObjectId, bool, Arc<Vec<Rename>>);
+
+/// One commit's renames, kept so a click on one of its added files does not search again
+/// what the commit's file list just found (a few KB).
+static LAST: Mutex<Option<Remembered>> = Mutex::new(None);
+
+/// Keeps `found`, the renames of commit `id` diffed against its first parent's tree
+/// (`parent_found`) or as a root, in place of what was kept before.
+pub(crate) fn remember(
+    gix: &gix::Repository,
+    id: ObjectId,
+    parent_found: bool,
+    found: Arc<Vec<Rename>>,
+) {
+    let entry = (gix.common_dir().to_path_buf(), id, parent_found, found);
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(entry);
+}
+
+/// The renames kept for commit `id` of this repository, diffed as `parent_found` says.
+pub(crate) fn remembered(
+    gix: &gix::Repository,
+    id: ObjectId,
+    parent_found: bool,
+) -> Option<Arc<Vec<Rename>>> {
+    let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, kept, found, renames) = last.as_ref()?;
+    (*kept == id && *found == parent_found && dir.as_path() == gix.common_dir())
+        .then(|| renames.clone())
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// Tests: how many times this thread ran [`find`].
+    pub(crate) static FINDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// Finds renames among `changes`, a tree diff made without rename tracking.
 pub(crate) fn find(gix: &gix::Repository, changes: &[ChangeDetached]) -> Result<Vec<Rename>> {
+    #[cfg(any(test, feature = "test-support"))]
+    FINDS.with(|n| n.set(n.get() + 1));
     let mut deleted = Vec::new();
     let mut added = Vec::new();
     for change in changes {
