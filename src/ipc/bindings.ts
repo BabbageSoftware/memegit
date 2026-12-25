@@ -700,6 +700,7 @@ export const events = {
 	githubSignInNeeded: makeEvent<GithubSignInNeeded_Serialize, GithubSignInNeeded_Deserialize>("github-sign-in-needed"),
 	githubSignInPushBlocked: makeEvent<GithubSignInPushBlocked_Serialize, GithubSignInPushBlocked_Deserialize>("github-sign-in-push-blocked"),
 	graphProgress: makeEvent<GraphProgress_Serialize, GraphProgress_Deserialize>("graph-progress"),
+	mergeNotRecorded: makeEvent<MergeNotRecorded, MergeNotRecorded>("merge-not-recorded"),
 	opLogAdded: makeEvent<OpLogAdded_Serialize, OpLogAdded_Deserialize>("op-log-added"),
 	opProgress: makeEvent<OpProgress_Serialize, OpProgress_Deserialize>("op-progress"),
 	prCreateSending: makeEvent<PrCreateSending, PrCreateSending>("pr-create-sending"),
@@ -2181,6 +2182,15 @@ export type MergeMethod =
 "Squash" | 
 /**  `Rebase and merge`. */
 "Rebase";
+
+/**
+ *  A merge GitHub made in repository `id` could not be recorded as a step: notify, under
+ *  that repository, with `message` ([`merge_not_recorded`]). Sent once per record.
+ */
+export type MergeNotRecorded = {
+	id: RepoId,
+	message: string,
+};
 
 /**  What the merge tool did with the file, as the index tells once it closed. */
 export type MergeToolOutcome = 

@@ -110,7 +110,7 @@ pub async fn pr_merge(
 ) -> Result<()> {
     let (outcome, record) = merge_sent(&state, id, number, method, &head_oid, &op_id, || {}).await;
     if let Some(record) = record {
-        queue_record(&app, record);
+        state.merge_records.queue(id, record, tell_window(&app));
     }
     outcome
 }
@@ -331,38 +331,102 @@ pub(crate) async fn checkout(
         .await
 }
 
-/// What records a merge's outcome as its step, once the write turn is free: the sentence
-/// to tell when a merge GitHub made could not be recorded.
-pub(crate) type Record =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Option<&'static str>> + Send>>;
+/// A merge's outcome to record as its step once the write turn is free.
+pub(crate) struct Record {
+    /// The pull request's number, as sent to GitHub.
+    pub(crate) number: u32,
+    /// GitHub merged it: a record that is missing is told.
+    pub(crate) merged: bool,
+    /// Records the step; `true` when a merge GitHub made could not be recorded.
+    pub(crate) run: std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>,
+}
 
-/// Told when GitHub merged but the step could not be recorded.
-pub(crate) const MERGE_NOT_RECORDED: &str = "The pull request was merged, but the step could \
-                                             not be recorded, so this merge cannot be undone \
-                                             from here.";
+/// Told for each merge GitHub made whose step could not be recorded: pull request
+/// `number`, by the number the app sent, never by text from an answer.
+pub(crate) fn merge_not_recorded(number: u32) -> String {
+    format!(
+        "Pull request #{number} was merged, but the step could not be recorded, so this merge \
+         cannot be undone from here."
+    )
+}
 
-/// The merges' records, run one after another in the order the merges were answered, so
-/// two merges can never record out of order.
-static RECORDS: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<(AppHandle, Record)>> =
-    std::sync::OnceLock::new();
+/// A merge GitHub made in repository `id` could not be recorded as a step: notify, under
+/// that repository, with `message` ([`merge_not_recorded`]). Sent once per record.
+#[derive(Serialize, specta::Type, tauri_specta::Event, Clone, Debug)]
+pub struct MergeNotRecorded {
+    pub id: RepoId,
+    pub message: String,
+}
 
-/// Queues `record`; what it has to tell goes to the next session answer's notices.
-fn queue_record(app: &AppHandle, record: Record) {
-    let records = RECORDS.get_or_init(|| {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(AppHandle, Record)>();
-        tauri::async_runtime::spawn(async move {
-            while let Some((app, record)) = rx.recv().await {
-                if let Some(sentence) = record.await
-                    && let Some(state) = tauri::Manager::try_state::<AppState>(&app)
-                {
-                    state.tell(sentence);
-                }
-            }
-        });
-        tx
-    });
-    // Fails only once the queue's task is gone, as the app exits.
-    let _ = records.send((app.clone(), record));
+/// Tells that pull request `number` of repository `id` was merged but not recorded.
+pub(crate) type Tell = std::sync::Arc<dyn Fn(RepoId, u32) + Send + Sync>;
+
+/// The merges' records, one queue per repository: each runs its records one after
+/// another in the order the merges were answered, so two merges of one repository never
+/// record out of order, and a turn held in one repository holds up no other.
+#[derive(Default)]
+pub(crate) struct RecordQueues(
+    std::sync::Mutex<std::collections::HashMap<RepoId, tokio::sync::mpsc::UnboundedSender<Record>>>,
+);
+
+impl RecordQueues {
+    /// Queues `record` for repository `id`; a missing record is said with `tell`.
+    pub(crate) fn queue(&self, id: RepoId, record: Record, tell: Tell) {
+        let mut queues = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let record = match queues.get(&id) {
+            None => record,
+            Some(queue) => match queue.send(record) {
+                Ok(()) => return,
+                // Its task is gone: a new queue takes this record and the next.
+                Err(tokio::sync::mpsc::error::SendError(record)) => record,
+            },
+        };
+        let (queue, records) = tokio::sync::mpsc::unbounded_channel();
+        tauri::async_runtime::spawn(run_records(id, records, tell.clone()));
+        if let Err(tokio::sync::mpsc::error::SendError(record)) = queue.send(record)
+            && record.merged
+        {
+            tell(id, record.number);
+        }
+        queues.insert(id, queue);
+    }
+}
+
+/// Runs repository `id`'s records in order. Each runs in a task of its own, so one that
+/// panics is told like one that failed, and the next still runs.
+async fn run_records(
+    id: RepoId,
+    mut records: tokio::sync::mpsc::UnboundedReceiver<Record>,
+    tell: Tell,
+) {
+    while let Some(Record {
+        number,
+        merged,
+        run,
+    }) = records.recv().await
+    {
+        let missing = tauri::async_runtime::spawn(run).await.unwrap_or(merged);
+        if missing {
+            tell(id, number);
+        }
+    }
+}
+
+/// Sends [`MergeNotRecorded`] to the window.
+fn tell_window(app: &AppHandle) -> Tell {
+    let app = app.clone();
+    std::sync::Arc::new(move |id, number| {
+        let event = MergeNotRecorded {
+            id,
+            message: merge_not_recorded(number),
+        };
+        if let Err(e) = tauri_specta::Event::emit(&event, &app) {
+            eprintln!("memegit: could not send MergeNotRecorded: {e}");
+        }
+    })
 }
 
 /// The body of [`pr_merge`]: the checks against the held list, then the request outside
@@ -383,15 +447,19 @@ pub(crate) async fn merge_sent(
     match merge_request(state, id, number, method, head_oid, op_id, before_send).await {
         Ok((outcome, writer, base)) => {
             let recorded = outcome.clone();
-            let record: Record = Box::pin(async move {
+            let merged = outcome.is_ok();
+            let record = Record {
+                number,
+                merged,
                 // The outcome is already told. A refusal is recorded with its error and
                 // returned as it; only a merge GitHub made whose step is missing is said.
-                let merged = recorded.is_ok();
-                let result = writer
-                    .pr_merge_record(number, base.as_deref(), recorded)
-                    .await;
-                (merged && result.is_err()).then_some(MERGE_NOT_RECORDED)
-            });
+                run: Box::pin(async move {
+                    let result = writer
+                        .pr_merge_record(number, base.as_deref(), recorded)
+                        .await;
+                    merged && result.is_err()
+                }),
+            };
             (outcome, Some(record))
         }
         Err(e) => (Err(e), None),
@@ -1121,7 +1189,7 @@ mod tests {
             let (outcome, record) =
                 merge_sent(&a.state, a.id, number, method, head, op, || {}).await;
             if let Some(record) = record {
-                assert_eq!(record.await, None, "recorded");
+                assert!(!record.run.await, "recorded");
             }
             outcome
         })
@@ -1149,19 +1217,158 @@ mod tests {
         // The step cannot get the write turn: a write holds it, and the record's wait for
         // it is stopped.
         let writer = a.state.writer(a.id).unwrap();
-        let told = rt.block_on(async {
-            let _turn = writer.turn().await.unwrap();
-            let stop = memegit_core::write::CancelToken::new();
-            stop.cancel();
-            memegit_core::write::cancellable(stop, record.expect("a record to make")).await
-        });
-        assert_eq!(told, Some(MERGE_NOT_RECORDED));
+        let record = record.expect("a record to make");
+        assert_eq!((record.number, record.merged), (128, true));
+        let (tell, told) = telling();
+        let turn = rt.block_on(writer.turn()).unwrap();
+        a.state.merge_records.queue(
+            a.id,
+            Record {
+                run: Box::pin(async move {
+                    let stop = memegit_core::write::CancelToken::new();
+                    stop.cancel();
+                    memegit_core::write::cancellable(stop, record.run).await
+                }),
+                ..record
+            },
+            tell,
+        );
+        assert_eq!(told.recv_timeout(SECOND).unwrap(), (a.id, 128));
+        drop(turn);
+        assert!(told.recv_timeout(SHORT).is_err(), "told once");
         assert!(writer.steps().steps.is_empty());
         assert_eq!(
-            MERGE_NOT_RECORDED,
-            "The pull request was merged, but the step could not be recorded, so this merge \
+            merge_not_recorded(128),
+            "Pull request #128 was merged, but the step could not be recorded, so this merge \
              cannot be undone from here."
         );
+    }
+
+    const SECOND: std::time::Duration = std::time::Duration::from_secs(5);
+    const SHORT: std::time::Duration = std::time::Duration::from_millis(200);
+
+    /// A [`Tell`] that sends what it is told to the receiver returned.
+    fn telling() -> (Tell, std::sync::mpsc::Receiver<(RepoId, u32)>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        (
+            std::sync::Arc::new(move |id, number| {
+                tx.lock().unwrap().send((id, number)).unwrap();
+            }),
+            rx,
+        )
+    }
+
+    /// A record of pull request `number` that runs `body`.
+    fn fake_record(
+        number: u32,
+        body: impl std::future::Future<Output = bool> + Send + 'static,
+    ) -> Record {
+        Record {
+            number,
+            merged: true,
+            run: Box::pin(body),
+        }
+    }
+
+    /// Fix round 2: one repository's records run in the order the merges were answered,
+    /// though the first takes longer.
+    #[test]
+    fn records_of_one_repository_run_in_order() {
+        let queues = RecordQueues::default();
+        let (tell, told) = telling();
+        let (ran, order) = std::sync::mpsc::channel();
+        for number in 1..=3u32 {
+            let ran = ran.clone();
+            queues.queue(
+                RepoId(1),
+                fake_record(number, async move {
+                    if number == 1 {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                    ran.send(number).unwrap();
+                    false
+                }),
+                tell.clone(),
+            );
+        }
+        let got: Vec<u32> = (0..3)
+            .map(|_| order.recv_timeout(SECOND).unwrap())
+            .collect();
+        assert_eq!(got, [1, 2, 3]);
+        assert!(told.recv_timeout(SHORT).is_err(), "nothing told");
+    }
+
+    /// Fix round 2: a failed record and a panicking one are each told once, with the
+    /// number and the repository, and the next record still runs.
+    #[test]
+    fn a_failed_or_panicking_record_is_told_and_the_next_runs() {
+        let queues = RecordQueues::default();
+        let (tell, told) = telling();
+        let (ran, after) = std::sync::mpsc::channel();
+        queues.queue(RepoId(4), fake_record(7, async { true }), tell.clone());
+        queues.queue(
+            RepoId(4),
+            fake_record(8, async { panic!("a record that panics") }),
+            tell.clone(),
+        );
+        queues.queue(
+            RepoId(4),
+            fake_record(9, async move {
+                ran.send(()).unwrap();
+                false
+            }),
+            tell.clone(),
+        );
+        after.recv_timeout(SECOND).unwrap();
+        assert_eq!(told.recv_timeout(SECOND).unwrap(), (RepoId(4), 7));
+        assert_eq!(told.recv_timeout(SECOND).unwrap(), (RepoId(4), 8));
+        assert!(told.recv_timeout(SHORT).is_err(), "each told once");
+        // A refused merge that panics claims no merge.
+        queues.queue(
+            RepoId(4),
+            Record {
+                merged: false,
+                ..fake_record(10, async { panic!("a refusal's record that panics") })
+            },
+            tell,
+        );
+        assert!(
+            told.recv_timeout(SHORT).is_err(),
+            "a refusal is not said merged"
+        );
+    }
+
+    /// Fix round 2: a record held up in repository A (its turn held) holds up no record
+    /// of repository B.
+    #[test]
+    fn a_held_turn_in_one_repository_holds_up_no_other() {
+        let queues = RecordQueues::default();
+        let (tell, _told) = telling();
+        let held = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release = held.clone();
+        let (ran, done) = std::sync::mpsc::channel();
+        let ran_a = ran.clone();
+        queues.queue(
+            RepoId(1),
+            fake_record(1, async move {
+                release.notified().await;
+                ran_a.send(1).unwrap();
+                false
+            }),
+            tell.clone(),
+        );
+        queues.queue(
+            RepoId(2),
+            fake_record(2, async move {
+                ran.send(2).unwrap();
+                false
+            }),
+            tell,
+        );
+        assert_eq!(done.recv_timeout(SECOND).unwrap(), 2);
+        held.notify_one();
+        assert_eq!(done.recv_timeout(SECOND).unwrap(), 1);
     }
 
     /// B148: the merge's outcome comes back as soon as GitHub answers, though a long write
@@ -1198,7 +1405,7 @@ mod tests {
             merged
         });
         outcome.unwrap();
-        rt.block_on(record.expect("a record to make"));
+        assert!(!rt.block_on(record.expect("a record to make").run));
         let steps = writer.steps().steps;
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].title, "Merge #128 into main on GitHub");

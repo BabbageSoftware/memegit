@@ -160,6 +160,7 @@ pub fn all() -> tauri_specta::Events {
         GithubSignInNeeded,
         GithubSignInPushBlocked,
         GraphProgress,
+        crate::commands::pull_panel::MergeNotRecorded,
         OpLogAdded,
         OpProgress,
         PrCreateSending,

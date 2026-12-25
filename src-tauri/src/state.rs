@@ -220,6 +220,8 @@ pub struct AppState {
     /// Counts the session changes, raised under the session lock as each is put in place:
     /// a graph sync reads it without that lock to see that its copy of the tabs is current.
     tabs_changes: std::sync::atomic::AtomicU64,
+    /// The merges' step records, queued per repository.
+    pub(crate) merge_records: crate::commands::pull_panel::RecordQueues,
     /// Held across a theme's save and its application to the window, so themes reach
     /// the window in the order they were saved. Lock order: taken first, before `session`.
     theme_order: Mutex<()>,
@@ -576,6 +578,7 @@ impl AppState {
             config_dir,
             notices: Mutex::new(Vec::new()),
             tabs_changes: std::sync::atomic::AtomicU64::new(0),
+            merge_records: Default::default(),
             theme_order: Mutex::new(()),
             git,
             session: Mutex::new(Session {
