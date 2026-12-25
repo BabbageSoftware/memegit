@@ -30,6 +30,7 @@ Each header says what the program measures:
 | `diff` | `read::diff::commit_file` on the commit tagged `fixture/diff-2000`, which changes `data/big.txt` by 2,000 lines (1,500 added, 500 removed). Report-only lines follow: an unstaged worktree diff of one file of `target/fixtures/tree`, and commit details with an added file's diff in a repository it builds. | median under 80 ms (20 runs) |
 | `forecast` | `read::forecast::forecast` on `target/fixtures/history`: each call a whole forecast (the repository handle, the walk and the configuration read), median of 21 calls after 2 warm-ups, file cache warmed. | `forecast near` (a merge of the commit 50 first-parent steps below HEAD) under 5 ms; `forecast far merge` and `forecast far cherry-pick` (of the root commit, past the walk's limit) each under 50 ms |
 | `undo` | What undo adds to writes, on a private copy of `target/fixtures/tree` made as `scripts/measure-stage.sh` makes one and removed at the end; each a median of 15 runs after 2 warm-ups. Two report-only lines follow: `stage lines` and `commit step record`. | `stage step record` under 10 ms; `discard copy (one modified file)` under 150 ms; `undo of a stage step (core)` under 150 ms; `record and discard of a folder (2,000 files of 2 KB)` under 1,000 ms; `undo of that folder discard (core)` under 1,500 ms |
+| `auto_resolve` | `resolve::resolve` (the pure re-merge of one conflicted file, guards included) on a TypeScript file of 200 lines and one of 3,000 lines, ours adding a function at the end and theirs changing one in the middle. The first call of the process is timed on its own (`first call`: it builds the grammars' registry and the parsers); then each size is the median of 21 calls after 2 warm-ups, the parse cache emptied before each call. It needs no fixture. | the 200-line median under 20 ms and the 3,000-line median under 150 ms |
 | `refs` | The references read (`read::refs::list`), median of 15 reads after 2 warm-ups, on `target/fixtures/history` and on a repository it makes with a line of 2,000 commits and 1,000 branches, each with an upstream. | none yet |
 | `runner` | What `GitRunner::run` adds to one Git process: `git --version` through the runner against a bare `Command::output()`, 301 of each after 20 warm-ups, in turn. | none yet |
 | `watch` | A burst of 10,000 file events through the watcher's reporting loop (`watch::feed`), three kinds of burst, each a median of 7 runs after 1 warm-up. | none yet |
@@ -42,7 +43,7 @@ runs this bench too; no threshold is decided."
 A gate compares the measured number with a fixed limit written as a constant at the top of the
 bench program: `GATE` in `status.rs` and `diff.rs`, `NEAR_MS` and `FAR_MS` in `forecast.rs`,
 `STAGE_RECORD_GATE`, `DISCARD_COPY_GATE`, `UNDO_STAGE_GATE`, `FOLDER_DISCARD_GATE` and
-`FOLDER_UNDO_GATE` in `undo.rs`, and `FIRST_ROWS_MS`, `COMPLETE_MS`, `PAGE_MS`, `SEARCH_MS`,
+`FOLDER_UNDO_GATE` in `undo.rs`, `SMALL_MS` and `LARGE_MS` in `auto_resolve.rs`, and `FIRST_ROWS_MS`, `COMPLETE_MS`, `PAGE_MS`, `SEARCH_MS`,
 `RUN_MS` and `RESIDENT_LIMIT` in `graph.rs`. A failed gate exits non-zero.
 
 No bench stores a baseline from an earlier run, and none compares with one. To hold the code to a

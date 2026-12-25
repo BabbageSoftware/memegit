@@ -38,8 +38,8 @@ The app crate (`src-tauri/Cargo.toml`) adds `tauri` `2.13.1`, `tauri-plugin-dial
 `tauri-specta` `=2.0.0-rc.30` (features `derive`, `typescript`), `specta-typescript` `0.0.16`,
 and the build dependency `tauri-build` `2.8.1`. The core (`crates/core/Cargo.toml`) adds
 `unicode-normalization` `0.1.26`, `portable-pty` `0.9.0`, `ureq` `3.6.0` (no default features;
-`rustls`), `weave-core` `=0.7.0` and `sem-core` `=0.29.0` (no default features; `grammar-core`)
-for automatic conflict resolution, both vendored (see
+`rustls`), `weave-core` `=0.7.0` and `sem-core` `=0.29.0` (the latter with no default features;
+`grammar-core`) for automatic conflict resolution, both vendored (see
 [Vendored crates and patches](#vendored-crates-and-patches)), `toml` `0.8.23`, `libc` `0.2.192`
 on Unix, and `security-framework` `3.7.0` on macOS. The comment on
 `ureq` says why it is set up so: "a blocking HTTPS client on rustls (aws-lc-rs, webpki roots), no
@@ -186,8 +186,8 @@ sums them up.
 How they are wired in:
 
 - The root `Cargo.toml` has a `[patch.crates-io]` section that points `weave-core` and `sem-core`
-  at `vendor/weave-core` and `vendor/sem-core`. Its comment says "three changes"; there are four
-  (the fourth, the facts store, came later).
+  at `vendor/weave-core` and `vendor/sem-core`. Its comment says "three changes"; there are four:
+  the fourth is the facts store (change 4 in `vendor/README.md`).
 - `crates/core/Cargo.toml` asks for `weave-core = "=0.7.0"` and
   `sem-core = { version = "=0.29.0", default-features = false, features = ["grammar-core"] }`.
   The exact versions keep the patch matching the copies.
@@ -195,14 +195,13 @@ How they are wired in:
   `cargo fmt` do not apply to them. `vendor/sem-core/Cargo.toml` has its own `[lints.rust]` table.
 - Every other package outside the workspace, the crates the two copies depend on included, is the
   crates.io release `Cargo.lock` names. A build needs no network for the two copies; it needs the
-  registry for the rest, as before.
+  crates.io registry for the rest.
 - The copies carry `LICENSE-MIT` and `LICENSE-APACHE`. memegit uses them under MIT. The crates
   they bring are listed with their licences in `THIRD-PARTY-NOTICES.md`.
 
 To move to a new version, follow "Redoing the changes on a new version" in `vendor/README.md`.
-Two things there are out of date: its step 1 speaks of versions in `[patch.crates-io]`, which
-names paths only, and its step 4 gives `cargo test -p memegit-core --test auto_resolve`, but the
-resolver's tests are modules of the `it` program:
+Its last step runs the resolver's tests, which are modules of the `it` program and one program
+of their own:
 
 ```sh
 cargo test -p memegit-core --test it auto_resolve

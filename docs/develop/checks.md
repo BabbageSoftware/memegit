@@ -119,11 +119,12 @@ for all of them, in place of one program per file". Each file in the folder is a
 - `main.rs` brings in the shared helpers with `#[path = "../common/mod.rs"] mod common;`, so a
   test file reaches them as `crate::common`.
 
-### The four programs kept on their own
+### The five programs kept on their own
 
 A file whose tests need a process of their own stays a program beside `it`. `main.rs` gives the
-three reasons: "they set this process's environment, end every child of the process, or count its
-open descriptors". Each file's header says which:
+four reasons: "they set this process's environment, end every child of the process, count its
+open descriptors, or need the automatic resolution library's one parse cache to themselves". Each
+file's header says which:
 
 | Program | Why it is on its own |
 | --- | --- |
@@ -131,6 +132,7 @@ open descriptors". Each file's header says which:
 | `tests/terminal.rs` | The terminal tests "run one at a time ([`SERIAL`]) so descriptor counts are this test's own". |
 | `tests/active_remote_global.rs` | "it points this process's `GIT_CONFIG_GLOBAL` at the test's file, so the core's in-process reads see it, and no other test may share that." |
 | `tests/undo_remote_global.rs` | The same: it points this process's `GIT_CONFIG_GLOBAL` at the test's file. |
+| `tests/auto_resolve_cache.rs` | "the cache is one per process, and no other test may fill it meanwhile." |
 
 Run one with `cargo test -p memegit-core --test <name>`, for example `--test terminal`.
 
