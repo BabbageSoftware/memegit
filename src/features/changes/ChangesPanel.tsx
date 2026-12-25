@@ -768,7 +768,7 @@ function RowButton({ label, disabled, busy = null, onClick, stagePath, children 
       disabled={disabled}
       aria-busy={busy !== null || undefined}
       aria-disabled={busy !== null || undefined}
-      className="w-6 rounded font-mono text-fg-muted hover:bg-surface hover:text-fg disabled:opacity-40 disabled:hover:bg-transparent aria-busy:cursor-progress aria-busy:opacity-40"
+      className="w-6 rounded font-mono text-fg-muted hover:bg-surface hover:text-fg disabled:opacity-40 disabled:hover:bg-transparent aria-busy:opacity-40"
       // Busy, a press still reaches `onClick`, which decides (a question out too long is asked again).
       onClick={onClick}
     >
