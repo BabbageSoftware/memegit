@@ -33,7 +33,7 @@ undone with ⌘Z.
 - [History actions](history-actions.md): cherry-pick, revert, reset, check out and act on several
   commits at once.
 - [Branches](branches.md): create, switch, rename and delete branches.
-- [Tags](tags.md): create and delete tags.
+- [Tags](tags.md): check out and push tags.
 - [Merging](merging.md): merge one branch into another.
 - [Rebase](rebase.md): rebase a branch, and rebase interactively.
 - [Conflicts](conflicts.md): resolve conflicts, then continue, skip or abort.

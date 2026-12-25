@@ -65,6 +65,20 @@ The message ends "Move them away first. Nothing was changed."
 You can undo a reset with ⌘Z.
 For a hard reset, the question says whether you can; see [Undo](undo.md).
 
+## What you see before you choose
+
+When a cherry-pick, revert or reset item has the focus in the menu, the working row says what it
+would do, and the graph marks the commits it would touch, as for a merge (see
+[Merging](merging.md#what-you-see-before-a-merge)).
+For example:
+
+- `Cherry-pick: a copy of abc1234 would be added on top of main.`
+- `Revert: main does not contain abc1234, so there may be nothing to undo.`
+- `Reset: main would move back to abc1234; 3 commits would leave it.`
+
+Where memegit cannot be sure, it says so, for example `Reset: no preview for this one.`
+Nothing runs until you choose the item.
+
 ## Check out a commit
 
 **Check out abc1234** "Detaches HEAD at this commit".

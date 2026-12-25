@@ -65,8 +65,11 @@ The chips above the graph choose the commits shown:
 - **All**: HEAD, every branch, remote branch and tag.
 - **Current branch**: the commits of HEAD and of the current branch's upstream.
 - **Mine**: your commits among the commits loaded (the newest 1,000 by default): those whose author
-  email is the one set in Git as `user.email`.
+  email is the one set in Git as `user.email`, case ignored.
   Your older commits do not show.
+
+The chip belongs to the tab: each tab starts on **All**, and the choice is not kept when memegit
+quits.
 
 The [command palette](command-palette.md) has the same choices: "Graph: show all commits",
 "Graph: show current branch" and "Graph: show my commits".

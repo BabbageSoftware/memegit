@@ -513,6 +513,17 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
   `one_line_escapes_exactly_the_interfaces_hidden_set` (`error.rs`);
   `a_gone_tabs_error_crosses_to_the_interface_as_one_line` (`src-tauri/src/state.rs`).
 
+### The web view runs only the app's own scripts and shows repository content as text
+
+- **Rule:** the content security policy lets the web view run only the app's own scripts, and the
+  interface shows repository content as text only, never as HTML.
+- **Why:** the interface has a terminal, so any script that runs in the web view can do what a
+  shell of the user can do.
+- **Where:** `app.security.csp` in `src-tauri/tauri.conf.json` (`default-src 'self'`, with no
+  `script-src` of its own); no file under `src/` outside the tests sets `innerHTML` or uses
+  `dangerouslySetInnerHTML`.
+- **Test:** no test is named here for either part.
+
 ## The Keychain
 
 - **Rule:** the GitHub sign-in is one generic password item in the login Keychain, service

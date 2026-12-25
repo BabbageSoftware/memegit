@@ -1,110 +1,201 @@
-# memegit
+<p align="center">
+  <img src="src-tauri/icons/icon.png" width="128" alt="memegit icon">
+</p>
 
-memegit is a desktop Git client for working with local repositories: history graph,
-changes and staging, commits, branches, stashes, conflicts (with automatic resolution of the
-files it can resolve safely), remotes and a terminal per tab.
-It runs on your machine only, with a Rust core and a React interface in a Tauri 2 window.
+<h1 align="center">memegit</h1>
 
-## Platform support
+<p align="center">A quick desktop Git client for macOS, with a Rust core, that runs your own Git.</p>
 
-macOS 13.3 or later only. Linux and Windows builds do not compile today: the platform
-module stops the build with a message naming what is missing.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/platform-macOS%2013.3%2B-lightgrey" alt="Platform: macOS 13.3 or later">
+  <img src="https://img.shields.io/badge/built%20with-Tauri%202-24c8db" alt="Built with Tauri 2">
+  <img src="https://img.shields.io/badge/core-Rust-b7410e" alt="Core: Rust">
+</p>
 
-## Prerequisites
+<!-- Screenshot: add docs/assets/screenshot.png and show it here. -->
 
-- The Rust toolchain named in `rust-toolchain.toml` (rustup installs it on first use).
-- Node.js with npm.
-- Git 2.35 or later on the machine (memegit runs it for every write). Automatic conflict
-  resolution needs Git 2.43 or later; with an older Git it leaves every file for you.
+memegit is a Git client for macOS, for developers who want to see and change their repositories
+in a window without giving up the Git they already use. Each repository opens in its own tab with
+its history as a graph, its working changes and a terminal. It is held to speed limits that the
+repository checks: a launch, a scroll through 100,000 commits and a staged file each have a
+number they must stay under. Most changes can be undone with ⌘Z, up to the last push. When a
+merge, rebase, cherry-pick or revert stops with conflicts, the files that can be merged safely by
+function, class and key are resolved for you, and nothing is accepted until you say so. It runs on
+your machine only: it runs your own `git` for its writes, and its own network requests go only to
+GitHub, for the GitHub features.
+
+## Features
+
+**History** ([commit graph](docs/user/commit-graph.md), [diffs](docs/user/viewing-changes.md),
+[command palette](docs/user/command-palette.md))
+
+- Read the history as a graph, and show all commits, the current branch's or only yours.
+- Search commit messages, authors and ids.
+- Load the newest 1,000 commits by default, or up to 100,000 (a setting).
+- Read the diff of an uncommitted file or of any file in a commit.
+- See what a merge, rebase, cherry-pick, revert or reset would do before you choose it.
+- Find any action, branch, tag, changed file, repository or loaded commit with ⌘K.
+
+**Changes and commits** ([working changes](docs/user/working-changes.md),
+[committing](docs/user/committing.md), [stashes](docs/user/stashes.md))
+
+- Stage, unstage and discard whole files or single lines.
+- Commit and amend, with your Git hooks and signing as on the command line.
+- Stash everything, untracked files included, then apply, pop or drop a stash.
+
+**Branches** ([branches](docs/user/branches.md), [merging](docs/user/merging.md),
+[rebase](docs/user/rebase.md), [history actions](docs/user/history-actions.md),
+[tags](docs/user/tags.md), [git flow](docs/user/git-flow.md), [worktrees](docs/user/worktrees.md))
+
+- Create, switch, rename and delete branches, and set their upstreams.
+- Merge or rebase from a menu, or drag a branch onto the working row and choose from a menu.
+- Rebase interactively: reorder, reword, squash, fix up or drop up to 200 commits.
+- Cherry-pick, revert, reset to or check out a commit, or cherry-pick a run of commits.
+- Check out and push tags.
+- Set up git flow, then start and finish feature, release and hotfix branches.
+- Add worktrees, open each in its own tab, and remove them.
+
+**Conflicts** ([conflicts](docs/user/conflicts.md),
+[automatic resolution](docs/user/auto-resolve.md))
+
+- Resolve a conflicted file block by block, take a whole side, or open your own merge tool.
+- Continue or abort a stopped merge, rebase, cherry-pick or revert, or skip a commit.
+- Have TypeScript, JavaScript, Python, Go, Rust, Java, JSON and TOML files merged again by
+  function, class and key. A file is written only when every check passes (Git 2.43 or later).
+
+**Remotes and GitHub** ([remotes](docs/user/remotes.md), [sync](docs/user/sync.md),
+[GitHub](docs/user/github.md), [pull requests](docs/user/pull-requests.md))
+
+- Add, rename and remove remotes; fetch, pull and push, each with a cancel.
+- Fetch the active repository in the background, every 60 seconds by default.
+- Connect your GitHub account with a device code; the sign-in is kept in the macOS Keychain.
+- Publish, create or fork a repository on GitHub, and add an SSH key to your account.
+- Open, check out and merge pull requests. GitHub is the only hosting service built in.
+
+**A safety net** ([undo](docs/user/undo.md), [notifications](docs/user/notifications.md),
+[terminal](docs/user/terminal.md))
+
+- Undo the newest step with ⌘Z; a dialog shows what it puts back and the Git commands it runs.
+- Read the Git commands memegit ran, with their output, in the operation log.
+- Use a terminal in each tab: your login shell, in the repository's folder.
+
+## Performance
+
+Being quick is the app's promise, and the repository holds it to numbers. The bench programs in
+`crates/core/benches/` time the core, and the scripts in `scripts/` start the release app and time
+what a person would see. A gate fails when its number reaches its limit. The fixtures they read are
+generated repositories: a history of 100,000 commits and a tree of 50,000 files.
+
+| What is measured | Limit | One run |
+| --- | --- | --- |
+| Launch to the first frame shown, median of 5 runs | under 1,000 ms | 327 ms |
+| Idle memory after 30 s, the app and its web view processes | under 250 MB | 198 MB (4 processes) |
+| Scrolling the whole 100,000-commit graph, in 60 fps frame slots | 95% on time, no blank row | 1,200 slots, 0 missed, 0 blank rows |
+| A file staged in the 50,000-file tree, until it shows as staged | under 100 ms | 64 ms |
+| The first 2,000 graph rows of 100,000 commits, median of 5 | under 150 ms | 55 ms |
+| Status of the 50,000-file tree with 200 files changed, median of 15 | under 150 ms | 111 ms (`git status`: 239 ms) |
+| The interface code loaded at launch | under 1,500,000 bytes | 569,611 bytes |
+
+The last column is one run on one machine (an Apple silicon Mac, release build,
+25 December 2026). Your numbers will differ; the limits are what the repository holds itself to.
+Other gates cover a 2,000-line diff, the merge preview, the cost of undo and automatic
+resolution: see [Benchmarks and launch gates](docs/develop/benchmarks-and-gates.md).
+
+How it stays quick: nothing runs at launch that can wait; reads of a repository run in-process
+with gitoxide; the graph draws only the rows in view and works out text, dates and counts once;
+bursts of file events and typing are coalesced before anything is read
+([the whole app on one page](docs/architecture/index.md)).
+
+## Status
+
+memegit is at version 0.1.0. There is no downloadable release yet: build it from source. The app
+you build is not signed or notarised.
+
+| Platform | Support |
+| --- | --- |
+| macOS 13.3 or later | Supported. |
+| Linux, Windows | Does not build. The core's platform module stops the build with a message naming what another system needs (process facts, opening a file, Git's locations, the terminal and the password prompt). |
 
 ## Getting started
 
+### Requirements
+
+- macOS 13.3 or later.
+- Rust 1.100.1, pinned in `rust-toolchain.toml`; [rustup](https://rustup.rs) installs it on first
+  use.
+- Node.js `^22.22.2`, `^24.15.0` or 26 or later (the range `jsdom` asks for), with npm.
+- Git 2.35 or later; automatic conflict resolution needs Git 2.43 or later.
+
+### Build and run
+
 ```sh
+git clone https://github.com/Nodios/memegit.git
+cd memegit
 npm ci
 npm run tauri dev       # run in development
+npm run tauri build     # build the app
 ```
 
-## Building the app
-
-```sh
-npm run tauri build
-```
-
-The app lands at `target/release/bundle/macos/memegit.app`. It is not signed or
-notarised. The credential helper `memegit-askpass` is bundled beside the executable in
-`memegit.app/Contents/MacOS/`; when it is missing, memegit says so at startup and Git
-cannot ask for passwords.
-
-## Checks
-
-```sh
-npm run check           # type check, interface tests, interface build, cargo fmt,
-                        # clippy, Rust tests, and the interface bundle size gate
-npm run bindings        # regenerate src/ipc/bindings.ts after changing a command
-```
-
-`npm run check` fails when `src/ipc/bindings.ts` is out of date with the Rust commands.
-
-## Fixtures and performance gates
-
-```sh
-npm run fixtures                          # builds target/fixtures/history and tree
-cargo bench -p memegit-core -- --gate     # gates: status, graph, diff, forecast, undo, auto_resolve
-```
-
-The bench gates fail when a measure is over its limit. All but `auto_resolve` read the fixtures.
-
-The measure scripts start the release app and need an unlocked screen (windows appear
-briefly). Build the app first with `npm run tauri build`.
-
-- `scripts/measure-launch.sh`: launch time.
-- `scripts/measure-memory.sh`: idle memory.
-- `scripts/measure-scroll.sh`: graph first rows and scrolling. The app's graph holds
-  only the newest 1,000 commits by default (Settings → Commits loaded per repository).
-  This script starts it with `--commits 100000`, so it walks the whole 100,000-commit
-  fixture. The limit applies to that run only and is never saved.
-- `scripts/measure-stage.sh`: time for a staged file to show as staged.
+The built app is `target/release/bundle/macos/memegit.app`. The credential helper
+`memegit-askpass` is bundled beside the executable; without it, Git cannot ask you for passwords.
+What to do once the window opens is in [Getting started](docs/user/getting-started.md).
 
 ## Documentation
 
-[docs/README.md](docs/README.md) is the index of the documentation: the user guide, the
-architecture, the reference lists and the developer pages.
+[docs/](docs/README.md) has four parts: the [user guide](docs/user/index.md), the
+[architecture](docs/architecture/index.md), the [reference](docs/reference/index.md) lists built
+from the code, and the [developer pages](docs/develop/index.md). Pages to start with:
 
-## Manual smoke checks
+- [Getting started](docs/user/getting-started.md)
+- [Automatic conflict resolution](docs/user/auto-resolve.md)
+- [Undo](docs/user/undo.md)
+- [Keyboard shortcuts](docs/reference/shortcuts.md)
+- [The whole app on one page](docs/architecture/index.md)
 
-The smoke checklists are in `docs/smoke/` (one per milestone).
+## Development
 
-## The history graph
+- `npm run check` is the full check: type check, comment check, interface tests and build, bundle
+  size, `cargo fmt`, clippy and the Rust tests.
+- `npm run bindings` regenerates `src/ipc/bindings.ts` after a command changes; the check fails
+  while it is stale.
+- `npm run fixtures`, then `cargo bench -p memegit-core -- --gate`, runs the core's speed gates.
 
-Three chips above the graph choose which commits it shows. **All** shows the history of `HEAD`
-and of every branch, remote branch and tag. **Current branch** shows the commits reachable from `HEAD` and from
-the checked-out branch's upstream, when it has one. **Mine** shows the commits whose author
-e-mail equals Git's `user.email` for the repository, case ignored; it is unavailable while
-`user.email` is not set. Every scope is bounded by the commit limit (Settings → Commits
-loaded per repository): Mine shows your commits among the newest N commits walked, not your
-newest N. The scope belongs to each tab, starts at All, and is not remembered across
-launches.
+The rest is in [docs/develop/](docs/develop/index.md).
 
-The **working row**, pinned above the graph, stands for the working tree: it says what is
-in conflict, staged, changed and untracked, and choosing it shows the working changes.
-While a merge, rebase, cherry-pick, revert or reset is about to be chosen (its menu item
-has the focus), a **ghost** shows what it would do, as the core reads it from the
-repository: a sentence in the working row and dashed marks on the commits in view. Where
-the core cannot be sure it says there is no preview. A branch, remote branch or tag can be
-dragged from the branch list, and a commit, a branch pill or a tag pill from the graph, onto
-the working row: held there it shows the ghost of the first thing that could be done, and
-dropped there it opens a menu of what can be done with it and the current branch. A drop
-only opens that menu; nothing runs until an item is chosen.
+## Contributing
 
-## Keyboard
+Bug reports and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says how to build,
+what to run before a pull request, the rules a review holds a change to, and what a bug report
+needs.
 
-Cmd+K opens the command palette: every action, branch, tag, stash, changed file, repository and loaded commit; Cmd+K again (or Esc) closes it. Action rows show the Git command they run. The status bar at the bottom shows the current branch and the last Git command with its time; click it to see that command in the operation log.
+## Security
 
-Cmd+Z undoes the newest step in the active repository, outside text fields: a dialog shows what it puts back and the Git commands it runs; Enter does it. Discard, reset, commit, staging, branch changes, merge, rebase, pull, cherry-pick, revert, the stash actions and conflict resolutions can be undone; push cannot. The operation log shows the active repository's steps; the status bar shows the newest one.
+memegit runs Git with an argument vector and no shell, checks every name and path the window sends
+before it acts on one, and keeps the GitHub sign-in in the macOS Keychain.
+[The security model](docs/architecture/security.md) lists each rule with its reason and the code
+that keeps it. Please report a vulnerability privately, not in a public issue: use **Report a
+vulnerability** on the repository's **Security** tab.
 
-## Security note
+## License
 
-The interface has a terminal, so any script that runs in the web view can do what a
-shell of the user can do. The defence is the content security policy in
-`src-tauri/tauri.conf.json` (only the app's own scripts run) and the rule that the
-interface shows repository content as text only, never as HTML.
+memegit is released under the [MIT License](LICENSE). The third-party crates that automatic
+conflict resolution brings, with their licences, are listed in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md); the two vendored crates and their changes are
+described in [vendor/README.md](vendor/README.md).
+
+## Acknowledgements
+
+memegit stands on these projects:
+
+- [Git](https://git-scm.com), which memegit runs for its writes.
+- [Tauri](https://tauri.app), the window and the bridge between the interface and the core.
+- [gitoxide](https://github.com/GitoxideLabs/gitoxide) (`gix`), which reads repositories
+  in-process.
+- [React](https://react.dev), the interface.
+- [CodeMirror](https://codemirror.net), the diff and conflict editors.
+- [xterm.js](https://xtermjs.org), the terminal.
+- [tree-sitter](https://tree-sitter.github.io/tree-sitter/), the parsers behind automatic
+  resolution.
+- [weave](https://github.com/Ataraxy-Labs/weave), the syntax-aware three-way merge behind
+  automatic resolution.

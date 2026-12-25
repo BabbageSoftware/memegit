@@ -16,6 +16,8 @@ name what another target would need in `src/platform`.
 | `profile` | `minimal` |
 | `components` | `clippy`, `rustfmt` |
 
+With rustup, the first `cargo` command in the checkout installs that toolchain.
+
 The workspace (root `Cargo.toml`) uses `resolver = "3"` and `edition = "2024"`. Its members are
 `src-tauri` and `crates/*`. Every crate has `version = "0.1.0"`, `license = "UNLICENSED"` and
 `publish = false`.
@@ -106,9 +108,11 @@ The npm scripts, as `package.json` defines them:
 | `npm run tauri build` | `tauri` with `build` | The Tauri CLI. It runs `beforeBuildCommand` (`npm run build`), builds the app from `frontendDist` (`../dist`) and bundles it. |
 
 `tauri.conf.json` sets the bundle: `targets` is `["app"]`, `minimumSystemVersion` is `13.3`, and
-`externalBin` is `["binaries/memegit-askpass"]`. The README gives where the result lands:
-`target/release/bundle/macos/memegit.app`, "not signed or notarised". The measurement scripts run
-the binary at `target/release/memegit`, which they say `npm run tauri build` makes.
+`externalBin` is `["binaries/memegit-askpass"]`. The result lands at
+`target/release/bundle/macos/memegit.app`, with `memegit-askpass` beside the executable in
+`memegit.app/Contents/MacOS/`. It is not signed or notarised: `tauri.conf.json` names no signing
+identity. The measurement scripts run the binary at `target/release/memegit`, which they say
+`npm run tauri build` makes.
 
 ### The askpass helper is built first
 
@@ -254,5 +258,5 @@ is in [../architecture/writes.md](../architecture/writes.md).
 `askpass_path` (`src-tauri/src/prompts.rs`) looks for `memegit-askpass` beside the running binary:
 in the app bundle, or in the cargo target folder under `tauri dev`. A build with debug assertions
 also looks up to five folders above, where cargo puts test binaries. It is "Never searched for on
-`PATH`." Without it, Git cannot ask the app for a password; the README says memegit says so at
-startup.
+`PATH`." Without it, Git cannot ask the app for a password, and memegit says so at startup with a
+warning that stays until dismissed ([../user/notifications.md](../user/notifications.md#cards)).
