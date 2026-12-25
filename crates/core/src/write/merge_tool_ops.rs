@@ -520,12 +520,26 @@ impl Temporaries {
 
     /// After a run that was ended, or that Git ended before the tool: the copies `git
     /// mergetool` made beside the file are removed, and the file is never lost. When it is
-    /// not there (Git had moved it to its backup and not yet copied it back), the backup
-    /// copy is put back as the file; with `mergetool.writeToTemp` that copy is in a
+    /// not there, or may be cut short (Git had moved it to its backup and not yet finished
+    /// copying it back), the backup copy is put back as the file; with `mergetool.writeToTemp` that copy is in a
     /// folder of Git's own, and the file's text from before the run is written back.
     fn remove_all(self) {
-        for (copy, kind) in self.copies() {
-            if kind == "BACKUP" && self.file_missing() {
+        let copies = self.copies();
+        // Git makes the BASE, LOCAL and REMOTE copies only once its copy of the backup back
+        // to the file is done: with none of them yet, a file that is the start of the
+        // backup was cut short.
+        let copy_back_cut = !copies
+            .iter()
+            .any(|(_, kind)| matches!(kind.as_str(), "BASE" | "LOCAL" | "REMOTE"));
+        for (copy, kind) in copies {
+            let cut_short = || {
+                copy_back_cut
+                    && matches!(
+                        (std::fs::read(&self.file), std::fs::read(&copy)),
+                        (Ok(file), Ok(backup)) if file.len() < backup.len() && backup.starts_with(&file)
+                    )
+            };
+            if kind == "BACKUP" && (self.file_missing() || cut_short()) {
                 // On failure the only copy of the file stays where it is.
                 let _ = std::fs::rename(&copy, &self.file);
             } else {
