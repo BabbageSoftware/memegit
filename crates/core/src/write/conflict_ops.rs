@@ -282,7 +282,9 @@ impl RepoWriter {
 
     /// Resolves the conflicted `path` by taking `side` whole: afterwards the path is no
     /// longer conflicted and the working tree and the index hold exactly that side's
-    /// version (file, executable file, symbolic link or binary content alike). When that
+    /// version (file, executable file, symbolic link or binary content alike; where a
+    /// filter driver is configured, the index holds what Git stores for that file, as
+    /// `git add` would stage it). When that
     /// side deleted the path, the file is removed and its removal staged. Nothing but
     /// `path` changes.
     ///
@@ -335,6 +337,14 @@ impl RepoWriter {
                     let info = format!("{:o},{},{path}", entry.mode.bits(), entry.id);
                     turn.run(GitCmd::new(["update-index", "--cacheinfo", info.as_str()]))
                         .await?;
+                    // A filter driver may store the file differently from the side's
+                    // object (a clean filter that changes what it reads): staged again from
+                    // the working tree, as Git's own `add` would, it does not show modified.
+                    if crate::read::status::status_route(repo)?
+                        == crate::read::status::StatusRoute::Git
+                    {
+                        turn.run(GitCmd::new(["update-index", "--", path])).await?;
+                    }
                 }
                 None => {
                     turn.run(GitCmd::new([

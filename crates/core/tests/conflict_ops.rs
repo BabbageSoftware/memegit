@@ -386,6 +386,24 @@ fn merge_conflicting_in(files: &[&str]) -> TestRepo {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn b105_a_side_taken_under_a_clean_filter_is_not_left_modified() {
+    let repo = merge_conflicting_in(&["a.txt"]);
+    // A clean filter that changes what it reads: Git stages what it would store.
+    repo.git(&["config", "filter.upper.clean", "tr e E"]);
+    repo.git(&["config", "filter.upper.smudge", "cat"]);
+    std::fs::write(repo.path().join(".git/info/attributes"), "*.txt filter=upper\n").unwrap();
+    let (writer, _) = repo.writer();
+    writer
+        .conflict_take("a.txt", ConflictSide::Theirs)
+        .await
+        .unwrap();
+    assert_eq!(read_file(&repo, "a.txt"), b"theirs a.txt\n");
+    let status = status_of(&repo);
+    assert!(status.conflicted.is_empty(), "{status:?}");
+    assert!(status.unstaged.is_empty(), "{status:?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn take_ours_and_take_theirs_produce_the_right_content() {
     let repo = merge_conflicting_in(&["a.txt", "c.txt", "d.txt"]);
     let untouched = read_file(&repo, "d.txt");
