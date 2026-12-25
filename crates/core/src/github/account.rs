@@ -84,12 +84,20 @@ pub enum ConnectStatus {
     Starting,
     /// The person is to enter `user_code` on GitHub: the short code shown and copied, not
     /// a secret. The device code is never here.
-    Waiting { user_code: String },
+    Waiting {
+        /// The short code GitHub gave for the person to enter on its page; shown and
+        /// copied, not a secret.
+        user_code: String,
+    },
     /// Approved; the section reads connected.
     Connected,
     /// Ended without a sign-in, for this reason; nothing was kept. `message` is the app's
     /// sentence, any secret of this connect in it replaced by `[hidden]`.
-    Failed { message: String },
+    Failed {
+        /// The app's sentence for the ending, each secret of this connect in it replaced
+        /// by `[hidden]`.
+        message: String,
+    },
 }
 
 /// What the app did when a connect first had its code to show: whether GitHub's device
