@@ -243,6 +243,24 @@ impl GraphStore {
         options: GraphOptions,
         on_progress: impl Fn(GraphLen) + Send + 'static,
     ) -> Self {
+        Self::spawn_with(repo, mode, options, on_progress, |walk| {
+            std::thread::Builder::new()
+                .name("memegit-graph".into())
+                .spawn(walk)
+                .map(|handle| handle.thread().clone())
+        })
+    }
+
+    /// [`GraphStore::spawn`], the walk started by `start` (which may fail). When it cannot
+    /// start, the store is complete with its error, and `on_progress` is told so once, as a
+    /// walk's last call would be.
+    fn spawn_with<F: Fn(GraphLen) + Send + 'static>(
+        repo: &Repo,
+        mode: Mode,
+        options: GraphOptions,
+        on_progress: F,
+        start: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<std::thread::Thread>,
+    ) -> Self {
         let scope = options.scope;
         let shared = Arc::new(Shared {
             data: RwLock::new(Data::default()),
@@ -250,15 +268,33 @@ impl GraphStore {
         });
         let walk_shared = shared.clone();
         let repo = repo.clone();
-        let spawned = std::thread::Builder::new()
-            .name("memegit-graph".into())
-            .spawn(move || run(&repo, &walk_shared, mode, &options, on_progress));
+        // Handed to the walk, or back here when it cannot start.
+        let progress = Arc::new(std::sync::Mutex::new(Some(on_progress)));
+        let take = |slot: &std::sync::Mutex<Option<F>>| {
+            slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+        };
+        let walk_progress = progress.clone();
+        let spawned = start(Box::new(move || {
+            let taken = walk_progress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some(on_progress) = taken {
+                run(&repo, &walk_shared, mode, &options, on_progress);
+            }
+        }));
         let walker = match spawned {
-            Ok(handle) => Some(handle.thread().clone()),
+            Ok(thread) => Some(thread),
             Err(e) => {
-                let mut data = write(&shared);
-                data.len.complete = true;
-                data.error = Some(read_error("Could not start reading the history.", e));
+                let len = {
+                    let mut data = write(&shared);
+                    data.len.complete = true;
+                    data.error = Some(read_error("Could not start reading the history.", e));
+                    data.len
+                };
+                if let Some(on_progress) = take(&progress) {
+                    on_progress(len);
+                }
                 None
             }
         };
@@ -1467,6 +1503,29 @@ fn intern(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A walk that cannot start: the store is complete with its error, and the listener is
+    /// told so once, as a walk's last call would be (a Refs refresh waits for that call).
+    #[test]
+    fn a_walk_that_cannot_start_reports_complete_once() {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q"], 1_700_000_000);
+        git(dir.path(), &["commit", "-q", "--allow-empty", "-m", "a"], 1_700_000_000);
+        let repo = Repo::open(dir.path()).unwrap();
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let store = GraphStore::spawn_with(
+            &repo,
+            Mode::Streaming,
+            GraphOptions::all(100),
+            move |len| seen.lock().unwrap().push(len),
+            |_walk| Err(std::io::Error::other("no threads")),
+        );
+        assert!(store.len().complete);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].complete);
+    }
 
     /// Runs `git args` in `dir` with a fixed identity and both dates at `seconds`.
     fn git(dir: &std::path::Path, args: &[&str], seconds: i64) {
