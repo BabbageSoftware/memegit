@@ -89,6 +89,7 @@ import { RefsPanel, type RefsHandle, type SectionHeading, type SectionName } fro
 import { onFinishRequest } from "../flow/finish";
 import { Toolbar, ToolbarShell } from "../remotes/Toolbar";
 import { BottomPanel } from "./BottomPanel";
+import { reachable } from "./layers";
 import { saveView, viewOf } from "./viewState";
 import { cancelOp, useRepoOpCancel } from "../remotes/ops";
 import { cancelWrite, useRunningWrite } from "./writeGate";
@@ -226,7 +227,24 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     if (cover === null || cover.waiting !== null || !focusIntoDiff.current) return;
     focusIntoDiff.current = false;
     // The diff's region, or the conflict editor's: the one thing the panels put in the host.
-    (hostNow.current?.firstElementChild as HTMLElement | null)?.focus();
+    const host = hostNow.current;
+    const first = host?.firstElementChild as HTMLElement | null | undefined;
+    if (!host || first) {
+      first?.focus();
+      return;
+    }
+    // Nothing in the host yet: the conflict editor's code is still on its way (its own
+    // chunk). It takes the focus when it arrives, unless the person has put the focus on
+    // something live meanwhile.
+    const arrival = new MutationObserver(() => {
+      const el = host.firstElementChild as HTMLElement | null;
+      if (!el) return;
+      arrival.disconnect();
+      const active = document.activeElement;
+      if (!(active instanceof HTMLElement) || active === document.body || !reachable(active) || host.contains(active)) el.focus();
+    });
+    arrival.observe(host, { childList: true });
+    return () => arrival.disconnect();
   }, [cover]);
   const [refsShown, setRefsShown] = useState<Refs_Serialize | null>(null);
   // The head line: the newest read given to the app (`onRefs`), else the tab's own head.
