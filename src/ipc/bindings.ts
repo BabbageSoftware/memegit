@@ -3535,6 +3535,12 @@ export type RemoteAddress_Deserialize = {
 	 *  length.
 	 */
 	holds_secret: boolean,
+	/**
+	 *  `address` leaves out a user name that is no secret (`deploy@host:…`; never the
+	 *  user `git`): a change of address prefilled with `address` drops it. Never the
+	 *  name. Optional to the interface's type only, and sent only when true.
+	 */
+	drops_user?: boolean,
 };
 
 /**  Where a configured remote points, for its line's tip and the `Change address…` dialog. */
@@ -3554,6 +3560,12 @@ export type RemoteAddress_Serialize = {
 	 *  length.
 	 */
 	holds_secret: boolean,
+	/**
+	 *  `address` leaves out a user name that is no secret (`deploy@host:…`; never the
+	 *  user `git`): a change of address prefilled with `address` drops it. Never the
+	 *  name. Optional to the interface's type only, and sent only when true.
+	 */
+	drops_user?: boolean,
 };
 
 /**
