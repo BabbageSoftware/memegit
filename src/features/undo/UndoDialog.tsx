@@ -104,6 +104,7 @@ function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: ()
   const cancel = useRef<HTMLButtonElement>(null);
   const drop = useRef<HTMLButtonElement>(null);
   const running = useRef(false);
+  const [dropping, setDropping] = useState(false);
   const titleId = useId();
   const step = plan.refusal === null ? plan.step : null;
 
@@ -122,20 +123,19 @@ function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: ()
     });
   }
 
+  /** Through the write gate like every write; the button says so while it waits. A
+   * failure or a busy gate is reported by the gate. Nothing in the repository changes,
+   * so the status is not read again. */
   function dropStep() {
     const stuck = plan.step;
     if (stuck === null || running.current) return;
     running.current = true;
-    commands.undoDrop(id, stuck).then(
-      () => {
-        notifyInfo(`Dropped: ${oneLine(stepTitle(plan.title))}. It can no longer be undone.`);
-        onClose();
-      },
-      (e) => {
-        notifyError(toCoreError(e));
-        onClose();
-      },
-    );
+    setDropping(true);
+    const title = stepTitle(plan.title);
+    gatedWrite(id, `Dropping ${title}`, () => commands.undoDrop(id, stuck), { refresh: false }).then((r) => {
+      if (r?.ok) notifyInfo(`Dropped: ${oneLine(title)}. It can no longer be undone.`);
+      onClose();
+    });
   }
 
   function onKeyDown(e: ReactKeyboardEvent) {
@@ -155,6 +155,7 @@ function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: ()
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
+          aria-busy={dropping || undefined}
           onKeyDown={onKeyDown}
           className="flex max-h-full w-full max-w-lg flex-col gap-3 rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
         >
@@ -185,8 +186,14 @@ function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: ()
             {step === null ? (
               <>
                 {plan.droppable && plan.step !== null && (
-                  <button ref={drop} type="button" className={`${button} border-border hover:bg-surface`} onClick={() => top && dropStep()}>
-                    Drop step
+                  <button
+                    ref={drop}
+                    type="button"
+                    aria-disabled={dropping || undefined}
+                    className={`${button} border-border hover:bg-surface aria-disabled:opacity-60`}
+                    onClick={() => top && dropStep()}
+                  >
+                    {dropping ? "Dropping…" : "Drop step"}
                   </button>
                 )}
                 <button ref={first} type="button" className={`${button} border-border hover:bg-surface`} onClick={() => top && onClose()}>

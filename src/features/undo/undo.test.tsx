@@ -19,6 +19,7 @@ import { resetConfirmsForTests } from "../confirm/confirm";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { abort, attachFinish } from "../conflicts/finish";
 import { Modal } from "../layout/Modal";
+import { runWrite, writeInFlight } from "../layout/writeGate";
 import { resetViews } from "../layout/viewState";
 import { clearNotices, Notices } from "../oplog/Notice";
 import { Palette } from "../palette/Palette";
@@ -197,19 +198,34 @@ test("a refusal shows its reason and only Close", async () => {
   expect(commands.undoRun).not.toHaveBeenCalled();
 });
 
-test("a stuck finish offers Drop step, which drops it in the core and closes", async () => {
-  const refusal = "memegit could not look at the files where the undo stopped, so it cannot finish it.";
-  commands.undoPlan.mockResolvedValue({ ...PLAN, title: "Finish undo: Discard 3 files", refusal, droppable: true });
-  commands.undoDrop.mockResolvedValue(null);
+/** The core's refusal of a stuck finish whose files cannot be looked at (engine.rs STUCK_FILES). */
+const STUCK_FILES =
+  "memegit could not look at the files where the undo stopped, so it cannot finish it. Press ⌘Z to try again, or drop the step: it can then no longer be undone, and nothing in the repository changes.";
+
+test("a stuck finish offers Drop step, which drops it in the core through the write gate and closes", async () => {
+  commands.undoPlan.mockResolvedValue({ ...PLAN, title: "Finish undo: Discard 3 files", refusal: STUCK_FILES, droppable: true });
+  const answer = deferred<null>();
+  commands.undoDrop.mockReturnValue(answer.promise);
   render(<Harness activeId={1} />);
   cmdZ();
   await settle();
   const dialog = screen.getByRole("dialog", { name: "Finish undo: Discard 3 files" });
-  expect(dialog.textContent).toContain(refusal);
+  expect(dialog.textContent).toContain(STUCK_FILES);
   expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Close" }));
   fireEvent.click(within(dialog).getByRole("button", { name: "Drop step" }));
   await settle();
   expect(commands.undoDrop).toHaveBeenCalledWith(1, 7);
+  // Busy while the gate holds it: the button says so, a second press sends nothing.
+  expect(writeInFlight(1)).toBe("Dropping Discard 3 files");
+  expect(dialog.getAttribute("aria-busy")).toBe("true");
+  const busy = within(dialog).getByRole("button", { name: "Dropping…" });
+  expect(busy.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(busy);
+  await settle();
+  expect(commands.undoDrop).toHaveBeenCalledTimes(1);
+  answer.resolve(null);
+  await settle();
+  expect(writeInFlight(1)).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByText("Dropped: Discard 3 files. It can no longer be undone.")).toBeTruthy();
   expect(commands.undoRun).not.toHaveBeenCalled();
@@ -233,6 +249,25 @@ test("a refusal that is not stuck offers no Drop step; a failed drop is reported
   expect(commands.undoDrop).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByRole("alert").textContent).toContain("Nothing was dropped: this step's undo is not stuck.");
+});
+
+test("Drop step waits its turn at the write gate: refused while another write runs", async () => {
+  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: STUCK_FILES, droppable: true });
+  const other = deferred<null>();
+  void runWrite(1, "Pushing main", () => other.promise);
+  try {
+    render(<Harness activeId={1} />);
+    cmdZ();
+    await settle();
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Drop step" }));
+    await settle();
+    expect(commands.undoDrop).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toContain("Pushing main is still running. Try again when it has finished.");
+  } finally {
+    // The gate is the module's: free it for the tests after this one.
+    other.resolve(null);
+    await settle();
+  }
 });
 
 test("with no step: Nothing to undo in this repository.", async () => {
