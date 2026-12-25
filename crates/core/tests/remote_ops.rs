@@ -359,9 +359,14 @@ async fn a_clone_dropped_while_git_runs_removes_what_it_made() {
     let remote = remote_with_commit();
     let (_dir, parent) = parent_dir();
     let template = parent.join("template");
+    // The hook's process id is kept, so the test ends the `sleep` it leaves behind.
+    let pids = parent.join("pids");
     common::write_executable(
         &template.join("hooks/post-checkout"),
-        "#!/bin/sh\ntouch linked\nexec sleep 30\n",
+        &format!(
+            "#!/bin/sh\necho $$ >> '{}'\ntouch linked\nexec sleep 30\n",
+            pids.display()
+        ),
     );
     remote.git(&[
         "config",
@@ -391,6 +396,11 @@ async fn a_clone_dropped_while_git_runs_removes_what_it_made() {
         if existed {
             assert!(entries(&dest).is_empty());
         }
+    }
+    for pid in std::fs::read_to_string(&pids).unwrap().split_whitespace() {
+        let _ = std::process::Command::new("/bin/kill")
+            .args(["-9", pid])
+            .status();
     }
     remote.git(&["config", "--global", "--unset", "init.templateDir"]);
     let dest = parent.join("dropped-false");
