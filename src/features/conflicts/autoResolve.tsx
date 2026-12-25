@@ -351,7 +351,7 @@ function andKeepFocus(act: () => Promise<void>): () => void {
 }
 
 const BUTTON =
-  "rounded border px-2.5 py-0.5 text-xs font-medium disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent aria-busy:opacity-60";
+  "rounded border px-2.5 py-0.5 text-xs font-medium disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent aria-disabled:opacity-60";
 
 /**
  * A button like the working changes' row buttons: disabled while another write runs, saying
@@ -414,7 +414,7 @@ export function AutoBanner({ repoId, status }: BannerProps) {
       aria-label="Automatic resolution"
       data-auto-banner=""
       tabIndex={-1}
-      className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-surface px-3 py-1 text-sm focus:outline-none"
+      className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-surface px-3 py-1 text-sm outline-none"
     >
       {listUnread ? (
         <>

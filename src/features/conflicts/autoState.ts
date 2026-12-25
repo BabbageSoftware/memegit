@@ -11,7 +11,7 @@
  *   when a repository opens in a conflicted state, never for an operation started outside
  *   the app: those only show the button `Resolve automatically`.
  */
-import { lazy, useSyncExternalStore } from "react";
+import { lazy, useSyncExternalStore, type ComponentType } from "react";
 import type { AutoResolved_Serialize, RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onConflictStop } from "../layout/gatedWrite";
@@ -49,9 +49,22 @@ export function useAutoResolved(repoId: RepoId): AutoFiles {
 /** The work and the views, loaded once, on first use. */
 export const loadAuto = () => import("./autoResolve");
 
-/** The banner's part and the conflict editor's part, rendered only once loaded. */
-export const LazyAutoBanner = lazy(() => loadAuto().then((m) => ({ default: m.AutoBanner })));
-export const LazyAutoPanel = lazy(() => loadAuto().then((m) => ({ default: m.AutoPanel })));
+/** A part rendered only once loaded; a failed load is told, and the part shows nothing. */
+function part<P extends object>(pick: (m: Awaited<ReturnType<typeof loadAuto>>) => ComponentType<P>) {
+  return lazy(() =>
+    loadAuto().then(
+      (m) => ({ default: pick(m) }),
+      (e) => {
+        notifyError(toCoreError(e));
+        return { default: () => null };
+      },
+    ),
+  );
+}
+
+/** The banner's part and the conflict editor's part. */
+export const LazyAutoBanner = part((m) => m.AutoBanner);
+export const LazyAutoPanel = part((m) => m.AutoPanel);
 
 /** An operation the app ran in `repoId` stopped with conflicts. A failed load is told. */
 export function afterStop(repoId: RepoId): void {

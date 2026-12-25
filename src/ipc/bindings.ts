@@ -3812,7 +3812,7 @@ export type Refs_Deserialize = {
 	/**
 	 *  The active remote: only a default now (the first push's and the set-upstream
 	 *  dialog's choice, `Push tag`, and the pull requests of a branch with no upstream): see
-	 *  [`choose_active_remote`](crate::write::remote_ops::choose_active_remote). `None`
+	 *  [`choose_active_remote`]. `None`
 	 *  when there is no remote.
 	 */
 	active_remote?: string | null,
@@ -3854,7 +3854,7 @@ export type Refs_Serialize = {
 	/**
 	 *  The active remote: only a default now (the first push's and the set-upstream
 	 *  dialog's choice, `Push tag`, and the pull requests of a branch with no upstream): see
-	 *  [`choose_active_remote`](crate::write::remote_ops::choose_active_remote). `None`
+	 *  [`choose_active_remote`]. `None`
 	 *  when there is no remote.
 	 */
 	active_remote: string | null,
