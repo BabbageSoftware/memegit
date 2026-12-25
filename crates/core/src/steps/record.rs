@@ -171,6 +171,7 @@ impl UndoStore {
         self.panic_after.store(true, Ordering::Relaxed);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     /// This writer's own folder.
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
@@ -181,6 +182,7 @@ impl UndoStore {
         self.limit.load(Ordering::Relaxed)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_limit(&self, bytes: u64) {
         self.limit.store(bytes, Ordering::Relaxed);
     }
@@ -190,6 +192,7 @@ impl UndoStore {
         self.file_limit.load(Ordering::Relaxed)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_file_limit(&self, files: u32) {
         self.file_limit.store(files, Ordering::Relaxed);
     }

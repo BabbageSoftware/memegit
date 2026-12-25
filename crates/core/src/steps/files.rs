@@ -2178,6 +2178,7 @@ fn discard_copy_set(repo: &Repo, gix: &gix::Repository, paths: &[String]) -> Res
 }
 
 /// Tests: the copy set of a discard of `paths`.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn discard_copy_set_of(repo: &Repo, paths: &[String]) -> Result<Vec<String>> {
     let gix = repo.gix_for_read()?;
@@ -2213,6 +2214,7 @@ fn list_failed(message: &str, e: &dyn std::fmt::Display) -> CoreError {
 /// target commit's tree that is not in the current index, `P` itself if a file or
 /// symbolic link is there (if a folder is there, every file under it), and each proper
 /// prefix of any `P` that is a file or symbolic link not in the index. Sorted.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn hard_reset_copy_set(repo: &Repo, target: ObjectId) -> Result<Vec<String>> {
     hard_reset_copy_set_from(repo, target, changes(repo)?.tracked)

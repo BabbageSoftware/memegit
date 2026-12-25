@@ -208,6 +208,7 @@ pub(crate) fn planner(kind: StepKind) -> Option<Planner> {
 
 /// Every kind, in declaration order; a new kind is added here, at its place. A kind left
 /// out fails the test `every_kind_is_listed_once_in_declaration_order`.
+#[cfg(any(test, feature = "test-support"))]
 const ALL_KINDS: &[StepKind] = {
     use StepKind as K;
     &[
@@ -264,6 +265,7 @@ const ALL_KINDS: &[StepKind] = {
 };
 
 /// Every kind that has a planner, for the test that each kind has one or a reason not to.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn kinds_with_a_planner() -> Vec<StepKind> {
     ALL_KINDS
