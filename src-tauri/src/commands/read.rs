@@ -58,6 +58,9 @@ pub struct GraphIndex {
     pub past_limit: bool,
     /// The commit has no row because of the graph's scope; see `GraphStore::outside_scope`.
     pub outside_scope: bool,
+    /// The graph that answered is complete but is being replaced by the exact walk (see
+    /// `GraphStore::needs_exact`): a commit it has no row for may be in the next one.
+    pub needs_exact: bool,
 }
 
 /// The commits a run takes in one generation of a repository's commit graph.
@@ -287,6 +290,7 @@ fn index_of(graph: &Graph, oid: &str) -> GraphIndex {
         index: graph.store.index_of(oid),
         past_limit: graph.store.past_limit(oid),
         outside_scope: graph.store.outside_scope(oid),
+        needs_exact: !graph.exact && graph.store.needs_exact(),
     }
 }
 
@@ -777,6 +781,7 @@ mod tests {
                 index: Some(2),
                 past_limit: false,
                 outside_scope: false,
+                needs_exact: false,
             }
         );
         assert_eq!(index_of(&graph, &"0".repeat(40)).index, None);
@@ -893,6 +898,63 @@ mod tests {
     }
 
     #[test]
+    fn graph_index_of_says_when_the_exact_walk_replaces_the_graph() {
+        // A tagged parent newer than its child: the streaming walk needs the exact order.
+        let dir = tempfile::tempdir().unwrap();
+        let at = |args: &[&str], seconds: i64| {
+            let date = format!("{seconds} +0000");
+            let out = std::process::Command::new("git")
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(dir.path())
+                .env("GIT_ALLOW_PROTOCOL", "file")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "T")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "T")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .env("GIT_AUTHOR_DATE", &date)
+                .env("GIT_COMMITTER_DATE", &date)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+        };
+        let t = 1_700_000_000;
+        at(&["init", "-q", "-b", "main"], t);
+        at(&["commit", "-q", "--allow-empty", "-m", "A"], t + 100);
+        at(&["tag", "a"], t);
+        at(&["commit", "-q", "--allow-empty", "-m", "B"], t + 50);
+        at(&["commit", "-q", "--allow-empty", "-m", "C"], t + 200);
+        let repo = Repo::open(dir.path()).unwrap();
+        for exact in [false, true] {
+            let options = GraphOptions::all(1000);
+            let store = if exact {
+                memegit_core::graph::GraphStore::start_exact(&repo, options.clone(), |_| {})
+            } else {
+                memegit_core::graph::GraphStore::start(&repo, options.clone(), |_| {})
+            };
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !store.len().complete {
+                assert!(std::time::Instant::now() < deadline, "graph did not complete");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let graph = Graph {
+                generation: 1,
+                store,
+                exact,
+                limit: options.limit,
+                scope: options.scope,
+                email: None,
+                priority: Vec::new(),
+            };
+            let answer = index_of(&graph, &"0".repeat(40));
+            assert_eq!(answer.index, None);
+            assert_eq!(answer.needs_exact, !exact, "exact: {exact}");
+        }
+    }
+
+    #[test]
     fn graph_index_of_says_when_the_scope_left_a_commit_out() {
         // `main`: oids[0] "three", oids[1] "two", oids[2] "one"; two loaded. `side` holds
         // "four" on top of "three".
@@ -911,6 +973,7 @@ mod tests {
                 index: None,
                 past_limit: false,
                 outside_scope: true,
+                needs_exact: false,
             }
         );
         let past = index_of(&graph, &oids[2]);

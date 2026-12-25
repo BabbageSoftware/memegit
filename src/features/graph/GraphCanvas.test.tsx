@@ -67,6 +67,8 @@ let core: {
   pastLimit?: (oid: string) => boolean;
   /** Whether the commit has no row because of the graph's scope. */
   outsideScope?: (oid: string) => boolean;
+  /** Whether the graph answering is being replaced by the exact walk. */
+  needsExact?: boolean;
   /** What `graph_run` answers; every row between the two ends (one line) when not given. */
   runFor?: (anchor: string, to: RunTo) => { commits: RunCommit[]; capped: boolean };
   /** Whether the core's walk has ended, as `graph_run` says at the time it answers (true when not given). */
@@ -130,6 +132,7 @@ beforeEach(() => {
       index: core.indexOf(oid),
       past_limit: core.pastLimit?.(oid) ?? false,
       outside_scope: core.outsideScope?.(oid) ?? false,
+      needs_exact: core.needsExact ?? false,
     }),
   );
   commands.graphRun.mockImplementation((_id: number, anchor: string, to: RunTo) =>
@@ -366,6 +369,24 @@ test("reveal does nothing for a commit the completed walk never reached", async 
   await act(async () => handle.current!.reveal("f".repeat(40)));
   await replaceGraph(0, 100_000, true);
   expect(screen.getByLabelText("Commit graph").scrollTop).toBe(0);
+});
+
+test("a reveal on a complete graph the exact walk replaces waits for it, then shows the commit", async () => {
+  const handle = createRef<GraphHandle>();
+  const onSelect = vi.fn();
+  core.indexOf = () => null;
+  core.needsExact = true;
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={onSelect} />);
+  await frame();
+  await act(async () => handle.current!.reveal(row(40_000).oid));
+  await frame();
+  // Not given up: the next graph is asked again.
+  expect(onSelect).not.toHaveBeenCalled();
+  core = { generation: 1, rowAt: (i) => row(i), indexOf: plainIndex };
+  await replaceGraph(1, 100_000, true);
+  await frame();
+  expect(onSelect).toHaveBeenCalledWith(row(40_000).oid);
+  expect(screen.getByLabelText("Commit graph").scrollTop).toBe(40_000 * ROW_HEIGHT - VIEWPORT / 2);
 });
 
 test("progress of another repository is ignored", async () => {

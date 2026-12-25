@@ -1840,6 +1840,11 @@ export type GraphIndex_Deserialize = {
 	past_limit: boolean,
 	/**  The commit has no row because of the graph's scope; see `GraphStore::outside_scope`. */
 	outside_scope: boolean,
+	/**
+	 *  The graph that answered is complete but is being replaced by the exact walk (see
+	 *  `GraphStore::needs_exact`): a commit it has no row for may be in the next one.
+	 */
+	needs_exact: boolean,
 };
 
 /**  Where a commit is in one generation of a repository's commit graph. */
@@ -1856,6 +1861,11 @@ export type GraphIndex_Serialize = {
 	past_limit: boolean,
 	/**  The commit has no row because of the graph's scope; see `GraphStore::outside_scope`. */
 	outside_scope: boolean,
+	/**
+	 *  The graph that answered is complete but is being replaced by the exact walk (see
+	 *  `GraphStore::needs_exact`): a commit it has no row for may be in the next one.
+	 */
+	needs_exact: boolean,
 };
 
 /**  How much of a repository's commit graph is known, and which graph that is. */

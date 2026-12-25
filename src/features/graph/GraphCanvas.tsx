@@ -1004,7 +1004,7 @@ class GraphView {
     if (!oid) return;
     this.locating = true;
     commands.graphIndexOf(this.id, oid).then(
-      ({ generation, index, past_limit, outside_scope }) => {
+      ({ generation, index, past_limit, outside_scope, needs_exact }) => {
         this.locating = false;
         if (this.disposed) return;
         if (generation > this.generation) return this.refresh();
@@ -1047,6 +1047,9 @@ class GraphView {
             // leaves the commit out (another scope was chosen meanwhile): the reveal ends.
             this.endWidenedReveal(oid);
           }
+        } else if (needs_exact) {
+          // This graph is being replaced by the exact walk, which may hold the commit: the
+          // reveal and the selection wait for it (its progress asks again).
         } else if (this.complete) {
           // The walk is over and the commit is not in this graph. A reference to show
           // changes nothing; the selection, if it was this commit, is gone. A commit the
