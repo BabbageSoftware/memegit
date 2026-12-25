@@ -148,8 +148,6 @@ export type GraphInfo = { scope: GraphScope; limit: number; email: string | null
 
 /** What other parts of the interface can ask of the graph. */
 export type GraphHandle = {
-  /** Re-reads the graph's length and generation; a replaced graph is fetched afresh. */
-  refresh(): void;
   /**
    * Selects commit `oid` and scrolls to it, now or when the walk reaches it. Does
    * nothing if the walk completes without it, except when the walk reached it and stopped
@@ -348,7 +346,6 @@ export function GraphCanvas({
   useImperativeHandle(
     ref,
     () => ({
-      refresh: () => viewRef.current?.refresh(),
       reveal: (oid: string) => viewRef.current?.reveal(oid),
       showRow: (index: number, generation: number) => viewRef.current?.showRow(index, generation),
       focus: () => scrollerRef.current?.focus(),

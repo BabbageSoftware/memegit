@@ -1257,14 +1257,13 @@ test("a late answer never un-completes a graph with no rows: the Mine sentence s
   expect(shown("summary")).toBe(false);
 });
 
-test("a late graph_len answer never un-completes a graph: the end line stays", async () => {
+test("late news of a graph never un-completes it: the end line stays", async () => {
   serveTruncated();
-  const handle = createRef<GraphHandle>();
-  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={() => {}} />);
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
   await frame();
   expect(screen.getByText(endLine)).toBeTruthy();
-  commands.graphLen.mockResolvedValue(len({ known: LIMIT, complete: false, truncated: false, limit: LIMIT }));
-  await act(async () => handle.current!.refresh());
+  // News of the same graph from while its walk ran, arriving after the walk completed.
+  await replaceGraph(0, LIMIT, false, false, { limit: LIMIT });
   await frame();
   expect(screen.getByText(endLine)).toBeTruthy();
   expect(spacerHeight()).toBe(`${(LIMIT + 1) * ROW_HEIGHT}px`);
