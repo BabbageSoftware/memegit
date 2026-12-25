@@ -170,7 +170,10 @@ impl RepoWriter {
         // What a confirmation was promised holds for the write it was given for only.
         let promised = self.steps.store.redeem(&spec);
         let (store, kept, at) = (self.steps.store.clone(), spec.clone(), repo.clone());
-        let before = blocking(move || record::before(&kept, number, &at, &store, promised)).await?;
+        // A recorder that panicked is a recording that failed.
+        let before = blocking(move || record::before(&kept, number, &at, &store, promised))
+            .await
+            .unwrap_or_else(|e| Before::failed(e, op_at_start));
         let mut record_cost = record_clock.elapsed();
         if let Some(refusal) = refusal(spec.kind, promised, &before) {
             if closed_outside {
@@ -209,8 +212,11 @@ impl RepoWriter {
             repo.clone(),
             before_record.clone(),
         );
+        // The body ran: a recorder that panicked must not hide its result.
         let (after, after_failed) =
-            blocking(move || record::after(&kept, number, records, &held, &at, &store)).await?;
+            blocking(move || record::after(&kept, number, records, &held, &at, &store))
+                .await
+                .unwrap_or_else(|_| self.after_failed(&before_record));
         record_cost += record_clock.elapsed();
         self.steps.set_last_cost(record_cost);
 
@@ -241,11 +247,13 @@ impl RepoWriter {
                 match open {
                     Some((open, open_spec, open_before)) => {
                         let (store, at) = (self.steps.store.clone(), repo.clone());
+                        let held = open_before.clone();
                         Some(
                             blocking(move || {
-                                record::after(&open_spec, open, true, &open_before, &at, &store)
+                                record::after(&open_spec, open, true, &held, &at, &store)
                             })
-                            .await?,
+                            .await
+                            .unwrap_or_else(|_| self.after_failed(&open_before)),
                         )
                     }
                     None => None,
@@ -338,8 +346,12 @@ impl RepoWriter {
             spec,
             before,
         } = join;
+        let held = before.clone();
+        // The body ran: a recorder that panicked must not hide its result.
         let (after, after_failed) =
-            blocking(move || record::after(&spec, number, true, &before, &repo, &store)).await?;
+            blocking(move || record::after(&spec, number, true, &held, &repo, &store))
+                .await
+                .unwrap_or_else(|_| self.after_failed(&before));
         let logs_gc = {
             let mut timeline = self.steps.timeline();
             let ended = after.in_progress.is_none();
@@ -414,6 +426,15 @@ fn refusal(kind: StepKind, promised: bool, before: &Before) -> Option<CoreError>
         detail: None,
         log_entry: None,
     })
+}
+
+impl RepoWriter {
+    /// What an after-record that panicked stands as: HEAD as before, the operation in
+    /// progress now, and failed.
+    fn after_failed(&self, before: &Record) -> (Record, bool) {
+        let now = in_progress(self.repo().git_dir());
+        (Record::generic(before.head.clone(), now), true)
+    }
 }
 
 /// What the recorders said about a step.
@@ -530,6 +551,35 @@ mod tests {
             .unwrap();
         assert!(out.status.success(), "git {args:?}");
         String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    }
+
+    /// B96: a recorder that panics after the body ran does not hide the body's result: the
+    /// write happened, so its answer is returned, and the step cannot be undone.
+    #[tokio::test]
+    async fn a_recorder_panic_after_the_write_keeps_the_writes_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
+        let runner = GitRunner::new(
+            platform::locate_git().unwrap(),
+            EnvSource::fixed(env),
+            Arc::new(OpLog::new(|_| {})),
+            None,
+            None,
+        );
+        let writer = RepoWriter::new(Repo::open(&dir).unwrap(), Arc::new(runner), 1);
+        writer.steps.store.panic_after_for_tests();
+        writer.stage(&["a.txt".into()]).await.unwrap();
+        assert_eq!(git(&dir, &["diff", "--cached", "--name-only"]), "a.txt");
+        let timeline = writer.steps.timeline();
+        assert_eq!(
+            timeline.get(1).unwrap().undo,
+            UndoState::Cannot(CannotUndo::NotSupported)
+        );
     }
 
     #[tokio::test]

@@ -125,6 +125,9 @@ pub(crate) struct UndoStore {
     ///
     /// [`RepoWriter::undo_cover`]: crate::write::RepoWriter::undo_cover
     promised: Mutex<Vec<CoverRequest>>,
+    /// Tests: the after-record panics.
+    #[cfg(test)]
+    panic_after: std::sync::atomic::AtomicBool,
 }
 
 /// A name for a writer's own folder: this process's id, then 12 random hex digits.
@@ -157,7 +160,15 @@ impl UndoStore {
             limit: AtomicU64::new(MAX_COPY_BYTES),
             file_limit: AtomicU32::new(MAX_COPY_FILES),
             promised: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            panic_after: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Tests: makes every later after-record panic.
+    #[cfg(test)]
+    pub(crate) fn panic_after_for_tests(&self) {
+        self.panic_after.store(true, Ordering::Relaxed);
     }
 
     /// This writer's own folder.
@@ -343,6 +354,19 @@ pub(crate) struct Before {
     pub failed: Option<CoreError>,
 }
 
+impl Before {
+    /// A before-record that could not be made (`e`: why), with the operation in progress.
+    pub(crate) fn failed(e: CoreError, in_progress: Option<OpKind>) -> Before {
+        Before {
+            record: Record::generic(unknown_head(), in_progress),
+            cannot: None,
+            holds_gc: false,
+            unsupported: false,
+            failed: Some(e),
+        }
+    }
+}
+
 /// Records HEAD, the operation in progress and, for kinds that record, what the kind's
 /// recorders keep; `promised`: a confirmation promised undo for this write. Never fails:
 /// a failure is in [`Before::failed`].
@@ -359,15 +383,7 @@ pub(crate) fn before(
         .and_then(|gix| Ok((head_of(&gix)?, unsupported_in(&gix))));
     let (head, unsupported) = match read {
         Ok(found) => found,
-        Err(e) => {
-            return Before {
-                record: Record::generic(unknown_head(), in_progress),
-                cannot: None,
-                holds_gc: false,
-                unsupported: false,
-                failed: Some(e),
-            };
-        }
+        Err(e) => return Before::failed(e, in_progress),
     };
     if !records_run(spec.kind) || unsupported {
         return Before {
@@ -417,6 +433,11 @@ pub(crate) fn after(
     repo: &Repo,
     store: &UndoStore,
 ) -> (Record, bool) {
+    #[cfg(test)]
+    assert!(
+        !store.panic_after.load(Ordering::Relaxed),
+        "the after-record panics (tests)"
+    );
     let in_progress = in_progress(repo.git_dir());
     let head = match HeadRecord::read(repo) {
         Ok(head) => head,
