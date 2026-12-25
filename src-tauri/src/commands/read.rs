@@ -631,6 +631,9 @@ mod tests {
             .args(["-c", "commit.gpgsign=false"])
             .args(args)
             .current_dir(dir)
+            .env("HOME", dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_ALLOW_PROTOCOL", "file")
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
@@ -905,6 +908,78 @@ mod tests {
         );
         let json = serde_json::to_value(matches_within(&graph, "fix", 9)).unwrap();
         assert!(json.get("capped").is_none(), "left out when false");
+    }
+
+    /// A complete graph of `n` commits on `main`, made at once with `git fast-import`,
+    /// whose messages are `fix N` (N from 0, oldest first).
+    fn graph_of_many(n: usize) -> (tempfile::TempDir, Graph) {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q", "-b", "main"]);
+        let mut stream = String::new();
+        for i in 0..n {
+            let message = format!("fix {i}\n");
+            stream.push_str(&format!(
+                "commit refs/heads/main\ncommitter T <t@example.com> {} +0000\ndata {}\n{message}\n",
+                1_700_000_000 + i,
+                message.len()
+            ));
+        }
+        let mut child = std::process::Command::new("git")
+            .args(["fast-import", "--quiet"])
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), stream.as_bytes()).unwrap();
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        let repo = Repo::open(dir.path()).unwrap();
+        let options = GraphOptions::all(100_000);
+        let (limit, scope, email) = (options.limit, options.scope, options.email.clone());
+        let priority = options.priority.clone();
+        let store = memegit_core::graph::GraphStore::start(&repo, options, |_| {});
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !store.len().complete {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "graph did not complete"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let graph = Graph {
+            generation: 1,
+            store,
+            exact: false,
+            limit,
+            scope,
+            email,
+            priority,
+        };
+        (dir, graph)
+    }
+
+    /// B266 with the real caps: a rows answer holds at most `MAX_PAGE_ROWS` and says so; a
+    /// search holds at most `MAX_MATCHES` and says how far it searched.
+    #[test]
+    fn the_real_caps_hold_and_are_told() {
+        let n = MAX_MATCHES + 500;
+        let (_dir, graph) = graph_of_many(n);
+        let known = graph.store.len().known;
+        assert_eq!(known as usize, n);
+        let held = page(&graph, 0, 5_000);
+        assert_eq!(held.rows.len(), MAX_PAGE_ROWS as usize);
+        assert!(held.capped);
+        let found = matches(&graph, "fix");
+        assert_eq!(found.rows.len(), MAX_MATCHES);
+        assert!(found.capped);
+        assert!(found.searched < known, "{} of {known}", found.searched);
+        assert_eq!(
+            found.searched as usize, MAX_MATCHES,
+            "every row matches: it stopped there"
+        );
     }
 
     #[test]

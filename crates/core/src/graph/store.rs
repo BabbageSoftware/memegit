@@ -417,6 +417,13 @@ impl GraphStore {
         while start < known {
             let end = (start + search::SLICE).min(known);
             let stopped = search.slice(&read(&self.shared), start..end, &mut rows, max);
+            // The read lock is released here, between slices.
+            #[cfg(test)]
+            BETWEEN_SLICES.with(|hook| {
+                if let Some(hook) = &*hook.borrow() {
+                    hook(&self.shared);
+                }
+            });
             if let Some(row) = stopped {
                 return Matches {
                     rows,
@@ -449,6 +456,13 @@ impl GraphStore {
     pub fn heap_bytes(&self) -> usize {
         read(&self.shared).heap_bytes()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: run between two slices of a search on this thread, with no lock held.
+    static BETWEEN_SLICES: std::cell::RefCell<Option<Box<dyn Fn(&Shared)>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// What [`GraphStore::search_capped`] found.
@@ -1726,6 +1740,66 @@ mod tests {
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert!(calls[0].complete);
+    }
+
+    /// B266: a search holds the read lock for one slice at a time, so the walk can take
+    /// the write lock between two slices.
+    #[test]
+    fn a_write_lock_can_be_taken_between_two_slices_of_a_search() {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q"], 1_700_000_000);
+        let n = 2 * search::SLICE + 100;
+        let mut stream = String::new();
+        for i in 0..n {
+            let message = format!("fix {i}\n");
+            stream.push_str(&format!(
+                "commit refs/heads/main\ncommitter T <t@example.com> {} +0000\ndata {}\n{message}\n",
+                1_700_000_000 + i,
+                message.len()
+            ));
+        }
+        let mut child = std::process::Command::new("git")
+            .args(["fast-import", "--quiet"])
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), stream.as_bytes()).unwrap();
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        let repo = Repo::open(dir.path()).unwrap();
+        let store = GraphStore::start(&repo, GraphOptions::all(100_000), |_| {});
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !store.len().complete {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "graph did not complete"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(store.len().known as usize, n);
+        let between = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = between.clone();
+        BETWEEN_SLICES.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |shared: &Shared| {
+                assert!(
+                    shared.data.try_write().is_ok(),
+                    "the read lock is still held"
+                );
+                seen.fetch_add(1, Ordering::SeqCst);
+            }));
+        });
+        let found = store.search_capped("fix", usize::MAX);
+        BETWEEN_SLICES.with(|hook| *hook.borrow_mut() = None);
+        assert_eq!(found.rows.len(), n);
+        assert_eq!(
+            between.load(Ordering::SeqCst),
+            3,
+            "three slices, a free lock after each"
+        );
     }
 
     /// Runs `git args` in `dir` with a fixed identity and both dates at `seconds`.
