@@ -1060,7 +1060,7 @@ async fn a_push_and_its_target_each_open_one_handle() {
     let local = TestRepo::clone_from(&remote);
     local.write("b.txt", b"b\n");
     local.commit("b");
-    let (writer, _) = local.clean_writer();
+    let (writer, _) = local.writer();
     let git_dir = local.path().join(".git");
     let before = check_opens(&git_dir);
     let target = writer

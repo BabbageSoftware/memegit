@@ -739,7 +739,7 @@ async fn a_commit_already_on_the_branch_stops_the_run_and_skip_goes_on() {
 async fn a_run_opens_one_handle_for_its_checks_and_an_unstage_none() {
     use memegit_core::write::history_ops::check_opens;
     let (repo, run) = topic_of_three(None);
-    let (writer, _) = repo.clean_writer();
+    let (writer, _) = repo.writer();
     let git_dir = repo.path().join(".git");
     let before = check_opens(&git_dir);
     assert_eq!(writer.cherry_pick_run(&run).await.unwrap(), OpOutcome::Done);

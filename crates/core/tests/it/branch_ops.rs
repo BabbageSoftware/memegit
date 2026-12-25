@@ -454,7 +454,7 @@ async fn a_branch_that_cannot_be_read_is_said_as_a_read_failure() {
     repo.git(&["branch", "side"]);
     let file = repo.path().join(".git/refs/heads/side");
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let (writer, _) = repo.clean_writer();
+    let (writer, _) = repo.writer();
     let err = writer.branch_switch("side").await.unwrap_err();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(!err.message.contains("There is no branch"), "{err:?}");

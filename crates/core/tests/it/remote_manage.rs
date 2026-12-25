@@ -1387,7 +1387,7 @@ async fn the_look_says_when_push_default_names_the_remote() {
     // The removal still compares the whole look.
     repo.git(&["config", "remote.pushDefault", "origin"]);
     let seen = look(&repo, "origin");
-    let (writer, _) = repo.clean_writer();
+    let (writer, _) = repo.writer();
     writer.remote_remove("origin", &seen).await.unwrap();
     assert!(!repo.try_git(&["config", "remote.pushDefault"]));
 }
@@ -1399,7 +1399,7 @@ async fn a_removal_checks_through_one_handle() {
     use memegit_core::write::history_ops::check_opens;
     let (repo, _) = with_origin();
     let seen = look(&repo, "origin");
-    let (writer, _) = repo.clean_writer();
+    let (writer, _) = repo.writer();
     let git_dir = repo.path().join(".git");
     let before = check_opens(&git_dir);
     writer.remote_remove("origin", &seen).await.unwrap();

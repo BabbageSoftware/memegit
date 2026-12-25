@@ -26,8 +26,8 @@ pub struct TestRepo {
 }
 
 /// Git may reach local folders only: no `http`, `https`, `ssh` or `git` address, so no
-/// test can reach a network host through Git. In [`git_env`], so in every test Git helper,
-/// and in [`TestRepo::isolation_env`].
+/// test can reach a network host through Git. In [`git_env`] (its list holds the same
+/// value), so in every test Git helper, and in [`TestRepo::isolation_env`].
 pub const ONLY_FILES: (&str, &str) = ("GIT_ALLOW_PROTOCOL", "file");
 
 /// The opt-out of [`ONLY_FILES`] for a test that talks to a local HTTP listener on
@@ -50,27 +50,22 @@ pub fn test_name(module: &str, name: &str) -> String {
     }
 }
 
+mod clean_git_env;
+
 /// The environment of every Git process a test starts, built from nothing (never from
-/// this process's environment): `PATH` (this process's, so `git` is found), `HOME` and
-/// `XDG_CONFIG_HOME` at `home` (a folder of the test's own; created if missing),
-/// `GIT_CONFIG_GLOBAL` at `global_config` (the test's own file, or `/dev/null`), no system
-/// configuration, no terminal prompt, local folders only ([`ONLY_FILES`]) and Git's
-/// messages in English. Nothing else of the developer's (a `GIT_DIR`, `GIT_SSH_COMMAND`,
-/// `GIT_TRACE`, an askpass program, a proxy, their own `HOME`) reaches a Git started with
-/// it. A test that needs more adds it at the call: [`TestRepo::clean_env_with`].
+/// this process's environment): [`clean_git_env::clean_git_env`] (the one list, which the
+/// unit tests and the fixtures tool share) with `HOME` at `home` (a folder of the test's
+/// own; created if missing) and `GIT_CONFIG_GLOBAL` at `global_config` (the test's own
+/// file, or `/dev/null`). Local folders only ([`ONLY_FILES`]). Nothing else of the
+/// developer's (a `GIT_DIR`, `GIT_SSH_COMMAND`, `GIT_TRACE`, an askpass program, a proxy,
+/// their own `HOME`) reaches a Git started with it. A test that needs more adds it at the
+/// call: [`TestRepo::clean_env_with`].
 pub fn git_env(home: &Path, global_config: &Path) -> HashMap<String, String> {
     std::fs::create_dir_all(home).expect("create the test's home");
-    let path = |p: &Path| p.to_string_lossy().into_owned();
-    HashMap::from([
-        pair(("PATH", &std::env::var("PATH").expect("PATH is set"))),
-        pair(("HOME", &path(home))),
-        pair(("XDG_CONFIG_HOME", &path(&home.join(".config")))),
-        pair(("GIT_CONFIG_GLOBAL", &path(global_config))),
-        pair(("GIT_CONFIG_NOSYSTEM", "1")),
-        pair(("GIT_TERMINAL_PROMPT", "0")),
-        pair(ONLY_FILES),
-        pair(("LC_MESSAGES", "C")),
-    ])
+    clean_git_env::clean_git_env(home, global_config)
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), value.to_string_lossy().into_owned()))
+        .collect()
 }
 
 /// `git` with [`git_env`] only (`home` as its home, `/dev/null` as its global
@@ -293,12 +288,6 @@ impl TestRepo {
     /// only, with the operation log it records to.
     pub fn writer(&self) -> (RepoWriter, Arc<OpLog>) {
         self.writer_with_env(&[])
-    }
-
-    /// [`TestRepo::writer`]: its children see only [`TestRepo::clean_env`], nothing of
-    /// the developer's.
-    pub fn clean_writer(&self) -> (RepoWriter, Arc<OpLog>) {
-        self.writer()
     }
 
     /// [`TestRepo::writer`] whose children also see `extra`

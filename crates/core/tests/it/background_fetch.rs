@@ -662,7 +662,7 @@ async fn a_failure_replaces_only_the_same_remotes_line() {
         "file:///nonexistent/memegit/a.git",
     ]);
     local.git(&["remote", "add", "b", "file:///nonexistent/memegit/b.git"]);
-    let (writer, oplog) = local.clean_writer();
+    let (writer, oplog) = local.writer();
     let BackgroundFetch::Failed(first) = writer.background_fetch(None, &CancelToken::new()).await
     else {
         panic!("expected a failure");

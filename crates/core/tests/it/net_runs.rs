@@ -2,7 +2,7 @@
 //! operation log records it: building these runs through `net_plan(…).apply(cmd)` (a plain
 //! plan: these runners have no prompt hub, and the remotes are local folders) changes none
 //! of them. Against local bare repositories over `file://` only. A run the GitHub sign-in
-//! answers carries its settings too; `tests/sign_in_plan.rs` pins them.
+//! answers carries its settings too; `tests/it/sign_in_plan.rs` pins them.
 
 use std::path::Path;
 
