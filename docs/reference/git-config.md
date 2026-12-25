@@ -69,9 +69,11 @@ Rules that hold across the page:
 | the keys of the next section | `git config -z --show-scope --get-regexp` | the GitHub sign-in | see below |
 
 Automatic conflict resolution names no key. The Git commands it runs read what they read
-themselves: `git check-attr` reads the attributes, `git cat-file --filters` applies the filter
-drivers and conversions they name, and `git merge-file`, by the code's comment, reads the
-repository's conflict style ([../architecture/auto-resolve.md](../architecture/auto-resolve.md)).
+themselves: `git check-attr` reads the attributes; `git cat-file --filters` applies the
+conversions Git makes when it writes a file, such as line endings and `ident` (a file with a
+`filter` or `working-tree-encoding` attribute is left before that command runs); and
+`git merge-file`, by the code's comment, reads the repository's conflict style
+([../architecture/auto-resolve.md](../architecture/auto-resolve.md)).
 
 ### The GitHub sign-in read
 

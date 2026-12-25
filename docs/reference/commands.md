@@ -353,7 +353,9 @@ conflict editor has its own undo (`NOT_A_STEP` in `steps/spec.rs`). `conflictMer
 write turn while the tool is open, so the repository takes no other write meanwhile.
 `conflictAutoResolve` and `conflictAutoPutBack` are not steps: the content from before is kept in
 the git directory and put back by `conflictAutoPutBack`. Each path `conflictAutoAccept` accepts is
-a `MarkResolved` step; filed while an operation is stopped, it cannot be undone.
+a `MarkResolved` step, which can be undone like `conflictMarkResolved`, also while the operation
+is stopped. The accept drops the file's saved content, so after that undo `conflictAutoPutBack`
+refuses the file.
 
 Reported scopes: `Worktree`, `Index` and `Refs` for `merge`, `rebase`, `rebaseInteractive` and the
 three operation commands; `Worktree` and `Index` for `conflictTake` and `conflictMergeTool`; `Index`
@@ -415,13 +417,14 @@ Refusals and checks:
   a failure for one file does not stop the others. A cancel during a run fails the Git command it
   reaches and each later one, so those files are answered as `Failed`; the command still answers
   normally.
-- `conflictAutoAccept` answers a path that is not conflicted in `notConflicted`, one that changed
-  since or was not resolved automatically for this conflict in `changed`, and an error for one path
-  in `failed`, without stopping the others.
-- `conflictAutoPutBack` refuses a path with no record for this conflict, or no longer conflicted:
-  `"PATH" was not resolved automatically, so there is no conflict to put back.`, and a missing copy
-  of the earlier content: `"PATH" cannot be put back: its content from before it was resolved
-  automatically was not found.`
+- `conflictAutoAccept` answers, without stopping the others: a path that is not conflicted in
+  `notConflicted`; one that changed since, or was not resolved automatically for this conflict,
+  in `changed`; and in `failed` a path `Repo::check_relative` refuses, one inside a folder that is
+  a symbolic link, and any other error for one path.
+- `conflictAutoPutBack` refuses a path `Repo::check_relative` refuses. It refuses a path with no
+  record for this conflict, or no longer conflicted, with `"PATH" was not resolved automatically,
+  so there is no conflict to put back.`, and a missing copy of the earlier content with `"PATH"
+  cannot be put back: its content from before it was resolved automatically was not found.`
 
 ## Remotes and sync
 
