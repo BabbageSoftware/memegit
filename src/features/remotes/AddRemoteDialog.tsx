@@ -24,6 +24,9 @@
  * is an address refusal (it starts with their prefix), otherwise under `Name` (the name is
  * not valid, or is taken). Any other failure is shown as the usual notice, and the dialog
  * stays open. Escape or Cancel closes it; focus returns to what had it before.
+ *
+ * Once added, the dialog closes and the remote is fetched straight away (`fetchAddedRemote`),
+ * as `Fetch NAME` does.
  */
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { commands, type CoreError, type GithubRepo } from "../../ipc/bindings";
@@ -35,6 +38,7 @@ import { LinkIcon } from "../icons/icons";
 import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
 import { write, type Workbench } from "../refs/actions";
+import { fetchAddedRemote } from "./ops";
 import { GithubTab, isRefusal, type Errors } from "./GithubTab";
 import { shownName } from "./shownName";
 
@@ -187,9 +191,12 @@ export function AddRemoteDialog({ bench, taken, onClose, onFork }: Props) {
     errors.address(null);
     const label = shownName(remote) ? `Adding remote ${remote}` : "Adding remote";
     write(bench, label, (opId) => commands.remoteAdd(bench.repoId, remote, at, opId), (e) => refused(e, errors)).then((r) => {
-      if (!alive.current) return;
-      setSending(false);
-      if (r?.ok) onClose();
+      if (alive.current) {
+        setSending(false);
+        if (r?.ok) onClose();
+      }
+      // Added: fetched straight away, once the dialog has closed, as its own operation.
+      if (r?.ok) void fetchAddedRemote(bench.repoId, remote);
     });
   }
 

@@ -8,6 +8,7 @@ const commands = vi.hoisted(() => ({
   githubConnectStatus: vi.fn(),
   githubConnectCancel: vi.fn(),
   githubOpenDevicePage: vi.fn(),
+  githubConnectShow: vi.fn(),
   githubGenerateKey: vi.fn(),
   githubRemoveKey: vi.fn(),
   githubDisconnect: vi.fn(),
@@ -18,7 +19,7 @@ vi.mock("../oplog/Notice", () => ({ notifyError: (e: unknown) => notices.errors.
 
 import { NOT_SET_UP, KEY_REMOVED, CANNOT_LIST, HTTPS_LINE, GithubSection } from "./GithubSection";
 import { knownAccount, resetAccountForTests, tellAccount } from "./account";
-import { ConnectDialog, POLL_MS, STOPPED } from "./ConnectDialog";
+import { ConnectDialog, NOT_OPENED, OPENED_COPIED, OPENED_NOT_COPIED, POLL_MS, STOPPED } from "./ConnectDialog";
 
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 const status = (
@@ -40,6 +41,7 @@ beforeEach(() => {
   commands.githubConnectStart.mockResolvedValue(7);
   commands.githubConnectCancel.mockResolvedValue(null);
   commands.githubOpenDevicePage.mockResolvedValue(null);
+  commands.githubConnectShow.mockResolvedValue({ opened: true, copied: true });
 });
 afterEach(() => {
   cleanup();
@@ -161,6 +163,66 @@ test("the dialog shows the code, copies it, opens GitHub, and closes by itself w
   expect(commands.githubConnectCancel).not.toHaveBeenCalled();
 });
 
+test("the sentences are the design's, verbatim", () => {
+  expect(OPENED_COPIED).toBe("GitHub opened in your browser. The code is copied: paste it there.");
+  expect(OPENED_NOT_COPIED).toBe("GitHub opened in your browser. Copy this code and paste it there.");
+  expect(NOT_OPENED).toBe("Could not open the browser. Copy the code, then open GitHub.");
+});
+
+test("once the code is there, GitHub is opened and the code copied once, by the connect's id, and the dialog says so", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  commands.githubConnectStatus.mockResolvedValueOnce("Starting").mockResolvedValue({ Waiting: { user_code: "WDJB-MJHT" } });
+  await openDialog();
+  await settle();
+  expect(commands.githubConnectShow).not.toHaveBeenCalled();
+  await act(async () => void (await vi.advanceTimersByTimeAsync(POLL_MS)));
+  await settle();
+  expect(commands.githubConnectShow.mock.calls).toEqual([[7]]);
+  expect(screen.getByText(OPENED_COPIED)).toBeTruthy();
+  // Not on each poll, nor when the dialog draws again.
+  await act(async () => void (await vi.advanceTimersByTimeAsync(3 * POLL_MS)));
+  expect(commands.githubConnectShow).toHaveBeenCalledTimes(1);
+  // Both buttons stay; Open GitHub only opens.
+  expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Open GitHub" }));
+  expect(commands.githubOpenDevicePage).toHaveBeenCalledTimes(1);
+  expect(commands.githubConnectShow).toHaveBeenCalledTimes(1);
+  expect(notices.errors).toEqual([]);
+});
+
+test.each([
+  [{ opened: true, copied: false }, OPENED_NOT_COPIED],
+  [{ opened: false, copied: true }, NOT_OPENED],
+  [{ opened: false, copied: false }, NOT_OPENED],
+])("what was done (%o) picks the sentence; a failure is no notice", async (shown, sentence) => {
+  commands.githubConnectShow.mockResolvedValue(shown);
+  commands.githubConnectStatus.mockResolvedValue({ Waiting: { user_code: "WDJB-MJHT" } });
+  await openDialog();
+  await settle();
+  await settle();
+  expect(screen.getByText(sentence)).toBeTruthy();
+  expect(screen.getByTestId("github-user-code").textContent).toBe("WDJB-MJHT");
+  expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Open GitHub" })).toBeTruthy();
+  expect(notices.errors).toEqual([]);
+});
+
+test("a refused ask says the browser could not be opened; no answer (another connect) says nothing", async () => {
+  commands.githubConnectShow.mockRejectedValueOnce({ kind: "Internal", message: "The command stopped unexpectedly.", detail: null });
+  commands.githubConnectStatus.mockResolvedValue({ Waiting: { user_code: "WDJB-MJHT" } });
+  await openDialog();
+  await settle();
+  await settle();
+  expect(screen.getByText(NOT_OPENED)).toBeTruthy();
+  cleanup();
+  commands.githubConnectShow.mockResolvedValue(null);
+  await openDialog();
+  await settle();
+  await settle();
+  for (const s of [OPENED_COPIED, OPENED_NOT_COPIED, NOT_OPENED]) expect(screen.queryByText(s)).toBeNull();
+  expect(screen.getByTestId("github-user-code")).toBeTruthy();
+});
+
 test("an ending leaves one sentence and a Close button, and polling stops", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const sentence = "The code expired before it was entered on GitHub. Connect again to get a new one.";
@@ -233,6 +295,8 @@ test("mounted twice (StrictMode): one connect alive, the code shown, polling, an
   expect(commands.githubConnectStatus.mock.calls.length).toBeGreaterThanOrEqual(2);
   // The first mount's connect is cancelled by its own id; the second stays alive.
   expect(order).toEqual(["start 1", "start 2", "cancel 1"]);
+  // GitHub is opened once, for the connect that has the code.
+  expect(commands.githubConnectShow.mock.calls).toEqual([[2]]);
   view.unmount();
   await settle();
   expect(order).toEqual(["start 1", "start 2", "cancel 1", "cancel 2"]);

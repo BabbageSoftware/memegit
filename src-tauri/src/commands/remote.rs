@@ -154,6 +154,74 @@ pub async fn fetch_remote(
     result
 }
 
+/// Fetches remote `remote` of repository `id` straight after it was added, as
+/// [`fetch_remote`] does; when that fetch ended well and `remote` is still the repository's
+/// only remote, its branches are matched by name (`RepoWriter::match_upstreams`, decided by
+/// the core inside its own write turn). The number of branches matched. The name is
+/// untrusted, as [`fetch_remote`] says; nothing else comes from the interface. A failed
+/// fetch is the error; a match that fails after a fetch that ended well is not (the fetch
+/// is done) and comes back as [`AddedFetch::unmatched`], its own sentence.
+#[tauri::command]
+pub async fn fetch_added_remote(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    remote: String,
+    op_id: String,
+) -> Result<AddedFetch, CoreError> {
+    let op = state.op_begin(&op_id)?;
+    let writer = state.writer(id)?;
+    let (fetched, result) = fetch_then_match(
+        &writer,
+        Some(op.id()),
+        &remote,
+        op_progress(&app, &op_id),
+        op.cancel_token(),
+    )
+    .await;
+    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    crate::auto_fetch::by_hand(&app, id, ByHand::fetch(fetched));
+    result
+}
+
+/// What [`fetch_added_remote`] answers once the fetch ended well.
+#[derive(serde::Serialize, specta::Type, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AddedFetch {
+    /// The branches matched by name with the remote.
+    pub matched: u32,
+    /// The match's failure, when it failed: `Fetched NAME, but could not match its branches
+    /// by name.`, the failure itself in its detail. Branches matched before it stay matched.
+    pub unmatched: Option<CoreError>,
+}
+
+/// The body of [`fetch_added_remote`]: whether the fetch ended well, and the outcome.
+async fn fetch_then_match(
+    writer: &memegit_core::write::RepoWriter,
+    op_id: Option<&str>,
+    remote: &str,
+    on_progress: impl Fn(Progress) + Send + 'static,
+    cancel: &memegit_core::write::CancelToken,
+) -> (bool, Result<AddedFetch, CoreError>) {
+    if let Err(e) = writer
+        .fetch_remote(op_id, remote, on_progress, cancel)
+        .await
+    {
+        return (false, Err(e));
+    }
+    let done = match writer.match_upstreams(remote).await {
+        Ok(matched) => AddedFetch {
+            matched,
+            unmatched: None,
+        },
+        Err(e) => AddedFetch {
+            matched: 0,
+            unmatched: Some(memegit_core::write::branch_ops::match_failed(remote, e)),
+        },
+    };
+    (true, Ok(done))
+}
+
 /// Pulls the current branch of repository `id` from its upstream: the upstream's remote
 /// fetched, then a merge or rebase onto its branch, as `mode` says (`None`: the saved
 /// `pull_mode` setting). Refused before Git runs when the branch has no upstream.
@@ -690,6 +758,147 @@ mod tests {
                 .oplog_list()
                 .iter()
                 .all(|e| !e.command.contains("hunter2") && !e.output.contains("hunter2"))
+        );
+    }
+
+    /// `git args` in `dir`, isolated from the person's settings; its trimmed output.
+    fn git_in(
+        dir: &Path,
+        env: &std::collections::HashMap<String, String>,
+        args: &[&str],
+    ) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env_clear()
+            .envs(env)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// The fetch after an add, then the match: a branch is matched once the fetch brought
+    /// the remote's branch; with a second remote, or after a failed fetch, nothing is.
+    #[test]
+    fn a_fetch_after_an_add_matches_the_first_remotes_branches_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let global = base.join("gitconfig");
+        std::fs::write(&global, "[user]\n\tname = T\n\temail = t@example.com\n").unwrap();
+        let mut env: std::collections::HashMap<String, String> = std::env::vars()
+            .filter(|(k, _)| k == "PATH" || k == "HOME" || k == "TMPDIR")
+            .collect();
+        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+        env.insert(
+            "GIT_CONFIG_GLOBAL".into(),
+            global.to_string_lossy().into_owned(),
+        );
+        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
+        let origin = base.join("origin.git");
+        let work = base.join("work");
+        let other = base.join("other");
+        for d in [&origin, &work, &other] {
+            std::fs::create_dir(d).unwrap();
+        }
+        git_in(&origin, &env, &["init", "-q", "--bare", "-b", "main"]);
+        git_in(&work, &env, &["init", "-q", "-b", "main"]);
+        std::fs::write(work.join("a.txt"), "a\n").unwrap();
+        git_in(&work, &env, &["add", "a.txt"]);
+        git_in(&work, &env, &["commit", "-q", "-m", "base"]);
+        git_in(&work, &env, &["branch", "-q", "feat"]);
+        git_in(
+            &work,
+            &env,
+            &["push", "-q", origin.to_str().unwrap(), "main", "feat"],
+        );
+        let url = format!("file://{}", origin.display());
+        git_in(&work, &env, &["remote", "add", "origin", &url]);
+
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        state.start_writes(memegit_core::write::EnvSource::fixed(env.clone()), |_| {});
+        let id = state.open(&work).unwrap().id;
+        let writer = state.writer(id).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let run = |remote: &str| {
+            rt.block_on(fetch_then_match(
+                &writer,
+                None,
+                remote,
+                |_| {},
+                &memegit_core::write::CancelToken::new(),
+            ))
+        };
+        let upstream = |b: &str| {
+            git_in(
+                &work,
+                &env,
+                &["config", "--get-regexp", &format!("^branch\\.{b}\\.")],
+            )
+        };
+
+        // Not listed: refused before Git runs, nothing fetched, nothing matched.
+        let (fetched, result) = run("nope");
+        assert!(!fetched);
+        assert_eq!(result.unwrap_err().kind, ErrorKind::GitFailed);
+
+        let (fetched, result) = run("origin");
+        assert!(fetched);
+        let done = result.unwrap();
+        assert_eq!(done.matched, 2);
+        assert!(done.unmatched.is_none(), "{done:?}");
+        assert_eq!(
+            upstream("main"),
+            "branch.main.remote origin\nbranch.main.merge refs/heads/main"
+        );
+        assert_eq!(
+            upstream("feat"),
+            "branch.feat.remote origin\nbranch.feat.merge refs/heads/feat"
+        );
+
+        // A second remote: the fetch runs, nothing is matched.
+        git_in(&work, &env, &["branch", "-q", "--unset-upstream", "feat"]);
+        git_in(&other, &env, &["init", "-q", "--bare", "-b", "main"]);
+        let other_url = format!("file://{}", other.display());
+        git_in(&work, &env, &["remote", "add", "other", &other_url]);
+        let (fetched, result) = run("origin");
+        assert!(fetched);
+        let done = result.unwrap();
+        assert_eq!(done.matched, 0);
+        assert!(done.unmatched.is_none(), "{done:?}");
+        assert!(
+            !std::process::Command::new("git")
+                .args(["config", "--get", "branch.feat.remote"])
+                .current_dir(&work)
+                .env_clear()
+                .envs(&env)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        // A match that fails after a fetch that ended well: the fetch is done, and the
+        // match's failure is its own sentence, Git's words in its detail.
+        git_in(&work, &env, &["remote", "remove", "other"]);
+        let lock = work.join(".git/config.lock");
+        std::fs::write(&lock, "").unwrap();
+        let (fetched, result) = run("origin");
+        std::fs::remove_file(&lock).unwrap();
+        assert!(fetched);
+        let done = result.unwrap();
+        assert_eq!(done.matched, 0);
+        let failed = done.unmatched.expect("the match's failure");
+        assert_eq!(failed.kind, ErrorKind::GitFailed);
+        assert_eq!(
+            failed.message,
+            "Fetched origin, but could not match its branches by name."
+        );
+        assert!(
+            failed.detail.as_deref().is_some_and(|d| d.contains("lock")),
+            "{failed:?}"
         );
     }
 

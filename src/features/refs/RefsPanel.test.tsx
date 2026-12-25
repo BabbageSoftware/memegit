@@ -1053,9 +1053,22 @@ describe("a line per remote", () => {
 
   test("a branch under a remote is indented under its line; a branch of no remote is not", async () => {
     await show();
-    expect(screen.getByTitle("up/main").className).toContain("pl-9");
+    expect(screen.getByTitle("up/main").style.paddingLeft).toBe("46px");
     expect(screen.getByRole("button", { name: "stale/old" }).className).toContain("pl-6");
+    expect(screen.getByRole("button", { name: "stale/old" }).style.paddingLeft).toBe("");
     expect(screen.getByText("up", { exact: true }).parentElement!.className).toContain("pl-6");
+  });
+
+  test("LOCAL's lines do not move", async () => {
+    await show();
+    const group = within(screen.getByRole("group", { name: /^Local/ }));
+    const main = group.getByRole("button", { name: /^main/ });
+    expect(main.className).toContain("pl-6");
+    expect(main.style.paddingLeft).toBe("");
+    const feat = group.getByRole("button", { name: /^feat\/x/ });
+    expect(feat.className).toContain("pl-6");
+    expect(feat.style.paddingLeft).toBe("");
+    // In a folder, LOCAL's lines keep the section's 24 px and a step each: see "folders".
   });
 });
 
@@ -1210,6 +1223,29 @@ describe("remote branches nest under their remote", () => {
     render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} onMenu={() => {}} {...props} />);
     await screen.findByRole("group", { name: "Remote (4)" });
   }
+
+  test("a line under a remote starts under the remote's name: its indent, its icon and the gap after it; a folder adds a step", async () => {
+    await show();
+    // The remote's line: pl-6 (24 px), the server's icon size-3.5 (14 px), then gap-2 (8 px).
+    const remoteLine = screen.getByText("origin", { exact: true }).parentElement!;
+    expect(remoteLine.className).toContain("pl-6");
+    expect(remoteLine.className).toContain("gap-2");
+    const icon = remoteLine.querySelector(":scope > svg")!;
+    expect(icon.getAttribute("class")).toContain("size-3.5");
+    const underName = 24 + 14 + 8;
+    // Depth 0: a branch and a folder under the remote.
+    expect(within(remote()).getByTitle("origin/main").style.paddingLeft).toBe(`${underName}px`);
+    const folder = screen.getByRole("button", { name: /^features, folder, / });
+    expect(folder.style.paddingLeft).toBe(`${underName}px`);
+    expect(folder.className).not.toMatch(/\bpl-/);
+    // The folder's arrow still hangs in the indent, left of its name.
+    expect(folder.querySelector("svg")!.getAttribute("class")).toContain("-ml-5");
+    // Depth 1: one step (12 px) more.
+    expect(within(remote()).getByTitle("origin/features/login").style.paddingLeft).toBe(`${underName + 12}px`);
+    // A branch of no configured remote does not move.
+    expect(screen.getByRole("button", { name: "stale/old" }).className).toContain("pl-6");
+    expect(screen.getByRole("button", { name: "stale/old" }).style.paddingLeft).toBe("");
+  });
 
   test("a remote's line has a fold arrow and, after active, its branch count; no branches yet has neither", async () => {
     await show();

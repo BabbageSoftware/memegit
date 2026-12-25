@@ -1289,10 +1289,18 @@ async fn undo_of_add_remote_removes_it() {
         .await
         .unwrap();
 
-    assert_eq!(plan_lines(&writer).await, ["Removes the remote origin."]);
+    // The first remote: the add also made it the active remote, and the undo removes that
+    // choice with it.
+    assert_eq!(
+        plan_lines(&writer).await,
+        ["Removes the remote origin; the repository then has no remote."]
+    );
     assert_eq!(
         writer.undo_plan().await.unwrap().commands,
-        ["git remote remove -- origin"]
+        [
+            "git config --local --unset-all -- memegit.activeRemote",
+            "git remote remove -- origin"
+        ]
     );
     undo_newest(&writer).await.unwrap();
     assert_eq!(repo.git(&["remote"]), "");
