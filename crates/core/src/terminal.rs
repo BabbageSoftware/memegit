@@ -1,11 +1,14 @@
 //! The built-in terminal (§7.6): a shell in a pseudo-terminal, its output handed to a
 //! callback in chunks, its input and size set by the caller.
 //!
-//! Two threads per session. The reader reads the output, at most [`READ_CHUNK`] bytes at
-//! a time, and hands each chunk over through a queue of [`HANDOFF_CHUNKS`]; the delivery
-//! thread passes them, in order, to `on_data`, then calls `on_exit` if the shell exited
-//! by itself. A slow `on_data` fills the queue and the reader waits, so the shell waits
-//! (its writes block): nothing here queues without bound.
+//! Three threads per session. The reader reads the output, at most [`READ_CHUNK`] bytes
+//! at a time, and hands each chunk over through a queue of [`HANDOFF_CHUNKS`]; the
+//! delivery thread passes them, in order, to `on_data`, then calls `on_exit` if the shell
+//! exited by itself. A slow `on_data` fills the queue and the reader waits, so the shell
+//! waits (its writes block): nothing here queues without bound. The third only waits for
+//! the shell to exit and then wakes the reader, so an idle tab wakes on no timer: the
+//! reader sleeps until output, the terminal's hang-up, the shell's exit or the session's
+//! end.
 //!
 //! Ending a session (drop, [`TermSession::end`], or the app's exit hook, which ends every
 //! shell still running through [`platform::TermProcess`]) ends the shell's whole session
@@ -35,11 +38,6 @@ use crate::{CoreError, ErrorKind, Result};
 /// The most output handed to `on_data` at once.
 pub const READ_CHUNK: usize = 16 * 1024;
 
-/// The longest the reader waits for output before looking up: to stop once the session
-/// has ended, and to notice a shell that exited while a job it left holds the terminal
-/// open. It also checks whether the shell has exited after every read.
-const POLL: Duration = Duration::from_millis(100);
-
 /// After the shell exits, how many more reads of output already written are passed on
 /// before `on_exit`; bounded, so a job left flooding the terminal cannot hold it off.
 const DRAIN_READS: usize = 16;
@@ -47,9 +45,10 @@ const DRAIN_READS: usize = 16;
 /// Chunks read and not yet passed to `on_data`; the reader waits beyond this.
 pub const HANDOFF_CHUNKS: usize = 4;
 
-/// While the hand-off queue is full, how often the reader looks whether the session has
-/// ended.
-const HANDOFF_WAIT: Duration = Duration::from_millis(5);
+/// While the hand-off queue is full and the delivery thread takes nothing, how often the
+/// reader looks whether the app's exit hook has begun ending the shell (which wakes
+/// nobody). The delivery thread taking a chunk and the session's end wake it at once.
+const HANDOFF_WAIT: Duration = Duration::from_millis(100);
 
 /// After the session ends, the longest the reader goes on draining output so the shell's
 /// processes can finish exiting: past the ending's grace period and kill, with room.
@@ -76,7 +75,36 @@ pub struct TermSession {
     /// Set once the session has been ended; the reader stops at its next look.
     ended: Arc<AtomicBool>,
     /// Wakes the reader when the session ends while it waits with no time limit.
-    waker: PtyWaker,
+    waker: Arc<PtyWaker>,
+    /// Wakes the reader when the session ends while it waits for room in the hand-off
+    /// queue.
+    room: Arc<Room>,
+    /// Set by the exit watch once the shell has exited.
+    exit: Arc<ExitSeen>,
+}
+
+/// Whether the session's exit watch saw the shell exit. Set before the watch wakes the
+/// reader, so the reader always sees it: [`TermProcess::exited`] alone can answer false
+/// for a moment while another thread holds the child (it does not wait for it), and the
+/// watch wakes the reader only once.
+#[derive(Default)]
+struct ExitSeen {
+    seen: AtomicBool,
+    /// Tests only: the reader then ignores [`TermProcess::exited`], as when another
+    /// thread holds the child at each look.
+    #[cfg(test)]
+    blind: AtomicBool,
+}
+
+impl ExitSeen {
+    /// The shell has exited by itself: the exit watch saw it, or the process says so.
+    fn shell_exited(&self, process: &TermProcess) -> bool {
+        #[cfg(test)]
+        if self.blind.load(Ordering::SeqCst) {
+            return self.seen.load(Ordering::SeqCst);
+        }
+        self.seen.load(Ordering::SeqCst) || process.exited()
+    }
 }
 
 impl TermSession {
@@ -172,10 +200,15 @@ impl TermSession {
                 return Err(failed("open its input and output", &e));
             }
         };
+        let waker = Arc::new(waker);
         let ended = Arc::new(AtomicBool::new(false));
+        let room = Arc::new(Room::default());
+        let exit = Arc::new(ExitSeen::default());
         let stop = Stop {
             ended: ended.clone(),
             process: process.clone(),
+            room: room.clone(),
+            exit: exit.clone(),
         };
         let (tx, rx) = std::sync::mpsc::sync_channel(HANDOFF_CHUNKS);
         let deliver_stop = stop.clone();
@@ -199,12 +232,30 @@ impl TermSession {
             process.end();
             return Err(failed("start reading its output", &e));
         }
+        // The shell's exit wakes the reader: a job it left may hold the terminal open, so
+        // no hang-up comes, and the reader waits on no timer.
+        let (exit_process, exit_waker, exit_seen) = (process.clone(), waker.clone(), exit.clone());
+        let exit_watch = std::thread::Builder::new()
+            .name("memegit-term-exit".into())
+            .spawn(move || {
+                exit_process.wait_exited();
+                // Before the wake: the reader looks at it once woken.
+                exit_seen.seen.store(true, Ordering::SeqCst);
+                exit_waker.wake();
+            });
+        if let Err(e) = exit_watch {
+            process.end();
+            waker.wake();
+            return Err(failed("start watching its shell", &e));
+        }
         Ok(TermSession {
             master: Mutex::new(pair.master),
             writer: Mutex::new(writer),
             process,
             ended,
             waker,
+            room,
+            exit,
         })
     }
 
@@ -257,7 +308,7 @@ impl TermSession {
     /// True once the shell has exited by itself (the session may still hold it unreaped
     /// until it is ended).
     pub fn exited(&self) -> bool {
-        self.process.exited()
+        self.exit.shell_exited(&self.process)
     }
 
     /// Ends the session now: the shell and everything it started are ended (see
@@ -267,7 +318,20 @@ impl TermSession {
         if !self.ended.swap(true, Ordering::SeqCst) {
             self.process.end();
             self.waker.wake();
+            self.room.changed();
         }
+    }
+
+    /// How many times the reader has woken so far: each wait for output that returned,
+    /// and each wait for room in the hand-off queue that returned.
+    #[cfg(test)]
+    fn blind_to_process_exited(&self) {
+        self.exit.blind.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    fn reader_wakes(&self) -> usize {
+        self.room.wakes.load(Ordering::SeqCst)
     }
 
     /// After a call on the terminal failed: true if the session has ended or the shell
@@ -305,11 +369,60 @@ impl Drop for TermSession {
 struct Stop {
     ended: Arc<AtomicBool>,
     process: TermProcess,
+    /// Room in the hand-off queue, and the session's end, as the reader waits for them.
+    room: Arc<Room>,
+    /// Whether the exit watch saw the shell exit.
+    exit: Arc<ExitSeen>,
 }
 
 impl Stop {
     fn now(&self) -> bool {
         self.ended.load(Ordering::SeqCst) || self.process.ending()
+    }
+}
+
+/// What a reader waiting for room in the full hand-off queue waits on: a count of the
+/// chunks the delivery thread has taken, bumped (and the reader woken) at each take and
+/// at the session's end. No wake is lost: the reader reads the count before it tries the
+/// queue and waits only while the count is still that.
+#[derive(Default)]
+struct Room {
+    taken: Mutex<u64>,
+    change: Condvar,
+    /// The reader's wakes, for tests that count them.
+    #[cfg(test)]
+    wakes: std::sync::atomic::AtomicUsize,
+}
+
+impl Room {
+    /// The count now.
+    fn seen(&self) -> u64 {
+        *lock(&self.taken)
+    }
+
+    /// The delivery thread took a chunk, or the session ended: wakes a waiting reader.
+    fn changed(&self) {
+        *lock(&self.taken) += 1;
+        self.change.notify_all();
+    }
+
+    /// Waits until the count is past `seen`, or [`HANDOFF_WAIT`] has gone by. False
+    /// once `stop` says the session has ended.
+    fn wait_past(&self, seen: u64, stop: &Stop) -> bool {
+        let taken = lock(&self.taken);
+        if *taken == seen && !stop.now() {
+            let _ = self
+                .change
+                .wait_timeout_while(taken, HANDOFF_WAIT, |t| *t == seen && !stop.now());
+            self.woke();
+        }
+        !stop.now()
+    }
+
+    /// Counts a wake of the reader (tests only).
+    fn woke(&self) {
+        #[cfg(test)]
+        self.wakes.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -330,6 +443,8 @@ fn deliver(
 ) {
     let mut on_exit = Some(on_exit);
     for item in rx {
+        // Room in the queue: a reader waiting for it goes on.
+        stop.room.changed();
         if stop.now() {
             continue; // drained and dropped until the reader ends
         }
@@ -361,7 +476,10 @@ impl Reader {
     fn run(mut self) {
         let mut buf = vec![0u8; READ_CHUNK];
         while !self.stop.now() {
-            let read = self.reader.read_within(&mut buf, POLL);
+            // No timer: output, the terminal's hang-up, the shell's exit (the exit watch)
+            // or the session's end (`TermSession::end`) wakes the reader.
+            let read = self.reader.read_or_woken(&mut buf, &self.wake);
+            self.stop.room.woke();
             let more = match read {
                 Ok(Some(0)) => false,
                 Ok(Some(n)) => self.hand(Handoff::Data(buf[..n].to_vec())),
@@ -375,7 +493,7 @@ impl Reader {
             }
             // Asked after every read, not only when output pauses: a job the shell left
             // may keep printing after the shell exits.
-            if !more || self.stop.process.exited() {
+            if !more || self.stop.exit.shell_exited(&self.stop.process) {
                 for _ in 0..DRAIN_READS {
                     match self.reader.read_within(&mut buf, Duration::ZERO) {
                         Ok(Some(n)) if n > 0 => {
@@ -403,14 +521,14 @@ impl Reader {
             return false;
         };
         loop {
+            let seen = self.stop.room.seen();
             match tx.try_send(item) {
                 Ok(()) => return true,
                 Err(std::sync::mpsc::TrySendError::Full(back)) => {
-                    if self.stop.now() {
+                    item = back;
+                    if !self.stop.room.wait_past(seen, &self.stop) {
                         return false;
                     }
-                    item = back;
-                    std::thread::sleep(HANDOFF_WAIT);
                 }
                 Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return false,
             }
@@ -520,5 +638,151 @@ impl OutputWindow {
     pub fn close(&self) {
         lock(&self.state).closed = true;
         self.room.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn env() -> HashMap<String, String> {
+        HashMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())])
+    }
+
+    /// Polls `done` until it holds; false if it still does not after ten seconds.
+    fn within(mut done: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+
+    /// An idle tab: a shell that prints nothing and waits for input wakes its reader on
+    /// no timer.
+    #[test]
+    fn an_idle_session_wakes_its_reader_on_no_timer() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = TermSession::open_shell(
+            Path::new("/bin/cat"),
+            &[],
+            dir.path(),
+            &env(),
+            80,
+            24,
+            |_| {},
+            || {},
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let before = session.reader_wakes();
+        std::thread::sleep(Duration::from_secs(1));
+        let woke = session.reader_wakes() - before;
+        assert_eq!(woke, 0, "the idle reader woke {woke} times in a second");
+        // Input still comes back (the terminal echoes it), and its end still ends it.
+        assert!(session.write(b"x\n").unwrap());
+        assert!(within(|| session.reader_wakes() > before));
+    }
+
+    /// A consumer that holds the output back: the reader waits for room without waking
+    /// every few milliseconds, and ending the session ends the wait at once.
+    #[test]
+    fn a_reader_waiting_for_room_wakes_rarely_and_ends_with_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let session = TermSession::open_shell(
+            Path::new("/usr/bin/yes"),
+            &[],
+            dir.path(),
+            &env(),
+            80,
+            24,
+            move |_| {
+                // Holds the first chunk until released: the queue fills behind it.
+                let _ = lock(&release_rx).recv();
+            },
+            || {},
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let before = session.reader_wakes();
+        std::thread::sleep(Duration::from_secs(1));
+        let woke = session.reader_wakes() - before;
+        // The fallback look for the exit hook: about ten a second, never two hundred.
+        assert!(
+            woke <= 15,
+            "the waiting reader woke {woke} times in a second"
+        );
+        let process = session.process.clone();
+        session.end();
+        drop(release_tx);
+        assert!(
+            within(|| process.reaped()),
+            "the ended session's shell was not reaped"
+        );
+    }
+
+    /// A shell that exits while a job it left holds the terminal open: its exit is still
+    /// seen, though no hang-up comes and no timer runs.
+    #[test]
+    fn a_shell_that_exits_while_its_job_holds_the_terminal_is_seen_to_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let exits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = exits.clone();
+        let session = TermSession::open_shell(
+            Path::new("/bin/sh"),
+            &["-c", "sleep 30 & echo started; exit 0"],
+            dir.path(),
+            &env(),
+            80,
+            24,
+            |_| {},
+            move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            },
+        )
+        .unwrap();
+        let started = Instant::now();
+        assert!(
+            within(|| exits.load(Ordering::SeqCst) == 1),
+            "the exit was missed"
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        session.end();
+    }
+
+    /// M2: the reader does not depend on `TermProcess::exited` answering true at the one
+    /// moment it is woken (it answers false while another thread holds the child): the
+    /// exit watch's own record is enough.
+    #[test]
+    fn an_exit_is_seen_even_when_the_process_cannot_be_asked_at_that_moment() {
+        let dir = tempfile::tempdir().unwrap();
+        let exits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = exits.clone();
+        let session = TermSession::open_shell(
+            Path::new("/bin/sh"),
+            &["-c", "sleep 30 & sleep 0.5; exit 0"],
+            dir.path(),
+            &env(),
+            80,
+            24,
+            |_| {},
+            move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            },
+        )
+        .unwrap();
+        session.blind_to_process_exited();
+        assert!(
+            within(|| exits.load(Ordering::SeqCst) == 1),
+            "the exit was missed"
+        );
+        assert!(session.exited());
+        session.end();
     }
 }

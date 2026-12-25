@@ -141,6 +141,12 @@ pub struct RemoteAddress {
     /// change of address removes it, and cannot be undone. Never the secret, nor its
     /// length.
     pub holds_secret: bool,
+    /// `address` leaves out a user name that is no secret (`deploy@host:…`; never the
+    /// user `git`): a change of address prefilled with `address` drops it. Never the
+    /// name. Optional to the interface's type only, and sent only when true.
+    #[specta(optional)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub drops_user: bool,
 }
 
 /// The upstream of the branch HEAD is on when it has no commits yet: see
@@ -283,13 +289,18 @@ fn remote_addresses(gix: &gix::Repository, names: &[String]) -> Vec<RemoteAddres
         .map(|name| {
             let sub = name.as_bytes().as_bstr();
             let stored = stored_address(config, name);
+            let holds_secret = stored
+                .as_deref()
+                .is_some_and(crate::write::remote_address::holds_secret);
             RemoteAddress {
                 name: name.clone(),
                 address: stored.as_deref().map(crate::write::remote_address::cut),
                 separate_push: config.strings_by("remote", Some(sub), "pushurl").is_some(),
-                holds_secret: stored
-                    .as_deref()
-                    .is_some_and(crate::write::remote_address::holds_secret),
+                holds_secret,
+                drops_user: !holds_secret
+                    && stored
+                        .as_deref()
+                        .is_some_and(crate::write::remote_address::cut_drops_user),
             }
         })
         .collect()

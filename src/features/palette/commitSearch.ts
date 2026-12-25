@@ -31,7 +31,8 @@ function commitsHeading(m: GraphMatches): string {
   const n = () => commitCount(m.limit);
   if (m.scope === "CurrentBranch") return m.truncated ? `Commits in the newest ${n()} commits of this branch` : "Commits in this branch";
   if (m.scope === "Mine") return m.truncated ? `Your commits among the newest ${n()}` : "Your commits";
-  return m.truncated ? `Commits in the newest ${commitCount(m.searched)} commits` : "Commits";
+  // Capped, `searched` is where the search stopped, not the commits the graph holds.
+  return m.truncated && !m.capped ? `Commits in the newest ${commitCount(m.searched)} commits` : "Commits";
 }
 
 type Found = { repoId: RepoId; query: string; generation: number; complete: boolean; result: CommitSearch };

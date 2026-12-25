@@ -1,34 +1,68 @@
 //! Commit search over the messages, authors and ids the store holds.
 
+use std::ops::Range;
+
 use gix::bstr::ByteSlice;
 
 use super::store::Data;
 
-/// Rows `0..known`, ascending, matching `query`: see [`super::GraphStore::search`].
-pub(super) fn search(data: &Data, query: &str) -> Vec<u32> {
-    if query.is_empty() {
-        return Vec::new();
+/// Rows searched per hold of the store's read lock: the walk can publish between slices.
+pub(super) const SLICE: usize = 4096;
+
+/// One search, run over the rows a slice at a time: see [`super::GraphStore::search`].
+pub(super) struct Search {
+    /// `None` for an empty query, which matches nothing.
+    needle: Option<String>,
+    prefix: Option<Vec<u8>>,
+    /// Whether each person seen so far matches; extended as the walk adds people.
+    people: Vec<bool>,
+    lowered: Vec<u8>,
+}
+
+impl Search {
+    pub(super) fn new(query: &str) -> Self {
+        Search {
+            needle: (!query.is_empty()).then(|| query.to_lowercase()),
+            prefix: hex_prefix(query),
+            people: Vec::new(),
+            lowered: Vec::new(),
+        }
     }
-    let needle = query.to_lowercase();
-    let prefix = hex_prefix(query);
-    let people: Vec<bool> = data
-        .people
-        .iter()
-        .map(|p| {
-            p.name.to_lowercase().contains(&needle) || p.email.to_lowercase().contains(&needle)
-        })
-        .collect();
-    let mut lowered = Vec::new();
-    (0..data.len.known as usize)
-        .filter(|&row| {
-            people[data.author(row) as usize]
-                || prefix
+
+    /// Adds the rows of `rows` (all below `data.len.known`) that match to `out`, ascending,
+    /// stopping once `out` holds `max`: then the row after the last one searched.
+    pub(super) fn slice(
+        &mut self,
+        data: &Data,
+        rows: Range<usize>,
+        out: &mut Vec<u32>,
+        max: usize,
+    ) -> Option<usize> {
+        let Some(needle) = &self.needle else {
+            return None;
+        };
+        for person in &data.people[self.people.len().min(data.people.len())..] {
+            self.people.push(
+                person.name.to_lowercase().contains(needle.as_str())
+                    || person.email.to_lowercase().contains(needle.as_str()),
+            );
+        }
+        for row in rows {
+            if out.len() >= max {
+                return Some(row);
+            }
+            let found = self.people[data.author(row) as usize]
+                || self
+                    .prefix
                     .as_ref()
                     .is_some_and(|p| starts_with(data.oid(row).as_bytes(), p))
-                || contains(data.message(row), &needle, &mut lowered)
-        })
-        .map(|row| row as u32)
-        .collect()
+                || contains(data.message(row), needle, &mut self.lowered);
+            if found {
+                out.push(row as u32);
+            }
+        }
+        None
+    }
 }
 
 /// `query` as hexadecimal digits, if it is 4 to 40 of them.

@@ -266,6 +266,9 @@ pub struct AppState {
     /// the graphs lock, with no lock held.
     #[cfg(test)]
     before_graph_sync: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// How many times `session` has been locked, for tests that count lock takes.
+    #[cfg(test)]
+    session_takes: std::sync::atomic::AtomicUsize,
     /// The cancel token of each running operation (a clone, fetch, pull or push, or any
     /// write given an `op_id`), by its `op_id`.
     /// Lock order: taken alone, never while another `AppState` lock is held, and no
@@ -343,8 +346,11 @@ pub struct Pulls {
     pub head: String,
     /// Lowest number first.
     pub open: Vec<OpenPull>,
-    /// A refresh for these three is in flight: another is not started.
-    pub asking: bool,
+    /// The ticket of the refresh for these three in flight, if one is: another is not
+    /// started. Tickets are never reused, so an answer to a request made for the same
+    /// three before they were replaced and held again (A, B, then A) neither ends the
+    /// newer request's turn nor replaces what it brings.
+    pub asking: Option<u64>,
 }
 
 /// The pull request list of one repository (`pr_list`): what the newest request was for,
@@ -620,6 +626,8 @@ impl AppState {
             before_heads_apply: OnceLock::new(),
             #[cfg(test)]
             before_graph_sync: OnceLock::new(),
+            #[cfg(test)]
+            session_takes: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -693,6 +701,12 @@ impl AppState {
     ) {
         let _ = self.start_watch.set(Box::new(start));
         self.sync_watchers();
+    }
+
+    /// Whether tab `id` has a file watcher running: a change on disk there is reported
+    /// by it. Takes only `watchers`.
+    pub fn is_watched(&self, id: RepoId) -> bool {
+        lock(&self.watchers).contains_key(&id)
     }
 
     /// Records that tab `id`'s folder disappeared: its commands fail from now on, and
@@ -1478,6 +1492,11 @@ impl AppState {
         self.lock().settings.graph_commit_limit
     }
 
+    /// Every setting as kept now, read under one take of the session lock.
+    pub fn settings(&self) -> Settings {
+        self.lock().settings.clone()
+    }
+
     /// Saves `limit` as the most commits a graph holds and replaces every open tab's
     /// graph with one read with it, one generation later. A limit outside
     /// [`settings::GRAPH_COMMIT_LIMITS`] is refused and changes nothing; the same limit
@@ -1978,9 +1997,18 @@ impl AppState {
     }
 
     fn lock(&self) -> MutexGuard<'_, Session> {
+        #[cfg(test)]
+        self.session_takes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // A panic while holding the lock leaves the session usable: every change is
         // applied to a copy and swapped in whole.
         self.session.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How many times the session lock has been taken so far (tests only).
+    #[cfg(test)]
+    pub(crate) fn session_takes(&self) -> usize {
+        self.session_takes.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Starts a watcher for each open tab that has none and drops those of closed tabs.
@@ -2439,8 +2467,10 @@ pub(crate) mod tests {
         assert_eq!(watched(&state), [a], "tabs already open are watched");
         let b = state.open(&f.repo("b")).unwrap().id;
         assert_eq!(watched(&state), [a, b]);
+        assert!(state.is_watched(a) && state.is_watched(b));
         state.close(a).unwrap();
         assert_eq!(watched(&state), [b]);
+        assert!(!state.is_watched(a));
     }
 
     #[test]

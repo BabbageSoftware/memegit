@@ -33,15 +33,21 @@ pub struct Settings {
     pub auto_fetch_seconds: u32,
 }
 
-/// The current settings.
+/// The current settings, read off the main thread with one take of the session lock.
 #[tauri::command]
-pub fn settings_get(state: State<'_, AppState>) -> Settings {
+pub async fn settings_get(app: AppHandle) -> Result<Settings, CoreError> {
+    off_main(app, |state| Ok(settings_of(state))).await
+}
+
+/// The body of [`settings_get`].
+fn settings_of(state: &AppState) -> Settings {
+    let kept = state.settings();
     Settings {
-        theme: state.theme(),
-        graph_commit_limit: state.graph_commit_limit(),
-        merge_fast_forward: state.merge_fast_forward(),
-        pull_mode: state.pull_mode(),
-        auto_fetch_seconds: state.auto_fetch_seconds(),
+        theme: kept.theme,
+        graph_commit_limit: kept.graph_commit_limit,
+        merge_fast_forward: kept.merge_fast_forward,
+        pull_mode: kept.pull_mode,
+        auto_fetch_seconds: kept.auto_fetch_seconds,
     }
 }
 
@@ -130,4 +136,26 @@ pub fn prompt_helper_missing(state: State<'_, AppState>) -> Option<String> {
 #[tauri::command]
 pub fn preview_templates() -> Vec<PreviewTemplate> {
     preview::templates()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_settings_are_read_with_one_take_of_the_session_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(
+            dir.path().join("config"),
+            memegit_core::platform::locate_git(),
+        );
+        let before = state.session_takes();
+        let read = settings_of(&state);
+        assert_eq!(state.session_takes() - before, 1);
+        assert_eq!(read.theme, state.theme());
+        assert_eq!(read.graph_commit_limit, state.graph_commit_limit());
+        assert_eq!(read.merge_fast_forward, state.merge_fast_forward());
+        assert_eq!(read.pull_mode, state.pull_mode());
+        assert_eq!(read.auto_fetch_seconds, state.auto_fetch_seconds());
+    }
 }

@@ -293,3 +293,27 @@ fn branch_names_are_checked_without_git() {
         assert!(!is_branch_name(name), "{name:?}");
     }
 }
+
+#[test]
+fn head_oid_is_heads_commit_or_none_before_the_first_commit() {
+    use memegit_core::read::commits::head_oid;
+    let repo = TestRepo::new();
+    // Unborn: `main` has no commits yet.
+    assert_eq!(head_oid(&repo.repo()).unwrap(), None);
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    let first = repo.git(&["rev-parse", "HEAD"]);
+    assert_eq!(
+        head_oid(&repo.repo()).unwrap().as_deref(),
+        Some(first.as_str())
+    );
+    // Detached.
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    repo.git(&["switch", "-q", "--detach", "HEAD~1"]);
+    assert_eq!(
+        head_oid(&repo.repo()).unwrap().as_deref(),
+        Some(first.as_str())
+    );
+    // A symbolic HEAD naming a branch that does not exist.
+    repo.git(&["symbolic-ref", "HEAD", "refs/heads/missing"]);
+    assert_eq!(head_oid(&repo.repo()).unwrap(), None);
+}

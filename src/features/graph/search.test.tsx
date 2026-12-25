@@ -270,6 +270,31 @@ test("an answer arriving while the next query waits out its pause is dropped", a
   expect(count()).toBe("No matches yet");
 });
 
+test("a search the core stopped at its most matches shows its count with + and names no commits searched (B266)", async () => {
+  vi.useFakeTimers();
+  const answers: ((m: unknown) => void)[] = [];
+  commands.graphSearch.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+  const { input } = renderBox();
+  const rows = Array.from({ length: 10000 }, (_, i) => i);
+  fireEvent.change(input, { target: { value: "e" } });
+  await act(async () => void vi.advanceTimersByTime(SEARCH_PAUSE_MS));
+  await act(async () => answers[0]({ generation: 0, complete: true, truncated: false, capped: true, searched: 10412, rows }));
+  expect(count()).toBe("10000+ matches");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(count()).toBe("1 of 10000+");
+  // From a graph cut at its limit too: `searched` is where the search stopped, so it is not named.
+  fireEvent.change(input, { target: { value: "ee" } });
+  await act(async () => void vi.advanceTimersByTime(SEARCH_PAUSE_MS));
+  await act(async () => answers[1]({ generation: 0, complete: true, truncated: true, capped: true, searched: 10412, rows }));
+  expect(count()).toBe("10000+ matches");
+  // An answer not capped, from a complete walk, is exact.
+  fireEvent.change(input, { target: { value: "eee" } });
+  await act(async () => void vi.advanceTimersByTime(SEARCH_PAUSE_MS));
+  await act(async () => answers[2]({ generation: 0, complete: true, truncated: false, capped: false, searched: 20000, rows }));
+  expect(count()).toBe("10000 matches");
+  vi.useRealTimers();
+});
+
 test("a search of a graph cut at its limit says its results are from the newest commits", async () => {
   vi.useFakeTimers();
   const answers: ((m: unknown) => void)[] = [];

@@ -36,6 +36,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::read::refs_list,
             commands::read::forecast,
             commands::read::commit_details,
+            commands::read::head_oid,
             commands::read::rebase_list,
             commands::read::rebase_starts,
             commands::read::graph_rows,

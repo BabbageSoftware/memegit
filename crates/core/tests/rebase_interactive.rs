@@ -493,6 +493,7 @@ async fn a_conflict_stops_and_continue_carries_on_with_every_message() {
             total: 4,
             drops_joined: false,
             message_refused: false,
+            head_moved: false,
         })
     );
     assert_eq!(newest(&writer).undo, UndoState::InProgress(OpKind::Rebase));
@@ -511,6 +512,7 @@ async fn a_conflict_stops_and_continue_carries_on_with_every_message() {
             total: 4,
             drops_joined: false,
             message_refused: false,
+            head_moved: false,
         })
     );
     repo.write("four.txt", b"four resolved\n");
@@ -1379,11 +1381,13 @@ async fn a_commit_made_by_hand_at_a_stop_keeps_the_commits_squashed_into_it() {
     assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
     repo.write("two.txt", b"two resolved\n");
     writer.conflict_mark_resolved("two.txt").await.unwrap();
+    assert!(!status_of(&repo).rebase_step.unwrap().head_moved);
     // The commit box at the stop: the stopped commit is made by hand.
     writer.commit("by hand\n", false).await.unwrap();
     let status = status_of(&repo);
     assert!(status.staged.is_empty());
     assert!(!status.rebase_step.unwrap().drops_joined);
+    assert!(status.rebase_step.unwrap().head_moved);
     // Nothing is asked; an agreement sent anyway changes nothing.
     assert_eq!(
         writer.op_continue(true).await.unwrap(),

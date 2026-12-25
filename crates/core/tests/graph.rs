@@ -2186,3 +2186,24 @@ fn git_rev(dir: &Path, name: &str) -> String {
         .expect("run git");
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
+
+#[test]
+fn a_capped_search_stops_at_its_most_matches_and_says_where() {
+    let repo = TestRepo::new();
+    for m in ["needle a", "hay", "needle b", "needle c"] {
+        repo.git(&["commit", "-q", "--allow-empty", "-m", m]);
+    }
+    let store = complete(&repo.repo());
+    let all = store.search("needle");
+    assert_eq!(all.len(), 3);
+    let capped = store.search_capped("needle", 2);
+    assert_eq!(capped.rows, all[..2]);
+    assert!(capped.capped);
+    assert_eq!(capped.searched, all[1] + 1);
+    let whole = store.search_capped("needle", 3);
+    assert_eq!((whole.rows, whole.capped, whole.searched), (all, false, 4));
+    assert!(
+        !store.search_capped("", 1).capped,
+        "an empty query matches nothing"
+    );
+}

@@ -44,6 +44,11 @@ export const commands = {
 	/** One commit's message, people, parents and changed files. `oid` is a full 40-character id. */
 	commitDetails: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<CommitDetails_Serialize>("commit_details", { id, oid }, options),
 	/**
+	 * The commit HEAD is at in repository `id`, as 40 hexadecimal digits; `None` when its
+	 * branch has no commits yet. One look at HEAD, on a blocking thread.
+	 */
+	headOid: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("head_oid", { id }, options),
+	/**
 	 * The commits an interactive rebase from `from` would rewrite, for its dialog; read on
 	 * demand, in-process, without the write turn.
 	 */
@@ -51,14 +56,14 @@ export const commands = {
 	/** The commits of the current branch an interactive rebase can start from, newest first. */
 	rebaseStarts: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<RebaseStart[]>("rebase_starts", { id }, options),
 	/** Graph rows `start..end`, clamped to the rows known, with the generation they belong to. */
-	graphRows: (id: RepoId, start: number, end: number, options?: InvokeOptions) => __TAURI_INVOKE<GraphPage>("graph_rows", { id, start, end }, options),
+	graphRows: (id: RepoId, start: number, end: number, options?: InvokeOptions) => __TAURI_INVOKE<GraphPage_Serialize>("graph_rows", { id, start, end }, options),
 	/** How many graph rows are known, whether the walk is complete, and the graph's generation. */
 	graphLen: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<GraphLength_Serialize>("graph_len", { id }, options),
 	/**
 	 * Rows, ascending, whose message or author contains `query` (ignoring case), or whose
 	 * id starts with it (4 or more hexadecimal digits), with the generation they belong to.
 	 */
-	graphSearch: (id: RepoId, query: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphMatches>("graph_search", { id, query }, options),
+	graphSearch: (id: RepoId, query: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphMatches_Serialize>("graph_search", { id, query }, options),
 	/** The row of commit `oid` (a full 40-character id) in the current graph, if it is known yet. */
 	graphIndexOf: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphIndex_Serialize>("graph_index_of", { id, oid }, options),
 	/**
@@ -98,7 +103,7 @@ export const commands = {
 	measureConfig: (options?: InvokeOptions) => __TAURI_INVOKE<MeasureConfig>("measure_config", undefined, options),
 	/** Every kept operation log entry, oldest first. New ones arrive as `OpLogAdded`. */
 	oplogList: (options?: InvokeOptions) => __TAURI_INVOKE<OpLogEntry_Serialize[]>("oplog_list", undefined, options),
-	/** The current settings. */
+	/** The current settings, read off the main thread with one take of the session lock. */
 	settingsGet: (options?: InvokeOptions) => __TAURI_INVOKE<Settings>("settings_get", undefined, options),
 	/**
 	 * Saves `theme` and gives the window's own appearance the same theme, so the web
@@ -1307,6 +1312,11 @@ export type FetchStatusChanged = FetchStatusChanged_Serialize | FetchStatusChang
 export type FetchStatusChanged_Deserialize = {
 	id: RepoId,
 	status: FetchStatus_Deserialize,
+	/**
+	 *  The change comes from a fetch or push the person started (true), or from the
+	 *  automatic fetch (false).
+	 */
+	by_hand: boolean,
 };
 
 /**
@@ -1316,6 +1326,11 @@ export type FetchStatusChanged_Deserialize = {
 export type FetchStatusChanged_Serialize = {
 	id: RepoId,
 	status: FetchStatus_Serialize,
+	/**
+	 *  The change comes from a fetch or push the person started (true), or from the
+	 *  automatic fetch (false).
+	 */
+	by_hand: boolean,
 };
 
 /**  What the interface shows of a repository's fetches. */
@@ -1951,7 +1966,10 @@ export type GraphLength_Serialize = {
 };
 
 /**  The rows of one generation of a repository's commit graph that match a search. */
-export type GraphMatches = {
+export type GraphMatches = GraphMatches_Serialize | GraphMatches_Deserialize;
+
+/**  The rows of one generation of a repository's commit graph that match a search. */
+export type GraphMatches_Deserialize = {
 	/**  The generation of the graph that answered; rows of an older one are stale. */
 	generation: number,
 	/**
@@ -1968,6 +1986,42 @@ export type GraphMatches = {
 	searched: number,
 	/**  Matching rows, ascending. */
 	rows: number[],
+	/**
+	 *  The search stopped at the most matches one answer holds ([`MAX_MATCHES`]): only
+	 *  the first `searched` rows were searched, and later ones may match too. Left out
+	 *  when false.
+	 */
+	capped?: boolean,
+	/**  The scope of the graph searched: its rows are the commits searched. */
+	scope: GraphScope,
+	/**  The commit limit the graph searched was built with: the N a cut history names. */
+	limit: number,
+};
+
+/**  The rows of one generation of a repository's commit graph that match a search. */
+export type GraphMatches_Serialize = {
+	/**  The generation of the graph that answered; rows of an older one are stale. */
+	generation: number,
+	/**
+	 *  Whether the walk was complete before the search: if not, rows it adds later
+	 *  were not searched.
+	 */
+	complete: boolean,
+	/**
+	 *  The graph stopped at the commit limit with older history left: only its newest
+	 *  `searched` commits were searched.
+	 */
+	truncated: boolean,
+	/**  Rows searched. */
+	searched: number,
+	/**  Matching rows, ascending. */
+	rows: number[],
+	/**
+	 *  The search stopped at the most matches one answer holds ([`MAX_MATCHES`]): only
+	 *  the first `searched` rows were searched, and later ones may match too. Left out
+	 *  when false.
+	 */
+	capped?: boolean,
 	/**  The scope of the graph searched: its rows are the commits searched. */
 	scope: GraphScope,
 	/**  The commit limit the graph searched was built with: the N a cut history names. */
@@ -1975,10 +2029,32 @@ export type GraphMatches = {
 };
 
 /**  Rows of one generation of a repository's commit graph. */
-export type GraphPage = {
+export type GraphPage = GraphPage_Serialize | GraphPage_Deserialize;
+
+/**  Rows of one generation of a repository's commit graph. */
+export type GraphPage_Deserialize = {
 	/**  The generation of the graph that answered; rows of an older one are stale. */
 	generation: number,
 	rows: GraphRow[],
+	/**
+	 *  More rows were asked for than one answer holds ([`MAX_PAGE_ROWS`]): `rows` are the
+	 *  first of them, and the rest are to be asked for from `start + rows.length`. Left
+	 *  out when false.
+	 */
+	capped?: boolean,
+};
+
+/**  Rows of one generation of a repository's commit graph. */
+export type GraphPage_Serialize = {
+	/**  The generation of the graph that answered; rows of an older one are stale. */
+	generation: number,
+	rows: GraphRow[],
+	/**
+	 *  More rows were asked for than one answer holds ([`MAX_PAGE_ROWS`]): `rows` are the
+	 *  first of them, and the rest are to be asked for from `start + rows.length`. Left
+	 *  out when false.
+	 */
+	capped?: boolean,
 };
 
 /**
@@ -2293,11 +2369,14 @@ export type NewRepo_Serialize = {
 
 /**  Why there is no pull request to create from here. */
 export type NoPull = 
-/**
- *  HEAD is detached, or its branch has no commits (or cannot be pushed as it is):
- *  `Check out a branch first.`
- */
+/**  HEAD is detached, or its branch has no commits: `Check out a branch first.` */
 "NoBranch" | 
+/**
+ *  HEAD is on a branch the push refuses as it is: a link to another branch, or a name
+ *  starting with `-`: `This branch cannot be pushed as it is: it links to another
+ *  branch, or its name starts with "-".`
+ */
+"BranchRefused" | 
 /**
  *  No remote the branch pushes to (its upstream's, else the active one), or its address
  *  is not a GitHub repository's: `This branch's remote is not a GitHub repository.`
@@ -3316,7 +3395,14 @@ export type RebaseStart = {
  *  interactive rebase the app started, these count the dialog's lines from the oldest,
  *  each line once (a joined or dropped one too).
  */
-export type RebaseStep = {
+export type RebaseStep = RebaseStep_Serialize | RebaseStep_Deserialize;
+
+/**
+ *  How far a stopped rebase has come: it stopped at commit `number` of `total`. For an
+ *  interactive rebase the app started, these count the dialog's lines from the oldest,
+ *  each line once (a joined or dropped one too).
+ */
+export type RebaseStep_Deserialize = {
 	number: number,
 	total: number,
 	/**
@@ -3330,6 +3416,41 @@ export type RebaseStep = {
 	 *  Continue tries the message again; Skip keeps the commit with its old message.
 	 */
 	message_refused: boolean,
+	/**
+	 *  Whether HEAD moved since the stop (a commit made by hand at it, say; an
+	 *  interactive rebase the app started only): Skip then leaves out the commit the
+	 *  rebase stopped at, not the one made since. Optional to the interface's type only,
+	 *  and sent only when true.
+	 */
+	head_moved?: boolean,
+};
+
+/**
+ *  How far a stopped rebase has come: it stopped at commit `number` of `total`. For an
+ *  interactive rebase the app started, these count the dialog's lines from the oldest,
+ *  each line once (a joined or dropped one too).
+ */
+export type RebaseStep_Serialize = {
+	number: number,
+	total: number,
+	/**
+	 *  Whether skipping the commit it stopped at also drops the commits joined into it
+	 *  (an interactive rebase the app started only).
+	 */
+	drops_joined: boolean,
+	/**
+	 *  Whether Git made the commit it stopped at but a hook or signing refused its new
+	 *  message (a Reword or a Squash target of an interactive rebase the app started):
+	 *  Continue tries the message again; Skip keeps the commit with its old message.
+	 */
+	message_refused: boolean,
+	/**
+	 *  Whether HEAD moved since the stop (a commit made by hand at it, say; an
+	 *  interactive rebase the app started only): Skip then leaves out the commit the
+	 *  rebase stopped at, not the one made since. Optional to the interface's type only,
+	 *  and sent only when true.
+	 */
+	head_moved?: boolean,
 };
 
 /**  What a reference label stands for. */
@@ -3496,6 +3617,12 @@ export type RemoteAddress_Deserialize = {
 	 *  length.
 	 */
 	holds_secret: boolean,
+	/**
+	 *  `address` leaves out a user name that is no secret (`deploy@host:…`; never the
+	 *  user `git`): a change of address prefilled with `address` drops it. Never the
+	 *  name. Optional to the interface's type only, and sent only when true.
+	 */
+	drops_user?: boolean,
 };
 
 /**  Where a configured remote points, for its line's tip and the `Change address…` dialog. */
@@ -3515,6 +3642,12 @@ export type RemoteAddress_Serialize = {
 	 *  length.
 	 */
 	holds_secret: boolean,
+	/**
+	 *  `address` leaves out a user name that is no secret (`deploy@host:…`; never the
+	 *  user `git`): a change of address prefilled with `address` drops it. Never the
+	 *  name. Optional to the interface's type only, and sent only when true.
+	 */
+	drops_user?: boolean,
 };
 
 /**
@@ -3840,7 +3973,13 @@ export type Standing =
 /**  The remote branch lacks this many of the branch's commits and has none of its own. */
 { Ahead: number } | 
 /**  The remote branch has commits the branch lacks. */
-"BehindOrDiverged";
+"BehindOrDiverged" | 
+/**
+ *  The two could not be compared: the walk between them failed, or counted nothing
+ *  between two different commits (a shallow clone missing the history between them).
+ *  Only the dialog's standing line says so; the pull request can still be created.
+ */
+"NotCompared";
 
 /**  One entry of the stash, `stash@{index}`. */
 export type StashInfo = {
@@ -3875,7 +4014,7 @@ export type Status_Deserialize = {
 	 *  Git's own files say; `None` otherwise. Optional to the interface's type only, so a
 	 *  status built by hand may leave it out.
 	 */
-	rebase_step?: RebaseStep | null,
+	rebase_step?: RebaseStep_Deserialize | null,
 };
 
 /**
@@ -3898,7 +4037,7 @@ export type Status_Serialize = {
 	 *  Git's own files say; `None` otherwise. Optional to the interface's type only, so a
 	 *  status built by hand may leave it out.
 	 */
-	rebase_step?: RebaseStep,
+	rebase_step?: RebaseStep_Serialize,
 };
 
 /**  One step, as the interface shows it. */

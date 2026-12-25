@@ -37,12 +37,25 @@ pub struct GraphLength {
     pub email: Option<String>,
 }
 
+/// The most rows one `graph_rows` answer holds: laying out rows holds the graph's read
+/// lock, and costs more the more lines are alive. Five of the interface's pages.
+pub const MAX_PAGE_ROWS: u32 = 1_000;
+
+/// The most matches one `graph_search` answer holds.
+pub const MAX_MATCHES: usize = 10_000;
+
 /// Rows of one generation of a repository's commit graph.
 #[derive(Serialize, specta::Type, Clone, Debug)]
 pub struct GraphPage {
     /// The generation of the graph that answered; rows of an older one are stale.
     pub generation: u32,
     pub rows: Vec<GraphRow>,
+    /// More rows were asked for than one answer holds ([`MAX_PAGE_ROWS`]): `rows` are the
+    /// first of them, and the rest are to be asked for from `start + rows.length`. Left
+    /// out when false.
+    #[specta(optional)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub capped: bool,
 }
 
 /// Where a commit is in one generation of a repository's commit graph.
@@ -92,6 +105,12 @@ pub struct GraphMatches {
     pub searched: u32,
     /// Matching rows, ascending.
     pub rows: Vec<u32>,
+    /// The search stopped at the most matches one answer holds ([`MAX_MATCHES`]): only
+    /// the first `searched` rows were searched, and later ones may match too. Left out
+    /// when false.
+    #[specta(optional)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub capped: bool,
     /// The scope of the graph searched: its rows are the commits searched.
     pub scope: GraphScope,
     /// The commit limit the graph searched was built with: the N a cut history names.
@@ -163,6 +182,14 @@ pub async fn commit_details(
 ) -> Result<CommitDetails, CoreError> {
     let repo = state.repo(id)?;
     blocking(repo, move |repo| commits::details(&repo, &oid)).await
+}
+
+/// The commit HEAD is at in repository `id`, as 40 hexadecimal digits; `None` when its
+/// branch has no commits yet. One look at HEAD, on a blocking thread.
+#[tauri::command]
+pub async fn head_oid(state: State<'_, AppState>, id: RepoId) -> Result<Option<String>, CoreError> {
+    let repo = state.repo(id)?;
+    blocking(repo, |repo| commits::head_oid(&repo)).await
 }
 
 /// Graph rows `start..end`, clamped to the rows known, with the generation they belong to.
@@ -249,21 +276,36 @@ fn live_graph(state: &AppState, id: RepoId) -> Result<Arc<Graph>, CoreError> {
 }
 
 fn page(graph: &Graph, start: u32, end: u32) -> GraphPage {
+    page_within(graph, start, end, MAX_PAGE_ROWS)
+}
+
+/// [`page`], at most `max` rows.
+fn page_within(graph: &Graph, start: u32, end: u32, max: u32) -> GraphPage {
+    let held = end.min(start.saturating_add(max));
+    let rows = graph.store.rows(start, held);
     GraphPage {
         generation: graph.generation,
-        rows: graph.store.rows(start, end),
+        capped: held < end && rows.len() as u32 == max,
+        rows,
     }
 }
 
 fn matches(graph: &Graph, query: &str) -> GraphMatches {
+    matches_within(graph, query, MAX_MATCHES)
+}
+
+/// [`matches`], at most `max` matching rows.
+fn matches_within(graph: &Graph, query: &str, max: usize) -> GraphMatches {
     // Read before searching: a walk complete then has every row in the search.
     let len = graph.store.len();
+    let found = graph.store.search_capped(query, max);
     GraphMatches {
         generation: graph.generation,
         complete: len.complete,
         truncated: len.complete && len.truncated,
-        searched: len.known,
-        rows: graph.store.search(query),
+        searched: found.searched,
+        rows: found.rows,
+        capped: found.capped,
         scope: graph.scope,
         limit: graph.limit,
     }
@@ -324,11 +366,12 @@ fn length(graph: &Graph) -> GraphLength {
 /// `GraphProgress` events.
 #[tauri::command]
 pub async fn graph_set_scope(
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
     id: RepoId,
     scope: GraphScope,
 ) -> Result<GraphLength, CoreError> {
-    graph_set_scope_in(&state, id, scope)
+    // Off the async runtime's threads: it may open the repository to read `user.email`.
+    super::repo::off_main(app, move |state| graph_set_scope_in(state, id, scope)).await
 }
 
 fn graph_set_scope_in(
@@ -588,6 +631,9 @@ mod tests {
             .args(["-c", "commit.gpgsign=false"])
             .args(args)
             .current_dir(dir)
+            .env("HOME", dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_ALLOW_PROTOCOL", "file")
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
@@ -835,11 +881,117 @@ mod tests {
                 truncated: false,
                 searched: 3,
                 rows: vec![0, 2],
+                capped: false,
                 scope: GraphScope::All,
                 limit: 1000,
             }
         );
         assert!(matches(&graph, "").rows.is_empty());
+    }
+
+    #[test]
+    fn a_search_stopped_at_its_most_matches_says_so_and_how_far_it_searched() {
+        let msgs = ["fix one", "fix two", "add three", "fix four", "add five"];
+        let (_dir, graph, _oids) = graph_of(2, &msgs);
+        // Newest first: rows 1, 3 and 4 match.
+        let found = matches_within(&graph, "fix", 2);
+        assert_eq!(found.rows, vec![1, 3]);
+        assert!(found.capped, "told it stopped, not a short answer");
+        assert_eq!(
+            found.searched, 4,
+            "rows after the second match were not searched"
+        );
+        let all = matches_within(&graph, "fix", 3);
+        assert_eq!(
+            (all.rows, all.capped, all.searched),
+            (vec![1, 3, 4], false, 5)
+        );
+        let json = serde_json::to_value(matches_within(&graph, "fix", 9)).unwrap();
+        assert!(json.get("capped").is_none(), "left out when false");
+    }
+
+    /// A complete graph of `n` commits on `main`, made at once with `git fast-import`,
+    /// whose messages are `fix N` (N from 0, oldest first).
+    fn graph_of_many(n: usize) -> (tempfile::TempDir, Graph) {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q", "-b", "main"]);
+        let mut stream = String::new();
+        for i in 0..n {
+            let message = format!("fix {i}\n");
+            stream.push_str(&format!(
+                "commit refs/heads/main\ncommitter T <t@example.com> {} +0000\ndata {}\n{message}\n",
+                1_700_000_000 + i,
+                message.len()
+            ));
+        }
+        let mut child = std::process::Command::new("git")
+            .args(["fast-import", "--quiet"])
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), stream.as_bytes()).unwrap();
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        let repo = Repo::open(dir.path()).unwrap();
+        let options = GraphOptions::all(100_000);
+        let (limit, scope, email) = (options.limit, options.scope, options.email.clone());
+        let priority = options.priority.clone();
+        let store = memegit_core::graph::GraphStore::start(&repo, options, |_| {});
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !store.len().complete {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "graph did not complete"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let graph = Graph {
+            generation: 1,
+            store,
+            exact: false,
+            limit,
+            scope,
+            email,
+            priority,
+        };
+        (dir, graph)
+    }
+
+    /// B266 with the real caps: a rows answer holds at most `MAX_PAGE_ROWS` and says so; a
+    /// search holds at most `MAX_MATCHES` and says how far it searched.
+    #[test]
+    fn the_real_caps_hold_and_are_told() {
+        let n = MAX_MATCHES + 500;
+        let (_dir, graph) = graph_of_many(n);
+        let known = graph.store.len().known;
+        assert_eq!(known as usize, n);
+        let held = page(&graph, 0, 5_000);
+        assert_eq!(held.rows.len(), MAX_PAGE_ROWS as usize);
+        assert!(held.capped);
+        let found = matches(&graph, "fix");
+        assert_eq!(found.rows.len(), MAX_MATCHES);
+        assert!(found.capped);
+        assert!(found.searched < known, "{} of {known}", found.searched);
+        assert_eq!(
+            found.searched as usize, MAX_MATCHES,
+            "every row matches: it stopped there"
+        );
+    }
+
+    #[test]
+    fn a_page_asked_for_past_its_most_rows_says_so() {
+        let (_dir, graph, _oids) = graph_of(1, &["a", "b", "c", "d", "e"]);
+        let held = page_within(&graph, 1, 5, 2);
+        assert_eq!(held.rows.len(), 2);
+        assert!(held.capped, "the rest is to be asked for, not missing");
+        let whole = page_within(&graph, 1, 5, 4);
+        assert_eq!((whole.rows.len(), whole.capped), (4, false));
+        let past_end = page_within(&graph, 3, 50, 4);
+        assert_eq!((past_end.rows.len(), past_end.capped), (2, false));
     }
 
     #[test]
@@ -853,6 +1005,7 @@ mod tests {
                 truncated: true,
                 searched: 2,
                 rows: vec![0],
+                capped: false,
                 scope: GraphScope::All,
                 limit: 2,
             }
@@ -1013,6 +1166,7 @@ mod tests {
                 truncated: false,
                 searched: 2,
                 rows: vec![1],
+                capped: false,
                 scope: GraphScope::CurrentBranch,
                 limit: 1000,
             }

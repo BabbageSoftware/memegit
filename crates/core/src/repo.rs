@@ -223,6 +223,8 @@ impl Repo {
     /// `Io` when the repository can no longer be opened (moved, deleted, or its
     /// configuration made unreadable).
     pub fn gix_for_read(&self) -> Result<gix::Repository> {
+        #[cfg(test)]
+        HANDLES_OPENED.with(|n| n.set(n.get() + 1));
         let mut gix = self.inner.sync.to_thread_local();
         gix.reload().map_err(|e| CoreError {
             kind: ErrorKind::Io,
@@ -235,6 +237,13 @@ impl Repo {
         })?;
         Ok(gix)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many handles [`Repo::gix_for_read`] opened on this thread, for tests that count
+    /// them.
+    pub(crate) static HANDLES_OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl std::fmt::Debug for Repo {

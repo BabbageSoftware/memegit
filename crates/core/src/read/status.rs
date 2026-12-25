@@ -71,6 +71,13 @@ pub struct RebaseStep {
     /// message (a Reword or a Squash target of an interactive rebase the app started):
     /// Continue tries the message again; Skip keeps the commit with its old message.
     pub message_refused: bool,
+    /// Whether HEAD moved since the stop (a commit made by hand at it, say; an
+    /// interactive rebase the app started only): Skip then leaves out the commit the
+    /// rebase stopped at, not the one made since. Optional to the interface's type only,
+    /// and sent only when true.
+    #[specta(optional)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub head_moved: bool,
 }
 
 /// How long `git status` may run before it is stopped and the read fails.
@@ -98,10 +105,17 @@ pub enum StatusRoute {
 /// The status of `repo`: in-process (the faster of the two implementations on the
 /// 50,000-file fixture: see `benches/status.rs`), unless the repository configures a
 /// filter driver, when `git status` reads it, as `git` describes.
+///
+/// One handle on the repository, its configuration read once, decides the route and
+/// reads in-process.
 pub fn status(repo: &Repo, git: &GitStatus) -> Result<Status> {
-    match status_route(repo)? {
-        StatusRoute::InProcess => status_with_gix(repo),
-        StatusRoute::Git => run_git_status(repo, &git.git, Some(&git.env.get_blocking())),
+    let gix = repo.gix_for_read().map_err(redacted)?;
+    match route_of(&gix) {
+        StatusRoute::InProcess => status_on(repo, &gix),
+        StatusRoute::Git => {
+            drop(gix);
+            run_git_status(repo, &git.git, Some(&git.env.get_blocking()))
+        }
     }
     .map_err(redacted)
 }
@@ -116,7 +130,11 @@ fn redacted(mut err: CoreError) -> CoreError {
 /// Which implementation [`status`] uses for `repo`: [`StatusRoute::Git`] when any
 /// configuration it reads (in any scope, trusted or not) names a filter driver's program.
 pub fn status_route(repo: &Repo) -> Result<StatusRoute> {
-    let gix = repo.gix_for_read()?;
+    Ok(route_of(&repo.gix_for_read()?))
+}
+
+/// [`status_route`] on an open handle.
+fn route_of(gix: &gix::Repository) -> StatusRoute {
     let config = gix.config_snapshot();
     let driver = config
         .plumbing()
@@ -129,11 +147,11 @@ pub fn status_route(repo: &Repo) -> Result<StatusRoute> {
                     .iter()
                     .any(|key| section.value(key).is_some())
         });
-    Ok(if driver {
+    if driver {
         StatusRoute::Git
     } else {
         StatusRoute::InProcess
-    })
+    }
 }
 
 /// The status of `repo` from `git status --porcelain=v2 -z`, run with the environment
@@ -182,17 +200,11 @@ fn run_git_status(
     let group = crate::platform::ChildGroup::adopt_std(&child);
     let stdout = child.stdout.take().map(drain);
     let stderr = child.stderr.take().map(drain);
-    let output = match stdout.map(|rx| rx.recv_timeout(GIT_STATUS_TIMEOUT)) {
-        Some(Ok(bytes)) => bytes,
-        _ => {
+    let output = match waited(stdout.as_ref(), GIT_STATUS_TIMEOUT) {
+        Ok(bytes) => bytes,
+        Err(e) => {
             group.end_std(&mut child, crate::platform::CHILD_TERM_GRACE);
-            return Err(CoreError::new(
-                ErrorKind::GitFailed,
-                format!(
-                    "git status did not finish within {} seconds.",
-                    GIT_STATUS_TIMEOUT.as_secs()
-                ),
-            ));
+            return Err(e);
         }
     };
     let exit = group
@@ -219,6 +231,29 @@ fn run_git_status(
     }
     sort(&mut status);
     Ok(status)
+}
+
+/// What `git status` printed, from [`drain`]'s channel `rx`, waiting up to `timeout`. A
+/// child that does not finish in time and output that could not be read (no pipe, or the
+/// read failed and the channel closed) are told apart.
+fn waited(rx: Option<&mpsc::Receiver<Vec<u8>>>, timeout: Duration) -> Result<Vec<u8>> {
+    let unread = || {
+        CoreError::new(
+            ErrorKind::GitFailed,
+            "Could not read the output of git status.",
+        )
+    };
+    match rx.map(|rx| rx.recv_timeout(timeout)) {
+        Some(Ok(bytes)) => Ok(bytes),
+        Some(Err(mpsc::RecvTimeoutError::Timeout)) => Err(CoreError::new(
+            ErrorKind::GitFailed,
+            format!(
+                "git status did not finish within {} seconds.",
+                timeout.as_secs()
+            ),
+        )),
+        Some(Err(mpsc::RecvTimeoutError::Disconnected)) | None => Err(unread()),
+    }
 }
 
 /// Reads `pipe` to its end on its own thread; the bytes arrive on the returned channel.
@@ -325,7 +360,11 @@ fn change(path: &[u8], old: Option<&[u8]>, kind: ChangeKind) -> FileChange {
 /// files is split into several directory walks that run at once, each limited by
 /// pathspec to its share of the tree, while tracked files are checked on other threads.
 pub fn status_with_gix(repo: &Repo) -> Result<Status> {
-    let gix = repo.gix_for_read()?;
+    status_on(repo, &repo.gix_for_read()?)
+}
+
+/// [`status_with_gix`] on an open handle.
+fn status_on(repo: &Repo, gix: &gix::Repository) -> Result<Status> {
     let index = gix.index_or_empty().map_err(|e| failed(&e))?;
     let precompose = gix
         .filesystem_options()
@@ -342,7 +381,7 @@ pub fn status_with_gix(repo: &Repo) -> Result<Status> {
                 scope.spawn(move || untracked_in(&walker, index, patterns))
             })
             .collect();
-        let tracked = tracked_changes(&gix, index.clone());
+        let tracked = tracked_changes(gix, index.clone());
         let untracked: Result<Vec<Vec<FileChange>>> = walks
             .into_iter()
             .map(|walk| {
@@ -679,14 +718,15 @@ pub(crate) fn rebase_step(repo: &Repo) -> Option<RebaseStep> {
     if number < 1 || number > total {
         return None;
     }
-    use crate::write::rebase_interactive::{Stop, joined_after, stop};
+    use crate::write::rebase_interactive::{Stop, joined_after, stop_and_head_moved};
     // Read once: with the app's record there, it opens the repository and resolves HEAD.
-    let stop = stop(repo);
+    let (stop, head_moved) = stop_and_head_moved(repo);
     Some(RebaseStep {
         number,
         total,
         drops_joined: joined_after(repo, stop),
         message_refused: stop == Stop::MessageRefused,
+        head_moved,
     })
 }
 
@@ -736,6 +776,51 @@ u UU N... 100644 100644 100644 100644 aa bb cc both\0\
         assert_eq!(s.conflicted, ["both"]);
         assert_eq!(s.unstaged[1].path, "dir/");
         assert_eq!(s.unstaged.len(), 2);
+    }
+
+    #[test]
+    fn a_read_failure_and_a_timeout_get_different_sentences() {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        drop(tx);
+        let failed = waited(Some(&rx), Duration::from_secs(10)).unwrap_err();
+        assert_eq!(failed.message, "Could not read the output of git status.");
+        assert_eq!(
+            waited(None, Duration::from_secs(10)).unwrap_err().message,
+            "Could not read the output of git status."
+        );
+        let (_tx, rx) = mpsc::channel::<Vec<u8>>();
+        let late = waited(Some(&rx), Duration::from_millis(10)).unwrap_err();
+        assert_eq!(late.message, "git status did not finish within 0 seconds.");
+        let (tx, rx) = mpsc::channel();
+        tx.send(b"out".to_vec()).unwrap();
+        assert_eq!(waited(Some(&rx), Duration::from_secs(1)).unwrap(), b"out");
+    }
+
+    /// A status read opens one handle (and reads the configuration once), not one for
+    /// the route and another for the read.
+    #[test]
+    fn a_status_read_opens_one_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        std::fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        let repo = Repo::open(dir.path()).unwrap();
+        let git = GitStatus {
+            git: crate::platform::locate_git().unwrap(),
+            env: EnvSource::fixed(HashMap::new()),
+        };
+        let opened = || crate::repo::HANDLES_OPENED.with(|n| n.get());
+        let before = opened();
+        let read = status(&repo, &git).unwrap();
+        assert_eq!(read.unstaged.len(), 1);
+        assert_eq!(opened() - before, 1);
     }
 
     #[test]

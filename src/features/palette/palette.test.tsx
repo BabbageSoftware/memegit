@@ -717,6 +717,17 @@ test("commit search waits for the pause, needs three characters, and drops stale
   const commits = screen.getAllByRole("group").at(-1)!;
   expect(document.getElementById(commits.getAttribute("aria-labelledby")!)!.textContent).toBe("Commits in the newest 1,000 commits");
   expect(within(commits).getAllByRole("option").map(labelOf)).toEqual(["commit 3"]);
+  // Capped by the core, `searched` is where the search stopped: the heading names no count (B266).
+  type("abcdef");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  await act(async () => {
+    answers[3].resolve({ generation: 5, complete: true, truncated: true, capped: true, searched: 10412, rows: [3] });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  const capped = screen.getAllByRole("group").at(-1)!;
+  expect(document.getElementById(capped.getAttribute("aria-labelledby")!)!.textContent).toBe("Commits");
 });
 
 test("the Commits section is searched again when the graph completes or is replaced, with no key (B110)", async () => {

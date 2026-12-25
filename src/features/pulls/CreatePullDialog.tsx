@@ -212,6 +212,7 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
     standing === "NotOnRemote" ? t.notOnRemote(remote)
     : ahead !== null ? t.aheadOf(ahead, remote, remoteBranch)
     : diverged ? t.diverged(remote, remoteBranch)
+    : standing === "NotCompared" ? t.NOT_COMPARED
     : null;
 
   const locked = phase !== null;

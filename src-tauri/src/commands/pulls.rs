@@ -297,11 +297,15 @@ fn ready(state: &AppState, id: RepoId) -> Result<PrContext> {
             ErrorKind::Internal,
             match no {
                 NoPull::NoBranch => "Check out a branch first.",
+                NoPull::BranchRefused => BRANCH_REFUSED,
                 NoPull::NotGithub => "This branch's remote is not a GitHub repository.",
             },
         )
     })
 }
+
+/// Why a pull request cannot be made from a branch the push refuses as it is.
+const BRANCH_REFUSED: &str = "This branch cannot be pushed as it is: it links to another branch, or its name starts with \"-\".";
 
 /// The design's sentence for `problem` as an error.
 pub(super) fn problem_error(problem: PullProblem, branch: &str, target: &str) -> CoreError {
@@ -351,14 +355,15 @@ fn refresh(state: &AppState, id: RepoId, now: &PrHead) -> Result<Vec<OpenPull>> 
     // The numbers held when the request starts: any other held when its answer comes was
     // held meanwhile (one just created), and the answer may predate it.
     let before: Vec<u32>;
+    let ticket = TICKETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     {
         let mut held = state.pulls();
         match held.get_mut(&id) {
             Some(p) if p.repo == *repo && p.head == *head => {
-                if p.asking {
+                if p.asking.is_some() {
                     return Ok(p.open.clone());
                 }
-                p.asking = true;
+                p.asking = Some(ticket);
                 before = p.open.iter().map(|o| o.number).collect();
             }
             _ => {
@@ -371,28 +376,26 @@ fn refresh(state: &AppState, id: RepoId, now: &PrHead) -> Result<Vec<OpenPull>> 
                         repo: repo.clone(),
                         head: head.clone(),
                         open: Vec::new(),
-                        asking: true,
+                        asking: Some(ticket),
                     },
                 );
                 before = Vec::new();
             }
         }
     }
-    let asking = Asking::new(state, id, repo, head);
+    let asking = Asking::new(state, id, ticket);
     let got = with_targets(&state.repo(id)?, &now.remote, |listed| {
         github.with_token(|e, t| pulls::list_open(e, t, repo, head, None, listed))
     })?;
     let latest = self::head(state, id);
     let mut held = state.pulls();
     asking.disarm();
-    let Some(p) = held
-        .get_mut(&id)
-        .filter(|p| p.repo == *repo && p.head == *head)
-    else {
-        // Closed, or replaced for other three: this answer is dropped.
+    let Some(p) = held.get_mut(&id).filter(|p| p.asking == Some(ticket)) else {
+        // Closed, or replaced (for other three, or for these three again with a newer
+        // request out): this answer is dropped.
         return Ok(held.get(&id).map(|p| p.open.clone()).unwrap_or_default());
     };
-    p.asking = false;
+    p.asking = None;
     let same = matches!(&latest, Ok(Ok(h)) if h.repo == *repo && h.remote_branch == *head);
     match got {
         Ok(mut open) if same => {
@@ -459,24 +462,25 @@ pub(super) fn open(state: &AppState, id: RepoId, number: u32) -> Result<()> {
     }
 }
 
-/// Marks a refresh in flight for `repo` and `head` of repository `id` as ended when
-/// dropped, unless disarmed: `asking` cannot stay set when the request path ends early or
-/// panics.
+/// The ticket of the next pull request refresh: see [`Pulls::asking`].
+static TICKETS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Marks the refresh with `ticket` of repository `id` as ended when dropped, unless
+/// disarmed: `asking` cannot stay set when the request path ends early or panics. A newer
+/// request's ticket is left alone.
 struct Asking<'a> {
     state: &'a AppState,
     id: RepoId,
-    repo: GithubRepo,
-    head: String,
+    ticket: u64,
     armed: bool,
 }
 
 impl<'a> Asking<'a> {
-    fn new(state: &'a AppState, id: RepoId, repo: &GithubRepo, head: &str) -> Self {
+    fn new(state: &'a AppState, id: RepoId, ticket: u64) -> Self {
         Asking {
             state,
             id,
-            repo: repo.clone(),
-            head: head.to_string(),
+            ticket,
             armed: true,
         }
     }
@@ -495,9 +499,9 @@ impl Drop for Asking<'_> {
         let mut held = self.state.pulls();
         if let Some(p) = held
             .get_mut(&self.id)
-            .filter(|p| p.repo == self.repo && p.head == self.head)
+            .filter(|p| p.asking == Some(self.ticket))
         {
-            p.asking = false;
+            p.asking = None;
         }
     }
 }
@@ -594,7 +598,11 @@ pub(crate) async fn create(
     // 1. The fresh look, in the write turn.
     let ctx = {
         let turn = writer.turn_cancellable(op.cancel_token()).await?;
-        pr_context(turn.repo())?
+        // A gix read: on a blocking thread, the turn held meanwhile.
+        let repo = turn.repo().clone();
+        tokio::task::spawn_blocking(move || pr_context(&repo))
+            .await
+            .map_err(|_| refusal("The command stopped unexpectedly."))??
     };
     let ctx = match ctx {
         Ok(ctx)
@@ -666,15 +674,17 @@ pub(crate) async fn create(
             log(None, &e.message);
             return Err(e);
         }
-        // The push took its own turn, so the active remote, its owner and repository, or
-        // the branch may have moved meanwhile: looked at once more, and nothing is asked of
-        // GitHub unless they are still what the fresh look found.
+        // The push took its own turn, so the active remote, its owner and repository, the
+        // branch, or the target may have moved meanwhile: looked at once more, and nothing
+        // is asked of GitHub unless they are still what the fresh look found (the target
+        // still listed, as the fresh look checked it).
         let still = matches!(
             context(state, id),
             Ok(Ok(now)) if now.repo == ctx.repo
                 && now.prepare.remote == ctx.prepare.remote
                 && now.prepare.branch == ctx.prepare.branch
                 && now.prepare.remote_branch == ctx.prepare.remote_branch
+                && (input.into_parent || now.prepare.targets.contains(&input.target))
         );
         if !still {
             log(None, CHANGED);
@@ -865,14 +875,14 @@ fn hold(state: &AppState, id: RepoId, repo: &GithubRepo, head: &str, pull: OpenP
         repo: repo.clone(),
         head: head.to_string(),
         open: Vec::new(),
-        asking: false,
+        asking: None,
     });
     if p.repo != *repo || p.head != head {
         *p = Pulls {
             repo: repo.clone(),
             head: head.to_string(),
             open: Vec::new(),
-            asking: false,
+            asking: None,
         };
     }
     if !p.open.iter().any(|o| o.number == pull.number) {
@@ -1187,6 +1197,23 @@ mod tests {
             refused.message,
             "This branch's remote is not a GitHub repository."
         );
+        // A branch that is a link to another: a branch is checked out, but cannot be pushed
+        // as it is.
+        repos.at(&["remote", "set-url", "origin", "https://github.com/o/r.git"]);
+        repos.at(&["symbolic-ref", "refs/heads/link", "refs/heads/feature"]);
+        repos.at(&["symbolic-ref", "HEAD", "refs/heads/link"]);
+        assert!(matches!(
+            entry(&a.state, a.id).unwrap(),
+            PrEntry::Disabled(NoPull::BranchRefused)
+        ));
+        let Err(refused) = ready(&a.state, a.id) else {
+            panic!("ready");
+        };
+        assert_eq!(
+            refused.message,
+            "This branch cannot be pushed as it is: it links to another branch, or its name \
+             starts with \"-\"."
+        );
         assert!(server.seen().is_empty());
     }
 
@@ -1340,6 +1367,31 @@ mod tests {
         assert_eq!(a.state.running_ops(), 0);
         // No request was begun, so none was told.
         assert_eq!(*a.told.lock().unwrap(), 0);
+    }
+
+    /// A target gone from the remote's branches while the push ran: nothing is asked of
+    /// GitHub, whose own refusal would otherwise be shown.
+    #[test]
+    fn a_target_gone_during_the_push_ends_before_any_request() {
+        let server = TestServer::start(vec![json_reply(201, json!({ "number": 1 }))]);
+        let repos = Repos::new();
+        repos.commit("One more");
+        let hook = repos.work.join(".git/hooks/pre-push");
+        std::fs::write(
+            &hook,
+            "#!/bin/sh\ngit update-ref -d refs/remotes/origin/main\n",
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let a = app(&repos, Account::Signed, &server.base);
+        let (result, _, pushed) = create_in(&a, input(true));
+        assert_eq!(pushed, Some(true));
+        assert_eq!(result.unwrap_err().message, CHANGED);
+        assert!(server.seen().is_empty());
+        assert_eq!(a.state.running_ops(), 0);
     }
 
     /// The push sets the upstream only for a branch with none configured: a local upstream
@@ -2085,7 +2137,7 @@ mod tests {
         asked.recv().unwrap();
         // While it is in flight, another for the same three asks nothing.
         assert_eq!(refresh(&a.state, a.id).unwrap(), []);
-        assert!(a.state.pulls()[&a.id].asking);
+        assert!(a.state.pulls()[&a.id].asking.is_some());
         // The branch changes before the answer comes: it is dropped, nothing is held.
         repos.at(&["checkout", "-q", "main"]);
         release.send(()).unwrap();
@@ -2394,21 +2446,22 @@ mod tests {
             repo: repo.clone(),
             head: "feature".into(),
             open: Vec::new(),
-            asking: true,
+            asking: Some(7),
         };
         a.state.pulls().insert(a.id, held());
         let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _asking = Asking::new(&a.state, a.id, &repo, "feature");
+            let _asking = Asking::new(&a.state, a.id, 7);
             panic!("the request path ends");
         }));
         assert!(ended.is_err());
-        assert!(!a.state.pulls()[&a.id].asking);
+        assert_eq!(a.state.pulls()[&a.id].asking, None);
         // Once disarmed (the answer was taken under the lock), it changes nothing.
         a.state.pulls().insert(a.id, held());
-        Asking::new(&a.state, a.id, &repo, "feature").disarm();
-        assert!(a.state.pulls()[&a.id].asking);
-        // Nor does it touch what is held for another head.
-        Asking::new(&a.state, a.id, &repo, "other");
-        assert!(a.state.pulls()[&a.id].asking);
+        Asking::new(&a.state, a.id, 7).disarm();
+        assert_eq!(a.state.pulls()[&a.id].asking, Some(7));
+        // Nor does an older request for the same three (held A, B, then A again): the
+        // newer request's turn goes on, so no second request starts meanwhile.
+        Asking::new(&a.state, a.id, 6);
+        assert_eq!(a.state.pulls()[&a.id].asking, Some(7));
     }
 }

@@ -49,6 +49,8 @@ export const aheadOf = (n: number, remote: string, name: string) =>
 /** The line above the buttons: behind or diverged; the button is disabled. */
 export const diverged = (remote: string, name: string) =>
   `This branch and ${oneLine(remote)}/${oneLine(name)} have diverged. Pull or push it yourself first.`;
+/** The line above the buttons: the core could not compare the two; nothing is pushed, and the button stays enabled. */
+export const NOT_COMPARED = "Could not compare the branch with the branch it pushes to.";
 export const CANCEL = "Cancel";
 export const CREATE = "Create pull request";
 export const PUSH_AND_CREATE = "Push and create pull request";

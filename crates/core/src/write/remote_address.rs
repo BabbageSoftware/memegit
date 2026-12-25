@@ -32,6 +32,23 @@ pub(crate) fn cut(address: &str) -> String {
     }
 }
 
+/// Whether [`cut`] takes a user-info part out of `address` (the user `git` it keeps
+/// aside). Never says which user.
+pub(crate) fn cut_drops_user(address: &str) -> bool {
+    if let Some(at) = address.find("://") {
+        let (scheme, rest) = (&address[..at], &address[at + 3..]);
+        let authority_len = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..authority_len];
+        return authority
+            .rfind('@')
+            .is_some_and(|user_end| !is_ssh_git_user(scheme, &authority[..user_end]));
+    }
+    let head_len = address.find('/').unwrap_or(address.len());
+    address[..head_len]
+        .rfind('@')
+        .is_some_and(|user_end| &address[..user_end] != "git")
+}
+
 /// Whether configuration value `value` may hold a password or a token: a `scheme://`
 /// address with a password, with any user-info part over HTTP(S) or FTP(S) (a token can
 /// stand alone as the user name), or with a query or fragment over HTTP(S); a
@@ -66,6 +83,28 @@ fn is_ssh_git_user(scheme: &str, user: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cut_drops_user_says_when_cut_takes_out_a_user() {
+        for (address, drops) in [
+            ("deploy@example.com:r.git", true),
+            ("ssh://deploy@example.com/r.git", true),
+            ("https://ghp_x@github.com/o/r.git", true),
+            ("git@github.com:o/r.git", false),
+            ("ssh://git@github.com/o/r.git", false),
+            ("https://github.com/o/r.git?x=1", false),
+            ("/a/path/with@sign/r.git", false),
+            ("https://github.com/o/r.git", false),
+        ] {
+            assert_eq!(cut_drops_user(address), drops, "{address}");
+            // As `cut` does it.
+            assert_eq!(
+                cut(address) != address && address.contains('@'),
+                drops,
+                "{address}"
+            );
+        }
+    }
 
     #[test]
     fn cut_takes_out_every_user_but_git_and_every_query() {

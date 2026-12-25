@@ -190,6 +190,31 @@ describe("earlyStatus: several files at once", () => {
   });
 });
 
+describe("a status read", () => {
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  test("that differs only in whether a commit was made at the rebase's stop is told (B103)", async () => {
+    const step = { number: 2, total: 3, drops_joined: false, message_refused: false };
+    const stopped = { ...st([], []), in_progress: "Rebase", rebase_step: step } as Status;
+    const moved = { ...stopped, rebase_step: { ...step, head_moved: true } } as Status;
+    const told: Status[] = [];
+    vi.mocked(commands.status).mockResolvedValueOnce(stopped as Status_Serialize);
+    const stop = subscribeStatus(43, { status: (s) => void told.push(s) });
+    await settle();
+    vi.mocked(commands.status).mockResolvedValueOnce(moved as Status_Serialize);
+    refreshStatus(43);
+    await settle();
+    expect(told.at(-1)?.rebase_step?.head_moved).toBe(true);
+    expect(currentStatus(43)).toEqual(moved);
+    // And back (a reset to the commit it stopped at).
+    vi.mocked(commands.status).mockResolvedValueOnce(stopped as Status_Serialize);
+    refreshStatus(43);
+    await settle();
+    expect(told.at(-1)?.rebase_step?.head_moved).toBeUndefined();
+    stop();
+  });
+});
+
 describe("moveEarly", () => {
   const settle = () => new Promise((r) => setTimeout(r, 0));
 

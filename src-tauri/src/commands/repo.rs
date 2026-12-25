@@ -20,12 +20,10 @@ pub fn startup_check(state: State<'_, AppState>) -> Result<(), CoreError> {
 /// Asks for a folder with the native dialog and opens the repository in it.
 /// `None` when the dialog is cancelled.
 #[tauri::command]
-pub async fn repo_open_dialog(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<Option<RepoInfo>, CoreError> {
-    match pick_folder(app, "Open Repository").await? {
-        Some(path) => state.open(&path).map(Some),
+pub async fn repo_open_dialog(app: AppHandle) -> Result<Option<RepoInfo>, CoreError> {
+    match pick_folder(app.clone(), "Open Repository").await? {
+        // Opening reads the repository: off the async runtime's threads.
+        Some(path) => off_main(app, move |state| state.open(&path).map(Some)).await,
         None => Ok(None),
     }
 }
@@ -39,12 +37,10 @@ pub async fn repo_open_recent(app: AppHandle, index: u32) -> Result<RepoInfo, Co
 /// Asks for a folder with the native dialog, runs `git init` there, and opens it.
 /// `None` when the dialog is cancelled.
 #[tauri::command]
-pub async fn repo_init_dialog(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<Option<RepoInfo>, CoreError> {
-    match pick_folder(app, "Create Repository in Folder").await? {
-        Some(path) => state.init(&path).map(Some),
+pub async fn repo_init_dialog(app: AppHandle) -> Result<Option<RepoInfo>, CoreError> {
+    match pick_folder(app.clone(), "Create Repository in Folder").await? {
+        // `git init` and the open: off the async runtime's threads.
+        Some(path) => off_main(app, move |state| state.init(&path).map(Some)).await,
         None => Ok(None),
     }
 }

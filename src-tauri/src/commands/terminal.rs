@@ -214,14 +214,14 @@ async fn blocking<T: Send + 'static>(
 
 /// Sends what arrives on `rx` through `send`, joining queued chunks into messages of up
 /// to [`MESSAGE_LIMIT`] bytes (plus at most one chunk), each only once it fits in
-/// `window`. `None` (the shell exited) is sent as an empty message, after everything
-/// before it, and ends the pump; so do the queue closing, the window closing (the
-/// session ended), and `send` failing (the window is gone).
+/// `window`. The pump ends on `None` (the shell exited), after everything before it; on
+/// the queue closing or the window closing (the core ended the session: closed, replaced,
+/// its tab gone); and on `send` failing (the interface is gone). Every end but the last
+/// sends the empty exit marker, once, so the interface always learns the session ended.
 fn pump(rx: Receiver<Output>, window: &OutputWindow, mut send: impl FnMut(Vec<u8>) -> bool) {
     while let Ok(first) = rx.recv() {
         let Some(mut message) = first else {
-            send(Vec::new());
-            return;
+            break;
         };
         let mut exited = false;
         while message.len() < MESSAGE_LIMIT {
@@ -234,14 +234,17 @@ fn pump(rx: Receiver<Output>, window: &OutputWindow, mut send: impl FnMut(Vec<u8
                 Err(_) => break,
             }
         }
-        if !window.take(message.len()) || !send(message) {
+        if !window.take(message.len()) {
+            break;
+        }
+        if !send(message) {
             return;
         }
         if exited {
-            send(Vec::new());
-            return;
+            break;
         }
     }
+    send(Vec::new());
 }
 
 #[cfg(test)]
@@ -752,6 +755,67 @@ mod tests {
     #[test]
     fn a_shell_that_exits_at_once_delivers_its_last_output_when_registered_first() {
         exits_at_once(First::Registration);
+    }
+
+    /// Opens, through the real wiring, a stand-in that waits for input and prints
+    /// nothing; returns what reaches the interface.
+    fn open_idle(state: &AppState, id: RepoId) -> (u32, Arc<Mutex<Vec<Vec<u8>>>>) {
+        let sent = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let record = sent.clone();
+        let env = HashMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
+        let term = open_terminal(
+            state,
+            id,
+            |root, on_data, on_exit| {
+                TermSession::open_shell(
+                    Path::new("/bin/cat"),
+                    &[],
+                    root,
+                    &env,
+                    80,
+                    24,
+                    on_data,
+                    on_exit,
+                )
+            },
+            move |m| {
+                record.lock().unwrap().push(m);
+                true
+            },
+            |_| {},
+        )
+        .unwrap();
+        (term, sent)
+    }
+
+    #[test]
+    fn a_session_the_core_ends_sends_the_exit_marker_once() {
+        let _watchdog = watchdog(Duration::from_secs(60), "the core ends a session");
+        let (_dir, state, id) = one_tab();
+        let markers = |sent: &Mutex<Vec<Vec<u8>>>| {
+            sent.lock().unwrap().iter().filter(|m| m.is_empty()).count()
+        };
+        // Closed.
+        let (term, closed) = open_idle(&state, id);
+        state.term_close(term).unwrap();
+        assert!(within(|| markers(&closed) == 1), "no marker after a close");
+        // Replaced by a new session for the same tab.
+        let (_, replaced) = open_idle(&state, id);
+        let (_, newer) = open_idle(&state, id);
+        assert!(
+            within(|| markers(&replaced) == 1),
+            "no marker after a replace"
+        );
+        // Every terminal ended (the tab gone, the app's exit).
+        state.end_all_terminals();
+        assert!(
+            within(|| markers(&newer) == 1),
+            "no marker after the end of all"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        for sent in [&closed, &replaced, &newer] {
+            assert_eq!(markers(sent), 1, "the marker went out more than once");
+        }
     }
 
     #[test]

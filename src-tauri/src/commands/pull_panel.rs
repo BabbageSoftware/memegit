@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use memegit_core::github::pull_list::{self, MergeMethod, PullAnswer, PullItem, PullParent};
 use memegit_core::github::pull_merge::{self, MergeProblem};
 use memegit_core::github::pulls::{self, PullProblem};
-use memegit_core::read::pull_request::{PullHome, pull_home, with_targets};
+use memegit_core::read::pull_request::{PullHome, pull_home, remote_branch_of, with_targets};
 use memegit_core::write::progress::Progress;
 use memegit_core::write::pull_ops::{PrFetch, not_fetched, pr_branch};
 use memegit_core::{CoreError, ErrorKind, Result};
@@ -308,29 +308,27 @@ pub(crate) async fn checkout(
                 e
             });
     }
-    let listed = || with_targets(&state.repo(id)?, remote, |listed| listed(&item.head));
-    if !listed()? {
-        writer
-            .pr_fetch(
-                Some(op.id()),
-                remote,
-                PrFetch::Remote,
-                on_progress,
-                op.cancel_token(),
-            )
-            .await?;
-        if !listed()? {
-            return Err(refusal(
-                ErrorKind::Internal,
-                not_fetched(remote, &item.head),
-            ));
+    // Where the remote's fetch refspec keeps the branch, as delete and set-upstream find it.
+    let listed = || remote_branch_of(&state.repo(id)?, remote, &item.head);
+    let found = match listed()? {
+        Some(found) => found,
+        None => {
+            writer
+                .pr_fetch(
+                    Some(op.id()),
+                    remote,
+                    PrFetch::Remote,
+                    on_progress,
+                    op.cancel_token(),
+                )
+                .await?;
+            listed()?
+                .ok_or_else(|| refusal(ErrorKind::Internal, not_fetched(remote, &item.head)))?
         }
-    }
+    };
     // As a remote branch: a local branch literally named `REMOTE/HEAD` is never taken
     // for it.
-    writer
-        .remote_branch_switch(&format!("{remote}/{}", item.head))
-        .await
+    writer.remote_branch_switch(&found).await
 }
 
 /// A merge's outcome to record as its step once the write turn is free.
@@ -1048,6 +1046,32 @@ mod tests {
         );
         assert_eq!(server.seen().len(), 1);
         assert_eq!(a.state.running_ops(), 0);
+    }
+
+    /// A remote whose fetch refspec keeps its branches elsewhere: the head is found
+    /// there and switched to, never called not fetched.
+    #[test]
+    fn a_head_kept_elsewhere_by_the_fetch_refspec_is_switched_to() {
+        let server = TestServer::start(vec![usual()]);
+        let repos = Repos::new();
+        repos.at(&[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/mirror/*",
+        ]);
+        for gone in ["main", "feature", "nest"] {
+            let _ = repos.at(&["update-ref", "-d", &format!("refs/remotes/origin/{gone}")]);
+        }
+        repos.at(&["fetch", "-q", "origin"]);
+        let a = app(&repos, true, &server.base);
+        listed(&a, PrFilter::All);
+        rt().block_on(checkout(&a.state, a.id, 128, OP, |_| {}))
+            .unwrap();
+        assert_eq!(repos.current(), "feature");
+        assert_eq!(
+            repos.at(&["rev-parse", "--symbolic-full-name", "feature@{upstream}"]),
+            "refs/remotes/mirror/feature"
+        );
     }
 
     #[test]

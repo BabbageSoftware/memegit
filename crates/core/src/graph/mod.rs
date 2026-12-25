@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use crate::read::refs::RefLabel;
 
 pub use run::{MAX_RUN, REACH, Run, RunCommit, RunTo, run};
-pub use store::GraphStore;
+pub use store::{GraphStore, Matches};
 
 /// Which commits a graph shows.
 #[derive(

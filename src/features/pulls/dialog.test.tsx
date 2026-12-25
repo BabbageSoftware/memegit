@@ -474,6 +474,12 @@ test("the four states of the line and the button", () => {
   expect(screen.getByText(text.diverged("origin", "main"))).toBeTruthy();
   expect((mainButton() as HTMLButtonElement).disabled).toBe(true);
   cleanup();
+  // Not compared (M5): only the line says so; nothing is pushed and the button works.
+  renderDialog({ standing: "NotCompared" });
+  expect(screen.getByText("Could not compare the branch with the branch it pushes to.")).toBeTruthy();
+  expect(mainButton().textContent).toBe(text.CREATE);
+  expect((mainButton() as HTMLButtonElement).disabled).toBe(false);
+  cleanup();
   renderDialog({ standing: "Same" });
   expect(screen.queryByText(/pushed first|diverged/)).toBeNull();
   expect(mainButton().textContent).toBe(text.CREATE);

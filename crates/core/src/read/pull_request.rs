@@ -17,7 +17,7 @@ use super::upstream::{home_remote, home_remote_in};
 use super::{lossy, read_error};
 use crate::github::pulls::GithubRepo;
 use crate::write::github_remote::github_repo_of;
-use crate::write::remote_ops::{current_push_branch, push_destination};
+use crate::write::remote_ops::{current_push_branch, push_destination, tracking_ref};
 use crate::{HeadState, Repo, Result};
 
 /// The most characters the preset title has, as the dialog's title field allows.
@@ -40,14 +40,21 @@ pub enum Standing {
     Ahead(u32),
     /// The remote branch has commits the branch lacks.
     BehindOrDiverged,
+    /// The two could not be compared: the walk between them failed, or counted nothing
+    /// between two different commits (a shallow clone missing the history between them).
+    /// Only the dialog's standing line says so; the pull request can still be created.
+    NotCompared,
 }
 
 /// Why there is no pull request to create from here.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub enum NoPull {
-    /// HEAD is detached, or its branch has no commits (or cannot be pushed as it is):
-    /// `Check out a branch first.`
+    /// HEAD is detached, or its branch has no commits: `Check out a branch first.`
     NoBranch,
+    /// HEAD is on a branch the push refuses as it is: a link to another branch, or a name
+    /// starting with `-`: `This branch cannot be pushed as it is: it links to another
+    /// branch, or its name starts with "-".`
+    BranchRefused,
     /// No remote the branch pushes to (its upstream's, else the active one), or its address
     /// is not a GitHub repository's: `This branch's remote is not a GitHub repository.`
     NotGithub,
@@ -122,9 +129,11 @@ pub struct PullHome {
 /// GitHub repository's.
 pub fn pull_home(repo: &Repo) -> Result<Option<PullHome>> {
     let gix = repo.gix_for_read()?;
+    // The branch HEAD is on before its first commit counts as the branch: its upstream's
+    // remote, as the interface's rule (`pullsRemote`) reads it.
     let branch = match crate::repo::head_state(&gix)? {
-        HeadState::Branch(branch) => Some(branch),
-        _ => None,
+        HeadState::Branch(branch) | HeadState::Unborn(branch) => Some(branch),
+        HeadState::Detached(_) => None,
     };
     let Some(remote) = home_remote(repo, branch.as_deref())? else {
         return Ok(None);
@@ -154,6 +163,20 @@ pub fn with_targets<T>(
     Ok(f(&|name| targets.has(name)))
 }
 
+/// The name a checkout of `remote`'s branch `name` switches to as a remote branch: this
+/// repository's copy of it, where the remote's fetch refspec keeps it ([`tracking_ref`]),
+/// without `refs/remotes/`, when [`with_targets`] lists `name`. `None` when the
+/// repository does not have it there.
+pub fn remote_branch_of(repo: &Repo, remote: &str, name: &str) -> Result<Option<String>> {
+    let gix = repo.gix_for_read()?;
+    let found = Targets::new(&gix, remote).tracking(name);
+    Ok(found.and_then(|full| {
+        full.strip_prefix("refs/remotes/")
+            .filter(|short| short.contains('/'))
+            .map(str::to_string)
+    }))
+}
+
 /// [`PrHead`] on a `gix` handle, with the branch's commit and the full name of this
 /// repository's copy of the branch a push goes to.
 fn head_of(
@@ -165,7 +188,11 @@ fn head_of(
     // A branch the push refuses (a link to another branch, a name starting with `-`) is
     // no branch to create a pull request from either.
     let Ok(local) = current_push_branch(gix, &branch) else {
-        return Ok(Err(NoPull::NoBranch));
+        return Ok(Err(if refused_as_is(gix, &branch) {
+            NoPull::BranchRefused
+        } else {
+            NoPull::NoBranch
+        }));
     };
     let Some(remote) = home_remote_in(gix, Some(&branch)) else {
         return Ok(Err(NoPull::NotGithub));
@@ -188,6 +215,27 @@ fn head_of(
         on_remote,
     };
     Ok(Ok((head, local, tracking)))
+}
+
+/// Whether the push refuses the branch HEAD names for what it is, not for being gone:
+/// the name HEAD points to (as [`current_push_branch`] reads it; `branch` when HEAD is not
+/// symbolic) starts with `-`, or is a link to another branch (a symbolic reference).
+fn refused_as_is(gix: &gix::Repository, branch: &str) -> bool {
+    let direct = gix
+        .find_reference("HEAD")
+        .ok()
+        .and_then(|head| match head.target() {
+            gix::refs::TargetRef::Symbolic(to) => Some(to.as_bstr().to_string()),
+            gix::refs::TargetRef::Object(_) => None,
+        })
+        .unwrap_or_else(|| format!("refs/heads/{branch}"));
+    let short = direct.strip_prefix("refs/heads/").unwrap_or(&direct);
+    short.starts_with('-')
+        || gix
+            .try_find_reference(direct.as_str())
+            .ok()
+            .flatten()
+            .is_some_and(|r| r.target().try_id().is_none())
 }
 
 /// [`pr_context`], on a `gix` handle.
@@ -231,46 +279,58 @@ fn tracked(gix: &gix::Repository, tracking: &str) -> Option<ObjectId> {
         .and_then(|mut r| r.peel_to_id().ok().map(|id| id.detach()))
 }
 
-/// The check [`with_targets`] gives: one remote's branches, listed once, on the first
-/// name asked about.
+/// The check [`with_targets`] gives: whether a branch of one remote is in this
+/// repository, where the remote's fetch refspec keeps it ([`tracking_ref`], as delete and
+/// set-upstream find it), each folder listed once, on the first name asked about there.
 struct Targets<'a> {
     gix: &'a gix::Repository,
-    /// `refs/remotes/REMOTE/`.
-    prefix: String,
-    /// The full names under `prefix` that are not symbolic references, as Git lists them.
-    listed: std::cell::OnceCell<Vec<Vec<u8>>>,
+    remote: String,
+    /// By folder (the full name of this repository's copy of a branch, up to its last
+    /// `/`): the full names in it that are not symbolic references, as Git lists them.
+    listed: std::cell::RefCell<std::collections::HashMap<String, Vec<Vec<u8>>>>,
 }
 
 impl<'a> Targets<'a> {
     fn new(gix: &'a gix::Repository, remote: &str) -> Self {
         Targets {
             gix,
-            prefix: format!("refs/remotes/{remote}/"),
-            listed: std::cell::OnceCell::new(),
+            remote: remote.to_string(),
+            listed: std::cell::RefCell::default(),
         }
     }
 
-    /// Whether `name` is one of the remote's branches as [`remote_branches`] lists them:
-    /// not `HEAD`, not a symbolic reference. Byte for byte a listed name, never a lookup
-    /// by name (a file system that ignores case or Unicode normalisation finds `main`
-    /// for `Main`).
+    /// Whether `name` is one of the remote's branches as this repository has them: not
+    /// `HEAD`, not a symbolic reference. Byte for byte a listed name, never a lookup by
+    /// name (a file system that ignores case or Unicode normalisation finds `main` for
+    /// `Main`).
     fn has(&self, name: &str) -> bool {
+        self.tracking(name).is_some()
+    }
+
+    /// The full name of this repository's copy of the remote's branch `name`, when
+    /// [`Targets::has`] it.
+    fn tracking(&self, name: &str) -> Option<String> {
         if name.is_empty() || name == "HEAD" {
-            return false;
+            return None;
         }
-        let full = format!("{}{name}", self.prefix);
-        self.listed
-            .get_or_init(|| self.list())
+        let full = tracking_ref(self.gix, &self.remote, &format!("refs/heads/{name}"));
+        let folder = &full[..=full.rfind('/')?];
+        let mut listed = self.listed.borrow_mut();
+        let names = listed
+            .entry(folder.to_string())
+            .or_insert_with(|| self.list(folder));
+        names
             .iter()
             .any(|listed| listed.as_slice() == full.as_bytes())
+            .then_some(full)
     }
 
     /// The full names under `prefix`; none when the references cannot be read.
-    fn list(&self) -> Vec<Vec<u8>> {
+    fn list(&self, prefix: &str) -> Vec<Vec<u8>> {
         let Ok(platform) = self.gix.references() else {
             return Vec::new();
         };
-        let Ok(iter) = platform.prefixed(self.prefix.as_bytes()) else {
+        let Ok(iter) = platform.prefixed(prefix.as_bytes()) else {
             return Vec::new();
         };
         // A ref file that cannot be read or decoded is skipped, as the references read does.
@@ -283,8 +343,9 @@ impl<'a> Targets<'a> {
 
 /// How the branch at `local` stands against `tracking` (the full name of this
 /// repository's copy of the branch a push goes to). Counted as the branch list counts a
-/// branch against its upstream ([`refs::walk`], no limit); a commit that cannot be read
-/// leaves the counts at 0 there, and so here.
+/// branch against its upstream ([`refs::walk`], no limit). Only the same commit is
+/// [`Standing::Same`]: a walk that fails, or that counts nothing between two different
+/// commits, is [`Standing::NotCompared`], never "up to date", and never stops the dialog.
 fn standing(gix: &gix::Repository, local: ObjectId, tracking: &str) -> Standing {
     let Some(remote) = tracked(gix, tracking) else {
         return Standing::NotOnRemote;
@@ -294,11 +355,13 @@ fn standing(gix: &gix::Repository, local: ObjectId, tracking: &str) -> Standing 
     }
     let cache = gix.commit_graph_if_enabled().ok().flatten();
     let mut graph = gix.revision_graph::<Commit<u8>>(cache.as_ref());
-    let walk = refs::walk(&mut graph, local, remote, WalkLimits::NONE).unwrap_or_default();
-    match (walk.ahead, walk.behind) {
-        (0, 0) => Standing::Same,
-        (ahead, 0) => Standing::Ahead(ahead),
-        _ => Standing::BehindOrDiverged,
+    match refs::walk(&mut graph, local, remote, WalkLimits::NONE) {
+        Err(_) => Standing::NotCompared,
+        Ok(walk) => match (walk.ahead, walk.behind) {
+            (0, 0) => Standing::NotCompared,
+            (ahead, 0) => Standing::Ahead(ahead),
+            _ => Standing::BehindOrDiverged,
+        },
     }
 }
 
@@ -389,6 +452,7 @@ mod tests {
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("HOME", dir)
             .env("GIT_ALLOW_PROTOCOL", "file")
             .output()
             .unwrap();
@@ -477,7 +541,11 @@ mod tests {
             &["symbolic-ref", "refs/heads/link", "refs/heads/main"],
         );
         git(&dir, &["symbolic-ref", "HEAD", "refs/heads/link"]);
-        assert_eq!(no_pull(&dir), NoPull::NoBranch);
+        assert_eq!(no_pull(&dir), NoPull::BranchRefused);
+        // A branch whose name starts with `-`.
+        git(&dir, &["update-ref", "refs/heads/-dash", "refs/heads/main"]);
+        git(&dir, &["symbolic-ref", "HEAD", "refs/heads/-dash"]);
+        assert_eq!(no_pull(&dir), NoPull::BranchRefused);
     }
 
     #[test]
@@ -657,6 +725,75 @@ mod tests {
         );
     }
 
+    /// A walk that cannot read a commit between two different commits is no "up to date".
+    #[test]
+    fn a_walk_that_fails_between_two_commits_is_not_the_same() {
+        let (_root, dir, _bare) = fixture();
+        commit(&dir, "local");
+        // The remote branch at a commit whose parent's object cannot be read: the walk
+        // fails part way.
+        let other = git(&dir, &["commit-tree", "-m", "theirs", "HEAD^{tree}"]);
+        let tip = git(
+            &dir,
+            &["commit-tree", "-p", &other, "-m", "tip", "HEAD^{tree}"],
+        );
+        git(&dir, &["update-ref", "refs/remotes/origin/main", &tip]);
+        let object = dir.join(".git/objects").join(&other[..2]).join(&other[2..]);
+        let mut perms = std::fs::metadata(&object).unwrap().permissions();
+        #[expect(clippy::permissions_set_readonly_false, reason = "a test's own file")]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&object, perms).unwrap();
+        std::fs::write(&object, b"not an object").unwrap();
+        // Only the standing line says so (M5): the dialog still opens and can create.
+        let p = prepare(&dir);
+        assert_eq!(p.standing, Standing::NotCompared);
+        assert_eq!(p.branch, "main");
+    }
+
+    /// M5: a shallow clone whose remote branch was rewritten below the shallow boundary.
+    /// The walk stops at the boundary (it does not fail): the dialog opens, and says the
+    /// two have diverged.
+    #[test]
+    fn a_shallow_clone_rewritten_below_its_boundary_still_has_a_pull_request() {
+        let (_root, seed, bare) = fixture();
+        // Point origin back at the local folder before any command that could fetch.
+        github(&seed, bare.to_str().unwrap());
+        commit(&seed, "second");
+        commit(&seed, "third");
+        git(&seed, &["push", "-q", "origin", "main"]);
+        let shallow = seed.parent().unwrap().join("shallow");
+        let url = format!("file://{}", bare.display());
+        git(
+            seed.parent().unwrap(),
+            &[
+                "clone",
+                "-q",
+                "--depth",
+                "1",
+                &url,
+                shallow.to_str().unwrap(),
+            ],
+        );
+        for (key, value) in [
+            ("user.name", "Test"),
+            ("user.email", "test@example.com"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(&shallow, &["config", key, value]);
+        }
+        commit(&shallow, "mine");
+        // The remote branch is rewritten below the shallow boundary.
+        git(&seed, &["reset", "-q", "--hard", "HEAD~2"]);
+        commit(&seed, "theirs");
+        git(&seed, &["push", "-q", "--force", "origin", "main"]);
+        git(&shallow, &["fetch", "-q", "--depth", "1", "origin"]);
+        // Only now the GitHub address: nothing is fetched from here on.
+        github(&shallow, "https://github.com/o/r");
+        let p = prepare(&shallow);
+        assert_eq!(p.standing, Standing::BehindOrDiverged);
+        assert_eq!(p.branch, "main");
+    }
+
     #[test]
     fn targets_leave_out_the_head_and_the_remotes_head_pointer() {
         let (_root, dir, bare) = fixture();
@@ -706,6 +843,45 @@ mod tests {
         let checks = Targets::new(&gix, "origin");
         assert!(checks.has("alpha") && checks.has("main"));
         assert!(!checks.has("HEAD") && !checks.has("gone"));
+    }
+
+    /// A remote whose fetch refspec keeps its branches elsewhere: its branches are found
+    /// there, as delete and set-upstream find them.
+    #[test]
+    fn a_target_is_found_where_the_fetch_refspec_keeps_it() {
+        let (_root, dir, bare) = fixture();
+        git(&bare, &["branch", "feature", "main"]);
+        git(
+            &dir,
+            &["remote", "set-url", "origin", bare.to_str().unwrap()],
+        );
+        git(
+            &dir,
+            &[
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/*:refs/remotes/mirror/*",
+            ],
+        );
+        git(&dir, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        git(&dir, &["fetch", "-q", "origin"]);
+        github(&dir, "https://github.com/o/r");
+        let gix = gix::open_opts(&dir, gix::open::Options::isolated()).unwrap();
+        let checks = Targets::new(&gix, "origin");
+        assert!(checks.has("feature") && checks.has("main"));
+        assert!(!checks.has("gone") && !checks.has("HEAD") && !checks.has("Feature"));
+        assert_eq!(
+            checks.tracking("feature").as_deref(),
+            Some("refs/remotes/mirror/feature")
+        );
+        let repo = Repo::open(&dir).unwrap();
+        assert_eq!(
+            remote_branch_of(&repo, "origin", "feature")
+                .unwrap()
+                .as_deref(),
+            Some("mirror/feature")
+        );
+        assert_eq!(remote_branch_of(&repo, "origin", "gone").unwrap(), None);
     }
 
     #[test]
@@ -884,6 +1060,19 @@ mod tests {
         // A detached HEAD: the active remote.
         git(&dir, &["switch", "-q", "--detach"]);
         assert_eq!(home(&dir).unwrap().remote, "origin");
+        // The branch HEAD is on before its first commit: its upstream's remote too.
+        git(&dir, &["switch", "-q", "--orphan", "fresh"]);
+        git(&dir, &["config", "branch.fresh.remote", "fork"]);
+        git(&dir, &["config", "branch.fresh.merge", "refs/heads/fresh"]);
+        git(
+            &dir,
+            &["remote", "set-url", "fork", "git@github.com:me/r.git"],
+        );
+        assert_eq!(home(&dir).unwrap().remote, "fork");
+        git(
+            &dir,
+            &["remote", "set-url", "fork", "https://example.com/me/r"],
+        );
         // An upstream whose remote is gone counts as none: the active remote.
         git(&dir, &["switch", "-q", "main"]);
         git(&dir, &["config", "branch.main.remote", "gone"]);

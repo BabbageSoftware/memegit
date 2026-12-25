@@ -121,6 +121,7 @@ fn the_references_read_gives_each_remote_its_address_cut_of_secrets() {
             address: address.map(str::to_string),
             separate_push,
             holds_secret,
+            drops_user: false,
         }
     };
     assert_eq!(
@@ -138,7 +139,11 @@ fn the_references_read_gives_each_remote_its_address_cut_of_secrets() {
             address("e-ssh", Some("ssh://git@github.com/o/r.git"), false, false),
             address("f-query", Some("https://github.com/o/r.git"), false, true),
             address("g-scp-password", Some("github.com:o/r.git"), false, true),
-            address("h-ssh-user", Some("ssh://example.com/r.git"), false, false),
+            RemoteAddress {
+                // A user name that is no secret, which a change of address drops.
+                drops_user: true,
+                ..address("h-ssh-user", Some("ssh://example.com/r.git"), false, false)
+            },
             address("i-no-url", None, false, false),
         ]
     );

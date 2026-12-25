@@ -175,8 +175,16 @@ pub async fn github_fork(
         Clock(move || cancel.is_cancelled())
     })
     .await;
-    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    if changes_refs(&forked) {
+        repo_changed(&app, id, vec![ChangeScope::Refs]);
+    }
     forked
+}
+
+/// Whether a fork's outcome changed the repository: only one that ended well added the
+/// remote (a failure or a cancel adds none: the remote is added last, as one step).
+fn changes_refs(forked: &Result<GithubForked>) -> bool {
+    forked.is_ok()
 }
 
 /// The repository repository `id`'s GitHub repository was forked from, and its first 100
@@ -1649,6 +1657,13 @@ mod tests {
             "origin alone"
         );
         assert_eq!(a.state.running_ops(), 0);
+        // Nothing changed: no refresh is sent for it.
+        assert!(!changes_refs(&Err(err)));
+        assert!(changes_refs(&Ok(GithubForked {
+            owner: "o".into(),
+            name: "r".into(),
+            remote: "octo-me".into(),
+        })));
     }
 
     #[test]
