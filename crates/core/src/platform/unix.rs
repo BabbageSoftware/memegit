@@ -109,6 +109,12 @@ pub(super) fn lead_own_group(cmd: &mut tokio::process::Command) {
     unsafe { cmd.pre_exec(new_session) };
 }
 
+/// [`lead_own_group`] for a child run without the async runtime.
+pub(super) fn lead_own_group_std(cmd: &mut std::process::Command) {
+    // SAFETY: as in `spawn_login_shell`.
+    unsafe { cmd.pre_exec(new_session) };
+}
+
 /// Sends `SIGKILL` to every process in the group led by `pid`.
 pub(super) fn kill_group(pid: u32) {
     signal_group(pid, libc::SIGKILL);

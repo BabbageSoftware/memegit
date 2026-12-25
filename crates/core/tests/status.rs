@@ -675,3 +675,44 @@ fn a_failed_git_status_shows_git_s_output_without_a_password_or_token() {
         assert!(!detail.contains("b10-registered-token"), "{detail}");
     }
 }
+
+/// B35: a `git status` that does not finish in time is ended with everything it started:
+/// a hung filter driver does not survive it.
+#[test]
+fn a_hung_filter_driver_is_ended_with_git_status() {
+    let t = filtered("", true);
+    let pid_file = t.path().parent().unwrap().join("filter.pid");
+    let bin = program(
+        &t,
+        "hangs",
+        &format!("echo $$ > '{}'\nexec sleep 60", pid_file.display()),
+    );
+    t.git(&[
+        "config",
+        "filter.probe.clean",
+        bin.join("hangs").to_str().unwrap(),
+    ]);
+    let err = status::status_with_git(&t.repo(), &locate_git().unwrap()).unwrap_err();
+    assert!(err.message.contains("did not finish"), "{err:?}");
+    let pid = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .to_string();
+    let alive = |pid: &str| {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&out.stdout);
+        out.status.success() && !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while alive(&pid) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let survived = alive(&pid);
+    if survived {
+        let _ = std::process::Command::new("kill").arg(&pid).status();
+    }
+    assert!(!survived, "the filter driver survived git status");
+}

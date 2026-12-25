@@ -613,6 +613,12 @@ pub fn lead_own_group(cmd: &mut tokio::process::Command) {
     imp::lead_own_group(cmd);
 }
 
+/// [`lead_own_group`] for a child run without the async runtime (the status read's
+/// `git status`); see [`ChildGroup::adopt_std`].
+pub fn lead_own_group_std(cmd: &mut std::process::Command) {
+    imp::lead_own_group_std(cmd);
+}
+
 /// How long a child's group has between `SIGTERM` and `SIGKILL` when it is ended: Git
 /// removes its lock files when asked to end, so a cancelled command leaves none behind.
 pub const CHILD_TERM_GRACE: Duration = Duration::from_millis(500);
@@ -665,14 +671,50 @@ impl ChildGroup {
     /// Registers `child`, started through [`lead_own_group`]. `None` when it has no
     /// process id (it has been reaped already).
     pub fn adopt(child: &tokio::process::Child) -> Option<ChildGroup> {
-        let pid = child.id()?;
+        Some(Self::adopt_pid(child.id()?))
+    }
+
+    /// [`ChildGroup::adopt`] for a child run without the async runtime, started through
+    /// [`lead_own_group_std`]; reap it only with [`ChildGroup::wait_std`] or
+    /// [`ChildGroup::end_std`].
+    pub fn adopt_std(child: &std::process::Child) -> ChildGroup {
+        Self::adopt_pid(child.id())
+    }
+
+    fn adopt_pid(pid: u32) -> ChildGroup {
         ensure_exit_hook();
         let entry = std::sync::Arc::new(ChildEntry {
             pid,
             unreaped: std::sync::Mutex::new(true),
         });
         lock(&CHILD_GROUPS).push(entry.clone());
-        Some(ChildGroup(entry))
+        ChildGroup(entry)
+    }
+
+    /// [`ChildGroup::wait`] for a child adopted with [`ChildGroup::adopt_std`]: blocks
+    /// until it exits (outside the lock, so the exit hook is never held up), then reaps it
+    /// under the lock.
+    pub fn wait_std(
+        &self,
+        child: &mut std::process::Child,
+    ) -> std::io::Result<std::process::ExitStatus> {
+        // An error means it has been reaped already; `wait` then says so.
+        let _ = imp::wait_child_exited(self.0.pid);
+        let mut unreaped = lock(&self.0.unreaped);
+        let status = child.wait();
+        *unreaped = false;
+        status
+    }
+
+    /// [`ChildGroup::end`] for a child adopted with [`ChildGroup::adopt_std`], blocking.
+    pub fn end_std(&self, child: &mut std::process::Child, grace: Duration) {
+        self.0.signal(GroupSignal::Terminate);
+        let deadline = std::time::Instant::now() + grace;
+        while self.0.has_live_member() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.0.signal(GroupSignal::Kill);
+        let _ = self.wait_std(child);
     }
 
     /// Waits for `child` (the one adopted) to exit and reaps it, under the lock that

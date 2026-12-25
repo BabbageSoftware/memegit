@@ -161,6 +161,8 @@ fn run_git_status(
     {
         command.env_remove(var);
     }
+    // Its own group, so a timeout or the app's exit ends a hung filter driver with it.
+    crate::platform::lead_own_group_std(&mut command);
     let mut child = command
         .args([
             "status",
@@ -177,13 +179,13 @@ fn run_git_status(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| read_error("Could not run git status.", e))?;
+    let group = crate::platform::ChildGroup::adopt_std(&child);
     let stdout = child.stdout.take().map(drain);
     let stderr = child.stderr.take().map(drain);
     let output = match stdout.map(|rx| rx.recv_timeout(GIT_STATUS_TIMEOUT)) {
         Some(Ok(bytes)) => bytes,
         _ => {
-            let _ = child.kill();
-            let _ = child.wait();
+            group.end_std(&mut child, crate::platform::CHILD_TERM_GRACE);
             return Err(CoreError::new(
                 ErrorKind::GitFailed,
                 format!(
@@ -193,8 +195,8 @@ fn run_git_status(
             ));
         }
     };
-    let exit = child
-        .wait()
+    let exit = group
+        .wait_std(&mut child)
         .map_err(|e| read_error("Could not run git status.", e))?;
     if !exit.success() {
         let detail = stderr
