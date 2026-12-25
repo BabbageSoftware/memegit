@@ -115,7 +115,7 @@ function switchFirst(bench: Workbench, source: DragSource, busy: string | null, 
           if (s?.ok) return;
           // Undo is held while an operation is in progress: it cannot switch back until then.
           if (s && stillInProgress(s.error.message)) {
-            notifyInfo(`You are on ${b} now: the switch ran, “${secondLabel}” stopped and is still in progress. Continue or abort it, then Undo (⌘Z) switches back.`);
+            notifyInfo(`You are on ${b} now: the switch ran, “${secondLabel}” stopped and is still in progress. Abort it, then Undo (⌘Z) switches back.`);
           } else notifyInfo(`You are on ${b} now: the switch ran, “${secondLabel}” did not. Undo (⌘Z) switches back.`);
         });
       }),

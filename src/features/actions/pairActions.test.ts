@@ -281,7 +281,7 @@ describe("pairEntries with a target", () => {
       await settle();
       await settle();
       expect(notice.notifyInfo.mock.calls, label).toEqual([
-        [`You are on release now: the switch ran, “${label}” stopped and is still in progress. Continue or abort it, then Undo (⌘Z) switches back.`],
+        [`You are on release now: the switch ran, “${label}” stopped and is still in progress. Abort it, then Undo (⌘Z) switches back.`],
       ]);
     }
   });
