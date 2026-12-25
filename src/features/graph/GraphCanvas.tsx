@@ -1685,9 +1685,13 @@ class GraphView extends RunAsks {
    * frame (the graph column's width, the lanes, the rows drawn) is handed on only when it
    * changed. The core is asked for rows only through the cache (`ensure`, also from
    * `landJump`): a planned page missing or short, while a slot is free. Once per arrival of
-   * rows during a drag over this graph, the drop target is asked again (`redoDropTarget`);
-   * when that changes whether the target takes the ghost, `showGhost` asks the core for a
-   * forecast. Nothing else here asks the core.
+   * rows during a drag in this tab's repository (the pointer anywhere), the drop target is
+   * asked again (`redoDropTarget`); when that changes whether the target takes the ghost,
+   * `showGhost` asks the core for a forecast. The measurement calls are always compiled in:
+   * the first frame with rows calls `markFirstGraphRows`, which sends its mark once per app
+   * run (after the next paint); each frame once the graph is complete calls
+   * `scrollIfMeasuring`, which asks for the measurement config once per app run and, only
+   * with `--measure --scroll`, runs the scroll script. Nothing else here asks the core.
    */
   private draw() {
     const s = this.scroller;

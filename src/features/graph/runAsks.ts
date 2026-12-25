@@ -5,7 +5,7 @@
  * newest ask it is asked again in the view's graph (for a newer graph, once the view has
  * it). The run's ids are made into a set once per run (`runSet`), which
  * each frame tests its rows against; no method here runs on every frame (a frame that finds
- * the selected row calls `speakRun` once).
+ * the selected row calls `speakRun` once, and only while a run is held).
  */
 import { commands, type GraphRow, type GraphRun, type RepoId, type RunTo } from "../../ipc/bindings";
 import { CAPPED, far, idsOf, runOf, sameRun, selectedText, shorter, type Run } from "./run";
