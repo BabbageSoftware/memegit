@@ -44,6 +44,8 @@ export function useKnownAccount(): KnownAccount | null {
 
 /** The core said `s`: only what the profile button shows is kept. */
 export function tellAccount(s: GithubStatus): void {
+  // A read succeeded: a failing streak of `readAccount` is over.
+  failing = false;
   const next: KnownAccount = { setUp: s.set_up, connected: s.connected, login: s.connected ? (s.login ?? null) : null };
   if (known && known.setUp === next.setUp && known.connected === next.connected && known.login === next.login) return;
   set(next);
@@ -57,15 +59,24 @@ function set(next: KnownAccount | null) {
 /** The read in flight, if any; `again`: asked for again while it runs. */
 let reading: Promise<void> | null = null;
 let again = false;
+/** Whether every ask made while the read ran was automatic: the read after it is then too. */
+let againAutomatic = true;
+/**
+ * A failed read's notice was raised, and since then no read succeeded and the person did
+ * not ask: a read made on no one's ask (`readAccountIfUnknown`) that fails says nothing more.
+ */
+let failing = false;
 
 /**
  * Reads how the account stands from the core (`githubStatus`) and tells the store. One
  * read at a time: asked again while one runs, it reads once more after it, so the answer
- * kept is never older than the ask (a read begun before a connect cannot win).
+ * kept is never older than the ask (a read begun before a connect cannot win). A failure
+ * is a notice, once per streak of failures for reads no one asked for (`automatic`).
  */
-export function readAccount(): Promise<void> {
+export function readAccount(automatic = false): Promise<void> {
   if (reading) {
     again = true;
+    againAutomatic &&= automatic;
     return reading;
   }
   reading = Promise.resolve()
@@ -75,13 +86,17 @@ export function readAccount(): Promise<void> {
       if (!again) tellAccount(s);
     })
     .catch((e: unknown) => {
-      if (!again) notifyError(toCoreError(e));
+      if (again || (automatic && failing)) return;
+      failing = true;
+      notifyError(toCoreError(e));
     })
     .finally(() => {
       reading = null;
       if (again) {
+        const next = againAutomatic;
         again = false;
-        void readAccount();
+        againAutomatic = true;
+        void readAccount(next);
       }
     });
   return reading;
@@ -90,10 +105,19 @@ export function readAccount(): Promise<void> {
 /**
  * `readAccount` when nothing is known and no read runs: for an answer that only says an
  * able account exists (the pull requests store's `Ready`), which asks nothing more once
- * one read is on its way.
+ * one read is on its way. No one asked for it: while its reads keep failing, the failure
+ * is said once.
  */
 export function readAccountIfUnknown(): void {
-  if (known === null && reading === null) void readAccount();
+  if (known === null && reading === null) void readAccount(true);
+}
+
+/**
+ * The person asked about the account (opened Settings → GitHub, or pressed Connect): the
+ * next failed read is said again.
+ */
+export function accountAsked(): void {
+  failing = false;
 }
 
 /**
@@ -119,6 +143,8 @@ export function resetAccountForTests(): void {
   sectionAsked = null;
   reading = null;
   again = false;
+  againAutomatic = true;
+  failing = false;
   set(null);
 }
 

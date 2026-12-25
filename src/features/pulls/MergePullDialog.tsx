@@ -38,6 +38,7 @@ export const DRAFT_REASON = "This is a draft";
 export const CHECKS_FAILED = "Checks have failed";
 export const CHANGES_REQUESTED = "Changes were requested";
 export const FINAL = "This cannot be undone.";
+export const NO_METHOD = "The repository on GitHub allows no merge method.";
 
 /** `Merge #N into BASE on GitHub?` (without a base kept: `Merge #N on GitHub?`). */
 export const mergeQuestion = (n: number, base: string | null) => (base === null ? `Merge #${n} on GitHub?` : `Merge #${n} into ${oneLine(base)} on GitHub?`);
@@ -76,8 +77,10 @@ export function MergePullDialog({ host, item, methods, onClose }: Props) {
   const cancel = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const busy = busyText(useWriteInFlight(repoId));
-  const reason = mergeReason(item);
-  const disabled = reason !== null || method === null || busy !== null || sending;
+  // Why the button is disabled, said with it: the pull request's reason, else no method allowed.
+  const reason = mergeReason(item) ?? (method === null ? NO_METHOD : null);
+  const reasonId = useId();
+  const disabled = reason !== null || busy !== null || sending;
 
   function send(armed: () => boolean) {
     if (disabled || method === null || !armed()) return;
@@ -129,7 +132,11 @@ export function MergePullDialog({ host, item, methods, onClose }: Props) {
             ))}
           </fieldset>
           <p className="text-xs text-fg-muted">{FINAL}</p>
-          {reason !== null && <p className="text-xs text-danger">{reason}</p>}
+          {reason !== null && (
+            <p id={reasonId} className="text-xs text-danger">
+              {reason}
+            </p>
+          )}
           {busy && <p className="text-xs text-fg-muted">{busy}.</p>}
           <div className="flex justify-end gap-2">
             <button ref={cancel} type="button" disabled={sending} className="rounded border border-border px-3 py-1 hover:bg-surface disabled:text-fg-muted" onClick={onClose}>
@@ -139,6 +146,7 @@ export function MergePullDialog({ host, item, methods, onClose }: Props) {
               type="button"
               disabled={disabled}
               title={reason ?? undefined}
+              aria-describedby={reason === null ? undefined : reasonId}
               onClick={() => send(armed)}
               className="rounded border border-accent px-3 py-1 font-medium text-accent hover:bg-surface disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent"
             >

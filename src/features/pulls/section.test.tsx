@@ -18,7 +18,7 @@ import { notifications } from "../notify/store";
 import type { Workbench } from "../refs/actions";
 import { RefsPanel } from "../refs/RefsPanel";
 import { heldList, resetListsForTests } from "./listStore";
-import { CHANGES_REQUESTED, CHECKS_FAILED, DRAFT_REASON } from "./MergePullDialog";
+import { CHANGES_REQUESTED, CHECKS_FAILED, DRAFT_REASON, NO_METHOD } from "./MergePullDialog";
 import { CONNECT_LINE, MORE_LINE } from "./PullsSection";
 import { closeConnect, connectAsk } from "../github/connect";
 import { dropPulls, refreshAllPulls, resetPullsForTests } from "./store";
@@ -187,8 +187,16 @@ test("Mine is the default; All asks again; the filter is kept for the repository
   renderPanel();
   await settle();
   expect(commands.prList.mock.calls).toEqual([[ID, "Mine"]]);
-  fireEvent.click(within(section()).getByRole("button", { name: "Pull requests shown: Mine" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "All" }));
+  const chooser = within(section()).getByRole("button", { name: "Pull requests shown: Mine" });
+  expect(chooser.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(chooser);
+  expect(chooser.getAttribute("aria-expanded")).toBe("true");
+  // The one shown is marked.
+  expect(screen.getAllByRole("menuitemradio").map((m) => [m.textContent, m.getAttribute("aria-checked")])).toEqual([
+    ["Mine", "true"],
+    ["All", "false"],
+  ]);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "All" }));
   await settle();
   expect(commands.prList.mock.calls).toEqual([[ID, "Mine"], [ID, "All"]]);
   cleanup();
@@ -298,7 +306,7 @@ test("an answer for the other filter, or for a remote no longer the list's, is d
   fireEvent.contextMenu(heading());
   fireEvent.click(screen.getByRole("menuitem", { name: "Refresh" }));
   fireEvent.click(within(section()).getByRole("button", { name: "Pull requests shown: Mine" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "All" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "All" }));
   await settle();
   await act(async () => asked[1].resolve(listed([item(9)])));
   expect(heldList(ID).shown.kind).toBe("unknown");
@@ -350,7 +358,7 @@ test("a failure is reported for the first show and a filter change; refreshes no
   expect(notifications()).toEqual([]);
   // A filter change was asked for.
   fireEvent.click(within(section()).getByRole("button", { name: /Mine/ }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "All" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "All" }));
   await settle();
   expect(notifications().map((n) => n.message)).toEqual([failing.message]);
 });
@@ -466,10 +474,24 @@ test.each([
   const button = within(dialog).getByRole("button", { name: "Merge #5" }) as HTMLButtonElement;
   expect(button.disabled).toBe(true);
   expect(within(dialog).getByText(reason)).toBeTruthy();
+  // Said with the button.
+  expect(document.getElementById(button.getAttribute("aria-describedby")!)!.textContent).toBe(reason);
   for (const other of [DRAFT_REASON, CHECKS_FAILED, CHANGES_REQUESTED].filter((r) => r !== reason)) expect(dialog.textContent).not.toContain(other);
   fireEvent.keyDown(document.activeElement!, { key: "Enter" });
   await settle();
   expect(commands.prMerge).not.toHaveBeenCalled();
+});
+
+test("Merge…: with no merge method allowed, the button is disabled and says why", async () => {
+  commands.prList.mockResolvedValue(listed([item(5)], { methods: [] }));
+  renderPanel();
+  await settle();
+  const dialog = await openMerge(5);
+  const button = within(dialog).getByRole("button", { name: "Merge #5" }) as HTMLButtonElement;
+  expect(button.disabled).toBe(true);
+  expect(within(dialog).getByText(NO_METHOD)).toBeTruthy();
+  expect(NO_METHOD).toBe("The repository on GitHub allows no merge method.");
+  expect(document.getElementById(button.getAttribute("aria-describedby")!)!.textContent).toBe(NO_METHOD);
 });
 
 test.each([

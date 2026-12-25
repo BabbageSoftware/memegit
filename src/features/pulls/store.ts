@@ -41,7 +41,8 @@
  * answer asked for before is not taken for it, nor one that does not say (the core reads
  * the account only for a repository on GitHub with a branch). Of answers asked together,
  * the first says how it stands, and a later one only when it finds an able account lost,
- * so a loss met by any repository asks every one again. `prEntry`, asked when the
+ * so a loss met by any repository asks every one again (a loss heard first while it stood
+ * unknown asks again, when it ends, each request still on its way). `prEntry`, asked when the
  * entry is chosen, and a create refused as signed out tell it too (`accountSaid`).
  *
  * A failed refresh keeps what is held for the same key and is not reported: the design's
@@ -76,6 +77,8 @@ type Entry = {
   flight: Flight | undefined;
   /** Asked for again while `flight` ran for the same key: once more when it ends. */
   again: boolean;
+  /** The remote and address of the last key that had them: the dialog's kept lists are theirs. */
+  place: string | undefined;
 };
 
 const entries = new Map<RepoId, Entry>();
@@ -164,7 +167,14 @@ function ask(repoId: RepoId, e: Entry, key: string) {
         // one is taken only when it finds an able account lost, so a loss is never missed.
         const next = answer.account;
         const lost = standing === "Ready" && next !== "Ready";
-        if (next !== null && change === changeAge && (age === standingAge || lost)) accountSaid(next);
+        if (next !== null && change === changeAge && (age === standingAge || lost)) {
+          // A loss heard first while the account stood unknown: the others asked with it may
+          // still bring chips read before it, so each is asked once more when it ends.
+          if (standing === null && next !== "Ready") {
+            for (const [id, other] of entries) if (other !== e && other.flight !== undefined) refreshPulls(id);
+          }
+          accountSaid(next);
+        }
       },
       // Not reported: see the header.
       () => {},
@@ -228,9 +238,17 @@ export function subscribeAccountChanged(listener: () => void): () => void {
 export function followPulls(repoId: RepoId, key: string | null): void {
   listen();
   let e = entries.get(repoId);
-  if (!e) entries.set(repoId, (e = { key: undefined, held: NONE, flight: undefined, again: false }));
+  if (!e) entries.set(repoId, (e = { key: undefined, held: NONE, flight: undefined, again: false, place: undefined }));
   if (e.key === key) return;
   e.key = key;
+  if (key !== null) {
+    // Another remote, or its address moved (another GitHub repository): the dialog's lists
+    // kept for the repository were that one's.
+    const [remote, address] = JSON.parse(key) as KeyParts;
+    const place = JSON.stringify([remote, address]);
+    if (e.place !== undefined && e.place !== place) forgetLists(repoId);
+    e.place = place;
+  }
   hold(repoId, e, []);
   refreshPulls(repoId);
 }

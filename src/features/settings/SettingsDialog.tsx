@@ -28,7 +28,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type KeyboardEvent } from "react";
 import { toCoreError } from "../../ipc/errors";
 import { subscribeContext, workspaceContext } from "../actions/context";
-import { settingsSectionAsked, settingsSectionOpened, type SettingsSection } from "../github/account";
+import { accountAsked, settingsSectionAsked, settingsSectionOpened, type SettingsSection } from "../github/account";
 import { GithubSection } from "../github/GithubSection";
 import { AppearanceIcon, CloudIcon, ExitIcon, FlowIcon, SlidersIcon } from "../icons/icons";
 import { Modal } from "../layout/Modal";
@@ -65,10 +65,21 @@ export function SettingsDialog({ onClose, onError }: Props) {
   const repositoryId = useId();
   // The active tab's workspace, while its repository's own view is shown.
   const workspace = useSyncExternalStore(subscribeContext, workspaceContext);
+  // The tab's name, a getter on the context that tells no one of a rename. A rename draws the
+  // app again, this dialog before the workspace takes the new name: so it is read again once
+  // everything is drawn, and drawn again (before paint) only when it changed.
+  const [tabName, setTabName] = useState(() => workspace?.name ?? "");
+  useLayoutEffect(() => {
+    if (workspace !== null && workspace.name !== tabName) setTabName(workspace.name);
+  });
   // Read when mounted (no side effect in render); the ask is spent once opened.
   const [chosen, setChosen] = useState<SettingsSection>(() => settingsSectionAsked() ?? "General");
   useEffect(() => settingsSectionOpened(), []);
   const shown: SettingsSection = chosen === "GitFlow" && workspace === null ? "General" : chosen;
+  // The person looks at the GitHub section: a failed read of the account is said again.
+  useEffect(() => {
+    if (shown === "GitHub") accountAsked();
+  }, [shown]);
 
   const current = () => box.current?.querySelector<HTMLElement>('nav [aria-current="page"]') ?? null;
 
@@ -132,7 +143,7 @@ export function SettingsDialog({ onClose, onError }: Props) {
                 <p id={repositoryId} className={GROUP}>
                   This repository
                 </p>
-                <p className="truncate px-2 pb-1 font-medium">{oneLine(workspace.name)}</p>
+                <p className="truncate px-2 pb-1 font-medium">{oneLine(tabName)}</p>
                 <ul aria-labelledby={repositoryId} className="flex flex-col gap-0.5">
                   {entry(GIT_FLOW)}
                 </ul>

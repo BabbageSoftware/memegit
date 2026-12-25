@@ -297,6 +297,8 @@ describe("the Related group", () => {
     expect(commands.githubRelated).toHaveBeenCalledTimes(1);
     expect(commands.githubRelated).toHaveBeenCalledWith(7);
     expect(groups()).toEqual(["Related"]);
+    // Its name is a heading, for a screen reader.
+    expect(screen.getByRole("heading", { name: "Related", level: 3 })).toBeTruthy();
     const shown = lines();
     expect(shown.slice(0, 3)).toEqual(["upstream/appparent", "ann/app", expect.stringMatching(/^bob\/app/)]);
     // Names are shown on one line, the direction override marked.
@@ -326,6 +328,25 @@ describe("the Related group", () => {
     await open();
     expect(commands.githubRelated).not.toHaveBeenCalled();
     expect(groups()).toEqual([]);
+  });
+
+  test("when the person's own listing fails, Related stays shown above the failure, and can be picked", async () => {
+    commands.githubRelated.mockResolvedValue({ parent: repo("upstream", "app"), forks: [repo("ann", "app")] });
+    const message = "Could not reach GitHub. Check the connection and try again.";
+    commands.githubReposRead.mockResolvedValueOnce(page(1, [], 0, { Failed: { problem: "Network", message } }));
+    const onPick = vi.fn();
+    render(<RepoPicker related={7} onPick={onPick} onClose={() => {}} />);
+    await settle();
+    await settle();
+    expect(groups()).toEqual(["Related"]);
+    expect(lines()).toEqual(["upstream/appparent", "ann/app"]);
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toBe(message);
+    expect(screen.getAllByTestId("github-repo")[1].compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    fireEvent.keyDown(filter(), { key: "ArrowDown" });
+    fireEvent.keyDown(filter(), { key: "Enter" });
+    expect(onPick).toHaveBeenCalledWith("git@github.com:ann/app.git");
   });
 
   test("a failure is a notice and the picker works on without the group", async () => {

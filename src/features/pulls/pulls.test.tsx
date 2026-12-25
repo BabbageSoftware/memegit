@@ -75,6 +75,7 @@ import { resetAutoFetchForTests, startAutoFetch } from "../remotes/autoFetch";
 import { fetchRepo, pullRepo, pushRepo, resetOpsForTests } from "../remotes/ops";
 import { Toolbar } from "../remotes/Toolbar";
 import { PullChips } from "./PullChips";
+import { keepList, keptList, listsAge, type KeptList } from "./lists";
 import * as text from "./pullText";
 import { accountStanding, dropPulls, pullsKey, refreshAllPulls, refreshPulls, resetPullsForTests, setPulls } from "./store";
 
@@ -504,6 +505,22 @@ test("a repository dropped while a request is in flight shows nothing of its ans
   expect(chipNames()).toEqual([]);
 });
 
+test("the dialog's kept lists go when the address of the remote the branch pushes to changes; not for another branch", async () => {
+  const people: KeptList<string> = { entries: ["octocat"], capped: false };
+  const r = await show(refsOf());
+  keepList(1, "people", people, listsAge());
+  r.rerender(<PullChips repoId={1} refs={refsOf({ branch: "develop" })} />);
+  await flush();
+  expect(keptList(1, "people")).toBe(people);
+  // Detached a moment, then on another GitHub repository.
+  r.rerender(<PullChips repoId={1} refs={refsOf({ branch: null })} />);
+  await flush();
+  expect(keptList(1, "people")).toBe(people);
+  r.rerender(<PullChips repoId={1} refs={refsOf({ address: "git@github.com:o/other.git" })} />);
+  await flush();
+  expect(keptList(1, "people")).toBeUndefined();
+});
+
 test("an answer for another branch or remote than the key's is dropped", async () => {
   await show(refsOf());
   // HEAD moved in a terminal and the references are not read again yet.
@@ -586,10 +603,11 @@ test.each([
   }
   await flush();
   expect(accountStanding()).toBe("SignIn");
-  // Every repository is asked again, when the account was able before (its chips go).
-  if (before === "Ready" || !lostFirst) {
-    expect(commands.prRefresh.mock.calls.slice(asked).map(([id]) => id)).toEqual(expect.arrayContaining([1, 2]));
-  }
+  // Every repository is asked again, when the account was able before (its chips go). Lost
+  // first while not known: the one still on its way is asked once more when it ends, so the
+  // chips its answer brought from before the loss do not stay.
+  const again = commands.prRefresh.mock.calls.slice(asked).map(([id]) => id);
+  expect(again).toEqual(expect.arrayContaining(before === null && lostFirst ? [1] : [1, 2]));
 });
 
 test("an answer without the account's standing leaves it as it was", async () => {
