@@ -49,7 +49,8 @@ const NO_ROW: u32 = u32::MAX;
 
 /// A line followed ahead of the walk, from a start the walk does not begin from.
 struct Cursor {
-    /// The number of the line it follows: its place on the list.
+    /// The number of the line it follows: its place among the lines (the existing priority
+    /// branches, most significant first).
     line: u8,
     /// The next commit to claim.
     at: ObjectId,

@@ -53,7 +53,8 @@ pub const MAX_WAIT: Duration = Duration::from_millis(500);
 /// Watches one repository until dropped. Dropping it stops the file system stream and
 /// the thread that reports changes.
 pub struct Watcher {
-    /// The file system stream; taken first on drop, so no event arrives after `Stop`.
+    /// The file system stream; dropped first on drop, before `Stop` is sent, so the stream
+    /// ends before the thread.
     events: Option<notify::RecommendedWatcher>,
     /// Sends `Stop` to the reporting thread on drop.
     stop: mpsc::Sender<Message>,

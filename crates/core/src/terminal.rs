@@ -399,7 +399,8 @@ impl Stop {
 /// queue and waits only while the count is still that.
 #[derive(Default)]
 struct Room {
-    /// Chunks taken by the delivery thread, plus one for the session's end.
+    /// Hand-offs taken by the delivery thread (output or the exit), plus one for the
+    /// session's end.
     taken: Mutex<u64>,
     /// Notified at each change of `taken`.
     change: Condvar,

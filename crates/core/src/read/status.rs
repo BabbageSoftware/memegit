@@ -33,7 +33,8 @@ use crate::{CoreError, ErrorKind, Repo, Result};
 pub enum OpKind {
     /// `MERGE_HEAD` is there.
     Merge,
-    /// `rebase-merge`, or `rebase-apply` without `applying` (that is `git am`), is there.
+    /// `rebase-merge` is there, or `rebase-apply` without `applying` (with `applying` it is
+    /// `git am`, which is none of these).
     Rebase,
     /// `CHERRY_PICK_HEAD` is there, or a stopped sequence of picks.
     CherryPick,

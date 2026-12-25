@@ -47,9 +47,11 @@ pub enum ChangeKind {
     Renamed,
     /// Changed between a file, a symbolic link and a submodule.
     TypeChanged,
-    /// In the working tree and not in the index (status only).
+    /// In the working tree and not in the index (the status and working-tree file diffs
+    /// only; never in a commit's changes).
     Untracked,
-    /// Unmerged in the index (status only).
+    /// Unmerged in the index (the status and working-tree file diffs only; never in a
+    /// commit's changes).
     Conflicted,
 }
 

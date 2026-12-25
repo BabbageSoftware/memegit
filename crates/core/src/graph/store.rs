@@ -344,7 +344,7 @@ impl GraphStore {
     ///
     /// Rows below `known` never change, so a row read once stays true for this store. Only
     /// the rows asked for are built: their lanes and edges are replayed from the nearest
-    /// checkpoint below `start` (at most 255 rows more), under one hold of the read lock.
+    /// checkpoint at or below `start` (at most 255 rows more), under one hold of the read lock.
     pub fn rows(&self, start: u32, end: u32) -> Vec<GraphRow> {
         let data = read(&self.shared);
         let end = end.min(data.len.known);
@@ -964,8 +964,8 @@ struct Walk<'a> {
     placed: usize,
     /// `placed` at the last share: zero until the first.
     published: usize,
-    /// When rows were last shared: no placed row waits longer than `PUBLISH_EVERY`
-    /// (checked between same-time groups).
+    /// When rows were last shared. Once `PUBLISH_EVERY` has passed, the rows placed are
+    /// shared at the next end of a same-time group; the last row placed stays held back.
     last_publish: Instant,
     /// The first problem that did not stop the walk.
     problem: Option<CoreError>,
@@ -1025,7 +1025,8 @@ impl<'a> Walk<'a> {
     /// Reaches the references' commits, then walks: the streaming walk takes and places
     /// commits a same-time group at a time, sharing rows every `PUBLISH_ROWS` (fewer for
     /// the first) or `PUBLISH_EVERY`; the exact walk goes to `Walk::run_exact`. Ends early
-    /// when the store is dropped, when the order is found wrong, or at a read error.
+    /// when the store is dropped, when the order is found wrong, at a read error, or when
+    /// the lanes run out.
     fn run<F: Fn(GraphLen) + Send>(
         &mut self,
         reporter: &mut Reporter<'_, '_, F>,
@@ -1634,7 +1635,7 @@ impl<'a> Walk<'a> {
 }
 
 /// The commit the upstream of local branch `branch` points at, as push and pull read the
-/// upstream (validated: [`validated`](crate::read::upstream::validated)):
+/// upstream (validated as [`validated`](crate::read::upstream::validated) does):
 /// `refs/heads/NAME` for an upstream in this repository (`branch.<name>.remote` is `.`),
 /// otherwise the remote branch's remote-tracking reference ([`tracking_ref`]). `None` when
 /// no valid upstream is configured (a short or repeated `merge` value, a remote not
@@ -1694,7 +1695,7 @@ struct Reached {
     messages: Packed<u8>,
     /// Each commit's committer time as read, for the order only.
     committed: Column<i64>,
-    /// Whether each commit is a merge, for the order only.
+    /// Whether each commit is a merge, for placing the rows (the log keeps it).
     merges: Column<bool>,
 }
 

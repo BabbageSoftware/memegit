@@ -6,7 +6,9 @@
 pub struct CoreError {
     /// What went wrong, for the interface to choose how to present it.
     pub kind: ErrorKind,
-    /// The sentence shown to the person: the app's own words, not Git's.
+    /// The sentence shown to the person, in the app's own words; it may name a path, a
+    /// branch or a commit. A `GitFailed` message from a Git run quotes Git's `fatal:` or
+    /// `error:` line (or its last line of error output), redacted.
     pub message: String,
     /// More about the failure, shown under the message when there is one: often Git's
     /// own output or a library's error text.
@@ -22,7 +24,9 @@ pub struct CoreError {
 /// What went wrong, so the interface can choose how to present it.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, specta::Type)]
 pub enum ErrorKind {
-    /// The path opened is not inside a Git repository.
+    /// No open repository at what was asked for: the path is not inside a Git repository,
+    /// the tab's folder is missing, the tab is no longer open, or the recent entry is no
+    /// longer listed.
     NotARepo,
     /// The repository opened has no working tree.
     BareRepo,
@@ -30,14 +34,19 @@ pub enum ErrorKind {
     GitMissing,
     /// The `git` program found is older than the version memegit needs.
     GitTooOld,
-    /// A path from the interface does not name something inside the working tree.
+    /// A path from the interface the core may not act on: not inside the working tree, or
+    /// not the folder the folder picker last returned (a clone's or a new repository's).
     PathOutsideRepo,
-    /// A Git command failed for a reason no other kind names.
+    /// A Git command failed, or the core refused an operation before or instead of running
+    /// Git (nothing staged, a path with no conflict, a merge commit to cherry-pick, lines
+    /// that cannot be staged alone), for a reason no other kind names.
     GitFailed,
     /// A branch delete (not forced) that Git refused because the branch is not fully
     /// merged.
     NotMerged,
-    /// The operation was cancelled before it finished.
+    /// The operation stopped before it finished, or before it began: cancelled by the
+    /// person, a wait given up, or GitHub's sign-in code expired or was refused. The
+    /// message says what was done.
     Cancelled,
     /// A Git command stopped because a credential prompt it raised was cancelled or not
     /// answered in time.
@@ -45,10 +54,13 @@ pub enum ErrorKind {
     /// Refused because the same thing is already running or already there (an operation
     /// id in use, an SSH key being made or already present).
     Busy,
-    /// A file, folder or the repository itself could not be read or written.
+    /// Something outside the core failed or refused: a file, a folder or the repository
+    /// could not be read or written, or is not what the operation needs; a program it
+    /// starts (the login shell, `ssh-keygen`), the Keychain, the browser, the clipboard or
+    /// GitHub failed or refused; or a terminal is no longer open. The message says which.
     Io,
-    /// A request the core refuses as not valid, or a state it does not expect; the message
-    /// says which.
+    /// A request the core refuses (not valid, not possible now, or not ready yet), or a
+    /// read or command that stopped unexpectedly; the message says which.
     Internal,
     /// A push (not forced) that the remote refused because the remote branch has
     /// commits this one does not: Git's `[rejected]` with `non-fast-forward`, `fetch

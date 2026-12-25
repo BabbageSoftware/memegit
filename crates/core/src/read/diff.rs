@@ -89,8 +89,9 @@ pub enum DiffBody {
     /// Either side is larger than [`MAX_DIFF_BYTES`] or has more than
     /// [`MAX_DIFF_INPUT_LINES`] lines; `bytes` is the larger side's size.
     TooLarge {
-        /// The size described above, in bytes; a working-tree side is measured after Git's
-        /// conversion.
+        /// The size described above, in bytes. A working-tree file already over the limit on
+        /// disk is never read, so its size on disk is used; one read whole is measured after
+        /// Git's conversion.
         // The bindings refuse `u64` because values past 2^53 would round in JavaScript; file
         // sizes stay far below that. `u32` here only selects the TypeScript type `number`;
         // the value is still sent as the full `u64`.
@@ -383,7 +384,8 @@ fn tree_entry(tree: &gix::Tree<'_>, path: &str) -> Result<Option<Entry>> {
     Ok(entry.and_then(|e| Entry::new(e.object_id(), e.mode())))
 }
 
-/// The file-like entry at `path` in HEAD's tree; `None` on a branch with no commits yet.
+/// The file-like entry at `path` in HEAD's tree; `None` when there is none, or on a branch
+/// with no commits yet.
 fn head_entry(gix: &gix::Repository, path: &str) -> Result<Option<Entry>> {
     let head = gix
         .head()

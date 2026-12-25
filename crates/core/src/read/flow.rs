@@ -189,7 +189,8 @@ pub enum FinishStep {
     /// Make the annotated tag `name` on the commit `target` (the production branch's full
     /// reference name) resolves to when the step runs; `branch` is that branch's short name.
     Tag {
-        /// The tag's name: the version tag prefix, then the flow branch's name.
+        /// The tag's name: the version tag prefix, then what follows the flow branch's
+        /// prefix (`1.4.0`).
         name: String,
         /// The production branch's short name.
         branch: String,

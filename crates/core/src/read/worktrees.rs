@@ -62,8 +62,8 @@ pub(crate) fn holding(gix: &gix::Repository, name: &str) -> Option<Worktree> {
 }
 
 /// Every worktree, in `list`'s order, with what the operations need. Reads the worktree
-/// records and each one's `HEAD` and rebase files as files; looks up only each branch's
-/// reference, never an object.
+/// records and each one's `HEAD` and rebase files as files, then each branch's reference
+/// and its tip object (only to peel a tag); no history is walked.
 pub(crate) fn read(gix: &gix::Repository) -> Vec<Worktree> {
     let current = canonical(gix.git_dir());
     let common = canonical(gix.common_dir());

@@ -18,8 +18,8 @@ pub(super) struct Search {
     prefix: Option<Vec<u8>>,
     /// Whether each person seen so far matches; extended as the walk adds people.
     people: Vec<bool>,
-    /// Scratch for an ASCII message lowercased, reused for every row so a search
-    /// allocates no buffer per row.
+    /// Scratch for an ASCII message lowercased, reused for every ASCII row; a message that
+    /// is not ASCII is still lowercased into a new string for its row.
     lowered: Vec<u8>,
 }
 

@@ -23,7 +23,8 @@ pub enum Upstream {
     /// A branch on a configured remote: `remote` is its listed name, `branch` the branch's
     /// name on that remote (without `refs/heads/`).
     Remote { remote: String, branch: String },
-    /// A branch of this repository (`branch.<b>.remote` is `.`).
+    /// A branch of this repository (`branch.<b>.remote` is `.`); `branch` is its short
+    /// name.
     Local { branch: String },
 }
 
