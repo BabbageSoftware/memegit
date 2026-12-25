@@ -4,9 +4,9 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-const commands = vi.hoisted(() => ({
-  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
-  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
+const commands = await vi.hoisted(async () => ({
+  stepsList: (await import("../../test/steps")).stepsStandIns().stepsList,
+  undoCover: (await import("../../test/steps")).stepsStandIns().undoCover,
   fileRead: vi.fn(),
   mergeToolName: vi.fn(() => Promise.resolve(null)),
   fileWrite: vi.fn(),

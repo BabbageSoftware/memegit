@@ -3,14 +3,11 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { resetViews } from "./features/layout/viewState";
 
-const commands = vi.hoisted(() => ({
+const commands = await vi.hoisted(async () => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
-  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  ...(await import("./test/steps")).stepsStandIns(),
   // The workspace reads the priority branches: none.
   priorityBranches: vi.fn(() => Promise.resolve([] as string[])),
-  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
-  undoRun: vi.fn(() => Promise.resolve(null)),
-  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   promptCurrent: vi.fn(() => Promise.resolve([])),
   shellEnvFallback: vi.fn(() => Promise.resolve(null)),
   promptHelperMissing: vi.fn(() => Promise.resolve(null)),

@@ -4,9 +4,9 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
 import { beforeAll, afterEach, beforeEach, expect, test, vi } from "vitest";
 
-const commands = vi.hoisted(() => ({
-  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
-  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
+const commands = await vi.hoisted(async () => ({
+  stepsList: (await import("../../test/steps")).stepsStandIns().stepsList,
+  undoCover: (await import("../../test/steps")).stepsStandIns().undoCover,
   fileRead: vi.fn(),
   fileWrite: vi.fn(),
   conflictMarkResolved: vi.fn(),
