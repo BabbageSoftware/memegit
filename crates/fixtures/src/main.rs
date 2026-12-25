@@ -226,9 +226,25 @@ fn hash3(a: u64, b: u64, c: u64) -> u64 {
 
 // ---------------------------------------------------------------- git
 
+/// `git -C dir` with an environment built from nothing (B301): `PATH`, `HOME` at `dir`
+/// and `XDG_CONFIG_HOME` at a folder under it that does not exist, no global or system
+/// configuration, no terminal prompt, local folders only, messages in English. Nothing of
+/// the person's (a `GIT_DIR`, `GIT_INDEX_FILE`, their configuration, attributes or
+/// ignore rules) can change a fixture.
 fn git(dir: &Path) -> Command {
     let mut command = Command::new("git");
-    command.arg("-C").arg(dir);
+    command
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", dir)
+        .env("XDG_CONFIG_HOME", dir.join(".no-config"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .env("LC_MESSAGES", "C")
+        .arg("-C")
+        .arg(dir);
     command
 }
 
