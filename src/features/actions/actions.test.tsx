@@ -24,7 +24,12 @@ const commands = vi.hoisted(() => ({
           ["Push", "push --progress --porcelain --no-follow-tags -- <remote> <refspec>"],
           ["PushSetUpstream", "push --progress --porcelain --no-follow-tags --set-upstream -- <remote> <refspec>"],
         ] as const
-      ).map(([key, rest]) => ({ key, template: `git -c protocol.ext.allow=never -c protocol.fd.allow=never ${rest}` })),
+      )
+        .map(([key, rest]) => ({ key: key as string, template: `git -c protocol.ext.allow=never -c protocol.fd.allow=never ${rest}` }))
+        .concat([
+          { key: "RebaseContinueAmend", template: "git commit --amend --only --allow-empty -F <file>" },
+          { key: "RebaseContinue", template: "git rebase --continue" },
+        ]),
     ),
   ),
 }));
@@ -45,7 +50,7 @@ import { paletteActions } from "./paletteActions";
 import { closeInbox, inboxOpen } from "../notify/Inbox";
 import { refMenuEntries, refPickers, switchOnDoubleClick } from "./refActions";
 import { viewActions } from "./appActions";
-import { toolbarActions } from "./repoActions";
+import { finishActions, toolbarActions } from "./repoActions";
 import { loadPreviews, resetPreviewsForTests } from "../palette/previews";
 import { fastForwardChoices, readFastForward } from "../settings/fastForward";
 import { busyText, toMenuItem, type Action, type Entry, type PaletteEntry, type RefPicker } from "./types";
@@ -684,6 +689,21 @@ describe("the active remote", () => {
     const [fetch, pull, push] = toolbarActions(bench, withActive(null, { remote_names: [] }), "alpha", null);
     expect([fetch.disabled, pull.disabled, push.disabled]).toEqual([NO, NO, NO]);
     expect(toMenuItem(push)).toMatchObject({ disabled: true, title: NO });
+  });
+
+  test("Continue at a rebase stop whose typed message was refused shows the amend, then the continue (B187)", async () => {
+    loadPreviews(() => {});
+    await settle();
+    const step = (message_refused: boolean) => ({ number: 1, total: 2, drops_joined: false, message_refused });
+    const continueOf = (message_refused: boolean) =>
+      finishActions(1, { staged: [], unstaged: [], conflicted: [], in_progress: "Rebase", rebase_step: step(message_refused) }, null).find(
+        (a) => a.id === "op.continue",
+      )!;
+    const refused = continueOf(true);
+    expect(refused.command).toBe("git commit --amend --only --allow-empty -F <file> && git rebase --continue");
+    const plain = continueOf(false);
+    expect(plain.preview).toBe("RebaseContinue");
+    expect(plain.command ?? null).toBeNull();
   });
 
   test("the palette's commands for Fetch, Pull and Push are the core's templates filled with what it runs", async () => {
