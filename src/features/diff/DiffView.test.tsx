@@ -130,3 +130,9 @@ test("in unstage mode the hunk control unstages; while busy or when lines cannot
   rerender(<DiffView diff={{ ...base, path: "a.txt", body: twoHunks }} />);
   expect(screen.queryByRole("button", { name: /hunk/ })).toBeNull();
 });
+
+test("a renamed file's arrow is said in words to a screen reader (B200)", () => {
+  render(<DiffView diff={{ ...base, old_path: "old.txt", path: "new.txt", kind: "Renamed" }} />);
+  const sr = document.querySelector("header .sr-only");
+  expect(sr?.textContent).toBe(" renamed to ");
+});

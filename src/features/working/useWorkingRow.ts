@@ -10,20 +10,25 @@
  * The selection moves to HEAD's commit, by id and with no scroll, only at four moments and
  * only when `leavesForHead` says so:
  * - the first status of an opened repository (once per repository while the app runs, not
- *   on every return to its tab), with HEAD as the first references read gives it;
+ *   on every return to its tab), with HEAD as the first references read gives it; a tab left
+ *   before that read gets the move when it is shown again;
  * - the status going from files to none;
- * - a commit or an amend succeeding, as the core's timeline says (its newest step a
- *   `Commit` or `Amend` that succeeded).
+ * - a commit or an amend succeeding, as the core's timeline says (a step newer than the
+ *   newest seen before, of kind `Commit` or `Amend`, that succeeded).
  * - the graph dropping the selected commit, no longer in the history (`afterDrop`, which the
  *   workspace calls with HEAD as the references just read give it): HEAD's commit on a
  *   clean, idle tree, else none. That status may be older than the drop (a `reset --soft`
  *   whose status has not arrived): a status within `DROP_STATUS_MS` of the choice undoes it
  *   if it has files or an operation, unless the person has selected something meanwhile
- *   (`dropPick`).
- * For the last two HEAD is read again from the core when the moment comes, so a commit made
- * just before is never missed for a references read still on its way. One read at a time;
- * its answer moves the selection only if the tree is still clean and idle with nothing
- * selected, so a status that flips many times a second moves it at most once.
+ *   (`dropPick`). A drop before the first status selects none, and the first status decides
+ *   as a first status does.
+ * For the middle two HEAD is read again from the core when the moment comes, so a commit made
+ * just before is never missed for a references read still on its way. One read at a time
+ * (one unanswered for `LOST_READ_MS` is taken as lost); its answer moves the selection only
+ * if the tree is still clean and idle with nothing selected, so a status that flips many
+ * times a second moves it at most once. A moment that comes, or whose read answers, while a
+ * menu is open is decided when the menu closes: the selection never moves under a menu. One
+ * still held when the tab is left is decided when the tab is shown again, as a first status.
  */
 import { useEffect, useRef, useState } from "react";
 import { commands, type RepoId, type Refs_Serialize, type Status } from "../../ipc/bindings";
@@ -35,10 +40,16 @@ import { atRest, leavesForHead, rowShown, type LeaveMoment, type RowFacts } from
 
 /** Repositories whose first status has been taken while the app runs (a repository id is never reused). */
 const opened = new Set<RepoId>();
+/**
+ * Repositories whose first status waits for a references read to decide the first move. Kept
+ * here, not with the component, so a tab left before that read gets the move when shown again.
+ */
+const firstPending = new Set<RepoId>();
 
 /** Tests only: every repository counts as not yet opened. */
 export function forgetOpenedForTests(): void {
   opened.clear();
+  firstPending.clear();
 }
 
 const filesOf = (s: Status) => s.staged.length + s.unstaged.length + s.conflicted.length;
@@ -56,7 +67,7 @@ type Options = {
   select: (oid: string | null) => void;
   /**
    * The commit the app chose after the graph dropped the selection (`afterDrop`) and when
-   * (`performance.now()`), while it is still what is selected; null otherwise. Shared and
+   * (`Date.now()`: the wall clock, which goes on through sleep), while it is still what is selected; null otherwise. Shared and
    * mutable: the workspace sets it and forgets it on any other selection, and this hook's
    * status listener forgets it on the next status. That status, if it comes within
    * `DROP_STATUS_MS` and has files or an operation, takes the selection to none, as if the
@@ -75,6 +86,12 @@ export type DropPick = { oid: string; at: number };
  * later are the person's own edits, which never move the selection.
  */
 export const DROP_STATUS_MS = 5_000;
+
+/**
+ * How long a read of HEAD for a moment may stay unanswered before it is taken as lost: a later
+ * moment then reads again, so one read that never answers does not stop the moments for good.
+ */
+const LOST_READ_MS = 30_000;
 
 // The status's facts for the row, as one number of bits: read, files (more than none), an operation.
 const READ = 1;
@@ -116,38 +133,69 @@ export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, sel
   selectNow.current = select;
   const errorNow = useRef(onError);
   errorNow.current = onError;
+  const menuNow = useRef(menuOpen);
+  menuNow.current = menuOpen;
 
-  // HEAD read again for a moment: one read at a time; an answer after unmount is dropped.
-  const asking = useRef(false);
+  // HEAD read again for a moment: one read at a time (when it started, on the wall clock;
+  // null: none), and only the newest read's answer is used; an answer after unmount is dropped.
+  const asking = useRef<number | null>(null);
+  const askNumber = useRef(0);
+  // A moment that came, or whose read answered, while a menu was open: it is decided when the
+  // menu closes, so the selection never moves under a menu.
+  const heldMoment = useRef<LeaveMoment | null>(null);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
+      // A moment held under a menu that goes with the tab: decided when the tab is shown again.
+      if (heldMoment.current !== null) firstPending.add(repoId);
     };
   }, []);
   const leave = (moment: LeaveMoment) => {
-    if (!atRest(factsNow.current) || asking.current) return;
-    asking.current = true;
+    if (menuNow.current) {
+      heldMoment.current = moment;
+      return;
+    }
+    if (!atRest(factsNow.current)) return;
+    if (asking.current !== null && Date.now() - asking.current < LOST_READ_MS) return;
+    asking.current = Date.now();
+    const mine = ++askNumber.current;
     commands.refsList(repoId).then(
       (now) => {
-        asking.current = false;
+        if (mine !== askNumber.current) return;
+        asking.current = null;
+        if (!alive.current) return;
+        if (menuNow.current) {
+          heldMoment.current = moment;
+          return;
+        }
         const oid = headOid(now);
-        if (alive.current && leavesForHead(factsNow.current, moment, oid)) selectNow.current(oid!);
+        if (leavesForHead(factsNow.current, moment, oid)) selectNow.current(oid!);
       },
       (e) => {
-        asking.current = false;
+        if (mine !== askNumber.current) return;
+        asking.current = null;
         if (alive.current) errorNow.current(e);
       },
     );
   };
   const leaveNow = useRef(leave);
   leaveNow.current = leave;
+  // The menu closed: a moment held under it is decided now.
+  useEffect(() => {
+    if (menuOpen || heldMoment.current === null) return;
+    const moment = heldMoment.current;
+    heldMoment.current = null;
+    leaveNow.current(moment);
+  }, [menuOpen]);
 
   // The status: its facts set as state (React renders only when they change), the status
   // itself kept here; the first status, and files to none.
   const lastStatus = useRef<Status | null>(null);
-  const firstWaits = useRef(false);
+  // The graph dropped the selection before the first status (`afterDrop`): the first status
+  // decides it, as a first status does.
+  const dropWaits = useRef(false);
   useEffect(() => {
     if (!active) return;
     return subscribeStatus(repoId, {
@@ -162,26 +210,29 @@ export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, sel
         // it belongs to the same change, decides again.
         const pick = dropPick.current;
         dropPick.current = null;
-        if (pick !== null && performance.now() - pick.at <= DROP_STATUS_MS && (next & (FILES | OPERATION)) !== 0) selectNow.current(null);
+        const since = pick === null ? 0 : Date.now() - pick.at;
+        if (pick !== null && since >= 0 && since <= DROP_STATUS_MS && (next & (FILES | OPERATION)) !== 0) selectNow.current(null);
         if (before === null) {
           if (!opened.has(repoId)) {
             opened.add(repoId);
-            firstWaits.current = true;
+            firstPending.add(repoId);
           }
         } else if (filesOf(before) > 0 && filesOf(status) === 0) leaveNow.current("becameClean");
       },
     });
   }, [active, repoId]);
-  // The first status waits for the first references read, which says where HEAD is.
+  // The first status waits for the first references read, which says where HEAD is, and for
+  // any open menu to close.
   const statusRead = facts.statusRead;
   useEffect(() => {
-    if (!firstWaits.current || !statusRead || refs === null) return;
-    firstWaits.current = false;
+    if (!(firstPending.has(repoId) || dropWaits.current) || !statusRead || refs === null || menuOpen) return;
+    firstPending.delete(repoId);
+    dropWaits.current = false;
     const oid = headOid(refs);
     if (leavesForHead(factsNow.current, "firstStatus", oid)) selectNow.current(oid!);
-  }, [statusRead, refs]);
+  }, [statusRead, refs, menuOpen, repoId]);
 
-  // A commit or an amend that succeeded: a newest step newer than the newest seen before.
+  // A commit or an amend that succeeded: any step newer than the newest seen before.
   // The first list read is where counting starts (0: no step yet). Followed, not rendered.
   const newestSeen = useRef<number | null>(null);
   useEffect(() => {
@@ -190,12 +241,23 @@ export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, sel
       const newest = steps.steps[0];
       const before = newestSeen.current;
       newestSeen.current = newest?.number ?? 0;
-      if (before === null || newest === undefined || newest.number <= before) return;
-      if ((newest.kind === "Commit" || newest.kind === "Amend") && newest.ok) leaveNow.current("committed");
+      if (before === null) return;
+      // Newest first: the steps newer than `before` lead the list.
+      for (const step of steps.steps) {
+        if (step.number <= before) break;
+        if ((step.kind === "Commit" || step.kind === "Amend") && step.ok) return leaveNow.current("committed");
+      }
     });
   }, [active, repoId]);
 
-  const afterDrop = useRef((head: string | null) => (leavesForHead({ ...factsNow.current, nothingSelected: true }, "dropped", head) ? head : null)).current;
+  const afterDrop = useRef((head: string | null) => {
+    // Before the first status nothing can be decided: the first status decides, as a first status does.
+    if (!factsNow.current.statusRead) {
+      dropWaits.current = true;
+      return null;
+    }
+    return leavesForHead({ ...factsNow.current, nothingSelected: true }, "dropped", head) ? head : null;
+  }).current;
 
   return { shown: menuOpen ? held : live, afterDrop };
 }
