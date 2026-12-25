@@ -31,7 +31,7 @@ import { useEffect, useRef, useState } from "react";
 import { commands, type GithubStatus } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
-import { oneLine } from "../oplog/text";
+import { oneLine, visibleText } from "../oplog/text";
 import { refreshAllPulls } from "../pulls/store";
 import { Row } from "../settings/Row";
 import { tellAccount } from "./account";
@@ -66,10 +66,13 @@ export function GithubSection({ top }: { top: boolean }) {
   const [removed, setRemoved] = useState(false);
   const wasConnected = useRef(false);
 
-  /** Shows `s`; a sign-in gone since the last status shown clears the chips. */
+  /**
+   * Shows `s`; a sign-in gone since the last status shown clears the chips, and the account
+   * is known to have none (the create entry says so at once, with no repository asked).
+   */
   const take = (s: GithubStatus) => {
     const now = pick(s);
-    if (wasConnected.current && !now.connected) refreshAllPulls();
+    if (wasConnected.current && !now.connected) refreshAllPulls("SignIn");
     wasConnected.current = now.connected;
     tellAccount(s);
     setStatus(now);
@@ -90,6 +93,8 @@ export function GithubSection({ top }: { top: boolean }) {
       (s) => {
         setBusy(false);
         take(s);
+        // Said once: the key is in place, and a file it made is left (the core names it).
+        if (s.key_notice) notifyError({ kind: "Io", message: visibleText(s.key_notice), detail: null, log_entry: null });
         after?.();
       },
       (e) => {

@@ -56,8 +56,10 @@
 import { useEffect, useId, useRef, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { commands, events, type PromptContext, type PromptRequest } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
+import { appContext } from "../actions/context";
 import { Modal } from "../layout/Modal";
 import { notifyError } from "../oplog/Notice";
+import { oneLine } from "../oplog/text";
 
 // ---- the pending prompts, outside React so the confirmation dialog can see them ----
 
@@ -219,14 +221,35 @@ export function operationName(context: PromptContext): string {
   return context.operation === "OtherGitCommand" ? "A Git command" : context.operation;
 }
 
-/** Who asks, each value isolated: "Fetch in the repository “app”". */
+/**
+ * The folder of open repository `id`, on one line, when another tab shows the same name
+ * `name`; null when the name alone tells which (or the tabs are not known).
+ */
+function folderWhenShared(id: number, name: string): string | null {
+  const tabs = appContext()?.tabs ?? [];
+  if (!tabs.some((t) => t.id !== id && t.name === name)) return null;
+  const path = tabs.find((t) => t.id === id)?.path;
+  return path === undefined ? null : oneLine(path);
+}
+
+/**
+ * Who asks, each value isolated: "Fetch in the repository “app”", with "at FOLDER" when
+ * another tab has the same name.
+ */
 function asker(context: PromptContext): ReactNode {
   const a = context.asker;
   const operation = operationName(context);
   if (a.kind === "Repository") {
+    const folder = folderWhenShared(a.id, a.name);
     return (
       <>
         {operation} in the repository “<bdi>{a.name}</bdi>”
+        {folder !== null && (
+          <>
+            {" "}
+            at <bdi>{folder}</bdi>
+          </>
+        )}
       </>
     );
   }

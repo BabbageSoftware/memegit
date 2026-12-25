@@ -22,7 +22,7 @@
  * is no longer able (`accountSaid`). Nothing typed (title, description) and no label's name reaches a
  * notification.
  */
-import { commands, type PrInput, type PrOutcome, type RepoId } from "../../ipc/bindings";
+import { commands, type CoreError, type PrInput, type PrOutcome, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onPrCreateSending } from "../../ipc/events";
 import { notifyBusy } from "../layout/gatedWrite";
@@ -44,7 +44,7 @@ import { accountSaid, heldPulls, refreshPulls, setPulls } from "./store";
 export type Phase = "pushing" | "creating";
 
 /** How a create ended for the dialog: it closes on `done`, stays otherwise. */
-export type CreateEnd = { kind: "done" } | { kind: "cancelled" } | { kind: "refused"; message: string } | { kind: "busy" };
+export type CreateEnd = { kind: "done" } | { kind: "cancelled" } | { kind: "refused"; message: string; error: CoreError } | { kind: "busy" };
 
 /** What the notification says for `outcome`. */
 function sentence(outcome: PrOutcome): { n: number; message: string } {
@@ -102,7 +102,7 @@ export function createPull(repoId: RepoId, input: PrInput, key: string | null, o
         if (err.message === SIGN_IN_AGAIN) accountSaid("SignIn");
         // The push could not sign in: the one notice that offers Connect…, as every run's.
         if (err.kind === "SignInFailed") notifyError(err);
-        return { kind: "refused", message: err.message } as const;
+        return { kind: "refused", message: err.message, error: err } as const;
       },
     );
 

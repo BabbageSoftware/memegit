@@ -298,7 +298,9 @@ pub async fn pull_branch(
 /// `push_target` the person saw, and only to the remote and branch of that `push_target`,
 /// from its `source` at its `source_oid` (refused when the push would now go elsewhere or
 /// send something else); the interface confirms first. `PushRejected` when a push that is
-/// not forced is refused because the remote branch has commits this one does not.
+/// not forced is refused because the remote branch has commits this one does not. The
+/// answer: a notice when the push went through but what followed it did not (`Pushed
+/// BRANCH to REMOTE, but could not make it the upstream.`), else `None`.
 #[tauri::command]
 pub async fn push_branch(
     app: AppHandle,
@@ -308,7 +310,7 @@ pub async fn push_branch(
     to: Option<PushTo>,
     forced: Option<ForcedPush>,
     op_id: String,
-) -> Result<(), CoreError> {
+) -> Result<Option<CoreError>, CoreError> {
     let op = state.op_begin(&op_id)?;
     let writer = state.writer(id)?;
     let result = writer
@@ -418,6 +420,25 @@ pub async fn delete_remote_branch(
         )
         .await;
     after_push(&app, id, result.is_ok());
+    result
+}
+
+/// Switches repository `id` to the local branch for remote branch `name` (`origin/x`):
+/// local `x`, made tracking it when there is none. A local branch literally named `name` is
+/// never taken for it.
+#[tauri::command]
+pub async fn remote_branch_switch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    name: String,
+    op_id: Option<String>,
+) -> Result<(), CoreError> {
+    let writer = state.writer(id)?;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.remote_branch_switch(&name))
+        .await;
+    repo_changed(&app, id, crate::commands::history::ALL.to_vec());
     result
 }
 

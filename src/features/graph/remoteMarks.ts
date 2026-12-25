@@ -62,7 +62,7 @@ export function pillMarks(refs: Refs_Serialize | null): PillMarks {
   }
   const oids = new Map<string, string>();
   for (const b of refs.locals) oids.set(b.name, b.oid);
-  for (const [name, all] of counterparts(refs)) {
+  for (const [name, all] of counterparts(refs, servers)) {
     const oid = oids.get(name);
     const same: Counterpart[] = [];
     for (const c of all) if (c.oid !== null && c.oid === oid && c.branch !== `${c.remote}/HEAD`) same.push(c);

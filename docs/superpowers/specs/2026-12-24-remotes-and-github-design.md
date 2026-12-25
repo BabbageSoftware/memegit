@@ -209,6 +209,7 @@ Sentences are those quoted in the parts above, verbatim.
 - The owners offered when creating a repository are the account and the organisations seen in its repository list; an organisation with no repository yet is not offered.
 - A pull request whose head is in a fork is checked out as `pr/N` with no upstream: it can be read and built, not pushed back.
 - The list shows the first 100 open pull requests.
+- A `Cancel` pressed in the instant after the core has begun creating a pull request, before the dialog has heard it and shows `Creating…`, is too late: the pull request is created. A request sent to GitHub cannot be taken back, and closing the window would cost a round trip on every create.
 - Review and check state are as fresh as the last refresh.
 - A person whose Git settings said "pull rebases" must choose `Pull (rebase)` once as the default.
 - An eligible fetch runs no hooks (`reference-transaction`, `pre-auto-gc`) and does not fetch submodules; an eligible push does not push submodules on demand.

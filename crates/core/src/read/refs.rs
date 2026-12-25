@@ -101,7 +101,8 @@ pub struct Refs {
     pub tags: Vec<RefTarget>,
     pub stashes: Vec<StashInfo>,
     /// The names of the configured remotes, sorted, whether or not any of their branches
-    /// has been fetched (a remote added a moment ago has none).
+    /// has been fetched (a remote added a moment ago has none). A hand-written `[remote
+    /// "."]` is left out: Git reads `.` as this repository, so nothing can be done with it.
     pub remote_names: Vec<String>,
     /// The active remote: only a default now (the first push's and the set-upstream
     /// dialog's choice, `Push tag`, and the pull requests of a branch with no upstream): see
@@ -165,13 +166,19 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         _ => None,
     };
 
-    let worktrees = worktrees::list(&gix);
+    let read = worktrees::read(&gix);
+    // Where a branch is checked out, as Git counts it: on a worktree's HEAD, or being
+    // rebased there (`worktrees::holding`'s rule).
     let elsewhere = |branch: &str| {
-        worktrees
-            .iter()
-            .find(|w| !w.is_current && w.branch.as_deref() == Some(branch))
-            .map(|w| w.path.clone())
+        read.iter()
+            .find(|w| {
+                !w.info.is_current
+                    && (w.info.branch.as_deref() == Some(branch)
+                        || w.rebasing.as_deref() == Some(branch))
+            })
+            .map(|w| w.info.path.clone())
     };
+    let worktrees: Vec<WorktreeInfo> = read.iter().map(|w| w.info.clone()).collect();
     let remote_names = remote_names(&gix);
     let cache = gix.commit_graph_if_enabled().ok().flatten();
     let mut graph = gix.revision_graph::<Commit<u8>>(cache.as_ref());
@@ -248,6 +255,8 @@ pub fn list(repo: &Repo) -> Result<Refs> {
     };
 
     let flow = flow::read(&gix, |name| locals.iter().any(|b| b.name == name));
+    let active_remote = active_remote(&gix, &remote_names);
+    let listed: Vec<String> = remote_names.into_iter().filter(|n| n != ".").collect();
 
     Ok(Refs {
         head,
@@ -257,9 +266,9 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         remotes,
         tags,
         stashes: stashes(&gix)?,
-        active_remote: active_remote(&gix, &remote_names),
-        remote_addresses: remote_addresses(&gix, &remote_names),
-        remote_names,
+        active_remote,
+        remote_addresses: remote_addresses(&gix, &listed),
+        remote_names: listed,
         worktrees,
     })
 }
@@ -415,13 +424,6 @@ impl UpstreamSettings {
     /// decide from this one definition.
     pub fn configured(&self) -> bool {
         self.remote.is_some() || self.merge.is_some()
-    }
-
-    /// Whether `branch.<name>.remote` is `name`, byte for byte.
-    pub fn remote_is(&self, name: &str) -> bool {
-        self.remote
-            .as_ref()
-            .is_some_and(|r| r.as_slice() == name.as_bytes())
     }
 }
 

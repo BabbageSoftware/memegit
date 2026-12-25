@@ -300,6 +300,86 @@ async fn force_with_lease_works_against_a_chosen_target() {
     assert_eq!(tip(&origin, "other"), made);
 }
 
+/// A commit made from outside after the forced push's checks and before `git push` runs
+/// is not force-pushed: the push sends the commit the person confirmed. A forced push that
+/// sets the upstream still sets it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_forced_push_sends_the_confirmed_commit_not_one_made_since() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    push_from_elsewhere(&origin, "other", "o.txt", b"o\n");
+    local.git(&["fetch", "-q", "origin"]);
+    local.git(&["switch", "-q", "-c", "mine"]);
+    local.write("m.txt", b"m\n");
+    let made = local.commit("m");
+    // Just before Git pushes: a commit on `mine` from outside.
+    let sneak = r#"case " $* " in *" push "*)
+        tree=$(/usr/bin/env -i PATH="$PATH" HOME="$ISOHOME" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$ISOGLOBAL" "$REALGIT" rev-parse 'refs/heads/mine^{tree}')
+        new=$(echo sneaked | /usr/bin/env -i PATH="$PATH" HOME="$ISOHOME" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$ISOGLOBAL" GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@x GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@x "$REALGIT" commit-tree "$tree" -p refs/heads/mine)
+        /usr/bin/env -i PATH="$PATH" HOME="$ISOHOME" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$ISOGLOBAL" "$REALGIT" update-ref refs/heads/mine "$new";;
+    esac"#;
+    let real = memegit_core::platform::locate_git().unwrap();
+    // The commit from outside runs Git with nothing of the push's environment but the
+    // test's isolation: an empty HOME, no system config, the test's own global config.
+    let env = local.clean_env();
+    let script = format!(
+        "REALGIT='{}'\nISOHOME='{}'\nISOGLOBAL='{}'\n{sneak}",
+        real.path.display(),
+        env["HOME"],
+        env["GIT_CONFIG_GLOBAL"]
+    );
+    let (writer, oplog, _dir) = writer_with_git(&local, &script);
+    for set_upstream in [false, true] {
+        let target = to("origin", "other", set_upstream);
+        let planned = writer
+            .push_target(Some("mine"), Some(&target), &CancelToken::new())
+            .await
+            .unwrap();
+        let forced = ForcedPush {
+            lease: planned.tracking_oid.clone().unwrap(),
+            remote: planned.remote.clone(),
+            branch: planned.branch.clone(),
+            source: planned.source.clone(),
+            source_oid: planned.source_oid.clone(),
+        };
+        writer
+            .push(
+                None,
+                Some("mine"),
+                Some(&target),
+                Some(&forced),
+                ignore(),
+                &CancelToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tip(&origin, "other"), planned.source_oid, "{set_upstream}");
+        assert_ne!(
+            tip(&local, "mine"),
+            planned.source_oid,
+            "the commit was made"
+        );
+        if !set_upstream {
+            assert_eq!(planned.source_oid, made);
+        }
+    }
+    assert_eq!(
+        config(&local, "branch.mine.remote").as_deref(),
+        Some("origin")
+    );
+    assert_eq!(
+        config(&local, "branch.mine.merge").as_deref(),
+        Some("refs/heads/other")
+    );
+    assert!(
+        commands(&oplog)
+            .iter()
+            .any(|c| c.contains(&format!(" -- origin {made}:refs/heads/other"))),
+        "{:?}",
+        commands(&oplog)
+    );
+}
+
 // ---- pull ----
 
 /// `main` is behind, ahead and behind, or in conflict with `origin/main`, for each mode.
@@ -839,6 +919,231 @@ async fn an_earlier_upstream_outside_the_rule_makes_the_upstream_steps_final() {
     assert_eq!(newest(&writer).undo, UndoState::CanBeUndone);
     undo_newest(&writer).await.unwrap();
     assert_eq!(config(&local, "branch.feat.remote").as_deref(), Some("."));
+}
+
+/// A writer on `repo` whose `git` is a wrapper script: `script` (shell, `$*` is the whole
+/// command line) runs first and may end the run; otherwise the real Git runs.
+fn writer_with_git(
+    repo: &TestRepo,
+    script: &str,
+) -> (
+    memegit_core::write::RepoWriter,
+    std::sync::Arc<OpLog>,
+    tempfile::TempDir,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let real = memegit_core::platform::locate_git().unwrap();
+    let wrapper = dir.path().join("git");
+    common::write_executable(
+        &wrapper,
+        &format!(
+            "#!/bin/sh\n{script}\nexec '{}' \"$@\"\n",
+            real.path.display()
+        ),
+    );
+    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+    env.extend(repo.isolation_env());
+    let git = memegit_core::platform::GitLocation {
+        path: wrapper,
+        version: real.version,
+    };
+    let oplog = std::sync::Arc::new(OpLog::new(|_| {}));
+    let runner = memegit_core::write::GitRunner::new(
+        git,
+        memegit_core::write::EnvSource::fixed(env),
+        oplog.clone(),
+        None,
+        None,
+    );
+    (
+        memegit_core::write::RepoWriter::new(repo.repo(), std::sync::Arc::new(runner), 1),
+        oplog,
+        dir,
+    )
+}
+
+/// A forced push that sets the upstream went through even when the upstream cannot be
+/// written after it: the push's step is filed as the push that happened (it left this
+/// machine), and the answer is a notice that says the push went through.
+#[tokio::test(flavor = "current_thread")]
+async fn a_forced_push_whose_upstream_write_fails_is_still_the_push_that_happened() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    push_from_elsewhere(&origin, "other", "o.txt", b"o\n");
+    local.git(&["fetch", "-q", "origin"]);
+    local.git(&["switch", "-q", "-c", "mine"]);
+    local.write("m.txt", b"m\n");
+    let made = local.commit("m");
+    let fail_upstream = r#"case "$*" in *"--set-upstream-to"*|*"-- branch.mine."*) echo "error: could not lock config file" >&2; exit 255;; esac"#;
+    let (writer, _oplog, _dir) = writer_with_git(&local, fail_upstream);
+    let target = to("origin", "other", true);
+    let planned = writer
+        .push_target(Some("mine"), Some(&target), &CancelToken::new())
+        .await
+        .unwrap();
+    let forced = ForcedPush {
+        lease: planned.tracking_oid.clone().unwrap(),
+        remote: planned.remote.clone(),
+        branch: planned.branch.clone(),
+        source: planned.source.clone(),
+        source_oid: planned.source_oid.clone(),
+    };
+    let notice = writer
+        .push(
+            None,
+            Some("mine"),
+            Some(&target),
+            Some(&forced),
+            ignore(),
+            &CancelToken::new(),
+        )
+        .await
+        .unwrap()
+        .expect("a notice");
+    assert_eq!(
+        notice.message,
+        "Pushed mine to origin, but could not make it the upstream."
+    );
+    assert!(
+        notice
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("could not lock"),
+        "{notice:?}"
+    );
+    assert_eq!(tip(&origin, "other"), made);
+    assert_eq!(config(&local, "branch.mine.remote"), None);
+    let step = newest(&writer);
+    assert_eq!(step.kind, StepKind::Push);
+    assert!(step.ok, "{step:?}");
+    assert_eq!(step.undo, UndoState::Cannot(CannotUndo::LeftThisMachine));
+}
+
+/// The config route writes two settings. When the second write fails, the first is put
+/// back as it was: the branch never keeps a new remote with its old merge value. The values
+/// put back reach the log as `<value>` only.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_second_write_of_the_config_route_puts_the_first_back() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["remote", "add", "fork", "/nowhere"]);
+    local.git(&["branch", "feat", "main"]);
+    let fail_merge = r#"case "$*" in *"-- branch.feat.merge "*) echo "error: could not lock config file" >&2; exit 255;; esac"#;
+    let (writer, oplog, _dir) = writer_with_git(&local, fail_merge);
+
+    // No upstream before: none after.
+    let err = writer
+        .set_upstream("feat", "origin", "later")
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert_eq!(config(&local, "branch.feat.remote"), None);
+    assert_eq!(config(&local, "branch.feat.merge"), None);
+    assert!(ran(
+        &oplog,
+        "config --local --unset-all -- branch.feat.remote"
+    ));
+
+    // An upstream before (two values of remote written by hand): both come back, in order.
+    local.git(&["config", "branch.feat.remote", "fork"]);
+    local.git(&["config", "--add", "branch.feat.remote", "fork"]);
+    local.git(&["config", "branch.feat.merge", "refs/heads/main"]);
+    writer
+        .set_upstream("feat", "origin", "later")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        local.git(&["config", "--get-all", "branch.feat.remote"]),
+        "fork\nfork"
+    );
+    assert_eq!(
+        config(&local, "branch.feat.merge").as_deref(),
+        Some("refs/heads/main")
+    );
+    assert!(ran(
+        &oplog,
+        "config --local --replace-all -- branch.feat.remote <value>"
+    ));
+    assert!(ran(
+        &oplog,
+        "config --local --add -- branch.feat.remote <value>"
+    ));
+    assert!(
+        !ran(&oplog, "branch.feat.remote fork"),
+        "{:?}",
+        commands(&oplog)
+    );
+}
+
+/// An earlier `branch.<b>.remote` the config route cannot carry (an address with a
+/// password, a setting with no value, one that is not text) is never written back: it
+/// already meant "no upstream", so the setting is unset, and the value reaches no command
+/// line, no log line and no step's record.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_config_route_never_writes_back_an_earlier_remote_outside_the_rule() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["branch", "feat", "main"]);
+    let record = tempfile::tempdir().unwrap();
+    let args = record.path().join("args");
+    let script = format!(
+        r#"printf '%s\n' "$*" >> '{}'
+case "$*" in *"-- branch.feat.merge "*) echo "error: could not lock config file" >&2; exit 255;; esac"#,
+        args.display()
+    );
+    let (writer, oplog, _dir) = writer_with_git(&local, &script);
+    let config_file = local.path().join(".git/config");
+    let append = |text: &[u8]| {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&config_file)
+            .unwrap()
+            .write_all(text)
+            .unwrap();
+    };
+    let cases: [(&str, &[u8]); 2] = [
+        (
+            "an address with a password",
+            b"[branch \"feat\"]\n\tremote = https://u:s3cret@host/r\n\tmerge = refs/heads/main\n",
+        ),
+        (
+            "not text",
+            b"[branch \"feat\"]\n\tremote = or\xffigin\n\tmerge = refs/heads/main\n",
+        ),
+    ];
+    for (case, setting) in cases {
+        let _ = local.try_git(&["config", "--remove-section", "branch.feat"]);
+        append(setting);
+        let err = writer
+            .set_upstream("feat", "origin", "later")
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("could not lock"), "{case}: {err:?}");
+        assert_eq!(config(&local, "branch.feat.remote"), None, "{case}");
+        assert_eq!(
+            config(&local, "branch.feat.merge").as_deref(),
+            Some("refs/heads/main"),
+            "{case}"
+        );
+    }
+    // A setting with no value: Git refuses the configuration before anything is written.
+    let _ = local.try_git(&["config", "--remove-section", "branch.feat"]);
+    append(b"[branch \"feat\"]\n\tremote\n\tmerge = refs/heads/main\n");
+    let err = writer
+        .set_upstream("feat", "origin", "later")
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("missing value"), "{err:?}");
+    let ran_args = std::fs::read_to_string(&args).unwrap();
+    assert!(
+        ran_args.contains("--unset-all -- branch.feat.remote"),
+        "{ran_args}"
+    );
+    assert!(!ran_args.contains("--add"), "{ran_args}");
+    let shown = format!("{ran_args}\n{:?}\n{:?}", oplog.list(), writer.steps());
+    assert!(!shown.contains("s3cret"), "{shown}");
 }
 
 /// An upstream to a branch the remote does not have yet: the two settings are written,

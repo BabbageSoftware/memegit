@@ -99,11 +99,20 @@ export function GithubTab({ bench, taken, busy, sending, send, onClose, onFork, 
 
   useEffect(() => {
     alive.current = true;
-    readStatus();
     return () => {
       alive.current = false;
     };
   }, []);
+
+  // Read the first time the tab is shown, not when the dialog opens on the other tab: the
+  // status read may be the session's first Keychain read.
+  const asked = useRef(false);
+  useEffect(() => {
+    if (shown && !asked.current) {
+      asked.current = true;
+      readStatus();
+    }
+  }, [shown]);
 
   // Counts the status reads: only the answer of the one started last is taken here.
   const reads = useRef(0);

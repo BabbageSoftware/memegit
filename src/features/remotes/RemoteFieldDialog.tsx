@@ -54,7 +54,9 @@ type Props = {
 };
 
 export function RemoteFieldDialog({ bench, name, what, onClose }: Props) {
-  const [seen] = useState(() => bench.refs()?.remote_addresses?.find((a) => a.name === name) ?? null);
+  const [seen, setSeen] = useState(() => bench.refs()?.remote_addresses?.find((a) => a.name === name) ?? null);
+  // Filled once, when opened; what is said about the stored address follows each references
+  // read (a password written into it, or taken out, while the dialog is open).
   const [value, setValue] = useState(() => (what === "Rename" ? name : visibleText(seen?.address ?? "")));
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -70,6 +72,16 @@ export function RemoteFieldDialog({ bench, name, what, onClose }: Props) {
       alive.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (what !== "Address") return;
+    // Asked on each references read the workspace makes anyway: no read of its own.
+    const watch = bench.watch((r) => {
+      setSeen(r.remote_addresses?.find((a) => a.name === name) ?? null);
+      return true;
+    });
+    return watch.stop;
+  }, [bench, name, what]);
 
   const trimmed = value.trim();
   const blocked = busy !== null || sending || trimmed === "";

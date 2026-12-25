@@ -523,6 +523,10 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
         "branch_switch",
         &[PreviewKey::SwitchLocal, PreviewKey::SwitchTrack],
     ),
+    (
+        "remote_branch_switch",
+        &[PreviewKey::SwitchLocal, PreviewKey::SwitchTrack],
+    ),
     ("checkout_detached", &[PreviewKey::CheckoutDetached]),
     ("branch_rename", &[PreviewKey::BranchRename]),
     (

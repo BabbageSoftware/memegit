@@ -386,9 +386,11 @@ export const commands = {
 	 * `push_target` the person saw, and only to the remote and branch of that `push_target`,
 	 * from its `source` at its `source_oid` (refused when the push would now go elsewhere or
 	 * send something else); the interface confirms first. `PushRejected` when a push that is
-	 * not forced is refused because the remote branch has commits this one does not.
+	 * not forced is refused because the remote branch has commits this one does not. The
+	 * answer: a notice when the push went through but what followed it did not (`Pushed
+	 * BRANCH to REMOTE, but could not make it the upstream.`), else `None`.
 	 */
-	pushBranch: (id: RepoId, branch: string | null, to: PushTo | null, forced: ForcedPush | null, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("push_branch", { id, branch, to, forced, opId }, options),
+	pushBranch: (id: RepoId, branch: string | null, to: PushTo | null, forced: ForcedPush | null, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<CoreError_Serialize | null>("push_branch", { id, branch, to, forced, opId }, options),
 	/**
 	 * Where a push of `branch` of repository `id` (`None`: the current branch) would go, to
 	 * `to` as [`push_branch`] takes it, and where its remote branch was at the last fetch:
@@ -415,6 +417,12 @@ export const commands = {
 	 * A network push like [`push_branch`]: operation `op_id`, with progress and Cancel.
 	 */
 	deleteRemoteBranch: (id: RepoId, remote: string, name: string, seenOid: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_remote_branch", { id, remote, name, seenOid, opId }, options),
+	/**
+	 * Switches repository `id` to the local branch for remote branch `name` (`origin/x`):
+	 * local `x`, made tracking it when there is none. A local branch literally named `name` is
+	 * never taken for it.
+	 */
+	remoteBranchSwitch: (id: RepoId, name: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_branch_switch", { id, name, opId }, options),
 	/**
 	 * Adds remote `name` to repository `id` with the GitHub address `url`, as a step that
 	 * can be undone; nothing is fetched. A refused address or name runs no `git remote add`.
@@ -1597,7 +1605,10 @@ export type ForcedPush = {
 	branch: string,
 	/**  The confirmed [`PushTarget::source`]; only compared with what the push sends now. */
 	source: string,
-	/**  The confirmed [`PushTarget::source_oid`]; only compared with what the push sends now. */
+	/**
+	 *  The confirmed [`PushTarget::source_oid`]: compared with the branch's commit now, then
+	 *  the commit the push sends.
+	 */
 	source_oid: string,
 };
 
@@ -1813,6 +1824,13 @@ export type GithubStatus_Deserialize = {
 	 *  GitHub refuses a listing for want of it. Known without a request.
 	 */
 	can_list: boolean,
+	/**
+	 *  Said once, by the generate that put the key in place, when it could not remove a
+	 *  file it made (`memegit's new SSH key is in place. A leftover file could not be
+	 *  removed: PATH. memegit does not use it; you can delete it.`); `None` otherwise. Left
+	 *  out when `None`, so a status built by hand may leave it out.
+	 */
+	key_notice?: string | null,
 };
 
 /**  What the interface is told about the sign-in. */
@@ -1832,6 +1850,13 @@ export type GithubStatus_Serialize = {
 	 *  GitHub refuses a listing for want of it. Known without a request.
 	 */
 	can_list: boolean,
+	/**
+	 *  Said once, by the generate that put the key in place, when it could not remove a
+	 *  file it made (`memegit's new SSH key is in place. A leftover file could not be
+	 *  removed: PATH. memegit does not use it; you can delete it.`); `None` otherwise. Left
+	 *  out when `None`, so a status built by hand may leave it out.
+	 */
+	key_notice?: string,
 };
 
 /**  Where a commit is in one generation of a repository's commit graph. */
@@ -1851,6 +1876,11 @@ export type GraphIndex_Deserialize = {
 	past_limit: boolean,
 	/**  The commit has no row because of the graph's scope; see `GraphStore::outside_scope`. */
 	outside_scope: boolean,
+	/**
+	 *  The graph that answered is complete but is being replaced by the exact walk (see
+	 *  `GraphStore::needs_exact`): a commit it has no row for may be in the next one.
+	 */
+	needs_exact: boolean,
 };
 
 /**  Where a commit is in one generation of a repository's commit graph. */
@@ -1867,6 +1897,11 @@ export type GraphIndex_Serialize = {
 	past_limit: boolean,
 	/**  The commit has no row because of the graph's scope; see `GraphStore::outside_scope`. */
 	outside_scope: boolean,
+	/**
+	 *  The graph that answered is complete but is being replaced by the exact walk (see
+	 *  `GraphStore::needs_exact`): a commit it has no row for may be in the next one.
+	 */
+	needs_exact: boolean,
 };
 
 /**  How much of a repository's commit graph is known, and which graph that is. */
@@ -3341,7 +3376,8 @@ export type Refs_Deserialize = {
 	stashes: StashInfo[],
 	/**
 	 *  The names of the configured remotes, sorted, whether or not any of their branches
-	 *  has been fetched (a remote added a moment ago has none).
+	 *  has been fetched (a remote added a moment ago has none). A hand-written `[remote
+	 *  "."]` is left out: Git reads `.` as this repository, so nothing can be done with it.
 	 */
 	remote_names: string[],
 	/**
@@ -3382,7 +3418,8 @@ export type Refs_Serialize = {
 	stashes: StashInfo[],
 	/**
 	 *  The names of the configured remotes, sorted, whether or not any of their branches
-	 *  has been fetched (a remote added a moment ago has none).
+	 *  has been fetched (a remote added a moment ago has none). A hand-written `[remote
+	 *  "."]` is left out: Git reads `.` as this repository, so nothing can be done with it.
 	 */
 	remote_names: string[],
 	/**

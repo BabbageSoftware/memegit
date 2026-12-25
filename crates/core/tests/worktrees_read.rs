@@ -151,3 +151,24 @@ fn two_worktrees_with_the_same_folder_name_are_both_listed() {
     // Same folder name: by path.
     assert_eq!(refs.worktrees[1].path, text(&one));
 }
+
+/// A branch being rebased in another worktree (its HEAD detached meanwhile) is checked out
+/// there, as Git counts it: the branch list says so, as for a branch on that HEAD.
+#[test]
+fn a_branch_being_rebased_in_another_worktree_is_checked_out_there() {
+    let t = repo();
+    t.git(&["branch", "feat"]);
+    let w = beside(&t, "rebasing");
+    add(&t, &[w.to_str().unwrap(), "feat"]);
+    let dir = w.to_str().unwrap();
+    std::fs::write(w.join("a.txt"), b"feat\n").unwrap();
+    t.git(&["-C", dir, "commit", "-qam", "on feat"]);
+    t.write("a.txt", b"main\n");
+    t.commit("on main");
+    // Stops on the conflict: `feat` is being rebased, its worktree's HEAD detached.
+    assert!(!t.try_git(&["-C", dir, "rebase", "main"]));
+    let refs = refs::list(&t.repo()).unwrap();
+    assert_eq!(find(&refs.worktrees, &w).branch, None);
+    let feat = refs.locals.iter().find(|b| b.name == "feat").unwrap();
+    assert_eq!(feat.worktree.as_deref(), Some(text(&w).as_str()));
+}

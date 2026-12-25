@@ -31,7 +31,8 @@ import { openConnect } from "../github/connect";
 import type { RefTarget } from "../refs/RefMenu";
 import { remoteOf } from "../refs/remoteOf";
 import { hostOf } from "../remotes/host";
-import { pullsRemote } from "../remotes/upstream";
+import { pullsRemote, upstreamOfBranch } from "../remotes/upstream";
+import { counterpartOn } from "../refs/branchRemotes";
 import { CHECK_OUT_FIRST, CONNECT_AGAIN_ENTRY, CREATE_ENTRY, createFromInto, NOT_GITHUB, SIGN_IN_ENTRY } from "./pullText";
 import { accountSaid, accountStanding } from "./store";
 
@@ -44,13 +45,13 @@ function currentBranch(refs: Refs_Serialize | null): string | null {
 }
 
 /**
- * The name on `remote` of the branch local branch `branch` pushes to: its upstream there,
- * else its own name.
+ * The name on `remote` of the branch local branch `branch` pushes to: its upstream there
+ * (`upstreamOfBranch`), else its own name.
  */
 function nameOn(refs: Refs_Serialize, remote: string, branch: string): string {
   const info = refs.locals.find((b) => b.name === branch);
-  const up = info?.upstream && info.upstream_remote !== "." ? info.upstream : null;
-  return up !== null && remoteOf(up, refs.remote_names) === remote ? up.slice(remote.length + 1) : branch;
+  const up = info ? upstreamOfBranch(refs, info) : null;
+  return up?.kind === "Remote" && up.remote === remote ? up.branch : branch;
 }
 
 /**
@@ -61,10 +62,10 @@ function nameOn(refs: Refs_Serialize, remote: string, branch: string): string {
 export function counterpart(refs: Refs_Serialize, branch: string): string | null {
   const remote = pullsRemote(refs);
   if (remote === null) return null;
-  const name = nameOn(refs, remote, branch);
-  const full = `${remote}/${name}`;
-  // A remote whose name holds a `/` owns the branches under it, as `counterparts` says.
-  return refs.remotes.some((r) => r.name === full) && remoteOf(full, refs.remote_names) === remote ? name : null;
+  const info = refs.locals.find((b) => b.name === branch);
+  if (!info) return null;
+  const full = counterpartOn(refs, branch, upstreamOfBranch(refs, info), remote, (f) => refs.remotes.some((r) => r.name === f));
+  return full === null ? null : full.slice(remote.length + 1);
 }
 
 /** Why the entry is disabled from what the references say; null when they allow it. */

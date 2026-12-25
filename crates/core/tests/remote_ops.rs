@@ -352,6 +352,69 @@ async fn cleanup_after_a_cancelled_clone_never_follows_links_out_of_the_folder()
     }
 }
 
+/// A clone whose future is dropped while Git runs (the app shutting down) leaves no partial
+/// folder behind: a later clone into the same folder is not refused as not empty.
+#[tokio::test(flavor = "current_thread")]
+async fn a_clone_dropped_while_git_runs_removes_what_it_made() {
+    let remote = remote_with_commit();
+    let (_dir, parent) = parent_dir();
+    let template = parent.join("template");
+    // The hook's process id is kept, so the test ends the `sleep` it leaves behind.
+    let pids = parent.join("pids");
+    common::write_executable(
+        &template.join("hooks/post-checkout"),
+        &format!(
+            "#!/bin/sh\necho $$ >> '{}'\ntouch linked\nexec sleep 30\n",
+            pids.display()
+        ),
+    );
+    remote.git(&[
+        "config",
+        "--global",
+        "init.templateDir",
+        &template.to_string_lossy(),
+    ]);
+    for existed in [false, true] {
+        let dest = parent.join(format!("dropped-{existed}"));
+        if existed {
+            std::fs::create_dir(&dest).unwrap();
+        }
+        let url = remote.url();
+        let watched = dest.clone();
+        let never = CancelToken::new();
+        tokio::select! {
+            _ = clone_with(&remote, &url, &dest, Seen::default(), &never) => {
+                panic!("the clone ended")
+            }
+            () = async {
+                while !watched.join("linked").exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            } => {}
+        }
+        assert_eq!(dest.exists(), existed);
+        if existed {
+            assert!(entries(&dest).is_empty());
+        }
+    }
+    for pid in std::fs::read_to_string(&pids).unwrap().split_whitespace() {
+        let _ = std::process::Command::new("/bin/kill")
+            .args(["-9", pid])
+            .status();
+    }
+    remote.git(&["config", "--global", "--unset", "init.templateDir"]);
+    let dest = parent.join("dropped-false");
+    clone_with(
+        &remote,
+        &remote.url(),
+        &dest,
+        Seen::default(),
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap();
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn clone_url_starting_with_a_dash_is_refused() {
     let remote = remote_with_commit();
@@ -1074,7 +1137,7 @@ async fn a_push_that_succeeds_still_succeeds_with_its_output_unchanged() {
     let result = writer
         .push(None, None, None, None, ignore(), &CancelToken::new())
         .await;
-    assert!(matches!(result, Ok(())), "{result:?}");
+    assert!(matches!(result, Ok(None)), "{result:?}");
     assert_eq!(remote.git(&["rev-parse", "refs/heads/main"]), tip);
     assert_eq!(local.git(&["rev-parse", "refs/remotes/origin/main"]), tip);
     let entry = oplog

@@ -58,8 +58,8 @@ export function nameProblem(name: string): string | null {
   return null;
 }
 
-/** Control and format characters (a line break among them). */
-const NOT_PLAIN = /[\p{Cc}\p{Cf}]/u;
+/** Control and format characters (a line break among them), and the Unicode line and paragraph separators. */
+const NOT_PLAIN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 /** What is wrong with description `text`; null when it may be sent. */
 export function descriptionProblem(text: string): string | null {
@@ -465,7 +465,9 @@ export function PublishDialog({ bench, name, onClose }: PublishProps) {
     const handled = (e: CoreError) => e.kind !== "SignInFailed" && alive.current;
     write(bench, "Publishing to GitHub", (opId) => commands.githubCreate(input, opId), handled).then((r) => {
       if (r?.ok) {
-        if (r.value.notice) notifyError({ kind: "Io", message: r.value.notice, detail: null });
+        // The core's sentence may name the branch as it is (that it could not be set to follow
+        // the new remote): shown on one line, by the name rule.
+        if (r.value.notice) notifyError({ kind: "Io", message: oneLine(r.value.notice), detail: null });
         if (alive.current) onClose();
         return;
       }
