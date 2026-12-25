@@ -1166,8 +1166,8 @@ async fn a_step_git_cannot_apply_is_told_in_the_apps_words_with_no_subject() {
     assert_eq!(
         error.message,
         "Git stopped the rebase: unstaged changes, an untracked file in the way, a hook or \
-         signing can stop it. Run git rebase --continue in the terminal panel to see why. The \
-         rebase is still in progress: continue or abort it."
+         signing can stop it. Run git status in the terminal panel to see why. The rebase is \
+         still in progress: continue or abort it."
     );
     // Git's words stay in the detail, with no subject: the todo line Git repeats is the
     // app's, which carries none.
