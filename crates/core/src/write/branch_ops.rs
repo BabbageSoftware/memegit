@@ -8,6 +8,7 @@
 //! refused, in words, before Git runs: switching to it, or deleting it.
 
 use crate::read::refs::upstream_settings;
+use crate::steps::refs::{LocalSetting, local_config};
 use crate::steps::StepKind;
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::write::history_ops::{commit_id, refused, revision_arg};
@@ -346,19 +347,52 @@ async fn write_upstream(
             .map(|_| ());
     }
     let merge = format!("refs/heads/{name}");
-    for (var, value) in [("remote", remote), ("merge", merge.as_str())] {
-        let key = format!("branch.{branch}.{var}");
-        turn.run(GitCmd::new([
-            "config",
-            "--local",
-            "--replace-all",
-            "--",
-            key.as_str(),
-            value,
-        ]))
-        .await?;
+    let remote_key = format!("branch.{branch}.remote");
+    let merge_key = format!("branch.{branch}.merge");
+    // What the first write replaces, put back when the second fails: the branch never keeps
+    // the new remote with its old merge value.
+    let before: Vec<LocalSetting> = local_config(&turn.repo().gix_for_read()?, |section, sub| {
+        section.eq_ignore_ascii_case(b"branch") && sub == Some(branch.as_bytes())
+    })?
+    .into_iter()
+    .filter(|s| s.var.eq_ignore_ascii_case("remote"))
+    .collect();
+    let write = |key: &str, value: &str| {
+        GitCmd::new(["config", "--local", "--replace-all", "--", key, value])
+    };
+    turn.run(write(&remote_key, remote)).await?;
+    if let Err(e) = turn.run(write(&merge_key, &merge)).await {
+        put_back(turn, &remote_key, &before).await;
+        return Err(e);
     }
     Ok(())
+}
+
+/// Writes setting `key` of the repository's own configuration back to `before` (its
+/// entries in file order, read before a write replaced them): unset when there were none;
+/// else each value again, logged as `<value>` (an upstream value is untrusted and may hold
+/// a secret). A setting with an entry that has no value or is not text cannot be written
+/// back exactly and is left as it is. Best effort: the failure that called for it is the
+/// one reported, and the step's after-record holds what is left.
+async fn put_back(turn: &WriteTurn<'_>, key: &str, before: &[LocalSetting]) {
+    if before.is_empty() {
+        let _ = turn
+            .run(GitCmd::new(["config", "--local", "--unset-all", "--", key]))
+            .await;
+        return;
+    }
+    if before.iter().any(|s| s.value.is_none() || !s.text) {
+        return;
+    }
+    for (i, setting) in before.iter().enumerate() {
+        let how = if i == 0 { "--replace-all" } else { "--add" };
+        let value = setting.value.as_deref().unwrap_or_default();
+        let mut cmd = GitCmd::new(["config", "--local", how, "--", key, value]);
+        cmd.log_command_as = Some(format!("git config --local {how} -- {key} <value>"));
+        if turn.run(cmd).await.is_err() {
+            return;
+        }
+    }
 }
 
 /// The local branches [`RepoWriter::match_upstreams`] would give `remote`'s same-named

@@ -841,6 +841,97 @@ async fn an_earlier_upstream_outside_the_rule_makes_the_upstream_steps_final() {
     assert_eq!(config(&local, "branch.feat.remote").as_deref(), Some("."));
 }
 
+/// A writer on `repo` whose `git` is a wrapper script: `script` (shell, `$*` is the whole
+/// command line) runs first and may end the run; otherwise the real Git runs.
+fn writer_with_git(
+    repo: &TestRepo,
+    script: &str,
+) -> (
+    memegit_core::write::RepoWriter,
+    std::sync::Arc<OpLog>,
+    tempfile::TempDir,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let real = memegit_core::platform::locate_git().unwrap();
+    let wrapper = dir.path().join("git");
+    common::write_executable(
+        &wrapper,
+        &format!("#!/bin/sh\n{script}\nexec '{}' \"$@\"\n", real.path.display()),
+    );
+    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+    env.extend(repo.isolation_env());
+    let git = memegit_core::platform::GitLocation {
+        path: wrapper,
+        version: real.version,
+    };
+    let oplog = std::sync::Arc::new(OpLog::new(|_| {}));
+    let runner = memegit_core::write::GitRunner::new(
+        git,
+        memegit_core::write::EnvSource::fixed(env),
+        oplog.clone(),
+        None,
+        None,
+    );
+    (
+        memegit_core::write::RepoWriter::new(repo.repo(), std::sync::Arc::new(runner), 1),
+        oplog,
+        dir,
+    )
+}
+
+/// The config route writes two settings. When the second write fails, the first is put
+/// back as it was: the branch never keeps a new remote with its old merge value. The values
+/// put back reach the log as `<value>` only.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_second_write_of_the_config_route_puts_the_first_back() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["remote", "add", "fork", "/nowhere"]);
+    local.git(&["branch", "feat", "main"]);
+    let fail_merge = r#"case "$*" in *"-- branch.feat.merge "*) echo "error: could not lock config file" >&2; exit 255;; esac"#;
+    let (writer, oplog, _dir) = writer_with_git(&local, fail_merge);
+
+    // No upstream before: none after.
+    let err = writer
+        .set_upstream("feat", "origin", "later")
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert_eq!(config(&local, "branch.feat.remote"), None);
+    assert_eq!(config(&local, "branch.feat.merge"), None);
+    assert!(ran(
+        &oplog,
+        "config --local --unset-all -- branch.feat.remote"
+    ));
+
+    // An upstream before (two values of remote written by hand): both come back, in order.
+    local.git(&["config", "branch.feat.remote", "fork"]);
+    local.git(&["config", "--add", "branch.feat.remote", "fork"]);
+    local.git(&["config", "branch.feat.merge", "refs/heads/main"]);
+    writer
+        .set_upstream("feat", "origin", "later")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        local.git(&["config", "--get-all", "branch.feat.remote"]),
+        "fork\nfork"
+    );
+    assert_eq!(
+        config(&local, "branch.feat.merge").as_deref(),
+        Some("refs/heads/main")
+    );
+    assert!(ran(
+        &oplog,
+        "config --local --replace-all -- branch.feat.remote <value>"
+    ));
+    assert!(ran(&oplog, "config --local --add -- branch.feat.remote <value>"));
+    assert!(
+        !ran(&oplog, "branch.feat.remote fork"),
+        "{:?}",
+        commands(&oplog)
+    );
+}
+
 /// An upstream to a branch the remote does not have yet: the two settings are written,
 /// and the next push goes there.
 #[tokio::test(flavor = "current_thread")]
