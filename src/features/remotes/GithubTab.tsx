@@ -4,8 +4,8 @@
  * chosen or typed here survives a change of tab; its content is made the first time the tab
  * is shown (`shown`), and kept.
  *
- * It reads the sign-in's status from the core once when the dialog opens (`githubStatus`:
- * no request to GitHub), which the account store is told. Until that answer it shows
+ * It reads the sign-in's status from the core once, the first time the tab is shown
+ * (`githubStatus`: no request to GitHub), which the account store is told. Until that answer it shows
  * nothing; then, by the account store: not set up in this build, not connected (`Connect…`
  * opens the connect dialog), or connected without the permission to list (`Connect again`):
  * a sentence, and nothing is asked of GitHub. Connected: the shared repository list
@@ -41,6 +41,7 @@ import { isRefusal } from "../actions/refusal";
 // The connect dialog is loaded when first opened, as everywhere.
 const ConnectDialog = lazy(() => import("../github/ConnectDialog").then((m) => ({ default: m.ConnectDialog })));
 
+/** Said with no account connected, beside `Connect…`. */
 export const CONNECT_TO_CHOOSE = "Connect to GitHub to choose from your repositories.";
 
 /** Where a refusal of the add is shown. */
@@ -49,7 +50,9 @@ export type Errors = { name: (m: string | null) => void; address: (m: string | n
 /** What the tab shows: nothing until the status is read, then by the account. */
 type View = "wait" | "notSetUp" | "connect" | "cannotList" | "list";
 
+/** What `Add a remote` gives its `GitHub` tab. */
 type Props = {
+  /** The repository's workbench: its references (the GitHub remotes, the active one). */
   bench: Workbench;
   /** The names of the remotes the repository has. */
   taken: string[];
@@ -59,22 +62,32 @@ type Props = {
   sending: boolean;
   /** Adds remote `remote` at address `at`, showing a refusal through `errors`. */
   send: (remote: string, at: string, errors: Errors) => void;
+  /** Closes `Add a remote` (before the fork dialog is asked for). */
   onClose: () => void;
+  /** Asks for the fork dialog for GitHub remote `remote`. */
   onFork: (remote: string) => void;
   /** The tab has been shown: its content is made. */
   shown: boolean;
   /** The tab is the one shown now. */
   current: boolean;
+  /** The tab panel's id, named by its tab. */
   id: string;
+  /** The id of the tab that names this panel. */
   labelledBy: string;
   /** The Cancel and Add remote row, given whether Add remote is disabled. */
   buttons: (disabled: boolean) => ReactNode;
 };
 
+/** The tab's text field. */
 const field = "rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent";
+/** The tab's secondary buttons. */
 const button =
   "rounded border border-border px-3 py-1 hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent disabled:text-fg-muted disabled:hover:bg-transparent";
 
+/**
+ * The tab's panel; see the header. The address added is always the one the app built
+ * from the chosen repository's two names, never typed.
+ */
 export function GithubTab({ bench, taken, busy, sending, send, onClose, onFork, shown, current, id, labelledBy, buttons }: Props) {
   const account = useKnownAccount();
   const [status, setStatus] = useState<GithubStatus | null>(null);

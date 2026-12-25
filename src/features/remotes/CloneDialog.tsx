@@ -22,10 +22,13 @@ import { cloneRepo } from "./ops";
 /** What the dialog starts with: empty, or what a failed clone was asked for. */
 export type CloneRequest = { address: string; dest: string | null };
 
+/** What the clone dialog is opened with. */
 type Props = {
+  /** Closes the dialog: Cancel, Escape, or as the clone starts. */
   onClose: () => void;
   /** A clone finished and the core opened it in a tab. */
   onCloned: () => void;
+  /** What to start with (a retry's address, its secret already taken out, and folder); empty by default. */
   initial?: CloneRequest;
   /** The clone failed and the person asked to try again with `request`. */
   onRetry?: (request: CloneRequest) => void;
@@ -82,6 +85,7 @@ function startClone(url: string, dest: string, retry: (() => void) | undefined, 
   void cloneRepo(url, dest, retry).then(clonedThen(onCloned));
 }
 
+/** What follows a clone, holding only `onCloned`: it runs when the core opened the clone. */
 function clonedThen(onCloned: () => void): (info: RepoInfo | null) => void {
   return (info) => {
     if (info) onCloned();
@@ -93,6 +97,10 @@ function retryWith(onRetry: (request: CloneRequest) => void, request: CloneReque
   return () => onRetry(request);
 }
 
+/**
+ * The dialog itself. The address typed lives in its state only until the clone starts;
+ * a retry is given it through `withoutPassword`.
+ */
 export function CloneDialog({ onClose, onCloned, initial, onRetry }: Props) {
   const [address, setAddress] = useState(initial?.address ?? "");
   const [dest, setDest] = useState<string | null>(initial?.dest ?? null);

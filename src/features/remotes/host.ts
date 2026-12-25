@@ -17,6 +17,7 @@ export type HostKind = "github" | "gitlab" | "bitbucket" | "other";
 /** A remote's server: its kind, and its host name for display; null when the address gives none. */
 export type Host = { kind: HostKind; host: string | null };
 
+/** The known servers, by their exact lowercase host name. */
 const KNOWN = new Map<string, HostKind>([
   ["github.com", "github"],
   ["gitlab.com", "gitlab"],
@@ -26,6 +27,7 @@ const KNOWN = new Map<string, HostKind>([
 /** The known servers' names, as people know them. */
 export const SERVER_NAMES: Record<Exclude<HostKind, "other">, string> = { github: "GitHub", gitlab: "GitLab", bitbucket: "Bitbucket" };
 
+/** Another server, with no host to show: what an unreadable address or a local path gives. */
 const NONE: Host = { kind: "other", host: null };
 
 /** Control characters anywhere make the address unreadable. */
@@ -39,6 +41,7 @@ const URL_FORM = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/(.*)$/s;
 const SCP_FORM = /^(?:[^@/:[\]\\]+@)?(\[[^\]/@]*\]|[^@/:[\]\\]+):/;
 /** One label of a host name, ASCII only, checked before any change of case. */
 const LABEL = /^(?!-)[A-Za-z0-9_-]{1,63}(?<!-)$/;
+/** What a bracketed IPv6 literal may hold: hex digits, `:` and `.`. */
 const IPV6 = /^[0-9A-Fa-f:.]+$/;
 
 /** The server of `address` (a remote's first address as the core gives it). */

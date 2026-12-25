@@ -1,7 +1,6 @@
 /**
- * Push, pull and fetch follow each branch's upstream (design `2026-12-24-remotes-and-github`,
- * Part 1), as the interface offers them: the Pull button and its menu, the first push's
- * dialog, `Set upstream…` and `Remove upstream`, `Fetch NAME`, `Delete REMOTE/NAME…`, the
+ * Push, pull and fetch follow each branch's upstream, as the interface offers them: the
+ * Pull button and its menu, the first push's dialog, `Set upstream…` and `Remove upstream`, `Fetch NAME`, `Delete REMOTE/NAME…`, the
  * drop menu's push, and tips that name where each goes. Everything shown is built from the
  * references the interface holds; the core is called only by what is chosen.
  */

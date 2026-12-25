@@ -28,6 +28,7 @@ export function renameLabel(old: string, next: string): string {
   return shownName(next) ? `Renaming remote ${old} to ${next}` : `Renaming remote ${old}`;
 }
 
+/** The address change's write label: the remote's name only inside the rule (`shownName`), else none. */
 export function addressLabel(name: string): string {
   return shownName(name) ? `Changing the address of ${name}` : "Changing a remote's address";
 }
@@ -42,15 +43,23 @@ export function pushLine(name: string): string {
   return `${oneLine(name)} pushes to a different address. It is not changed.`;
 }
 
+/** What the rename or address dialog is opened with, from a remote's menu. */
 type Props = {
+  /** The repository's workbench: its references (the address as the core gives it), its watch and write gate. */
   bench: Workbench;
   /** The remote, byte for byte as the core lists it. */
   name: string;
   /** `Rename`: its name; `Address`: where it points. */
   what: "Rename" | "Address";
+  /** Closes the dialog: Cancel, Escape, or a change done. */
   onClose: () => void;
 };
 
+/**
+ * The dialog for remote `name`. The name sent is the core's own listing, byte for byte; the
+ * value typed is checked by the core. The address prefilled is the core's, secret cut out,
+ * through `visibleText`.
+ */
 export function RemoteFieldDialog({ bench, name, what, onClose }: Props) {
   const [seen, setSeen] = useState(() => bench.refs()?.remote_addresses?.find((a) => a.name === name) ?? null);
   // Filled once, when opened; what is said about the stored address follows each references

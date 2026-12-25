@@ -1,4 +1,4 @@
-/** The toolbar's Stash dialog: what it stashes is said before it is pressed (B189). */
+/** The toolbar's Stash dialog: what it stashes is said before it is pressed. */
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 

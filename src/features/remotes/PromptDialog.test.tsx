@@ -1,3 +1,7 @@
+/**
+ * The credential prompt: a held Enter or Escape answers nothing, an answer the core did not
+ * receive brings the prompt back empty, and two tabs of one name are told apart by folder.
+ */
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";

@@ -1,3 +1,8 @@
+/**
+ * Managing a remote: Rename, Change address (the stored-secret and sign-in-name lines, the
+ * push line, `Choose from GitHub…`) and Remove (the lines from the core's look, the look sent
+ * back, refusals); labels never show a name outside the rule.
+ */
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Refs_Serialize, RemoteLook_Serialize } from "../../ipc/bindings";

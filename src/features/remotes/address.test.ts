@@ -1,3 +1,4 @@
+/** The clone address's user part: `withoutPassword` and the hint `userInfoShape` gives. */
 import { expect, test } from "vitest";
 import { userInfoShape, withoutPassword } from "./CloneDialog";
 

@@ -29,7 +29,9 @@ export function keptLine(names: string[]): string | null {
   return names.length === 1 ? `Your local branch ${list} tracks it. It is kept.` : `Your local branches ${list} track it. They are kept.`;
 }
 
+/** What the delete dialog is opened with, from a remote branch's menu. */
 type Props = {
+  /** The repository's workbench: its references (the branches tracking it) and write gate. */
   bench: Workbench;
   /** The remote, as the core lists it. */
   remote: string;
@@ -37,9 +39,11 @@ type Props = {
   name: string;
   /** Its commit as shown when asked: what the deletion leases on. */
   oid: string;
+  /** Closes the dialog: Cancel, Escape, or as the deletion starts. */
   onClose: () => void;
 };
 
+/** The dialog deleting `name` on `remote`, leased on `oid`. */
 export function DeleteRemoteBranchDialog({ bench, remote, name, oid, onClose }: Props) {
   const cancel = useRef<HTMLButtonElement>(null);
   const titleId = useId();

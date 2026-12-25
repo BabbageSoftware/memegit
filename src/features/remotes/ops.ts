@@ -1,5 +1,5 @@
 /**
- * Clone, fetch, pull and push: the operations that talk to a server (§7.5).
+ * Clone, fetch, pull and push: the operations that talk to a server.
  *
  * Each run is named by an `op_id` made here (a UUID) and passed to its command; the
  * core's `OpProgress` events carry it, and `op_cancel(op_id)` stops the run, which then
@@ -29,11 +29,14 @@ import { notifyError, notifyInfo } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { shownName } from "./shownName";
 
+/** The remote operations the progress display shows. */
 export type OpKind = "Fetch" | "Pull" | "Push" | "Clone";
 
 /** A running (or just ended) operation, as the progress display shows it. */
 export type RemoteOp = {
+  /** The run's id, made here; the core's progress events carry it, and Cancel sends it. */
   opId: string;
+  /** Which operation it is. */
   kind: OpKind;
   /** The repository it runs in; null for a clone. */
   repoId: RepoId | null;
@@ -41,6 +44,7 @@ export type RemoteOp = {
   label: string;
   /** Git's phase name ("Receiving objects"), from the core's fixed list; null before the first. */
   phase: string | null;
+  /** The phase's percentage, when Git gives one; null otherwise. */
   percent: number | null;
   /** Cancel was asked for and the run has not ended yet. */
   cancelling: boolean;
@@ -53,14 +57,18 @@ export type RemoteOp = {
 /** How long a "cancelled" line stays in the progress display. */
 export const ENDED_SHOWN_MS = 5000;
 
+/** The running operations, replaced whole on each change so a render sees a new value. */
 let ops: RemoteOp[] = [];
+/** Told each change of `ops`. */
 const listeners = new Set<() => void>();
 
+/** Holds `next` and tells the listeners. */
 function publish(next: RemoteOp[]) {
   ops = next;
   for (const l of [...listeners]) l();
 }
 
+/** Changes one operation's fields; a change that alters nothing publishes nothing. */
 function update(opId: string, change: Partial<RemoteOp>) {
   const op = ops.find((o) => o.opId === opId);
   // Progress that repeats what is held (the same phase and percent) publishes nothing.
@@ -68,15 +76,18 @@ function update(opId: string, change: Partial<RemoteOp>) {
   publish(ops.map((o) => (o.opId === opId ? { ...o, ...change } : o)));
 }
 
+/** Drops operation `opId`, if it is held. */
 function remove(opId: string) {
   if (ops.some((o) => o.opId === opId)) publish(ops.filter((o) => o.opId !== opId));
 }
 
+/** Follows the running operations; returns the unsubscriber. */
 export function subscribeOps(cb: () => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);
 }
 
+/** The running (and just cancelled) operations now. */
 export function remoteOps(): RemoteOp[] {
   return ops;
 }
@@ -90,8 +101,10 @@ export function useRemoteOps(): RemoteOp[] {
 // only once its listeners are in place, so no event of it is missed (the clone's
 // `ClonePasswordIgnored` comes before Git starts).
 let eventStops: Unlisten[] | null = null;
+/** Settles once the listeners of `listenWhileRunning` are in place. */
 let ready: Promise<void> = Promise.resolve();
 
+/** Starts listening to the progress and clone-password events, once while any run; resolves when listening. */
 function listenWhileRunning(): Promise<void> {
   if (eventStops) return ready;
   const started = [
@@ -117,6 +130,7 @@ function listenWhileRunning(): Promise<void> {
   return ready;
 }
 
+/** Stops listening once no operation is running (a cancelled one still shown does not count). */
 function stopListeningIfIdle() {
   if (ops.some((o) => o.ended === null) || !eventStops) return;
   eventStops.forEach((s) => s());
@@ -147,6 +161,7 @@ export type OpCancel = { opId: string; cancelling: boolean };
 /** The last snapshot handed out per repository: the same object while its two fields stay. */
 const cancelShown = new Map<RepoId, OpCancel>();
 
+/** The Cancel snapshot of `repoId`: the same object while the running operation and its cancelling stay. */
 function repoOpCancel(repoId: RepoId): OpCancel | null {
   const op = ops.find((o) => o.repoId === repoId && o.ended === null);
   const held = cancelShown.get(repoId);
