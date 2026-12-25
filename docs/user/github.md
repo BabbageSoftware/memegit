@@ -27,6 +27,8 @@ Press **Copy** beside the code; it then reads `Copied`.
 If the browser could not be opened, it says `Could not open the browser. Copy the code, then open
 GitHub.`
 Press **Open GitHub** to open GitHub's device page; it opens no other address.
+If the browser cannot be opened, a notice says `Could not open the browser. Go to
+github.com/login/device yourself.`
 When a connection ends without success, the dialog shows why, with **Close**.
 
 Press **Cancel** or Escape to stop connecting.
@@ -58,31 +60,63 @@ this build.` and offers nothing.
 - **List your repositories** in the **GitHub** tab of Add a remote, and in **Choose from
   GitHub…** where a GitHub address is typed.
   See [Remotes](remotes.md).
-- **Publish to GitHub…** (the **Remote** heading's menu, or the palette): creates the open
-  repository on GitHub, adds it as a remote, makes that remote's branch of the same name the
-  current branch's upstream, and pushes the current branch when it has a commit.
-  The form has **Owner**, **Name**, **Description** and **Private** (ticked), and **Remote
-  name** (prefilled with your login) when `origin` is taken.
-  Press **Publish**; the button reads `Publishing to GitHub…` meanwhile.
-  Like every push, the publish ends undo for the steps before it.
-- **New repository** (the tab bar's `New…`) offers **Local only** and **On GitHub**.
-  **On GitHub** asks for a **Folder** (`Choose folder…`; `No folder chosen` until you do) and
-  the same fields; **Name** is prefilled from the folder's name.
-  Press **Create**; the button reads `Creating the repository on GitHub…`, and `Cancelling…`
-  when you cancel.
-  While you are not connected, **On GitHub** is disabled with `Connect to GitHub to create
-  repositories there.` and **Connect…**.
-- **Fork on GitHub…** (a GitHub remote's menu): forks the repository into your account and adds
-  the fork as a remote.
-  The dialog asks for the **Remote name**, prefilled with your login.
-  Press **Fork**.
-  While GitHub makes the fork it says `Waiting for GitHub to make the fork…`; it waits up to 30
-  seconds, and **Cancel** stops the wait.
-  The active remote does not change, and the fork is fetched once added.
-  While you are not connected, it says `Connect to GitHub to fork repositories.`
+- **Publish to GitHub…**, **New repository** and **Fork on GitHub…**: see
+  [Create, publish or fork a repository](#create-publish-or-fork-a-repository).
+- **Open on GitHub**, on the menu of a GitHub remote, of a remote branch of one, of a local
+  branch whose upstream is on one, and of a commit when the active remote is on GitHub.
+- **Pull requests**: see [Pull requests](pull-requests.md).
+
+## Create, publish or fork a repository
+
+### Publish the open repository
+
+Choose **Publish to GitHub…** on the **Remote** heading's menu, or in the palette.
+It creates the open repository on GitHub, adds it as a remote, makes that remote's branch of
+the same name the current branch's upstream, and pushes the current branch when it has a commit.
+
+1. Fill in **Owner**, **Name**, **Description** and **Private** (ticked at first).
+   When `origin` is taken, the form also asks for a **Remote name**, prefilled with your login.
+2. Press **Publish**.
+   While it runs, the dialog says `Publishing to GitHub…`, and **Cancel** stops it.
+
+Like every push, the publish ends undo for the steps before it.
+
+### Create a new repository on GitHub
+
+1. Choose `New…` in the tab bar.
+2. Choose **On GitHub**.
+   With **Local only**, the main button reads `Choose folder…` and makes a repository on your
+   Mac only.
+3. Under **Folder**, press **Choose…**; the line says `No folder chosen` until you choose.
+4. Fill in **Owner**, **Name** (prefilled from the folder's name), **Description** and
+   **Private**.
+5. Press **Create**.
+   While it runs, the dialog says `Creating the repository on GitHub…`, then `Cancelling…` once
+   you press **Cancel**.
+
+While you are not connected, **On GitHub** is disabled, and a line says `Connect to GitHub to
+create repositories there.` with **Connect…**.
+In a build without GitHub sign-in, the line says `GitHub sign-in is not set up in this build.`
+
+### Fork a repository
+
+1. Choose **Fork on GitHub…** on a GitHub remote's menu.
+2. Check the **Remote name**, prefilled with your login.
+3. Press **Fork**.
+   While GitHub makes the fork, the dialog says `Waiting for GitHub to make the fork…`.
+   It waits up to 30 seconds, and **Cancel** stops the wait.
+
+The fork is added as a remote and fetched at once.
+The active remote does not change.
+While you are not connected, a line says `Connect to GitHub to fork repositories.` with
+**Connect…**.
+
+### The new remote's address
 
 A remote added by Publish or by Fork gets an SSH address (`git@github.com:OWNER/REPO.git`) when
 memegit has its own SSH key, else an HTTPS address (`https://github.com/OWNER/REPO.git`).
+
+### Field checks
 
 The Publish and New repository forms check the fields as you type:
 
@@ -95,9 +129,6 @@ The Publish and New repository forms check the fields as you type:
 | `A name cannot start with "-".` | Change the first character. |
 | `A description is at most 350 characters.` | Shorten the description. |
 | `A description is one line of plain text.` | Remove line breaks and hidden characters. |
-- **Open on GitHub**, on the menu of a GitHub remote, of a remote branch of one, of a local
-  branch whose upstream is on one, and of a commit when the active remote is on GitHub.
-- **Pull requests**: see [Pull requests](pull-requests.md).
 
 ## Notices about the sign-in
 
@@ -119,8 +150,8 @@ on `github.com` work without setting up a key yourself.
    The button reads `Adding the key to GitHub…` meanwhile.
 3. The row then says `SSH key added to GitHub`, with the key's fingerprint and **Remove key**.
 
-- On GitHub, the key is titled `memegit (` the date it was made `)`, for example `memegit
-  (2026-12-25)`.
+- On GitHub, the key is titled `memegit (YYYY-MM-DD)`, with the local date it was made, for
+  example `memegit (2026-12-25)`.
 - The key has no passphrase.
 - It is used for a remote when any of that remote's addresses is an SSH address on
   `github.com`.

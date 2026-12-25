@@ -172,7 +172,8 @@ You order them, and the app shows them in that order:
   A commit on several priority lines is drawn on the most significant one.
   Every other commit and line stays to the right of those lanes.
 - When a priority branch has no commits of its own and its upstream is ahead, its line starts
-  from the upstream's tip.
+  from the upstream's tip, when reading at most 1,000 commits shows this; past that, it starts
+  from the branch's own tip.
 
 The list:
 
@@ -187,7 +188,8 @@ A change to the list is not a step: ⌘Z does not undo it.
 Change the list again to put it back.
 
 Setting up git flow adds its production and development branches at the end of the list, unless
-they are on it already or the earlier git flow settings named them.
+they are on it already or the earlier git flow settings named them, and only while the list has
+room for them.
 See [Git flow](git-flow.md).
 
 ### Make or unmake a priority branch

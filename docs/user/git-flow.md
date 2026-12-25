@@ -43,7 +43,8 @@ To change the settings later, choose **Git flow settings…**, or open [Settings
 section **Git flow**, and press **Save**.
 
 The production and development branches are added at the end of the priority branches, unless
-they are on that list already or the earlier settings named them.
+they are on that list already or the earlier settings named them, and only while the list has
+room for them (it holds at most 16).
 See [Branches](branches.md#priority-branches).
 
 ## Start a branch
@@ -100,7 +101,7 @@ Finishing never pushes and never fetches.
 ## When finishing stops
 
 When a step stops, for example on a conflict, the rest wait.
-A notice says, for example: `Finishing release 1.4.0 stopped at step 2 of 5: Merge
+A notice says, for example: `Finishing release 1.4.0 stopped at step 2 of 6: Merge
 release/1.4.0 into main. When that is sorted out, finish it again: it carries on from there.`
 It has a `Finish release 1.4.0…` button.
 Resolve the conflict and press **Continue** on the banner (see [Conflicts](conflicts.md)), or

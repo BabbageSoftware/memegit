@@ -126,6 +126,17 @@ When a hook or signing refused a message you typed, the banner says so: `A hook 
 refused the message you typed for this commit, which Git made with its old message: Continue to
 try the message again, Skip to keep the commit with its old message, or Abort to end the
 rebase.`
+Skip then asks with this body:
+`Git made this commit with its old message, and Skip keeps it so: the message you typed is not
+used, and commits squashed into it still join it. Git's skip also resets the files to this
+commit: changes you have not committed to tracked files are lost. The rebase then goes on with
+the next commit.`
+Stash those changes before you press **Skip commit** (see [Stashes](stashes.md)), or they are
+lost.
+
+When a commit was made at the stop and nothing is conflicted, the banner says `Nothing is
+conflicted. A commit was made at this stop. Skip leaves out the commit the rebase stopped at, not
+yours. Continue to go on, or Abort to end the rebase.`
 
 ## If something goes wrong
 

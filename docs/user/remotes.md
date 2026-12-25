@@ -232,7 +232,7 @@ A remote's `HEAD` cannot be deleted.
 
 ## If something goes wrong
 
-Every address refusal starts with `This address cannot be added:`, followed by one of these:
+Every address refusal starts with `This address cannot be added:`, followed by, among others:
 
 - `only addresses on github.com can be added for now.`
   Use a GitHub address.
@@ -245,7 +245,16 @@ Every address refusal starts with `This address cannot be added:`, followed by o
   Remove the user name or token from the address.
 - `a password is not accepted in the address. Git asks for it when it is needed.`
   Remove the password.
-- `an SSH address must use the user git, as in git@github.com:OWNER/REPO.`
+- `an SSH address must use the user git, as in git@github.com:OWNER/REPO.` (or `as in
+  ssh://git@github.com/OWNER/REPO.`)
+- `the only user name accepted is git, in git@github.com:OWNER/REPO or
+  ssh://git@github.com/OWNER/REPO.`
+- `an "@" is accepted only in git@github.com:OWNER/REPO or ssh://git@github.com/OWNER/REPO. A
+  password or token never needs to be in the address: Git asks for it when it is needed.`
+- `a port is not accepted in a GitHub address.`
+  Remove the `:` and the number after the host.
+- `use https://github.com/OWNER/REPO or git@github.com:OWNER/REPO.`
+  The address has none of the accepted forms.
 - `an SSH host alias cannot be shown to be GitHub: use git@github.com:OWNER/REPO.`
 - `a "?" or "#" is not part of a GitHub repository's address.`
   Remove what follows the repository's name.
