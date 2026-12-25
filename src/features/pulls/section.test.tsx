@@ -261,6 +261,24 @@ test("a fetch, pull or push run by the person asks again when it ends", async ()
   }
 });
 
+test("the status that echoes a fetch the person ran asks nothing more; an automatic fetch's still asks (B248)", async () => {
+  const { fetchRepo } = await import("../remotes/ops");
+  startAutoFetch(() => {});
+  renderPanel();
+  await settle();
+  expect(commands.prList).toHaveBeenCalledTimes(1);
+  await act(async () => void (await fetchRepo(ID, "repo")));
+  await settle();
+  expect(commands.prList).toHaveBeenCalledTimes(2);
+  // The core's status for that fetch, arriving after its end: one request in all, not two.
+  await emit("fetchStatusChanged", { id: ID, status: { failing: false, last_fetched_ms: 2 }, by_hand: true });
+  await settle();
+  expect(commands.prList).toHaveBeenCalledTimes(2);
+  await emit("fetchStatusChanged", { id: ID, status: { failing: false, last_fetched_ms: 3 } });
+  await settle();
+  expect(commands.prList).toHaveBeenCalledTimes(3);
+});
+
 test("nothing is asked before the section is ever shown, nor for another repository's signals", async () => {
   commands.refsList.mockResolvedValue(refsOf("https://example.com/o/r.git"));
   startAutoFetch(() => {});
