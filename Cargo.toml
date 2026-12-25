@@ -18,3 +18,11 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.55.0", features = ["io-util", "macros", "process", "sync", "time"] }
 notify = { version = "9.0.1", default-features = false, features = ["macos_fsevent"] }
+
+# The automatic conflict resolution library, vendored with three changes (no
+# environment reads, no disk cache, the core grammars only): see vendor/README.md.
+# These are path dependencies outside the workspace members, so the workspace's
+# lints and `cargo fmt` do not apply to them.
+[patch.crates-io]
+weave-core = { path = "vendor/weave-core" }
+sem-core = { path = "vendor/sem-core" }

@@ -28,6 +28,9 @@ serde_json.workspace = true
 # GitHub sign-in: a blocking HTTPS client on rustls (aws-lc-rs, webpki roots), no async
 # runtime of its own; without gzip, which GitHub's small JSON answers do not need.
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
+# Automatic conflict resolution: a syntax-aware three-way merge. Vendored and patched
+# through the workspace's `[patch.crates-io]` (see vendor/README.md); exactly this version.
+weave-core = "=0.7.0"
 
 [dev-dependencies]
 # The crate's own integration tests read the test-only counters (`test-support`).
