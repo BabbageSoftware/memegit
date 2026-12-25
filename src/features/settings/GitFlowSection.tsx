@@ -13,6 +13,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { WorkspaceContext } from "../actions/context";
 import { FlowForm } from "../flow/FlowForm";
 
+/**
+ * The git flow form for `workspace`'s repository; started again after a save once a
+ * references read shows it (see the file's comment).
+ */
 export function GitFlowSection({ workspace }: { workspace: WorkspaceContext }) {
   const bench = workspace.bench;
   const box = useRef<HTMLDivElement>(null);
