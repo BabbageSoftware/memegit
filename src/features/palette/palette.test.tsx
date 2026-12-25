@@ -719,6 +719,70 @@ test("commit search waits for the pause, needs three characters, and drops stale
   expect(within(commits).getAllByRole("option").map(labelOf)).toEqual(["commit 3"]);
 });
 
+test("the Commits section is searched again when the graph completes or is replaced, with no key (B110)", async () => {
+  vi.useFakeTimers();
+  const answers: { query: string; resolve: (m: unknown) => void }[] = [];
+  commands.graphSearch.mockImplementation((_id: number, query: string) => new Promise((resolve) => answers.push({ query, resolve })));
+  let generation = 4;
+  commands.graphRows.mockImplementation((_id: number, start: number) =>
+    Promise.resolve({
+      generation,
+      rows: [{ oid: oid("e"), lane: 0, color: 0, edges: [], is_merge: false, summary: `commit ${start}`, author: "a", time: 0, refs: [] }],
+    }),
+  );
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10);
+  });
+  pressK();
+  type("abc");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  await act(async () => {
+    answers[0].resolve({ generation: 4, complete: false, truncated: false, searched: 10, rows: [1] });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(screen.getByText("commit 1")).toBeTruthy();
+  // The walk completes: the rows it added are searched too.
+  await act(async () => {
+    await emit("graphProgress", { id: 1, generation: 4, known: 50, complete: true, truncated: false });
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  expect(answers).toHaveLength(2);
+  expect(answers[1].query).toBe("abc");
+  await act(async () => {
+    answers[1].resolve({ generation: 4, complete: true, truncated: false, searched: 50, rows: [1, 40] });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(screen.getByText("commit 40")).toBeTruthy();
+  // A completed answer is not asked again on a later report of the same graph.
+  await act(async () => {
+    await emit("graphProgress", { id: 1, generation: 4, known: 50, complete: true, truncated: false });
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  expect(answers).toHaveLength(2);
+  // The graph is replaced: searched again in the new one.
+  generation = 5;
+  await act(async () => {
+    await emit("graphProgress", { id: 1, generation: 5, known: 10, complete: true, truncated: false });
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  expect(answers).toHaveLength(3);
+  await act(async () => {
+    answers[2].resolve({ generation: 5, complete: true, truncated: false, searched: 10, rows: [3] });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(screen.getByText("commit 3")).toBeTruthy();
+  expect(screen.queryByText("commit 40")).toBeNull();
+});
+
 test("the commit heading names the scope when it is not All, and where a cut history stopped in every scope", async () => {
   commands.graphRows.mockResolvedValue({
     generation: 0,

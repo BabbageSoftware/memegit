@@ -3,7 +3,9 @@
  * (`graph_search`), sent `SEARCH_PAUSE_MS` after typing stops for queries of three
  * characters or more, as the search box does. Only the newest query's answer is used,
  * and only from the newest graph generation seen (in answers and progress events); the
- * first matches' summaries are read as row pages of that same generation.
+ * first matches' summaries are read as row pages of that same generation. As the search
+ * box does, the query is searched again when the graph is replaced, and when the walk
+ * completes after an answer given while it was still running.
  */
 import { useEffect, useRef, useState } from "react";
 import { commands, type GraphMatches, type RepoId } from "../../ipc/bindings";
@@ -32,7 +34,7 @@ function commitsHeading(m: GraphMatches): string {
   return m.truncated ? `Commits in the newest ${commitCount(m.searched)} commits` : "Commits";
 }
 
-type Found = { repoId: RepoId; query: string; generation: number; result: CommitSearch };
+type Found = { repoId: RepoId; query: string; generation: number; complete: boolean; result: CommitSearch };
 
 export function useCommitSearch(ws: WorkspaceContext | null, query: string): CommitSearch | null {
   const repoId = ws?.bench.repoId ?? null;
@@ -41,15 +43,24 @@ export function useCommitSearch(ws: WorkspaceContext | null, query: string): Com
   const asked = useRef(0);
   // The newest graph generation heard of; answers from an older graph are dropped.
   const newest = useRef(-1);
+  // Bumped when the graph is replaced or completes after an incomplete answer: search again.
+  const [again, setAgain] = useState(0);
+  const foundNow = useRef(found);
+  foundNow.current = found;
 
   useEffect(() => {
     if (repoId === null) return;
     newest.current = -1;
     return onGraphProgress(repoId, (p) => {
-      if (p.generation <= newest.current) return;
+      if (p.generation <= newest.current) {
+        const f = foundNow.current;
+        if (p.complete && f && f.generation === p.generation && !f.complete) setAgain((n) => n + 1);
+        return;
+      }
       newest.current = p.generation;
       // Matches are rows of the graph just replaced.
       setFound((f) => (f && f.generation < p.generation ? null : f));
+      setAgain((n) => n + 1);
     });
   }, [repoId]);
 
@@ -69,7 +80,7 @@ export function useCommitSearch(ws: WorkspaceContext | null, query: string): Com
           if (stale() || m.generation < newest.current) return;
           const rows = answers.flatMap((p) => (p.generation === m.generation && p.rows[0] ? [{ oid: p.rows[0].oid, summary: p.rows[0].summary }] : []));
           const heading = commitsHeading(m);
-          setFound({ repoId, query, generation: m.generation, result: { heading, rows } });
+          setFound({ repoId, query, generation: m.generation, complete: m.complete, result: { heading, rows } });
         }, report);
       }, report);
     }, SEARCH_PAUSE_MS);
@@ -77,7 +88,7 @@ export function useCommitSearch(ws: WorkspaceContext | null, query: string): Com
       clearTimeout(timer);
       asked.current++;
     };
-  }, [repoId, query]);
+  }, [repoId, query, again]);
 
   return found && found.repoId === repoId && found.query === query ? found.result : null;
 }
