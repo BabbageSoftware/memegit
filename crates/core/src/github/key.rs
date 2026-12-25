@@ -97,8 +97,8 @@ fn leftover(path: &Path) -> String {
 pub struct Pending {
     /// The key's folder; the committed names are made in it.
     dir: PathBuf,
-    /// The pending private key, a name of this run's own; the only private file this run
-    /// may delete.
+    /// The pending private key, a name of this run's own; the private file `discard`
+    /// deletes.
     private: PathBuf,
     /// The pending public key, the private one's name with `.pub`.
     public: PathBuf,

@@ -8,7 +8,8 @@ use super::http::{Endpoints, Failure};
 use super::{Secret, is_login, shown_text};
 use crate::{CoreError, ErrorKind};
 
-/// Shown when GitHub answers `401`: the token is no longer valid and is dropped.
+/// Shown when GitHub answers `401`: the token is no longer valid; where a sign-in is held,
+/// the caller drops it.
 pub const UNAUTHORIZED: &str = "GitHub no longer accepts this sign-in. Connect again.";
 /// The start of the sentence shown when GitHub refuses the key; followed by GitHub's
 /// reason (cleaned by `shown_text`) or the status.

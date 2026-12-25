@@ -72,8 +72,9 @@ fn ask() -> Option<Vec<u8>> {
     Some(answer)
 }
 
-/// Sends one frame: the 4-byte big-endian length, then `bytes`. The caller keeps `bytes`
-/// within `MAX_FRAME`.
+/// Sends one frame: the 4-byte big-endian length, then `bytes`. The caller cuts the
+/// prompt to `MAX_FRAME`; the token, as memegit set it in the environment, is sent as it
+/// is.
 fn write_frame(stream: &mut UnixStream, bytes: &[u8]) -> io::Result<()> {
     let mut frame = Vec::with_capacity(4 + bytes.len());
     frame.extend_from_slice(&(bytes.len() as u32).to_be_bytes());

@@ -91,8 +91,8 @@ fn agent(https_only: bool) -> ureq::Agent {
 /// The methods a request with a JSON body is sent with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Method {
-    /// Creating something: a repository, a fork, a pull request, its reviewers, or a
-    /// GraphQL query.
+    /// Creating something: the app's public key, a repository, a fork, a pull request, its
+    /// reviewers, or a GraphQL query.
     Post,
     /// Changing a pull request just made (its assignees and labels).
     Patch,
@@ -166,7 +166,8 @@ impl Endpoints {
     }
 
     /// `GET url` with the token, asking for GitHub's JSON. A `url` not on the API host
-    /// fails as `Failure::Network` before anything is sent, so the token goes nowhere else.
+    /// fails as `Failure::Network` before anything is sent, so no request carries the token
+    /// to another host.
     pub(crate) fn get(&self, url: &str, token: &Secret) -> Result<Answer, Failure> {
         self.get_limited(url, token, MAX_BODY)
     }

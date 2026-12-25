@@ -84,7 +84,8 @@ pub struct PromptContext {
     /// The `op_id` of the clone, fetch, pull or push this run belongs to; `None` for a
     /// run that has none.
     pub op_id: Option<String>,
-    /// What the run is doing.
+    /// What the run is doing, for the prompt to say what asks; the runner also reads `Push`
+    /// to tell a push that GitHub denied after the sign-in answered.
     pub operation: PromptOperation,
     /// The repository or clone the run works in.
     pub asker: PromptAsker,
@@ -93,13 +94,13 @@ pub struct PromptContext {
 /// What the asking Git run is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, specta::Type)]
 pub enum PromptOperation {
-    /// A fetch.
+    /// A fetch: the person's, the background fetch, or the fetch step of some pulls.
     Fetch,
-    /// A pull.
+    /// A pull (some pulls run their fetch step as `Fetch`).
     Pull,
     /// A push.
     Push,
-    /// A clone.
+    /// A clone: no repository yet, so the asker is `PromptAsker::Clone`.
     Clone,
     /// Any other Git command (for example one whose hook contacts a server).
     OtherGitCommand,

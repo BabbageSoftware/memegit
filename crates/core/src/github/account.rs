@@ -1,10 +1,14 @@
 //! The sign-in as the app holds it: connected or not, the login name, the app's key, and
-//! a connect in progress. The token is kept in the [`SecretStore`] and in memory, and
-//! nowhere else; what the interface is told ([`GithubStatus`], [`ConnectStatus`]) never
-//! holds it or the device code.
+//! a connect in progress. The token is kept in the `SecretStore` and in memory; each
+//! secret is also given to `redact`, which in the app registers it with the operation log,
+//! whose redaction lists keep a plain copy until the app quits (see `Session::token`). What
+//! the interface is told (`GithubStatus`, `ConnectStatus`) never holds the token or the
+//! device code.
 //!
-//! Nothing here runs until the interface first asks: the store is read on the first
-//! [`GithubAccount::status`], never at launch.
+//! Nothing reads the store when the account is made. It is read once, by the first call
+//! that needs the sign-in (`loaded`: `status`, `signed_in`, `git_token`, a pull request
+//! request, a listing, a key, a disconnect). That call may come soon after launch without
+//! the person asking (a pull request refresh, a background fetch's sign-in decision).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -106,8 +110,12 @@ struct Session {
     login: Option<String>,
     /// Whether GitHub said it granted [`LIST_SCOPE`](super::LIST_SCOPE).
     can_list: bool,
-    /// The token. Copies go only to a request to the API host, to the prompt hub for the
-    /// one question it answers, and to the store; it is never shown or logged.
+    /// The token; never shown or logged. Copies of it: a `Secret` per call that makes API
+    /// requests (`with_token`, `generate_key`, a listing's thread), one for the prompt hub's one
+    /// question (`git_token`), and the store's value. Plain copies: the one given to
+    /// `redact`, which in the app the operation log keeps in its redaction lists (its own
+    /// and the process-wide one) until the app quits, also after a disconnect; and the
+    /// short-lived lists `hide` is given in `connect_run` and `generate_key`.
     token: Secret,
 }
 
@@ -117,8 +125,8 @@ struct State {
     loaded: bool,
     /// The sign-in held; `None` when not connected.
     session: Option<Session>,
-    /// Why the last sign-in was dropped (`api::UNAUTHORIZED`), until the next connect or
-    /// disconnect.
+    /// Why the last sign-in was dropped (`api::UNAUTHORIZED`), until a connect succeeds or
+    /// a disconnect; a connect that fails or is cancelled leaves it.
     notice: Option<String>,
     /// The current connect, or how the last one ended.
     connect: ConnectStatus,
@@ -278,7 +286,8 @@ impl GithubAccount {
         })
     }
 
-    /// Whether this build has a client id; without one nothing is offered or read.
+    /// Whether this build has a client id; without one, connecting and listing are refused
+    /// and the sign-in reads as absent.
     fn set_up(&self) -> bool {
         !self.client_id.is_empty()
     }
@@ -561,7 +570,8 @@ impl GithubAccount {
     /// The steps of a connect, in order: the code (the device code given to `redact` at
     /// once), the wait for approval, the token (given to `redact` at once), the login,
     /// then the save to the store and the sign-in in memory. Each secret is pushed onto
-    /// `secrets` as it arrives. A connect cancelled or replaced keeps nothing.
+    /// `secrets` as it arrives. A connect cancelled or replaced keeps no sign-in: a value it
+    /// saved meanwhile is replaced by the one held before (or deleted).
     fn connect_steps(
         &self,
         generation: u32,

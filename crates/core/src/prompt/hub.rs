@@ -133,7 +133,8 @@ struct Pending {
     shown: bool,
     /// When it was shown: its time to be answered counts from then.
     shown_at: Option<Instant>,
-    /// Its token's refused flag, set when the person cancels or the prompt times out.
+    /// Its token's refused flag, set when the person cancels, the prompt times out, or the
+    /// hub shuts down.
     refused: Arc<AtomicBool>,
     /// `Some(answer)` or `None` (refused). Dropped unsent: the prompt is withdrawn.
     reply: mpsc::Sender<Option<String>>,

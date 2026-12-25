@@ -2,11 +2,12 @@
 //! ended. Shown to the person and possibly pasted into bug reports, so nothing a
 //! secret could hide in is stored unredacted.
 //!
-//! `scrub` is the one redaction: registered secrets first, then the credentials, query and
-//! fragment of every address; the order matters (see `scrub`). Text is redacted before it is
-//! capped, so a cut never splits a secret into pieces that no longer match. A secret is
-//! registered with `OpLog::add_redaction` (a prompt's secret answer, the GitHub token and
-//! device code) and is never unregistered.
+//! `scrub` is the one redaction: registered secrets first, then the user part, query and
+//! fragment of every word holding `://` (an address without `://`, such as
+//! `user@host:path`, is left as it is); the order matters (see `scrub`). Text is redacted
+//! before it is capped, so a cut never splits a secret into pieces that no longer match. A
+//! secret is registered with `OpLog::add_redaction` (a prompt's secret answer, the GitHub
+//! token and device code) and is never unregistered.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};

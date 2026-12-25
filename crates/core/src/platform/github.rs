@@ -3,9 +3,11 @@
 //! `is_github_page`), the pasteboard (the code to enter there), `/usr/bin/ssh-keygen` (the
 //! app's key pair), file modes and today's date.
 //!
-//! Tests never reach the real browser or pasteboard: `open_in_browser` and `copy_text`
-//! have twins compiled into tests that run nothing. The Keychain is reached only through
-//! `KeychainStore`, which tests replace with `MemoryStore`.
+//! In this crate's unit tests `open_in_browser` and `copy_text` are twins that run nothing
+//! (`#[cfg(test)]`). Other test builds (`crates/core/tests`, the app crate's tests) compile
+//! the real ones; only the app state's stand-ins for the browser and the clipboard keep
+//! those tests away from them. `KeychainStore` is compiled into test builds too: tests avoid
+//! it only by passing a `MemoryStore` (`GithubAccount::new_at`, `AppState::use_github_store`).
 
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;

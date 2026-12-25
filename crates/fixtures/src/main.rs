@@ -356,7 +356,7 @@ struct Commit<'a> {
     author: usize,
     /// Author and committer time, seconds since 1970, UTC.
     time: u64,
-    /// The commit message.
+    /// The commit message, written by its exact length.
     message: &'a str,
     /// The files it sets, as path and content; every one mode `100644`.
     files: Vec<(&'a str, Content<'a>)>,

@@ -95,8 +95,8 @@ impl MergeMethod {
 /// One open pull request, as kept.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub struct PullItem {
-    /// The pull request's number, 1 to 999,999,999; the interface builds its page's
-    /// address from it.
+    /// The pull request's number, 1 to 999,999,999. The interface sends it back to open
+    /// the page, and the core builds that page's address (`pulls::page_address`).
     pub number: u32,
     /// Trimmed, at most [`MAX_TITLE_CHARS`] characters; may hold control and direction
     /// characters, which the interface marks. Never logged.

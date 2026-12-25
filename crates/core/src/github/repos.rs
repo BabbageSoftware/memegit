@@ -104,14 +104,15 @@ pub struct RepoPage {
     pub repos: Vec<ListedRepo>,
     /// How many repositories the listing has kept so far, in all.
     pub total: u32,
-    /// How the listing stands.
+    /// How the listing stands: loading, done (maybe cut at `LIMIT`), or failed.
     pub state: ListState,
 }
 
 /// A failure of one page: its kind and its sentence.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ListError {
-    /// The kind of failure.
+    /// The kind of failure; met on a page, `SignedOut` drops the sign-in and `NoPermission`
+    /// marks it as one that cannot list.
     pub problem: ListProblem,
     /// The app's sentence to show; never GitHub's text.
     pub message: String,
@@ -275,7 +276,7 @@ pub(crate) struct RawRepo {
     pub name: String,
     /// Whether the repository is private.
     pub private: bool,
-    /// The repository's owner.
+    /// The repository's owner: its login and whether it is an organisation.
     pub owner: RawOwner,
 }
 

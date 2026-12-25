@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 /// One scripted reply.
 #[derive(Clone)]
 pub struct Reply {
-    /// The status sent; `CUT` sends nothing and closes the connection.
+    /// The status sent; in `start`, `CUT` sends nothing and closes the connection
+    /// (`start_keep_alive` sends it as written).
     pub status: u16,
     /// The body sent, with its length as `Content-Length`.
     pub body: Vec<u8>,

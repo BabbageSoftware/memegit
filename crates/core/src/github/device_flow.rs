@@ -41,7 +41,8 @@ pub const DISABLED: &str =
 /// Shown for any answer of a shape memegit does not read: an unknown error code, a
 /// missing field, a code or token of the wrong shape, a redirect or a body too large.
 pub const UNEXPECTED: &str = "GitHub gave an answer memegit does not understand. Try again later.";
-/// Shown when the person stopped the connect while it waited.
+/// The ending when the person stopped the connect while it waited. The connect then reads
+/// `Idle` (`GithubAccount::connect_run`), so this sentence is not shown.
 pub const CANCELLED: &str = "Connecting to GitHub was cancelled.";
 
 /// The code GitHub gave: the user code is shown to the person; the device code is a
@@ -50,7 +51,8 @@ pub struct DeviceCode {
     /// What the person types on GitHub, as `XXXX-XXXX`.
     pub user_code: String,
     /// The secret half: sent only in the form of the token requests to the login host,
-    /// never shown, copied or logged; its `Debug` above leaves it out.
+    /// never shown, logged or put on the clipboard; its `Debug` above leaves it out. The
+    /// account gives it to `redact`, so a plain copy sits in the redaction lists.
     pub(crate) device_code: Secret,
     /// How long to wait between token requests: GitHub's interval, kept within 1 second and
     /// `MAX_INTERVAL`, 5 seconds when GitHub gave none.
@@ -95,10 +97,12 @@ struct Reply {
     /// The token answer's granted scopes, comma-separated.
     scope: Option<String>,
     /// GitHub's error code (`authorization_pending`, `slow_down`, `expired_token`, …),
-    /// untrusted: matched against the known codes, shown only when it is a plain word.
+    /// untrusted: matched against the known codes; put in an unknown code's error detail
+    /// through `shown_text` only when it is a plain word and no description came.
     error: Option<String>,
-    /// GitHub's description of the error, untrusted: shown only as the detail of an
-    /// unknown error, through `shown_text`.
+    /// GitHub's description of the error, untrusted: put in an unknown code's error
+    /// detail through `shown_text`. The connect's ending keeps only the message, so
+    /// neither this nor the code is shown.
     error_description: Option<String>,
 }
 
@@ -118,9 +122,12 @@ fn http_failure(f: Failure) -> CoreError {
     }
 }
 
-/// The ending for GitHub's `error` code. The codes that mean "keep waiting"
-/// (`authorization_pending`, `slow_down`) are handled by `wait_for_token` and never reach
-/// here.
+/// The ending for GitHub's `error` code: `expired_token` is `EXPIRED`, `access_denied`
+/// `DENIED`, `device_flow_disabled` `DISABLED`, and any other code `UNEXPECTED` with
+/// GitHub's description (or the code, when it is a plain word) as the detail. In
+/// `wait_for_token` the codes that mean "keep waiting" (`authorization_pending`,
+/// `slow_down`) are handled first and never reach here; from `request_code` every code
+/// does, and those two end as `UNEXPECTED`.
 fn ending(error: &str, description: Option<&str>) -> CoreError {
     match error {
         "expired_token" => failed(ErrorKind::Cancelled, EXPIRED),
