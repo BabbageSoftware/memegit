@@ -7,9 +7,12 @@
  */
 import { lazy } from "react";
 
+/** The module `XtermHost.tsx` exports. */
 type XtermModule = typeof import("./XtermHost");
 
+/** The module once loaded; null before. */
 let xtermModule: XtermModule | null = null;
+/** The load on its way or done; reset to null when it fails, so the next show tries again. */
 let xtermLoading: Promise<XtermModule> | null = null;
 
 /** The terminal's code, if it is in already. */

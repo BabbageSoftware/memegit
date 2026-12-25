@@ -30,12 +30,15 @@ export const SCROLLBACK = 2000;
 export type TerminalIo = {
   /** The screen is laid out at `cols` × `rows`; output goes to `sink`. */
   ready: (cols: number, rows: number, sink: Sink) => void;
+  /** Bytes for the shell: typed keys and pastes as UTF-8, and mouse reports. */
   input: (bytes: Uint8Array) => void;
+  /** The screen now has `cols` × `rows` (the panel was resized). */
   resize: (cols: number, rows: number) => void;
   /** ⌘ Esc was pressed: move focus out of the terminal. */
   leave: () => void;
 };
 
+/** One tab's screen, kept while the tab is open: the instance, its fit add-on, its element, whether it was opened, and the session callbacks it uses now. */
 type Live = {
   term: Terminal;
   fit: FitAddon;
@@ -44,9 +47,12 @@ type Live = {
   io: TerminalIo;
 };
 
+/** Each open tab's screen. */
 const live = new Map<RepoId, Live>();
+/** Re-themes every screen when `data-theme` changes; made with the first screen. */
 let themeWatch: MutationObserver | null = null;
 
+/** The value of CSS variable `name` on the document element. */
 function cssVar(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
@@ -81,6 +87,11 @@ function theme(): ITheme {
   };
 }
 
+/**
+ * Makes tab `repoId`'s screen. Keys go to xterm.js and on to `io.input`, except ⌘ Esc
+ * (`io.leave`) and Cmd+K (left to the window); a keydown without ⌘ stops at the screen's
+ * element, so the app's shortcuts that listen as it bubbles do not see it.
+ */
 function create(repoId: RepoId, io: TerminalIo): Live {
   const term = new Terminal({
     scrollback: SCROLLBACK,
@@ -118,6 +129,7 @@ function create(repoId: RepoId, io: TerminalIo): Live {
   return entry;
 }
 
+/** Watches the document's `data-theme` and gives every screen the theme's colours. */
 function watchTheme(): MutationObserver {
   const observer = new MutationObserver(() => {
     for (const t of live.values()) t.term.options.theme = theme();
@@ -140,8 +152,14 @@ export function disposeTerminal(repoId: RepoId): void {
   t.element.remove();
 }
 
+/** `repoId`: the tab whose screen is shown; `io`: its session's callbacks. */
 type Props = { repoId: RepoId; io: TerminalIo };
 
+/**
+ * Shows tab `repoId`'s screen in the panel, making it the first time, reports it ready to
+ * its session, fits it to the panel as the panel resizes, and focuses it when it was shown
+ * from its toggle or nothing had focus. Unmounted, the screen is detached and kept.
+ */
 export default function XtermHost({ repoId, io }: Props) {
   const host = useRef<HTMLDivElement>(null);
 

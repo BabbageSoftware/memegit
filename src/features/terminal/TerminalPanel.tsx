@@ -1,7 +1,7 @@
 /**
- * The terminal, a member of the workspace's bottom panel (§7.8; `layout/BottomPanel`
- * shows it and fills its height). The panel loads xterm.js and starts the tab's shell the first time
- * it is shown, never before; hiding it keeps the session. When the shell exits the panel
+ * The terminal, a member of the workspace's bottom panel (`layout/BottomPanel` shows it
+ * and fills its height). The panel loads xterm.js and starts the tab's shell the first
+ * time it is shown, never before; hiding it keeps the session. When the shell exits the panel
  * says so and offers a new session; it never restarts one by itself.
  */
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
@@ -17,8 +17,14 @@ import {
 import type { TerminalIo } from "./XtermHost";
 import { LazyXtermHost, loadedXterm, loadXterm } from "./xtermChunk";
 
+/** `repoId`: the tab whose terminal is shown. */
 type Props = { repoId: RepoId };
 
+/**
+ * The terminal panel of tab `repoId`: a header that says when the shell exited or did not
+ * start and offers a new session, and the screen once xterm.js is loaded. A failed load is
+ * a notice and a line in the panel.
+ */
 export function TerminalPanel({ repoId }: Props) {
   const status = useTerminalStatus(repoId);
   const [code, setCode] = useState<"loading" | "ready" | "failed">(loadedXterm() ? "ready" : "loading");
