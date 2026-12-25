@@ -442,6 +442,33 @@ test("a remembered Enter waits while another write runs, and is sent once it end
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
+test("a remembered Enter waiting for another write is dropped when the GitHub tab is shown or a field changes", async () => {
+  for (const change of ["tab", "name", "address"] as const) {
+    const answers = heldChecks();
+    commands.remoteAdd.mockResolvedValue(null);
+    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
+    fireEvent.change(addressField(), { target: { value: "https://github.com/o/r.git" } });
+    fireEvent.keyDown(addressField(), { key: "Enter" });
+    await act(async () => vi.advanceTimersByTime(150));
+    let finish = () => {};
+    act(() => void runWrite(REPO, "Fetching app", () => new Promise<void>((r) => (finish = r))));
+    await act(async () => answers["https://github.com/o/r.git"].accept());
+    await flush();
+    if (change === "tab") fireEvent.click(screen.getByRole("tab", { name: "GitHub" }));
+    else if (change === "name") fireEvent.change(nameField(), { target: { value: "up" } });
+    else {
+      // Changed and changed back: still a change since Enter.
+      fireEvent.change(addressField(), { target: { value: "https://github.com/o/r2.git" } });
+      fireEvent.change(addressField(), { target: { value: "https://github.com/o/r.git" } });
+    }
+    await act(async () => finish());
+    await flush();
+    await flush();
+    expect(commands.remoteAdd).not.toHaveBeenCalled();
+    cleanup();
+  }
+});
+
 test("a remembered Enter is dropped when the address changes, and when the answer is a refusal, which is shown", async () => {
   const answers = heldChecks();
   render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
@@ -662,6 +689,28 @@ describe("the GitHub tab", () => {
     await flush();
     expect(screen.getByText("memegit cannot list your repositories yet.")).toBeTruthy();
     expect(commands.githubReposStart).not.toHaveBeenCalled();
+  });
+
+  test("two status reads answering out of order: the one started last is taken", async () => {
+    // Each failed listing reads the status again.
+    commands.githubReposRead.mockResolvedValue(page([], { Failed: { problem: "Network", message: "No network." } }));
+    await openGithub();
+    expect(commands.githubStatus).toHaveBeenCalledTimes(2);
+    const answers: ((s: unknown) => void)[] = [];
+    commands.githubStatus.mockImplementation(() => new Promise((r) => answers.push(r)));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await flush();
+    await flush();
+    expect(answers).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await flush();
+    await flush();
+    expect(answers).toHaveLength(2);
+    // The later read says the account cannot list; the earlier one, answering after it, said it could.
+    await act(async () => answers[1]({ ...CONNECTED, can_list: false }));
+    await act(async () => answers[0](CONNECTED));
+    await flush();
+    expect(screen.getByText("memegit cannot list your repositories yet.")).toBeTruthy();
   });
 
   test("connected: Repository, the filter and the list; asked once, and kept while the tabs change", async () => {

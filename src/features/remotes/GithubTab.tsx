@@ -105,9 +105,14 @@ export function GithubTab({ bench, taken, busy, sending, send, onClose, onFork, 
     };
   }, []);
 
+  // Counts the status reads: only the answer of the one started last is taken here.
+  const reads = useRef(0);
+
   function readStatus() {
+    const read = ++reads.current;
     commands.githubStatus().then(
       (s) => {
+        if (read !== reads.current) return;
         // What the dialog learned, the profile button shows too.
         if (s) tellAccount(s);
         if (!alive.current) return;
@@ -115,6 +120,7 @@ export function GithubTab({ bench, taken, busy, sending, send, onClose, onFork, 
         setAnswered(true);
       },
       (e) => {
+        if (read !== reads.current) return;
         notifyError(toCoreError(e));
         if (!alive.current) return;
         // Not known: the list is shown as before a status was read, and a failed listing reads it again.
