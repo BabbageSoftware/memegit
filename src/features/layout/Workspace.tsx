@@ -57,7 +57,7 @@ import { backAction, backOffered } from "../actions/appActions";
 import { useProvideWorkspace, type WorkspaceContext } from "../actions/context";
 import { switchOnDoubleClick } from "../actions/refActions";
 import { cancelAction } from "../actions/repoActions";
-import { askChanges, dropChanges } from "../changes/requests";
+import { askChanges, dropChanges, dropShowAsks } from "../changes/requests";
 import { currentStatus } from "../changes/statusStore";
 import { ChangesPanel } from "../changes/ChangesPanel";
 import { CommitDetails } from "../commit/CommitDetails";
@@ -180,6 +180,8 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   const setSelectedOid = (oid: string | null) => {
     keptDrop.current = null;
     dropPick.current = null;
+    // A palette ask not yet taken by the working changes never fires later (`requests.ts`).
+    if (oid !== null) dropShowAsks(repoId);
     saveView(repoId, { selectedOid: oid });
     setSelected(oid);
     if (runNow.current !== null && runNow.current.anchor !== oid) {

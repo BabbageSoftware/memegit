@@ -1856,6 +1856,25 @@ describe("the working row steps aside (spec, Part 4)", () => {
     }
   });
 
+  test("a palette ask held for the working changes goes when a commit is selected before it is taken (B59)", async () => {
+    const status = held<typeof CLEAN>();
+    commands.status.mockReturnValue(status.promise);
+    await open();
+    // Asked before the commit box is there (the status is still being read): held.
+    act(() => workspaceContext()!.focusCommitBox());
+    await act(async () => {});
+    fireEvent.click(graph(), { clientX: 400, clientY: at(2) });
+    await frame();
+    expect(selected()).toBe(oidOf(2));
+    await act(async () => status.resolve(CLEAN));
+    await act(async () => {});
+    // Much later, back to the working changes by hand: the old ask does not fire.
+    fireEvent.click(screen.getByRole("button", { name: "← Working changes" }));
+    await act(async () => {});
+    expect(screen.getByRole("textbox", { name: "Commit summary" })).toBeTruthy();
+    expect(document.activeElement).not.toBe(screen.getByRole("textbox", { name: "Commit summary" }));
+  });
+
   test("a focused menu entry never shows the row: its sentence is in the heading line, and the live region says it", async () => {
     commands.forecast.mockResolvedValue({ Adds: { parents: [oidOf(0), oidOf(3)], joins: 1 } });
     await open();
