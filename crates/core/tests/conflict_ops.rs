@@ -391,7 +391,11 @@ async fn b105_a_side_taken_under_a_clean_filter_is_not_left_modified() {
     // A clean filter that changes what it reads: Git stages what it would store.
     repo.git(&["config", "filter.upper.clean", "tr e E"]);
     repo.git(&["config", "filter.upper.smudge", "cat"]);
-    std::fs::write(repo.path().join(".git/info/attributes"), "*.txt filter=upper\n").unwrap();
+    std::fs::write(
+        repo.path().join(".git/info/attributes"),
+        "*.txt filter=upper\n",
+    )
+    .unwrap();
     let (writer, _) = repo.writer();
     writer
         .conflict_take("a.txt", ConflictSide::Theirs)

@@ -47,7 +47,9 @@
 //!   backup copy only when the file is there, else it is put back as the file (a stop
 //!   between Git's move of the file to its backup and its copy back; with
 //!   `mergetool.writeToTemp`, the file's text from before the run is written back). A
-//!   stop that comes after Git staged the file says it is resolved, as it is.
+//!   stop that comes after Git staged the file says it is resolved, as it is. Quitting the
+//!   app with the tool open does the same: the exit hook ends the tool's process group,
+//!   then removes those copies ([`platform::at_exit`]). A crash leaves them.
 //! - Nothing the tool or `git mergetool` prints is shown or logged: the log records the
 //!   command with a note in place of its output, and a failure is told in the app's words.
 
@@ -288,7 +290,7 @@ async fn run(turn: &WriteTurn<'_>, path: &str, named: &str) -> Result<MergeToolO
     // refresh would make a run that left the file look like a change.
     cmd.extra_env
         .push(("GIT_OPTIONAL_LOCKS".into(), "0".into()));
-    let temporaries = Temporaries::before(repo, path, settings.write_to_temp);
+    let temporaries = Tidy::new(Temporaries::before(repo, path, settings.write_to_temp));
 
     let out = match turn.run(cmd).await {
         Ok(out) => out,
@@ -545,6 +547,51 @@ impl Temporaries {
     }
 }
 
+/// The [`Temporaries`] of a run, removed by the run when it ends before Git cleaned up, or
+/// by the exit hook when the app quits while the tool is open (after it ended the tool's
+/// process group); whichever comes first.
+struct Tidy {
+    shared: std::sync::Arc<std::sync::Mutex<Option<Temporaries>>>,
+    _at_exit: platform::ExitTidy,
+}
+
+impl Tidy {
+    fn new(temporaries: Temporaries) -> Tidy {
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(Some(temporaries)));
+        let at_exit = shared.clone();
+        Tidy {
+            shared,
+            // At exit, never waits for the run's own lock.
+            _at_exit: platform::at_exit(move || {
+                if let Some(temporaries) = at_exit.try_lock().ok().and_then(|mut t| t.take()) {
+                    temporaries.remove_all();
+                }
+            }),
+        }
+    }
+
+    fn take(&self) -> Option<Temporaries> {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    fn remove_all(&self) {
+        if let Some(temporaries) = self.take() {
+            temporaries.remove_all();
+        }
+    }
+
+    fn backup_left(&self) -> bool {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(Temporaries::backup_left)
+    }
+}
+
 /// The names in `dir`; none when it cannot be read.
 fn names_in(dir: &Path) -> HashSet<OsString> {
     std::fs::read_dir(dir)
@@ -690,6 +737,24 @@ mod tests {
         // No index at all is a failure too (B78).
         std::fs::remove_file(repo.git_dir().join("index")).unwrap();
         assert!(is_conflicted(&repo, "c.txt").is_err());
+    }
+
+    #[test]
+    fn quitting_with_the_tool_open_removes_its_copies_beside_the_file() {
+        let (_root, repo) = repo_with_a_conflict();
+        let copy = repo.workdir().join("c_BASE_4242.txt");
+        // A run still open at exit: its copies go.
+        let tidy = Tidy::new(Temporaries::before(&repo, "c.txt", false));
+        std::fs::write(&copy, "base\n").unwrap();
+        platform::run_exit_tidies();
+        assert!(!copy.exists());
+        drop(tidy);
+        // A run that ended took its clean-up back: nothing is removed at exit.
+        let tidy = Tidy::new(Temporaries::before(&repo, "c.txt", false));
+        std::fs::write(&copy, "base\n").unwrap();
+        drop(tidy);
+        platform::run_exit_tidies();
+        assert!(copy.exists());
     }
 
     #[test]
