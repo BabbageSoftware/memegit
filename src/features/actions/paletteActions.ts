@@ -29,6 +29,7 @@ import {
   stageAllAction,
   toolbarActions,
   unstageAllAction,
+  writeCancelling,
 } from "./repoActions";
 import { busyTitle, type Action, type PaletteEntry } from "./types";
 import { undoAction } from "./undoAction";
@@ -48,7 +49,7 @@ export function paletteActions(app: AppContext | null, ws: WorkspaceContext | nu
 
   const write = runningWrite(repoId);
   const remote = write ? remoteOps().find((o) => o.opId === write.opId && o.ended === null) : undefined;
-  const cancel = write ? [cancelAction(write.label, write.cancelling || (remote?.cancelling ?? false), ws.cancelRunning)] : [];
+  const cancel = write ? [cancelAction(write.label, writeCancelling(write, remote), ws.cancelRunning)] : [];
 
   const selected = ws.selected();
   const run = ws.run?.() ?? null;

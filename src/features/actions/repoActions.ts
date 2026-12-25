@@ -18,7 +18,7 @@ import { abort, conflictedFiles, cont, skip, SKIPPABLE } from "../conflicts/fini
 import { OP_NAME } from "../conflicts/labels";
 import { oneLine } from "../oplog/text";
 import { gatedWrite } from "../layout/gatedWrite";
-import type { WriteResult } from "../layout/writeGate";
+import type { RunningWrite, WriteResult } from "../layout/writeGate";
 import { headName, headOid, short, stashPop, write, type Workbench } from "../refs/actions";
 import { fetchRepo, pullBranchRepo, pullRepo } from "../remotes/ops";
 import { asksWhere, pushOrAsk, pushPlan } from "../remotes/push";
@@ -453,6 +453,16 @@ export function finishActions(repoId: RepoId, status: Status | null, busy: strin
       run: () => abort(repoId, op),
     },
   ];
+}
+
+/**
+ * Whether the running write `write` counts as being cancelled: its own Cancel was asked, or
+ * the Cancel of `op`, the remote operation (fetch, pull, push) it runs as, which the progress
+ * toast also cancels. `op` counts only when it is that write's (the same op id). Each caller
+ * finds `op` its own way.
+ */
+export function writeCancelling(write: RunningWrite, op: { opId: string; cancelling: boolean } | null | undefined): boolean {
+  return write.cancelling || (op?.opId === write.opId && op.cancelling);
 }
 
 /** Cancel of the running write `running`; disabled once asked. */
