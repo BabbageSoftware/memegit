@@ -12,9 +12,11 @@
 //! of processes, jobs included. From then on the reader never waits for `on_data`: it
 //! reads and drops the output until the shell has been reaped (a killed process that
 //! holds the terminal may finish exiting only once its output has been read), so ending
-//! never depends on the consumer. The reader stops draining after [`DISCARD_LIMIT`] even
-//! if the shell is still not reaped; that is the only limit enforced here: reaping
-//! itself (`wait4`) has none. `on_data` should still return once the session has ended;
+//! never depends on the consumer. The reader stops draining [`DISCARD_LIMIT`] after the
+//! session ended even if the shell is still not reaped; that is the only limit enforced
+//! here: reaping itself (`wait4`) has none. A shell that exited by itself while its
+//! session stays open is drained with no limit, so the jobs it left never stall on a full
+//! terminal; the delivery thread has ended by then. `on_data` should still return once the session has ended;
 //! the delivery thread passes nothing more to it and ends when it does.
 
 use std::collections::HashMap;
@@ -50,6 +52,7 @@ const HANDOFF_WAIT: Duration = Duration::from_millis(5);
 
 /// After the session ends, the longest the reader goes on draining output so the shell's
 /// processes can finish exiting: past the ending's grace period and kill, with room.
+/// Counted from the session's end, never from a shell's own exit.
 pub const DISCARD_LIMIT: Duration = Duration::from_secs(5);
 
 /// How long each wait for output lasts while draining.
@@ -178,7 +181,11 @@ impl TermSession {
             process.end();
             return Err(failed("start passing on its output", &e));
         }
-        let watch = Reader { reader, stop, tx };
+        let watch = Reader {
+            reader,
+            stop,
+            tx: Some(tx),
+        };
         let started = std::thread::Builder::new()
             .name("memegit-term-read".into())
             .spawn(move || watch.run());
@@ -333,7 +340,8 @@ fn deliver(
 struct Reader {
     reader: PtyReader,
     stop: Stop,
-    tx: std::sync::mpsc::SyncSender<Handoff>,
+    /// `None` once nothing more is handed over: the delivery thread then ends.
+    tx: Option<std::sync::mpsc::SyncSender<Handoff>>,
 }
 
 impl Reader {
@@ -372,14 +380,20 @@ impl Reader {
                 break;
             }
         }
+        // The delivery thread passes on what it holds and ends, dropping the callbacks,
+        // while the reader may go on draining for as long as the session stays open.
+        self.tx = None;
         self.discard_until_reaped(&mut buf);
     }
 
     /// Hands `item` to the delivery thread, waiting while its queue is full. False once
     /// the session has ended (the item is dropped) or the delivery thread is gone.
     fn hand(&self, mut item: Handoff) -> bool {
+        let Some(tx) = &self.tx else {
+            return false;
+        };
         loop {
-            match self.tx.try_send(item) {
+            match tx.try_send(item) {
                 Ok(()) => return true,
                 Err(std::sync::mpsc::TrySendError::Full(back)) => {
                     if self.stop.now() {
@@ -394,13 +408,24 @@ impl Reader {
     }
 
     /// Reads and drops what the shell's processes still write until the shell has been
-    /// reaped, or for at most [`DISCARD_LIMIT`]. A killed process that holds the terminal
-    /// finishes exiting only once its output has been read; without this the shell could
-    /// never be reaped.
+    /// reaped, or for at most [`DISCARD_LIMIT`] after the session ended. A killed process
+    /// that holds the terminal finishes exiting only once its output has been read;
+    /// without this the shell could never be reaped. While the session stays open (its
+    /// shell exited by itself), there is no limit: a job the shell left must not stall.
     fn discard_until_reaped(&mut self, buf: &mut [u8]) {
-        let deadline = std::time::Instant::now() + DISCARD_LIMIT;
-        while !self.stop.process.reaped() && std::time::Instant::now() < deadline {
-            match self.reader.read_within(buf, DISCARD_POLL) {
+        let mut deadline = None;
+        while !self.stop.process.reaped() {
+            let poll = if self.stop.now() {
+                let due =
+                    *deadline.get_or_insert_with(|| std::time::Instant::now() + DISCARD_LIMIT);
+                if std::time::Instant::now() >= due {
+                    return;
+                }
+                DISCARD_POLL
+            } else {
+                POLL
+            };
+            match self.reader.read_within(buf, poll) {
                 Ok(Some(0)) => return,
                 Err(e) if e.kind() != std::io::ErrorKind::Interrupted => return,
                 _ => {}
