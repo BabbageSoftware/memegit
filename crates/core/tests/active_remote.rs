@@ -685,7 +685,8 @@ async fn a_token_in_the_key_reaches_no_log_line_no_step_and_no_error() {
         note(
             writer
                 .push(None, None, None, None, ignore(), &CancelToken::new())
-                .await,
+                .await
+                .map(|_| ()),
         );
         // A choice made over the token, its undo refused (the token was not kept), and a
         // choice made over that undone with the token back by hand.
@@ -1133,7 +1134,8 @@ async fn an_invalid_merge_is_no_upstream_and_never_reaches_git_or_the_log() {
             .push(None, None, Some(&to), None, ignore(), &CancelToken::new())
             .await
         {
-            Ok(()) => assert_eq!(rev(&origin, "refs/heads/main"), tip, "{merge:?}"),
+            Ok(None) => assert_eq!(rev(&origin, "refs/heads/main"), tip, "{merge:?}"),
+            Ok(Some(notice)) => panic!("{merge:?}: {notice:?}"),
             Err(e) => panic!("{merge:?}: {e:?}"),
         }
         let push = last_command(&oplog, " push ");

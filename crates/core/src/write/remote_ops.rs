@@ -606,7 +606,10 @@ impl RepoWriter {
     /// compared: never passed to Git, logged or shown. The confirmed commit is what Git is
     /// told to send (`<commit>:refs/heads/<branch>`), so a commit made from outside after the
     /// check is not forced over the remote branch; when the push sets the upstream, it is
-    /// written after the push succeeded, as [`RepoWriter::set_upstream`] writes it. The lease
+    /// written after the push succeeded, as [`RepoWriter::set_upstream`] writes it. If that
+    /// write fails, the push still succeeded and its step is filed as the push that
+    /// happened: the answer is `Some` notice, `Pushed BRANCH to REMOTE, but could not make
+    /// it the upstream.` ([`upstream_not_set`]), and `None` otherwise. The lease
     /// and the confirmed commit are refused before Git runs unless both are object ids. A forced push the remote refuses because its branch moved fails as
     /// `GitFailed`, never `PushRejected`, so it is not offered again as is.
     ///
@@ -622,7 +625,7 @@ impl RepoWriter {
         forced: Option<&ForcedPush>,
         on_progress: impl Fn(Progress) + Send + 'static,
         cancel: &CancelToken,
-    ) -> Result<()> {
+    ) -> Result<Option<CoreError>> {
         let lease = forced.map(|f| f.lease.as_str());
         if let Some(forced) = forced
             && !(is_object_id(&forced.lease) && is_object_id(&forced.source_oid))
@@ -689,10 +692,16 @@ impl RepoWriter {
             )
             .await?
             else {
-                if forced.is_some() && plan.sets_upstream {
-                    write_upstream(turn, plan.source_branch(), &plan.remote, plan.branch()).await?;
+                // The push went through: a failure now is told, never the push's.
+                if forced.is_some()
+                    && plan.sets_upstream
+                    && let Err(e) =
+                        write_upstream(turn, plan.source_branch(), &plan.remote, plan.branch())
+                            .await
+                {
+                    return Ok(Some(upstream_not_set(plan.source_branch(), &plan.remote, e)));
                 }
-                return Ok(());
+                return Ok(None);
             };
             let remote_branch = format!(
                 "{}/{}",
@@ -1973,6 +1982,27 @@ pub(crate) async fn remote_names(
         .filter(|l| !l.is_empty())
         .map(str::to_string)
         .collect())
+}
+
+/// The notice of a push that succeeded but whose upstream could not be written after it
+/// ([`RepoWriter::push`]): `Pushed BRANCH to REMOTE, but could not make it the upstream.`
+/// (`that remote` for a name that may hold a secret, as the fetch's sentences say), the
+/// failure's own sentence and detail as its detail, its kind and log entry kept.
+pub fn upstream_not_set(branch: &str, remote: &str, e: CoreError) -> CoreError {
+    let remote = if may_hold_a_secret(remote) {
+        "that remote"
+    } else {
+        remote
+    };
+    CoreError {
+        kind: e.kind,
+        message: format!("Pushed {branch} to {remote}, but could not make it the upstream."),
+        detail: Some(match e.detail {
+            Some(detail) => format!("{}\n{detail}", e.message),
+            None => e.message,
+        }),
+        log_entry: e.log_entry,
+    }
 }
 
 /// Hides from the log, wherever it appears (`git remote`'s listing, a fetch's or a push's

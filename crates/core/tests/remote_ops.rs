@@ -1127,7 +1127,7 @@ async fn a_push_that_succeeds_still_succeeds_with_its_output_unchanged() {
     let result = writer
         .push(None, None, None, None, ignore(), &CancelToken::new())
         .await;
-    assert!(matches!(result, Ok(())), "{result:?}");
+    assert!(matches!(result, Ok(None)), "{result:?}");
     assert_eq!(remote.git(&["rev-parse", "refs/heads/main"]), tip);
     assert_eq!(local.git(&["rev-parse", "refs/remotes/origin/main"]), tip);
     let entry = oplog

@@ -123,6 +123,22 @@ describe("Push", () => {
     expect(opened).toEqual([]);
   });
 
+  test("a push that went through but could not set the upstream shows the core's notice, on one line", async () => {
+    commands.pushBranch.mockResolvedValue({ kind: "GitFailed", message: "Pushed ma\nin to origin, but could not make it the upstream.", detail: "git config failed", log_entry: 4 });
+    const { button } = showToolbar(REFS);
+    fireEvent.click(button("Push"));
+    await settle();
+    expect(notices.notifyError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: "Pushed ma[U+000A]in to origin, but could not make it the upstream.", detail: "git config failed", log_entry: 4 }));
+  });
+
+  test("a push with nothing after it to tell shows no notice", async () => {
+    commands.pushBranch.mockResolvedValue(null);
+    const { button } = showToolbar(REFS);
+    fireEvent.click(button("Push"));
+    await settle();
+    expect(notices.notifyError).not.toHaveBeenCalled();
+  });
+
   test("an upstream on another remote, under another name, is where it goes", () => {
     const [, , push] = toolbarActions(bench, on("side"), "alpha", null);
     expect(push.title).toBe("Push side to fork/trunk");

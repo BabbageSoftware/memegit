@@ -377,9 +377,11 @@ export const commands = {
 	 * `push_target` the person saw, and only to the remote and branch of that `push_target`,
 	 * from its `source` at its `source_oid` (refused when the push would now go elsewhere or
 	 * send something else); the interface confirms first. `PushRejected` when a push that is
-	 * not forced is refused because the remote branch has commits this one does not.
+	 * not forced is refused because the remote branch has commits this one does not. The
+	 * answer: a notice when the push went through but what followed it did not (`Pushed
+	 * BRANCH to REMOTE, but could not make it the upstream.`), else `None`.
 	 */
-	pushBranch: (id: RepoId, branch: string | null, to: PushTo | null, forced: ForcedPush | null, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("push_branch", { id, branch, to, forced, opId }, options),
+	pushBranch: (id: RepoId, branch: string | null, to: PushTo | null, forced: ForcedPush | null, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<CoreError_Serialize | null>("push_branch", { id, branch, to, forced, opId }, options),
 	/**
 	 * Where a push of `branch` of repository `id` (`None`: the current branch) would go, to
 	 * `to` as [`push_branch`] takes it, and where its remote branch was at the last fetch:

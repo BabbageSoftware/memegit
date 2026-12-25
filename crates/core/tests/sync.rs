@@ -962,6 +962,60 @@ fn writer_with_git(
     )
 }
 
+/// A forced push that sets the upstream went through even when the upstream cannot be
+/// written after it: the push's step is filed as the push that happened (it left this
+/// machine), and the answer is a notice that says the push went through.
+#[tokio::test(flavor = "current_thread")]
+async fn a_forced_push_whose_upstream_write_fails_is_still_the_push_that_happened() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    push_from_elsewhere(&origin, "other", "o.txt", b"o\n");
+    local.git(&["fetch", "-q", "origin"]);
+    local.git(&["switch", "-q", "-c", "mine"]);
+    local.write("m.txt", b"m\n");
+    let made = local.commit("m");
+    let fail_upstream = r#"case "$*" in *"--set-upstream-to"*|*"-- branch.mine."*) echo "error: could not lock config file" >&2; exit 255;; esac"#;
+    let (writer, _oplog, _dir) = writer_with_git(&local, fail_upstream);
+    let target = to("origin", "other", true);
+    let planned = writer
+        .push_target(Some("mine"), Some(&target), &CancelToken::new())
+        .await
+        .unwrap();
+    let forced = ForcedPush {
+        lease: planned.tracking_oid.clone().unwrap(),
+        remote: planned.remote.clone(),
+        branch: planned.branch.clone(),
+        source: planned.source.clone(),
+        source_oid: planned.source_oid.clone(),
+    };
+    let notice = writer
+        .push(
+            None,
+            Some("mine"),
+            Some(&target),
+            Some(&forced),
+            ignore(),
+            &CancelToken::new(),
+        )
+        .await
+        .unwrap()
+        .expect("a notice");
+    assert_eq!(
+        notice.message,
+        "Pushed mine to origin, but could not make it the upstream."
+    );
+    assert!(
+        notice.detail.as_deref().unwrap_or_default().contains("could not lock"),
+        "{notice:?}"
+    );
+    assert_eq!(tip(&origin, "other"), made);
+    assert_eq!(config(&local, "branch.mine.remote"), None);
+    let step = newest(&writer);
+    assert_eq!(step.kind, StepKind::Push);
+    assert!(step.ok, "{step:?}");
+    assert_eq!(step.undo, UndoState::Cannot(CannotUndo::LeftThisMachine));
+}
+
 /// The config route writes two settings. When the second write fails, the first is put
 /// back as it was: the branch never keeps a new remote with its old merge value. The values
 /// put back reach the log as `<value>` only.
