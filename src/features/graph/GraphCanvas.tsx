@@ -997,7 +997,9 @@ class GraphView {
     this.selectedOid = oid;
     this.selectedIndex = -1;
     this.selectedRow = null;
-    this.hooks.current.onLive("");
+    // Nothing selected in a Mine graph with no rows (the selection dropped when the scope
+    // changed): its sentence stays said, not cleared before a screen reader reads it.
+    this.hooks.current.onLive(oid === null && this.said !== null ? this.said : "");
     this.schedule();
     if (oid) this.locate();
   }

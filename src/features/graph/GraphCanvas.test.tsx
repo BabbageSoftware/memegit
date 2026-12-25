@@ -1214,6 +1214,23 @@ test("the Mine sentences of a graph with no rows are announced when they appear"
   expect(liveText()).toBe(NONE_MINE);
 });
 
+test("with a commit selected, choosing Mine where none are yours: the sentence stays in the live region once the selection is dropped", async () => {
+  commands.graphLen.mockResolvedValue(len({ email: ANA }));
+  const handle = createRef<GraphHandle>();
+  function Owner() {
+    const [selected, setSelected] = useState<string | null>(row(2).oid);
+    return <GraphCanvas ref={handle} repoId={3} selectedOid={selected} onSelect={setSelected} />;
+  }
+  render(<Owner />);
+  for (let i = 0; i < 3; i++) await frame();
+  expect(liveText()).toContain("summary 2");
+  core = { generation: 1, rowAt: (i) => row(i), indexOf: () => null };
+  commands.graphSetScope.mockResolvedValue(len({ generation: 1, known: 0, complete: true, scope: "Mine", limit: 100_000, email: ANA }));
+  await act(async () => handle.current!.setScope("Mine"));
+  for (let i = 0; i < 3; i++) await frame();
+  expect(liveText()).toBe(NONE_MINE);
+});
+
 test("a widened reveal whose row is in view at the old position stays there, not at the top", async () => {
   serveCurrentBranch({ reached: () => true, at: 30 });
   const onSelect = vi.fn();
