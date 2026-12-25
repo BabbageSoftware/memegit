@@ -12,14 +12,19 @@ import type { RebaseAction, RebaseFrom, RebaseList_Serialize as RebaseList, Reba
 /** A typed message, kept with what it was typed for. */
 type Typed = { text: string; key: string };
 
+/** One line of the dialog: a commit as `rebase_list` read it, with the action and message the person chose. */
 export type Line = {
+  /** The commit's full id; sent back in the plan. */
   id: string;
+  /** Its short id, as Git abbreviated it. */
   shortId: string;
+  /** Its subject; repository text, shown through `oneLine`. */
   subject: string;
   /** The commit's own message. */
   message: string;
   /** Whether the commit's message as stored is UTF-8 (`message` is then its bytes). */
   utf8: boolean;
+  /** What happens to the commit; `Pick` when read. */
   action: RebaseAction;
   /** The message typed in this line's field: a reword's, or a joined one's (`key` says which joining). */
   typed: Typed | null;
@@ -33,12 +38,17 @@ export type Info = {
   joined: number[];
 };
 
+/** The actions in the order the line's menu lists them. */
 export const ACTIONS: RebaseAction[] = ["Pick", "Reword", "Squash", "Fixup", "Drop"];
 
+/** Why `Rebase` is disabled when every line is dropped or joined (the core refuses such a plan too). */
 export const NOTHING_LEFT = "Nothing would be left.";
+/** Why `Rebase` is disabled when a message field is empty or white space (the core refuses an empty new message too). */
 export const EMPTY_MESSAGE = "A reworded or squashed commit needs a message.";
+/** Why `Rebase` is disabled when the plan would leave the branch as it is. */
 export const UNCHANGED = "Nothing would change: choose an action or move a line first.";
 
+/** The list's commits as lines, newest first, each a `Pick` with nothing typed. */
 export function initialLines(list: RebaseList): Line[] {
   return list.commits.map((c) => ({ id: c.id, shortId: c.short_id, subject: c.subject, message: c.message, utf8: c.utf8, action: "Pick", typed: null }));
 }
@@ -87,6 +97,7 @@ export function moveTo(lines: Line[], from: number, to: number): Line[] {
   return next;
 }
 
+/** `lines` with line `i`'s action set to `action`; what is allowed is checked by the caller (`actionBlock`). */
 export function setAction(lines: Line[], i: number, action: RebaseAction): Line[] {
   return lines.map((l, j) => (j === i ? { ...l, action } : l));
 }
@@ -261,6 +272,7 @@ export function resultCount(lines: Line[]): number {
   return lines.filter((l) => l.action === "Pick" || l.action === "Reword").length;
 }
 
+/** The line under the list: `Result: N commits.`, or `NOTHING_LEFT`. */
 export function resultText(lines: Line[]): string {
   const n = resultCount(lines);
   if (n === 0) return NOTHING_LEFT;
