@@ -56,3 +56,9 @@ test("it holds the heading and the list, and nothing else: no diff, no file list
   expect(within(panel).getAllByRole("listitem")).toHaveLength(3);
   expect(within(panel).queryByRole("button")).toBeNull();
 });
+
+test("a commit's summary and author show hidden characters and line breaks as code points, on one line", () => {
+  render(<RunDetails run={{ ...run, commits: [commit("c", "Fi\u202Ex\u200B\n", "A\u202Ena\n", DAY)] }} />);
+  const line = within(screen.getByRole("list")).getByRole("listitem");
+  expect(line.textContent).toBe(`cccccccFi[U+202E]x[U+200B][U+000A]A[U+202E]na[U+000A] · ${formatted(DAY)}`);
+});
