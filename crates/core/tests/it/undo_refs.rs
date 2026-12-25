@@ -495,7 +495,7 @@ async fn undo_plan_hides_credentials_of_a_restored_branch_setting() {
     assert!(
         plan.commands
             .iter()
-            .any(|c| c.starts_with("git config --add")),
+            .any(|c| c.starts_with("git config --local --add -- ")),
         "{plan:?}"
     );
     // An address is not a remote's name: that upstream is not written back at all.
@@ -528,7 +528,8 @@ async fn undo_hides_credentials_of_a_branch_setting_it_writes_back() {
     assert!(
         plan.commands
             .iter()
-            .any(|c| c.starts_with("git config --add") && c.contains("branch.feat.pushRemote")),
+            .any(|c| c.starts_with("git config --local --add -- ")
+                && c.contains("branch.feat.pushRemote")),
         "{plan:?}"
     );
     undo_newest(&writer).await.unwrap();
@@ -683,7 +684,10 @@ async fn delete_undo_never_shows_a_value_it_writes_back() {
     hidden(&format!("{err:?}"), "error");
     let finish = writer.undo_plan().await.unwrap();
     assert!(
-        finish.title.as_deref().is_some_and(|t| t.starts_with("Finish undo")),
+        finish
+            .title
+            .as_deref()
+            .is_some_and(|t| t.starts_with("Finish undo")),
         "{finish:?}"
     );
     hidden(&format!("{finish:?}"), "finishing plan");
@@ -769,7 +773,10 @@ async fn delete_undo_of_a_branch_named_with_a_bracket_refuses_before_writing() {
          first.",
     )
     .await;
-    assert_eq!(std::fs::read(repo.path().join(".git/config")).unwrap(), file);
+    assert_eq!(
+        std::fs::read(repo.path().join(".git/config")).unwrap(),
+        file
+    );
     assert!(!repo.try_git(&["rev-parse", "--verify", "-q", "refs/heads/q]z"]));
 }
 

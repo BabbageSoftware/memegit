@@ -476,7 +476,7 @@ impl PreviewKey {
             PreviewKey::UndoSwitchDetach => {
                 "git switch --no-overwrite-ignore --detach --end-of-options <commit>"
             }
-            PreviewKey::UndoConfigAdd => "git config --add <key> <value>",
+            PreviewKey::UndoConfigAdd => "git config --local --add -- <key> <value>",
             PreviewKey::UndoConfigUnset => "git config --local --unset-all -- <key>",
             PreviewKey::UndoStashPop => "git stash pop --index <stash>",
             PreviewKey::UndoStashStore => "git stash store --message=<message> <commit>",

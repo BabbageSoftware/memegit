@@ -439,7 +439,10 @@ async fn remove_undo_writes_a_value_that_looks_like_an_option_back_as_a_value() 
     );
     undo_newest(&w).await.unwrap();
     assert_eq!(crate::undo_refs::branch_entries(&t, "dash"), before);
-    assert_eq!(t.git(&["config", "--get-all", "branch.dash.description"]), value);
+    assert_eq!(
+        t.git(&["config", "--get-all", "branch.dash.description"]),
+        value
+    );
     assert!(!elsewhere.exists(), "Git read the value as an option");
     assert_eq!(linked(&t), [text(&folder)]);
 }
