@@ -1775,3 +1775,41 @@ async fn pull_into_a_clone_of_an_empty_repository_takes_the_first_commit() {
         HeadState::Branch("main".into())
     );
 }
+
+/// B151: a branch whose reference cannot be read is reported as a read failure, never as
+/// "has no commits yet" or "no such branch".
+#[tokio::test(flavor = "current_thread")]
+async fn a_branch_that_cannot_be_read_is_a_read_failure_not_no_commits() {
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    local.git(&["branch", "side"]);
+    std::fs::write(
+        local.path().join(".git/refs/heads/side"),
+        b"not a reference\n",
+    )
+    .unwrap();
+    let (writer, oplog) = local.writer();
+    let to = PushTo {
+        remote: "origin".into(),
+        name: "side".into(),
+        set_upstream: true,
+    };
+    let err = writer
+        .push(
+            None,
+            Some("side"),
+            Some(&to),
+            None,
+            ignore(),
+            &CancelToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(!err.message.contains("no commits yet"), "{err:?}");
+    assert!(!err.message.contains("There is no such branch"), "{err:?}");
+    assert_eq!(
+        err.message,
+        "The branch \"side\" could not be read, so nothing was done. Try again."
+    );
+    assert!(oplog.list().iter().all(|e| !e.command.contains(" push ")));
+}

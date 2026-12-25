@@ -1356,14 +1356,16 @@ fn push_plan(
     // Read in-process: no Git command, so nothing for the operation log to keep.
     let source_oid = gix
         .try_find_reference(source.as_str())
-        .ok()
-        .flatten()
-        .and_then(|mut r| r.peel_to_id().ok().map(|id| id.detach().to_string()))
+        .map_err(|_| branch_unreadable(branch))?
         .ok_or_else(|| {
             refused(format!(
                 "The branch {branch:?} has no commits yet, so there is nothing to push."
             ))
-        })?;
+        })?
+        .peel_to_id()
+        .map_err(|_| branch_unreadable(branch))?
+        .detach()
+        .to_string();
     let target = format!("refs/heads/{on_remote}");
     let tracking = tracking_ref(&gix, &remote, &target);
     Ok(PushPlan {
@@ -1757,6 +1759,14 @@ fn no_upstream(branch: &str) -> CoreError {
     refused(format!("{branch} has no upstream. Set one from its menu."))
 }
 
+/// The refusal for a local branch `name` whose reference could not be read (a damaged
+/// file, a read error): a read failure, not a missing branch or one with no commits (B151).
+fn branch_unreadable(name: &str) -> CoreError {
+    refused(format!(
+        "The branch {name:?} could not be read, so nothing was done. Try again."
+    ))
+}
+
 /// Local branch `name`, as the interface names it: its full name `refs/heads/<name>` and
 /// its commit, read in-process. Refused when that is not a valid reference name or there
 /// is no such branch (`There is no such branch now: it may have been renamed or
@@ -1772,8 +1782,7 @@ pub(crate) fn find_branch(gix: &gix::Repository, name: &str) -> Result<(String, 
     }
     let mut found = gix
         .try_find_reference(full.as_str())
-        .ok()
-        .flatten()
+        .map_err(|_| branch_unreadable(name))?
         .ok_or_else(gone)?;
     // A symbolic reference: Git would read and move the branch it names, which can be the
     // one checked out.

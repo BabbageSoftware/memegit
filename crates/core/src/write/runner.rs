@@ -1702,10 +1702,12 @@ mod tests {
     #[test]
     fn only_gits_own_fatal_line_on_exit_128_says_the_credential_was_refused() {
         let auth = "fatal: Authentication failed for 'https://github.com/o/r/'";
-        let forbidden =
-            "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 403";
+        let forbidden = "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 403";
         assert!(sign_in_rejected(Some(128), auth));
-        assert!(sign_in_rejected(Some(128), &format!("hint: x\n{forbidden}\n")));
+        assert!(sign_in_rejected(
+            Some(128),
+            &format!("hint: x\n{forbidden}\n")
+        ));
         // An answered push that exits 1 with the words in a hook's or the server's line.
         assert!(!sign_in_rejected(Some(1), auth));
         assert!(!sign_in_rejected(
