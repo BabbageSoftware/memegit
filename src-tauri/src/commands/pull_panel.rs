@@ -313,9 +313,14 @@ pub(crate) async fn checkout(
         .await
 }
 
+/// What records a merge's outcome as its step, once the write turn is free.
+pub(crate) type Record = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
 /// The body of [`pr_merge`]: the checks against the held list, then the request outside
-/// the turn, then the step. `before_send` runs once the checks passed, just before the
-/// request (tests cancel there); a cancel by then sends nothing.
+/// the turn; its outcome is returned at once, and the step recorded in a task of its own
+/// (a long fetch or push may hold the turn; GitHub has merged by then, and Cancel can do
+/// nothing more). `before_send` runs once the checks passed, just before the request
+/// (tests cancel there); a cancel by then sends nothing.
 pub(crate) async fn merge(
     state: &AppState,
     id: RepoId,
@@ -325,6 +330,67 @@ pub(crate) async fn merge(
     op_id: &str,
     before_send: impl FnOnce(),
 ) -> Result<()> {
+    let (outcome, record) =
+        merge_sent(state, id, number, method, head_oid, op_id, before_send).await;
+    if let Some(record) = record {
+        tauri::async_runtime::spawn(record);
+    }
+    outcome
+}
+
+/// [`merge`], giving back the step's record to run instead of starting it: `None` when
+/// nothing was sent.
+pub(crate) async fn merge_sent(
+    state: &AppState,
+    id: RepoId,
+    number: u32,
+    method: MergeMethod,
+    head_oid: &str,
+    op_id: &str,
+    before_send: impl FnOnce(),
+) -> (Result<()>, Option<Record>) {
+    match merge_request(state, id, number, method, head_oid, op_id, before_send).await {
+        Ok((outcome, writer, base)) => {
+            let recorded = outcome.clone();
+            let record: Record = Box::pin(async move {
+                // The outcome is already told; a merge whose step could not be recorded is
+                // only missing from the timeline.
+                let merged = recorded.is_ok();
+                if let Err(e) = writer
+                    .pr_merge_record(number, base.as_deref(), recorded)
+                    .await
+                    && merged
+                {
+                    eprintln!(
+                        "memegit: the merge of #{number} was not recorded: {}",
+                        e.message
+                    );
+                }
+            });
+            (outcome, Some(record))
+        }
+        Err(e) => (Err(e), None),
+    }
+}
+
+/// A merge request's outcome, with the writer and base its step is recorded with.
+type Sent = (
+    Result<()>,
+    std::sync::Arc<memegit_core::write::RepoWriter>,
+    Option<String>,
+);
+
+/// The checks and the request of [`merge`]: what was sent and how it went; `Err` when
+/// nothing was sent.
+async fn merge_request(
+    state: &AppState,
+    id: RepoId,
+    number: u32,
+    method: MergeMethod,
+    head_oid: &str,
+    op_id: &str,
+    before_send: impl FnOnce(),
+) -> Result<Sent> {
     match standing(state) {
         PrAccount::Ready => {}
         PrAccount::SignIn => return Err(problem_error(PullProblem::SignedOut, "", "")),
@@ -391,9 +457,7 @@ pub(crate) async fn merge(
         MergeProblem::NotAllowed => refusal(ErrorKind::Io, pull_merge::sentence(problem, number)),
         MergeProblem::Other(p) => problem_error(p, "", ""),
     });
-    writer
-        .pr_merge_record(number, item.base.as_deref(), outcome)
-        .await
+    Ok((outcome, writer, item.base))
 }
 
 /// The body of [`pr_open_list`].
@@ -1002,8 +1066,57 @@ mod tests {
         assert_eq!(a.state.running_ops(), 0);
     }
 
+    /// A merge, its step recorded before it returns.
     fn merge_in(a: &App, number: u32, method: MergeMethod, head: &str, op: &str) -> Result<()> {
-        rt().block_on(merge(&a.state, a.id, number, method, head, op, || {}))
+        rt().block_on(async {
+            let (outcome, record) =
+                merge_sent(&a.state, a.id, number, method, head, op, || {}).await;
+            if let Some(record) = record {
+                record.await;
+            }
+            outcome
+        })
+    }
+
+    /// B148: the merge's outcome comes back as soon as GitHub answers, though a long write
+    /// holds the turn; its step is recorded once the turn is free.
+    #[test]
+    fn a_merge_answers_at_once_while_a_write_holds_the_turn() {
+        let server = TestServer::start(vec![usual(), Reply::json(200, r#"{"merged":true}"#)]);
+        let repos = Repos::new();
+        let a = app(&repos, true, &server.base);
+        listed(&a, PrFilter::All);
+        let writer = a.state.writer(a.id).unwrap();
+        let rt = rt();
+        let (outcome, record) = rt.block_on(async {
+            let turn = writer.turn().await.unwrap();
+            let merged = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                merge_sent(
+                    &a.state,
+                    a.id,
+                    128,
+                    MergeMethod::Merge,
+                    &oid('a'),
+                    OP,
+                    || {},
+                ),
+            )
+            .await
+            .expect("the merge waited for the turn");
+            assert!(
+                writer.steps().steps.is_empty(),
+                "not recorded while the turn is held"
+            );
+            drop(turn);
+            merged
+        });
+        outcome.unwrap();
+        rt.block_on(record.expect("a record to make"));
+        let steps = writer.steps().steps;
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].title, "Merge #128 into main on GitHub");
+        assert_eq!(a.state.running_ops(), 0);
     }
 
     #[test]
