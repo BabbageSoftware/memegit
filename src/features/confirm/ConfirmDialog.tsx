@@ -26,6 +26,7 @@ import { Modal } from "../layout/Modal";
 import { oneLine, visibleText } from "../oplog/text";
 import { confirmQueue, subscribeConfirm, type ConfirmRequest } from "./confirm";
 
+/** The open confirmation as a dialog, or nothing when none is open; mounted once by the app. No props. */
 export function ConfirmDialog() {
   const { open, waiting } = useSyncExternalStore(subscribeConfirm, confirmQueue);
   if (!open) return null;
@@ -33,14 +34,23 @@ export function ConfirmDialog() {
   return <Dialog key={requestKey(open)} request={open} waiting={waiting} />;
 }
 
+/** A number per request, so each new request mounts a new dialog. */
 const keys = new WeakMap<ConfirmRequest, number>();
+/** The number the next request gets. */
 let nextKey = 0;
+/** Request `r`'s number, given the first time it is asked for. */
 function requestKey(r: ConfirmRequest): number {
   let key = keys.get(r);
   if (key === undefined) keys.set(r, (key = nextKey++));
   return key;
 }
 
+/**
+ * One confirmation: `request` is the open one, `waiting` how many wait behind it. The
+ * title goes through `oneLine` and the body through `visibleText`; the action's label is
+ * shown as the caller wrote it. Cancel answers while the dialog is on top; the action only
+ * once it is armed.
+ */
 function Dialog({ request, waiting }: { request: ConfirmRequest; waiting: number }) {
   const cancel = useRef<HTMLButtonElement>(null);
   const titleId = useId();
