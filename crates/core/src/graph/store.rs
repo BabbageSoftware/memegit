@@ -526,7 +526,14 @@ fn run_with(
         let mut hidden = std::mem::take(&mut walk.hidden);
         hidden.sort_unstable();
         hidden.shrink_to_fit();
-        (result, ended, walk.inexact, walk.truncated, unloaded, hidden)
+        (
+            result,
+            ended,
+            walk.inexact,
+            walk.truncated,
+            unloaded,
+            hidden,
+        )
     }));
     let (error, ended_by_error, needs_exact, truncated, unloaded, hidden) = match outcome {
         Ok((result, ended, inexact, truncated, unloaded, hidden)) => {
@@ -1517,7 +1524,11 @@ mod tests {
     fn a_walk_that_cannot_start_reports_complete_once() {
         let dir = tempfile::tempdir().unwrap();
         git(dir.path(), &["init", "-q"], 1_700_000_000);
-        git(dir.path(), &["commit", "-q", "--allow-empty", "-m", "a"], 1_700_000_000);
+        git(
+            dir.path(),
+            &["commit", "-q", "--allow-empty", "-m", "a"],
+            1_700_000_000,
+        );
         let repo = Repo::open(dir.path()).unwrap();
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = calls.clone();

@@ -936,7 +936,10 @@ mod tests {
             };
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
             while !store.len().complete {
-                assert!(std::time::Instant::now() < deadline, "graph did not complete");
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "graph did not complete"
+                );
                 std::thread::sleep(Duration::from_millis(1));
             }
             let graph = Graph {

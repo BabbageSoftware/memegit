@@ -538,11 +538,7 @@ async fn undo_hides_credentials_of_a_branch_setting_it_writes_back() {
         repo.git(&["config", "--get", "branch.feat.pushRemote"]),
         "https://user:secret@example.com/r.git"
     );
-    let shown = format!(
-        "{plan:?}\n{:?}\n{:?}",
-        oplog.list(),
-        writer.steps()
-    );
+    let shown = format!("{plan:?}\n{:?}\n{:?}", oplog.list(), writer.steps());
     assert!(!shown.contains("secret"), "{shown}");
 }
 

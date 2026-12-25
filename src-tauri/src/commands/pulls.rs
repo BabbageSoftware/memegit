@@ -2121,7 +2121,11 @@ mod tests {
             .map(|o| o.number)
             .collect();
         assert_eq!(open, [5, 21]);
-        let held: Vec<u32> = a.state.pulls()[&a.id].open.iter().map(|o| o.number).collect();
+        let held: Vec<u32> = a.state.pulls()[&a.id]
+            .open
+            .iter()
+            .map(|o| o.number)
+            .collect();
         assert_eq!(held, [5, 21]);
     }
 

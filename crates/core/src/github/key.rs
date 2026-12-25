@@ -351,8 +351,14 @@ mod tests {
         std::fs::write(private_path(&dir), "theirs").unwrap();
         let err = commit(&dir).unwrap_err();
         assert!(err.message.ends_with(STILL_LISTED), "{}", err.message);
-        assert_eq!(std::fs::read_to_string(private_path(&dir)).unwrap(), "theirs");
-        assert!(!public_path(&dir).exists(), "this pair's public half is not left");
+        assert_eq!(
+            std::fs::read_to_string(private_path(&dir)).unwrap(),
+            "theirs"
+        );
+        assert!(
+            !public_path(&dir).exists(),
+            "this pair's public half is not left"
+        );
         assert!(!pending_private_path(&dir).exists());
 
         // The public half's name taken: not replaced either.
@@ -360,7 +366,10 @@ mod tests {
         generate(&dir).unwrap();
         std::fs::write(public_path(&dir), "theirs").unwrap();
         commit(&dir).unwrap_err();
-        assert_eq!(std::fs::read_to_string(public_path(&dir)).unwrap(), "theirs");
+        assert_eq!(
+            std::fs::read_to_string(public_path(&dir)).unwrap(),
+            "theirs"
+        );
         assert!(!exists(&dir));
     }
 

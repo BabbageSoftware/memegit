@@ -293,7 +293,10 @@ async fn a_name_check_that_crashes_stops_the_match_and_is_not_a_refusal() {
         let (writer, _dir) = writer_with_git(&local, script);
         let err = writer.match_upstreams("origin").await.unwrap_err();
         assert_eq!(err.kind, ErrorKind::GitFailed, "{script}: {err:?}");
-        assert_ne!(err.message, r#""feat" is not a valid branch name."#, "{script}");
+        assert_ne!(
+            err.message, r#""feat" is not a valid branch name."#,
+            "{script}"
+        );
         assert!(err.log_entry.is_some(), "{script}: {err:?}");
         assert_eq!(upstream(&local, "main"), (None, None), "{script}");
         assert_eq!(upstream(&local, "feat"), (None, None), "{script}");

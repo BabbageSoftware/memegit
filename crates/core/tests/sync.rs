@@ -346,7 +346,11 @@ async fn a_forced_push_sends_the_confirmed_commit_not_one_made_since() {
             .await
             .unwrap();
         assert_eq!(tip(&origin, "other"), planned.source_oid, "{set_upstream}");
-        assert_ne!(tip(&local, "mine"), planned.source_oid, "the commit was made");
+        assert_ne!(
+            tip(&local, "mine"),
+            planned.source_oid,
+            "the commit was made"
+        );
         if !set_upstream {
             assert_eq!(planned.source_oid, made);
         }
@@ -924,7 +928,10 @@ fn writer_with_git(
     let wrapper = dir.path().join("git");
     common::write_executable(
         &wrapper,
-        &format!("#!/bin/sh\n{script}\nexec '{}' \"$@\"\n", real.path.display()),
+        &format!(
+            "#!/bin/sh\n{script}\nexec '{}' \"$@\"\n",
+            real.path.display()
+        ),
     );
     let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
     env.extend(repo.isolation_env());
@@ -992,7 +999,10 @@ async fn a_failed_second_write_of_the_config_route_puts_the_first_back() {
         &oplog,
         "config --local --replace-all -- branch.feat.remote <value>"
     ));
-    assert!(ran(&oplog, "config --local --add -- branch.feat.remote <value>"));
+    assert!(ran(
+        &oplog,
+        "config --local --add -- branch.feat.remote <value>"
+    ));
     assert!(
         !ran(&oplog, "branch.feat.remote fork"),
         "{:?}",

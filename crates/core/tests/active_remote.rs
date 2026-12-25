@@ -1774,22 +1774,34 @@ async fn the_push_target_is_read_without_waiting_for_a_running_write() {
     .await
     .expect("not held up by the running write")
     .unwrap();
-    assert_eq!((target.remote.as_str(), target.branch.as_str()), ("origin", "main"));
-    assert_eq!(target.tracking_oid.as_deref(), Some(rev(&local, "refs/remotes/origin/main").as_str()));
+    assert_eq!(
+        (target.remote.as_str(), target.branch.as_str()),
+        ("origin", "main")
+    );
+    assert_eq!(
+        target.tracking_oid.as_deref(),
+        Some(rev(&local, "refs/remotes/origin/main").as_str())
+    );
     let to = PushTo {
         remote: "fork".into(),
         name: "side".into(),
         set_upstream: true,
     };
     let target = writer.push_target(None, Some(&to), &never).await.unwrap();
-    assert_eq!((target.remote.as_str(), target.branch.as_str()), ("fork", "side"));
+    assert_eq!(
+        (target.remote.as_str(), target.branch.as_str()),
+        ("fork", "side")
+    );
     assert_eq!(target.tracking_oid, None);
     assert!(target.sets_upstream);
     let bad = PushTo {
         name: "a..b".into(),
         ..to.clone()
     };
-    let err = writer.push_target(None, Some(&bad), &never).await.unwrap_err();
+    let err = writer
+        .push_target(None, Some(&bad), &never)
+        .await
+        .unwrap_err();
     assert_eq!(err.message, r#""a..b" is not a valid branch name."#);
     drop(held);
     assert_eq!(oplog.list().len(), before, "{}", logged(&oplog));

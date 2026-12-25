@@ -690,8 +690,7 @@ impl RepoWriter {
             .await?
             else {
                 if forced.is_some() && plan.sets_upstream {
-                    write_upstream(turn, plan.source_branch(), &plan.remote, plan.branch())
-                        .await?;
+                    write_upstream(turn, plan.source_branch(), &plan.remote, plan.branch()).await?;
                 }
                 return Ok(());
             };
@@ -762,7 +761,11 @@ impl RepoWriter {
         let tracking_oid = plan
             .tracking
             .starts_with("refs/")
-            .then(|| gix.try_find_reference(plan.tracking.as_str()).ok().flatten())
+            .then(|| {
+                gix.try_find_reference(plan.tracking.as_str())
+                    .ok()
+                    .flatten()
+            })
             .flatten()
             .and_then(|mut r| r.peel_to_id().ok().map(|id| id.detach().to_string()));
         Ok(PushTarget {

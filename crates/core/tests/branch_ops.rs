@@ -189,7 +189,10 @@ async fn a_local_branch_named_like_a_remote_branch_is_not_taken_for_it() {
     // Not a remote branch: refused, even with a local branch of that name.
     repo.git(&["branch", "--no-track", "origin/y", "main"]);
     let err = writer.remote_branch_switch("origin/y").await.unwrap_err();
-    assert_eq!(err.message, r#"There is no remote branch named "origin/y"."#);
+    assert_eq!(
+        err.message,
+        r#"There is no remote branch named "origin/y"."#
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

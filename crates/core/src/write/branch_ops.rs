@@ -8,8 +8,8 @@
 //! refused, in words, before Git runs: switching to it, or deleting it.
 
 use crate::read::refs::upstream_settings;
-use crate::steps::refs::{LocalSetting, local_config};
 use crate::steps::StepKind;
+use crate::steps::refs::{LocalSetting, local_config};
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::write::history_ops::{commit_id, refused, revision_arg};
 use crate::write::remote_ops::{

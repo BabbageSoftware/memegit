@@ -394,9 +394,15 @@ async fn a_clone_dropped_while_git_runs_removes_what_it_made() {
     }
     remote.git(&["config", "--global", "--unset", "init.templateDir"]);
     let dest = parent.join("dropped-false");
-    clone_with(&remote, &remote.url(), &dest, Seen::default(), &CancelToken::new())
-        .await
-        .unwrap();
+    clone_with(
+        &remote,
+        &remote.url(),
+        &dest,
+        Seen::default(),
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test(flavor = "current_thread")]
