@@ -252,7 +252,7 @@ is refused the same way.
 
 ## What is never recorded
 
-Records keep setting values in three places, and only two of them ask whether a value may hold a
+Records keep setting values in five places, and only two of them ask whether a value may hold a
 password or a token. (A record of file content keeps the person's files as they were, whatever
 they hold.) The question is `write::remote_address::setting_holds_secret(key, value)`
 (`holds_secret_in` with the setting's `SettingKind`):
@@ -284,12 +284,17 @@ Where it is not asked:
   deletes, the record keeps every `branch.<name>.*` entry of the repository's file
   (`refs::kept_branch_config`). Only `remote` and `merge` are tested, by the shape rule alone; an
   upstream that fails it is left out. Every other entry (`pushRemote`, `description`, …) is kept
-  as it is, and the undo writes it back with `git config --add KEY VALUE` (`refs.rs`,
+  as it is (a value that is not text is written back with its invalid bytes replaced), and the
+  undo writes it back with `git config --add KEY VALUE` (`refs.rs`,
   `worktrees.rs`), with neither `--local` nor `--`, logged with its value, which the log's
   redaction then scrubs.
 - **An added remote's section.** For a remote add, the record keeps the new remote's section
   (`refs::section_config`), to compare with when undoing; the undo removes the remote and writes
   none of it back.
+- **The active remote.** For a remote add and a change of the active remote, the record keeps the
+  `memegit.activeRemote` values of the repository's file (`refs::active_remote_values`). It asks
+  no secret question, but keeps a value only when it passes `is_remote_name` and names a
+  configured remote; any other value is kept as absent.
 
 How a stored value is written back: a remote's setting is put back with `put_back` in
 `steps/remotes.rs`, after `--`, and the log, the plan and any error show the value as

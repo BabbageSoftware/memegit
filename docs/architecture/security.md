@@ -25,9 +25,11 @@ Four sources are untrusted, and each is handled the same way wherever it enters.
   rules below name the places that keep it.
 - **Values from Git's configuration.** Addresses, upstream settings, remote names and tool names
   can be written by hand or by another program. They are read in-process and checked. A name
-  reaches Git after `--` or `--end-of-options`, or as a value an undo writes back after `--`. The
-  one exception is the merge tool's name, which goes as `--tool=NAME` once it passed its strict
-  shape check (`merge_tool_ops.rs` module comment).
+  reaches Git after `--` or `--end-of-options`, or as a value an undo writes back after `--`. There
+  are two exceptions. The merge tool's name goes as `--tool=NAME` once it passed its strict shape
+  check (`merge_tool_ops.rs` module comment). The settings of a deleted branch are written back by
+  an undo as `git config --add KEY VALUE`, without `--` (see
+  [Stored setting values an undo puts back](#stored-setting-values-an-undo-puts-back)).
 - **What GitHub answers.** Names are validated, only listed fields are kept, addresses are built
   by the app, and no redirect is followed. See [github.md](github.md#how-answers-are-treated).
 - **Names and paths from a repository.** Branch names, paths, commit messages and Git's own output
@@ -243,8 +245,8 @@ Four sources are untrusted, and each is handled the same way wherever it enters.
   it ends (`user_part_of_text`, with no local-path test, since a word of running text is not one
   address), but only in a word holding `://`. There it drops every user part, a sign-in name too
   (`ssh://git@github.com/o/r.git` is logged as `ssh://github.com/o/r.git`), and the query and
-  fragment. A word without `://` is left as it is, so a password in an scp-like address
-  (`user:password@host:path`) reaches a log line unless it is a registered secret.
+  fragment. A word without `://` is left as it is, so a password in an scp-like address (a user
+  name, `:`, the password, then `@host:path`) reaches a log line unless it is a registered secret.
 - **Why:** the address is untrusted configuration. A token is often written as the user name over
   HTTP(S). Reading by the last `@`, without parsing the authority, means nothing from before it
   survives. The screen and a record agree because they use the same functions; the log reads
@@ -312,9 +314,26 @@ must pass it.
   with the value as `<value>`, the key only; a remote's settings are not kept at all when any may
   hold a secret; an upstream setting is kept only when it passes the same question and the shape
   rule.
-- **Where it does not hold:** the settings of a deleted branch other than `remote` and `merge`
-  are kept unchecked and written back with `git config --add KEY VALUE`, logged with the value
-  (scrubbed by the log). See [undo.md](undo.md#what-is-never-recorded).
+- **Where it does not hold:** the settings of a branch that a branch delete, or a worktree
+  removal that deletes its branch, removes. This is the present behaviour:
+  - Captured in the step's before-record from the repository's own common config file only
+    (`<common git dir>/config`, read and parsed by `refs::local_config`): every entry of every
+    `[branch "<name>"]` section, in file order. Included files, `config.worktree`, the global
+    and the system file are not read. Values are decoded lossily, so a value that is not text is
+    written back with its invalid bytes replaced.
+  - Checked by `refs::kept_branch_config`: only the vars `remote` and `merge`, by the shape rule
+    (`upstream_value_passes`: `remote` is `.` or a remote name, `merge` is `refs/heads/NAME`).
+    If either fails, both are left out. Every other entry (`pushRemote`, `description`, …) is
+    kept unchecked; no entry is asked `setting_holds_secret` or tested for being text.
+  - Kept in memory only, in the tab's timeline (`RefsRecord::branch_config`), and gone with the
+    tab.
+  - Written back, after the branch is made again, with one `git config --add KEY VALUE` per
+    entry (a valueless entry as `true`), with neither `--local` nor `--` (`refs.rs`
+    `undo_delete`, `worktrees.rs`).
+  - Logged, planned and reported as run, through the log's redaction: a credential in the user
+    part or the query of an address holding `://` is masked; a bare token, or a password in an
+    scp-like address (no `://`), is logged and shown in full. See
+    [undo.md](undo.md#what-is-never-recorded).
 - **Why:** the value is untrusted configuration and may be anything (`steps/remotes.rs`,
   `kept_settings`).
 - **Where:** `ActionRun::Git::logged_as` (`steps/engine.rs`); `remotes::kept_settings`;

@@ -61,16 +61,24 @@ again.` (`api::UNAUTHORIZED`). Git's own failure never drops it: only the API's 
 
 Starting the app reads no Keychain: `AppState::github` makes the account on first use, and the
 account reads the store once, on its first use (`GithubAccount::loaded`). That first use can come
-soon after launch without the person asking, from any of three places:
+soon after launch without the person asking, from these places:
 
-- the interface reading the status (`github_status`), for example when the pull request store
-  learns that an able account exists (`readAccountIfUnknown`);
 - a pull request refresh (`pr_refresh`) for a tab, asked when the tab is first shown, when its
   current branch is on a GitHub remote (`commands/pulls.rs`, `refresh` asks `signed_in`);
-- the sign-in decision of a fetch, push or clone (`net_plan`), but only once the run passed the
-  Git version, configuration and address conditions (below). The background fetch is one such
+- the pull request list (`pr_list`), asked when the `PULL REQUESTS` section is first shown
+  unfolded in a repository on GitHub (`startList` in `src/features/refs/RefsPanel.tsx`;
+  `pull_panel::list` asks `standing` and `signed_in`);
+- the sign-in decision of a fetch, push or clone (`net_plan`), once the run passed the Git
+  version check, its configuration was read, and every address is eligible; the
+  repository-settings and push-hooks conditions come after it. The background fetch is one such
   run: it starts once the window is first shown, at once when the active tab's last fetch is
   older than the interval (`src-tauri/src/auto_fetch.rs`).
+
+The interface's own status read (`github_status` through `readAccountIfUnknown`) also runs
+unasked, but only after a pull request answer said an able account exists, so the store was
+already read. Every other reader runs on something the person does: opening a dialog or
+Settings, pressing the profile button, connecting, disconnecting, making the key, choosing
+`Create pull request…`, or acting on a pull request.
 
 When sign-in is not set up in the build, nothing reads the store.
 
@@ -80,7 +88,9 @@ The token and the device code are `Secret`s (`github/mod.rs`). A `Secret` has no
 `Debug` prints `Secret([hidden])`, its text is reached only through `Secret::expose` (inside
 the crate), and its bytes are overwritten when it is dropped.
 
-Every place a copy of the token exists while the app runs, and how long it lives:
+Every place in the app's own code where a copy of the token exists while the app runs, and how
+long it lives (copies inside libraries, such as the HTTP client's header map, the TLS buffers or
+the Security framework's return buffer, are not covered):
 
 - **The Keychain**: one generic password item, service `com.memegit.app.github`, account
   `github.com` (`KeychainStore` in `platform/github.rs`). The value is one text: a mark
@@ -267,17 +277,19 @@ minutes and 30 seconds, so the hub always answers first. A cancelled or timed-ou
 the token refused; the run then fails as `PromptRefused`, and the same Git command raises no
 new prompt. When the command ends, its token is dropped, which withdraws any prompt still pending.
 
-A run with `Prompts::Refuse` (the background fetch) gets `GCM_INTERACTIVE=never` and no prompt
-token, so no question reaches the person. Unless the sign-in answers it, its askpass is the
-program that answers nothing. A background fetch the sign-in answers gets the helper and a
-sign-in token, and only the hub's one answer (below) is given.
+A run with `Prompts::Refuse` (the background fetch) gets `GCM_INTERACTIVE=never` and no prompt token
+of its own (none that can ask the person), so no question reaches the person. Unless the sign-in
+answers it, its askpass is the program that answers nothing. A background fetch the sign-in answers
+gets the helper and a sign-in token, and only the hub's one answer (below) is given.
 
 ## When the token answers Git
 
 A fetch, push or clone to GitHub over HTTPS can be answered by the sign-in instead of the
 person. `crates/core/src/write/net.rs` decides it in the run's turn (`net_plan`). A run is
 eligible only when all of these hold; otherwise its plan is plain and it starts exactly as
-before, with the person's own credential helpers and prompts:
+before, with the person's own credential helpers and prompts. `net_plan` asks them in this order:
+the Git version (4), one configuration read, the addresses (2), the token's availability (1),
+the repository's settings (3), then for a push the hooks (5).
 
 1. GitHub is connected and the Keychain gives a token (`PromptHub::sign_in_available`; the
    token is dropped at once).

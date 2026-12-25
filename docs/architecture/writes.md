@@ -233,7 +233,8 @@ the person presses it.
 
 ## The families of write
 
-Every public write method takes the repository's write turn. Each is a step, through
+Every public write method of `RepoWriter` takes the repository's write turn. Each is a step,
+through
 `RepoWriter::step` (in `steps/wrap.rs`), which takes the turn, records what the kind can
 change, runs the method, records again and files the step (see [undo.md](undo.md)). The
 exceptions are listed in `steps/spec.rs`: `NOT_A_STEP` (`push_target`, `file_write`,
