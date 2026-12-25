@@ -5,7 +5,7 @@
  */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { StrictMode, useEffect } from "react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 
 vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
 // The matcher as it is, counted.
@@ -47,6 +47,7 @@ import { chooseFastForward, resetFastForwardForTests } from "../settings/fastFor
 import { fuzzyMatch, rankItems } from "./match";
 import { installPaletteShortcut, isPaletteShortcut } from "./shortcut";
 import { closePalette, openPalette } from "./store";
+import { loadDialogs } from "../layout/lazyDialog";
 
 const FETCH = "git -c protocol.ext.allow=never -c protocol.fd.allow=never fetch --all --prune --progress";
 const oid = (c: string) => c.repeat(40);
@@ -164,6 +165,10 @@ function moveTo(row: HTMLElement) {
 }
 
 let release: (() => void) | null = null;
+
+// The palette and the conflict editor are each their own chunk (`lazyDialog`), loaded in the
+// app after the first frame: in before any test, so a first open shows them at once.
+beforeAll(() => loadDialogs());
 
 beforeEach(() => {
   resetBindings();
