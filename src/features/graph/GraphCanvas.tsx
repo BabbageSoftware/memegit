@@ -28,6 +28,12 @@
  * and a notice says so when its row is found. After a scope change the view goes to the
  * selected commit, or to the top when the selection is dropped or there is none.
  *
+ * A press, a click, the card and the arrow keys act on the rows the last frame drew, never
+ * on rows the screen does not show: while a replaced graph's rows are still drawn (the new
+ * graph's rows there have not arrived), on those. A row of it chosen is found in the graph
+ * in place, and the view goes to it once found, as after a scope change. Up or Down to a row
+ * of the graph in place whose page is not in memory asks for that row and selects it.
+ *
  * The view follows its repository's ghost itself (no React render): a changed ghost
  * schedules a frame, which draws its marks on the rows in view.
  *
@@ -650,8 +656,9 @@ class GraphView {
   /** The sentence of a Mine graph with no rows last said through the live region. */
   private said: string | null = null;
   /**
-   * The scope just changed with a commit selected: the view goes to it once its row is
-   * found, or to the top when the selection is dropped.
+   * The scope just changed with a commit selected, or a row of the graph before, still
+   * drawn, was chosen: the view goes to it once its row is found, or to the top when the
+   * selection is dropped.
    */
   private scopeMoved = false;
   /**
@@ -659,6 +666,15 @@ class GraphView {
    * arrived: until then the old rows stay drawn where they are, never a blank view.
    */
   private jumpTop: number | null = null;
+  /**
+   * What the last frame drew: its rows (all of one graph, held as they were drawn), how many,
+   * and whether they are the graph before's, kept on screen until the graph in place has
+   * its rows there. A press, a click, the card and a key resolve against these, never
+   * against a graph the screen does not show. Three fields, so a frame allocates nothing.
+   */
+  private drawnRow: ((index: number) => GraphRow | undefined) | null = null;
+  private drawnCount = 0;
+  private drawnStale = false;
   private frame = 0;
   private disposed = false;
   private theme: Theme;
@@ -1147,16 +1163,34 @@ class GraphView {
     return { oid: row.oid, summary: row.summary, isMerge: row.is_merge };
   }
 
-  /** Selects row `index` alone because the person chose it. */
-  private choose(index: number, row: GraphRow) {
+  /**
+   * Selects row `index` alone because the person chose it. `stale`: the row is the graph
+   * before's, still drawn; its number means nothing in the graph in place, so the commit is
+   * found there, and the view goes to it once found, as after a scope change.
+   */
+  private choose(index: number, row: GraphRow, stale = false) {
     this.dropRun();
     this.revealOid = null;
-    this.scopeMoved = false;
     this.jumpTop = null;
     this.selectedOid = row.oid;
-    this.found(index, row);
+    if (stale) {
+      this.scopeMoved = true;
+      this.selectedIndex = -1;
+      this.selectedRow = row;
+      this.hooks.current.onLive(this.spoken(row));
+      this.schedule();
+      this.locate();
+    } else {
+      this.scopeMoved = false;
+      this.found(index, row);
+    }
     this.scrollIntoView(index);
     this.hooks.current.onSelect(row.oid);
+  }
+
+  /** The row the last frame drew at `index`; undefined for none (not loaded, or past the rows drawn). */
+  private drawnAt(index: number): GraphRow | undefined {
+    return index >= 0 && index < this.drawnCount ? this.drawnRow?.(index) : undefined;
   }
 
   /**
@@ -1172,7 +1206,7 @@ class GraphView {
     else if (this.seriesOnCard) return;
     const top = this.scroller.getBoundingClientRect().top;
     const index = Math.floor((clientY - top + this.scroller.scrollTop) / ROW_HEIGHT);
-    const row = index < this.known ? this.cache.get(index) : undefined;
+    const row = this.drawnAt(index);
     this.scroller.focus();
     if (!row) return;
     if (shift && this.selectedOid !== null) {
@@ -1180,7 +1214,7 @@ class GraphView {
       else this.ask({ Row: row.oid }, "extend");
       return;
     }
-    this.choose(index, row);
+    this.choose(index, row, this.drawnStale);
   }
 
   /**
@@ -1227,12 +1261,12 @@ class GraphView {
   private sweep(e: globalThis.PointerEvent, index: number, oid: string) {
     watchSweep(e, this.scroller, {
       start: () => {
-        const row = this.cache.get(index);
-        // The graph was replaced under the press: its row is another commit now.
+        const row = this.drawnAt(index);
+        // The graph drawn was replaced under the press: its row is another commit now.
         if (this.disposed || row?.oid !== oid) return;
         // A card pressed goes, as it goes when a drag starts.
         this.hideCard();
-        this.choose(index, row);
+        this.choose(index, row, this.drawnStale);
         this.sweepOid = oid;
         this.sweepY = e.clientY;
       },
@@ -1256,7 +1290,7 @@ class GraphView {
     const top = s.getBoundingClientRect().top;
     const y = Math.min(Math.max(this.sweepY, top), top + s.clientHeight - 1);
     const index = Math.floor((y - top + s.scrollTop) / ROW_HEIGHT);
-    const row = index >= 0 && index < this.known ? this.cache.get(index) : undefined;
+    const row = this.drawnAt(index);
     if (!row || row.oid === this.sweepOid) return;
     this.sweepOid = row.oid;
     this.ask({ Row: row.oid }, "extend");
@@ -1545,8 +1579,8 @@ class GraphView {
     this.hoverSpans.length = 0;
     this.hoverOnMarks = false;
     this.hideCard();
-    if (!column || index < 0 || index >= this.known) return;
-    const row = this.cache.get(index);
+    if (!column) return;
+    const row = this.drawnAt(index);
     if (!row || row.refs.length === 0) return;
     if (!hiddenLabels(row, this.refsWidth, this.current, this.text, this.marks)) {
       // Nothing hidden: the card only for a pill with marks, under the pointer.
@@ -1585,7 +1619,7 @@ class GraphView {
   }
 
   private showCard(index: number) {
-    const row = this.cache.get(index);
+    const row = this.drawnAt(index);
     // Never under a held button or a drag: the press's release must land where it began.
     // Nor under the cover (inert since the timer started) or beside an open menu, which has
     // no backdrop: asked here, once per card, never per move.
@@ -1641,7 +1675,7 @@ class GraphView {
 
   /** What the card of `target` shows and where; null when its row is no longer there. */
   card(target: HoverTarget) {
-    const row = this.cache.get(target.index);
+    const row = this.drawnAt(target.index);
     if (!row || row.oid !== target.oid) return null;
     const labels = fullLabels(row, this.current, this.marks);
     const marks = this.marks;
@@ -1679,7 +1713,7 @@ class GraphView {
 
   /** A press on the card: as a press on that label's pill in the row (`label`), or on the row (null). */
   pressCard(e: globalThis.PointerEvent, target: HoverTarget, label: { label: RefLabel; ticked: boolean } | null) {
-    const row = this.cache.get(target.index);
+    const row = this.drawnAt(target.index);
     if (!row || row.oid !== target.oid || !plainPress(e)) return;
     this.pressOn(e, target.index, row, label?.label ?? null);
   }
@@ -1687,13 +1721,13 @@ class GraphView {
   /** A click on the card chooses its row, as a click on the row does. */
   chooseCard(target: HoverTarget) {
     this.seriesOnCard = true;
-    const row = this.cache.get(target.index);
-    if (row && row.oid === target.oid) this.choose(target.index, row);
+    const row = this.drawnAt(target.index);
+    if (row && row.oid === target.oid) this.choose(target.index, row, this.drawnStale);
   }
 
   /** A double-click on a card's pill: as on that pill in the row; the card hides when a branch to switch to is handed over. */
   switchCard(target: HoverTarget, label: RefLabel) {
-    const row = this.cache.get(target.index);
+    const row = this.drawnAt(target.index);
     if (row && row.oid === target.oid && this.switchTo(row, label)) this.hideCard();
   }
 
@@ -1740,7 +1774,7 @@ class GraphView {
 
   /** A secondary click on the card: `label`'s menu (a pill), or the row's (null), at the pointer. */
   menuCard(target: HoverTarget, label: RefLabel | null, clientX: number, clientY: number) {
-    const row = this.cache.get(target.index);
+    const row = this.drawnAt(target.index);
     if (!row || row.oid !== target.oid) return this.hideCard();
     this.openMenu(target.index, row, label, clientX, clientY);
   }
@@ -1758,7 +1792,7 @@ class GraphView {
     const width = s.clientWidth;
     if (x >= width - SCROLLBAR) return null;
     const index = Math.floor((clientY - box.top + s.scrollTop) / ROW_HEIGHT);
-    const row = index >= 0 && index < this.known ? this.cache.get(index) : undefined;
+    const row = this.drawnAt(index);
     if (!row) return null;
     // Laid out as drawn: with the ghost's pill when this row carries it.
     const ghost = this.ghost?.label?.oid === row.oid ? this.ghost.label.text : null;
@@ -1829,7 +1863,7 @@ class GraphView {
       }
       if (!onMenu) return false;
       this.hideCard();
-      if (run) this.choose(index, row);
+      if (run) this.choose(index, row, this.drawnStale);
       onMenu({ oid: row.oid, summary: row.summary, isMerge: row.is_merge }, clientX, clientY);
       return true;
     }
@@ -1885,22 +1919,33 @@ class GraphView {
           this.extendByKey(step);
           return true;
         }
+        // While the graph before is drawn, the keys move over its rows, as the screen shows them.
+        const stale = this.drawnStale;
+        const at = stale ? this.drawnIndexOf(this.selectedOid) : this.selectedIndex;
         // Up from the top row, or with nothing selected: to the row above the graph.
         const leave = this.hooks.current.onLeaveTop;
-        if (step < 0 && leave && (this.selectedOid === null || this.selectedIndex === 0)) {
+        if (step < 0 && leave && (this.selectedOid === null || at === 0)) {
           leave();
           return true;
         }
-        const [first] = visibleRange(s.scrollTop, s.clientHeight, this.known);
-        const index = this.selectedIndex >= 0 ? this.selectedIndex + step : first;
-        if (this.truncated && this.selectedIndex >= 0 && index === this.known) {
+        const [first] = visibleRange(s.scrollTop, s.clientHeight, stale ? this.drawnCount : this.known);
+        const index = at >= 0 ? at + step : first;
+        if (stale) {
+          const row = this.drawnAt(index);
+          if (row) this.choose(index, row, true);
+          return true;
+        }
+        if (this.truncated && at >= 0 && index === this.known) {
           // Past the last row of a cut graph: its end line, read out and scrolled to.
           this.scrollIntoView(index);
           this.hooks.current.onLive(endLine(this.scope ?? "All", this.limit));
           return true;
         }
-        const row = index >= 0 && index < this.known ? this.cache.get(index) : undefined;
+        if (index < 0 || index >= this.known) return true;
+        const row = this.cache.get(index);
         if (row) this.choose(index, row);
+        // Its page is not in memory (the view was scrolled away from the selection): the row is asked for.
+        else this.chooseFetched(index);
         return true;
       }
       case "PageDown":
@@ -1922,6 +1967,34 @@ class GraphView {
       default:
         return false;
     }
+  }
+
+  /**
+   * The row of commit `oid` among the rows the last frame drew in view; -1 when it is not
+   * there. Asked on a key, never per frame: a viewport's rows at most.
+   */
+  private drawnIndexOf(oid: string | null): number {
+    if (oid === null) return -1;
+    const s = this.scroller;
+    const [first, last] = visibleRange(s.scrollTop, s.clientHeight, this.drawnCount);
+    for (let i = first; i < last; i++) if (this.drawnAt(i)?.oid === oid) return i;
+    return -1;
+  }
+
+  /**
+   * Row `index` of the graph in place, whose page is not in memory, is asked for and chosen
+   * when it comes: unless the graph was replaced or another commit was selected meanwhile.
+   */
+  private chooseFetched(index: number) {
+    const generation = this.generation;
+    const from = this.selectedOid;
+    commands.graphRows(this.id, index, index + 1).then(
+      (page) => {
+        const r = page.rows[0];
+        if (!this.disposed && r && page.generation === generation && this.generation === generation && this.selectedOid === from) this.choose(index, r);
+      },
+      (e) => this.report(e),
+    );
   }
 
   private scrollIntoView(index: number) {
@@ -2011,6 +2084,10 @@ class GraphView {
     // when it ends above it: the old rows stay drawn there.
     const currentLast = () => (this.complete && !waiting ? Math.min(last, this.known) : last);
     let view = this.cache.view(first, last, currentLast());
+    // A kept selection waiting for its row, with no rows of the graph before to keep here (the
+    // view was scrolled meanwhile): the rows in view are asked for, so the view is not blank
+    // for as long as the walk takes. Not while a jump waits: its rows are the ones asked for.
+    if (waiting && this.jumpTop === null && !view.stale && !view.covered) this.cache.ensure(Math.max(0, first - 1), last);
     // The old height is kept until the new graph covers the view or is complete; then
     // the view may end above the position, and lands on the new graph's last rows.
     if (this.held && !waiting && (view.covered || this.complete)) {
@@ -2021,13 +2098,17 @@ class GraphView {
       this.cache.ensure(Math.max(0, first - 1), last);
       view = this.cache.view(first, last, currentLast());
     }
+    const rowCount = view.stale ? this.shownRows : this.known;
+    this.drawnRow = view.row;
+    this.drawnCount = rowCount;
+    this.drawnStale = view.stale;
     const result = drawGraph({
       ctx,
       width,
       height,
       dpr,
       scrollTop,
-      rowCount: view.stale ? this.shownRows : this.known,
+      rowCount,
       row: view.row,
       selectedOid: this.selectedOid,
       run: this.runSet,
