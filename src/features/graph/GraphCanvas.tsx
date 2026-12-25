@@ -102,7 +102,7 @@ import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useRef, useS
 import { commands, type GraphLength, type GraphRow, type GraphRun, type GraphScope, type HeadState, type RefLabel, type Refs_Serialize, type RepoId, type RunTo } from "../../ipc/bindings";
 import { onGraphProgress } from "../../ipc/events";
 import { markFirstGraphRows, scrollIfMeasuring } from "../../measure/measure";
-import { addDropSurface, currentDrag, subscribeDrag, useDrag, watchPress, type DragSource, type DropAt } from "../drag/drag";
+import { addDropSurface, currentDrag, inertNow, subscribeDrag, useDrag, watchPress, type DragSource, type DropAt } from "../drag/drag";
 import { currentGhost, subscribeGhost, type Ghost } from "../ghost/ghostStore";
 import { ghostMarks, type GhostMarks } from "../ghost/ghostText";
 import { HostIcon } from "../icons/HostIcon";
@@ -1922,7 +1922,7 @@ class GraphView {
    */
   private dropAt(clientX: number, clientY: number): DropAt | null {
     const s = this.scroller;
-    if (s.closest("[inert]") !== null) return null;
+    if (inertNow(s)) return null;
     const box = s.getBoundingClientRect();
     if (clientX < box.left || clientX >= box.left + this.refsWidth || clientY < box.top || clientY >= box.top + s.clientHeight) return null;
     const label = this.pointAt(clientX, clientY, box)?.label;

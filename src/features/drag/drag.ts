@@ -94,6 +94,26 @@ export type DropTarget = {
  */
 export type DropSurface = { hit: (x: number, y: number) => DropAt | null };
 
+/**
+ * During a drag, whether each element asked of is inside an inert part of the window, as
+ * first asked: so a move costs no `closest("[inert]")`. Forgotten when anything in the
+ * window turns inert or live again (watched only while a drag is under way), and before the
+ * drop's own last ask. Null when no drag is under way: asked afresh each time.
+ */
+let inertSeen: Map<Element, boolean> | null = null;
+let inertWatch: MutationObserver | null = null;
+
+/** Whether `el` is inside an inert part of the window (under an open diff or a dialog): what every surface checks. */
+export function inertNow(el: Element): boolean {
+  if (inertSeen === null) return el.closest("[inert]") !== null;
+  let inert = inertSeen.get(el);
+  if (inert === undefined) {
+    inert = el.closest("[inert]") !== null;
+    inertSeen.set(el, inert);
+  }
+  return inert;
+}
+
 const targets = new Map<RepoId, DropTarget>();
 const surfaces = new Map<RepoId, DropSurface[]>();
 
@@ -137,7 +157,7 @@ export function addDropSurface(repoId: RepoId, surface: DropSurface): () => void
 export function dropAt(repoId: RepoId, x: number, y: number): DropAt | null {
   const row = targets.get(repoId)?.row();
   const box = row?.getBoundingClientRect();
-  if (box !== undefined && x >= box.left && x < box.right && y >= box.top && y < box.bottom && row!.closest("[inert]") === null) return WORKING;
+  if (box !== undefined && x >= box.left && x < box.right && y >= box.top && y < box.bottom && !inertNow(row!)) return WORKING;
   for (const surface of surfaces.get(repoId) ?? []) {
     const at = surface.hit(x, y);
     if (at !== null) return at;
@@ -372,6 +392,16 @@ function start(p: Press) {
   p.started = { userSelect: body.userSelect, webkitUserSelect: body.getPropertyValue("-webkit-user-select") };
   body.userSelect = "none";
   body.setProperty("-webkit-user-select", "none");
+  inertSeen = new Map();
+  if (typeof MutationObserver !== "undefined") {
+    // Something turned inert or live (a dialog opened, a diff closed): asked again, and the
+    // target under the still pointer with it.
+    inertWatch = new MutationObserver(() => {
+      inertSeen?.clear();
+      redoDropTarget(p.repoId);
+    });
+    inertWatch.observe(document.body, { attributes: true, attributeFilter: ["inert"], subtree: true });
+  }
   const target = targets.get(p.repoId);
   setDrag({
     repoId: p.repoId,
@@ -405,6 +435,10 @@ function end(how: "up" | "cancel" | "held", x = 0, y = 0) {
   } catch {
     // Released already.
   }
+  inertWatch?.disconnect();
+  inertWatch = null;
+  // The drop's own ask sees the window as it is now.
+  inertSeen = null;
   const body = document.body.style;
   body.userSelect = p.started.userSelect;
   body.setProperty("-webkit-user-select", p.started.webkitUserSelect);

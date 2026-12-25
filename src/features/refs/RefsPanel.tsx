@@ -80,7 +80,7 @@ import {
   type Ref,
 } from "react";
 import { commands, type RepoId, type Refs_Serialize } from "../../ipc/bindings";
-import { addDropSurface, redoDropTarget, useDrag, watchPress, type DropAt } from "../drag/drag";
+import { addDropSurface, inertNow, redoDropTarget, useDrag, watchPress, type DropAt } from "../drag/drag";
 import { BAR_FIELD, BAR_FIELD_CLASS, FIRST_BAR } from "../layout/bars";
 import { HostIcon } from "../icons/HostIcon";
 import { ChevronDownIcon, ChevronRightIcon, HomeIcon, LocalIcon, PlusIcon, PullRequestIcon, RemoteIcon, StashesIcon, TagIcon, WorktreeIcon } from "../icons/icons";
@@ -431,7 +431,7 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
         hit: (x: number, y: number): DropAt | null => {
           const nav = scroller.current;
           const { kept, sections, placed } = drawn.current;
-          if (!nav || !kept || !sections || nav.closest("[inert]") !== null) return null;
+          if (!nav || !kept || !sections || inertNow(nav)) return null;
           const box = nav.getBoundingClientRect();
           if (x < box.left || x >= box.right || y < box.top || y >= box.bottom) return null;
           const row = Math.floor((y - box.top + nav.scrollTop) / LINE_HEIGHT);
