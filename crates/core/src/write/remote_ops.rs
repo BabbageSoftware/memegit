@@ -145,6 +145,12 @@ async fn clone_claiming(
     // Refused here, this call removes nothing, not even a folder it just created: another
     // clone that found that folder empty holds it now.
     claim.claim_identity()?;
+    // Dropped before the claim: a clone dropped while it runs (the app shutting down)
+    // leaves no partial folder that would refuse a later clone into it.
+    let mut cleanup = Cleanup {
+        dest: dest.clone(),
+        made: Some(made),
+    };
 
     let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
     args.extend(["clone", "--progress", "--", url.as_str(), dest_arg]);
@@ -178,6 +184,7 @@ async fn clone_claiming(
     let mut err = match result {
         // A finished clone is kept even if it cannot be opened: the error says why.
         Ok(_) => {
+            cleanup.made = None;
             if check_out {
                 crate::write::net::check_out_cloned(runner, &dest, checkout_context, cancel)
                     .await?;
@@ -187,6 +194,7 @@ async fn clone_claiming(
         Err(err) => err,
     };
     let target = dest.clone();
+    cleanup.made = None;
     let removed = tokio::task::spawn_blocking(move || remove_created(&target, made))
         .await
         .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
@@ -203,6 +211,21 @@ async fn clone_claiming(
     // The folder is free again only once the cleanup is done.
     drop(claim);
     Err(err)
+}
+
+/// Removes what a clone made in `dest` ([`remove_created`]) when dropped while armed
+/// (`made` set): for a clone whose future is dropped before it ends.
+struct Cleanup {
+    dest: PathBuf,
+    made: Option<Made>,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if let Some(made) = self.made.take() {
+            let _ = remove_created(&self.dest, made);
+        }
+    }
 }
 
 /// A destination held in [`CLONING`], released when dropped.
