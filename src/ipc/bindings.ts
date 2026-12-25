@@ -3331,7 +3331,8 @@ export type Refs_Deserialize = {
 	stashes: StashInfo[],
 	/**
 	 *  The names of the configured remotes, sorted, whether or not any of their branches
-	 *  has been fetched (a remote added a moment ago has none).
+	 *  has been fetched (a remote added a moment ago has none). A hand-written `[remote
+	 *  "."]` is left out: Git reads `.` as this repository, so nothing can be done with it.
 	 */
 	remote_names: string[],
 	/**
@@ -3372,7 +3373,8 @@ export type Refs_Serialize = {
 	stashes: StashInfo[],
 	/**
 	 *  The names of the configured remotes, sorted, whether or not any of their branches
-	 *  has been fetched (a remote added a moment ago has none).
+	 *  has been fetched (a remote added a moment ago has none). A hand-written `[remote
+	 *  "."]` is left out: Git reads `.` as this repository, so nothing can be done with it.
 	 */
 	remote_names: string[],
 	/**
