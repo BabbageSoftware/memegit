@@ -37,6 +37,8 @@ pub(crate) struct StepScope {
     claimed: AtomicBool,
     /// Set when an undo starts its actions.
     acting: AtomicBool,
+    /// Set when an undo stopped before it changed anything.
+    unchanged: AtomicBool,
     main: Mutex<Option<MainEntry>>,
 }
 
@@ -47,6 +49,7 @@ impl StepScope {
             rule,
             claimed: AtomicBool::new(false),
             acting: AtomicBool::new(false),
+            unchanged: AtomicBool::new(false),
             main: Mutex::new(None),
         }
     }
@@ -62,6 +65,17 @@ impl StepScope {
     /// action records is the main command.
     pub(crate) fn start_actions(&self) {
         self.acting.store(true, Ordering::SeqCst);
+    }
+
+    /// The undo stopped before it changed anything: refused by its checks, or its first
+    /// action failed before its first change.
+    pub(crate) fn mark_unchanged(&self) {
+        self.unchanged.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether [`StepScope::mark_unchanged`] was called.
+    pub(crate) fn unchanged(&self) -> bool {
+        self.unchanged.load(Ordering::SeqCst)
     }
 
     /// The main command, once there is one.

@@ -210,6 +210,12 @@ export const commands = {
 	 * branch its place on the priority list back under its old name.
 	 */
 	undoRun: (id: RepoId, step: number, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<UndoDone_Serialize>("undo_run", { id, step, opId }, options),
+	/**
+	 * Drops step `step`, a partly undone step whose finish cannot be checked, from what undo
+	 * can do: it can then no longer be undone. `gives_up` and `gives_up_staging` are what
+	 * the confirmation named; the core refuses when the drop would give up more.
+	 */
+	undoDrop: (id: RepoId, step: number, givesUp: string[], givesUpStaging: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("undo_drop", { id, step, givesUp, givesUpStaging }, options),
 	/** Whether the write a confirmation asks about (a discard, a hard reset) will be undoable. */
 	undoCover: (id: RepoId, request: CoverRequest, options?: InvokeOptions) => __TAURI_INVOKE<Cover_Serialize>("undo_cover", { id, request }, options),
 	/**
@@ -971,7 +977,17 @@ export type CannotUndo =
  */
 "UpstreamNotKept" | 
 /**  A merge on GitHub: it was done there, not in this repository. */
-"OnGithub";
+"OnGithub" | 
+/**
+ *  Its undo stopped half-way, the checks to finish it could not be captured, and the
+ *  person dropped it.
+ */
+"Dropped" | 
+/**
+ *  A pull request's head fetched into its own branch (`pr/N`): the branch is deleted
+ *  by hand, not undone.
+ */
+"FetchedPullRequest";
 
 /**  How a file changed. */
 export type ChangeKind = "Added" | "Modified" | "Deleted" | "Renamed" | 
@@ -3990,6 +4006,21 @@ export type UndoPlan_Deserialize = {
 	/**  The Git commands, filled in, and the in-process actions in words. */
 	commands: string[],
 	refusal?: string | null,
+	/**
+	 *  The refusal is of a partly undone step whose checks cannot be captured: the person
+	 *  may drop it (`undo_drop`).
+	 */
+	droppable: boolean,
+	/**
+	 *  For a droppable step: the paths whose saved content it has not put back yet, which
+	 *  a drop gives up.
+	 */
+	gives_up: string[],
+	/**
+	 *  For a droppable step: it still holds a saved staging area it has not put back,
+	 *  which a drop gives up.
+	 */
+	gives_up_staging: boolean,
 };
 
 /**  What undoing the step Cmd+Z means would do, or why it cannot be done. */
@@ -4001,6 +4032,21 @@ export type UndoPlan_Serialize = {
 	/**  The Git commands, filled in, and the in-process actions in words. */
 	commands: string[],
 	refusal: string | null,
+	/**
+	 *  The refusal is of a partly undone step whose checks cannot be captured: the person
+	 *  may drop it (`undo_drop`).
+	 */
+	droppable: boolean,
+	/**
+	 *  For a droppable step: the paths whose saved content it has not put back yet, which
+	 *  a drop gives up.
+	 */
+	gives_up: string[],
+	/**
+	 *  For a droppable step: it still holds a saved staging area it has not put back,
+	 *  which a drop gives up.
+	 */
+	gives_up_staging: boolean,
 };
 
 /**  Where a step stands. */

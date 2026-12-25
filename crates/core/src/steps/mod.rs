@@ -163,6 +163,12 @@ pub enum CannotUndo {
     UpstreamNotKept,
     /// A merge on GitHub: it was done there, not in this repository.
     OnGithub,
+    /// Its undo stopped half-way, the checks to finish it could not be captured, and the
+    /// person dropped it.
+    Dropped,
+    /// A pull request's head fetched into its own branch (`pr/N`): the branch is deleted
+    /// by hand, not undone.
+    FetchedPullRequest,
 }
 
 /// Where a step stands.
@@ -263,6 +269,15 @@ pub struct UndoPlan {
     /// The Git commands, filled in, and the in-process actions in words.
     pub commands: Vec<String>,
     pub refusal: Option<String>,
+    /// The refusal is of a partly undone step whose checks cannot be captured: the person
+    /// may drop it (`undo_drop`).
+    pub droppable: bool,
+    /// For a droppable step: the paths whose saved content it has not put back yet, which
+    /// a drop gives up.
+    pub gives_up: Vec<String>,
+    /// For a droppable step: it still holds a saved staging area it has not put back,
+    /// which a drop gives up.
+    pub gives_up_staging: bool,
 }
 
 /// An undo that was done.
@@ -461,6 +476,12 @@ impl Timeline {
             }
         }
         infos
+    }
+
+    /// Uses up number `number` without filing a step: an undo that changed nothing. Its
+    /// log entries then belong to no kept step, as a dropped step's do.
+    pub(crate) fn skip(&mut self, number: u32) {
+        self.last = number;
     }
 
     /// Adds `step`, the newest.

@@ -16,7 +16,7 @@ bench = false
 test-support = []
 
 [dependencies]
-gix = { workspace = true, features = ["blob-diff", "status"] }
+gix = { workspace = true, features = ["blob-diff", "status", "revision"] }
 serde.workspace = true
 specta.workspace = true
 thiserror.workspace = true

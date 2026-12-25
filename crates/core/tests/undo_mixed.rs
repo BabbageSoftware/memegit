@@ -139,6 +139,11 @@ async fn undo_of_reset_hard_puts_back_branch_staging_area_and_uncommitted_change
             line(&format!("Moves main back to {}.", short(&tip)), &[]),
             line(STAGING, &[]),
             line("Puts back the content of 2 files:", &["a.txt", "s.txt"]),
+            // B176: the removal is said.
+            line(
+                "Deletes again the 2 files the reset brought back:",
+                &["dir/deep.txt", "gone.txt"]
+            ),
         ]
     );
     assert_eq!(
@@ -390,6 +395,27 @@ async fn undo_of_apply_from_a_clean_tree_puts_the_files_back_and_keeps_the_entry
         "the folder it made is gone"
     );
     assert_undone(&writer, step.number);
+}
+
+/// B176: a pop of an entry below the top comes back at the top, and the dialog says so.
+#[tokio::test]
+async fn undo_of_a_pop_below_the_top_says_where_the_entry_comes_back() {
+    let repo = stashed();
+    repo.write("b.txt", b"stashed on top\n");
+    repo.git(&["add", "b.txt"]);
+    repo.git(&["stash", "push", "-q"]);
+    let oid = repo.git(&["rev-parse", "stash@{1}"]);
+    let message = repo.git(&["log", "-g", "-1", "--skip=1", "--format=%gs", "refs/stash"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.stash_pop(1, &oid).await.unwrap(), OpOutcome::Done);
+    let plan = plan(&writer).await;
+    assert_eq!(
+        plan.lines.last().unwrap(),
+        &line(
+            &format!("Brings back the stash “{message}”, as stash@{{0}}."),
+            &[]
+        )
+    );
 }
 
 #[tokio::test]
@@ -723,6 +749,42 @@ async fn a_hard_reset_is_refused_when_a_folder_with_files_stands_where_a_tracked
             );
         }
     }
+}
+
+/// B39: the confirmation is not told it can undo a hard reset the core will refuse, and
+/// the refused step keeps no index copies.
+#[tokio::test]
+async fn a_hard_reset_refused_for_a_folder_is_not_promised_and_keeps_no_copies() {
+    use memegit_core::steps::{Cover, CoverRequest};
+    let repo = TestRepo::new();
+    repo.write("base.txt", b"base\n");
+    repo.write("d", b"a tracked file\n");
+    let target = repo.commit("target");
+    repo.write("d", b"a tracked file, at the tip\n");
+    repo.commit("tip");
+    std::fs::remove_file(repo.path().join("d")).unwrap();
+    repo.write("d/x.txt", b"the person's\n");
+    let (writer, _) = repo.writer();
+    let request = CoverRequest::ResetHard {
+        oid: target.clone(),
+    };
+    assert_eq!(
+        writer.undo_cover(request).await.unwrap(),
+        Cover {
+            undoable: false,
+            reason: None,
+        }
+    );
+    let err = writer.reset(&target, ResetMode::Hard).await.unwrap_err();
+    assert_eq!(err.message, FOLDER_REFUSAL);
+    assert_eq!(
+        newest(&writer).undo,
+        UndoState::Cannot(CannotUndo::NothingToUndo)
+    );
+    let copies = std::fs::read_dir(writer.undo_folder())
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(copies, 0);
 }
 
 #[tokio::test]

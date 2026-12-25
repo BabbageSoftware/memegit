@@ -40,6 +40,10 @@ export function cannotText(reason: CannotUndo): string {
         return "the earlier upstream was not one memegit can put back";
       case "OnGithub":
         return "it was done on GitHub";
+      case "Dropped":
+        return "its undo stopped half-way and the step was dropped";
+      case "FetchedPullRequest":
+        return "it fetched the pull request into a branch of its own; delete that branch if you no longer want it";
     }
   }
   const { PartOfFinished, Aborted, EndedBy, MadeDuringOperation, NotStartedHere, TooManyFiles, TooLarge } = reason;

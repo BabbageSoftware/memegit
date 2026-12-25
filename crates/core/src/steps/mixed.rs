@@ -47,12 +47,16 @@ fn undo_reset_mixed(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> 
 /// file `reset --keep` checks out again, a file where the person's folder was), then the
 /// saved content, then removal of what the reset brought back where nothing was.
 fn undo_reset_hard(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
-    let mut actions = vec![refs::reset_keep_back(ctx)?, files::put_index_back(ctx)?];
+    let mut actions = vec![
+        refs::reset_keep_back(ctx)?,
+        files::put_index_back_after_git(ctx)?,
+    ];
     actions.extend(files::remove_left_by_git(ctx)?);
     actions.extend(files::write_content_back(ctx)?);
     actions.extend(files::remove_created(ctx)?);
     let mut lines = vec![refs::moved_line(ctx), files::staging_line()];
     lines.extend(files::content_line(ctx));
+    lines.extend(files::created_line(ctx, "reset"));
     Ok(Planned {
         lines,
         actions,
@@ -101,8 +105,13 @@ fn undo_apply(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
             &message,
             ctx.after.refs.value(STASH),
         ));
+        // `git stash store` puts the entry back at the top of the list.
+        let text = match ctx.spec.args {
+            StepArgs::Stash { index: 0, .. } => format!("Brings back the stash “{message}”."),
+            _ => format!("Brings back the stash “{message}”, as stash@{{0}}."),
+        };
         lines.push(UndoLine {
-            text: format!("Brings back the stash “{message}”."),
+            text,
             paths: Vec::new(),
         });
         notes.push(format!("stash: {commit} {message}"));
@@ -229,6 +238,7 @@ fn to_restore(ctx: &PlanCtx<'_>) -> std::result::Result<Vec<String>, Refusal> {
 /// the step left it.
 fn restore(ctx: &PlanCtx<'_>, paths: &[String]) -> Action {
     let (check, guard) = files::paths_as_left(ctx, paths);
+    let late = files::paths_late(ctx, paths);
     let mut stdin = Vec::new();
     for path in paths {
         stdin.extend_from_slice(path.as_bytes());
@@ -252,5 +262,6 @@ fn restore(ctx: &PlanCtx<'_>, paths: &[String]) -> Action {
         },
         check,
         guard,
+        late: Some(late),
     }
 }

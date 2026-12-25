@@ -8,7 +8,11 @@
  * Focus starts on Undo, so Cmd+Z then Enter undoes. Enter anywhere in the dialog is taken
  * by the dialog (the focused button's own activation is prevented), so one Enter is one
  * undo; Enter on Cancel cancels. While the undo runs, another Enter or press does
- * nothing. When the core refuses, the dialog shows its sentence as given and only Close.
+ * nothing. When the core refuses, the dialog shows its sentence as given and only Close;
+ * when the refusal is of a partly undone step whose finish cannot be checked
+ * (`droppable`), also Drop step, which drops that step from what undo can do once a
+ * confirmation that names what is given up (the saved changes not yet put back) is
+ * answered.
  * Afterwards the dialog closes either way: success is announced as a notice ("Undone:
  * …"), a failure is the write's own notice, and an undone commit's message goes back to
  * an empty commit box.
@@ -20,6 +24,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboard
 import { commands, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { askChanges } from "../changes/requests";
+import { confirm } from "../confirm/confirm";
 import { gatedWrite } from "../layout/gatedWrite";
 import { Modal } from "../layout/Modal";
 import { notifyError, notifyInfo } from "../oplog/Notice";
@@ -27,6 +32,10 @@ import { oneLine } from "../oplog/text";
 import { isComposing } from "../palette/shortcut";
 import { onUndoRequest, type UndoPlan } from "../steps/store";
 import { closeTabOf } from "../worktrees/worktrees";
+
+/** The core's refusal of a drop that would give up more than its confirmation named
+ * (engine.rs DROP_CHANGED): the dialog then shows a fresh plan. */
+const DROP_CHANGED = "This step changed while you were asked. Look again.";
 
 /** How many paths a line names before "and n more". */
 const PATHS_SHOWN = 5;
@@ -81,7 +90,16 @@ export function UndoDialog({ activeId }: { activeId: RepoId | null }) {
       open.current = null;
       return null;
     });
-  return <Dialog key={reads.current} id={shown.id} plan={shown.plan} onClose={close} />;
+  // A fresh plan in place of the shown one: a new dialog for it.
+  const replan = (plan: UndoPlan) =>
+    setShown((now) => {
+      if (now !== shown) return now;
+      reads.current++;
+      const next = { id: shown.id, plan };
+      open.current = next;
+      return next;
+    });
+  return <Dialog key={reads.current} id={shown.id} plan={shown.plan} onClose={close} onReplan={replan} />;
 }
 
 /** The step's own title from the plan's (`Undo: <title>` or `Finish undo: <title>`). */
@@ -97,10 +115,25 @@ function pathsText(paths: string[]): string {
   return paths.length > PATHS_SHOWN ? `${named} and ${paths.length - PATHS_SHOWN} more` : named;
 }
 
-function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: () => void }) {
+/** What dropping a stuck step gives up, as the core says: the saved changes it has not
+ * put back, the saved staging area it has not put back, or nothing. */
+function dropBody(givesUp: string[], staging: boolean): string {
+  const lines: string[] = [];
+  if (givesUp.length > 0) {
+    const files = givesUp.length === 1 ? "1 file" : `${givesUp.length} files`;
+    lines.push(`Dropping this step gives up the changes it had saved and not yet put back: ${files}.`, pathsText(givesUp));
+  }
+  if (staging) lines.push("It also gives up the staging area this step had saved: what was staged then cannot be put back.");
+  if (lines.length === 0) return "This step can then no longer be undone. Nothing in the repository changes.";
+  return lines.join("\n");
+}
+
+function Dialog({ id, plan, onClose, onReplan }: { id: RepoId; plan: UndoPlan; onClose: () => void; onReplan: (plan: UndoPlan) => void }) {
   const first = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
+  const drop = useRef<HTMLButtonElement>(null);
   const running = useRef(false);
+  const [dropping, setDropping] = useState(false);
   const titleId = useId();
   const step = plan.refusal === null ? plan.step : null;
 
@@ -119,11 +152,42 @@ function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: ()
     });
   }
 
+  /** Asks first, naming what a drop gives up; then through the write gate like every
+   * write, and the button says so while it waits. A failure or a busy gate is reported by
+   * the gate. Nothing in the repository changes, so the status is not read again. */
+  function dropStep() {
+    const stuck = plan.step;
+    if (stuck === null || running.current) return;
+    running.current = true;
+    const title = stepTitle(plan.title);
+    void confirm({ title: `Drop the step “${oneLine(title)}”?`, body: dropBody(plan.gives_up, plan.gives_up_staging), action: "Drop step", danger: true }).then((yes) => {
+      if (!yes) {
+        running.current = false;
+        return;
+      }
+      setDropping(true);
+      // Sent with exactly what the confirmation named: the core refuses when the drop
+      // would now give up more, and the dialog then shows the plan as it is now.
+      gatedWrite(id, `Dropping ${title}`, () => commands.undoDrop(id, stuck, plan.gives_up, plan.gives_up_staging), { refresh: false }).then((r) => {
+        if (r?.ok) notifyInfo(`Dropped: ${oneLine(title)}. It can no longer be undone.`);
+        if (r && !r.ok && r.error.message === DROP_CHANGED) {
+          commands.undoPlan(id).then(onReplan, (e) => {
+            notifyError(toCoreError(e));
+            onClose();
+          });
+          return;
+        }
+        onClose();
+      });
+    });
+  }
+
   function onKeyDown(e: ReactKeyboardEvent) {
     if (e.key !== "Enter" || isComposing(e.nativeEvent)) return;
     e.preventDefault();
     if (e.repeat) return;
-    if (step === null || e.target === cancel.current) onClose();
+    if (e.target === drop.current) dropStep();
+    else if (step === null || e.target === cancel.current) onClose();
     else undo();
   }
 
@@ -135,6 +199,7 @@ function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: ()
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
+          aria-busy={dropping || undefined}
           onKeyDown={onKeyDown}
           className="flex max-h-full w-full max-w-lg flex-col gap-3 rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
         >
@@ -163,9 +228,22 @@ function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: ()
           {plan.refusal !== null && <p className="break-words">{oneLine(plan.refusal)}</p>}
           <div className="flex justify-end gap-2">
             {step === null ? (
-              <button ref={first} type="button" className={`${button} border-border hover:bg-surface`} onClick={() => top && onClose()}>
-                Close
-              </button>
+              <>
+                {plan.droppable && plan.step !== null && (
+                  <button
+                    ref={drop}
+                    type="button"
+                    aria-disabled={dropping || undefined}
+                    className={`${button} border-border hover:bg-surface aria-disabled:opacity-60`}
+                    onClick={() => top && dropStep()}
+                  >
+                    {dropping ? "Dropping…" : "Drop step"}
+                  </button>
+                )}
+                <button ref={first} type="button" className={`${button} border-border hover:bg-surface`} onClick={() => top && onClose()}>
+                  Close
+                </button>
+              </>
             ) : (
               <>
                 <button ref={cancel} type="button" className={`${button} border-border hover:bg-surface`} onClick={() => top && onClose()}>
