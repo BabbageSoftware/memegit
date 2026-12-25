@@ -162,6 +162,36 @@ describe("Change address", () => {
     expect(screen.queryByText(SAID)).toBeNull();
   });
 
+  test("the password warning follows the stored address as each references read gives it, not only as it was at open (B179)", async () => {
+    const SAID = "The stored address holds a password. Saving removes it, and this cannot be undone.";
+    const watchers: ((r: Refs_Serialize) => boolean)[] = [];
+    const live: Workbench = {
+      ...bench,
+      watch: (still) => {
+        watchers.push(still);
+        return { signal: new AbortController().signal, stop: () => watchers.splice(watchers.indexOf(still), 1) };
+      },
+    };
+    const read = (holds: boolean) =>
+      act(() => {
+        const now = { ...refs, remote_addresses: refs.remote_addresses!.map((a) => (a.name === "origin" ? { ...a, holds_secret: holds } : a)) };
+        for (const w of [...watchers]) w(now);
+      });
+    const { unmount } = render(<RemoteFieldDialog bench={live} name="origin" what="Address" onClose={() => {}} />);
+    expect(screen.queryByText(SAID)).toBeNull();
+    // A token written into the stored address from a terminal while the dialog is open.
+    read(true);
+    expect(screen.getByText(SAID)).toBeTruthy();
+    // Taken out again: the warning goes; the field the person may have typed in is kept.
+    fireEvent.change(field("GitHub address"), { target: { value: "git@github.com:o/typed.git" } });
+    read(false);
+    expect(screen.queryByText(SAID)).toBeNull();
+    expect(field("GitHub address").value).toBe("git@github.com:o/typed.git");
+    unmount();
+    // Nothing is left listening once the dialog closes.
+    expect(watchers).toEqual([]);
+  });
+
   test("a separate push address is said in one line", () => {
     render(<RemoteFieldDialog bench={bench} name="upstream" what="Address" onClose={() => {}} />);
     expect(screen.getByText("upstream pushes to a different address. It is not changed.")).toBeTruthy();
