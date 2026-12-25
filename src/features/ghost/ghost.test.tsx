@@ -3,13 +3,14 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ChangeScope, Forecast, ForecastKind } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({ forecast: vi.fn(), settingsSetMergeFastForward: vi.fn() }));
-const changed = vi.hoisted(() => ({ listeners: [] as ((e: { payload: { id: number; scopes: ChangeScope[] } }) => void)[] }));
+const changed = vi.hoisted(() => ({ listeners: [] as ((e: { payload: { id: number; scopes: ChangeScope[] } }) => void)[], started: 0 }));
 vi.mock("../../ipc/bindings", () => ({
   commands,
   events: {
     repoChanged: {
       listen: (cb: (e: { payload: { id: number; scopes: ChangeScope[] } }) => void) => {
         changed.listeners.push(cb);
+        changed.started++;
         return Promise.resolve(() => {
           changed.listeners = changed.listeners.filter((l) => l !== cb);
         });
@@ -229,5 +230,28 @@ describe("the ghost store", () => {
     await settle();
     await change(["Refs"]);
     expect(commands.forecast).toHaveBeenCalledTimes(1);
+  });
+
+  test("passing from item to item of a menu starts one listener for changes, not one per item; the last follower gone stops it (B255)", async () => {
+    const started = changed.started;
+    for (let i = 0; i < 10; i++) {
+      showGhost(REPO, ask("Merge"));
+      showGhost(REPO, null);
+    }
+    await settle();
+    expect(changed.started - started).toBe(1);
+    expect(changed.listeners).toHaveLength(1);
+    // Still asked again on a change while a ghost stands; nothing asked with none.
+    showGhost(REPO, ask("Rebase"));
+    await change(["Refs"]);
+    expect(commands.forecast).toHaveBeenCalledTimes(12);
+    showGhost(REPO, null);
+    await change(["Refs"]);
+    expect(commands.forecast).toHaveBeenCalledTimes(12);
+    // No one follows and no ghost stands: nothing listens.
+    stop();
+    await settle();
+    expect(changed.listeners).toHaveLength(0);
+    stop = subscribeGhost(REPO, (g) => seen.push(g));
   });
 });

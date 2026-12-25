@@ -37,6 +37,9 @@ export function trackingLine(names: string[]): string | null {
   return names.length === 1 ? `1 local branch loses its upstream: ${list}.` : `${names.length} local branches lose their upstream: ${list}.`;
 }
 
+/** When it has branches and can be undone: what an undo does not bring back. */
+export const REFLOGS = "An undo puts its branches back, but not their reflogs.";
+
 /** The removal's last line when the core says it cannot be undone. */
 export const FINAL = "This cannot be undone.";
 
@@ -89,7 +92,12 @@ export function RemoveRemoteDialog({ bench, name, onClose }: Props) {
     });
   }
 
-  const lines = look === null ? [] : [branchesLine(look.branches), trackingLine(look.tracking), activeLine(look)].filter((l): l is string => l !== null);
+  const lines =
+    look === null ? [] : (
+      [branchesLine(look.branches), trackingLine(look.tracking), activeLine(look), look.undoable && look.branches > 0 ? REFLOGS : null].filter(
+        (l): l is string => l !== null,
+      )
+    );
 
   return (
     <Modal rank="dialog" initialFocus={() => cancel.current} onEscape={onClose}>

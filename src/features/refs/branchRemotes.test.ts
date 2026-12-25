@@ -6,13 +6,15 @@ const A = "a".repeat(40);
 const B = "b".repeat(40);
 
 function branch(name: string, upstream: string | null = null, upstreamRemote: string | null = null, oid = A): BranchInfo_Serialize {
+  const remote = upstreamRemote ?? (upstream === null ? null : upstream.split("/")[0]);
   return {
     name,
     oid,
     upstream,
     upstream_configured: upstream !== null,
-    upstream_remote: upstreamRemote ?? (upstream === null ? null : upstream.split("/")[0]),
-    upstream_branch: null,
+    upstream_remote: remote,
+    // The branch on that remote, as the core reads `branch.<name>.merge` (a local upstream: the branch itself).
+    upstream_branch: upstream === null ? null : remote === "." ? upstream : upstream.slice(remote!.length + 1),
     ahead: 0,
     behind: 0,
     is_head: false,
@@ -128,4 +130,15 @@ test("no references, or no addresses, still answer", () => {
   expect(counterparts(null).size).toBe(0);
   const m = counterparts(refs({ locals: [branch("main")], remotes: [remote("origin/main")], remote_names: ["origin"], remote_addresses: undefined }));
   expect(m.get("main")).toEqual([{ remote: "origin", branch: "origin/main", oid: B, server: { kind: "other", host: null } }]);
+});
+
+test("the upstream counted is the one push and pull follow (B170): a raw upstream the core does not validate is not", () => {
+  // `branch.feature.merge` is not a valid branch name: the core sends no validated upstream.
+  const invalid = { ...branch("feature", "origin/feat"), upstream_kind: null };
+  const m = counterparts(refs({ locals: [invalid], remotes: [remote("origin/feat"), remote("origin/feature")], remote_names: ["origin"], active_remote: "origin" }));
+  expect(names(m, "feature")).toEqual(["origin/feature"]);
+  // A validated upstream on a remote whose name holds a `/`: on that remote, not the shorter one.
+  const slashed = { ...branch("x"), upstream: "up/stream/y", upstream_kind: { Remote: { remote: "up/stream", branch: "y" } } };
+  const n = counterparts(refs({ locals: [slashed], remotes: [remote("up/stream/y")], remote_names: ["up", "up/stream"], active_remote: null }));
+  expect(n.get("x")!.map((c) => [c.remote, c.branch])).toEqual([["up/stream", "up/stream/y"]]);
 });

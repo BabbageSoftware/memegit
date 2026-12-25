@@ -5,10 +5,9 @@ import type { Refs_Serialize, Status } from "../../ipc/bindings";
 const commands = vi.hoisted(() => ({ refsList: vi.fn() }));
 vi.mock("../../ipc/bindings", () => ({ commands }));
 
-// The status and the steps, delivered by the test.
+// The status, delivered by the test.
 const feeds = vi.hoisted(() => ({
   status: new Set<(s: Status) => void>(),
-  steps: new Set<(l: { steps: { number: number; kind: string; ok: boolean }[] }) => void>(),
 }));
 vi.mock("../changes/statusStore", () => ({
   subscribeStatus: (_id: number, l: { status: (s: Status) => void }) => {
@@ -16,14 +15,9 @@ vi.mock("../changes/statusStore", () => ({
     return () => feeds.status.delete(l.status);
   },
 }));
-vi.mock("../steps/store", () => ({
-  followSteps: (_id: number, cb: (l: { steps: { number: number; kind: string; ok: boolean }[] }) => void) => {
-    feeds.steps.add(cb);
-    return () => feeds.steps.delete(cb);
-  },
-}));
 vi.mock("../drag/drag", () => ({ useDragOffers: () => false }));
 
+import { tellCommitted } from "./committed";
 import { DROP_STATUS_MS, forgetOpenedForTests, useWorkingRow, type DropPick } from "./useWorkingRow";
 
 const CLEAN: Status = { staged: [], unstaged: [], conflicted: [], in_progress: null };
@@ -43,7 +37,6 @@ const refsAt = (oid: string): Refs_Serialize =>
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 const sendStatus = (s: Status) => act(() => feeds.status.forEach((l) => l(s)));
-const sendSteps = (steps: { number: number; kind: string; ok: boolean }[]) => act(() => feeds.steps.forEach((l) => l({ steps })));
 
 type Props = { selectedOid: string | null; menuOpen: boolean; refs: Refs_Serialize | null };
 
@@ -65,7 +58,6 @@ function mount(initial: Partial<Props> = {}, dropPick: { current: DropPick | nul
 beforeEach(() => {
   forgetOpenedForTests();
   feeds.status.clear();
-  feeds.steps.clear();
   commands.refsList.mockReset();
   commands.refsList.mockResolvedValue(refsAt(HEAD));
 });
@@ -158,18 +150,35 @@ test("a read of HEAD that never answers does not stop later moments for good", a
   expect(select).toHaveBeenCalledWith(HEAD);
 });
 
-test("a commit followed in the same delivery by another step still counts", async () => {
-  // No references read yet, so the first status's own move waits and only the steps move.
-  const { select } = mount({ selectedOid: null });
+test("a commit from the box selects HEAD's commit from the commit's answer: no references are read (B247)", async () => {
+  const NEW = "c".repeat(40);
+  const { select, set } = mount({ refs: refsAt(HEAD) });
   await sendStatus(CLEAN);
-  await sendSteps([]);
-  await sendSteps([
-    { number: 2, kind: "Push", ok: true },
-    { number: 1, kind: "Commit", ok: true },
-  ]);
   await settle();
-  expect(commands.refsList).toHaveBeenCalledTimes(1);
-  expect(select).toHaveBeenCalledWith(HEAD);
+  // The working row chosen again: nothing selected, clean (an amend with nothing staged).
+  set({ selectedOid: null });
+  select.mockClear();
+  commands.refsList.mockClear();
+  await act(async () => tellCommitted(7, NEW));
+  expect(select).toHaveBeenCalledWith(NEW);
+  expect(commands.refsList).not.toHaveBeenCalled();
+});
+
+test("a commit that lands while a menu is open moves the selection when it closes, still with no read (B247)", async () => {
+  const NEW = "c".repeat(40);
+  const { select, set } = mount({ refs: refsAt(HEAD) });
+  await sendStatus(CLEAN);
+  await settle();
+  set({ selectedOid: null });
+  select.mockClear();
+  commands.refsList.mockClear();
+  set({ menuOpen: true });
+  await act(async () => tellCommitted(7, NEW));
+  expect(select).not.toHaveBeenCalled();
+  set({ menuOpen: false });
+  await settle();
+  expect(select).toHaveBeenCalledWith(NEW);
+  expect(commands.refsList).not.toHaveBeenCalled();
 });
 
 test("the window after a drop is measured on the wall clock", async () => {

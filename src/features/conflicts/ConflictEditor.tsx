@@ -477,7 +477,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
         <span ref={setBarSlot} className="ml-auto flex min-w-0 items-center gap-2" />
         {switchReason !== null && <ViewSwitch reason={switchReason} />}
         <span className="flex shrink-0 items-center gap-1">
-          <MergeToolButton repoId={repoId} path={path} edited={() => dirtyNow.current} ask={ask} onNote={toolClosed} className={button} />
+          <MergeToolButton repoId={repoId} path={path} op={op} edited={() => dirtyNow.current} ask={ask} onNote={toolClosed} className={button} />
           {phase.k !== "reading" && takeButtons}
           {phase.k === "text" && (
             <>

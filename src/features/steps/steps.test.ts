@@ -4,11 +4,11 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
 
-import type { StepInfo, StepList } from "./store";
+import type { StepInfo, StepKind, StepList } from "./store";
 import { commands, emit, resetBindings } from "../../test/bindings";
 import { clearNotices, Notices } from "../oplog/Notice";
 import { forgetSteps, onUndoRequest, requestUndo, resetStepsForTests, stepsOf, STEPS_RETRY_MS, subscribeSteps, useSteps } from "./store";
-import { blockedText, cannotText, coverText, failedText, stateText, targetLabel, waitText } from "./words";
+import { blockedText, cannotText, coverText, failedText, refusalText, stateText, targetLabel, waitText } from "./words";
 
 const settle = async () => {
   for (let i = 0; i < 4; i++) await act(async () => new Promise((r) => setTimeout(r, 0)));
@@ -292,4 +292,21 @@ test("a StepsChanged sent before the listener is in place is not lost: the first
   } finally {
     (ipc.events.stepsChanged as { listen: unknown }).listen = listen;
   }
+});
+
+test("under a push, a step that only changed a setting is not said to be published (B174)", () => {
+  const setting = step({ number: 4, kind: "RemoteSetActive", title: "Make fork the active remote", undo: "CanBeUndone", waiting: "Push" });
+  expect(stateText(setting)).toBe("a push came after this setting; undo stops at the push");
+  // Any other step keeps the published words.
+  expect(stateText(step({ number: 4, kind: "Commit", undo: "CanBeUndone", waiting: "Push" }))).toBe("everything before the push is published; undo stops here");
+  const list = (kind: StepKind): StepList => ({ steps: [step({ number: 5, kind: "Push", title: "Push main" }), step({ number: 4, kind, undo: "CanBeUndone", waiting: "Push" })], target: { Blocked: { number: 4, block: "Push" } } });
+  const target = list("RemoteSetActive").target;
+  expect(blockedText(target, list("RemoteSetActive"))).toBe("A push came after this setting; undo stops at the push.");
+  expect(blockedText(target, list("Commit"))).toBe("Everything before the push is published; undo stops here.");
+  // The undo dialog's refusal from the core, said for a setting the same way.
+  const published = "Everything before the push is published; undo stops here.";
+  expect(refusalText(published, list("RemoteSetActive"))).toBe("A push came after this setting; undo stops at the push.");
+  expect(refusalText(published, list("Commit"))).toBe(published);
+  expect(refusalText("Nothing to undo in this repository.", list("RemoteSetActive"))).toBe("Nothing to undo in this repository.");
+  expect(refusalText(published, null)).toBe(published);
 });

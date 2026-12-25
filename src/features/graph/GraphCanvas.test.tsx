@@ -764,7 +764,7 @@ test("revealing a commit older than the loaded commits says so once the walk is 
   await replaceGraph(0, LIMIT, true, true, { limit: LIMIT });
   // Information, not an error.
   expect(notice.notifyInfo).toHaveBeenCalledTimes(1);
-  expect(notice.notifyInfo).toHaveBeenCalledWith(older);
+  expect(notice.notifyInfo).toHaveBeenCalledWith(older, null, 3);
   expect(notice.notifyError).not.toHaveBeenCalled();
   expect(screen.getByLabelText("Commit graph").scrollTop).toBe(0);
 });
@@ -801,7 +801,7 @@ test("a selected commit beyond a smaller limit is deselected with a notice", asy
   core.generation = 1;
   await replaceGraph(1, LIMIT, true, true, { limit: LIMIT });
   expect(onSelect).toHaveBeenCalledWith(null);
-  expect(notice.notifyInfo).toHaveBeenCalledWith(older);
+  expect(notice.notifyInfo).toHaveBeenCalledWith(older, null, 3);
 });
 
 test("a commit the whole walk never reached is not said to be older than the limit", async () => {
@@ -913,7 +913,7 @@ test("the notice for a commit older than the limit names the limit, not the rows
   await frame();
   await act(async () => handle.current!.reveal(row(5000).oid));
   expect(notice.notifyInfo).toHaveBeenCalledTimes(1);
-  expect(notice.notifyInfo).toHaveBeenCalledWith(older);
+  expect(notice.notifyInfo).toHaveBeenCalledWith(older, null, 3);
   expect(commands.graphSetScope).not.toHaveBeenCalled();
 });
 
@@ -1064,7 +1064,7 @@ test("revealing a commit the scope left out changes the scope to All and shows i
   await frame();
   expect(onSelect).toHaveBeenCalledWith(OTHER);
   expect(notice.notifyInfo).toHaveBeenCalledTimes(1);
-  expect(notice.notifyInfo).toHaveBeenCalledWith("Showing all commits to show this one.");
+  expect(notice.notifyInfo).toHaveBeenCalledWith("Showing all commits to show this one.", null, 3);
   const scroller = screen.getByLabelText("Commit graph");
   expect(7 * ROW_HEIGHT).toBeGreaterThanOrEqual(scroller.scrollTop);
   expect(8 * ROW_HEIGHT).toBeLessThanOrEqual(scroller.scrollTop + VIEWPORT);
@@ -1084,7 +1084,7 @@ test("a commit the scope left out that All cannot show either", async () => {
   await replaceGraph(1, 1000, true, true, { scope: "All", limit: 1000, email: ANA });
   await frame();
   expect(notice.notifyInfo).toHaveBeenCalledTimes(1);
-  expect(notice.notifyInfo).toHaveBeenCalledWith(older);
+  expect(notice.notifyInfo).toHaveBeenCalledWith(older, null, 3);
   expect(onSelect).not.toHaveBeenCalled();
   // Later news (a fetch, a new commit) asks for no scope change.
   core.generation = 2;
@@ -1113,7 +1113,7 @@ test("a scope change answered with the graph before waits for the next graph, as
   await replaceGraph(1, 1000, true, true, { scope: "All", limit: 1000, email: ANA });
   await frame();
   expect(onSelect).toHaveBeenCalledWith(OTHER);
-  expect(notice.notifyInfo).toHaveBeenCalledWith("Showing all commits to show this one.");
+  expect(notice.notifyInfo).toHaveBeenCalledWith("Showing all commits to show this one.", null, 3);
   expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
 });
 
@@ -1291,7 +1291,7 @@ test("a widened reveal whose row is in view at the old position stays there, not
   await replaceGraph(1, 1000, true, true, { scope: "All", limit: 1000, email: ANA });
   for (let i = 0; i < 3; i++) await frame();
   expect(onSelect).toHaveBeenCalledWith(OTHER);
-  expect(notice.notifyInfo).toHaveBeenCalledWith("Showing all commits to show this one.");
+  expect(notice.notifyInfo).toHaveBeenCalledWith("Showing all commits to show this one.", null, 3);
   expect(30 * ROW_HEIGHT).toBeGreaterThanOrEqual(scroller.scrollTop);
   expect(31 * ROW_HEIGHT).toBeLessThanOrEqual(scroller.scrollTop + VIEWPORT);
 });
@@ -2516,6 +2516,68 @@ describe("dragging from the graph", () => {
     await frame();
     expect(rings()).toHaveLength(0);
     fireEvent.pointerUp(scroller(), { clientX: 400, clientY: at(3), pointerId: 1 });
+  });
+
+  describe("the drop acts on the target marked (B118 fix round)", () => {
+    const FAR = 5000;
+    const LABELS: RefLabel[] = [
+      { name: "HEAD", kind: "Head" },
+      { name: "feature", kind: "Local" },
+      { name: "main", kind: "Local" },
+      { name: "v1", kind: "Tag" },
+    ];
+    const local = (name: string, oid: string, isHead = false) => ({ name, oid, upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: isHead, worktree: null });
+    async function wide() {
+      stopTarget();
+      const bench = {
+        repoId: 3,
+        refs: () => ({ ...refsOf("main"), locals: [local("feature", row(FAR + 3).oid), local("main", row(3).oid, true)] }),
+        watch: () => ({ signal: new AbortController().signal, stop() {} }),
+        openDialog() {},
+      };
+      stopTarget = setDropTarget(3, { bench, row: () => workingRow, drop: dropped });
+      await showWide(bench.refs);
+    }
+
+    test("a release over a pill that was never marked drops nothing", async () => {
+      await wide();
+      const [, feature, , tag] = pillsOn(3);
+      press(tag.x + 2, at(3), 10);
+      fireEvent.pointerMove(scroller(), { clientX: 400, clientY: at(3), pointerId: 1, buttons: 1 });
+      await frame();
+      expect(currentDrag()?.over).toBeNull();
+      // Released over feature's pill with no move there first: it was never marked.
+      fireEvent.pointerUp(scroller(), { clientX: feature.x + 4, clientY: at(3), pointerId: 1 });
+      expect(dropped).not.toHaveBeenCalled();
+    });
+
+    test("rows arriving under a still pointer after a wheel scroll mark the pill there; a release then drops on it", async () => {
+      await wide();
+      const [, feature, , tag] = pillsOn(3);
+      // The far page is held until the test lets it go.
+      let release!: () => void;
+      const base = commands.graphRows.getMockImplementation()!;
+      commands.graphRows.mockImplementation((id: number, start: number, end: number) =>
+        start >= FAR - PAGE_SIZE && start < FAR + PAGE_SIZE ? new Promise((r) => (release = () => r(base(id, start, end)))) : base(id, start, end),
+      );
+      core.rowAt = (i) => (i === 3 || i === FAR + 3 ? { ...row(i), refs: LABELS } : row(i));
+      press(tag.x + 2, at(3), 10);
+      fireEvent.pointerMove(scroller(), { clientX: feature.x + 4, clientY: at(3), pointerId: 1, buttons: 1 });
+      await frame();
+      expect(currentDrag()?.over).toEqual(branchAt("feature"));
+      // A wheel scroll onto rows not loaded yet: nothing is under the pointer, so nothing is marked.
+      scroller().scrollTop = FAR * ROW_HEIGHT;
+      fireEvent.scroll(scroller());
+      await frame();
+      expect(currentDrag()?.over).toBeNull();
+      // The rows arrive and are drawn: the pill under the still pointer is marked.
+      await act(async () => release());
+      await frame();
+      await frame();
+      expect(currentDrag()?.over).toEqual(branchAt("feature"));
+      fireEvent.pointerUp(scroller(), { clientX: feature.x + 4, clientY: at(3), pointerId: 1 });
+      expect(dropped).toHaveBeenCalledWith(expect.objectContaining({ kind: "Ref" }), branchAt("feature"), feature.x + 4, at(3));
+    });
   });
 });
 

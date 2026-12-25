@@ -392,6 +392,15 @@ export function fullLabels(row: GraphRow, current: CurrentBranch | null, marks: 
   return out;
 }
 
+/**
+ * Reused by every frame, so a frame allocates no array per row and no object for the ring:
+ * the rows the graph column draws lines for (index and row, the one above the view
+ * included), and where the drag target's pill is on the row in hand.
+ */
+const linedAt: number[] = [];
+const linedRows: GraphRow[] = [];
+const ring: { set: boolean; kind: RefKind; x: number; w: number } = { set: false, kind: "Local", x: 0, w: 0 };
+
 export function drawGraph(input: DrawInput): DrawResult {
   const { ctx, width, height, dpr, scrollTop, rowCount, row, selectedOid, run, theme, now, text, ghost, refsWidth, current, target } = input;
   const marks = input.marks ?? null;
@@ -430,17 +439,23 @@ export function drawGraph(input: DrawInput): DrawResult {
   ctx.beginPath();
   ctx.rect(refsWidth, 0, graphWidth, height);
   ctx.clip();
-  const lined: [number, GraphRow][] = [];
+  linedAt.length = 0;
+  linedRows.length = 0;
   for (let i = Math.max(0, first - 1); i < last; i++) {
     const r = row(i);
-    if (r) lined.push([i, r]);
+    if (r) {
+      linedAt.push(i);
+      linedRows.push(r);
+    }
   }
   // Bands, batched by colour like the lines: from each row's dot to the column's edge.
   ctx.globalAlpha = BAND_ALPHA;
   for (let p = 0; p < theme.lanes.length; p++) {
     let any = false;
     ctx.beginPath();
-    for (const [i, r] of lined) {
+    for (let n = 0; n < linedAt.length; n++) {
+      const i = linedAt[n];
+      const r = linedRows[n];
       if (i < first || r.color % theme.lanes.length !== p) continue;
       const cx = laneX(r.lane);
       ctx.rect(cx, y(i) + 1, edge - cx, ROW_HEIGHT - 2);
@@ -457,7 +472,9 @@ export function drawGraph(input: DrawInput): DrawResult {
   for (let p = 0; p < theme.lanes.length; p++) {
     ctx.strokeStyle = theme.lanes[p];
     ctx.beginPath();
-    for (const [i, r] of lined) {
+    for (let n = 0; n < linedAt.length; n++) {
+      const i = linedAt[n];
+      const r = linedRows[n];
       const y1 = y(i) + ROW_HEIGHT / 2;
       const y2 = y1 + ROW_HEIGHT;
       for (const e of r.edges) {
@@ -500,7 +517,9 @@ export function drawGraph(input: DrawInput): DrawResult {
   for (let p = 0; p < theme.lanes.length; p++) {
     let any = false;
     ctx.beginPath();
-    for (const [i, r] of lined) {
+    for (let n = 0; n < linedAt.length; n++) {
+      const i = linedAt[n];
+      const r = linedRows[n];
       if (i < first || r.color % theme.lanes.length !== p) continue;
       ctx.rect(edge, y(i) + 1, BAR_WIDTH, ROW_HEIGHT - 2);
       any = true;
@@ -509,6 +528,9 @@ export function drawGraph(input: DrawInput): DrawResult {
     ctx.fillStyle = theme.lanes[p];
     ctx.fill();
   }
+
+  // The rows are not held past the frame.
+  linedRows.length = 0;
 
   // Text, and each labelled row's line from its labels to its dot.
   const dateX = width - PAD - DATE_WIDTH;
@@ -526,7 +548,7 @@ export function drawGraph(input: DrawInput): DrawResult {
   // The row in hand holds the drag's target: its pill gets the ring, stroked after the
   // row's connector line so the line does not cross it (where it is kept until then).
   let ringed = false;
-  const ring: { at: { kind: RefKind; x: number; w: number } | null } = { at: null };
+  ring.set = false;
   const place: Place = (k, shown, x, w, ticked, marksShown) => {
     if (k === GHOST) drawGhostLabel(ctx, theme, shown, x, w, cy);
     else if (k === COUNT) {
@@ -535,7 +557,12 @@ export function drawGraph(input: DrawInput): DrawResult {
     } else {
       const kind = ticked ? "Head" : labels[k].kind;
       drawLabel(ctx, theme, shown, kind, laneColour, x, w, cy, marksOf(labels[k], marks), marksShown, text, remoteKind(labels[k], marks));
-      if (ringed && labels[k].kind === (target!.kind ?? "Local") && labels[k].name === target!.name) ring.at = { kind, x, w };
+      if (ringed && labels[k].kind === (target!.kind ?? "Local") && labels[k].name === target!.name) {
+        ring.set = true;
+        ring.kind = kind;
+        ring.x = x;
+        ring.w = w;
+      }
     }
   };
   for (let i = first; i < last; i++) {
@@ -563,9 +590,9 @@ export function drawGraph(input: DrawInput): DrawResult {
       ctx.lineTo(to, cy);
       ctx.stroke();
       // Only the ringed row has one: a ringed row has labels, so it comes here.
-      if (ringed && ring.at !== null) {
-        drawRing(ctx, theme, ring.at.kind, ring.at.x, ring.at.w, cy);
-        ring.at = null;
+      if (ringed && ring.set) {
+        drawRing(ctx, theme, ring.kind, ring.x, ring.w, cy);
+        ring.set = false;
       }
     }
     if (summaryRoom > 0) {

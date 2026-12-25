@@ -173,6 +173,31 @@ test("a push (a new references read) gives the pill its mark in the next frame",
   expect(marks).toEqual(["M12 .2"]);
 });
 
+test("a references read whose marks are equal schedules no frame; one that changes them still draws (B241)", async () => {
+  let refs = refsOf(true);
+  const view = await show(() => refs);
+  const again = () => view.rerender(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refs={() => refs} refsWidth={360} />);
+  // A new object, the same marks: as a fetch that moved nothing.
+  for (let i = 0; i < 5; i++) {
+    refs = { ...refsOf(true), tags: [{ name: `v${i}`, oid: "c".repeat(40) }] };
+    again();
+    expect(frames.length).toBe(0);
+  }
+  // The push undone: the mark goes, in the next frame.
+  refs = refsOf(false);
+  again();
+  expect(frames.length).toBe(1);
+  await frame();
+  expect(marks).toEqual([]);
+  // Pushed again to another kind of server: a new mark.
+  refs = { ...refsOf(true), remote_addresses: [{ name: "origin", address: "git@gitlab.com:o/app.git", separate_push: false, holds_secret: false }] };
+  again();
+  expect(frames.length).toBe(1);
+  await frame();
+  expect(marks).toHaveLength(1);
+  expect(marks).not.toEqual(["M12 .2"]);
+});
+
 test("the marks are worked out once per references read, not per frame or render", async () => {
   const refs = refsOf(true);
   const view = await show(() => refs);

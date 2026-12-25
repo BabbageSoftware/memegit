@@ -13,6 +13,7 @@ const notices = vi.hoisted(() => ({ errors: [] as unknown[] }));
 vi.mock("../../ipc/bindings", () => ({ commands }));
 vi.mock("../oplog/Notice", () => ({ notifyError: (e: unknown) => notices.errors.push(e) }));
 
+import { resetAccountForTests, tellAccount } from "./account";
 import { ChooseFromGithub } from "./ChooseFromGithub";
 import { HELP, POLL_MS, RepoPicker, TRUNCATED, addressOf } from "./RepoPicker";
 
@@ -28,6 +29,7 @@ const THREE = [repo("octocat", "app", true), repo("octocat", "dotfiles"), repo("
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetAccountForTests();
   notices.errors = [];
   commands.githubReposStart.mockResolvedValue(1);
   commands.githubReposCancel.mockResolvedValue(null);
@@ -211,29 +213,129 @@ test("mounted twice (StrictMode): it follows the listing the core keeps", async 
   expect(lines()).toHaveLength(3);
 });
 
-test("the button shows only when connected and able to list, and picking fills through onPick", async () => {
-  for (const [s, shown] of [
-    [null, false],
-    [{ set_up: true, connected: false, login: null, key_fingerprint: null, notice: null, can_list: false }, false],
-    [{ set_up: true, connected: true, login: "o", key_fingerprint: null, notice: null, can_list: false }, false],
-    [{ set_up: true, connected: true, login: "o", key_fingerprint: null, notice: null, can_list: true }, true],
+test("the button follows the account already known, with no read when it is drawn; picking fills through onPick (B265)", async () => {
+  const status = (connected: boolean, canList: boolean) => ({ set_up: true, connected, login: connected ? "o" : null, key_fingerprint: null, notice: null, can_list: canList });
+  for (const [known, shown] of [
+    [status(false, false), false],
+    [status(true, true), true],
   ] as const) {
-    commands.githubStatus.mockResolvedValue(s);
+    resetAccountForTests();
+    tellAccount(known);
+    commands.githubStatus.mockResolvedValue(known);
     const onPick = vi.fn();
     render(<ChooseFromGithub onPick={onPick} />);
     await settle();
+    // Drawing it reads nothing: no Keychain read, no ssh-keygen, when a dialog opens.
+    expect(commands.githubStatus).not.toHaveBeenCalled();
     const button = screen.queryByRole("button", { name: "Choose from GitHub…" });
     expect(button !== null).toBe(shown);
     if (button) {
       fireEvent.click(button);
       await settle();
       await settle();
+      // Known: the press opens the picker with no read first.
       fireEvent.doubleClick(screen.getAllByTestId("github-repo")[1]);
       expect(onPick).toHaveBeenCalledWith("git@github.com:octocat/dotfiles.git");
       expect(screen.queryByRole("dialog", { name: "Choose a repository" })).toBeNull();
+      // The picker closed: the status is read once, as before.
+      expect(commands.githubStatus).toHaveBeenCalledTimes(1);
     }
     cleanup();
+    vi.clearAllMocks();
   }
+  // Connected but unable to list: shown until a read says so (the picker's listing says why), then not.
+  resetAccountForTests();
+  tellAccount(status(true, false));
+  commands.githubStatus.mockResolvedValue(status(true, false));
+  function Beside() {
+    const field = useRef<HTMLInputElement>(null);
+    return (
+      <div>
+        <input ref={field} aria-label="Address" />
+        <ChooseFromGithub field={() => field.current} onPick={() => {}} />
+      </div>
+    );
+  }
+  render(<Beside />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
+  await settle();
+  fireEvent.keyDown(filter(), { key: "Escape" });
+  await settle();
+  expect(screen.queryByRole("button", { name: "Choose from GitHub…" })).toBeNull();
+  // Focus went back to the button, which then went: it is on the address field, not the page.
+  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Address" }));
+});
+
+test("the account not known: the button shows with no read; a press reads once, busy meanwhile, and opens the picker only when it can list", async () => {
+  const status = (connected: boolean, canList: boolean) => ({ set_up: true, connected, login: connected ? "o" : null, key_fingerprint: null, notice: null, can_list: canList });
+  // Connected and able: one read, then the picker.
+  let answer: (s: unknown) => void = () => {};
+  commands.githubStatus.mockImplementation(() => new Promise((r) => (answer = r)));
+  render(<ChooseFromGithub onPick={() => {}} />);
+  await settle();
+  expect(commands.githubStatus).not.toHaveBeenCalled();
+  const button = screen.getByRole("button", { name: "Choose from GitHub…" }) as HTMLButtonElement;
+  button.focus();
+  fireEvent.click(button);
+  // Busy, not disabled: the button keeps the focus.
+  expect(button.disabled).toBe(false);
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  expect(button.getAttribute("aria-busy")).toBe("true");
+  expect(document.activeElement).toBe(button);
+  // Presses (a click, Enter, Space) while it reads add nothing.
+  fireEvent.click(button);
+  fireEvent.keyDown(button, { key: "Enter" });
+  fireEvent.keyDown(button, { key: " " });
+  expect(commands.githubStatus).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(button);
+  await act(async () => answer(status(true, true)));
+  await settle();
+  await settle();
+  expect(screen.getByRole("dialog", { name: "Choose a repository" })).toBeTruthy();
+  expect(commands.githubStatus).toHaveBeenCalledTimes(1);
+  cleanup();
+
+  // Not connected, or connected and unable to list: no picker, and the button goes; the
+  // focus it held moves to the address field beside it, not to the page.
+  function Beside() {
+    const field = useRef<HTMLInputElement>(null);
+    return (
+      <div>
+        <input ref={field} aria-label="Address" />
+        <ChooseFromGithub field={() => field.current} onPick={() => {}} />
+      </div>
+    );
+  }
+  for (const s of [status(false, false), status(true, false), null]) {
+    vi.clearAllMocks();
+    resetAccountForTests();
+    commands.githubStatus.mockResolvedValue(s);
+    render(<Beside />);
+    await settle();
+    const pressed = screen.getByRole("button", { name: "Choose from GitHub…" });
+    pressed.focus();
+    fireEvent.click(pressed);
+    await settle();
+    await settle();
+    expect(commands.githubStatus).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog", { name: "Choose a repository" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Choose from GitHub…" })).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Address" }));
+    cleanup();
+  }
+
+  // A failed read is told, and no picker opens.
+  vi.clearAllMocks();
+  resetAccountForTests();
+  commands.githubStatus.mockRejectedValue({ kind: "Io", message: "The Keychain could not be read.", detail: null });
+  render(<ChooseFromGithub onPick={() => {}} />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
+  await settle();
+  expect(notices.errors).toEqual([{ kind: "Io", message: "The Keychain could not be read.", detail: null }]);
+  expect(screen.queryByRole("dialog", { name: "Choose a repository" })).toBeNull();
 });
 
 test("after a listing fails part-way, the keys pick nothing: no line is shown", async () => {
@@ -257,6 +359,7 @@ test("after a listing fails part-way, the keys pick nothing: no line is shown", 
 
 test("after a pick, focus goes to the address field beneath; after Cancel, back to the button", async () => {
   commands.githubStatus.mockResolvedValue({ set_up: true, connected: true, login: "o", key_fingerprint: null, notice: null, can_list: true });
+  tellAccount({ set_up: true, connected: true, login: "o", key_fingerprint: null, notice: null, can_list: true });
   function Beneath() {
     const field = useRef<HTMLInputElement>(null);
     return (

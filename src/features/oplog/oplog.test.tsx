@@ -27,7 +27,14 @@ vi.mock("../../ipc/bindings", () => ({
   },
 }));
 
+// The state words as they are, counted: a step row says its state once per render.
+vi.mock("../steps/words", async (original) => {
+  const actual = await original<typeof import("../steps/words")>();
+  return { ...actual, stateText: vi.fn(actual.stateText) };
+});
+
 import { BottomPanel } from "../layout/BottomPanel";
+import { stateText } from "../steps/words";
 import { resetBottomPanel, showStep } from "../layout/panelState";
 import { onUndoRequest, resetStepsForTests, type StepInfo, type StepList } from "../steps/store";
 import { clearNotices, Notices, notifyError, notifyInfo } from "./Notice";
@@ -566,4 +573,25 @@ test("a link to another repository's entry says where it is, and marks nothing (
   expect(screen.queryByRole("listitem", { current: true })).toBeNull();
   const said = screen.getByText("That entry is in another repository's log. Open its tab to see it.");
   expect(said.getAttribute("role")).toBe("status");
+});
+
+test("a new log entry renders no step row again; opening a step renders that row only (B260)", async () => {
+  const steps = Array.from({ length: 30 }, (_, i) => step(30 - i));
+  commands.oplogList.mockResolvedValue(steps.map((st) => entry(st.number, { repo: 1, step: st.number, main: true })));
+  commands.stepsList.mockResolvedValue({ steps, target: NOTHING });
+  render(<OpLogPanel repoId={1} />);
+  await settle();
+  expect(screen.getAllByText(/^Stage file-/)).toHaveLength(30);
+  vi.mocked(stateText).mockClear();
+  // An automatic fetch's entry: in no step.
+  await act(async () => added.listeners.forEach((l) => l({ payload: entry(100, { repo: 1, automatic: true }) })));
+  expect(screen.getByText("git command-100")).toBeTruthy();
+  expect(vi.mocked(stateText)).toHaveBeenCalledTimes(0);
+  // Opening one step renders that row, not the 29 others.
+  fireEvent.click(within(stepRow("Stage file-7")).getAllByRole("button")[0]);
+  expect(vi.mocked(stateText)).toHaveBeenCalledTimes(1);
+  // Opening an entry of the open step renders that step's row only.
+  vi.mocked(stateText).mockClear();
+  fireEvent.click(within(screen.getByRole("list", { name: "Commands of Stage file-7" })).getByRole("button"));
+  expect(vi.mocked(stateText)).toHaveBeenCalledTimes(1);
 });

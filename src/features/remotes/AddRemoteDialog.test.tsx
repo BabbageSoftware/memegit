@@ -534,14 +534,22 @@ describe("the tabs", () => {
     const panel = screen.getByRole("tabpanel");
     expect(panel.getAttribute("aria-labelledby")).toBe(tab("URL").id);
     expect(within(panel).getByRole("textbox", { name: "GitHub address" })).toBeTruthy();
-    // The status is read once when it opens; the answer does not move the tab.
+    // Nothing is read while only URL has been shown (B265): no status read (the session's
+    // first Keychain read), no listing.
     await flush();
     await flush();
-    expect(commands.githubStatus).toHaveBeenCalledTimes(1);
+    expect(commands.githubStatus).not.toHaveBeenCalled();
     expect(tab("URL").getAttribute("aria-selected")).toBe("true");
-    // No listing while only URL has been shown.
     expect(commands.githubReposStart).not.toHaveBeenCalled();
     expect(commands.githubRelated).not.toHaveBeenCalled();
+    // The GitHub tab shown: the status is read then, once.
+    fireEvent.click(tab("GitHub"));
+    await flush();
+    await flush();
+    fireEvent.click(tab("URL"));
+    fireEvent.click(tab("GitHub"));
+    await flush();
+    expect(commands.githubStatus).toHaveBeenCalledTimes(1);
   });
 
   test("it opens on GitHub when the account is known to be connected", async () => {
