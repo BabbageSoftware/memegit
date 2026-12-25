@@ -1,6 +1,12 @@
 //! The operation log: every Git command memegit ran, what it printed, and how it
 //! ended. Shown to the person and possibly pasted into bug reports, so nothing a
 //! secret could hide in is stored unredacted.
+//!
+//! `scrub` is the one redaction: registered secrets first, then the credentials, query and
+//! fragment of every address; the order matters (see `scrub`). Text is redacted before it is
+//! capped, so a cut never splits a secret into pieces that no longer match. A secret is
+//! registered with `OpLog::add_redaction` (a prompt's secret answer, the GitHub token and
+//! device code) and is never unregistered.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,6 +18,8 @@ pub const MAX_ENTRIES: usize = 500;
 /// The most output kept per entry, in bytes: the first [`HEAD_BYTES`] and the rest
 /// from the end, where Git puts its verdict.
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+/// How much of the start of a long output is kept; the rest of `MAX_OUTPUT_BYTES` comes
+/// from the end.
 const HEAD_BYTES: usize = 16 * 1024;
 
 /// What replaces a registered secret.
@@ -42,6 +50,7 @@ pub struct OpLogEntry {
     /// Milliseconds since the Unix epoch. A plain TypeScript `number`: never near 2^53.
     #[specta(type = i32)]
     pub started_ms: i64,
+    /// How long the command ran, in milliseconds.
     pub duration_ms: u32,
     /// `None` when the command did not run to an exit (not started, cancelled, killed).
     pub exit_code: Option<i32>,
@@ -72,16 +81,24 @@ pub struct OpLogEntry {
 /// [`OpLogEntry::main`].
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EntryTag {
+    /// The repository's tab id, as `OpLogEntry::repo`.
     pub repo: Option<u32>,
+    /// The step's number, as `OpLogEntry::step`.
     pub step: Option<u32>,
+    /// Whether it is the step's main command, as `OpLogEntry::main`.
     pub main: bool,
 }
 
 /// The log of the commands memegit ran, newest last.
 pub struct OpLog {
+    /// The kept entries, oldest first, at most `MAX_ENTRIES`; every one already redacted.
     entries: Mutex<VecDeque<OpLogEntry>>,
+    /// The secrets registered with this log, in the order registered (the order `scrub`
+    /// replaces them in). Never shown, never serialised.
     secrets: RwLock<Vec<String>>,
+    /// The `seq` the next entry gets.
     next_seq: AtomicU64,
+    /// Called with each entry once it is kept, outside the entries' lock.
     on_add: Box<dyn Fn(&OpLogEntry) + Send + Sync>,
 }
 
@@ -228,6 +245,7 @@ impl OpLog {
         entry.seq
     }
 
+    /// The kept entries, locked; taken even after a thread panicked holding them.
     fn entries(&self) -> MutexGuard<'_, VecDeque<OpLogEntry>> {
         // Entries are replaced whole, so one left by a panic is still consistent.
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
@@ -236,6 +254,11 @@ impl OpLog {
 
 /// Removes each secret, then the user-info part, the query and the fragment of every URL
 /// (`https://user:token@host/x?private_token=t#f` becomes `https://host/x`).
+///
+/// The secrets go first because stripping changes the text: a registered secret that holds
+/// a whole address with its user part would no longer match once that part became `[…]@`,
+/// and a token inside it would be masked piecemeal. Secrets are replaced in the order they
+/// were registered.
 fn scrub(text: &str, secrets: &[String]) -> String {
     let mut out = text.to_string();
     for secret in secrets {
@@ -285,6 +308,7 @@ fn strip_url_credentials(text: &str) -> String {
 }
 
 /// Keeps at most [`MAX_OUTPUT_BYTES`]: the start and the end, with a note between.
+/// Called only on text already redacted, so a cut cannot leave half a secret unmatched.
 fn cap(text: String) -> String {
     if text.len() <= MAX_OUTPUT_BYTES {
         return text;
@@ -299,6 +323,7 @@ fn cap(text: String) -> String {
     )
 }
 
+/// The nearest character boundary of `s` at or before `i`.
 fn floor_char_boundary(s: &str, mut i: usize) -> usize {
     while !s.is_char_boundary(i) {
         i -= 1;
@@ -306,6 +331,7 @@ fn floor_char_boundary(s: &str, mut i: usize) -> usize {
     i
 }
 
+/// The nearest character boundary of `s` at or after `i`.
 fn ceil_char_boundary(s: &str, mut i: usize) -> usize {
     while !s.is_char_boundary(i) {
         i += 1;
