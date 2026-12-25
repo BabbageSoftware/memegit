@@ -8,12 +8,15 @@
 import { useSyncExternalStore } from "react";
 import type { Refs_Serialize, RepoId } from "../../ipc/bindings";
 
+/** A references read and the tab it is of. */
 export type ActiveRefs = { id: RepoId; refs: Refs_Serialize };
 
 /** The newest read taken: one object per read, the same until the next. */
 let now: ActiveRefs | null = null;
+/** What follows the reads taken (`subscribeActiveRefs`). */
 const listeners = new Set<() => void>();
 
+/** Holds `next` and tells every follower. */
 function set(next: ActiveRefs | null) {
   now = next;
   for (const l of [...listeners]) l();
@@ -29,6 +32,7 @@ export function activeRefs(): ActiveRefs | null {
   return now;
 }
 
+/** Calls `cb` on each read taken (and when the read held is forgotten); returns the function that stops it. */
 export function subscribeActiveRefs(cb: () => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);
