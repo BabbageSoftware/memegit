@@ -23,8 +23,11 @@
 //!   fetch`.
 //!
 //! Whether a reference changed is told by reading every reference (name and target)
-//! in-process before and after the fetch: one pass over `packed-refs` and the loose
-//! reference files, no Git process. Pruned branches and new tags count.
+//! in-process before and after each remote's fetch: one pass over `packed-refs` and the
+//! loose reference files, no Git process. Pruned branches and new tags count. One remote's
+//! "after" is the next one's "before" (the same repository, read one after the other,
+//! within the turn), so N remotes cost N + 1 reads; after a failed fetch the next one
+//! reads anew.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -111,8 +114,12 @@ async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetc
     let mut replaces = replaces;
     let mut failure = None;
     let mut changed = None;
+    // The references as the last remote's fetch left them: the next one's "before".
+    let mut refs = None;
     for remote in &remotes {
-        match fetch_one_in(turn, remote, replaces).await {
+        let (outcome, after) = fetch_one_in(turn, remote, replaces, refs.take()).await;
+        refs = after;
+        match outcome {
             BackgroundFetch::Cancelled => return BackgroundFetch::Cancelled,
             // Only the first line logged replaces the line before it.
             BackgroundFetch::Failed(e) => {
@@ -174,12 +181,15 @@ fn failed_early(
 
 /// Fetches remote `remote` (one `git remote` listed and that may reach Git), within the
 /// turn: never `Busy` or `NoRemote`. A failure leaves one automatic log line, replacing
-/// `replaces`.
+/// `replaces`. `before`: every reference as the fetch before this one in the turn left
+/// them, read then; `None` reads them now. Returns, with the outcome, every reference as
+/// this fetch leaves them when that is known (read after it, or nothing ran), for the next.
 async fn fetch_one_in(
     turn: &WriteTurn<'_>,
     remote: &str,
     replaces: Option<u64>,
-) -> BackgroundFetch {
+    before: Option<RefSnapshot>,
+) -> (BackgroundFetch, Option<RefSnapshot>) {
     let cancel = turn.cancel().clone();
     let started_ms = epoch_ms();
     let clock = Instant::now();
@@ -206,11 +216,12 @@ async fn fetch_one_in(
 
     let addresses = match remote_addresses(turn, &[remote.to_string()]) {
         Ok(addresses) => addresses,
-        Err(e) => return failed_early(&args, e),
+        // Nothing ran: the references are as they were.
+        Err(e) => return (failed_early(&args, e), before),
     };
-    let before = match snapshot(turn) {
+    let before = match before.map_or_else(|| snapshot(turn), Ok) {
         Ok(refs) => refs,
-        Err(e) => return failed_early(&args, e),
+        Err(e) => return (failed_early(&args, e), None),
     };
 
     // Git's last lines, already redacted: the words of a fetch stopped at the limit.
@@ -272,32 +283,39 @@ async fn fetch_one_in(
             said
         };
         let entry = log(&args, None, &words);
-        return BackgroundFetch::Failed(CoreError {
+        let failed = BackgroundFetch::Failed(CoreError {
             kind: ErrorKind::GitFailed,
             message: timed_out_words(),
             detail: Some(words),
             log_entry: Some(entry),
         });
+        return (failed, None);
     }
     let out = match result {
         Ok(out) => out,
-        Err(e) if e.kind == ErrorKind::Cancelled => return BackgroundFetch::Cancelled,
+        Err(e) if e.kind == ErrorKind::Cancelled => return (BackgroundFetch::Cancelled, None),
         // Ended by a signal, or Git could not start: redacted and logged as a failure
         // before the fetch ran is, so every failure leaves the core by one route.
-        Err(e) => return failed_early(&args, e),
+        Err(e) => return (failed_early(&args, e), None),
     };
     let output = format!("{}{}", String::from_utf8_lossy(&out.stdout), out.stderr);
     if out.code != 0 {
+        // A failed fetch may have changed some references: the next one reads them anew.
         let mut err = turn.failure(&out, &args);
         err.log_entry = Some(log(&args, Some(out.code), &output));
-        return BackgroundFetch::Failed(err);
+        return (BackgroundFetch::Failed(err), None);
     }
     match snapshot(turn) {
-        Ok(after) if after == before => BackgroundFetch::Unchanged,
+        Ok(after) if after == before => (BackgroundFetch::Unchanged, Some(after)),
+        Ok(after) => {
+            let log_entry = log(&args, Some(0), &output);
+            (BackgroundFetch::Changed { log_entry }, Some(after))
+        }
         // Unreadable now: logged as a change, so the window reads the references again.
-        _ => BackgroundFetch::Changed {
-            log_entry: log(&args, Some(0), &output),
-        },
+        Err(_) => {
+            let log_entry = log(&args, Some(0), &output);
+            (BackgroundFetch::Changed { log_entry }, None)
+        }
     }
 }
 
@@ -332,8 +350,21 @@ async fn listed_remotes(turn: &WriteTurn<'_>) -> Result<Vec<String>> {
         .collect())
 }
 
+thread_local! {
+    /// How many reference snapshots this thread took: what [`snapshots_taken`] reads.
+    static SNAPSHOTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread has read every reference for a background fetch: for tests
+/// of how many reads a fetch costs (a single-threaded runtime polls it on one thread).
+#[doc(hidden)]
+pub fn snapshots_taken() -> usize {
+    SNAPSHOTS.with(std::cell::Cell::get)
+}
+
 /// Every reference of the repository now, read in-process.
 fn snapshot(turn: &WriteTurn<'_>) -> Result<RefSnapshot> {
+    SNAPSHOTS.with(|n| n.set(n.get() + 1));
     let unreadable = |e: &dyn std::fmt::Display| CoreError {
         kind: ErrorKind::Io,
         message: "Could not read the references.".into(),

@@ -27,7 +27,8 @@ export const commands = {
 	/**
 	 * The open tabs; the first answer of a run reopens the saved ones and says what became
 	 * of those that did not open (`dropped`, `notices`). Answers may arrive out of order:
-	 * apply one only if its `seq` is above the last applied.
+	 * apply one only if its `seq` is above the last applied. A tab found gone is told with
+	 * `RepoGone`, as a watcher tells it.
 	 */
 	sessionRestore: (options?: InvokeOptions) => __TAURI_INVOKE<SessionState_Serialize>("session_restore", undefined, options),
 	/** Records which tab is active, so it is active again next launch. */
@@ -67,8 +68,10 @@ export const commands = {
 	graphRun: (id: RepoId, anchor: string, to: RunTo, options?: InvokeOptions) => __TAURI_INVOKE<GraphRun>("graph_run", { id, anchor, to }, options),
 	/**
 	 * Makes `scope` the scope of tab `id`'s graph: a new graph, one generation later, unless
-	 * `scope` is the one last asked for. Answers with the graph now in place, before any of
-	 * its rows are known; its progress follows as `GraphProgress` events.
+	 * `scope` is the one last asked for and `user.email` is as the graph has it (read again
+	 * for Mine, and when the graph has none). Mine without an e-mail changes nothing. Answers
+	 * with the graph now in place, before any of its rows are known; its progress follows as
+	 * `GraphProgress` events.
 	 */
 	graphSetScope: (id: RepoId, scope: GraphScope, options?: InvokeOptions) => __TAURI_INVOKE<GraphLength_Serialize>("graph_set_scope", { id, scope }, options),
 	/**
@@ -703,6 +706,7 @@ export const events = {
 	githubSignInNeeded: makeEvent<GithubSignInNeeded_Serialize, GithubSignInNeeded_Deserialize>("github-sign-in-needed"),
 	githubSignInPushBlocked: makeEvent<GithubSignInPushBlocked_Serialize, GithubSignInPushBlocked_Deserialize>("github-sign-in-push-blocked"),
 	graphProgress: makeEvent<GraphProgress_Serialize, GraphProgress_Deserialize>("graph-progress"),
+	mergeNotRecorded: makeEvent<MergeNotRecorded, MergeNotRecorded>("merge-not-recorded"),
 	opLogAdded: makeEvent<OpLogAdded_Serialize, OpLogAdded_Deserialize>("op-log-added"),
 	opProgress: makeEvent<OpProgress_Serialize, OpProgress_Deserialize>("op-progress"),
 	prCreateSending: makeEvent<PrCreateSending, PrCreateSending>("pr-create-sending"),
@@ -2194,6 +2198,15 @@ export type MergeMethod =
 "Squash" | 
 /**  `Rebase and merge`. */
 "Rebase";
+
+/**
+ *  A merge GitHub made in repository `id` could not be recorded as a step: notify, under
+ *  that repository, with `message` ([`merge_not_recorded`]). Sent once per record.
+ */
+export type MergeNotRecorded = {
+	id: RepoId,
+	message: string,
+};
 
 /**  What the merge tool did with the file, as the index tells once it closed. */
 export type MergeToolOutcome = 
@@ -3688,9 +3701,10 @@ export type SessionState_Deserialize = {
 	 */
 	dropped: string[],
 	/**
-	 *  What happened to saved tabs at launch, one sentence each, worded by cause: a tab
-	 *  removed (see `dropped`), or one kept as a gone tab because its folder could not be
-	 *  reached (a volume not mounted, say). Only in the first answer of a run.
+	 *  Sentences to tell once: what happened to saved tabs at launch, one each (a tab kept
+	 *  as a gone tab because its folder could not be reached, a volume not mounted, say;
+	 *  a removed tab is told only through `dropped`), and that the settings could not be
+	 *  read or saved.
 	 */
 	notices: string[],
 	/**
@@ -3712,9 +3726,10 @@ export type SessionState_Serialize = {
 	 */
 	dropped: string[],
 	/**
-	 *  What happened to saved tabs at launch, one sentence each, worded by cause: a tab
-	 *  removed (see `dropped`), or one kept as a gone tab because its folder could not be
-	 *  reached (a volume not mounted, say). Only in the first answer of a run.
+	 *  Sentences to tell once: what happened to saved tabs at launch, one each (a tab kept
+	 *  as a gone tab because its folder could not be reached, a volume not mounted, say;
+	 *  a removed tab is told only through `dropped`), and that the settings could not be
+	 *  read or saved.
 	 */
 	notices: string[],
 	/**

@@ -611,3 +611,44 @@ async fn git_that_cannot_start_for_the_fetch_is_redacted_where_it_leaves_the_cor
     assert!(e.log_entry.is_some());
     assert!(oplog.list().iter().all(|l| !l.output.contains(&secret)));
 }
+
+/// R-M9: a background fetch over N remotes reads every reference N + 1 times, not 2N:
+/// each remote's "after" is the next one's "before" (the same repository, read one after
+/// the other). Each remote that brought something in still has its own line, and one that
+/// brought nothing has none.
+#[tokio::test(flavor = "current_thread")]
+async fn a_fetch_of_three_remotes_reads_the_references_four_times() {
+    let (origin, b, c) = (
+        remote_with_commit(),
+        remote_with_commit(),
+        remote_with_commit(),
+    );
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["remote", "add", "b", &b.url()]);
+    local.git(&["remote", "add", "c", &c.url()]);
+    local.git(&["fetch", "-q", "--all"]);
+    // In `git remote`'s order: `b` and `origin` bring something in, `c` nothing.
+    b.git(&["branch", "new-b", "main"]);
+    origin.git(&["branch", "new-origin", "main"]);
+    let (writer, oplog) = local.writer();
+    let before = memegit_core::write::background_fetch::snapshots_taken();
+    let outcome = writer.background_fetch(None, &CancelToken::new()).await;
+    let taken = memegit_core::write::background_fetch::snapshots_taken() - before;
+    assert!(
+        matches!(outcome, BackgroundFetch::Changed { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(taken, 4);
+    let lines: Vec<String> = oplog.list().into_iter().map(|e| e.command).collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].ends_with("fetch --prune --progress -- b"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].ends_with("fetch --prune --progress -- origin"),
+        "{lines:?}"
+    );
+    assert!(has_ref(&local, "refs/remotes/b/new-b"));
+    assert!(has_ref(&local, "refs/remotes/origin/new-origin"));
+}

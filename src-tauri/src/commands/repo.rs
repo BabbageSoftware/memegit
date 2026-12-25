@@ -84,10 +84,19 @@ pub async fn repo_close(app: AppHandle, id: RepoId) -> Result<(), CoreError> {
 
 /// The open tabs; the first answer of a run reopens the saved ones and says what became
 /// of those that did not open (`dropped`, `notices`). Answers may arrive out of order:
-/// apply one only if its `seq` is above the last applied.
+/// apply one only if its `seq` is above the last applied. A tab found gone is told with
+/// `RepoGone`, as a watcher tells it.
 #[tauri::command]
 pub async fn session_restore(app: AppHandle) -> Result<SessionState, CoreError> {
-    off_main(app, |state| state.restore()).await
+    let handle = app.clone();
+    off_main(app, move |state| {
+        state.restore_telling(|id| {
+            if let Err(e) = tauri_specta::Event::emit(&crate::events::RepoGone { id }, &handle) {
+                eprintln!("memegit: could not send RepoGone: {e}");
+            }
+        })
+    })
+    .await
 }
 
 /// Records which tab is active, so it is active again next launch.

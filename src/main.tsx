@@ -8,6 +8,7 @@ import { startTheme } from "./features/settings/theme";
 import { startFastForward } from "./features/settings/fastForward";
 import { loadPreviews } from "./features/palette/previews";
 import { startAutoFetch } from "./features/remotes/autoFetch";
+import { startMergeNotRecorded } from "./features/pulls/mergeNotRecorded";
 
 // The saved theme, following the system when it is System; the graph, the diff editor
 // and the terminal re-theme when `data-theme` changes.
@@ -25,6 +26,9 @@ loadPreviews(notifyError);
 // failure of a streak, and tells the core when the window is hidden or shown (from the
 // first frame on).
 startAutoFetch((e) => notifyError(toCoreError(e)));
+
+// A merge GitHub made whose step could not be recorded: said at once, under its repository.
+startMergeNotRecorded((e) => notifyError(toCoreError(e)));
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
