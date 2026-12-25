@@ -661,14 +661,14 @@ impl GithubAccount {
     }
 
     /// Makes a pending pair, adds it, and only then puts it in place as the key (see
-    /// [`key::commit`]): the runner never offers a key GitHub has not accepted. A `201`
+    /// [`key::Pending::commit`]): the runner never offers a key GitHub has not accepted. A `201`
     /// is acceptance, whatever its body.
     fn generate_with(&self, dir: &Path, token: &Secret) -> Result<()> {
-        let line = key::generate(dir)?;
+        let (pending, line) = key::generate(dir)?;
         match api::add_key(&self.endpoints, token, &key::title(), &line) {
-            Ok(()) => key::commit(dir),
+            Ok(()) => pending.commit(),
             Err(e) => {
-                let _ = key::discard(dir);
+                let _ = pending.discard();
                 if matches!(e, ApiError::Unauthorized) {
                     self.drop_session();
                 }
@@ -1323,7 +1323,11 @@ mod tests {
             let err = f.account.generate_key().unwrap_err();
             let dir = f.config.join("ssh");
             assert!(!key::private_path(&dir).exists() && !key::public_path(&dir).exists());
-            assert!(!key::pending_private_path(&dir).exists());
+            assert_eq!(
+                std::fs::read_dir(&dir).unwrap().count(),
+                0,
+                "no pending pair is left"
+            );
             assert!(f.account.status().connected);
             assert_eq!(f.account.status().key_fingerprint, None);
             assert_nothing_leaked(&f, &[format!("{err:?}")]);
