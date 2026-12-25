@@ -1,0 +1,224 @@
+# Keyboard shortcuts
+
+Every key memegit handles, by where it works. Keys are written as macOS shows them: ⌘ Command,
+⇧ Shift, ⌥ Option, ⌃ Control, ↩ Return, ⎋ Esc, ⇥ Tab, ⌫ Delete (the key above Return),
+⌦ Forward Delete (fn-⌫ on a laptop keyboard). Home, End, Page Up and Page Down are fn-←,
+fn-→, fn-↑ and fn-↓ on a laptop keyboard.
+
+Three rules decide who gets a key:
+
+- **An open layer takes keys first.** A dialog, confirmation, prompt or the palette is a layer
+  (`layout/layers.ts`). While one is open, a key aimed at something under it goes nowhere,
+  ⎋ closes the top layer, and ⇥ and ⇧⇥ move between its controls and wrap around inside it.
+  A key that belongs to an input method's composition (Japanese, Chinese, …) is the input
+  method's: ⎋ then cancels the composition, not the dialog.
+- **Text being edited keeps its keys.** In a text field, the commit message, the conflict
+  editor and the terminal, ⌘Z is the field's own.
+- **The terminal keeps every key without ⌘** (below).
+
+## Anywhere in the window
+
+| Keys | What it does | When it does nothing |
+| --- | --- | --- |
+| ⌘K | Opens the command palette. | while a dialog, confirmation or prompt is open; on a held key's repeats; during an input method's composition |
+| ⌘Z | Opens the undo dialog for the newest step of the active repository ([../user/undo.md](../user/undo.md)). | in a text field, the commit message, a diff or the conflict editor, the terminal or a menu; while any layer is open; on repeats; during composition; with no repository open; with ⇧, ⌃ or ⌥ held |
+
+⇧⌘Z redoes nothing in memegit (`undo/shortcut.ts`).
+
+## The menu bar
+
+The app defines no menu of its own; the window has Tauri's default macOS menu
+(`tauri::menu::Menu::default`, `tauri` 2.13.1 with `muda` 0.22.3). Its items with keys:
+
+| Menu | Item | Keys |
+| --- | --- | --- |
+| memegit | Hide memegit | ⌘H |
+| memegit | Hide Others | ⌥⌘H |
+| memegit | Quit memegit | ⌘Q |
+| File | Close Window | ⌘W |
+| Edit | Undo | ⌘Z |
+| Edit | Redo | ⇧⌘Z |
+| Edit | Cut, Copy, Paste, Select All | ⌘X, ⌘C, ⌘V, ⌘A |
+| View | Toggle Full Screen | ⌃⌘F |
+| Window | Minimize | ⌘M |
+
+The Window menu's Zoom, the About item and Services have no keys.
+
+The Edit menu's Undo and Redo are the system's text undo, not memegit's step undo.
+
+## Tabs
+
+With focus on a tab in the tab bar (`tabs/TabBar.tsx`):
+
+| Keys | What it does |
+| --- | --- |
+| ← → | Moves to the tab on that side, coming round past either end, and shows it. |
+| Home, End | Moves to the first or the last tab and shows it. |
+| ⌦ | Closes the focused tab. The handler listens for the key named `Delete`, which macOS gives to Forward Delete; ⌫ does not close a tab. |
+
+The tab bar's **⌘K** button opens the palette, as ⌘K does.
+
+## The command palette
+
+With the palette open (`palette/Palette.tsx`):
+
+| Keys | What it does |
+| --- | --- |
+| ↑ ↓ | Moves to the result above or below. |
+| Home, End | Moves to the first or the last result. |
+| ↩ | Runs the result. A held ↩'s repeats run nothing. |
+| ⇥ | On a branch or a tag, in the first list: opens its menu as a second list. |
+| ⌫ | In the second list, with the field empty: back to the first list. |
+| ⎋ | In the second list: back to the first; otherwise closes the palette. |
+| ⌘K | Closes the palette. |
+
+What ↩ does for each kind of result is on
+[../user/command-palette.md](../user/command-palette.md#what-enter-does).
+
+## Menus
+
+In an open menu (`menu/Menu.tsx`):
+
+| Keys | What it does |
+| --- | --- |
+| ↑ ↓ | Moves to the item above or below, coming round past either end. |
+| Home, End | Moves to the first or the last item. |
+| ⎋, ⇥ | Closes the menu. |
+
+Where the context-menu key or ⇧F10 opens a menu:
+
+- on the selected commit in the graph (the run's menu when a run is selected);
+- on a line of the left panel that has a menu (a branch, a tag, a remote, a stash, a
+  worktree, a pull request), and on a section heading that has one.
+
+## The left panel
+
+| Keys | Where | What it does |
+| --- | --- | --- |
+| ⎋ | the **Filter** field, with text in it | Clears the filter. |
+| ← | a folder of branches, or a remote, that is open | Folds it. |
+| → | a folder or a remote that is folded | Opens it. |
+
+## The graph
+
+With focus in the graph (`graph/GraphCanvas.tsx`):
+
+| Keys | What it does |
+| --- | --- |
+| ↑ ↓ | Selects the commit above or below. ↑ on the top row, or with nothing selected, moves to the working changes row when it is shown. ↓ past the last row of a cut history reads out the line that says so. |
+| ⇧↑ ⇧↓ | With a commit selected: moves the far end of the selected run one commit along the line; toward the anchor it removes one. |
+| ⎋ | With a run selected: leaves the anchor alone selected. Without one, the key is not the graph's. |
+| Page Up, Page Down | Scrolls by a screen less one row. |
+| Home, End | Scrolls to the top or the bottom. |
+| Space, ⇧Space | Scroll as the browser scrolls a box; the graph adds nothing. |
+| context-menu key, ⇧F10 | Opens the selected commit's menu, or the run's. |
+
+On the working changes row, ↓ moves to the graph (`working/WorkingRow.tsx`).
+
+| Keys | Where | What it does |
+| --- | --- | --- |
+| ↩ | the graph's search field | Shows the next match. |
+| ⇧↩ | the graph's search field | Shows the previous match. |
+| ⎋ | the graph's search field | Clears the search and moves to the graph. |
+| ← → ↑ ↓ | a scope chip (All, Current branch, Mine) | Moves to the next available scope, coming round, and chooses it. |
+| ← → | the divider of the branch column | Narrows or widens the column by 16 px. |
+
+## Panes
+
+| Keys | Where | What it does |
+| --- | --- | --- |
+| ← → | a divider between panes (**Resize references**, **Resize details**) | Moves it by 16 px. |
+| ⎋ | a diff (of a commit's file or of a working change) | Closes the diff, unless the editor used the key or a layer is open. |
+| ⌘A | a diff | Selects the diff's text, not the page around it. |
+
+## The commit message
+
+| Keys | Where | What it does |
+| --- | --- | --- |
+| ↩ | the summary field | Moves to the description. Nothing commits from the keyboard (`changes/CommitBox.tsx`). |
+
+## Conflicts
+
+| Keys | Where | What it does |
+| --- | --- | --- |
+| F7 | anywhere in the conflict editor's section | Moves to the next conflict block. |
+| ⇧F7 | the same | Moves to the previous conflict block. |
+| editing keys, ⌘Z, ⇧⌘Z | the conflict editor's text | CodeMirror's default keys and its own undo history (`historyKeymap`, `defaultKeymap`). ⇥ and ⇧⇥ leave the editor; ⎋ only collapses a multiple selection. |
+
+F7 does nothing with ⌘, ⌃ or ⌥ held.
+
+## Dialogs
+
+Besides ⎋ and ⇥ in every layer:
+
+| Keys | Dialog | What it does |
+| --- | --- | --- |
+| ↩ | Undo | On **Drop step**: drops the step. On **Cancel**, or with no step to undo: closes. Elsewhere: undoes. A held ↩'s repeats do nothing. |
+| ↩, Space, ⎋ | the prompt dialog's notice (a prompt withdrawn) | Close the notice, but only after a quiet moment since the last key; every other key is swallowed. |
+| held ↩ or ⎋ | the prompt dialog | Neither sends nor refuses: the key was pressed for something else. |
+| ⌘↩ | Create pull request | Sends it. |
+| ⎋ | Create pull request, with a picker's list shown | Closes the list, not the dialog. |
+| ↓, ↑ | a picker (reviewers, assignees, labels) | ↓ opens the list and moves down; ↑ moves up. |
+| ↩ | a picker, list shown | Adds or removes the marked entry; not with ⌘ or ⌃. |
+| ⌫ | a picker, field empty | Removes the last chosen entry. |
+| ← → | Add remote, on its tabs (`URL`, `GitHub`) | Switches to the other tab. |
+| ↩ | Add remote, in a field while the address check has not answered | Remembered: the remote is added once the check answers, for that address. |
+| ↑ ↓, ↩ | the list of GitHub repositories | Move in the list; ↩ takes the repository where the list picks one. |
+| ↑ ↓ | Interactive rebase, on a line | Moves to the line above or below. |
+| ⌥↑ ⌥↓ | Interactive rebase, on a line | Moves the line up or down. |
+| P, R, S, F, D | Interactive rebase, on a line | Sets Pick, Reword, Squash, Fixup or Drop, where the line allows it; not with ⌘, ⌃ or ⌥. |
+| ↩ | Interactive rebase, on a line | Does nothing. |
+| ↑ ↓ | Settings, the section list | Moves to and shows the section above or below. |
+
+A notification card opened from the status bar, and the notifications inbox, close with ⎋
+while the focus is in them or on nothing.
+
+## The terminal
+
+While the terminal has the focus (`terminal/XtermHost.tsx`):
+
+- Every key without ⌘ goes to the shell, ⌃C, ⎋, ⇥ and the arrows included, and none reaches
+  the app: ⎋ closes nothing.
+- ⌘ combinations are not sent to the shell. They reach the window, where ⌘Z does not open the
+  undo dialog while the terminal has the focus.
+
+| Keys | What it does |
+| --- | --- |
+| ⌘ ⎋ | Leaves the terminal: the focus goes to its panel. The panel says `⌘ Esc leaves the terminal`. |
+| ⌘K | Opens the command palette. |
+| ⌘A | Selects everything in the terminal (xterm.js's own). |
+
+## Drags and sweeps
+
+| Keys | What it does |
+| --- | --- |
+| ⎋ | Ends a drag of a branch, tag, commit or run: nothing is dropped. |
+| ⎋ | Ends a sweep of graph rows: the anchor stays selected alone. |
+
+A key pressed while a card waits to show, or shows, over the branch column hides it.
+
+## Mouse gestures without a button
+
+| Gesture | Where | What it does |
+| --- | --- | --- |
+| Double click | a local branch's line in the left panel, its pill in the graph or in the hover card | Switches to it (its menu's switch). Nothing on the current branch. A branch checked out in another worktree opens that worktree's tab. |
+| Double click | a remote branch's line or pill | Switches to its local branch (the menu's switch); nothing on the remote branch of the current one. |
+| Double click | a tag, a stash | Nothing. |
+| Double click | a worktree's line | Opens it in a tab; nothing on this tab's own or a missing one. |
+| Double click | a remote's own line | Makes it the active remote; nothing on the active one. |
+| Double click | a pull request's line | Checks it out. |
+| Double click | a repository in the list of GitHub repositories | Takes it where the list picks one; otherwise selects it. |
+| Right click (or ⌃-click) | a commit row, a pill, a line of the left panel, a section heading, a palette result | Opens that thing's menu. With a run selected, on a row of the run: the run's menu; on another row: selects that row alone, then its menu. |
+| Right click | a text field or the terminal | The system's edit menu (Copy, Paste). |
+| Right click | anywhere else | Nothing: the browser's own menu never shows (`menu/contextGuard.ts`). |
+| Shift-click | a graph row, with a commit selected | Selects the run from the selected commit to that row. |
+| Press and move 4 px | a branch's or tag's pill in the graph, or a branch's line in the left panel | Drags it. |
+| Press and move 4 px | a selected graph row | Drags the commit or the run. |
+| Press and move 4 px | another graph row | Sweeps: selects the run from the pressed row to the row under the pointer, scrolling near the edges. |
+| Drop | the working changes row, a local branch's name (graph or left panel) | Opens the drop menu for that pair; a drop never runs anything by itself. |
+| Drop a local branch | a remote branch's name (graph or left panel) | Opens the drop menu with `Push LOCAL to REMOTE/NAME`. |
+| Drag | a divider between panes, the branch column's divider | Resizes. |
+| Hover 120 ms | a graph row's branch column that hides labels | Shows a card with every label in full. |
+
+A right or ⌃ press starts no drag and resizes nothing. Drags use pointer events, not HTML
+drag and drop; the interface does not listen for files dropped on the window.
