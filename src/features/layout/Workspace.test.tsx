@@ -1,3 +1,7 @@
+// One repository's workspace with the core mocked: the references, the graph and its runs,
+// menus and dialogs and their withdrawal on a references read, the write gate's running line
+// and Cancel, drag and drop onto the working row and branches, the diff cover over the
+// History section and its focus, the bottom panel, and a repository whose folder goes.
 import { headOidFromRefs } from "../../test/headOid";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
@@ -2025,7 +2029,7 @@ describe("the working row steps aside (spec, Part 4)", () => {
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await act(async () => {});
     await act(async () => {});
-    // One read of HEAD's id (B247: not of every reference), for the clean arrival held under the menu.
+    // One read of HEAD's id (not of every reference), for the clean arrival held under the menu.
     expect(commands.headOid.mock.calls.length - headReads).toBe(1);
     expect(commands.headOid).toHaveBeenLastCalledWith(7);
     expect(commands.refsList.mock.calls.length - reads).toBe(0);

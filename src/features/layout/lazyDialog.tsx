@@ -1,7 +1,10 @@
 /**
- * Dialogs opened rarely, each in its own chunk, out of the launch bundle (UI-8).
+ * Dialogs opened rarely, each in its own chunk, out of the launch bundle. Parts that are not
+ * dialogs but open the same way load through it too: the conflict editor
+ * (`changes/ChangesPanel.tsx`) and the command palette (`palette/Palette.tsx`).
  *
- * `prefetchDialogs()` loads every one once in the background after the first frame (`Root`),
+ * `prefetchDialogs()` loads every one once in the background after the first frame and the
+ * first graph rows (`Root.tsx`),
  * so no first open waits on its code: once a dialog's code is in, it renders at once, as if
  * it had never been split, and never suspends (as `terminal/xtermChunk.ts` renders xterm).
  * Opened before its code is in, it shows once the code arrives; meanwhile its `fallback` is
