@@ -23,8 +23,10 @@ import { useCornerSlot } from "../notify/corner";
 import { oneLine } from "../oplog/text";
 import { cancelOp, useRemoteOps, type RemoteOp } from "./ops";
 
+/** Whether any modal layer is open: the toast then docks in the top band. */
 const layered = () => topLayer() !== null;
 
+/** Every running operation (and one just cancelled), in the band, the corner's column or the corner; nothing while there is none. */
 export function ProgressToast() {
   const ops = useRemoteOps();
   const band = useSyncExternalStore(subscribeLayers, layered);
@@ -56,6 +58,7 @@ export function ProgressToast() {
 /** The band's height; `Modal` keeps every layer's box below it (its `pt-14`). */
 const TOAST_BAND = "h-10";
 
+/** A run that ended cancelled: its label and `cancelled.`, shown briefly (`ENDED_SHOWN_MS`); `band`: docked in the top band. */
 function Cancelled({ op, band }: { op: RemoteOp; band: boolean }) {
   // A label may hold a name from the repository: on one line wherever it is shown or spoken.
   const label = oneLine(op.label);
@@ -73,6 +76,11 @@ function Cancelled({ op, band }: { op: RemoteOp; band: boolean }) {
   );
 }
 
+/**
+ * A running operation: its label (on one line), Git's phase and percentage, Cancel, and in
+ * the corner a progress bar and the clone's ignored-password line; `band`: one line in the
+ * top band.
+ */
 function Running({ op, band }: { op: RemoteOp; band: boolean }) {
   const label = oneLine(op.label);
   const phase = op.phase ? `${op.phase}${op.percent !== null ? ` ${op.percent}%` : ""}` : "Starting…";
@@ -129,6 +137,7 @@ function Running({ op, band }: { op: RemoteOp; band: boolean }) {
   );
 }
 
+/** The least time between two changes of what a screen reader is told of one entry. */
 const SPEAK_EVERY_MS = 1000;
 
 /** `value`, changing at most once every `SPEAK_EVERY_MS`: the latest value wins. */

@@ -1,3 +1,6 @@
+/**
+ * Tests of the server icon on each remote's line in the sidebar (`RefsPanel.tsx`).
+ */
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Refs_Serialize } from "../../ipc/bindings";

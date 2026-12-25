@@ -1,5 +1,8 @@
 //! Events the core pushes to the interface. Each event type is registered in [`all`],
 //! which also puts it in the generated bindings.
+//!
+//! Events go one way, and nothing here waits for one to arrive: a failed send is printed
+//! to standard error or ignored.
 
 use memegit_core::Repo;
 use memegit_core::graph::{GraphLen, GraphScope};
@@ -17,18 +20,25 @@ use crate::state::{AppState, GraphInputs, RepoId};
 /// Something in repository `id` changed; the interface refetches the views `scopes` affect.
 #[derive(Serialize, specta::Type, tauri_specta::Event, Clone, Debug)]
 pub struct RepoChanged {
+    /// The tab whose repository changed.
     pub id: RepoId,
+    /// What may have changed: the working tree, the index, the references.
     pub scopes: Vec<ChangeScope>,
 }
 
 /// More of a repository's commit graph is known. Sent at most 10 times a second per
 /// graph; the last one for a graph has `complete: true`. `generation` numbers the graph:
-/// rows read from an older generation belong to a graph since replaced.
+/// rows read from an older generation belong to a graph since replaced. Sent through
+/// `graph_progress` in `lib.rs`, from the graph store's walk.
 #[derive(Serialize, Deserialize, specta::Type, tauri_specta::Event, Clone, Debug)]
 pub struct GraphProgress {
+    /// The tab whose graph this is.
     pub id: RepoId,
+    /// The graph's number; one graph replacing another has a higher one.
     pub generation: u32,
+    /// How many rows are known so far.
     pub known: u32,
+    /// The walk has ended: `known` is the graph's length.
     pub complete: bool,
     /// The walk stopped at the commit limit with older history left; see `GraphLength`.
     pub truncated: bool,
@@ -57,19 +67,24 @@ impl GraphProgress {
 }
 
 /// Repository `id`'s folder disappeared (deleted, renamed or unmounted). Its commands
-/// now fail; the tab can only be closed.
+/// now fail; the tab can only be closed. Sent by `events::repo_gone` for the watcher, and by
+/// `session_restore` for a tab it finds gone.
 #[derive(Serialize, specta::Type, tauri_specta::Event, Clone, Debug)]
 pub struct RepoGone {
+    /// The tab whose folder is gone.
     pub id: RepoId,
 }
 
-/// Repository `id`'s timeline changed: re-read it with `steps_list`.
+/// Repository `id`'s timeline changed: re-read it with `steps_list`. Sent from `lib.rs`
+/// when the repository's write queue reports a change of its steps.
 #[derive(Serialize, specta::Type, tauri_specta::Event, Clone, Debug)]
 pub struct StepsChanged {
+    /// The tab whose timeline changed.
     pub id: RepoId,
 }
 
-/// A command was added to the operation log.
+/// A command was added to the operation log. Sent from `lib.rs` by the operation log's
+/// callback; the entry's command and output are redacted by the core as it is added.
 #[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
 pub struct OpLogAdded(pub OpLogEntry);
 
@@ -78,6 +93,7 @@ pub struct OpLogAdded(pub OpLogEntry);
 /// none. Sent before Git runs.
 #[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
 pub struct ClonePasswordIgnored {
+    /// The clone's operation id, as the interface gave it to `clone`.
     pub op_id: String,
 }
 
@@ -86,8 +102,11 @@ pub struct ClonePasswordIgnored {
 /// `phase` is one of the phase names Git prints, never text from the server.
 #[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
 pub struct OpProgress {
+    /// The operation's id, as the interface gave it to the command.
     pub op_id: String,
+    /// The phase Git is in, as one of the core's fixed phase names.
     pub phase: String,
+    /// How far the phase has got, from 0 to 100; `None` when Git only counts.
     pub percent: Option<u8>,
 }
 
@@ -96,17 +115,20 @@ pub struct OpProgress {
 /// else of the create is told.
 #[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
 pub struct PrCreateSending {
+    /// The tab the pull request is created from.
     pub id: RepoId,
+    /// The create's operation id, as the interface gave it to `pr_create`.
     pub op_id: String,
 }
 
 /// Git or SSH asks for a username, password or passphrase: show this prompt and
-/// answer it with `prompt_answer`. Only one is shown at a time.
+/// answer it with `prompt_answer`. Only one is shown at a time. Relayed from the prompt
+/// hub in `lib.rs`; the answer never travels in an event.
 #[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
 pub struct PromptRequested(pub PromptRequest);
 
 /// The prompt shown is no longer wanted (its Git command ended or it timed out):
-/// close it without answering.
+/// close it without answering. Relayed from the prompt hub in `lib.rs`.
 #[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
 pub struct PromptWithdrawn {
     /// A plain TypeScript `number`: never near 2^32.
@@ -118,35 +140,44 @@ pub struct PromptWithdrawn {
 /// own Git settings change how it connects (never sent for a clone, which has no settings
 /// of its own yet, so `id` is set). Sent before a foreground
 /// fetch, pull or push to an eligible `https://github.com/…` address starts, at most once
-/// per repository per app run; the run goes on as before. Carries nothing from Git or from
-/// the address. The interface says: `This repository's own Git settings change how it
-/// connects. memegit will not use your GitHub sign-in here.`
+/// per working folder per app run (each worktree counts once); the run goes on as before.
+/// Carries nothing from Git or from the address. Relayed from the prompt hub in `lib.rs`.
+/// The interface says: `This repository's own Git settings change how it connects.
+/// memegit will not use your GitHub sign-in here.`
 #[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
 pub struct GithubSignInBlocked {
+    /// The tab whose run raised the notice.
     pub id: Option<RepoId>,
+    /// The run's operation id; `None` when the run has none.
     pub op_id: Option<String>,
 }
 
 /// GitHub is not connected (or the Keychain gave no token) and a foreground fetch, pull,
 /// push or clone to an `https://github.com/…` address is about to start in repository `id`
-/// (`None`: a clone): sent at most once per repository per app run (once for clones); the
-/// run goes on as before. Carries nothing from Git or from the address. The interface says
-/// `Connect to GitHub to use HTTPS without a password.` with `Connect…`.
+/// (`None`: a clone): sent at most once per working folder per app run (once for clones);
+/// the run goes on as before. Carries nothing from Git or from the address. The interface
+/// says `Connect to GitHub to use HTTPS without a password.` with `Connect…`. Relayed from
+/// the prompt hub in `lib.rs`.
 #[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
 pub struct GithubSignInNeeded {
+    /// The tab whose run raised the notice; `None` for a clone.
     pub id: Option<RepoId>,
+    /// The run's operation id; `None` when the run has none.
     pub op_id: Option<String>,
 }
 
 /// The GitHub sign-in will not answer pushes for repository `id` because its hooks folder
 /// holds a `pre-push` or `reference-transaction` hook, a program that runs inside a push.
 /// Sent before a foreground push to an eligible `https://github.com/…` address starts, at
-/// most once per repository per app run; the push goes on as before. Carries nothing from
+/// most once per working folder per app run; the push goes on as before. Carries nothing from
 /// Git or from the address. The interface says: `This repository runs its own program when
-/// you push. memegit will not use your GitHub sign-in for pushes here.`
+/// you push. memegit will not use your GitHub sign-in for pushes here.` Relayed from the
+/// prompt hub in `lib.rs`.
 #[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
 pub struct GithubSignInPushBlocked {
+    /// The tab whose push raised the notice.
     pub id: Option<RepoId>,
+    /// The push's operation id; `None` when it has none.
     pub op_id: Option<String>,
 }
 

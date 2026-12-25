@@ -31,6 +31,7 @@ function setupAction(bench: Workbench, busy: string | null, label: string): Acti
   };
 }
 
+/** `Start a feature…` (release, hotfix) under `label`: opens the start dialog of `kind`; waits while a write runs. */
 function startAction(bench: Workbench, busy: string | null, kind: FlowKind, label: string): Action {
   return {
     kind: "run",

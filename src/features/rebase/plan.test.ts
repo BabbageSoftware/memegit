@@ -1,3 +1,7 @@
+/**
+ * Tests of the interactive rebase dialog's plan (`plan.ts`): joins, messages and their
+ * bytes, why `Rebase` is disabled, what is sent, and the run menu's presets.
+ */
 import { describe, expect, test } from "vitest";
 import type { RebaseList_Serialize as RebaseList } from "../../ipc/bindings";
 import { actionBlock, blocker, changed, edited, initialLines, reducePlan, typed, joinedDefault, lineInfo, messageOf, move, moveTo, NOT_UTF8, NOTHING_LEFT, presetFits, presetLines, resultText, setAction, setMessage, toPlan, utf8Note, warningText, type Line } from "./plan";

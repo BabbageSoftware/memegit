@@ -1,8 +1,10 @@
 /**
  * One write gate per repository: every part of the interface that changes a repository
- * (the working changes, the reference and commit menus, the toolbar, the conflict banner
- * and editor) sends its command through `runWrite`, so two writes of one repository are
- * never in flight at once from the interface, whichever component started them.
+ * (among them the working changes, the reference and commit menus, the toolbar, the
+ * conflict banner and editor) sends its command through `runWrite`, so two writes of one repository are
+ * never in flight at once from the interface, whichever component started them. What comes
+ * before a tab goes without it: the clone, `git init` (`New repository`'s `Local only`) and
+ * `On GitHub`'s create from a folder.
  *
  * While a write runs, `runWrite` refuses another for that repository (resolving `null`,
  * sending nothing), and `useWriteInFlight` gives every component the running write's
@@ -10,8 +12,11 @@
  * The gate lives outside React, keyed by repository, so it holds across a tab switch:
  * a rebase still running when its tab is shown again keeps the tab's writes disabled.
  *
- * Every write gets a fresh operation id, handed to `op` to send with its command, so any
- * write can be cancelled (`cancelWrite`, sending `op_cancel`); it then ends as `Cancelled`.
+ * Every write gets a fresh operation id, handed to `op` to send with its command. A write
+ * whose command takes the id can be asked to stop (`cancelWrite`, sending `op_cancel`); one
+ * the core stops ends as `Cancelled`. Some writes send commands that take no id (among them
+ * setting and removing an upstream, and dropping an undo step): for them `op_cancel` finds
+ * nothing and the write ends as it would have.
  *
  * A chain of writes that must not be split (the steps of a git flow finish) takes one hold
  * of the gate (`holdWrites`) for all of them: each of its writes is passed the hold and runs,
@@ -23,6 +28,10 @@ import { useMemo, useSyncExternalStore } from "react";
 import { commands, type CoreError, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 
+/**
+ * How a write that was sent ended: its value, or the core's error (a rejection, made a
+ * `CoreError`).
+ */
 export type WriteResult<T> = { ok: true; value: T } | { ok: false; error: CoreError };
 
 /** The write running in a repository: what it is, its operation id, whether Cancel was asked. */
@@ -30,6 +39,7 @@ export type RunningWrite = { label: string; opId: string; cancelling: boolean };
 
 /** One hold of a repository's gate for several writes in a row; see `holdWrites`. */
 export type WriteHold = {
+  /** The repository whose gate is held. */
   readonly repoId: RepoId;
   /** Frees the gate; once only, later calls do nothing. Safe to call from a `finally`. */
   release(): void;
@@ -38,21 +48,26 @@ export type WriteHold = {
 /** `ops`: the operation ids the hold has shown as running, its own and each of its writes'. */
 type Hold = WriteHold & { inFlight: boolean; ops: Set<string> };
 
+/** One repository's gate: the write in flight, the chain holding it, and who follows it. */
 type Gate = { running: RunningWrite | null; hold: Hold | null; listeners: Set<() => void> };
 
+/** Every repository's gate, made on first use and kept for the rest of the run. */
 const gates = new Map<RepoId, Gate>();
 
+/** `repoId`'s gate, made empty if it has none yet. */
 function gate(repoId: RepoId): Gate {
   let g = gates.get(repoId);
   if (!g) gates.set(repoId, (g = { running: null, hold: null, listeners: new Set() }));
   return g;
 }
 
+/** Records `running` as `g`'s write in flight and tells its followers. */
 function set(g: Gate, running: RunningWrite | null) {
   g.running = running;
   for (const l of [...g.listeners]) l();
 }
 
+/** The `useSyncExternalStore` subscribe for `repoId`'s gate. */
 const subscribe = (repoId: RepoId) => (cb: () => void) => {
   const g = gate(repoId);
   g.listeners.add(cb);
@@ -72,10 +87,12 @@ export function useRunningWrite(repoId: RepoId): RunningWrite | null {
 }
 
 /**
- * Asks the core to stop the write running in `repoId` (once). The write then ends as
- * `Cancelled`; a failure to ask is passed to `onError`. With `opId` (the write a Cancel
+ * Asks the core to stop the write running in `repoId` (once). A write the core stops ends as
+ * `Cancelled`; one whose command took no operation id is not stopped. A failure to ask is
+ * passed to `onError`. With `opId` (the write a Cancel
  * button was drawn for), only that write, or a later one of the same hold, is stopped:
- * a write that started after it ended is left running.
+ * a write that started after it ended is left running. Asked between two writes of a hold,
+ * it stops the chain's next write before it is sent (`runWrite` ends it as `Cancelled`).
  */
 export function cancelWrite(repoId: RepoId, onError: (e: unknown) => void = () => {}, opId?: string): void {
   const g = gates.get(repoId);

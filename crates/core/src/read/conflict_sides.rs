@@ -26,7 +26,9 @@ pub enum SideText {
 /// (Git's meaning, as in [`ConflictSide`](crate::write::ConflictSide)).
 #[derive(Serialize, specta::Type, Clone, PartialEq, Eq, Debug)]
 pub struct ConflictSides {
+    /// Index stage 2: the side of the branch checked out (for a merge).
     pub ours: SideText,
+    /// Index stage 3: the side being brought in (for a merge).
     pub theirs: SideText,
 }
 
@@ -68,6 +70,9 @@ pub fn conflict_sides(repo: &Repo, path: &str) -> Result<ConflictSides> {
     })
 }
 
+/// The side whose index entry is `entry` (`None`: the side has no such file). A
+/// submodule or symbolic link is never read; a blob is read only after its header shows
+/// it within `MAX_DIFF_BYTES`.
 fn side_text(
     gix: &gix::Repository,
     entry: Option<(gix::index::entry::Mode, gix::ObjectId)>,

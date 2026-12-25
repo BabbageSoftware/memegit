@@ -28,6 +28,7 @@ export type Sink = { write: (bytes: Uint8Array, done: () => void) => void };
  * must not stall (xterm.js processes writes on timers too).
  */
 export const ACK_BATCH = 64 * 1024;
+/** How long, in milliseconds, processed bytes wait to be acknowledged when fewer than {@link ACK_BATCH} are unsent. */
 export const ACK_DELAY_MS = 16;
 
 /**
@@ -37,16 +38,26 @@ export const ACK_DELAY_MS = 16;
  */
 export const MARKER_WAIT_MS = 1000;
 
+/**
+ * A tab's session as the panel shows it: `idle` (none started yet), `starting` (`term_open`
+ * asked), `open`, `exited` (the shell exited or the core ended the session) or `failed`
+ * (`term_open` was refused).
+ */
 export type Status = "idle" | "starting" | "open" | "exited" | "failed";
 
+/** What the interface keeps for one tab's session. */
 type Entry = {
+  /** Where the session is, as the panel shows it. */
   status: Status;
   /** The core's session id, while open. */
   term: number | null;
+  /** Where output goes: the screen's, once it has reported ready. */
   sink: Sink | null;
+  /** The screen's size as last reported; the session is started and resized to it. */
   size: { cols: number; rows: number };
   /** Typed input not yet sent; one write is in flight at a time, so input stays in order. */
   pending: number[];
+  /** A `term_write` is on its way. */
   writing: boolean;
   /**
    * False once the core said the session has ended (its shell exited): typed input is
@@ -55,9 +66,12 @@ type Entry = {
   accepting: boolean;
 };
 
+/** Each tab's entry, by repository; removed when the tab closes (`closeTerminal`). */
 const entries = new Map<RepoId, Entry>();
+/** The renders following the sessions' status. */
 const listeners = new Set<() => void>();
 
+/** Tab `repoId`'s entry, made idle at 80 × 24 the first time it is asked for. */
 function entry(repoId: RepoId): Entry {
   let e = entries.get(repoId);
   if (!e) {
@@ -73,11 +87,13 @@ function update(repoId: RepoId, change: Partial<Entry>) {
   for (const l of [...listeners]) l();
 }
 
+/** Adds a listener for `useSyncExternalStore`; returns the function that removes it. */
 function subscribe(cb: () => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);
 }
 
+/** Shows a refusal of the core as an error notice. */
 const report = (e: unknown) => notifyError(toCoreError(e));
 
 /** Tab `repoId`'s session status. */
@@ -107,6 +123,11 @@ export function restartTerminal(repoId: RepoId): void {
   if (e.status === "exited" || e.status === "failed") open(repoId);
 }
 
+/**
+ * Starts a session for tab `repoId` at its last size (`term_open`): output arrives on a
+ * channel and is handed to the sink, then acknowledged in batches (`term_ack`); an empty
+ * message is the exit marker. A refusal marks the session failed and is shown as a notice.
+ */
 function open(repoId: RepoId) {
   const { cols, rows } = entry(repoId).size;
   update(repoId, { status: "starting", term: null, pending: [], writing: false, accepting: true });
@@ -182,7 +203,13 @@ function open(repoId: RepoId) {
   );
 }
 
-/** Sends typed or pasted input; in order, joined while a write is in flight. */
+/**
+ * Sends typed or pasted input; in order, joined while a write is in flight. What the screen
+ * hands in is all the shell receives from the interface: what xterm.js produces for keys
+ * and pastes (as UTF-8), its mouse reports, and its replies to the running program's own
+ * queries (among them cursor position, device attributes and focus reports). Dropped while
+ * no session is open or after the core said it has ended.
+ */
 export function sendInput(repoId: RepoId, bytes: Uint8Array): void {
   const e = entries.get(repoId);
   if (!e || e.term === null || !e.accepting) return;
@@ -190,6 +217,11 @@ export function sendInput(repoId: RepoId, bytes: Uint8Array): void {
   flush(repoId);
 }
 
+/**
+ * Sends the queued input as one `term_write` when none is on its way, then the next batch.
+ * A write the core does not take means the session ended: input is dropped from then on.
+ * A refusal is shown only while the session is open.
+ */
 function flush(repoId: RepoId) {
   const e = entries.get(repoId);
   if (!e || e.term === null || e.writing || e.pending.length === 0) return;

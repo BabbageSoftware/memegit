@@ -25,32 +25,44 @@ import { LOADING, SHOWING_FIRST, TRY_AGAIN } from "./pullText";
 /** A picker's list: loading, failed, or the entries (`capped` past 1,000). */
 export type PickState<T> = { kind: "loading" } | { kind: "failed" } | { kind: "ready"; entries: readonly T[]; capped: boolean };
 
+/** What a picker is given by the dialog. */
 type Props<T> = {
+  /** The picker's name, shown above it and spoken for the field and the list. */
   label: string;
+  /** The field's placeholder (`Add reviewers…`); none for Into. */
   placeholder?: string;
+  /** The list to choose from, as loaded. */
   state: PickState<T>;
   /** The sentence when the list failed. */
   failed?: string;
+  /** `Try again` after a failure: the dialog asks for the list once more. */
   onRetry?: () => void;
   /** An entry's name: what is shown, filtered on and chosen. */
   nameOf: (entry: T) => string;
   /** An entry's colour, six hexadecimal digits; null for none (no dot). */
   colourOf?: (entry: T) => string | null;
+  /** The names chosen, in the order chosen; shown as chips. */
   chosen: readonly string[];
+  /** Told the whole new choice on each change. */
   onChange: (next: string[]) => void;
+  /** The most names chosen; past it the entries not chosen are disabled. */
   limit: number;
   /** One entry at most; choosing another replaces it. */
   single?: boolean;
+  /** Disabled while a create runs (and always for Into into a fork's parent): nothing can be chosen or removed. */
   disabled: boolean;
 };
 
+/** A colour drawn only when it is exactly six hexadecimal digits, so GitHub's text never reaches a style. */
 const HEX = /^[0-9a-fA-F]{6}$/;
 
+/** A label's colour as a small dot, hidden from screen readers; nothing for no colour or one not `HEX`. */
 function Dot({ colour }: { colour: string | null | undefined }) {
   if (!colour || !HEX.test(colour)) return null;
   return <span data-dot="" aria-hidden="true" className="size-2 shrink-0 rounded-full ring-1 ring-border" style={{ backgroundColor: `#${colour}` }} />;
 }
 
+/** One picker: chips for what is chosen, a filter field and the list under it; see the header. */
 export function Picker<T>({ label, placeholder, state, failed, onRetry, nameOf, colourOf, chosen, onChange, limit, single = false, disabled }: Props<T>) {
   const labelId = useId();
   const listId = useId();

@@ -322,7 +322,7 @@ async fn run(turn: &WriteTurn<'_>, path: &str, named: &str) -> Result<MergeToolO
     // Above that the `git mergetool` script ended by a signal (128 + its number; 129 is a
     // hangup, never a wrong use, since the run's arguments are the app's own), wherever it
     // was, even between its move of the file to the backup and the copy back: the same
-    // clean-up as a stop (B185).
+    // clean-up as a stop.
     if out.code >= 128 {
         temporaries.remove_all();
         return Err(failure(if out.code == 128 {
@@ -377,7 +377,7 @@ async fn not_startable(
         }));
     }
     // Git's own tools are the scripts in its `mergetools` folder. Its exec path is read
-    // once per session, unlogged (B267).
+    // once per session, unlogged.
     let cache = turn.runner().exec_path_cache();
     let exec_path = match cache.get() {
         Some(path) => path.clone(),
@@ -403,7 +403,7 @@ async fn not_startable(
     }
     // With `mergetool.writeToTemp`, Git's copy of the file is out of sight when Git ends
     // for want of the program, so that end cannot be told after the run: Git's own check
-    // is asked before it, one unlogged process, only then (B185).
+    // is asked before it, one unlogged process, only then.
     if settings.write_to_temp && !program_found_by_git(turn, tool).await? {
         return Ok(Some(not_found_by_git(tool)));
     }
@@ -491,12 +491,19 @@ fn first_word(cmd: &str) -> Option<&str> {
 struct Temporaries {
     /// The file, in the working tree, and its text and permissions before the run.
     file: PathBuf,
+    /// With `mergetool.writeToTemp` only, and only for a regular file: its text and
+    /// permissions before the run, written back when the clean-up (`remove_all`, after a
+    /// run Git did not clean up after, or at quit) leaves no file.
     kept: Option<(Vec<u8>, std::fs::Permissions)>,
     /// Its folder, and the names in it before the run.
     folder: PathBuf,
+    /// The names in `folder` before the run: a name not among them may be a copy of the
+    /// run's; nothing else that was there before is removed (the file itself is replaced
+    /// by Git's backup of it when the file is missing or was cut short).
     before: HashSet<OsString>,
     /// The file name's stem and extension, as `git mergetool` splits it.
     stem: String,
+    /// The extension, with its `.`; empty when the name has none.
     ext: String,
 }
 
@@ -551,6 +558,8 @@ impl Temporaries {
         self.copies().iter().any(|(_, kind)| kind == "BACKUP")
     }
 
+    /// Whether the file is certainly not there (not found; any other error is not taken
+    /// for missing, so nothing is written over it).
     fn file_missing(&self) -> bool {
         std::fs::symlink_metadata(&self.file)
             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
@@ -603,11 +612,16 @@ impl Temporaries {
 /// by the exit hook when the app quits while the tool is open (after it ended the tool's
 /// process group); whichever comes first.
 struct Tidy {
+    /// The temporaries, shared with the exit hook; `None` once one side has removed them,
+    /// so they are removed once only.
     shared: std::sync::Arc<std::sync::Mutex<Option<Temporaries>>>,
+    /// The exit hook's registration, which lasts as long as the run.
     _at_exit: platform::ExitTidy,
 }
 
 impl Tidy {
+    /// Holds `temporaries` and registers the exit hook that removes them if the app quits
+    /// first.
     fn new(temporaries: Temporaries) -> Tidy {
         let shared = std::sync::Arc::new(std::sync::Mutex::new(Some(temporaries)));
         let at_exit = shared.clone();
@@ -622,6 +636,7 @@ impl Tidy {
         }
     }
 
+    /// The temporaries, unless the exit hook took them already.
     fn take(&self) -> Option<Temporaries> {
         self.shared
             .lock()
@@ -629,12 +644,14 @@ impl Tidy {
             .take()
     }
 
+    /// `Temporaries::remove_all`, once, when the exit hook has not done it.
     fn remove_all(&self) {
         if let Some(temporaries) = self.take() {
             temporaries.remove_all();
         }
     }
 
+    /// `Temporaries::backup_left`; false once they were removed.
     fn backup_left(&self) -> bool {
         self.shared
             .lock()
@@ -750,12 +767,8 @@ mod tests {
         let dir = root.path().canonicalize().unwrap();
         let git = |args: &[&str], input: &[u8]| {
             use std::io::Write;
-            let mut child = std::process::Command::new("git")
+            let mut child = crate::test_env::git(&dir)
                 .args(args)
-                .current_dir(&dir)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_ALLOW_PROTOCOL", "file")
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .spawn()
@@ -773,7 +786,7 @@ mod tests {
             .map(|n| format!("100644 {blob} {n}\tc.txt\n"))
             .collect();
         git(&["update-index", "--index-info"], entries.as_bytes());
-        (root, Repo::open(&dir).unwrap())
+        (root, Repo::open_isolated(&dir).unwrap())
     }
 
     #[test]

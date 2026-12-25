@@ -1,3 +1,12 @@
+/**
+ * The graph's questions to the core about runs (`graph_run`), as a base class of the graph's
+ * view: one ask on its way at a time, at most one waiting, which a newer ask replaces; an
+ * answer from another graph than the one in place is not taken, and when it is still the
+ * newest ask it is asked again in the view's graph (for a newer graph, once the view has
+ * it). The run's ids are made into a set once per run (`runSet`), which
+ * each frame tests its rows against; no method here runs on every frame (a frame that finds
+ * the selected row calls `speakRun` once, and only while a run is held).
+ */
 import { commands, type GraphRow, type GraphRun, type RepoId, type RunTo } from "../../ipc/bindings";
 import { CAPPED, far, idsOf, runOf, sameRun, selectedText, shorter, type Run } from "./run";
 
@@ -14,20 +23,40 @@ type Ask = {
   epoch: number;
 };
 
+/**
+ * The run held and the asks about it; `GraphView` extends it and supplies the abstract
+ * members. Its fields are set inside the view's `super()`, before any field of the view
+ * exists, so it has no constructor and none of its members reads an abstract one while the
+ * view is built; its methods run on the view's events and answers only.
+ */
 export abstract class RunAsks {
+  /** The tab asked about. */
   protected abstract readonly id: RepoId;
+  /** The owner's `onRun` and the live region, as the view holds them now. */
   protected abstract readonly hooks: { current: { onRun?: (run: Run | null) => void; onLive: (text: string) => void } };
+  /** The generation of the graph in place; an answer of another is not taken as is. */
   protected abstract readonly generation: number;
+  /** Rows of the graph in place known final. */
   protected abstract readonly known: number;
+  /** Whether the walk of the graph in place has ended. */
   protected abstract readonly complete: boolean;
+  /** The anchor: every ask goes from it, and an answer for another anchor is not taken. */
   protected abstract readonly selectedOid: string | null;
+  /** The anchor's row in the graph in place; -1 while unknown. */
   protected abstract readonly selectedIndex: number;
+  /** The anchor's row as last found, said when the run goes. */
   protected abstract readonly selectedRow: GraphRow | null;
+  /** Set once the view is disposed: nothing is asked or taken after. */
   protected abstract readonly disposed: boolean;
+  /** Asks the view for a frame. */
   protected abstract schedule(): void;
+  /** Asks the view to read the graph's length (to follow a newer graph). */
   protected abstract refresh(): void;
+  /** Hands an error to the owner. */
   protected abstract report(e: unknown): void;
+  /** Scrolls row `index` of the graph in place into view. */
   protected abstract scrollIntoView(index: number): void;
+  /** What a screen reader hears of a selected row. */
   protected abstract spoken(row: GraphRow): string;
 
   /** The selected run, anchored at `selectedOid`; null when one commit or none is selected. */
@@ -152,6 +181,7 @@ export abstract class RunAsks {
     return q;
   }
 
+  /** Sends the waiting ask, when nothing is on its way and no newer graph is awaited; its answer or failure sends the next. */
   protected sendNext() {
     const q = this.nextAsk;
     if (q === null || this.asking || this.askAfter >= 0 || this.disposed) return;
@@ -185,6 +215,7 @@ export abstract class RunAsks {
     return this.ask({ Row: far(this.run).oid }, "renew") !== null;
   }
 
+  /** Takes the core's answer to `q` under the four rules above: held, waited on, asked again, or dropped. */
   private answered(q: Ask, answer: GraphRun) {
     if (answer.generation !== this.generation) {
       const newer = answer.generation > this.generation;

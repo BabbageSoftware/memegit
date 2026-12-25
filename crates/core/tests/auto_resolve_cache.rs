@@ -20,7 +20,7 @@ async fn a_run_empties_the_parse_cache_when_it_ends() {
     repo.git(&["switch", "-q", "main"]);
     repo.write("a.rs", b"fn a() {}\n\nfn b() {}\n");
     repo.commit("ours");
-    let (writer, _) = repo.clean_writer();
+    let (writer, _) = repo.writer();
     assert_eq!(
         writer.merge("other", FastForward::Never).await.unwrap(),
         OpOutcome::Conflicts

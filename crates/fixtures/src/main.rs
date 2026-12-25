@@ -14,12 +14,15 @@ use std::process::{Command, ExitCode, Stdio};
 use std::str::FromStr;
 use std::time::Instant;
 
+/// The usage text, printed (as the error) for a wrong command line; it lists each
+/// option's default.
 const USAGE: &str = "usage:
   memegit-fixtures history <dir> [--commits 100000] [--merge-ratio 0.2] [--max-live 30] [--refs 2000] [--seed 1]
   memegit-fixtures tree <dir> [--files 50000] [--depth 6] [--modified 200] [--seed 1]";
 
 /// Author date of the first commit; each later commit is one minute after.
 const START_TIME: u64 = 1_700_000_000;
+/// The made-up authors commits are spread over (names and `example.com` addresses).
 const AUTHORS: [(&str, &str); 6] = [
     ("Avery Quill", "avery@example.com"),
     ("Brook Harlan", "brook@example.com"),
@@ -28,11 +31,14 @@ const AUTHORS: [(&str, &str); 6] = [
     ("Emery Vale", "emery@example.com"),
     ("Finley Rook", "finley@example.com"),
 ];
+/// The folders under `src/` the history's source files live in.
 const MODULES: [&str; 16] = [
     "app", "auth", "cache", "cli", "config", "db", "graph", "http", "io", "jobs", "log", "net",
     "parse", "render", "store", "util",
 ];
+/// Source files per module, so the history has 16 × 25 = 400 source files.
 const FILES_PER_MODULE: usize = 25;
+/// The words feature branch names are made from (`feature/<topic>-<n>`).
 const TOPICS: [&str; 12] = [
     "login",
     "search",
@@ -50,11 +56,16 @@ const TOPICS: [&str; 12] = [
 /// The text file rewritten by the commit tagged `DIFF_TAG`: it starts with
 /// `BIG_FILE_LINES` lines and that commit doubles it.
 const BIG_FILE: &str = "data/big.txt";
+/// How many lines `BIG_FILE` starts with.
 const BIG_FILE_LINES: usize = 1000;
+/// The tag on the commit that rewrites `BIG_FILE`: the diff of 2,000 changed lines the
+/// speed gates measure.
 const DIFF_TAG: &str = "fixture/diff-2000";
 
+/// A failure is the message printed after `memegit-fixtures: `.
 type Result<T> = std::result::Result<T, String>;
 
+/// Runs the command line; a failure prints its message to standard error and exits 1.
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
@@ -66,6 +77,7 @@ fn main() -> ExitCode {
     }
 }
 
+/// `history <dir> [options]` or `tree <dir> [options]`; anything else is the usage.
 fn run(args: &[String]) -> Result<()> {
     let [kind, dir, flags @ ..] = args else {
         return Err(USAGE.to_string());
@@ -103,6 +115,7 @@ fn parse_flags(flags: &[String], known: &[&str]) -> Result<BTreeMap<String, Stri
     Ok(values)
 }
 
+/// The value of option `name` parsed as `T`, or `default` when it was not given.
 fn flag<T: FromStr>(values: &BTreeMap<String, String>, name: &str, default: T) -> Result<T> {
     match values.get(name) {
         None => Ok(default),
@@ -112,15 +125,24 @@ fn flag<T: FromStr>(values: &BTreeMap<String, String>, name: &str, default: T) -
     }
 }
 
+/// The options of `history`, checked by `parse`.
 struct HistoryOptions {
+    /// How many commits, at least 2.
     commits: usize,
+    /// The share of commits that are merges, 0 to 0.45.
     merge_ratio: f64,
+    /// The most branches open at once, `main` included; at least 2.
     max_live: usize,
+    /// How many refs (branches and tags) the repository ends with; more than `max_live`
+    /// and at most `commits + 1`.
     refs: usize,
+    /// The random seed: the same seed gives the same hashes.
     seed: u64,
 }
 
 impl HistoryOptions {
+    /// Reads `--commits`, `--merge-ratio`, `--max-live`, `--refs` and `--seed`, with their
+    /// defaults, and refuses a combination the generator cannot honour.
     fn parse(flags: &[String]) -> Result<Self> {
         let values = parse_flags(
             flags,
@@ -154,14 +176,21 @@ impl HistoryOptions {
     }
 }
 
+/// The options of `tree`, checked by `parse`.
 struct TreeOptions {
+    /// How many files, at least 1.
     files: usize,
+    /// The deepest folder level, at least 1; the first file is always that deep.
     depth: usize,
+    /// How many files are changed on disk after the checkout, at most `files`.
     modified: usize,
+    /// The random seed: the same seed gives the same tree.
     seed: u64,
 }
 
 impl TreeOptions {
+    /// Reads `--files`, `--depth`, `--modified` and `--seed`, with their defaults, and
+    /// refuses values out of range.
     fn parse(flags: &[String]) -> Result<Self> {
         let values = parse_flags(flags, &["files", "depth", "modified", "seed"])?;
         let options = TreeOptions {
@@ -186,6 +215,7 @@ impl TreeOptions {
 struct Rng(u64);
 
 impl Rng {
+    /// The next 64 random bits.
     fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         mix(self.0)
@@ -196,6 +226,7 @@ impl Rng {
         (self.next() >> 11) as f64 / (1u64 << 53) as f64
     }
 
+    /// A value in `0..n` (`n` at least 1); the slight bias of a modulo does not matter here.
     fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
@@ -213,6 +244,7 @@ impl Rng {
     }
 }
 
+/// SplitMix64's finaliser: spreads the bits of `value`.
 fn mix(value: u64) -> u64 {
     let mut z = value;
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -220,18 +252,33 @@ fn mix(value: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// A fixed hash of three numbers, for file contents that depend only on their inputs.
 fn hash3(a: u64, b: u64, c: u64) -> u64 {
     mix(mix(mix(a) ^ b) ^ c)
 }
 
 // ---------------------------------------------------------------- git
 
+// The one list of a clean Git environment, shared with the core's tests.
+#[path = "../../core/tests/common/clean_git_env.rs"]
+mod clean_git_env;
+
+/// `git -C dir` with an environment built from nothing (B301): the core's tests' list
+/// ([`clean_git_env::clean_git_env`]) with `HOME` at `dir` and no global configuration.
+/// Nothing of the person's (a `GIT_DIR`, `GIT_INDEX_FILE`, their configuration,
+/// attributes or ignore rules) can change a fixture.
 fn git(dir: &Path) -> Command {
     let mut command = Command::new("git");
-    command.arg("-C").arg(dir);
+    command
+        .env_clear()
+        .envs(clean_git_env::clean_git_env(dir, Path::new("/dev/null")))
+        .arg("-C")
+        .arg(dir);
     command
 }
 
+/// Runs `git -C dir args…`; its trimmed standard output, or a failure holding its standard
+/// error.
 fn run_git(dir: &Path, args: &[&str]) -> Result<String> {
     let output = git(dir)
         .args(args)
@@ -305,38 +352,52 @@ fn generate(dir: &Path, build: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
 
 // ---------------------------------------------------------------- fast-import
 
+/// A file's content in a commit of the stream.
 enum Content<'a> {
+    /// A blob written before, by its mark.
     Mark(u64),
+    /// The bytes, written inline in the commit.
     Inline(&'a [u8]),
 }
 
+/// One commit to write.
 struct Commit<'a> {
+    /// The parents' marks: none for a root, two for a merge.
     parents: &'a [u64],
+    /// An index into `AUTHORS`; author and committer alike.
     author: usize,
+    /// Author and committer time, seconds since 1970, UTC.
     time: u64,
+    /// The commit message, written by its exact length.
     message: &'a str,
+    /// The files it sets, as path and content; every one mode `100644`.
     files: Vec<(&'a str, Content<'a>)>,
 }
 
 /// Writes a `git fast-import` stream. Commits all go to `refs/heads/main`
 /// with explicit parents; final refs are set with `reset` afterwards.
 struct Stream<W: Write> {
+    /// Where the stream goes: `git fast-import`'s standard input.
     out: W,
+    /// The last mark given out; marks start at 1.
     next_mark: u64,
 }
 
 impl<W: Write> Stream<W> {
+    /// A new mark.
     fn mark(&mut self) -> u64 {
         self.next_mark += 1;
         self.next_mark
     }
 
+    /// A `data` command holding `bytes`, by its exact length.
     fn data(&mut self, bytes: &[u8]) -> io::Result<()> {
         writeln!(self.out, "data {}", bytes.len())?;
         self.out.write_all(bytes)?;
         self.out.write_all(b"\n")
     }
 
+    /// Writes a blob of `bytes`; its mark.
     fn blob(&mut self, bytes: &[u8]) -> io::Result<u64> {
         let mark = self.mark();
         writeln!(self.out, "blob\nmark :{mark}")?;
@@ -344,6 +405,7 @@ impl<W: Write> Stream<W> {
         Ok(mark)
     }
 
+    /// Writes `commit` on `refs/heads/main` with its parents given explicitly; its mark.
     fn commit(&mut self, commit: &Commit) -> io::Result<u64> {
         let mark = self.mark();
         let (name, email) = AUTHORS[commit.author];
@@ -371,6 +433,7 @@ impl<W: Write> Stream<W> {
         Ok(mark)
     }
 
+    /// Points ref `name` at the commit of `mark`.
     fn set_ref(&mut self, name: &str, mark: u64) -> io::Result<()> {
         writeln!(self.out, "reset {name}\nfrom :{mark}\n")
     }
@@ -406,13 +469,17 @@ fn fast_import(
 
 // ---------------------------------------------------------------- history
 
+/// A branch open while the history is written.
 struct Branch {
+    /// Its name: `main`, or `feature/<topic>-<n>`.
     name: String,
+    /// The mark of its last commit.
     tip: u64,
     /// Files changed on this branch since it left `main`: file index → blob mark.
     changes: BTreeMap<usize, u64>,
 }
 
+/// The path of source file `file`: `src/<module>/part_NN.rs`.
 fn source_path(file: usize) -> String {
     let module = MODULES[file / FILES_PER_MODULE];
     format!("src/{module}/part_{:02}.rs", file % FILES_PER_MODULE)
@@ -453,6 +520,9 @@ fn big_text(rewritten: bool) -> String {
     text
 }
 
+/// Writes the history fixture into `dir`: a root commit with every file, then commits
+/// spread over branches that fork and merge, the commit tagged `DIFF_TAG` halfway, and
+/// the refs; then one pack and a checkout of `main`.
 fn write_history(dir: &Path, options: &HistoryOptions) -> Result<()> {
     let mut rng = Rng(options.seed);
     let source_files = MODULES.len() * FILES_PER_MODULE;
@@ -624,6 +694,7 @@ fn write_history(dir: &Path, options: &HistoryOptions) -> Result<()> {
 
 // ---------------------------------------------------------------- tree
 
+/// The file name extensions of the tree fixture, picked at random.
 const EXTENSIONS: [&str; 5] = ["rs", "ts", "md", "json", "txt"];
 
 /// One commit of `--files` files spread over directories up to `--depth`
@@ -678,6 +749,7 @@ fn write_tree(dir: &Path, options: &TreeOptions) -> Result<()> {
     Ok(())
 }
 
+/// The content of tree file `file`: its path, then eight fixed lines.
 fn tree_text(file: usize, path: &str) -> String {
     let mut text = format!("{path}\n");
     for line in 0..8 {

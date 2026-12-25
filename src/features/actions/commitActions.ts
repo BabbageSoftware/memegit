@@ -1,9 +1,15 @@
 /**
- * What can be done with one commit, as the commit menu offers it. The commit is
- * captured by its id (never a row number). Why an item is disabled, in order: a write
- * is running, the commit is a merge (cherry-pick and revert), there is no commit on the
- * current branch yet. `Open on GitHub` comes last, only while the active remote is on
- * GitHub.
+ * What can be done with one commit, as the commit menu offers it; the palette lists the
+ * same entries for the selected commit, and the drop menu picks its cherry-pick, revert and
+ * resets by id (`pairActions.ts`). The commit is captured by its id (never a row number).
+ * Why an item is disabled, in order: a write is running, the commit is a merge (cherry-pick
+ * and revert), there is no commit on the current branch yet; the interactive rebase also
+ * when HEAD is detached, and then when the commit is a merge. `Open on GitHub` comes last,
+ * only while the active remote is on GitHub.
+ *
+ * Cherry-pick, revert, the resets and the checkout write through the write gate
+ * (`refs/actions.ts`); the hard reset asks a confirmation first. `New branch here…` and the
+ * interactive rebase open their dialog; `Open on GitHub` asks the core to open the page.
  */
 import { checkout, cherryPick, headName, reset, revert, short, type CommitTarget, type Workbench } from "../refs/actions";
 import { DETACHED, detached, HOLDS_MERGE } from "../rebase/open";
@@ -13,6 +19,7 @@ import type { ForecastKind } from "../../ipc/bindings";
 import { commitOpen } from "../github/githubActions";
 import type { Action, CommitPicker, Entry, GhostAsk } from "./types";
 
+/** An entry before `item` adds its kind and its disabled reason. */
 type Item = Omit<Action, "kind" | "disabled">;
 
 /** Why nothing can be done to the current branch's history yet. */
@@ -21,6 +28,12 @@ export const NO_HEAD = "There is no commit on the current branch yet";
 /** Why cherry-pick and revert are disabled for a merge commit. */
 export const MERGE_COMMIT = "memegit cannot do this with a merge commit: it needs a choice of parent";
 
+/**
+ * The commit menu's entries for `commit`, in its order, separators included; `busy` (the
+ * write gate's reason, or null) disables every entry but `Open on GitHub`. Labels hold the
+ * current branch's name as it is (the menu and the palette show them through `oneLine`);
+ * the tips put it through `oneLine` here.
+ */
 export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: string | null): Entry[] {
   const refs = bench.refs();
   // In titles, shown as repository text.

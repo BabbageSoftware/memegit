@@ -82,7 +82,11 @@ function dropBody(givesUp: string[], staging: boolean): string {
   return lines.join("\n");
 }
 
-/** The dialog itself, for one plan of repository `id`. */
+/**
+ * The dialog itself, for one plan of repository `id`. Its writes, `undo_run` and
+ * `undo_drop`, go through the write gate (`gatedWrite`); the plan's title, lines, paths,
+ * commands and refusal are shown through `oneLine`.
+ */
 export function UndoView({ id, plan, onClose, onReplan }: UndoViewProps) {
   const first = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);

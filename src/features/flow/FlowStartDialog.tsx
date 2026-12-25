@@ -20,8 +20,15 @@ import { write, type Workbench } from "../refs/actions";
 import { KIND_WORD, behindNote, flowOf, prefixOf, ready, startRefusal } from "./flow";
 import { isRefusal } from "../actions/refusal";
 
+/** `bench`: the repository; `flow`: the kind to start; `onClose`: closes the dialog. */
 type Props = { bench: Workbench; flow: FlowKind; onClose: () => void };
 
+/**
+ * The start dialog of one kind. Its one write, `branch_create` with switching, goes
+ * through the write gate (`write`) and is not sent while another write of the repository
+ * runs or the references already refuse the name. The lines under the field pass through
+ * `visibleText`.
+ */
 export function FlowStartDialog({ bench, flow: kind, onClose }: Props) {
   const refs = bench.refs();
   const flow = flowOf(refs);

@@ -23,14 +23,20 @@ export type { RefTarget } from "./target";
 export { fullName } from "./target";
 export { useBusyTitle } from "../actions/busyTitle";
 
+/** What the workspace hands a reference's menu. */
 type Props = {
+  /** The tab's workbench: its actions go through its write gate. */
   bench: Workbench;
+  /** The reference the menu acts on, as captured when it opened. */
   target: RefTarget;
+  /** Where the menu opens, in window coordinates. */
   x: number;
   y: number;
+  /** The menu closed (`Menu` says what closes it): the owner unmounts it. */
   onClose: () => void;
 };
 
+/** The menu of `target` at (`x`, `y`), named by the reference (`Stash N` for a stash entry). */
 export function RefMenu({ bench, target, x, y, onClose }: Props) {
   const busy = useBusyTitle(bench.repoId);
   const label = target.kind === "Stash" ? `Stash ${target.index}` : target.name;

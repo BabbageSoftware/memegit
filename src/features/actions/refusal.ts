@@ -1,3 +1,9 @@
+/**
+ * Tells a refusal of the core apart from a Git failure, for callers that treat the two
+ * differently (among them the remote, upstream, new worktree and git flow dialogs and the
+ * GitHub tab). It reads only the error's kind and log entry; whether and how the message is
+ * shown is the caller's.
+ */
 import type { CoreError } from "../../ipc/bindings";
 
 /**

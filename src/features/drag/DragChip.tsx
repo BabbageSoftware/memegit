@@ -9,6 +9,7 @@ import type { RepoId } from "../../ipc/bindings";
 import { oneLine } from "../oplog/text";
 import { setChip, useDrag } from "./drag";
 
+/** The chip of the drag in `repoId`; nothing when none is under way. Every name in it is put through `oneLine`. */
 export function DragChip({ repoId }: { repoId: RepoId }) {
   const drag = useDrag(repoId);
   if (drag === null) return null;

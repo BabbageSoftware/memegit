@@ -51,8 +51,11 @@ import { usePullMode } from "../settings/pullMode";
 import { stepsOf, subscribeSteps } from "../steps/store";
 import { useFetchState, withLastFetched } from "./autoFetch";
 
+/** What the workspace gives its toolbar. */
 type Props = {
+  /** The repository's workbench: the actions' and dialogs' host. */
   bench: Workbench;
+  /** The workspace's references read; null before the first. */
   refs: Refs_Serialize | null;
   /** The repository's name, as its tab shows it. */
   name: string;
@@ -60,8 +63,11 @@ type Props = {
   head: HeadState | null | undefined;
 };
 
+/** The small word over each name and under each icon. */
 const caption = "text-[11px] leading-none text-fg-muted";
+/** The bar's box, shared with `ToolbarShell`. */
 const bar = "flex h-12 shrink-0 items-center gap-1 border-b border-line bg-raised px-3";
+/** A toolbar button: an icon over its caption. */
 const button =
   "flex min-w-12 flex-col items-center justify-center gap-1 rounded px-1.5 py-1 text-fg-muted hover:bg-surface hover:text-fg disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-fg-muted";
 
@@ -211,6 +217,7 @@ export function ToolbarShell({ name, head }: { name: string; head: HeadState | n
   );
 }
 
+/** What the stash dialog is opened with: the repository's workbench and how to close it. */
 type StashDialogProps = { bench: Workbench; onClose: () => void };
 
 /** What the stash takes besides staged and unstaged changes (the core runs `git stash push --include-untracked`). */

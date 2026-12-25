@@ -49,6 +49,8 @@ const NO_ROW: u32 = u32::MAX;
 
 /// A line followed ahead of the walk, from a start the walk does not begin from.
 struct Cursor {
+    /// The number of the line it follows: its place among the lines (the existing priority
+    /// branches, most significant first).
     line: u8,
     /// The next commit to claim.
     at: ObjectId,
@@ -71,9 +73,11 @@ pub(super) struct Lines {
     owner: Vec<u8>,
     /// After [`Lines::renumber`]: per row, the row of its first parent, or [`NO_ROW`].
     first: Vec<u32>,
+    /// One per start the walk does not begin from, until it ends.
     cursors: Vec<Cursor>,
     /// Commits a cursor may claim.
     limit: usize,
+    /// Scratch for reading a commit's object, reused for every read.
     buf: Vec<u8>,
 }
 

@@ -7,8 +7,8 @@
 //! more `-c` options after the remote options (and, for a fetch,
 //! `--no-recurse-submodules`); its template shows the run without them. Such a clone also
 //! runs `--no-checkout --no-recurse-submodules` and is followed by a second run,
-//! [`PreviewKey::CloneCheckout`]. `tests/preview.rs` runs each variant and checks its logged command against its
-//! template with [`matches`].
+//! [`PreviewKey::CloneCheckout`]. `tests/it/preview.rs` runs each variant and checks its
+//! logged command against its template with [`matches`].
 
 use serde::{Deserialize, Serialize};
 
@@ -29,106 +29,209 @@ macro_rules! remote {
 /// choice is its own key.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum PreviewKey {
+    /// One remote fetched, removing branches gone from it: Fetch all and Fetch (one run per
+    /// remote), the fetch of a pull, the background fetch, a pull request's checkout.
     Fetch,
+    /// A branch pushed to its upstream or where the person chose, never forced.
     Push,
+    /// `PreviewKey::Push` that also makes the destination the branch's upstream.
     PushSetUpstream,
+    /// A forced push, only with a lease: the remote branch is replaced only if it is still
+    /// at the commit the person confirmed.
     PushForce,
+    /// `PreviewKey::PushForce` that also makes the destination the branch's upstream.
     PushForceSetUpstream,
+    /// A branch deleted on the remote, with a lease on the commit last fetched.
     DeleteRemoteBranch,
+    /// A clone of a checked address into the chosen folder.
     Clone,
+    /// A branch made at a start point, not switched to (also an undo that brings a
+    /// deleted branch back).
     BranchCreate,
+    /// A branch made at a start point and switched to.
     BranchCreateSwitch,
+    /// A switch to an existing local branch.
     SwitchLocal,
+    /// A switch to a new local branch made tracking a remote branch.
     SwitchTrack,
+    /// HEAD detached at a commit.
     CheckoutDetached,
+    /// A local branch renamed (also an undo that names it back).
     BranchRename,
+    /// A merged local branch deleted (`-d`: Git refuses one not merged).
     BranchDelete,
+    /// A local branch deleted whether merged or not (`-D`): a confirmed delete, a flow
+    /// finish, a worktree removed with its branch, an undo.
     BranchDeleteForce,
+    /// A branch's upstream set to a remote branch this repository has.
     UpstreamSet,
+    /// One of the two upstream settings written for a remote branch the next push makes.
     UpstreamConfig,
+    /// A branch's upstream removed.
     UpstreamUnset,
     // `FastForward::Never` and `FastForward::WhenPossible`.
+    /// A merge that never fast-forwards (`--no-ff`): a merge commit, unless there is
+    /// nothing to merge.
     Merge,
+    /// A merge that fast-forwards when it can (`--ff`); also a pull's merge in that mode.
     MergeFastForward,
+    /// A pull's merge that only fast-forwards (`--ff-only`); also a pull into a branch with
+    /// no commits.
     MergeFastForwardOnly,
+    /// The current branch rebased onto another (also a pull's rebase).
     Rebase,
+    /// An interactive rebase onto a base commit, steered with no editor window.
     RebaseInteractive,
+    /// An interactive rebase of a range that starts at the root commit (`--root`).
     RebaseInteractiveRoot,
+    /// One commit cherry-picked.
     CherryPick,
+    /// A run of commits cherry-picked as one step.
     CherryPickRun,
+    /// One commit reverted.
     Revert,
+    /// A soft reset: the branch moves, changes stay staged.
     ResetSoft,
+    /// A mixed reset: the branch moves, changes stay unstaged.
     ResetMixed,
+    /// A hard reset: the branch moves and uncommitted changes are lost.
     ResetHard,
+    /// Local changes, untracked files included, saved to a new stash entry.
     StashSave,
+    /// `PreviewKey::StashSave` with a message.
     StashSaveMessage,
+    /// A stash entry applied and kept.
     StashApply,
+    /// A stash entry applied and removed.
     StashPop,
+    /// A stash entry removed.
     StashDrop,
+    /// A commit of the index, its message on standard input.
     Commit,
+    /// The last commit amended, also with nothing new staged.
     CommitAmend,
+    /// Paths staged, read from standard input.
     Stage,
+    /// Paths unstaged back to HEAD, read from standard input.
     Unstage,
+    /// Paths unstaged on a branch with no commits yet.
     UnstageUnborn,
+    /// Chosen lines staged by a proven patch on standard input.
     StageLines,
+    /// Chosen lines unstaged by a proven patch on standard input.
     UnstageLines,
+    /// Tracked files returned to their index content (also an undo's restore).
     DiscardTracked,
+    /// Untracked files deleted, ignored ones named included (`-x`).
     DiscardFiles,
+    /// Untracked folders deleted, their ignored files kept (`-d`).
     DiscardFolders,
+    /// A stopped merge continued.
     MergeContinue,
+    /// A stopped rebase continued.
     RebaseContinue,
     /// Continue at a stop where a hook or signing refused the typed message: this amend of
-    /// the message runs first, then [`PreviewKey::RebaseContinue`] (B187).
+    /// the message runs first, then [`PreviewKey::RebaseContinue`].
     RebaseContinueAmend,
+    /// A stopped cherry-pick continued.
     CherryPickContinue,
+    /// A stopped revert continued.
     RevertContinue,
+    /// The stopped commit of a rebase skipped.
     RebaseSkip,
+    /// The stopped commit of a cherry-pick skipped.
     CherryPickSkip,
+    /// The stopped commit of a revert skipped.
     RevertSkip,
+    /// A stopped merge aborted.
     MergeAbort,
+    /// A stopped rebase aborted.
     RebaseAbort,
+    /// A stopped cherry-pick aborted.
     CherryPickAbort,
+    /// A stopped revert aborted.
     RevertAbort,
+    /// A conflicted file resolved by taking our side (stage 2).
     TakeOurs,
+    /// A conflicted file resolved by taking their side (stage 3).
     TakeTheirs,
+    /// A conflicted file resolved by deleting it.
     TakeDeletion,
+    /// A conflicted file marked resolved as it is in the working tree.
     MarkResolved,
     // Without and with `-c mergetool.keepBackup=false` (no backup asked for).
+    /// A conflicted file opened in the merge tool, Git's backup setting kept.
     MergeTool,
+    /// `PreviewKey::MergeTool` with no backup copy left.
     MergeToolNoBackup,
+    /// Undo: a branch moved back, only if it is still where the step left it.
     UndoMoveBranch,
+    /// Undo: a detached HEAD moved back, only if it is still where the step left it.
     UndoMoveDetached,
+    /// Undo: a branch whose first commit the step made deleted again.
     UndoDeleteFirstCommit,
+    /// Undo: the branch reset back, keeping local changes (`--keep`).
     UndoResetKeep,
+    /// Undo: the branch the step switched from switched back to.
     UndoSwitch,
+    /// Undo: HEAD detached again at the commit the step left.
     UndoSwitchDetach,
+    /// Undo: one setting of a deleted branch or worktree's branch added back.
     UndoConfigAdd,
+    /// Undo: a setting the step wrote removed from the repository's own configuration.
     UndoConfigUnset,
+    /// Undo: the stash entry the step made applied, with its index, and removed.
     UndoStashPop,
+    /// Undo: a dropped or popped stash entry stored again.
     UndoStashStore,
+    /// A remote added with an address the GitHub gate accepted.
     RemoteAdd,
+    /// Undo: the remote the step added removed.
     UndoRemoteRemove,
+    /// The active remote written to `memegit.activeRemote` (also by a rename, and by an
+    /// undo).
     RemoteSetActive,
+    /// `memegit.activeRemote` removed (a removal of the active remote, or an undo).
     UndoActiveRemoteUnset,
+    /// A linked worktree added for an existing branch (also an undo).
     WorktreeAdd,
+    /// A linked worktree added with a new branch.
     WorktreeAddCreate,
+    /// A linked worktree removed (also an undo of an add).
     WorktreeRemove,
+    /// A linked worktree removed with `--force`: only for what the removal dialog named
+    /// (uncommitted files, submodules).
     WorktreeRemoveForce,
+    /// Undo: a removed worktree added back with a detached HEAD.
     UndoWorktreeAddDetach,
+    /// The fetch of one branch's upstream, for a pull of a branch not checked out.
     PullBranchFetch,
+    /// A branch not checked out moved to the commit pulled, only from the commit it was at
+    /// (also an undo).
     PullBranchMove,
+    /// A remote renamed (also an undo).
     RemoteRename,
+    /// A remote's address changed (also an undo).
     RemoteSetAddress,
+    /// A remote removed.
     RemoteRemove,
+    /// Undo: one setting of a removed remote added back.
     UndoRemoteConfigAdd,
+    /// Undo: a removed remote's branches made again, the list on standard input.
     UndoRefsCreate,
+    /// Undo: a removed remote's symbolic reference (`origin/HEAD`) made again.
     UndoSymbolicRef,
+    /// One git flow setting written to the repository's own configuration.
     FlowConfig,
+    /// An annotated tag made, its message on standard input.
     TagCreate,
+    /// One tag pushed to the active remote, never forced.
     PushTag,
+    /// Undo: the tag the step made deleted, only if it is still that tag.
     UndoTagDelete,
     /// The second run of a clone the GitHub sign-in answers: its files checked out.
     CloneCheckout,
+    /// A fork's pull request head fetched into `pr/<number>`.
     PrFetchHead,
 }
 
@@ -245,7 +348,7 @@ impl PreviewKey {
         PreviewKey::PrFetchHead,
     ];
 
-    /// The logged command with its variable arguments as placeholders (S1).
+    /// The logged command with its variable arguments as placeholders.
     pub fn template(self) -> &'static str {
         match self {
             // remote_ops
@@ -373,7 +476,7 @@ impl PreviewKey {
             PreviewKey::UndoSwitchDetach => {
                 "git switch --no-overwrite-ignore --detach --end-of-options <commit>"
             }
-            PreviewKey::UndoConfigAdd => "git config --add <key> <value>",
+            PreviewKey::UndoConfigAdd => "git config --local --add -- <key> <value>",
             PreviewKey::UndoConfigUnset => "git config --local --unset-all -- <key>",
             PreviewKey::UndoStashPop => "git stash pop --index <stash>",
             PreviewKey::UndoStashStore => "git stash store --message=<message> <commit>",
@@ -424,7 +527,9 @@ impl PreviewKey {
 /// A key and its template, as the interface reads them.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq)]
 pub struct PreviewTemplate {
+    /// The write variant: the key the interface asks for a preview by.
     pub key: PreviewKey,
+    /// Its template: `PreviewKey::template`.
     pub template: String,
 }
 
@@ -457,6 +562,8 @@ pub fn matches(template: &str, command: &str) -> bool {
     match_words(&pattern, &words)
 }
 
+/// Whether the template words `pattern` match the command's words `words`, all of them,
+/// a whole placeholder taking one or more words.
 fn match_words(pattern: &[&str], words: &[&str]) -> bool {
     let Some((first, pattern)) = pattern.split_first() else {
         return words.is_empty();
@@ -505,6 +612,8 @@ fn parts(word: &str) -> Vec<Option<&str>> {
     parts
 }
 
+/// Whether `arg` is the literal parts of `parts` in order, each placeholder standing for at
+/// least one character.
 fn match_parts(parts: &[Option<&str>], arg: &str) -> bool {
     match parts.split_first() {
         None => arg.is_empty(),

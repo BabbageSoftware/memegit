@@ -20,9 +20,12 @@ use crate::steps::scope;
 use crate::write::env::EnvSource;
 use crate::{CoreError, ErrorKind, Result};
 
-/// Variables that would point Git at another repository, index or object store.
+/// Variables that would point Git at another repository, index, object store or
+/// configuration file (`GIT_CONFIG`: `git config` with no location option would read and
+/// write only that file, while every other command reads the repository's own).
 /// Removed from the inherited environment; [`GitCmd::extra_env`] may set them.
-pub(crate) const REDIRECT_VARS: [&str; 7] = [
+pub(crate) const REDIRECT_VARS: [&str; 8] = [
+    "GIT_CONFIG",
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -43,8 +46,26 @@ pub(crate) const GIT_CHILD_VARS: [&str; 5] = [
     "GIT_REFLOG_ACTION",
 ];
 
+/// Git's own tracing, removed from every run's inherited environment (never from what the
+/// app sets, [`GitCmd::extra_env`]): every `GIT_TRACE*` (`GIT_TRACE`, `GIT_TRACE_PACKET`,
+/// `GIT_TRACE_CURL`, `GIT_TRACE2*` among them) and `GIT_CURL_VERBOSE`. A trace writes the
+/// command's whole argument list, and for a sign-in run the request's `Authorization`
+/// header, to standard error, which the log keeps as the command's output and an error
+/// shows as its detail: a value an undo puts back as `<value>`, or the token, would be
+/// there in full. An entry ending in `*` is a prefix ([`is_removed`]).
+pub(crate) const TRACE_VARS: [&str; 2] = ["GIT_TRACE*", "GIT_CURL_VERBOSE"];
+
+/// Trace2's targets, set to `0` for every run (after [`TRACE_VARS`] removed the inherited
+/// ones): a value in the environment wins over a `trace2.normalTarget`, `eventTarget` or
+/// `perfTarget` in the person's global or system configuration, which could name standard
+/// error too.
+const TRACE2_OFF: [&str; 3] = ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"];
+
 /// Where the askpass helper finds the prompt socket, and the token it presents.
 const ASKPASS_SOCK: &str = "MEMEGIT_ASKPASS_SOCK";
+/// The variable holding the run's prompt token, which the askpass helper presents with
+/// each question; the hub refuses a question that comes with no live token. Set only from
+/// the token issued for this run: an inherited value is always removed (`child_env`).
 const ASKPASS_TOKEN: &str = "MEMEGIT_ASKPASS_TOKEN";
 
 /// What a sign-in run that failed after a refused or unexpected question ends with: the
@@ -97,7 +118,7 @@ const SIGN_IN_REJECTED: [&str; 2] = ["Authentication failed", "returned error: 4
 
 /// Whether Git itself says the server refused the credential: Git's own exit 128 with one
 /// of [`SIGN_IN_REJECTED`] in a line of Git's own that starts `fatal:`. A push that exits 1,
-/// or the words in a hook's or the server's (`remote:`) line, is not that (B149).
+/// or the words in a hook's or the server's (`remote:`) line, is not that.
 fn sign_in_rejected(exit_code: Option<i32>, stderr: &str) -> bool {
     exit_code == Some(128)
         && stderr.lines().any(|line| {
@@ -109,14 +130,15 @@ fn sign_in_rejected(exit_code: Option<i32>, stderr: &str) -> bool {
 /// that inherited its pipes and keeps them open.
 const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(1);
 
-/// The longest line of standard error held for the line callback; a longer one is not
-/// delivered at all, since a piece of it could end inside a secret that redaction would
-/// then miss (B11).
+/// The length at which a line of standard error is dropped for the line callback: a line
+/// of this many bytes or more is not delivered at all, since a piece of it could end inside
+/// a secret that redaction would then miss.
 const MAX_LINE_BYTES: usize = 64 * 1024;
 
 /// How much of standard error is kept for [`GitOutput::stderr`] and the log: the first
 /// [`STDERR_HEAD_BYTES`] and the last [`STDERR_TAIL_BYTES`], where Git puts its verdict.
 const STDERR_HEAD_BYTES: usize = 256 * 1024;
+/// How much of the end of standard error is kept; see `STDERR_HEAD_BYTES`.
 const STDERR_TAIL_BYTES: usize = 768 * 1024;
 
 /// Called with each line of a command's standard error.
@@ -131,8 +153,8 @@ pub struct GitCmd {
     /// Exit codes that count as success. `[0]` by default.
     pub ok_codes: Vec<i32>,
     /// Called with each line of standard error as it arrives; `\r` also ends a line,
-    /// so progress updates arrive one by one. A line longer than 64 KiB arrives in
-    /// 64 KiB pieces.
+    /// so progress updates arrive one by one. Each line is redacted before the callback
+    /// sees it. A line of 64 KiB or more (`MAX_LINE_BYTES`) is not delivered at all.
     pub on_stderr_line: Option<LineCallback>,
     /// Set last, over the required variables.
     pub extra_env: Vec<(String, String)>,
@@ -267,13 +289,17 @@ pub struct GitOutput {
 #[derive(Clone, Default)]
 pub struct CancelToken(Arc<CancelState>);
 
+/// What the clones of one `CancelToken` share.
 #[derive(Default)]
 struct CancelState {
+    /// Set once by `CancelToken::cancel` and never cleared: a token fires only once.
     cancelled: AtomicBool,
+    /// Wakes every `CancelToken::cancelled` waiting when the token fires.
     notify: Notify,
 }
 
 impl CancelToken {
+    /// A token that has not fired; it fires only when `CancelToken::cancel` is called.
     pub fn new() -> Self {
         Self::default()
     }
@@ -285,6 +311,7 @@ impl CancelToken {
         self.0.notify.notify_waiters();
     }
 
+    /// Whether `CancelToken::cancel` has been called on this token or a clone of it.
     pub fn is_cancelled(&self) -> bool {
         self.0.cancelled.load(Ordering::SeqCst)
     }
@@ -304,11 +331,25 @@ impl CancelToken {
 
 /// Runs `git` children. Shared by every repository's write queue.
 pub struct GitRunner {
+    /// The Git program every child runs, and its version, as found at launch.
     git: GitLocation,
+    /// The environment every child starts from (see `child_env` for what is removed and
+    /// set on top of it).
     env: EnvSource,
+    /// The operation log: every command not marked `unlogged` is recorded here. Its
+    /// redactions are applied to the log, to the lines the runner hands the line callback
+    /// and to the errors it builds from Git's output (`GitRunner::failure`; not
+    /// `spawn_error`'s folder path and OS error); `GitOutput` is returned raw, for the
+    /// caller to redact.
     oplog: Arc<OpLog>,
+    /// The program Git and SSH ask for a credential: the prompt helper, or the program
+    /// that answers nothing when the helper is missing.
     askpass: PathBuf,
+    /// The hub the prompt helper asks, which issues each run's token; `None`: no prompt
+    /// can be answered.
     prompts: Option<Arc<PromptHub>>,
+    /// Set once the log has said the login shell's environment is not in use, so it says
+    /// so only once per runner.
     fallback_logged: AtomicBool,
     /// The app's own SSH key (the private key's path), once set; see
     /// [`GitRunner::use_ssh_key`].
@@ -351,8 +392,7 @@ impl GitRunner {
     }
 
     /// Where Git's exec path (`git --exec-path`, which depends on the Git program only:
-    /// `GIT_EXEC_PATH` is never passed on) is kept once read, so a session reads it once
-    /// (B267).
+    /// `GIT_EXEC_PATH` is never passed on) is kept once read, so a session reads it once.
     pub(crate) fn exec_path_cache(&self) -> &OnceLock<String> {
         &self.exec_path
     }
@@ -692,9 +732,11 @@ impl GitRunner {
     /// The one `GIT_SSH_COMMAND` the app sets, for a command that contacts `addresses`
     /// from `cwd` with the environment `env`: `ssh`, then `-o BatchMode=yes` when `batch`
     /// (its prompts are refused, see [`Prompts::Refuse`]), then the app's own key when the
-    /// key exists and at least one address is a `github.com` SSH address by
-    /// [`GithubRemote::parse`]. `None` when neither applies, or when the person has chosen
-    /// an SSH command of their own (`GIT_SSH_COMMAND` or `GIT_SSH` in the environment,
+    /// key's path is a regular file (`symlink_metadata`: a symbolic link is not one) that
+    /// `identity_option` can quote, and at least one address is a `github.com` SSH address
+    /// by [`GithubRemote::parse`]. The option then holds for every host the command
+    /// contacts, not only that address's. `None` when neither applies, or when the person
+    /// has chosen an SSH command of their own (`GIT_SSH_COMMAND` or `GIT_SSH` in the environment,
     /// `core.sshCommand` in the configuration Git reads there or in `args`): the
     /// environment is then exactly what it was without the app. `None` at once, with no
     /// process started, for a command that contacts no remote (`addresses` empty).
@@ -850,16 +892,17 @@ impl GitRunner {
 
 /// Whether `name` is one of `remove`: equal to an entry, or starting with an entry's text
 /// before its final `*`.
-fn is_removed(name: &str, remove: &[String]) -> bool {
-    remove.iter().any(|r| match r.strip_suffix('*') {
+fn is_removed(name: &str, remove: &[impl AsRef<str>]) -> bool {
+    remove.iter().any(|r| match r.as_ref().strip_suffix('*') {
         Some(prefix) => name.starts_with(prefix),
-        None => name == r,
+        None => name == r.as_ref(),
     })
 }
 
 /// The child's environment: the source less each variable `remove` names (an exact name,
-/// or a prefix ending in `*`: [`is_removed`]), redirecting variables and any
-/// inherited prompt variables, then the required variables, then (with `hold_gc`)
+/// or a prefix ending in `*`: [`is_removed`]), redirecting variables, Git's tracing
+/// ([`TRACE_VARS`]) and any inherited prompt variables, then the required variables (trace2
+/// off among them, [`TRACE2_OFF`]), then (with `hold_gc`)
 /// `gc.auto=0` and `maintenance.auto=false` appended to the source's
 /// `GIT_CONFIG_COUNT` settings, then `config` after them, then `prompt` (the socket and
 /// token), then `extra`.
@@ -881,6 +924,7 @@ fn child_env(
                 && k != "LC_ALL"
                 && k != ASKPASS_SOCK
                 && k != ASKPASS_TOKEN
+                && !is_removed(k, &TRACE_VARS)
                 && !is_removed(k, remove)
         })
         .map(|(k, v)| (k.clone(), v.clone()))
@@ -903,6 +947,9 @@ fn child_env(
         ("LC_MESSAGES", "C"),
     ] {
         env.push((k.into(), v.into()));
+    }
+    for k in TRACE2_OFF {
+        env.push((k.into(), "0".into()));
     }
     let mut settings: Vec<(String, String)> = Vec::new();
     if hold_gc {
@@ -1294,8 +1341,12 @@ fn ssh_command_value(batch: bool, identity: Option<&str>) -> String {
 
 /// The child's pipes, driven together so none can fill up and stall the others.
 struct ChildIo {
+    /// The input pipe and the bytes to write to it; `None` once all is written, when the
+    /// child stopped reading, or when the command has no input.
     stdin: Option<(ChildStdin, Vec<u8>)>,
+    /// Standard output, read whole: callers parse it.
     stdout: ChildStdout,
+    /// Standard error, kept capped (`CappedBytes`) and cut into lines for the callback.
     stderr: ChildStderr,
 }
 
@@ -1304,7 +1355,7 @@ impl ChildIo {
     /// exit code (`None`: ended by a signal), stdout and stderr. Output still
     /// arriving [`DRAIN_AFTER_EXIT`] after the exit is not waited for. With a group, the
     /// child is reaped only after that drain, so a cancel during it can still end the
-    /// processes it left running (B34).
+    /// processes it left running.
     async fn run(
         mut self,
         child: &mut Child,
@@ -1371,13 +1422,17 @@ async fn write_some(stdin: &mut Option<(ChildStdin, Vec<u8>)>, written: usize) -
 
 /// Cuts standard error into lines at `\n` and `\r` for the callback.
 struct LineSplitter {
+    /// The command's line callback, already wrapped in redaction; `None`: nothing is
+    /// collected.
     on_line: Option<LineCallback>,
+    /// The bytes of the line not yet ended, always fewer than `MAX_LINE_BYTES`.
     pending: Vec<u8>,
     /// True while the rest of a line longer than [`MAX_LINE_BYTES`] is skipped.
     skipping: bool,
 }
 
 impl LineSplitter {
+    /// A splitter that hands each line to `on_line`, if given.
     fn new(on_line: Option<LineCallback>) -> Self {
         Self {
             on_line,
@@ -1386,6 +1441,9 @@ impl LineSplitter {
         }
     }
 
+    /// Takes the next bytes of standard error, delivering every line they end (at `\n`
+    /// or `\r`, empty lines skipped) and dropping a line once it reaches
+    /// `MAX_LINE_BYTES`.
     fn push(&mut self, bytes: &[u8]) {
         let Some(on_line) = &self.on_line else {
             return;
@@ -1408,6 +1466,7 @@ impl LineSplitter {
         }
     }
 
+    /// Delivers the last line when standard error ended without a line end.
     fn finish(&mut self) {
         if let Some(on_line) = &self.on_line
             && !self.pending.is_empty()
@@ -1421,8 +1480,9 @@ impl LineSplitter {
 /// Standard error as kept: the first [`STDERR_HEAD_BYTES`], and the last
 /// [`STDERR_TAIL_BYTES`] of the rest; where bytes are cut, the partial lines on both sides
 /// of the cut go too, so a secret or a URL (neither holds a line end) is kept whole or not
-/// at all, and redaction, which runs on the kept text, sees the whole of it (B11).
+/// at all, and redaction, which runs on the kept text, sees the whole of it.
 struct CappedBytes {
+    /// The first `STDERR_HEAD_BYTES` bytes, as they came.
     head: Vec<u8>,
     /// Trimmed to its last [`STDERR_TAIL_BYTES`] whenever it grows to twice that.
     tail: Vec<u8>,
@@ -1434,6 +1494,7 @@ struct CappedBytes {
 }
 
 impl CappedBytes {
+    /// Nothing kept yet.
     fn new() -> Self {
         Self {
             head: Vec::new(),
@@ -1443,6 +1504,8 @@ impl CappedBytes {
         }
     }
 
+    /// Takes the next bytes: into `head` until it is full, then into `tail`, which is
+    /// trimmed when it reaches twice `STDERR_TAIL_BYTES`, so memory stays bounded.
     fn push(&mut self, mut bytes: &[u8]) {
         if self.head.len() < STDERR_HEAD_BYTES {
             let take = bytes.len().min(STDERR_HEAD_BYTES - self.head.len());
@@ -1455,6 +1518,8 @@ impl CappedBytes {
         }
     }
 
+    /// Drops the front of `tail` beyond its last `STDERR_TAIL_BYTES`, counting the
+    /// bytes in `dropped` and remembering the dropped run's first and last byte.
     fn trim(&mut self) {
         let excess = self.tail.len().saturating_sub(STDERR_TAIL_BYTES);
         if excess > 0 {
@@ -1511,6 +1576,8 @@ async fn exited_unreaped(child: &mut Child, group: Option<&platform::ChildGroup>
     }
 }
 
+/// Waits for `child` to end and reaps it: through `group` when it has one, which reaps
+/// only now (after the drain), so the group can still be ended until then.
 async fn wait_for(
     child: &mut Child,
     group: Option<&platform::ChildGroup>,
@@ -1528,11 +1595,16 @@ async fn wait_for(
 struct ChildGuard {
     /// Dropped (unregistered) before `child`, which the runtime may then reap.
     group: Option<platform::ChildGroup>,
+    /// The running `git` process.
     child: Child,
+    /// True until the child is known to be over (`ChildGuard::disarm` or
+    /// `ChildGuard::end_and_reap`): while true, dropping the guard kills the group.
     armed: bool,
 }
 
 impl ChildGuard {
+    /// Guards `child`, just started, registering its process group when it has a
+    /// process id.
     fn new(child: Child) -> Self {
         Self {
             group: platform::ChildGroup::adopt(&child),
@@ -1541,6 +1613,8 @@ impl ChildGuard {
         }
     }
 
+    /// Takes the child's three pipes, with `stdin` the bytes to write (no input pipe when
+    /// the command has none).
     fn take_io(&mut self, stdin: Option<Vec<u8>>) -> ChildIo {
         let pipe = self.child.stdin.take();
         ChildIo {
@@ -1572,6 +1646,7 @@ impl ChildGuard {
         self.armed = false;
     }
 
+    /// The child ran to its exit and was reaped: dropping the guard no longer kills.
     fn disarm(&mut self) {
         self.armed = false;
     }
@@ -1587,10 +1662,13 @@ impl Drop for ChildGuard {
     }
 }
 
+/// The error a cancelled wait or command ends with: `Cancelled`, the app's sentence.
 fn cancelled() -> CoreError {
     CoreError::new(ErrorKind::Cancelled, "The Git command was cancelled.")
 }
 
+/// The `Io` error when `git` cannot start: the repository folder is gone, else Git could
+/// not be run. The system's reason goes in the detail.
 fn spawn_error(cwd: &Path, git: &Path, e: std::io::Error) -> CoreError {
     let message = if !cwd.is_dir() {
         format!("The repository folder {} no longer exists.", cwd.display())
@@ -1607,6 +1685,10 @@ fn spawn_error(cwd: &Path, git: &Path, e: std::io::Error) -> CoreError {
 
 /// A one-line summary of why Git failed: a clear note for a held index lock,
 /// otherwise Git's own `fatal:` or `error:` line.
+///
+/// With no such line, the last non-empty line of standard error (which may be a hook's);
+/// with no line at all, the exit code, or that there was none. Callers pass `stderr`
+/// redacted.
 fn failure_message(args: &[String], exit_code: Option<i32>, stderr: &str) -> String {
     if stderr.contains("index.lock") {
         return "Git could not lock the index: the file index.lock exists. Another Git \
@@ -1702,6 +1784,8 @@ pub fn split_display(command: &str) -> Option<Vec<String>> {
     Some(args)
 }
 
+/// Now, in milliseconds since the Unix epoch, as the log records start times; 0 for a
+/// clock set before 1970.
 pub(crate) fn epoch_ms() -> i64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -1780,7 +1864,7 @@ mod tests {
     }
 
     #[test]
-    fn redirecting_variables_and_lc_all_are_replaced() {
+    fn redirecting_variables_tracing_and_lc_all_are_replaced() {
         let base: HashMap<String, String> = [
             ("GIT_DIR", "/x"),
             ("GIT_COMMON_DIR", "/x"),
@@ -1795,6 +1879,14 @@ mod tests {
             ("HOME", "/home/me"),
             ("MEMEGIT_ASKPASS_SOCK", "/elsewhere"),
             ("MEMEGIT_ASKPASS_TOKEN", "inherited"),
+            ("GIT_CONFIG", "/elsewhere/config"),
+            ("GIT_TRACE", "1"),
+            ("GIT_TRACE_PACKET", "1"),
+            ("GIT_TRACE_CURL", "1"),
+            ("GIT_TRACE2", "1"),
+            ("GIT_TRACE2_EVENT", "/tmp/event"),
+            ("GIT_TRACE2_PERF", "2"),
+            ("GIT_CURL_VERBOSE", "1"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -1803,6 +1895,18 @@ mod tests {
             child_env(&base, &[], Path::new("/ask"), vec![], vec![], false, vec![])
                 .into_iter()
                 .collect();
+        assert!(!env.contains_key("GIT_CONFIG"));
+        for var in [
+            "GIT_TRACE",
+            "GIT_TRACE_PACKET",
+            "GIT_TRACE_CURL",
+            "GIT_CURL_VERBOSE",
+        ] {
+            assert!(!env.contains_key(var), "{var}");
+        }
+        for var in TRACE2_OFF {
+            assert_eq!(env[var], "0", "{var}");
+        }
         assert!(!env.contains_key("GIT_DIR"));
         assert!(!env.contains_key("GIT_COMMON_DIR"));
         for var in GIT_CHILD_VARS {
@@ -1841,6 +1945,8 @@ mod tests {
             ("PATH", "/bin"),
             ("GIT_TRACE", "1"),
             ("GIT_TRACE_PACKET", "1"),
+            ("HTTP_ONE", "1"),
+            ("HTTP_TWO", "1"),
             ("GIT_SSL_NO_VERIFY", "1"),
             ("GIT_CONFIG_COUNT", "2"),
             ("LC_ALL", "de_DE.UTF-8"),
@@ -1866,16 +1972,20 @@ mod tests {
             ("LC_MESSAGES", "C"),
             ("SSH_ASKPASS", "/ask"),
             ("SSH_ASKPASS_REQUIRE", "force"),
+            ("GIT_TRACE2", "0"),
+            ("GIT_TRACE2_EVENT", "0"),
+            ("GIT_TRACE2_PERF", "0"),
             ("HOME", "/home/me"),
             ("PATH", "/bin"),
             ("P", "p"),
             ("X", "x"),
         ];
-        // Nothing removed: the source's count numbers the settings, LC_ALL becomes LANG.
+        // Nothing removed: the source's count numbers the settings, LC_ALL becomes LANG;
+        // Git's tracing is never inherited.
         let mut all = fixed.to_vec();
         all.extend([
-            ("GIT_TRACE", "1"),
-            ("GIT_TRACE_PACKET", "1"),
+            ("HTTP_ONE", "1"),
+            ("HTTP_TWO", "1"),
             ("GIT_SSL_NO_VERIFY", "1"),
             ("LANG", "de_DE.UTF-8"),
             ("GIT_CONFIG_KEY_2", "gc.auto"),
@@ -1889,12 +1999,7 @@ mod tests {
         let config = || vec![("commit.cleanup".to_string(), "verbatim".to_string())];
         assert_eq!(run(&base, &[], config()), pairs(&all));
         // Removed: a prefix, an exact name, the count and LC_ALL.
-        let remove = strings(&[
-            "GIT_TRACE*",
-            "GIT_SSL_NO_VERIFY",
-            "GIT_CONFIG_COUNT",
-            "LC_ALL",
-        ]);
+        let remove = strings(&["HTTP_*", "GIT_SSL_NO_VERIFY", "GIT_CONFIG_COUNT", "LC_ALL"]);
         let mut less = fixed.to_vec();
         less.extend([
             ("GIT_CONFIG_KEY_0", "gc.auto"),
@@ -2234,11 +2339,8 @@ mod tests {
         assert_eq!(env["GIT_CONFIG_COUNT"], "3");
 
         let dir = tempfile::tempdir().unwrap();
-        let mut vars: HashMap<String, String> = std::env::vars().collect();
-        vars.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        vars.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
-        vars.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
-        vars.remove("GIT_CONFIG_COUNT");
+        // Built from nothing: no GIT_CONFIG_COUNT of this process's.
+        let vars = crate::test_env::git_env(dir.path());
         let oplog = Arc::new(OpLog::new(|_| {}));
         let runner = GitRunner::new(
             platform::locate_git().unwrap(),

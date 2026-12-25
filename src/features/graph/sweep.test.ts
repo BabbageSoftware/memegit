@@ -1,3 +1,7 @@
+/**
+ * Tests of a sweep's pointer handling (`sweep.ts`): when it starts, how each end is told, the
+ * click after it, the listeners removed, and `edgeStep`'s scroll speeds.
+ */
 import { fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi, type Mock } from "vitest";
 

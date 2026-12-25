@@ -2324,6 +2324,7 @@ pub(crate) fn check_priority_names<S: AsRef<str>>(names: &[S]) -> Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::test_git;
     use std::process::Command;
 
     /// A temp folder holding a config dir and real repositories made with `git init`.
@@ -2346,9 +2347,8 @@ pub(crate) mod tests {
         pub(crate) fn repo(&self, name: &str) -> PathBuf {
             let dir = self.base().join(name);
             std::fs::create_dir_all(&dir).unwrap();
-            let ok = Command::new("git")
+            let ok = test_git::git(&dir)
                 .args(["init", "-q"])
-                .current_dir(&dir)
                 .status()
                 .unwrap()
                 .success();
@@ -2456,8 +2456,7 @@ pub(crate) mod tests {
                 Some(ErrorKind::Internal),
                 "no writes before start_writes"
             );
-            let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-            env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
+            let env = test_git::git_env(&f.base(), Path::new("/dev/null"));
             let added = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let counter = added.clone();
             state.start_writes(EnvSource::fixed(env), move |_| {
@@ -2489,8 +2488,7 @@ pub(crate) mod tests {
         let f = Fixture::new();
         let a = f.repo("a");
         let state = AppState::without_settings(memegit_core::platform::locate_git());
-        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
+        let env = test_git::git_env(&f.base(), Path::new("/dev/null"));
         state.start_writes(EnvSource::fixed(env), |_| {});
         let writers = |state: &AppState| state.writers.lock().unwrap().len();
 
@@ -2640,17 +2638,15 @@ pub(crate) mod tests {
                 message.len()
             ));
         }
-        let mut child = Command::new("git")
+        let mut child = test_git::git(dir)
             .args(["fast-import", "--quiet"])
-            .current_dir(dir)
             .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
         std::io::Write::write_all(child.stdin.as_mut().unwrap(), stream.as_bytes()).unwrap();
         assert!(child.wait().unwrap().success());
-        let ok = Command::new("git")
+        let ok = test_git::git(dir)
             .args(["symbolic-ref", "HEAD", "refs/heads/main"])
-            .current_dir(dir)
             .status()
             .unwrap()
             .success();
@@ -3155,10 +3151,9 @@ pub(crate) mod tests {
         let main = f.repo("a");
         add_commits(&main, 1);
         let linked = f.base().join("a-linked");
-        let ok = Command::new("git")
+        let ok = test_git::git(&main)
             .args(["worktree", "add", "-q", "-b", "other"])
             .arg(&linked)
-            .current_dir(&main)
             .status()
             .unwrap()
             .success();
@@ -3292,11 +3287,9 @@ pub(crate) mod tests {
     /// Runs `git args` in `dir` with a fixed identity and both dates at `seconds`.
     fn git_at(dir: &Path, args: &[&str], seconds: i64) {
         let date = format!("{seconds} +0000");
-        let ok = Command::new("git")
+        let ok = test_git::git(dir)
             .args(["-c", "commit.gpgsign=false"])
             .args(args)
-            .current_dir(dir)
-            .env("GIT_ALLOW_PROTOCOL", "file")
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "Test")
@@ -3797,9 +3790,8 @@ pub(crate) mod tests {
 
     /// The full id `rev` names in the repository at `dir`.
     fn rev_parse(dir: &Path, rev: &str) -> String {
-        let out = Command::new("git")
+        let out = test_git::git(dir)
             .args(["rev-parse", rev])
-            .current_dir(dir)
             .output()
             .unwrap();
         assert!(out.status.success(), "git rev-parse {rev}");
@@ -3883,9 +3875,8 @@ pub(crate) mod tests {
         let f = Fixture::new();
         let (dir, _) = branched(&f, "a");
         // Mine is chosen only with an e-mail; this repository's own, whatever the machine's.
-        let ok = Command::new("git")
+        let ok = test_git::git(&dir)
             .args(["config", "user.email", "me@example.com"])
-            .current_dir(&dir)
             .status()
             .unwrap()
             .success();
@@ -3979,9 +3970,8 @@ pub(crate) mod tests {
         let (a, b) = (rev_parse(&skewed, "HEAD~1"), rev_parse(&skewed, "HEAD"));
         let tree = rev_parse(&skewed, "HEAD^{tree}");
         let date = format!("{} +0000", t + 200);
-        let out = Command::new("git")
+        let out = test_git::git(&skewed)
             .args(["commit-tree", &tree, "-p", &b, "-p", &a, "-m", "M"])
-            .current_dir(&skewed)
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "Test")
@@ -4047,9 +4037,8 @@ pub(crate) mod tests {
         let f = Fixture::new();
         let (dir, _) = branched(&f, "a");
         let config = |email: &str| {
-            let ok = Command::new("git")
+            let ok = test_git::git(&dir)
                 .args(["config", "user.email", email])
-                .current_dir(&dir)
                 .status()
                 .unwrap()
                 .success();
@@ -4085,9 +4074,8 @@ pub(crate) mod tests {
         let f = Fixture::new();
         let (dir, _) = branched(&f, "a");
         let config = |email: &str| {
-            let ok = Command::new("git")
+            let ok = test_git::git(&dir)
                 .args(["config", "user.email", email])
-                .current_dir(&dir)
                 .status()
                 .unwrap()
                 .success();
@@ -4251,9 +4239,8 @@ pub(crate) mod tests {
         let hidden = locked.join("h");
         for dir in [&inner, &hidden] {
             std::fs::create_dir_all(dir).unwrap();
-            let ok = Command::new("git")
+            let ok = test_git::git(dir)
                 .args(["init", "-q"])
-                .current_dir(dir)
                 .status()
                 .unwrap()
                 .success();
@@ -4361,9 +4348,8 @@ pub(crate) mod tests {
                 }
                 // Between this restore's read and its change: HEAD moves, and another
                 // restore reads and applies it.
-                let ok = Command::new("git")
+                let ok = test_git::git(&a)
                     .args(["switch", "-q", "-c", "moved"])
-                    .current_dir(&a)
                     .status()
                     .unwrap()
                     .success();
@@ -4434,7 +4420,7 @@ pub(crate) mod tests {
         };
         std::fs::write(a.join(".git/refs/heads").join(&branch), "not an id\n").unwrap();
         assert!(
-            Repo::open(&a).unwrap().head().is_err(),
+            Repo::open_isolated(&a).unwrap().head().is_err(),
             "the read must fail"
         );
 
@@ -4515,14 +4501,7 @@ pub(crate) mod tests {
         let ok = Command::new("chmod").arg("+x").arg(&hook).status().unwrap();
         assert!(ok.success());
         let state = AppState::without_settings(memegit_core::platform::locate_git());
-        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
-        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
-        env.insert("GIT_AUTHOR_NAME".into(), "Test".into());
-        env.insert("GIT_AUTHOR_EMAIL".into(), "test@example.com".into());
-        env.insert("GIT_COMMITTER_NAME".into(), "Test".into());
-        env.insert("GIT_COMMITTER_EMAIL".into(), "test@example.com".into());
+        let env = test_git::git_env_with(&f.base(), Path::new("/dev/null"), &test_git::IDENTITY);
         state.start_writes(EnvSource::fixed(env), |_| {});
         let id = state.open(&a).unwrap().id;
         (state, id, pid)
@@ -4844,8 +4823,7 @@ pub(crate) mod tests {
         let heard = Arc::new(Mutex::new(Vec::new()));
         let into = heard.clone();
         state.on_steps_changed(move |id| into.lock().unwrap().push(id));
-        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
+        let env = test_git::git_env(&f.base(), Path::new("/dev/null"));
         state.start_writes(EnvSource::fixed(env), |_| {});
         let id = state.open(&a).unwrap().id;
 
@@ -4868,11 +4846,10 @@ pub(crate) mod tests {
         let f = Fixture::new();
         let state = f.state();
         state.start_writes(
-            memegit_core::write::EnvSource::fixed(
-                std::env::vars()
-                    .chain([("GIT_ALLOW_PROTOCOL".to_string(), "file".to_string())])
-                    .collect(),
-            ),
+            memegit_core::write::EnvSource::fixed(test_git::git_env(
+                &f.base(),
+                Path::new("/dev/null"),
+            )),
             |_| {},
         );
         assert!(

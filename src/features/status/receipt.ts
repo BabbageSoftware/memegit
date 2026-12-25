@@ -19,7 +19,7 @@ export function middleCut(text: string, max: number): string {
   return `${points.slice(0, head).join("")}…${points.slice(points.length - tail).join("")}`;
 }
 
-/** What the receipt shows of a step. */
+/** What the receipt shows of a step: its number (`step`), its `title`, its main `command` (null when it ran none), its `status` (the duration, `did not finish`, `failed` or the exit code) and whether it `failed`. */
 export type StepReceipt = { step: number; title: string; command: string | null; status: string; failed: boolean };
 
 /** The newest step's receipt; null before the first. */

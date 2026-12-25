@@ -36,14 +36,18 @@ const BINARY_PROBE_BYTES: usize = 8_000;
 /// What a line in a hunk is.
 #[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Debug)]
 pub enum LineKind {
+    /// Unchanged: on both sides.
     Context,
+    /// Only on the new side.
     Add,
+    /// Only on the old side.
     Del,
 }
 
 /// One line of a hunk.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
 pub struct DiffLine {
+    /// Whether the line is unchanged, added or deleted.
     pub kind: LineKind,
     /// 1-based line number in the old side; `None` for an added line.
     pub old_no: Option<u32>,
@@ -61,10 +65,16 @@ pub struct DiffLine {
 /// actually present, also when the diff was truncated inside this hunk.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
 pub struct Hunk {
+    /// The hunk's first old line, 1-based; when it has no old line, the line before it (0
+    /// at the start of the file).
     pub old_start: u32,
+    /// Lines of the old side present in the hunk (context and deleted).
     pub old_lines: u32,
+    /// The hunk's first new line, 1-based; when it has no new line, the line before it.
     pub new_start: u32,
+    /// Lines of the new side present in the hunk (context and added).
     pub new_lines: u32,
+    /// The lines, in order; never empty.
     pub lines: Vec<DiffLine>,
 }
 
@@ -79,6 +89,9 @@ pub enum DiffBody {
     /// Either side is larger than [`MAX_DIFF_BYTES`] or has more than
     /// [`MAX_DIFF_INPUT_LINES`] lines; `bytes` is the larger side's size.
     TooLarge {
+        /// The size described above, in bytes. A working-tree file already over the limit on
+        /// disk is never read, so its size on disk is used; one read whole is measured after
+        /// Git's conversion.
         // The bindings refuse `u64` because values past 2^53 would round in JavaScript; file
         // sizes stay far below that. `u32` here only selects the TypeScript type `number`;
         // the value is still sent as the full `u64`.
@@ -94,7 +107,9 @@ pub struct FileDiff {
     pub path: String,
     /// The path before a rename.
     pub old_path: Option<String>,
+    /// How the file changed between the two sides.
     pub kind: ChangeKind,
+    /// The changes, or why they are not shown.
     pub body: DiffBody,
     /// More than [`MAX_DIFF_LINES`] lines changed; only the first ones are present.
     pub truncated: bool,
@@ -171,13 +186,19 @@ pub fn worktree_file(repo: &Repo, path: &str, side: WorktreeSide) -> Result<File
 /// exact: each side's entry kind (`None`: absent) and its bytes as Git compares them (empty
 /// unless the side was read whole).
 pub(crate) struct DiffSides {
+    /// The old side's entry kind; `None` when it is absent.
     pub old_kind: Option<EntryKind>,
+    /// The new side's entry kind; `None` when it is absent.
     pub new_kind: Option<EntryKind>,
+    /// The old side's bytes as compared; empty unless it was read whole.
     pub old: Vec<u8>,
+    /// The new side's bytes as compared (converted as `git add` would, for a working-tree
+    /// file); empty unless it was read whole.
     pub new: Vec<u8>,
 }
 
 impl DiffSides {
+    /// The sides from their kinds and contents: only `Content::Bytes` keeps its bytes.
     fn new(
         old_kind: Option<EntryKind>,
         new_kind: Option<EntryKind>,
@@ -311,7 +332,9 @@ pub(crate) fn worktree_file_sides_in(
 /// A file-like tree or index entry: a blob, symbolic link or submodule commit.
 #[derive(Clone, Copy)]
 struct Entry {
+    /// The blob or submodule commit it names.
     id: ObjectId,
+    /// File, executable file, symbolic link or submodule.
     kind: EntryKind,
 }
 
@@ -330,6 +353,8 @@ impl Entry {
 pub(crate) enum Content {
     /// The file does not exist on this side.
     Absent,
+    /// The whole content: a file's bytes (at most `MAX_DIFF_BYTES`), a symbolic link's
+    /// target, or a submodule's `Subproject commit` line.
     Bytes(Vec<u8>),
     /// A working-tree entry that is neither a file nor a symbolic link; never opened.
     Special,
@@ -339,7 +364,9 @@ pub(crate) enum Content {
 
 /// What the working tree holds at a path, found without following any symbolic link.
 pub(crate) enum Disk {
+    /// Nothing, or a parent on the way that is not a real folder.
     Absent,
+    /// A folder (for a submodule, its checkout).
     Folder,
     /// A symbolic link's target, as bytes.
     Link(Vec<u8>),
@@ -349,6 +376,7 @@ pub(crate) enum Disk {
     File(Content),
 }
 
+/// The file-like entry at `path` in `tree`; `None` when there is none or it is a folder.
 fn tree_entry(tree: &gix::Tree<'_>, path: &str) -> Result<Option<Entry>> {
     let entry = tree
         .lookup_entry_by_path(path)
@@ -356,6 +384,8 @@ fn tree_entry(tree: &gix::Tree<'_>, path: &str) -> Result<Option<Entry>> {
     Ok(entry.and_then(|e| Entry::new(e.object_id(), e.mode())))
 }
 
+/// The file-like entry at `path` in HEAD's tree; `None` when there is none, or on a branch
+/// with no commits yet.
 fn head_entry(gix: &gix::Repository, path: &str) -> Result<Option<Entry>> {
     let head = gix
         .head()
@@ -495,6 +525,7 @@ pub(crate) fn read_worktree(workdir: &Path, path: &str) -> Result<Disk> {
     }
 }
 
+/// Whether `e` means the path is not there (a part of it missing or not a folder).
 fn is_missing(e: &std::io::Error) -> bool {
     matches!(
         e.kind(),
@@ -619,6 +650,7 @@ pub(crate) fn to_git_form(
     Ok(converted.unwrap_or(data))
 }
 
+/// A diff's stamp from its two sides' marks.
 fn stamp(old: String, new: String) -> String {
     format!("{old} {new}")
 }
@@ -687,6 +719,7 @@ fn file_diff(
     diff
 }
 
+/// The bytes of `content`; empty for anything not read whole.
 fn bytes(content: &Content) -> &[u8] {
     match content {
         Content::Bytes(data) => data,
@@ -773,8 +806,11 @@ fn text_hunks(old: &[u8], new: &[u8]) -> (Vec<Hunk>, bool) {
 /// Collects hunks, stopping once [`MAX_DIFF_LINES`] lines are written.
 #[derive(Default)]
 struct HunkWriter {
+    /// The hunks finished.
     hunks: Vec<Hunk>,
+    /// The hunk being written, if one is begun.
     current: Option<Hunk>,
+    /// Lines written across all hunks.
     written: usize,
     /// A line was refused because the limit was reached.
     full: bool,
@@ -827,6 +863,8 @@ impl HunkWriter {
     }
 }
 
+/// One line from its raw bytes: the line ending (`\n` or `\r\n`) taken off, and its
+/// absence noted.
 fn diff_line(kind: LineKind, old_no: Option<u32>, new_no: Option<u32>, raw: &[u8]) -> DiffLine {
     let (body, no_newline) = match raw.strip_suffix(b"\n") {
         Some(body) => (body.strip_suffix(b"\r").unwrap_or(body), false),
@@ -894,12 +932,8 @@ mod tests {
 
     /// `git args` in `dir` with no user or system config; returns trimmed stdout.
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
+        let out = crate::test_env::git(dir)
             .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("HOME", dir)
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "Test")
@@ -1075,12 +1109,8 @@ mod tests {
 
         // A stand-in parent that holds the same content as `b.txt`.
         let blob = git(&dir, &["rev-parse", &format!("{parent}:a.txt")]);
-        let tree = std::process::Command::new("git")
+        let tree = crate::test_env::git(&dir)
             .args(["mktree"])
-            .current_dir(&dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("HOME", &dir)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()

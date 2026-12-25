@@ -1,4 +1,10 @@
 //! Opening, creating, closing and switching repositories, and restoring the session.
+//!
+//! These change the app's state, not a repository, except that `repo_init_dialog` and
+//! `init_folder` run `git init`. The commands here take no path from the interface: a
+//! folder comes from the native picker, the recent list or the saved session, and
+//! `init_folder` is given its folder by its caller. Work that reads repositories or saves
+//! the settings runs off the main thread (`off_main`).
 
 use std::path::{Path, PathBuf};
 
@@ -11,14 +17,15 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::state::{AppState, RepoId, RepoInfo, SessionState};
 
-/// Succeeds when a Git at least 2.35 was found at launch.
+/// Succeeds when a Git at least 2.35 was found at launch; otherwise the lookup's error.
 #[tauri::command]
 pub fn startup_check(state: State<'_, AppState>) -> Result<(), CoreError> {
     state.git().map(|_| ())
 }
 
 /// Asks for a folder with the native dialog and opens the repository in it.
-/// `None` when the dialog is cancelled.
+/// `None` when the dialog is cancelled. A repository already open activates its tab
+/// instead, unless that tab is gone.
 #[tauri::command]
 pub async fn repo_open_dialog(app: AppHandle) -> Result<Option<RepoInfo>, CoreError> {
     match pick_folder(app.clone(), "Open Repository").await? {
@@ -28,14 +35,16 @@ pub async fn repo_open_dialog(app: AppHandle) -> Result<Option<RepoInfo>, CoreEr
     }
 }
 
-/// Opens the `index`th entry of the recent list (`u32`: the bindings refuse `usize`).
+/// Opens the `index`th entry of the recent list (`u32`: the bindings refuse `usize`). An
+/// index past the list is refused.
 #[tauri::command]
 pub async fn repo_open_recent(app: AppHandle, index: u32) -> Result<RepoInfo, CoreError> {
     off_main(app, move |state| state.open_recent(index)).await
 }
 
 /// Asks for a folder with the native dialog, runs `git init` there, and opens it.
-/// `None` when the dialog is cancelled.
+/// `None` when the dialog is cancelled. The repository has no tab or write queue yet, so
+/// this takes no write turn and files no step.
 #[tauri::command]
 pub async fn repo_init_dialog(app: AppHandle) -> Result<Option<RepoInfo>, CoreError> {
     match pick_folder(app.clone(), "Create Repository in Folder").await? {
@@ -72,7 +81,8 @@ pub(crate) async fn init_folder(
     state.open(folder)
 }
 
-/// Closes a tab.
+/// Closes a tab; an id that is not a tab is refused. If it was active, the tab to its
+/// right (else its left) becomes active.
 #[tauri::command]
 pub async fn repo_close(app: AppHandle, id: RepoId) -> Result<(), CoreError> {
     off_main(app, move |state| state.close(id)).await
@@ -113,7 +123,8 @@ pub(crate) async fn off_main<T: Send + 'static>(
     .await
 }
 
-/// Shows the native folder picker off the async runtime's worker threads.
+/// Shows the native folder picker off the async runtime's worker threads. `None` when
+/// cancelled; a choice that is not a local path is refused.
 pub(crate) async fn pick_folder(app: AppHandle, title: &str) -> Result<Option<PathBuf>, CoreError> {
     let dialog = app
         .dialog()
@@ -131,6 +142,7 @@ pub(crate) async fn pick_folder(app: AppHandle, title: &str) -> Result<Option<Pa
         .transpose()
 }
 
+/// An `Internal` error with the app's `message` and the cause as its detail.
 fn internal(message: &str, e: impl std::fmt::Display) -> CoreError {
     CoreError {
         kind: ErrorKind::Internal,

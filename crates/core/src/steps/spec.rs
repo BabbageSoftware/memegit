@@ -11,13 +11,18 @@ use crate::write::worktree_ops::folder_name;
 /// One call of a write method: what kind of step it is and what it was asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StepSpec {
+    /// The kind of step: picks its recorders, its planner and its title.
     pub kind: StepKind,
+    /// What the call was asked to do, as the step keeps it: a remote's, tag's or remote
+    /// branch's name only when it passes its name rule (else empty), an address only when
+    /// the address gate accepted it. Each variant says what it keeps.
     pub args: StepArgs,
 }
 
 /// The arguments a step's title, records and undo need.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StepArgs {
+    /// Nothing the title, records or undo need.
     None,
     /// Stage, unstage, discard: the paths as given (a folder entry ends in `/`).
     Paths(Vec<String>),
@@ -25,83 +30,122 @@ pub(crate) enum StepArgs {
     Path(String),
     /// A commit's or amend's message, or a stash's.
     Message(String),
+    /// A branch created.
     Create {
+        /// The new branch's name, as given.
         name: String,
+        /// What it starts at, as given.
         start: String,
+        /// HEAD is switched to it too: its undo then switches back first, and needs HEAD
+        /// where the step left it.
         checkout: bool,
     },
+    /// A switch to a branch.
     Switch {
+        /// The branch's name, as given.
         name: String,
     },
     /// A commit id: cherry-pick, revert, check out.
     Commit(String),
+    /// A local branch renamed.
     Rename {
+        /// Its name before, as given.
         old: String,
+        /// Its new name, as given.
         new: String,
     },
+    /// A local branch deleted.
     Delete {
+        /// Its name, as given.
         name: String,
+        /// Deleted even when not merged (`git branch -D`).
         force: bool,
     },
     /// What a merge merges or a rebase rebases onto, as given.
     Rev(String),
     /// An interactive rebase of this many commits.
     RebaseInteractive {
+        /// How many commits.
         count: u32,
     },
     /// A cherry-pick of a run of this many commits.
     CherryPickRun {
+        /// How many commits.
         count: u32,
     },
+    /// A reset of HEAD's branch.
     Reset {
+        /// The target commit, as given.
         oid: String,
     },
+    /// An apply, pop or drop of one stash entry.
     Stash {
+        /// The entry's place in the list when the write was asked for (`stash@{index}`).
         index: u32,
+        /// The entry's commit id, as given; the records read the stash's paths from it.
         oid: String,
     },
+    /// An undo.
     Undo {
+        /// The number of the step it undoes.
         step: u32,
+        /// It finishes a partly undone step: set by the wrapper inside the write turn, from
+        /// the timeline as it is there, never from the interface.
         finish: bool,
     },
     /// A remote's name and the address it is added with, as checked.
     RemoteAdd {
+        /// The new remote's name; empty when outside the remote-name rule.
         name: String,
+        /// The address only when the address gate accepted it (`GithubRemote::parse`),
+        /// which holds no password or token; empty when refused.
         url: String,
     },
     /// A fetch of every remote (`fetch_all`), one run per remote.
     FetchAll,
     /// The remote made active, as given; empty when outside the remote-name rule.
     RemoteSetActive {
+        /// The remote's name, or empty.
         name: String,
     },
     /// A remote renamed: its name and the new one, as given; each empty when outside the
     /// remote-name rule.
     RemoteRename {
+        /// The remote's name before, or empty.
         old: String,
+        /// Its new name, or empty.
         new: String,
     },
     /// The remote whose address is changed, that is removed, or that is fetched alone
     /// (`fetch_remote`), as given; empty when outside the remote-name rule. Never an
     /// address: an address is not kept in a step.
     Remote {
+        /// The remote's name, or empty.
         name: String,
     },
     /// A new worktree's folder (resolved, as listed once added), its branch, and whether
     /// the step makes that branch.
     WorktreeAdd {
+        /// The worktree's folder, resolved, as listed once added.
         folder: String,
+        /// The branch checked out there.
         branch: String,
+        /// The step makes that branch: its undo deletes it too.
         created: bool,
     },
     /// The linked worktree removed, as listed; its branch then, whether the step deletes
     /// it, and how many uncommitted files and checked-out submodules the confirmation
     /// named (lost for good).
     WorktreeRemove {
+        /// The worktree's folder, as listed.
         path: String,
+        /// The branch checked out there, if one was.
         branch: Option<String>,
+        /// The step deletes that branch too.
         delete_branch: bool,
+        /// How many uncommitted files the confirmation named.
         changed: u32,
+        /// How many checked-out submodules the confirmation named.
         submodules: u32,
     },
     /// The branch a push or a pull of a named branch acts on, as given; empty when there
@@ -110,35 +154,46 @@ pub(crate) enum StepArgs {
     /// An annotated tag: its name, as given, empty when it is not a tag name (see
     /// [`is_tag_name`](crate::is_tag_name)); and what it tags, as given.
     Tag {
+        /// The tag's name, or empty.
         name: String,
+        /// What it tags, as given.
         target: String,
     },
     /// A push of one tag: its name, as given; empty when it is not a tag name.
     PushTag {
+        /// The tag's name, or empty.
         name: String,
     },
     /// A fetch of a pull request's head into `pr/NUMBER` (`pr_fetch`).
     PullHead {
+        /// The pull request's number.
         number: u32,
     },
     /// A pull request merged on GitHub: its number and its base, empty when the list did
     /// not keep one. Never its title.
     PullMerge {
+        /// The pull request's number.
         number: u32,
+        /// Its base branch, or empty.
         base: String,
     },
     /// A branch deleted on a remote: the remote, empty when outside the remote-name rule,
     /// and the branch's name there, empty when not a branch name.
     RemoteBranch {
+        /// The remote's name, or empty.
         remote: String,
+        /// The branch's name on the remote, or empty.
         name: String,
     },
     /// An upstream set: the local branch, empty when there was no such branch when the
     /// step started; the remote, empty when outside the remote-name rule; and the branch on
     /// it, empty when not a branch name.
     Upstream {
+        /// The local branch, or empty.
         branch: String,
+        /// The remote's name, or empty.
         remote: String,
+        /// The branch on the remote, or empty.
         name: String,
     },
 }

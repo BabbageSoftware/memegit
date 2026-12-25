@@ -1,4 +1,4 @@
-/** What working out the pills' marks costs per references read (B238): each remote's address is read once. */
+/** What working out the pills' marks costs per references read: each remote's address is read once. */
 import { expect, test, vi } from "vitest";
 import type { Refs_Serialize } from "../../ipc/bindings";
 

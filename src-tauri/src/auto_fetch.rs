@@ -20,7 +20,9 @@
 //! - A new interval takes effect at once ([`AutoFetch::set_seconds`]); turned on from 0,
 //!   a tab whose last fetch is older than the interval is fetched at once.
 //! - A fetch that brought something in updates the window as a fetch by hand does
-//!   ([`Host::changed`]); one that brought nothing does nothing.
+//!   (`Host::changed`); one that brought nothing does nothing. In the app the update
+//!   is sent from here only when no file watcher runs for the tab (`refresh_after_fetch`);
+//!   otherwise the watcher sees the fetch's reference writes and reports them.
 //! - Failures: the first of a streak is reported ([`Host::failed`]) and the status says
 //!   failing; the rest of the streak is quiet, each one's log line replacing the last.
 //!   The status names the streak's current line, so the notification's link opens it.
@@ -29,7 +31,10 @@
 //!   reported for it.
 //!
 //! The fetch itself is [`RepoWriter::background_fetch`](memegit_core::write::RepoWriter):
-//! no step, no prompt, and it gives way to any write.
+//! no step, no prompt, and it gives way to any write. The app passes it no progress
+//! callback, so it sends no `OpProgress`; what reaches the interface is
+//! `FetchStatusChanged`, `AutoFetchFailed`, the operation log lines the fetch writes
+//! (`OpLogAdded`) and, without a watcher, `RepoChanged`.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -118,15 +123,21 @@ impl ByHand {
 /// one replaces.
 #[derive(Clone, Copy, Default)]
 struct Streak {
+    /// The repository's fetch status, as `AutoFetch::status` answers it.
     status: FetchStatus,
 }
 
+/// The timer's state, behind one lock that is never held across an `await` or a call
+/// to the `Host`.
 #[derive(Default)]
 struct Inner {
+    /// The interval in seconds; 0 turns the timer off.
     seconds: u32,
+    /// Whether the window is shown; false until the interface first says it is.
     visible: bool,
     /// When each tab's interval started.
     started: HashMap<RepoId, Instant>,
+    /// Each tab's fetch status; dropped once the timer finds the tab no longer open.
     streaks: HashMap<RepoId, Streak>,
 }
 
@@ -143,7 +154,10 @@ enum Next {
 
 /// The app's one auto fetch timer.
 pub struct AutoFetch {
+    /// The interval, visibility, interval starts and streaks.
     inner: Mutex<Inner>,
+    /// Woken by `poke` (and so by every setter and `by_hand`): the running loop looks
+    /// again, and a fetch in flight checks whether it should stop.
     wake: Notify,
 }
 
@@ -362,6 +376,7 @@ impl AutoFetch {
         }
     }
 
+    /// The timer's state; a lock poisoned by a panic is taken over, not passed on.
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -369,16 +384,22 @@ impl AutoFetch {
 
 /// What one background fetch has to tell, worked out under the lock and told after it.
 enum Report {
+    /// Nothing is told: a fetch skipped, stopped, or with no remote while not failing.
     Nothing,
     /// The status changed, and nothing else is told.
     Status(FetchStatus),
+    /// The fetch succeeded: the status is told, and the change when there was one.
     Fetched {
+        /// Whether the fetch changed a reference.
         changed: bool,
+        /// The new status: not failing, fetched just now.
         status: FetchStatus,
     },
     /// A failure: `first` holds the error of a streak's first one, which is notified.
     Failure {
+        /// The error, for the first failure of a streak only.
         first: Option<CoreError>,
+        /// The status: failing, naming this failure's log line when it has one.
         status: FetchStatus,
     },
 }
@@ -398,6 +419,7 @@ pub fn epoch_ms_of(at: SystemTime) -> Option<i64> {
     i64::try_from(since.as_millis()).ok()
 }
 
+/// Now, in milliseconds since the Unix epoch; 0 when the clock is before the epoch.
 fn epoch_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -409,7 +431,9 @@ fn epoch_ms() -> i64 {
 /// bar's words.
 #[derive(Serialize, specta::Type, tauri_specta::Event, Clone, Debug, PartialEq)]
 pub struct FetchStatusChanged {
+    /// The tab whose repository's status changed.
     pub id: RepoId,
+    /// The status as it is now.
     pub status: FetchStatus,
     /// The change comes from a fetch or push the person started (true), or from the
     /// automatic fetch (false).
@@ -441,7 +465,10 @@ impl FetchStatusChanged {
 /// line). Later failures in the same streak send nothing.
 #[derive(Serialize, specta::Type, tauri_specta::Event, Clone, Debug)]
 pub struct AutoFetchFailed {
+    /// The tab whose repository's fetch failed.
     pub id: RepoId,
+    /// The fetch's error with its message replaced by `Auto fetch failed for NAME`, the
+    /// repository's name; the detail and log line are the core's.
     pub error: CoreError,
 }
 
@@ -1103,19 +1130,18 @@ mod tests {
         let root = base.join("repo");
         std::fs::create_dir_all(&root).unwrap();
         let git = |args: &[&str]| {
-            let ok = std::process::Command::new("git")
-                .args(args)
-                .current_dir(&root)
-                .env("HOME", &base)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_AUTHOR_NAME", "T")
-                .env("GIT_AUTHOR_EMAIL", "t@example.com")
-                .env("GIT_COMMITTER_NAME", "T")
-                .env("GIT_COMMITTER_EMAIL", "t@example.com")
-                .status()
-                .unwrap()
-                .success();
+            let ok = crate::test_git::git_with(
+                &root,
+                &crate::test_git::git_env(&base, Path::new("/dev/null")),
+            )
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "T")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .status()
+            .unwrap()
+            .success();
             assert!(ok, "git {args:?}");
         };
         git(&["init", "-q"]);

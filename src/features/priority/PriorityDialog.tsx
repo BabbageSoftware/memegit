@@ -20,19 +20,24 @@ import { ArrowDownIcon, ArrowUpIcon, CloseIcon } from "../icons/icons";
 import { Modal } from "../layout/Modal";
 import { MAX_PRIORITY, ranked, setPriority, usePriority } from "./priority";
 
+/** What the workspace hands the dialog. */
 type Props = {
+  /** The repository whose list is edited. */
   repoId: RepoId;
   /** The repository's local branches as last read. */
   locals: readonly { name: string }[];
+  /** Done or Escape: the dialog closes (every change was sent when it was made). */
   onClose: () => void;
 };
 
 /** Where the focus goes once the list has changed. */
 type Follow = { name: string; button: "up" | "down" } | { removedAt: number } | "picker";
 
+/** A row's square icon buttons (up, down, remove): muted until hovered, faded while disabled. */
 const ICON_BUTTON =
   "flex size-6 shrink-0 items-center justify-center rounded text-fg-muted hover:bg-surface hover:text-fg focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-fg-muted";
 
+/** The modal dialog of `repoId`'s priority branches (see the file's header). */
 export function PriorityDialog({ repoId, locals, onClose }: Props) {
   const list = usePriority(repoId);
   const titleId = useId();

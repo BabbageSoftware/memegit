@@ -1,3 +1,9 @@
+/**
+ * The strip at the top of the window: the open repositories' tabs, the Open, New and Clone
+ * buttons, the command palette's button, the notifications' bell and Settings. The tab's
+ * name, its tooltip (the repository's path) and its close button's name are shown as they
+ * are, without `oneLine`.
+ */
 import type { KeyboardEvent } from "react";
 import type { RepoId, RepoInfo } from "../../ipc/bindings";
 import { closeTabAction, tabBarActions } from "../actions/appActions";
@@ -9,14 +15,23 @@ import { useNotifications } from "../notify/store";
 const CORNER_BUTTON =
   "flex min-w-9 items-center justify-center text-fg-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";
 
+/** The strip's props. */
 type Props = {
+  /** The open repositories, in tab order. */
   tabs: RepoInfo[];
+  /** The active tab's repository, or null with none. */
   activeId: RepoId | null;
+  /** A tab was chosen, by pointer or by an arrow key, Home or End. */
   onActivate: (id: RepoId) => void;
+  /** A tab's × was pressed, or Delete on the focused tab: close it (the app may ask first). */
   onClose: (id: RepoId) => void;
+  /** The Open button: open a repository. */
   onOpen: () => void;
+  /** The New button: make a new repository. */
   onInit: () => void;
+  /** The Clone button: clone a repository. */
   onClone: () => void;
+  /** Opens Settings; with none, the Settings button is left out. */
   onSettings?: () => void;
   /** Opens the command palette (also Cmd+K). */
   onPalette?: () => void;

@@ -1,3 +1,8 @@
+/**
+ * Tests of dragging (`drag.ts`, `DragChip.tsx`, `DropMenu.tsx`) and of the pair's actions a
+ * drop offers: the press and its threshold, targets and ghosts, every way a drag ends, the
+ * click after it, references read during it, surfaces and the drop menu.
+ */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useMemo, useRef, useState, type RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi, type Mock } from "vitest";

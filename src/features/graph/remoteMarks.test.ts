@@ -1,3 +1,8 @@
+/**
+ * Tests of the remote marks on the graph's pills (`remoteMarks.ts`): which pills carry which
+ * servers' icons, which remote labels fold, what the card and a screen reader say, and how a
+ * mark is drawn.
+ */
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { BranchInfo_Serialize, GraphRow, RefLabel, Refs_Serialize } from "../../ipc/bindings";
 import type { RemotePlace } from "../refs/branchRemotes";

@@ -8,8 +8,9 @@
  * opens its menu's items (step two), as Enter on a picker opens the references it
  * accepts. Backspace in an empty input or Esc in step two goes back; Esc in step one
  * closes, and Cmd+K closes from either step. A held key's repeats run nothing and toggle
- * nothing. Running a row closes the palette first, so a confirmation it asks for opens
- * with focus already back where it was before the palette, and returns it there.
+ * nothing. Running a row (other than one that opens step two) closes the palette first,
+ * so a confirmation it asks for opens with focus already back where it was before the
+ * palette, and returns it there.
  *
  * The input is a combobox over a listbox of labelled groups; the active row is its
  * `aria-activedescendant`. The count of results is said politely after a pause, and
@@ -43,14 +44,33 @@ const COUNT_PAUSE_MS = 400;
 /** A repository id no repository has: the write gate followed while none is shown. */
 const NO_REPO = -1;
 
+/** The palette while it is open (`usePaletteOpen`), nothing while closed. No props. */
 export function Palette() {
   return usePaletteOpen() ? <PaletteDialog /> : null;
 }
 
+/** Step two: a picker's choices (`pick`, by the picker's id) or a reference's menu items (`menu`); `title` is shown above the input and said. */
 type Step = { kind: "pick"; id: string; title: string } | { kind: "menu"; target: RefTarget; title: string };
 
+/** The count of results, as said to a screen reader after a pause. */
 const countText = (n: number) => (n === 0 ? "No results" : n === 1 ? "1 result" : `${n} results`);
 
+/**
+ * The open palette. Its reads from the core are the Commits search (`graph_search`, then
+ * `graph_rows` for the summaries) and a commit picker's starting commits
+ * (`rebase_starts`); everything else comes from what the interface holds (opening the
+ * palette also asks for the command templates again when none are held, `openPalette`).
+ * A picker row,
+ * or a reference row whose default is its menu, opens step two. Any other row closes the
+ * palette, then: an action or step-two row calls its definition's `run`, which may open a
+ * dialog, ask a confirmation or start a write (writes go through the write gate; while one
+ * runs, the rows that would write are disabled with its reason, `busyTitle`); a reference row runs its Switch or reveals its commit in
+ * the graph; a file row shows its diff; a tab or recent row activates or opens that
+ * repository; a commit row reveals it in the graph. A disabled row runs nothing and says
+ * why. Labels, references, paths and commit summaries are shown
+ * through `oneLine` (`sections.ts`), as is a filled-in command; a disabled reason or an
+ * action's title is shown as its definition gives it.
+ */
 function PaletteDialog() {
   const { app, workspace: ws } = useActionContext();
   // Re-rendered as writes start and end, so rows follow the write gate live.
@@ -343,17 +363,29 @@ function useStarts(repoId: number | null, open: boolean): RebaseStart[] {
   return open ? starts : NO_STARTS;
 }
 
+/** One result row's props. */
 type OptionProps = {
+  /** The row shown. */
   row: Row;
+  /** Its element id, for the input's `aria-activedescendant`. */
   id: string;
+  /** It is the active row: highlighted, and its disabled reason shown. */
   active: boolean;
+  /** Why it cannot run, or null; shown as its title. */
   disabled: string | null;
+  /** A click on the row: runs it. */
   onRun: () => void;
+  /** The pointer moved over it while it was not active: makes it the active row. */
   onHover: () => void;
   /** A right-click on the row: its actions, as Tab gives them (reference rows only). */
   onMenu?: () => void;
 };
 
+/**
+ * One result row: its text with the matched characters marked, and on its right the
+ * detail (`Detail`). A press does not take focus from the input; a dangerous action's row
+ * is drawn in the danger colour while enabled.
+ */
 function Option({ row, id, active, disabled, onRun, onHover, onMenu }: OptionProps) {
   const action = row.type === "action" ? row.entry : row.type === "run" ? row.action : null;
   const danger = !disabled && action !== null && "danger" in action && action.danger;

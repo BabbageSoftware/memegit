@@ -17,6 +17,9 @@
 //!
 //! A session whose interface went away without closing it (a reloaded window) stops at
 //! one window of output; it ends when its tab closes or a new session replaces it.
+//!
+//! Nothing here takes a write turn or files a step: what is run in the shell changes the
+//! repository outside memegit's writes, and the tab's file watcher reports what it sees.
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -465,9 +468,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap().join("repo");
         std::fs::create_dir_all(&root).unwrap();
-        let ok = std::process::Command::new("git")
+        let ok = crate::test_git::git(&root)
             .args(["init", "-q"])
-            .current_dir(&root)
             .status()
             .unwrap()
             .success();

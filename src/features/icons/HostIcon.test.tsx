@@ -1,3 +1,7 @@
+/**
+ * Tests of the servers' icons (`HostIcon.tsx`, `hostPaths.ts`): each mark's path unaltered,
+ * the app's own glyph for another server.
+ */
 import { render } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { HostIcon } from "./HostIcon";

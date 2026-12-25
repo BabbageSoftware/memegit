@@ -1,3 +1,8 @@
+/**
+ * The status store: `earlyStatus` (which whole-file stages and unstages move their rows early,
+ * and which never do), when a status read is told to the followers, and when `moveEarly`
+ * moves nothing.
+ */
 import { describe, expect, test, vi } from "vitest";
 import { commands } from "../../ipc/bindings";
 import type { ChangeKind, FileChange, Status, Status_Serialize } from "../../ipc/bindings";

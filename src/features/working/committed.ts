@@ -1,11 +1,12 @@
 /**
  * A commit or an amend from the commit box succeeded, with the new commit's id as the core's
  * `commit` answer gives it: the working row's "committed" moment takes HEAD's id from here,
- * so it reads no references (B247). The box tells; the working row of the repository follows.
+ * so it reads no references. The box tells; the working row of the repository follows.
  * `commit` is the only command that records a Commit or Amend step, and the box its only caller.
  */
 import type { RepoId } from "../../ipc/bindings";
 
+/** Each repository's followers of the box's commits; a repository with none has no entry. */
 const followers = new Map<RepoId, Set<(oid: string) => void>>();
 
 /** The box's commit or amend in `repoId` succeeded: HEAD is now `oid`. */

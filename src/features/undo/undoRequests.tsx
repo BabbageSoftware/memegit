@@ -15,13 +15,19 @@ import { lazyDialog } from "../layout/lazyDialog";
 import { notifyError } from "../oplog/Notice";
 import { onUndoRequest, type UndoPlan } from "../steps/store";
 
-/** What the dialog is shown with. */
+/**
+ * What the dialog is shown with: `id`, the repository; `plan`, the core's plan; `onClose`,
+ * closes it; `onReplan`, shows a fresh plan in its place (a new dialog).
+ */
 export type UndoViewProps = { id: RepoId; plan: UndoPlan; onClose: () => void; onReplan: (plan: UndoPlan) => void };
 
+/** The plan shown, with its repository. */
 type Shown = { id: RepoId; plan: UndoPlan };
 
 /**
  * Listens for undo requests while mounted and shows `View` for the plan the core reads.
+ * `activeId` is the active tab's repository (requests for any other open nothing); `View`
+ * is the dialog drawn. The plan read writes nothing; a failed read is a notice.
  */
 export function UndoRequests({ activeId, View }: { activeId: RepoId | null; View: ComponentType<UndoViewProps> }) {
   const [shown, setShown] = useState<Shown | null>(null);

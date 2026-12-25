@@ -7,9 +7,12 @@
  */
 import { lazy } from "react";
 
+/** The editors' module, as a type only: naming it loads nothing. */
 type EditorModule = typeof import("./chunk");
 
+/** The editors' code once loaded; null before. */
 let editorModule: EditorModule | null = null;
+/** The load on its way or done, shared by every editor; null before the first and after a failure. */
 let editorLoading: Promise<EditorModule> | null = null;
 
 /** The editors' code, if it is in already. */
@@ -46,5 +49,7 @@ function lazyPart<P>(pick: (m: EditorModule) => React.ComponentType<P>) {
   });
 }
 
+/** The read-only diff editor, loaded with the chunk. */
 export const LazyDiffEditor = lazyPart((m) => m.default);
+/** The conflict editor's workbench, loaded with the chunk. */
 export const LazyWorkbench = lazyPart((m) => m.ConflictWorkbench);

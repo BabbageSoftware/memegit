@@ -4,8 +4,14 @@
 #[derive(Debug, Clone, serde::Serialize, specta::Type, thiserror::Error)]
 #[error("{message}")]
 pub struct CoreError {
+    /// What went wrong, for the interface to choose how to present it.
     pub kind: ErrorKind,
+    /// The sentence shown to the person, in the app's own words; it may name a path, a
+    /// branch or a commit. A `GitFailed` message from a Git run quotes Git's `fatal:` or
+    /// `error:` line (or its last line of error output), redacted.
     pub message: String,
+    /// More about the failure, shown under the message when there is one: often Git's
+    /// own output or a library's error text.
     pub detail: Option<String>,
     /// The operation log entry of the Git command that failed, when one ran; the
     /// interface links its notice to that entry. A plain TypeScript `number`: never
@@ -18,17 +24,46 @@ pub struct CoreError {
 /// What went wrong, so the interface can choose how to present it.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, specta::Type)]
 pub enum ErrorKind {
+    /// No open repository at what was asked for: the path is not inside a Git repository,
+    /// the tab's folder is missing, the tab is no longer open, or the recent entry is no
+    /// longer listed.
     NotARepo,
+    /// The repository opened has no working tree.
     BareRepo,
+    /// No usable `git` program was found.
     GitMissing,
+    /// The `git` program found is older than the version memegit needs.
     GitTooOld,
+    /// A path from the interface the core may not act on: not inside the working tree, or
+    /// not the folder the folder picker last returned (a clone's or a new repository's).
     PathOutsideRepo,
+    /// A Git command failed, or the core refused an operation before or instead of running
+    /// Git (nothing staged, a path with no conflict, a merge commit to cherry-pick, lines
+    /// that cannot be staged alone), for a reason no other kind names.
     GitFailed,
+    /// A branch delete (not forced) that Git refused because the branch is not fully
+    /// merged.
     NotMerged,
+    /// The operation stopped before it finished, or before it began: cancelled by the
+    /// person, a wait given up, or GitHub's sign-in code expired or was refused. The
+    /// message says what was done.
     Cancelled,
+    /// A Git command stopped because a credential prompt it raised was cancelled or not
+    /// answered in time.
     PromptRefused,
+    /// Refused because the same thing is already running or already there (an operation
+    /// id in use, an SSH key being made or already present).
     Busy,
+    /// Something outside the core failed or refused: a file, a folder or the repository
+    /// could not be read or written, or is not what the operation needs; a program it
+    /// starts (the login shell, `ssh-keygen`), the Keychain, the browser, the clipboard or
+    /// GitHub failed or refused; or a terminal is no longer open. The message says which.
     Io,
+    /// A request the core refuses (not valid, not possible now, or not ready yet); a read
+    /// or command that stopped unexpectedly; or an answer or state the core does not expect
+    /// (a reply from GitHub or output from `ssh-keygen` it cannot use, a system service
+    /// that failed or could not start, a repository that seems damaged, a history too wide
+    /// to draw). The message says which.
     Internal,
     /// A push (not forced) that the remote refused because the remote branch has
     /// commits this one does not: Git's `[rejected]` with `non-fast-forward`, `fetch
@@ -45,12 +80,12 @@ pub enum ErrorKind {
     /// GitHub refused a pull request as already open from the branch into the target: the
     /// interface asks for the branch's open pull requests again.
     PullAlreadyOpen,
-    /// GitHub refused a pull request for a reason memegit does not tell apart (Part 4's
-    /// "any other 422"): the interface asks for the branch's open pull requests again.
+    /// GitHub refused a pull request for a reason memegit does not tell apart ("any
+    /// other 422"): the interface asks for the branch's open pull requests again.
     PullRefused,
     /// A run the GitHub sign-in was to answer failed after one of its questions was refused
     /// (not Git's one expected question, a second question, or the sign-in gone by the time
-    /// Git asked). The message is the design's sentence; nothing of Git's is carried. The
+    /// Git asked). The message is the app's own sentence; nothing of Git's is carried. The
     /// interface offers `Connect…`. The sign-in itself is kept.
     SignInFailed,
     /// A pull request is no longer as the held list says (GitHub's `409` on a merge, or a
@@ -67,6 +102,7 @@ pub enum ErrorKind {
     GithubRateLimited,
 }
 
+/// The result of every core operation: a value, or the `CoreError` that explains why not.
 pub type Result<T> = std::result::Result<T, CoreError>;
 
 impl CoreError {

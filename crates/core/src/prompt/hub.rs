@@ -29,23 +29,35 @@ const TOKEN_BYTES: usize = 32;
 
 /// Serves credential prompts for the `git` children of one app.
 pub struct PromptHub {
+    /// The state shared with the accept loop and every connection's thread.
     inner: Arc<Inner>,
 }
 
 /// Lets the `git` command it was issued for raise prompts, while it lives.
 /// Dropping it revokes it and withdraws any prompt it has pending.
 pub struct PromptToken {
+    /// The hub it was issued by, so dropping the token revokes it there.
     inner: Arc<Inner>,
+    /// The token's entry in the hub's list.
     key: u64,
+    /// The 64 hexadecimal characters the helper presents; empty (refused everywhere) when
+    /// the system random generator failed. A secret: never logged, shown or put on a
+    /// command line.
     value: String,
+    /// Set once a prompt of this token was cancelled, timed out, or cut by shutdown.
     refused: Arc<AtomicBool>,
     /// For a sign-in token: set when a question of its run was refused.
     sign_in: Option<Arc<SignInMark>>,
 }
 
+/// What the hub's threads share.
 struct Inner {
+    /// The socket's path; removed at shutdown.
     path: PathBuf,
+    /// How long a shown prompt waits for the person.
     timeout: Duration,
+    /// Tokens, the queue and the event sender, behind one lock. Held only briefly: never
+    /// while waiting for the person, a socket or the sign-in source.
     state: Mutex<State>,
     /// Where a sign-in run's answer is read, once set (see [`PromptHub::use_sign_in`]).
     sign_in: OnceLock<SignInSource>,
@@ -66,12 +78,17 @@ struct SignInMark {
     answered: AtomicBool,
 }
 
+/// The hub's changing state, behind `Inner::state`.
 struct State {
+    /// Set by shutdown: every token is gone and every later question is refused.
     closed: bool,
+    /// The live tokens; a dropped `PromptToken` takes its entry out.
     tokens: Vec<TokenEntry>,
     /// Prompts waiting for an answer; the front one is shown.
     queue: VecDeque<Pending>,
+    /// The id the next prompt gets, from 1.
     next_prompt: u64,
+    /// The key the next token gets, from 1.
     next_key: u64,
     /// Where secret answers are registered before they are sent.
     logs: Vec<Arc<OpLog>>,
@@ -82,9 +99,13 @@ struct State {
     noticed: HashSet<(SignInNotice, Option<PathBuf>)>,
 }
 
+/// One live token as the hub holds it.
 struct TokenEntry {
+    /// The key its `PromptToken` holds.
     key: u64,
+    /// The value a helper must present; compared in constant time.
     value: String,
+    /// Shared with the `PromptToken`: once set, the run's later prompts are refused.
     refused: Arc<AtomicBool>,
     /// Given to every prompt raised with this token.
     context: PromptContext,
@@ -102,12 +123,18 @@ enum Asked {
     Queued(u64, mpsc::Receiver<Option<String>>),
 }
 
+/// One queued prompt.
 struct Pending {
+    /// What the interface is shown; holds no answer.
     request: PromptRequest,
+    /// The token it was asked with, so revoking the token withdraws it.
     token_key: u64,
+    /// Whether the interface has been told to show it (only the front one is).
     shown: bool,
     /// When it was shown: its time to be answered counts from then.
     shown_at: Option<Instant>,
+    /// Its token's refused flag, set when the person cancels, the prompt times out, or the
+    /// hub shuts down.
     refused: Arc<AtomicBool>,
     /// `Some(answer)` or `None` (refused). Dropped unsent: the prompt is withdrawn.
     reply: mpsc::Sender<Option<String>>,
@@ -179,6 +206,9 @@ impl PromptHub {
         self.issue(context, Some(Arc::new(SignInMark::default())))
     }
 
+    /// Makes a token of `TOKEN_BYTES` random bytes and lists it, unless the hub is closed
+    /// or the random generator failed: such a token is never listed, so every question
+    /// presented with it is refused.
     fn issue(&self, context: PromptContext, sign_in: Option<Arc<SignInMark>>) -> PromptToken {
         let refused = Arc::new(AtomicBool::new(false));
         let mut bytes = [0u8; TOKEN_BYTES];
@@ -369,6 +399,7 @@ impl std::fmt::Debug for PromptToken {
 }
 
 impl Inner {
+    /// The state, taken even when a thread panicked holding it.
     fn state(&self) -> MutexGuard<'_, State> {
         // Every change leaves the state consistent, so one left by a panic is usable.
         self.state.lock().unwrap_or_else(|e| e.into_inner())
@@ -487,6 +518,8 @@ impl Inner {
         state.show_next();
     }
 
+    /// Closes the hub once: tokens dropped, every pending prompt withdrawn and refused, the
+    /// event thread left to finish, the accept loop woken and the socket removed.
     fn shutdown(&self) {
         {
             let mut state = self.state();
@@ -553,6 +586,8 @@ impl State {
         self.emit(PromptEvent::Requested(request));
     }
 
+    /// Queues `event` for the event thread, which calls the interface in order; nothing
+    /// after shutdown.
     fn emit(&self, event: PromptEvent) {
         if let Some(events) = &self.events {
             let _ = events.send(event);
@@ -560,6 +595,8 @@ impl State {
     }
 }
 
+/// Accepts helpers until the hub closes, one thread per connection. `listener.accept`
+/// gives `None` for a peer that is not this user, which is closed unanswered.
 fn accept_loop(inner: &Arc<Inner>, listener: PromptListener) {
     loop {
         let accepted = listener.accept();
@@ -639,6 +676,7 @@ fn answer_sign_in(inner: &Inner, mark: &SignInMark, text: &[u8], stream: &mut Pr
     }
 }
 
+/// Starts a named thread; the error says the prompt service could not start.
 fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<()> {
     std::thread::Builder::new()
         .name(name.into())

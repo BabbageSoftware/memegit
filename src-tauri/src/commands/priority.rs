@@ -11,6 +11,7 @@ use crate::events;
 use crate::state::{AppState, RepoId};
 
 /// Repository `id`'s priority branches, most significant first; empty when it has none.
+/// Reads the app's settings in memory; runs no Git.
 #[tauri::command]
 pub async fn priority_branches(app: AppHandle, id: RepoId) -> Result<Vec<String>, CoreError> {
     off_main(app, move |state| state.priority_branches(id)).await
@@ -18,8 +19,10 @@ pub async fn priority_branches(app: AppHandle, id: RepoId) -> Result<Vec<String>
 
 /// Saves `names` as repository `id`'s priority branches, most significant first, and
 /// returns the list as saved (repeats dropped). A name that is not a branch name, or more
-/// than 16 names, is refused and changes nothing. Every open tab of the repository is told
-/// its references changed, so its graph is rebuilt with the list and its panel reads again.
+/// than 16 names, is refused and changes nothing. When the list changed, every open tab of the
+/// repository that is not gone is told its references changed, so its graph is rebuilt with the
+/// list and its panel reads again; the same list again saves nothing and tells no tab. Takes no
+/// write turn and files no step: the list is the app's, not the repository's.
 #[tauri::command]
 pub async fn priority_branches_set(
     app: AppHandle,

@@ -1,5 +1,5 @@
 /**
- * B254: `useRunningWrite` and `usePreviews` subscribe once while mounted, not again at
+ * `useRunningWrite` and `usePreviews` subscribe once while mounted, not again at
  * every render. Counted by the listener sets they add to: a subscribe adds a function, an
  * unsubscribe deletes it.
  */

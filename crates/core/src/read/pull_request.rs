@@ -70,6 +70,7 @@ pub struct PrPrepare {
     /// The branch a push of `branch` goes to on `remote`: its upstream there, else the
     /// same name.
     pub remote_branch: String,
+    /// How `branch` stands against the repository's copy of `remote_branch`.
     pub standing: Standing,
     /// `remote`'s branches as the repository has them, short names (without
     /// `REMOTE/`), without `remote_branch` and the remote's `HEAD` pointer, sorted by name.
@@ -86,6 +87,7 @@ pub struct PrPrepare {
 pub struct PrContext {
     /// The owner and repository on GitHub, from `remote`'s address.
     pub repo: GithubRepo,
+    /// What the dialog is sent.
     pub prepare: PrPrepare,
 }
 
@@ -114,7 +116,7 @@ pub fn pr_context(repo: &Repo) -> Result<std::result::Result<PrContext, NoPull>>
     context_of(&repo.gix_for_read()?)
 }
 
-/// The repository pull requests belong to (design, Part 1): the home remote of the
+/// The repository pull requests belong to: the home remote of the
 /// current branch ([`home_remote`](super::upstream::home_remote): its upstream's remote,
 /// else the active remote), when that remote's address is a GitHub repository's.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -297,7 +299,10 @@ fn tracked(gix: &gix::Repository, tracking: &str) -> Option<ObjectId> {
 /// repository, where the remote's fetch refspec keeps it ([`tracking_ref`], as delete and
 /// set-upstream find it), each folder listed once, on the first name asked about there.
 struct Targets<'a> {
+    /// The repository whose references are listed.
     gix: &'a gix::Repository,
+    /// The remote whose branches are asked about, by name: only used to find where its
+    /// fetch refspec keeps them.
     remote: String,
     /// By folder (the full name of this repository's copy of a branch, up to its last
     /// `/`): the full names in it that are not symbolic references, as Git lists them.
@@ -305,6 +310,7 @@ struct Targets<'a> {
 }
 
 impl<'a> Targets<'a> {
+    /// Nothing listed yet: each folder is listed on the first name asked about in it.
     fn new(gix: &'a gix::Repository, remote: &str) -> Self {
         Targets {
             gix,
@@ -461,15 +467,7 @@ mod tests {
 
     /// `git args` in `dir` with no user or system configuration; returns trimmed stdout.
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("HOME", dir)
-            .env("GIT_ALLOW_PROTOCOL", "file")
-            .output()
-            .unwrap();
+        let out = crate::test_env::git(dir).args(args).output().unwrap();
         assert!(
             out.status.success(),
             "git {args:?}: {}",
@@ -888,7 +886,7 @@ mod tests {
             checks.tracking("feature").as_deref(),
             Some("refs/remotes/mirror/feature")
         );
-        let repo = Repo::open(&dir).unwrap();
+        let repo = Repo::open_isolated(&dir).unwrap();
         assert_eq!(
             remote_branch_of(&repo, "origin", "feature")
                 .unwrap()
@@ -1040,7 +1038,7 @@ mod tests {
     #[test]
     fn pull_requests_belong_to_the_upstreams_remote_else_the_active_one() {
         let (_root, dir, bare) = fixture();
-        let home = |dir: &Path| pull_home(&Repo::open(dir).unwrap()).unwrap();
+        let home = |dir: &Path| pull_home(&Repo::open_isolated(dir).unwrap()).unwrap();
         // No upstream: the active remote (the only one).
         assert_eq!(
             home(&dir),
@@ -1112,7 +1110,7 @@ mod tests {
     #[test]
     fn the_home_repository_is_read_on_one_handle() {
         let (_root, dir, bare) = fixture();
-        let repo = Repo::open(&dir).unwrap();
+        let repo = Repo::open_isolated(&dir).unwrap();
         let opened = || crate::repo::HANDLES_OPENED.with(|n| n.get());
         let count = |read: &dyn Fn()| {
             let before = opened();

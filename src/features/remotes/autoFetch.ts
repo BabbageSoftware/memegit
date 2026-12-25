@@ -27,30 +27,42 @@ import { connectAction } from "../github/connect";
 import { addNotification, setLogEntry } from "../notify/store";
 import { clockTime } from "../oplog/text";
 
+/** One repository's fetch status, as the status bar and the Fetch button read it. */
 export type FetchState = {
+  /** Its background fetches are failing: the status bar's `Auto fetch failing`. */
   failing: boolean;
   /** Milliseconds since the Unix epoch, or null before the first fetch of the run. */
   lastFetchedMs: number | null;
 };
 
+/** The status of a repository not read yet: not failing, no fetch known. */
 const NONE: FetchState = { failing: false, lastFetchedMs: null };
 
+/** Every repository's status, replaced whole on each change so a render sees a new value. */
 let statuses: ReadonlyMap<RepoId, FetchState> = new Map();
 /** The repositories whose status was asked for or told. */
 const known = new Set<RepoId>();
 /** Each repository's notification of its current failure streak. */
 const streakNotice = new Map<RepoId, number>();
+/** The renders following the statuses (`useFetchState`). */
 const listeners = new Set<() => void>();
-/** Told the repository of each `FetchStatusChanged`: a fetch of it ended (or a push ended a failure streak). */
 /** The event listeners of the run's start, stopped only by tests. */
 let unlistens: Promise<() => void>[] = [];
+/** Told the repository of each `FetchStatusChanged`: a fetch of it ended (or a push ended a failure streak). */
 const fetchedListeners = new Set<(id: RepoId, byHand: boolean) => void>();
+/** `startAutoFetch` ran: only then is a status asked of the core. */
 let started = false;
+/** Hears a status read that failed: `startAutoFetch`'s `onError`. */
 let report: (e: unknown) => void = () => {};
+/** Tells the core whether the window is visible; set by `startAutoFetch`, run from the first frame on. */
 let onVisibility: (() => void) | null = null;
 /** The first frame has been shown: only then does the core hear the window's visibility. */
 let framed = false;
 
+/**
+ * Holds `status` for repository `id`, moves the failure streak's notification to the
+ * newest operation log line, and tells the listeners.
+ */
 function set(id: RepoId, status: { failing: boolean; last_fetched_ms?: number | null; log_entry?: number | null }) {
   known.add(id);
   const notice = streakNotice.get(id);
@@ -61,6 +73,7 @@ function set(id: RepoId, status: { failing: boolean; last_fetched_ms?: number | 
   for (const l of [...listeners]) l();
 }
 
+/** Follows the statuses; returns the unsubscriber. */
 function subscribe(cb: () => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);

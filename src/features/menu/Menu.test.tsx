@@ -1,3 +1,7 @@
+/**
+ * Tests of the context menu: a menu with every item disabled, labels on one line, and the
+ * scrolls that close it and the one that does not.
+ */
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, test } from "vitest";

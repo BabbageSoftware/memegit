@@ -1,7 +1,6 @@
 //! The PULL REQUESTS section of the left panel: the repository's open pull requests (one
 //! GraphQL request per refresh), checking one out, merging one on GitHub, and opening the
-//! repository's pull request page. See Part 4 of
-//! `docs/superpowers/specs/2026-12-24-remotes-and-github-design.md`.
+//! repository's pull request page.
 //!
 //! The repository is the one pull requests belong to ([`pull_home`]); its owner and name
 //! come only from its remote's address. Every request runs off the main thread and outside
@@ -9,7 +8,9 @@
 //! only by an answer to the newest request for the same repository, remote and account.
 //! A number the interface sends is looked up in that held list and refused when absent;
 //! the head, its commit id and the base used are the held ones, never the interface's.
-//! Titles are never logged, never put in an error, an event or a step's record.
+//! Titles are never logged, never put in an error, an event or a step's record. The token
+//! is lent to the core's request functions inside `GithubAccount::with_token` or
+//! `with_token_noting` and does not reach the interface.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -37,6 +38,7 @@ static ASKED: AtomicU64 = AtomicU64::new(0);
 pub enum PrFilter {
     /// Authored by the signed-in login.
     Mine,
+    /// Every open pull request listed.
     All,
 }
 
@@ -70,11 +72,14 @@ pub enum PrList {
     /// A newer request was made, or the repository's remote or the account changed, before
     /// this answer came: it was dropped, and what is shown stays.
     Dropped,
+    /// The list, as the core read it from GitHub's answer and filtered it.
     Listed(PullList),
 }
 
 /// The open pull requests of repository `id`'s GitHub repository (the first 100, newest
 /// first), `filter`ed in the core: one request. `Err` for a refusal, with its sentence.
+/// Takes no write turn. The answer is held for this tab: `pr_checkout` and `pr_merge` act
+/// only on numbers it holds, and `pr_open` accepts them among others.
 #[tauri::command]
 pub async fn pr_list(app: AppHandle, id: RepoId, filter: PrFilter) -> Result<PrList> {
     off_main(app, move |state| list(state, id, filter)).await
@@ -84,6 +89,13 @@ pub async fn pr_list(app: AppHandle, id: RepoId, filter: PrFilter) -> Result<PrL
 /// operation `op_id`: a head in this repository as its remote branch is switched to (its
 /// remote fetched first when the branch is not there yet); a fork's head fetched as
 /// `pr/N`, then switched to.
+///
+/// A `number` the held list does not have for the repository, remote and account as they are now is
+/// refused; the head and remote used are the held ones. A fetch is filed as a fetch step (a fork's
+/// `pr/N` cannot be undone, the remote's fetch has nothing to undo) and the switch as an undoable
+/// step, each in its own write turn. It sends no `RepoChanged` itself: the tab's file watcher, when
+/// one runs, reports the fetch and the switch. Its fetch does not touch the fetch status or the
+/// auto fetch interval. `op_id` is registered first; a cancel stops the fetch.
 #[tauri::command]
 pub async fn pr_checkout(
     app: AppHandle,
@@ -97,7 +109,16 @@ pub async fn pr_checkout(
 
 /// Merges pull request `number` of repository `id` on GitHub with `method`, only while
 /// its head is still `head_oid` (the commit the list showed), as operation `op_id`.
-/// Nothing local changes. Recorded as a step that cannot be undone.
+/// Nothing in the repository changes, and no `RepoChanged` is sent.
+///
+/// Refused before any request, among other checks: no sign-in or no `repo` permission, a
+/// number the held list does not have, a stale list or a `head_oid` that is not the held
+/// head, a draft, a method the repository does not allow, and an `op_id` that is not a UUID
+/// or is already running. The request runs outside the write turn; a
+/// request that was sent is then recorded as a step through the repository's record
+/// queue: a merge GitHub made cannot be undone, a refusal has nothing to undo. A merge
+/// GitHub made whose step could not be recorded sends `MergeNotRecorded`. A cancel stops
+/// it only before the request.
 #[tauri::command]
 pub async fn pr_merge(
     app: AppHandle,
@@ -115,12 +136,15 @@ pub async fn pr_merge(
     outcome
 }
 
-/// Opens the pull request page of repository `id`'s GitHub repository in the browser.
+/// Opens the pull request page of repository `id`'s GitHub repository in the browser. The
+/// address is built by the core from the owner and name of the remote's address; a
+/// repository whose pull requests are not on GitHub is refused.
 #[tauri::command]
 pub async fn pr_open_list(app: AppHandle, id: RepoId) -> Result<()> {
     off_main(app, move |state| open_list(state, id)).await
 }
 
+/// A refusal of `kind` with the app's `message`.
 fn refusal(kind: ErrorKind, message: impl Into<String>) -> CoreError {
     CoreError::new(kind, message)
 }
@@ -354,7 +378,9 @@ pub(crate) fn merge_not_recorded(number: u32) -> String {
 /// that repository, with `message` ([`merge_not_recorded`]). Sent once per record.
 #[derive(Serialize, specta::Type, tauri_specta::Event, Clone, Debug)]
 pub struct MergeNotRecorded {
+    /// The tab the merge was made from.
     pub id: RepoId,
+    /// The app's sentence, from `merge_not_recorded`.
     pub message: String,
 }
 
@@ -617,22 +643,16 @@ mod tests {
             let home = base.join("home");
             std::fs::create_dir(&home).unwrap();
             std::fs::write(home.join("gitconfig"), "").unwrap();
-            let mut env = HashMap::new();
-            env.insert("PATH".into(), std::env::var("PATH").unwrap_or_default());
-            env.insert("HOME".into(), home.to_string_lossy().into_owned());
-            env.insert(
-                "GIT_CONFIG_GLOBAL".into(),
-                home.join("gitconfig").to_string_lossy().into_owned(),
+            let env = crate::test_git::git_env_with(
+                &home,
+                &home.join("gitconfig"),
+                &[
+                    ("GIT_AUTHOR_NAME", "T"),
+                    ("GIT_AUTHOR_EMAIL", "t@example.com"),
+                    ("GIT_COMMITTER_NAME", "T"),
+                    ("GIT_COMMITTER_EMAIL", "t@example.com"),
+                ],
             );
-            env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-            env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
-            env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
-            for k in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
-                env.insert(k.into(), "T".into());
-            }
-            for k in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
-                env.insert(k.into(), "t@example.com".into());
-            }
             let (work, bare) = (base.join("work"), base.join("remote.git"));
             let mut r = Repos {
                 _tmp: tmp,
@@ -665,11 +685,8 @@ mod tests {
         }
 
         fn git(&self, dir: &Path, args: &[&str]) -> String {
-            let out = std::process::Command::new("git")
+            let out = crate::test_git::git_with(dir, &self.env)
                 .args(args)
-                .current_dir(dir)
-                .env_clear()
-                .envs(&self.env)
                 .output()
                 .unwrap();
             assert!(

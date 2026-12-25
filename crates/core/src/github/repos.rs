@@ -32,12 +32,19 @@ pub const PAGES: u32 = 2 * LIMIT / PER_PAGE;
 /// The largest page read. A page of 100 repositories is a few hundred KiB of JSON.
 pub(crate) const MAX_PAGE_BODY: u64 = 4 * 1024 * 1024;
 
+/// Shown when a page took longer than the request's time limit.
 pub const TIMEOUT: &str = "GitHub took too long to answer. Try again.";
+/// Shown when GitHub says the token's scopes lack `repo`; a new connect asks for it
+/// (`SCOPE` holds it).
 pub const NO_PERMISSION: &str =
     "memegit cannot list your repositories yet. Connect again in the GitHub section of Settings.";
+/// The start of a rate limit's sentence; the wait, when GitHub gives one, follows.
 pub const RATE_LIMITED: &str = "GitHub's limit on requests has been reached.";
+/// Shown for a `403` that carries no rate limit's headers (GitHub's secondary limits may
+/// carry none); the sign-in is left as it is.
 pub const REFUSED_FOR_NOW: &str =
     "GitHub refused to list the repositories just now. Try again in a minute.";
+/// Shown when a listing is asked for with no sign-in.
 pub const SIGNED_OUT: &str = "Connect to GitHub first, in Settings.";
 
 /// One repository as the interface gets it.
@@ -47,6 +54,7 @@ pub struct ListedRepo {
     pub owner: String,
     /// The repository's name: letters, digits, `.`, `_` and `-`.
     pub name: String,
+    /// Whether GitHub says the repository is private.
     pub private: bool,
 }
 
@@ -78,7 +86,10 @@ pub enum ListState {
     Done { truncated: bool },
     /// Ended, for this reason, with the sentence to show.
     Failed {
+        /// The kind of failure, for the interface to pick its action (Retry, Connect).
         problem: ListProblem,
+        /// The app's own sentence, one of the constants of this module or of `api` and
+        /// `device_flow`; never GitHub's text.
         message: String,
     },
 }
@@ -87,20 +98,29 @@ pub enum ListState {
 /// `listing` (`None`: no listing), how many there are in all, and how it stands.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq)]
 pub struct RepoPage {
+    /// The listing's number, so the picker can tell one listing from the next.
     pub listing: Option<u32>,
+    /// The repositories kept so far, from position `from` on.
     pub repos: Vec<ListedRepo>,
+    /// How many repositories the listing has kept so far, in all.
     pub total: u32,
+    /// How the listing stands: idle (no listing, or it was stopped), loading, done (maybe
+    /// cut at `LIMIT`), or failed.
     pub state: ListState,
 }
 
 /// A failure of one page: its kind and its sentence.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ListError {
+    /// The kind of failure; met on a page, `SignedOut` drops the sign-in and `NoPermission`
+    /// marks it as one that cannot list.
     pub problem: ListProblem,
+    /// The app's sentence to show; never GitHub's text.
     pub message: String,
 }
 
 impl ListError {
+    /// A failure of `problem` with the sentence `message`.
     pub(crate) fn new(problem: ListProblem, message: impl Into<String>) -> ListError {
         ListError {
             problem,
@@ -113,11 +133,16 @@ impl ListError {
 /// of kept entries that GitHub says are organisations (each once, in the page's order).
 #[derive(Debug)]
 pub(crate) struct Page {
+    /// The entries whose owner and name passed the shape checks, in GitHub's order.
     pub repos: Vec<ListedRepo>,
+    /// Whether the page was full and the `Link` header, when there was one, named a next
+    /// page.
     pub more: bool,
+    /// The owners GitHub marks as organisations, compared without case.
     pub orgs: Vec<String>,
 }
 
+/// The failure for a request that got no answer to read; no text of the request in it.
 fn http_failure(f: Failure) -> ListError {
     match f {
         Failure::Network => ListError::new(ListProblem::Network, super::device_flow::NETWORK),
@@ -214,6 +239,7 @@ pub(crate) fn fetch_page(
 /// is not one.
 const ORGANIZATION: &str = "Organization";
 
+/// The end of a rate limit's sentence when GitHub gives no wait.
 const LATER: &str = "Try again later.";
 
 /// The sentence for a rate limit, when the answer is one: `Retry-After` (seconds), or
@@ -242,15 +268,23 @@ pub(crate) fn rate_limit(answer: &super::http::Answer, now: SystemTime) -> Optio
     })
 }
 
+/// The fields of one repository read from GitHub's answer (here, and in `repos_write`);
+/// every other field, addresses included, is ignored. Untrusted until the names pass
+/// `is_login` and `is_repo_name`.
 #[derive(Deserialize)]
 pub(crate) struct RawRepo {
+    /// The repository's name as GitHub gives it.
     pub name: String,
+    /// Whether the repository is private.
     pub private: bool,
+    /// The repository's owner: its login and whether it is an organisation.
     pub owner: RawOwner,
 }
 
+/// The owner of a `RawRepo`.
 #[derive(Deserialize)]
 pub(crate) struct RawOwner {
+    /// The owner's login as GitHub gives it; kept only when `is_login` accepts it.
     pub login: String,
     /// `User` or `Organization`; only compared with [`ORGANIZATION`].
     #[serde(rename = "type", default)]

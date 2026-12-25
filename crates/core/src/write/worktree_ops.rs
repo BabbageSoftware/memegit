@@ -73,9 +73,11 @@ pub fn look(repo: &Repo, git: &GitStatus, path: &str) -> Result<WorktreeLook> {
     look_at(&gix, git, &worktree)
 }
 
+/// `look` at `worktree`, already found in the list, through the handle `gix`: also what
+/// a removal takes again inside its turn to compare with the dialog's look.
 fn look_at(gix: &gix::Repository, git: &GitStatus, worktree: &Worktree) -> Result<WorktreeLook> {
     // Opened once, for its status and its submodules; a worktree that cannot be opened
-    // gets the app's sentence, never a count of 0 submodules and Git's refusal (B153).
+    // gets the app's sentence, never a count of 0 submodules and Git's refusal.
     let (changed, changes, submodules) = if worktree.info.missing {
         (0, String::new(), 0)
     } else {
@@ -223,14 +225,13 @@ fn only_on(
     Ok((count, false))
 }
 
-/// The linked worktree whose path is `path`, byte for byte (and UTF-8: a path that is not
-/// is never matched); never the main worktree.
 /// The thread each removal's check before its step read the worktree list on, by the path
-/// it was given: for a test that the read stays off the async runtime (B263).
+/// it was given: for a test that the read stays off the async runtime.
 #[cfg(any(test, feature = "test-support"))]
 static LIST_READS: std::sync::Mutex<Vec<(String, std::thread::ThreadId)>> =
     std::sync::Mutex::new(Vec::new());
 
+/// Records that the worktree list was read for the removal of `path`, on this thread.
 #[cfg(any(test, feature = "test-support"))]
 fn note_list_read(path: &str) {
     let mut reads = LIST_READS.lock().unwrap_or_else(|e| e.into_inner());
@@ -250,6 +251,9 @@ pub fn removal_list_read_thread(path: &str) -> Option<std::thread::ThreadId> {
         .map(|(_, thread)| *thread)
 }
 
+/// The linked worktree whose path is `path`, byte for byte (and UTF-8: a path that is not
+/// is never matched); never the main worktree. Any other path is refused with
+/// `NOT_LISTED`, which does not repeat it.
 fn linked_at(gix: &gix::Repository, path: &str) -> Result<Worktree> {
     worktrees::read(gix)
         .into_iter()
@@ -420,7 +424,7 @@ impl RepoWriter {
         // Checked before a step exists, so a step's title and record hold only what the
         // worktree list gives: the path as listed, and the dialog's branch only when it is
         // that worktree's. Checked again in the turn.
-        // The list is read from disk: on the blocking pool, off the async runtime (B263).
+        // The list is read from disk: on the blocking pool, off the async runtime.
         let (repo, asked) = (self.repo().clone(), path.to_string());
         let listed = blocking(move || {
             #[cfg(any(test, feature = "test-support"))]
@@ -450,6 +454,12 @@ impl RepoWriter {
     }
 }
 
+/// The body of `RepoWriter::worktree_remove`, inside its turn: `path` must again be a
+/// listed linked worktree, not the one this tab shows, not locked, with `branch` checked
+/// out; a look taken now must match `confirmed` (same HEAD, branch, changed files and
+/// submodules, no more commits only it has), else `STALE`. `--force` is passed only when
+/// that look has uncommitted files or submodules, which the dialog then named; the branch
+/// is deleted (`-D`) only when asked, only `branch`, and only after the worktree is gone.
 async fn remove_in_turn(
     turn: &WriteTurn<'_>,
     path: &str,

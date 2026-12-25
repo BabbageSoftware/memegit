@@ -1,3 +1,11 @@
+/**
+ * The interface's entry point. Before the first render it starts the launch's one settings
+ * read, the palette's request for the core's command templates (asked again when the
+ * palette opens with none held), auto fetch's listening and the listener for merges whose
+ * step could not be recorded. Their failures become
+ * notices (`notifyError`); a failed settings read is told once, by the theme's reader. Then
+ * it renders `Root` inside React's StrictMode, which in development runs each effect twice.
+ */
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { Root } from "./Root";

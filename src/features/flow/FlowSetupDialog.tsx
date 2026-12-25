@@ -9,8 +9,10 @@ import { Modal } from "../layout/Modal";
 import type { Workbench } from "../refs/actions";
 import { FlowForm, flowSettingsMode } from "./FlowForm";
 
+/** `bench`: the repository it sets up; `onClose`: closes the dialog (after a save, or on Cancel or Escape). */
 type Props = { bench: Workbench; onClose: () => void };
 
+/** The set up (or settings) dialog around `FlowForm`; its writes go through the form's `write` calls. */
 export function FlowSetupDialog({ bench, onClose }: Props) {
   const titleId = useId();
   const productionField = useRef<HTMLSelectElement>(null);

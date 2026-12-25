@@ -24,14 +24,19 @@ pub(crate) enum MainRule {
 /// The main command's log entry, as logged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MainEntry {
+    /// The log entry's number.
     pub seq: u64,
+    /// The command as logged, redacted.
     pub command: String,
+    /// Its exit code; `None` when the entry has none.
     pub exit_code: Option<i32>,
 }
 
 /// One call of a step.
 pub(crate) struct StepScope {
+    /// The step's number: every log entry of the call is tagged with it.
     pub step: u32,
+    /// Which entry becomes the main command.
     rule: MainRule,
     /// Set once an entry has become the main command.
     claimed: AtomicBool,
@@ -39,16 +44,18 @@ pub(crate) struct StepScope {
     acting: AtomicBool,
     /// Set when an undo stopped before it changed anything.
     unchanged: AtomicBool,
+    /// The main command, once noted.
     main: Mutex<Option<MainEntry>>,
     /// A hard reset's read of the changed tracked paths, made by its record in this turn,
-    /// for its check to take once (B257).
+    /// for its check to take once, so the turn reads the status once.
     tracked: Mutex<Option<std::collections::BTreeSet<String>>>,
     /// Whether HEAD was on a branch with no commits when the step's record read it, if
-    /// the record was made (B268).
+    /// the record was made: an unstage uses it in place of reading HEAD again.
     unborn: Mutex<Option<bool>>,
 }
 
 impl StepScope {
+    /// A call of step `step` whose main command `rule` picks.
     pub(crate) fn new(step: u32, rule: MainRule) -> StepScope {
         StepScope {
             step,
@@ -148,6 +155,9 @@ pub(crate) fn tag_line(repo: Option<u32>, action: bool) -> EntryTag {
     })
 }
 
+/// The tag of an entry in repository `repo`: the running call's step, if any, and whether
+/// the entry is its main command (`eligible` says whether it may be; the first that may
+/// is).
 fn tag(repo: Option<u32>, eligible: impl FnOnce(&StepScope) -> bool) -> EntryTag {
     SCOPE
         .try_with(|scope| EntryTag {

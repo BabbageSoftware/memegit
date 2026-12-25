@@ -1,6 +1,9 @@
 /**
- * The one confirmation every destructive action asks for (§7.6): discard, hard reset,
- * force delete of an unmerged branch, stash drop, force push.
+ * The one confirmation every destructive action asks for: among them discard, hard reset,
+ * force delete of an unmerged branch, stash drop, force push, dropping an undo step and
+ * closing a tab that would lose something (a running shell or write, unsaved conflict
+ * edits). What it names is the caller's: a title saying what is about to happen, a body saying what is lost, the action's label, and whether it can be
+ * undone; the dialog (`ConfirmDialog`) arms its action only after `ARMING_MS` on top.
  *
  * `confirm` resolves `true` only when the person chooses the action. Confirmations are
  * shown one at a time, in the order asked: one asked while another is open waits, and
@@ -23,6 +26,7 @@
  */
 export type UndoNote = { kind: "undoable" } | { kind: "final"; reason: string | null };
 
+/** What a confirmation says and how it can be withdrawn. */
 export type ConfirmOptions = {
   /** What is about to happen, short: "Discard changes to a.txt?" */
   title: string;
@@ -38,10 +42,13 @@ export type ConfirmOptions = {
   signal?: AbortSignal;
 };
 
+/** One confirmation in the queue. */
 export type ConfirmRequest = {
+  /** What it says, as asked. */
   options: ConfirmOptions;
   /** The control that had focus when it was asked; focus goes back to it. */
   returnFocus: HTMLElement | null;
+  /** Settles it with `yes` and takes it off the queue; does nothing unless it is the open one. */
   answer: (yes: boolean) => void;
 };
 
@@ -69,15 +76,24 @@ function invoker(): HTMLElement | null {
   return pressed?.isConnected ? pressed : null;
 }
 
+/** The confirmations asked and not settled, the open one first. */
 let queue: ConfirmRequest[] = [];
+/** What `confirmQueue` returns: a new object only when the queue changes. */
 let snapshot: ConfirmQueue = { open: null, waiting: 0 };
+/** The dialog's renders following the queue. */
 const listeners = new Set<() => void>();
 
+/** Makes a new snapshot of the queue and tells the listeners. */
 function changed() {
   snapshot = { open: queue[0] ?? null, waiting: Math.max(0, queue.length - 1) };
   for (const l of [...listeners]) l();
 }
 
+/**
+ * Asks the confirmation `options` describes; resolves `true` only when its action is
+ * chosen, `false` when it is cancelled, withdrawn, already aborted, or the same one is
+ * already asked.
+ */
 export function confirm(options: ConfirmOptions): Promise<boolean> {
   const { signal } = options;
   if (signal?.aborted) return Promise.resolve(false);
@@ -113,6 +129,7 @@ export function subscribeConfirm(cb: () => void): () => void {
   return () => listeners.delete(cb);
 }
 
+/** The open confirmation and the count waiting behind it, for `useSyncExternalStore`. */
 export function confirmQueue(): ConfirmQueue {
   return snapshot;
 }

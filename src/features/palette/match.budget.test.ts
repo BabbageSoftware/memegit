@@ -1,3 +1,7 @@
+/**
+ * A time budget for the palette's ranking: for each query, the fastest of nine runs over
+ * 10,000 references and 5,000 files, built from a seeded generator, must take at most 8 ms.
+ */
 import { expect, test } from "vitest";
 import { rankItems } from "./match";
 

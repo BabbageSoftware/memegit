@@ -1,3 +1,4 @@
+/** Which server a remote's address points at (`hostOf`) and what it is called (`serverName`). */
 import { expect, test } from "vitest";
 import { hostOf, serverName } from "./host";
 

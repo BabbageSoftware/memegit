@@ -663,9 +663,7 @@ mod tests {
         let other = base.join("other");
         std::fs::create_dir(&other).unwrap();
         let state = AppState::without_settings(memegit_core::platform::locate_git());
-        let env = std::env::vars()
-            .chain([("GIT_ALLOW_PROTOCOL".to_string(), "file".to_string())])
-            .collect();
+        let env = crate::test_git::git_env(&base, Path::new("/dev/null"));
         state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -702,9 +700,7 @@ mod tests {
         std::fs::create_dir(base.join("app")).unwrap();
         std::fs::write(base.join("app/keep.txt"), "mine\n").unwrap();
         let state = AppState::without_settings(memegit_core::platform::locate_git());
-        let env = std::env::vars()
-            .chain([("GIT_ALLOW_PROTOCOL".to_string(), "file".to_string())])
-            .collect();
+        let env = crate::test_git::git_env(&base, Path::new("/dev/null"));
         state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
         state.clone_dest_picked(base.clone());
 
@@ -737,14 +733,9 @@ mod tests {
         let base = dir.path().canonicalize().unwrap();
         let global = base.join("gitconfig");
         std::fs::write(&global, "").unwrap();
-        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        env.insert(
-            "GIT_CONFIG_GLOBAL".into(),
-            global.to_string_lossy().into_owned(),
-        );
         // The clone below talks to a local HTTP listener: `http` too, never `https`.
-        env.insert("GIT_ALLOW_PROTOCOL".into(), "file:http".into());
+        let env =
+            crate::test_git::git_env_with(&base, &global, &[("GIT_ALLOW_PROTOCOL", "file:http")]);
         let state = AppState::without_settings(memegit_core::platform::locate_git());
         state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
         state.clone_dest_picked(base.clone());
@@ -791,11 +782,8 @@ mod tests {
         env: &std::collections::HashMap<String, String>,
         args: &[&str],
     ) -> String {
-        let out = std::process::Command::new("git")
+        let out = crate::test_git::git_with(dir, env)
             .args(args)
-            .current_dir(dir)
-            .env_clear()
-            .envs(env)
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {out:?}");
@@ -810,15 +798,7 @@ mod tests {
         let base = dir.path().canonicalize().unwrap();
         let global = base.join("gitconfig");
         std::fs::write(&global, "[user]\n\tname = T\n\temail = t@example.com\n").unwrap();
-        let mut env: std::collections::HashMap<String, String> = std::env::vars()
-            .filter(|(k, _)| k == "PATH" || k == "HOME" || k == "TMPDIR")
-            .collect();
-        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        env.insert(
-            "GIT_CONFIG_GLOBAL".into(),
-            global.to_string_lossy().into_owned(),
-        );
-        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
+        let env = crate::test_git::git_env(&base, &global);
         let origin = base.join("origin.git");
         let work = base.join("work");
         let other = base.join("other");
@@ -894,11 +874,8 @@ mod tests {
         assert_eq!(done.matched, 0);
         assert!(done.unmatched.is_none(), "{done:?}");
         assert!(
-            !std::process::Command::new("git")
+            !crate::test_git::git_with(&work, &env)
                 .args(["config", "--get", "branch.feat.remote"])
-                .current_dir(&work)
-                .env_clear()
-                .envs(&env)
                 .status()
                 .unwrap()
                 .success()

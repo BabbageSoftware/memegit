@@ -238,6 +238,7 @@ async fn is_ancestor(turn: &WriteTurn<'_>, ancestor: ObjectId, of: ObjectId) -> 
 /// Whether [`check`] requires the development branch to exist.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Development {
+    /// Set up writes the settings: the development branch must be a local branch now.
     MustExist,
     /// The interface creates it when the check passes.
     MayBeMissing,
@@ -324,7 +325,6 @@ fn unset_keys(turn: &WriteTurn<'_>) -> Result<Vec<(String, &'static str)>> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
@@ -335,14 +335,7 @@ mod tests {
 
     /// `git args` in `dir` with no user or system configuration; returns trimmed stdout.
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_ALLOW_PROTOCOL", "file")
-            .output()
-            .unwrap();
+        let out = crate::test_env::git(dir).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}");
         String::from_utf8_lossy(&out.stdout).trim_end().to_string()
     }
@@ -387,17 +380,14 @@ mod tests {
     /// A writer of `dir` whose Git reads no user or system configuration, running `git`
     /// (the one found, by default).
     fn writer_with(dir: &Path, git: Option<PathBuf>) -> (RepoWriter, Arc<OpLog>) {
-        let mut env: HashMap<String, String> = std::env::vars().collect();
-        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
-        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
+        let env = crate::test_env::git_env(dir);
         let mut location = platform::locate_git().unwrap();
         if let Some(path) = git {
             location.path = path;
         }
         let oplog = Arc::new(OpLog::new(|_| {}));
         let runner = GitRunner::new(location, EnvSource::fixed(env), oplog.clone(), None, None);
-        let writer = RepoWriter::new(Repo::open(dir).unwrap(), Arc::new(runner), 1);
+        let writer = RepoWriter::new(Repo::open_isolated(dir).unwrap(), Arc::new(runner), 1);
         (writer, oplog)
     }
 
@@ -406,9 +396,8 @@ mod tests {
     }
 
     fn has_branch(dir: &Path, name: &str) -> bool {
-        std::process::Command::new("git")
+        crate::test_env::git(dir)
             .args(["rev-parse", "--verify", "--quiet", name])
-            .current_dir(dir)
             .output()
             .unwrap()
             .status

@@ -1,5 +1,6 @@
 /**
- * `New repository` (the tab bar's `New…`) and `Publish to GitHub…`: design Part 3.
+ * `New repository` (the tab bar's `New…`), which makes a new repository locally or on
+ * GitHub, and `Publish to GitHub…`, which publishes the open repository to GitHub.
  *
  * `New repository` offers two choices. `Local only` is today's flow: the core's folder
  * dialog and `git init` (`repoInitDialog`), nothing else. `On GitHub` is a form: the folder,
@@ -38,14 +39,23 @@ import { originTaken, remoteNameProblem } from "./remoteName";
 
 export { originTaken, REMOTE_EMPTY, REMOTE_INVALID, remoteNameProblem, remoteTaken } from "./remoteName";
 
+/** Under Name: nothing typed (in `New repository`, shown once a folder is chosen or the name was edited; in `Publish`, at once). */
 export const NAME_EMPTY = "Give the repository a name.";
+/** Under Name: a character GitHub does not take. */
 export const NAME_CHARS = 'Use only letters, digits, ".", "-" and "_".';
+/** Under Name: past GitHub's 100 characters. */
 export const NAME_LONG = "A name is at most 100 characters.";
+/** Under Name: `.`, `..` or `.git`. */
 export const NAME_RESERVED = 'A name cannot be ".", ".." or ".git".';
+/** Under Name: a name starting with `-`. */
 export const NAME_DASH = 'A name cannot start with "-".';
+/** Under Description: past 350 characters. */
 export const DESCRIPTION_LONG = "A description is at most 350 characters.";
+/** Under Description: a line break or another control or format character. */
 export const DESCRIPTION_LINE = "A description is one line of plain text.";
+/** Said with no account connected, beside `Connect…`. */
 export const NOT_CONNECTED = "Connect to GitHub to create repositories there.";
+/** In the folder line before one is chosen. */
 export const NO_FOLDER = "No folder chosen";
 
 /** What is wrong with repository name `name`; null when GitHub's rule accepts it. */
@@ -74,7 +84,11 @@ function lastPart(path: string): string {
   return parts[parts.length - 1] ?? "";
 }
 
-/** The sign-in as a dialog needs it. */
+/**
+ * The sign-in as a dialog needs it: set up in this build (`setUp`), connected
+ * (`connected`), the account's login (`login`, prefilled as a remote name). Never the
+ * token.
+ */
 export type Account = { setUp: boolean; connected: boolean; login: string | null };
 
 /**
@@ -107,8 +121,11 @@ export function useGithubAccount(withOwners: boolean): { account: Account | null
   return { account, owners, reread: read };
 }
 
+/** The dialogs' text fields and selects. */
 const field = "rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent";
+/** The dialogs' secondary buttons. */
 const button = "rounded border border-border px-3 py-1 hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50";
+/** The dialogs' main button (`Create`, `Publish`). */
 const primary =
   "rounded border border-accent px-3 py-1 font-medium text-accent hover:bg-surface disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent";
 
@@ -219,7 +236,9 @@ function NotConnected({ account, onConnect }: { account: Account; onConnect: () 
   );
 }
 
+/** What `New repository` is opened with, from the tab bar. */
 type NewProps = {
+  /** Closes the dialog: Cancel or Escape while idle, `Choose folder…` (before `onLocal`), or once the core answered a create with what it made. */
   onClose: () => void;
   /** `Local only`: today's flow, the core's folder dialog and `git init`. */
   onLocal: () => void;
@@ -227,6 +246,7 @@ type NewProps = {
   onCreated: () => void;
 };
 
+/** `New repository`: `Local only` or `On GitHub`; see the header. */
 export function NewRepositoryDialog({ onClose, onLocal, onCreated }: NewProps) {
   const titleId = useId();
   const { account, owners, reread } = useGithubAccount(true);
@@ -384,10 +404,13 @@ export function NewRepositoryDialog({ onClose, onLocal, onCreated }: NewProps) {
 
 export default NewRepositoryDialog;
 
+/** What `Publish to GitHub…` is opened with. */
 type PublishProps = {
+  /** The open repository's workbench: its remotes (for the remote name) and the write gate. */
   bench: Workbench;
   /** The repository's name, the name prefilled. */
   name: string;
+  /** Closes the dialog: Cancel or Escape while idle, a publish done, or a push the sign-in could not answer. */
   onClose: () => void;
 };
 

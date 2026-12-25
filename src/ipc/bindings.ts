@@ -8,21 +8,29 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	/** The app's version, as built. */
 	appVersion: (options?: InvokeOptions) => __TAURI_INVOKE<string>("app_version", undefined, options),
-	/** Succeeds when a Git at least 2.35 was found at launch. */
+	/** Succeeds when a Git at least 2.35 was found at launch; otherwise the lookup's error. */
 	startupCheck: (options?: InvokeOptions) => __TAURI_INVOKE<null>("startup_check", undefined, options),
 	/**
 	 * Asks for a folder with the native dialog and opens the repository in it.
-	 * `None` when the dialog is cancelled.
+	 * `None` when the dialog is cancelled. A repository already open activates its tab
+	 * instead, unless that tab is gone.
 	 */
 	repoOpenDialog: (options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo_Serialize | null>("repo_open_dialog", undefined, options),
-	/** Opens the `index`th entry of the recent list (`u32`: the bindings refuse `usize`). */
+	/**
+	 * Opens the `index`th entry of the recent list (`u32`: the bindings refuse `usize`). An
+	 * index past the list is refused.
+	 */
 	repoOpenRecent: (index: number, options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo_Serialize>("repo_open_recent", { index }, options),
 	/**
 	 * Asks for a folder with the native dialog, runs `git init` there, and opens it.
-	 * `None` when the dialog is cancelled.
+	 * `None` when the dialog is cancelled. The repository has no tab or write queue yet, so
+	 * this takes no write turn and files no step.
 	 */
 	repoInitDialog: (options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo_Serialize | null>("repo_init_dialog", undefined, options),
-	/** Closes a tab. */
+	/**
+	 * Closes a tab; an id that is not a tab is refused. If it was active, the tab to its
+	 * right (else its left) becomes active.
+	 */
 	repoClose: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<null>("repo_close", { id }, options),
 	/**
 	 * The open tabs; the first answer of a run reopens the saved ones and says what became
@@ -41,7 +49,10 @@ export const commands = {
 	 * commit id. A merge is forecast as the settings say it runs: fast-forwarding or not.
 	 */
 	forecast: (id: RepoId, kind: ForecastKind, rev: string, options?: InvokeOptions) => __TAURI_INVOKE<Forecast>("forecast", { id, kind, rev }, options),
-	/** One commit's message, people, parents and changed files. `oid` is a full 40-character id. */
+	/**
+	 * One commit's message, people, parents and changed files. `oid` is a full 40-character id.
+	 * The core refuses any other text before reading.
+	 */
 	commitDetails: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<CommitDetails_Serialize>("commit_details", { id, oid }, options),
 	/**
 	 * The commit HEAD is at in repository `id`, as 40 hexadecimal digits; `None` when its
@@ -64,7 +75,10 @@ export const commands = {
 	 * id starts with it (4 or more hexadecimal digits), with the generation they belong to.
 	 */
 	graphSearch: (id: RepoId, query: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphMatches_Serialize>("graph_search", { id, query }, options),
-	/** The row of commit `oid` (a full 40-character id) in the current graph, if it is known yet. */
+	/**
+	 * The row of commit `oid` (a full 40-character id) in the current graph, if it is known yet.
+	 * Text that is no known id answers with no row; it is not refused.
+	 */
 	graphIndexOf: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphIndex_Serialize>("graph_index_of", { id, oid }, options),
 	/**
 	 * The commits of the run from commit `anchor` toward `to` in the current graph (full
@@ -84,14 +98,21 @@ export const commands = {
 	 * only that, whenever it is shown: the `RepoGone` event comes once.
 	 */
 	repoGone: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("repo_gone", { id }, options),
-	/** One file's diff in commit `oid` against its first parent. `path` is repo-relative. */
+	/**
+	 * One file's diff in commit `oid` against its first parent. `path` is repo-relative; the
+	 * core checks it by its text (`Repo::check_relative`) and `oid` by its shape before
+	 * reading.
+	 */
 	diffCommitFile: (id: RepoId, oid: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<FileDiff_Serialize>("diff_commit_file", { id, oid, path }, options),
-	/** One file's staged (HEAD to index) or unstaged (index to working tree) diff. */
+	/**
+	 * One file's staged (HEAD to index) or unstaged (index to working tree) diff. The core
+	 * checks `path` by its text (`Repo::check_relative`) before reading.
+	 */
 	diffWorktreeFile: (id: RepoId, path: string, side: WorktreeSide, options?: InvokeOptions) => __TAURI_INVOKE<FileDiff_Serialize>("diff_worktree_file", { id, path, side }, options),
 	/**
 	 * Staged, unstaged and conflicted files, and the operation in progress. A repository
 	 * that configures a filter driver (Git LFS, say) is read with `git status`, with the
-	 * environment `git` children get.
+	 * environment `git` children get. Calls for one repository share runs (`StatusRuns`).
 	 */
 	status: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>("status", { id }, options),
 	/**
@@ -99,7 +120,10 @@ export const commands = {
 	 * `--measure`: it never writes a file or exits otherwise.
 	 */
 	measureMark: (name: MeasureMark, extra: ScrollStats | null, durationMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("measure_mark", { name, extra, durationMs }, options),
-	/** What measurement mode asks of the interface; both false outside measurement mode. */
+	/**
+	 * What measurement mode asks of the interface; `active`, `scroll` and `stage` are each
+	 * false outside measurement mode.
+	 */
 	measureConfig: (options?: InvokeOptions) => __TAURI_INVOKE<MeasureConfig>("measure_config", undefined, options),
 	/** Every kept operation log entry, oldest first. New ones arrive as `OpLogAdded`. */
 	oplogList: (options?: InvokeOptions) => __TAURI_INVOKE<OpLogEntry_Serialize[]>("oplog_list", undefined, options),
@@ -155,13 +179,18 @@ export const commands = {
 	 * once at start.
 	 */
 	previewTemplates: (options?: InvokeOptions) => __TAURI_INVOKE<PreviewTemplate[]>("preview_templates", undefined, options),
-	/** Repository `id`'s priority branches, most significant first; empty when it has none. */
+	/**
+	 * Repository `id`'s priority branches, most significant first; empty when it has none.
+	 * Reads the app's settings in memory; runs no Git.
+	 */
 	priorityBranches: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("priority_branches", { id }, options),
 	/**
 	 * Saves `names` as repository `id`'s priority branches, most significant first, and
 	 * returns the list as saved (repeats dropped). A name that is not a branch name, or more
-	 * than 16 names, is refused and changes nothing. Every open tab of the repository is told
-	 * its references changed, so its graph is rebuilt with the list and its panel reads again.
+	 * than 16 names, is refused and changes nothing. When the list changed, every open tab of the
+	 * repository that is not gone is told its references changed, so its graph is rebuilt with the
+	 * list and its panel reads again; the same list again saves nothing and tells no tab. Takes no
+	 * write turn and files no step: the list is the app's, not the repository's.
 	 */
 	priorityBranchesSet: (id: RepoId, names: string[], options?: InvokeOptions) => __TAURI_INVOKE<string[]>("priority_branches_set", { id, names }, options),
 	/**
@@ -211,26 +240,43 @@ export const commands = {
 	/**
 	 * Pushes tag `name` of repository `id` to the active remote, never forced: a Push step,
 	 * `Push tag NAME`, that cannot be undone and ends undo for the steps before it. Its
-	 * progress, cancelling and what follows it are those of `commands::remote::push_branch`.
+	 * progress, cancelling and what follows it are those of `commands::remote::push_branch`:
+	 * `op_id` is registered first, and refused when it is not a UUID or is already running;
+	 * once the push has run, the references are reported as changed whether it succeeded or
+	 * not.
 	 */
 	pushTag: (id: RepoId, name: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("push_tag", { id, name, opId }, options),
-	/** Repository `id`'s steps, newest first, and what Cmd+Z means there. */
+	/**
+	 * Repository `id`'s steps, newest first, and what Cmd+Z means there. Changes nothing in
+	 * the repository; it may first close the steps of an operation that ended outside the
+	 * app, which sends `StepsChanged`.
+	 */
 	stepsList: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<StepList_Serialize>("steps_list", { id }, options),
 	/** What undoing the step Cmd+Z means would do, every check run; or why it cannot be done. */
 	undoPlan: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<UndoPlan_Serialize>("undo_plan", { id }, options),
 	/**
 	 * Undoes step `step` (or finishes its undo), which must still be what Cmd+Z means; the
 	 * checks run again first, and a refusal changes nothing. The undo of a rename gives the
-	 * branch its place on the priority list back under its old name.
+	 * branch its place on the priority list back under its old name. Takes the write turn; an
+	 * undo that runs is filed as a step of kind `Undo`, which cannot itself be undone.
+	 * Reports the working tree, the index and the references as changed whatever the
+	 * outcome.
 	 */
 	undoRun: (id: RepoId, step: number, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<UndoDone_Serialize>("undo_run", { id, step, opId }, options),
 	/**
 	 * Drops step `step`, a partly undone step whose finish cannot be checked, from what undo
 	 * can do: it can then no longer be undone. `gives_up` and `gives_up_staging` are what
-	 * the confirmation named; the core refuses when the drop would give up more.
+	 * the confirmation named; the core refuses when the drop would give up more. The paths in
+	 * `gives_up` are only compared, never acted on. The step's saved copies in the app's
+	 * step store are deleted; the repository's files, index and references do not change, so
+	 * no `RepoChanged` is sent. The timeline change arrives as `StepsChanged`. Takes no
+	 * `op_id` and cannot be cancelled.
 	 */
 	undoDrop: (id: RepoId, step: number, givesUp: string[], givesUpStaging: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("undo_drop", { id, step, givesUp, givesUpStaging }, options),
-	/** Whether the write a confirmation asks about (a discard, a hard reset) will be undoable. */
+	/**
+	 * Whether the write a confirmation asks about (a discard, a hard reset, a change of
+	 * references) will be undoable. A yes is kept as a promise for that write.
+	 */
 	undoCover: (id: RepoId, request: CoverRequest, options?: InvokeOptions) => __TAURI_INVOKE<Cover_Serialize>("undo_cover", { id, request }, options),
 	/**
 	 * Creates branch `name` at `start` (branch, remote branch, tag or full commit id),
@@ -559,25 +605,35 @@ export const commands = {
 	termClose: (term: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("term_close", { term }, options),
 	/**
 	 * What removing the linked worktree at `path` would lose, looked at now: its uncommitted
-	 * files and the commits only its branch has. Takes no write turn.
+	 * files and the commits only its branch has. Takes no write turn. The core refuses a
+	 * `path` that is not, byte for byte, a linked worktree listed now (the main one is not).
 	 */
 	worktreeLook: (id: RepoId, path: string, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeLook_Serialize>("worktree_look", { id, path }, options),
 	/**
 	 * Adds a linked worktree at `folder` with `branch` checked out (made at `start` when
-	 * given), as a step; its path, to open in a tab.
+	 * given), as a step; its path, to open in a tab. The core refuses a folder that is not a
+	 * full path, is inside the repository, or exists and is not empty. Reports the
+	 * references as changed, whether it succeeded or not.
 	 */
 	worktreeAdd: (id: RepoId, folder: string, branch: string, start: string | null, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("worktree_add", { id, folder, branch, start, opId }, options),
 	/**
 	 * Removes the linked worktree at `path`, and its branch when `delete_branch`, as one
-	 * step; refused when the worktree changed since `confirmed` was looked at.
+	 * step; refused when the worktree changed since `confirmed` was looked at. The core acts
+	 * on `path` only when it is, byte for byte, a linked worktree listed now, and deletes
+	 * only the branch `confirmed` named. Reports the references as changed, whether it
+	 * succeeded or not.
 	 */
 	worktreeRemove: (id: RepoId, path: string, deleteBranch: boolean, confirmed: WorktreeLook_Deserialize, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("worktree_remove", { id, path, deleteBranch, confirmed, opId }, options),
 	/**
 	 * Opens the worktree at `path` of tab `id`'s repository in a tab (the tab it is already
-	 * open in, if any). Only a path the worktree list gives, byte for byte.
+	 * open in, if any). Only a path the worktree list gives, byte for byte; any other is
+	 * refused with `That worktree is no longer listed.` Takes no write turn.
 	 */
 	worktreeOpen: (id: RepoId, path: string, options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo_Serialize>("worktree_open", { id, path }, options),
-	/** Asks for a new worktree's folder with the native dialog. `None` when cancelled. */
+	/**
+	 * Asks for a new worktree's folder with the native dialog. `None` when cancelled; a path that is
+	 * not valid UTF-8 is refused. `worktree_add` checks the folder (`worktree_ops::check_folder`).
+	 */
 	worktreePickFolder: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("worktree_pick_folder", undefined, options),
 	/**
 	 * The window was shown (`true`) or hidden or minimised (`false`): background fetches
@@ -587,7 +643,9 @@ export const commands = {
 	/**
 	 * Whether repository `id`'s background fetches are failing, and when it was last
 	 * fetched (before any fetch of this run: `FETCH_HEAD`'s modification time, the same
-	 * time the timer measures from); changes arrive as `FetchStatusChanged`.
+	 * time the timer measures from); changes arrive as `FetchStatusChanged`. Never fails: a
+	 * tab that is not open gets what the timer holds for it, by default not failing and
+	 * never fetched.
 	 */
 	fetchStatus: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<FetchStatus_Serialize>("fetch_status", { id }, options),
 	/** What the GitHub section shows. The first call reads the Keychain. */
@@ -655,21 +713,39 @@ export const commands = {
 	/**
 	 * Asks for the folder of a repository created `On GitHub` with the native dialog. `None`
 	 * when cancelled. The folder returned is the only one [`github_create`] accepts until the
-	 * next pick.
+	 * next pick; a path that is not valid UTF-8 is refused and not kept.
 	 */
 	githubPickFolder: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("github_pick_folder", undefined, options),
 	/**
 	 * Creates the repository `input` describes on GitHub (operation `op_id`, which
-	 * `op_cancel` stops before the request or during the push). The error's message is the
-	 * sentence to show; once something was made, the outcome carries it instead, except a
-	 * publish's push the GitHub sign-in could not answer: an error of the kind `SignInFailed`
-	 * whose message says what exists, so the interface can offer `Connect…`.
+	 * `op_cancel` stops during `git init`, before the request or during the push). The error's
+	 * message is the sentence to show; once something was made, the outcome carries it
+	 * instead, except a publish's push the GitHub sign-in could not answer: an error of the
+	 * kind `SignInFailed` whose message says what exists, so the interface can offer
+	 * `Connect…`.
+	 * 
+	 * Refused before anything is made, among other checks: no sign-in or no `repo`
+	 * permission, a name or description outside the core's rules, an owner `github_owners`
+	 * did not give, a folder that is not the one `github_pick_folder` returned last (or is
+	 * missing, or a Git repository already), and not exactly one of `folder` and `publish`.
+	 * The request runs outside every write turn and is logged as `Create OWNER/NAME on
+	 * GitHub`; the remote is added as an ordinary step, and a publish's upstream and push are
+	 * the ordinary steps.
+	 * `RepoChanged` is sent for the new tab when a folder was given; a publish's push reports
+	 * as a push does.
 	 */
 	githubCreate: (input: NewRepo_Deserialize, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<GithubCreated_Serialize>("github_create", { input, opId }, options),
 	/**
 	 * Forks remote `remote`'s GitHub repository into the account, waits for it (up to 30 s;
 	 * operation `op_id`, which `op_cancel` stops) and adds it as remote `name`. The active
 	 * remote does not change.
+	 * 
+	 * Refused before anything is made, among other checks: no sign-in or no `repo`
+	 * permission, a `remote` that is not, byte for byte, a configured remote with a GitHub
+	 * address, and a `name` that is not one memegit adds or is taken. The request runs
+	 * outside every write turn and is logged as `Fork OWNER/NAME on GitHub`; the remote is
+	 * added last, as an ordinary step, so `RepoChanged` is sent only when the fork ended
+	 * well.
 	 */
 	githubFork: (id: RepoId, remote: string, name: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<GithubForked>("github_fork", { id, remote, name, opId }, options),
 	/**
@@ -680,17 +756,27 @@ export const commands = {
 	githubRelated: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<Related_Serialize>("github_related", { id }, options),
 	/**
 	 * Opens `what` of repository `id` on GitHub in the browser, the address built by the
-	 * core from checked parts.
+	 * core from checked parts: a remote's owner and repository only when it is, byte for
+	 * byte, a configured remote with a GitHub address; a branch name and a commit id only in
+	 * the shapes the core accepts.
 	 */
 	githubOpen: (id: RepoId, what: Open, options?: InvokeOptions) => __TAURI_INVOKE<null>("github_open", { id, what }, options),
-	/** What the entry offers for repository `id` now. No request. */
+	/**
+	 * What the entry offers for repository `id` now. No request and no write turn: it reads
+	 * the repository in-process and keeps the owner and repository the dialog opens for,
+	 * which `pr_create` compares with.
+	 */
 	prEntry: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<PrEntry_Serialize>("pr_entry", { id }, options),
 	/**
 	 * The people who can be assigned in repository `id`'s GitHub repository, for Reviewers
-	 * and Assignees.
+	 * and Assignees: at most 1,000, `capped` when there were more. Refused before any request
+	 * when no account is signed in or it lacks the `repo` permission.
 	 */
 	prPeople: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<PickList<string>>("pr_people", { id }, options),
-	/** The labels of repository `id`'s GitHub repository. */
+	/**
+	 * The labels of repository `id`'s GitHub repository: at most 1,000. Refused before any
+	 * request as `pr_people` is.
+	 */
 	prLabels: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<PickList<Label_Serialize>>("pr_labels", { id }, options),
 	/**
 	 * Creates the pull request `input` describes from repository `id`'s current branch,
@@ -698,6 +784,17 @@ export const commands = {
 	 * it pushes). [`PrCreateSending`] tells when the push has ended (or there is none) and
 	 * the first request to GitHub is about to be made. The error's message is the sentence
 	 * to show.
+	 * 
+	 * Refused before anything runs: no sign-in or no `repo` permission, and choices that fail their
+	 * shape (`checked`). The fresh look takes the write turn and must find the branch, remote, remote
+	 * branch, owner and repository the dialog was opened with, and a listed target (into a parent: the
+	 * parent's default branch as the held list names it, else `NO_PARENT` or `CHANGED`); the push is
+	 * the ordinary push, a step that cannot be undone. The requests then run outside the turn and file
+	 * no step. Once the fresh look (and, into a parent, the held parent) has passed, the create is
+	 * logged as one action naming the branch and the target; the title, the description, the labels
+	 * and the logins reach no log entry or event. `op_id` is registered first; a cancel stops the
+	 * push, or the create before its first request. A push reports as a push does (`after_push`);
+	 * without one nothing in the repository changes and no `RepoChanged` is sent.
 	 */
 	prCreate: (id: RepoId, input: PrInput_Deserialize, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<PrOutcome>("pr_create", { id, input, opId }, options),
 	/**
@@ -714,13 +811,19 @@ export const commands = {
 	 */
 	prRefresh: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<PrRefresh_Serialize>("pr_refresh", { id }, options),
 	/**
-	 * Opens pull request `number` of repository `id` in the browser: only one held for the
-	 * current branch, owner and repository as they are now.
+	 * Opens pull request `number` of repository `id` in the browser, only when memegit knows
+	 * it: one the panel's list holds for the repository, remote and account as they are now;
+	 * one held for the current branch; or one created here this session, into the repository
+	 * behind the active remote now or into its parent as the held list names it. Any other
+	 * is refused. The address is built by the core (`pulls::page_address`) from that
+	 * repository and the number.
 	 */
 	prOpen: (id: RepoId, number: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("pr_open", { id, number }, options),
 	/**
 	 * The open pull requests of repository `id`'s GitHub repository (the first 100, newest
 	 * first), `filter`ed in the core: one request. `Err` for a refusal, with its sentence.
+	 * Takes no write turn. The answer is held for this tab: `pr_checkout` and `pr_merge` act
+	 * only on numbers it holds, and `pr_open` accepts them among others.
 	 */
 	prList: (id: RepoId, filter: PrFilter, options?: InvokeOptions) => __TAURI_INVOKE<PrList_Serialize>("pr_list", { id, filter }, options),
 	/**
@@ -728,15 +831,35 @@ export const commands = {
 	 * operation `op_id`: a head in this repository as its remote branch is switched to (its
 	 * remote fetched first when the branch is not there yet); a fork's head fetched as
 	 * `pr/N`, then switched to.
+	 * 
+	 * A `number` the held list does not have for the repository, remote and account as they are now is
+	 * refused; the head and remote used are the held ones. A fetch is filed as a fetch step (a fork's
+	 * `pr/N` cannot be undone, the remote's fetch has nothing to undo) and the switch as an undoable
+	 * step, each in its own write turn. It sends no `RepoChanged` itself: the tab's file watcher, when
+	 * one runs, reports the fetch and the switch. Its fetch does not touch the fetch status or the
+	 * auto fetch interval. `op_id` is registered first; a cancel stops the fetch.
 	 */
 	prCheckout: (id: RepoId, number: number, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("pr_checkout", { id, number, opId }, options),
 	/**
 	 * Merges pull request `number` of repository `id` on GitHub with `method`, only while
 	 * its head is still `head_oid` (the commit the list showed), as operation `op_id`.
-	 * Nothing local changes. Recorded as a step that cannot be undone.
+	 * Nothing in the repository changes, and no `RepoChanged` is sent.
+	 * 
+	 * Refused before any request, among other checks: no sign-in or no `repo` permission, a
+	 * number the held list does not have, a stale list or a `head_oid` that is not the held
+	 * head, a draft, a method the repository does not allow, and an `op_id` that is not a UUID
+	 * or is already running. The request runs outside the write turn; a
+	 * request that was sent is then recorded as a step through the repository's record
+	 * queue: a merge GitHub made cannot be undone, a refusal has nothing to undo. A merge
+	 * GitHub made whose step could not be recorded sends `MergeNotRecorded`. A cancel stops
+	 * it only before the request.
 	 */
 	prMerge: (id: RepoId, number: number, method: MergeMethod, headOid: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("pr_merge", { id, number, method, headOid, opId }, options),
-	/** Opens the pull request page of repository `id`'s GitHub repository in the browser. */
+	/**
+	 * Opens the pull request page of repository `id`'s GitHub repository in the browser. The
+	 * address is built by the core from the owner and name of the remote's address; a
+	 * repository whose pull requests are not on GitHub is refused.
+	 */
 	prOpenList: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<null>("pr_open_list", { id }, options),
 };
 
@@ -856,7 +979,12 @@ export type AutoFetchFailed = AutoFetchFailed_Serialize | AutoFetchFailed_Deseri
  *  line). Later failures in the same streak send nothing.
  */
 export type AutoFetchFailed_Deserialize = {
+	/**  The tab whose repository's fetch failed. */
 	id: RepoId,
+	/**
+	 *  The fetch's error with its message replaced by `Auto fetch failed for NAME`, the
+	 *  repository's name; the detail and log line are the core's.
+	 */
 	error: CoreError_Deserialize,
 };
 
@@ -866,7 +994,12 @@ export type AutoFetchFailed_Deserialize = {
  *  line). Later failures in the same streak send nothing.
  */
 export type AutoFetchFailed_Serialize = {
+	/**  The tab whose repository's fetch failed. */
 	id: RepoId,
+	/**
+	 *  The fetch's error with its message replaced by `Auto fetch failed for NAME`, the
+	 *  repository's name; the detail and log line are the core's.
+	 */
 	error: CoreError_Serialize,
 };
 
@@ -982,7 +1115,11 @@ export type AutoResolved_Serialize = {
 };
 
 /**  What stops Cmd+Z. */
-export type Block = "Push" | { Operation: OpKind };
+export type Block = 
+/**  A push: everything before it is published. */
+"Push" | 
+/**  The open step of an operation that stopped and is not finished. */
+{ Operation: OpKind };
 
 /**  Why a pull request is blocked; when both hold, the checks. */
 export type BlockedBy = 
@@ -996,7 +1133,12 @@ export type BranchInfo = BranchInfo_Serialize | BranchInfo_Deserialize;
 
 /**  A local branch and where it stands against its upstream. */
 export type BranchInfo_Deserialize = {
+	/**  The short name, without `refs/heads/`, decoded lossily. */
 	name: string,
+	/**
+	 *  The commit it points at, full id: its stored id when that commit is missing, so
+	 *  the branch can still be seen and deleted.
+	 */
 	oid: string,
 	/**
 	 *  The short name of the configured upstream, e.g. "origin/main". `None` when no upstream
@@ -1036,6 +1178,7 @@ export type BranchInfo_Deserialize = {
 	ahead: number,
 	/**  Commits on the upstream that are not on this branch. */
 	behind: number,
+	/**  HEAD is on this branch in the worktree this tab shows. */
 	is_head: boolean,
 	/**
 	 *  The path of the other worktree this branch is checked out in; `None` when it is
@@ -1046,7 +1189,12 @@ export type BranchInfo_Deserialize = {
 
 /**  A local branch and where it stands against its upstream. */
 export type BranchInfo_Serialize = {
+	/**  The short name, without `refs/heads/`, decoded lossily. */
 	name: string,
+	/**
+	 *  The commit it points at, full id: its stored id when that commit is missing, so
+	 *  the branch can still be seen and deleted.
+	 */
 	oid: string,
 	/**
 	 *  The short name of the configured upstream, e.g. "origin/main". `None` when no upstream
@@ -1086,6 +1234,7 @@ export type BranchInfo_Serialize = {
 	ahead: number,
 	/**  Commits on the upstream that are not on this branch. */
 	behind: number,
+	/**  HEAD is on this branch in the worktree this tab shows. */
 	is_head: boolean,
 	/**
 	 *  The path of the other worktree this branch is checked out in; `None` when it is
@@ -1106,7 +1255,10 @@ export type CannotUndo =
 ({ PartOfFinished: OpKind }) & { Aborted?: never; EndedBy?: never; MadeDuringOperation?: never; NotStartedHere?: never; TooLarge?: never; TooManyFiles?: never } | 
 /**  The operation was aborted. */
 ({ Aborted: OpKind }) & { EndedBy?: never; MadeDuringOperation?: never; NotStartedHere?: never; PartOfFinished?: never; TooLarge?: never; TooManyFiles?: never } | 
-/**  The operation the step started was ended by another step (or another program). */
+/**
+ *  The operation the step started was ended by another step (or another program).
+ *  `title`: that step's title, or `another program`.
+ */
 ({ EndedBy: {
 	title: string,
 } }) & { Aborted?: never; MadeDuringOperation?: never; NotStartedHere?: never; PartOfFinished?: never; TooLarge?: never; TooManyFiles?: never } | 
@@ -1114,11 +1266,14 @@ export type CannotUndo =
 ({ MadeDuringOperation: OpKind }) & { Aborted?: never; EndedBy?: never; NotStartedHere?: never; PartOfFinished?: never; TooLarge?: never; TooManyFiles?: never } | 
 /**  A continue, skip or abort of an operation that was not started in the app. */
 ({ NotStartedHere: OpKind }) & { Aborted?: never; EndedBy?: never; MadeDuringOperation?: never; PartOfFinished?: never; TooLarge?: never; TooManyFiles?: never } | 
-/**  The content to copy was larger than [`MAX_COPY_BYTES`]. */
+/**
+ *  The content to copy was larger than [`MAX_COPY_BYTES`]. `megabytes`: the bytes
+ *  counted, rounded up to whole MiB (counting stops once past the limit).
+ */
 ({ TooLarge: {
 	megabytes: number,
 } }) & { Aborted?: never; EndedBy?: never; MadeDuringOperation?: never; NotStartedHere?: never; PartOfFinished?: never; TooManyFiles?: never } | 
-/**  The content to copy was more files than [`MAX_COPY_FILES`]. */
+/**  The content to copy was more files than [`MAX_COPY_FILES`]. `files`: how many. */
 ({ TooManyFiles: {
 	files: number,
 } }) & { Aborted?: never; EndedBy?: never; MadeDuringOperation?: never; NotStartedHere?: never; PartOfFinished?: never; TooLarge?: never } | 
@@ -1170,9 +1325,27 @@ export type CannotUndo =
 "FetchedPullRequest";
 
 /**  How a file changed. */
-export type ChangeKind = "Added" | "Modified" | "Deleted" | "Renamed" | 
+export type ChangeKind = 
+/**  A new file. */
+"Added" | 
+/**  The same file with other content or another executable bit. */
+"Modified" | 
+/**  A file removed. */
+"Deleted" | 
+/**  A file moved, `old_path` naming where it was (with or without edits). */
+"Renamed" | 
 /**  Changed between a file, a symbolic link and a submodule. */
-"TypeChanged" | "Untracked" | "Conflicted";
+"TypeChanged" | 
+/**
+ *  In the working tree and not in the index (the status and working-tree file diffs
+ *  only; never in a commit's changes).
+ */
+"Untracked" | 
+/**
+ *  Unmerged in the index (the status and working-tree file diffs only; never in a
+ *  commit's changes).
+ */
+"Conflicted";
 
 /**  Which views a change affects. */
 export type ChangeScope = 
@@ -1189,6 +1362,7 @@ export type ChangeScope =
  *  none. Sent before Git runs.
  */
 export type ClonePasswordIgnored = {
+	/**  The clone's operation id, as the interface gave it to `clone`. */
 	op_id: string,
 };
 
@@ -1197,13 +1371,17 @@ export type CommitDetails = CommitDetails_Serialize | CommitDetails_Deserialize;
 
 /**  Everything the commit panel shows about one commit. */
 export type CommitDetails_Deserialize = {
+	/**  The full 40-character id. */
 	oid: string,
 	/**  The full message, decoded lossily. */
 	message: string,
+	/**  Who wrote the change. */
 	author: Person,
+	/**  Who made the commit. */
 	committer: Person,
 	/**  Author time, seconds since the Unix epoch. */
 	time: number,
+	/**  The parents' full ids, in the commit's order (first parent first). */
 	parents: string[],
 	/**
 	 *  Files changed against the first parent (against nothing for a root commit),
@@ -1215,13 +1393,17 @@ export type CommitDetails_Deserialize = {
 
 /**  Everything the commit panel shows about one commit. */
 export type CommitDetails_Serialize = {
+	/**  The full 40-character id. */
 	oid: string,
 	/**  The full message, decoded lossily. */
 	message: string,
+	/**  Who wrote the change. */
 	author: Person,
+	/**  Who made the commit. */
 	committer: Person,
 	/**  Author time, seconds since the Unix epoch. */
 	time: number,
+	/**  The parents' full ids, in the commit's order (first parent first). */
 	parents: string[],
 	/**
 	 *  Files changed against the first parent (against nothing for a root commit),
@@ -1244,7 +1426,9 @@ export type ConflictSide = "Ours" | "Theirs";
  *  (Git's meaning, as in [`ConflictSide`](crate::write::ConflictSide)).
  */
 export type ConflictSides = {
+	/**  Index stage 2: the side of the branch checked out (for a merge). */
 	ours: SideText,
+	/**  Index stage 3: the side being brought in (for a merge). */
 	theirs: SideText,
 };
 
@@ -1253,7 +1437,9 @@ export type ConflictSides = {
  *  page opened in the browser, and whether the user code went on the clipboard.
  */
 export type ConnectShown = {
+	/**  Whether the device page opened in the browser. */
 	opened: boolean,
+	/**  Whether the user code went on the clipboard. */
 	copied: boolean,
 };
 
@@ -1263,13 +1449,19 @@ export type ConnectStatus =
 "Idle" | 
 /**  Asking GitHub for a code. */
 "Starting" | 
-/**  The person is to enter `user_code` on GitHub. */
+/**
+ *  The person is to enter `user_code` on GitHub: the short code shown and copied, not
+ *  a secret. The device code is never here.
+ */
 ({ Waiting: {
 	user_code: string,
 } }) & { Failed?: never } | 
 /**  Approved; the section reads connected. */
 "Connected" | 
-/**  Ended without a sign-in, for this reason; nothing was kept. */
+/**
+ *  Ended without a sign-in, for this reason; nothing was kept. `message` is the app's
+ *  sentence, any secret of this connect in it replaced by `[hidden]`.
+ */
 ({ Failed: {
 	message: string,
 } }) & { Waiting?: never };
@@ -1279,8 +1471,18 @@ export type CoreError = CoreError_Serialize | CoreError_Deserialize;
 
 /**  An error the core reports to the interface. */
 export type CoreError_Deserialize = {
+	/**  What went wrong, for the interface to choose how to present it. */
 	kind: ErrorKind,
+	/**
+	 *  The sentence shown to the person, in the app's own words; it may name a path, a
+	 *  branch or a commit. A `GitFailed` message from a Git run quotes Git's `fatal:` or
+	 *  `error:` line (or its last line of error output), redacted.
+	 */
 	message: string,
+	/**
+	 *  More about the failure, shown under the message when there is one: often Git's
+	 *  own output or a library's error text.
+	 */
 	detail?: string | null,
 	/**
 	 *  The operation log entry of the Git command that failed, when one ran; the
@@ -1292,8 +1494,18 @@ export type CoreError_Deserialize = {
 
 /**  An error the core reports to the interface. */
 export type CoreError_Serialize = {
+	/**  What went wrong, for the interface to choose how to present it. */
 	kind: ErrorKind,
+	/**
+	 *  The sentence shown to the person, in the app's own words; it may name a path, a
+	 *  branch or a commit. A `GitFailed` message from a Git run quotes Git's `fatal:` or
+	 *  `error:` line (or its last line of error output), redacted.
+	 */
 	message: string,
+	/**
+	 *  More about the failure, shown under the message when there is one: often Git's
+	 *  own output or a library's error text.
+	 */
 	detail: string | null,
 	/**
 	 *  The operation log entry of the Git command that failed, when one ran; the
@@ -1307,21 +1519,48 @@ export type CoreError_Serialize = {
 export type Cover = Cover_Serialize | Cover_Deserialize;
 
 /**  A write a confirmation asks about before it runs. */
-export type CoverRequest = ({ Discard: {
+export type CoverRequest = 
+/**
+ *  A discard of `paths`, as the confirmation names them. Its promise covers a discard
+ *  of the same paths or of fewer, matched as given (`files::promise_covers`); a folder
+ *  entry may hold more files when the discard runs than when the confirmation asked.
+ */
+({ Discard: {
 	paths: string[],
-} }) & { ResetHard?: never } | ({ ResetHard: {
+} }) & { ResetHard?: never } | 
+/**
+ *  A hard reset to the commit whose full id is `oid`. Its promise covers a hard reset
+ *  to that same id only.
+ */
+({ ResetHard: {
 	oid: string,
-} }) & { Discard?: never } | "References";
+} }) & { Discard?: never } | 
+/**
+ *  A write that changes references or settings only: answered undoable unless an
+ *  operation is in progress or undo is not supported here. No write redeems its answer
+ *  (`files::promise_covers` matches only a discard or a hard reset).
+ */
+"References";
 
 /**  Whether the write asked about will be undoable, and if not, why. */
 export type Cover_Deserialize = {
+	/**  The write will be undoable; a yes is kept as a promise for that write. */
 	undoable: boolean,
+	/**
+	 *  Why not; `None` when undoable, and when a hard reset will itself be refused (a
+	 *  folder holding files where a tracked file was), so there is nothing to promise.
+	 */
 	reason?: CannotUndo | null,
 };
 
 /**  Whether the write asked about will be undoable, and if not, why. */
 export type Cover_Serialize = {
+	/**  The write will be undoable; a yes is kept as a promise for that write. */
 	undoable: boolean,
+	/**
+	 *  Why not; `None` when undoable, and when a hard reset will itself be refused (a
+	 *  folder holding files where a tracked file was), so there is nothing to promise.
+	 */
 	reason: CannotUndo | null,
 };
 
@@ -1342,6 +1581,11 @@ export type DiffBody_Deserialize =
  *  [`MAX_DIFF_INPUT_LINES`] lines; `bytes` is the larger side's size.
  */
 ({ TooLarge: {
+	/**
+	 *  The size described above, in bytes. A working-tree file already over the limit on
+	 *  disk is never read, so its size on disk is used; one read whole is measured after
+	 *  Git's conversion.
+	 */
 	bytes: number,
 } }) & { Text?: never };
 
@@ -1359,6 +1603,11 @@ export type DiffBody_Serialize =
  *  [`MAX_DIFF_INPUT_LINES`] lines; `bytes` is the larger side's size.
  */
 ({ TooLarge: {
+	/**
+	 *  The size described above, in bytes. A working-tree file already over the limit on
+	 *  disk is never read, so its size on disk is used; one read whole is measured after
+	 *  Git's conversion.
+	 */
 	bytes: number,
 } }) & { Text?: never };
 
@@ -1367,6 +1616,7 @@ export type DiffLine = DiffLine_Serialize | DiffLine_Deserialize;
 
 /**  One line of a hunk. */
 export type DiffLine_Deserialize = {
+	/**  Whether the line is unchanged, added or deleted. */
 	kind: LineKind,
 	/**  1-based line number in the old side; `None` for an added line. */
 	old_no?: number | null,
@@ -1383,6 +1633,7 @@ export type DiffLine_Deserialize = {
 
 /**  One line of a hunk. */
 export type DiffLine_Serialize = {
+	/**  Whether the line is unchanged, added or deleted. */
 	kind: LineKind,
 	/**  1-based line number in the old side; `None` for an added line. */
 	old_no: number | null,
@@ -1399,13 +1650,75 @@ export type DiffLine_Serialize = {
 
 /**  A line between two rows: from a lane at this row's bottom to a lane at the next row's top. */
 export type Edge = {
+	/**  The lane the line leaves at this row's bottom. */
 	from: number,
+	/**  The lane the line reaches at the next row's top. */
 	to: number,
+	/**  The line's colour number; the interface picks the palette. */
 	color: number,
 };
 
 /**  What went wrong, so the interface can choose how to present it. */
-export type ErrorKind = "NotARepo" | "BareRepo" | "GitMissing" | "GitTooOld" | "PathOutsideRepo" | "GitFailed" | "NotMerged" | "Cancelled" | "PromptRefused" | "Busy" | "Io" | "Internal" | 
+export type ErrorKind = 
+/**
+ *  No open repository at what was asked for: the path is not inside a Git repository,
+ *  the tab's folder is missing, the tab is no longer open, or the recent entry is no
+ *  longer listed.
+ */
+"NotARepo" | 
+/**  The repository opened has no working tree. */
+"BareRepo" | 
+/**  No usable `git` program was found. */
+"GitMissing" | 
+/**  The `git` program found is older than the version memegit needs. */
+"GitTooOld" | 
+/**
+ *  A path from the interface the core may not act on: not inside the working tree, or
+ *  not the folder the folder picker last returned (a clone's or a new repository's).
+ */
+"PathOutsideRepo" | 
+/**
+ *  A Git command failed, or the core refused an operation before or instead of running
+ *  Git (nothing staged, a path with no conflict, a merge commit to cherry-pick, lines
+ *  that cannot be staged alone), for a reason no other kind names.
+ */
+"GitFailed" | 
+/**
+ *  A branch delete (not forced) that Git refused because the branch is not fully
+ *  merged.
+ */
+"NotMerged" | 
+/**
+ *  The operation stopped before it finished, or before it began: cancelled by the
+ *  person, a wait given up, or GitHub's sign-in code expired or was refused. The
+ *  message says what was done.
+ */
+"Cancelled" | 
+/**
+ *  A Git command stopped because a credential prompt it raised was cancelled or not
+ *  answered in time.
+ */
+"PromptRefused" | 
+/**
+ *  Refused because the same thing is already running or already there (an operation
+ *  id in use, an SSH key being made or already present).
+ */
+"Busy" | 
+/**
+ *  Something outside the core failed or refused: a file, a folder or the repository
+ *  could not be read or written, or is not what the operation needs; a program it
+ *  starts (the login shell, `ssh-keygen`), the Keychain, the browser, the clipboard or
+ *  GitHub failed or refused; or a terminal is no longer open. The message says which.
+ */
+"Io" | 
+/**
+ *  A request the core refuses (not valid, not possible now, or not ready yet); a read
+ *  or command that stopped unexpectedly; or an answer or state the core does not expect
+ *  (a reply from GitHub or output from `ssh-keygen` it cannot use, a system service
+ *  that failed or could not start, a repository that seems damaged, a history too wide
+ *  to draw). The message says which.
+ */
+"Internal" | 
 /**
  *  A push (not forced) that the remote refused because the remote branch has
  *  commits this one does not: Git's `[rejected]` with `non-fast-forward`, `fetch
@@ -1430,14 +1743,14 @@ export type ErrorKind = "NotARepo" | "BareRepo" | "GitMissing" | "GitTooOld" | "
  */
 "PullAlreadyOpen" | 
 /**
- *  GitHub refused a pull request for a reason memegit does not tell apart (Part 4's
- *  "any other 422"): the interface asks for the branch's open pull requests again.
+ *  GitHub refused a pull request for a reason memegit does not tell apart ("any
+ *  other 422"): the interface asks for the branch's open pull requests again.
  */
 "PullRefused" | 
 /**
  *  A run the GitHub sign-in was to answer failed after one of its questions was refused
  *  (not Git's one expected question, a second question, or the sign-in gone by the time
- *  Git asked). The message is the design's sentence; nothing of Git's is carried. The
+ *  Git asked). The message is the app's own sentence; nothing of Git's is carried. The
  *  interface offers `Connect…`. The sign-in itself is kept.
  */
 "SignInFailed" | 
@@ -1472,7 +1785,9 @@ export type FetchStatusChanged = FetchStatusChanged_Serialize | FetchStatusChang
  *  bar's words.
  */
 export type FetchStatusChanged_Deserialize = {
+	/**  The tab whose repository's status changed. */
 	id: RepoId,
+	/**  The status as it is now. */
 	status: FetchStatus_Deserialize,
 	/**
 	 *  The change comes from a fetch or push the person started (true), or from the
@@ -1486,7 +1801,9 @@ export type FetchStatusChanged_Deserialize = {
  *  bar's words.
  */
 export type FetchStatusChanged_Serialize = {
+	/**  The tab whose repository's status changed. */
 	id: RepoId,
+	/**  The status as it is now. */
 	status: FetchStatus_Serialize,
 	/**
 	 *  The change comes from a fetch or push the person started (true), or from the
@@ -1538,9 +1855,11 @@ export type FileChange = FileChange_Serialize | FileChange_Deserialize;
  *  UTF-8 is shown lossily.
  */
 export type FileChange_Deserialize = {
+	/**  Where the file is (after a rename, the new path). */
 	path: string,
 	/**  The path before a rename. */
 	old_path?: string | null,
+	/**  How it changed. */
 	kind: ChangeKind,
 };
 
@@ -1549,9 +1868,11 @@ export type FileChange_Deserialize = {
  *  UTF-8 is shown lossily.
  */
 export type FileChange_Serialize = {
+	/**  Where the file is (after a rename, the new path). */
 	path: string,
 	/**  The path before a rename. */
 	old_path: string | null,
+	/**  How it changed. */
 	kind: ChangeKind,
 };
 
@@ -1564,7 +1885,9 @@ export type FileDiff_Deserialize = {
 	path: string,
 	/**  The path before a rename. */
 	old_path?: string | null,
+	/**  How the file changed between the two sides. */
 	kind: ChangeKind,
+	/**  The changes, or why they are not shown. */
 	body: DiffBody_Deserialize,
 	/**  More than [`MAX_DIFF_LINES`] lines changed; only the first ones are present. */
 	truncated: boolean,
@@ -1587,7 +1910,9 @@ export type FileDiff_Serialize = {
 	path: string,
 	/**  The path before a rename. */
 	old_path: string | null,
+	/**  How the file changed between the two sides. */
 	kind: ChangeKind,
+	/**  The changes, or why they are not shown. */
 	body: DiffBody_Serialize,
 	/**  More than [`MAX_DIFF_LINES`] lines changed; only the first ones are present. */
 	truncated: boolean,
@@ -1702,8 +2027,14 @@ export type FinishStep =
  *  reference name) resolves to when the step runs; `branch` is that branch's short name.
  */
 ({ Tag: {
+	/**
+	 *  The tag's name: the version tag prefix, then what follows the flow branch's
+	 *  prefix (`1.4.0`).
+	 */
 	name: string,
+	/**  The production branch's short name. */
 	branch: string,
+	/**  The production branch's full reference name, resolved when the step runs. */
 	target: string,
 } }) & { Delete?: never; Merge?: never; Switch?: never } | 
 /**
@@ -1733,7 +2064,16 @@ export type Flow = {
 };
 
 /**  The kinds of branch git flow starts and finishes. */
-export type FlowKind = "Feature" | "Release" | "Hotfix";
+export type FlowKind = 
+/**  Under `gitflow.prefix.feature`; finished into the development branch. */
+"Feature" | 
+/**
+ *  Under `gitflow.prefix.release`; finished into the production branch, tagged, then
+ *  into the development branch.
+ */
+"Release" | 
+/**  Under `gitflow.prefix.hotfix`; finished as a release is. */
+"Hotfix";
 
 /**  The git flow settings the person chose: the two branches and the prefixes. */
 export type FlowSettings = {
@@ -1768,7 +2108,15 @@ export type FlowState =
 "Incomplete";
 
 /**  Which of the follow-up requests failed after the pull request was created. */
-export type FollowUp = "Done" | "AssigneesLabels" | "Reviewers" | "Both";
+export type FollowUp = 
+/**  Every follow-up asked for was made (or none was asked for). */
+"Done" | 
+/**  Setting the assignees and labels failed. */
+"AssigneesLabels" | 
+/**  Asking for the reviews failed. */
+"Reviewers" | 
+/**  Both failed. */
+"Both";
 
 /**  A forced push, as the person confirmed it: see [`RepoWriter::push`]. */
 export type ForcedPush = {
@@ -1816,7 +2164,17 @@ export type Forecast =
 "Unknown";
 
 /**  The action a forecast is asked about. */
-export type ForecastKind = "Merge" | "Rebase" | "CherryPick" | "Revert" | "Reset";
+export type ForecastKind = 
+/**  Merging `rev` into the current branch, with the fast-forward choice given. */
+"Merge" | 
+/**  Rebasing the current branch onto `rev`. */
+"Rebase" | 
+/**  Cherry-picking the commit `rev` onto the current branch. */
+"CherryPick" | 
+/**  Reverting the commit `rev` on the current branch. */
+"Revert" | 
+/**  Resetting the current branch to `rev`. */
+"Reset";
 
 /**
  *  What a create did. Anything that failed after something was made is in `notice`, the
@@ -1831,7 +2189,9 @@ export type GithubCreated = GithubCreated_Serialize | GithubCreated_Deserialize;
 export type GithubCreated_Deserialize = {
 	/**  The repository `git init` made and opened in a tab (a folder was given). */
 	repo?: RepoInfo_Deserialize | null,
+	/**  The owner the repository was asked for. */
 	owner: string,
+	/**  The name the repository was asked for. */
 	name: string,
 	/**  Whether `owner/name` was created on GitHub. */
 	on_github: boolean,
@@ -1839,6 +2199,10 @@ export type GithubCreated_Deserialize = {
 	remote?: string | null,
 	/**  Whether the current branch was pushed to it, its upstream set. */
 	pushed: boolean,
+	/**
+	 *  The app's sentence saying what exists, when something failed after something was
+	 *  made; `None` when nothing did.
+	 */
 	notice?: string | null,
 };
 
@@ -1849,7 +2213,9 @@ export type GithubCreated_Deserialize = {
 export type GithubCreated_Serialize = {
 	/**  The repository `git init` made and opened in a tab (a folder was given). */
 	repo: RepoInfo_Serialize | null,
+	/**  The owner the repository was asked for. */
 	owner: string,
+	/**  The name the repository was asked for. */
 	name: string,
 	/**  Whether `owner/name` was created on GitHub. */
 	on_github: boolean,
@@ -1857,12 +2223,18 @@ export type GithubCreated_Serialize = {
 	remote: string | null,
 	/**  Whether the current branch was pushed to it, its upstream set. */
 	pushed: boolean,
+	/**
+	 *  The app's sentence saying what exists, when something failed after something was
+	 *  made; `None` when nothing did.
+	 */
 	notice: string | null,
 };
 
 /**  The fork made and added. */
 export type GithubForked = {
+	/**  The fork's owner, as GitHub answered it and the core checked its shape. */
 	owner: string,
+	/**  The fork's name, as GitHub answered it and the core checked its shape. */
 	name: string,
 	/**  The remote added for it. */
 	remote: string,
@@ -1879,9 +2251,10 @@ export type GithubRepo = {
  *  own Git settings change how it connects (never sent for a clone, which has no settings
  *  of its own yet, so `id` is set). Sent before a foreground
  *  fetch, pull or push to an eligible `https://github.com/…` address starts, at most once
- *  per repository per app run; the run goes on as before. Carries nothing from Git or from
- *  the address. The interface says: `This repository's own Git settings change how it
- *  connects. memegit will not use your GitHub sign-in here.`
+ *  per working folder per app run (each worktree counts once); the run goes on as before.
+ *  Carries nothing from Git or from the address. Relayed from the prompt hub in `lib.rs`.
+ *  The interface says: `This repository's own Git settings change how it connects.
+ *  memegit will not use your GitHub sign-in here.`
  */
 export type GithubSignInBlocked = GithubSignInBlocked_Serialize | GithubSignInBlocked_Deserialize;
 
@@ -1890,12 +2263,15 @@ export type GithubSignInBlocked = GithubSignInBlocked_Serialize | GithubSignInBl
  *  own Git settings change how it connects (never sent for a clone, which has no settings
  *  of its own yet, so `id` is set). Sent before a foreground
  *  fetch, pull or push to an eligible `https://github.com/…` address starts, at most once
- *  per repository per app run; the run goes on as before. Carries nothing from Git or from
- *  the address. The interface says: `This repository's own Git settings change how it
- *  connects. memegit will not use your GitHub sign-in here.`
+ *  per working folder per app run (each worktree counts once); the run goes on as before.
+ *  Carries nothing from Git or from the address. Relayed from the prompt hub in `lib.rs`.
+ *  The interface says: `This repository's own Git settings change how it connects.
+ *  memegit will not use your GitHub sign-in here.`
  */
 export type GithubSignInBlocked_Deserialize = {
+	/**  The tab whose run raised the notice. */
 	id?: RepoId | null,
+	/**  The run's operation id; `None` when the run has none. */
 	op_id?: string | null,
 };
 
@@ -1904,45 +2280,55 @@ export type GithubSignInBlocked_Deserialize = {
  *  own Git settings change how it connects (never sent for a clone, which has no settings
  *  of its own yet, so `id` is set). Sent before a foreground
  *  fetch, pull or push to an eligible `https://github.com/…` address starts, at most once
- *  per repository per app run; the run goes on as before. Carries nothing from Git or from
- *  the address. The interface says: `This repository's own Git settings change how it
- *  connects. memegit will not use your GitHub sign-in here.`
+ *  per working folder per app run (each worktree counts once); the run goes on as before.
+ *  Carries nothing from Git or from the address. Relayed from the prompt hub in `lib.rs`.
+ *  The interface says: `This repository's own Git settings change how it connects.
+ *  memegit will not use your GitHub sign-in here.`
  */
 export type GithubSignInBlocked_Serialize = {
+	/**  The tab whose run raised the notice. */
 	id: RepoId | null,
+	/**  The run's operation id; `None` when the run has none. */
 	op_id: string | null,
 };
 
 /**
  *  GitHub is not connected (or the Keychain gave no token) and a foreground fetch, pull,
  *  push or clone to an `https://github.com/…` address is about to start in repository `id`
- *  (`None`: a clone): sent at most once per repository per app run (once for clones); the
- *  run goes on as before. Carries nothing from Git or from the address. The interface says
- *  `Connect to GitHub to use HTTPS without a password.` with `Connect…`.
+ *  (`None`: a clone): sent at most once per working folder per app run (once for clones);
+ *  the run goes on as before. Carries nothing from Git or from the address. The interface
+ *  says `Connect to GitHub to use HTTPS without a password.` with `Connect…`. Relayed from
+ *  the prompt hub in `lib.rs`.
  */
 export type GithubSignInNeeded = GithubSignInNeeded_Serialize | GithubSignInNeeded_Deserialize;
 
 /**
  *  GitHub is not connected (or the Keychain gave no token) and a foreground fetch, pull,
  *  push or clone to an `https://github.com/…` address is about to start in repository `id`
- *  (`None`: a clone): sent at most once per repository per app run (once for clones); the
- *  run goes on as before. Carries nothing from Git or from the address. The interface says
- *  `Connect to GitHub to use HTTPS without a password.` with `Connect…`.
+ *  (`None`: a clone): sent at most once per working folder per app run (once for clones);
+ *  the run goes on as before. Carries nothing from Git or from the address. The interface
+ *  says `Connect to GitHub to use HTTPS without a password.` with `Connect…`. Relayed from
+ *  the prompt hub in `lib.rs`.
  */
 export type GithubSignInNeeded_Deserialize = {
+	/**  The tab whose run raised the notice; `None` for a clone. */
 	id?: RepoId | null,
+	/**  The run's operation id; `None` when the run has none. */
 	op_id?: string | null,
 };
 
 /**
  *  GitHub is not connected (or the Keychain gave no token) and a foreground fetch, pull,
  *  push or clone to an `https://github.com/…` address is about to start in repository `id`
- *  (`None`: a clone): sent at most once per repository per app run (once for clones); the
- *  run goes on as before. Carries nothing from Git or from the address. The interface says
- *  `Connect to GitHub to use HTTPS without a password.` with `Connect…`.
+ *  (`None`: a clone): sent at most once per working folder per app run (once for clones);
+ *  the run goes on as before. Carries nothing from Git or from the address. The interface
+ *  says `Connect to GitHub to use HTTPS without a password.` with `Connect…`. Relayed from
+ *  the prompt hub in `lib.rs`.
  */
 export type GithubSignInNeeded_Serialize = {
+	/**  The tab whose run raised the notice; `None` for a clone. */
 	id: RepoId | null,
+	/**  The run's operation id; `None` when the run has none. */
 	op_id: string | null,
 };
 
@@ -1950,9 +2336,10 @@ export type GithubSignInNeeded_Serialize = {
  *  The GitHub sign-in will not answer pushes for repository `id` because its hooks folder
  *  holds a `pre-push` or `reference-transaction` hook, a program that runs inside a push.
  *  Sent before a foreground push to an eligible `https://github.com/…` address starts, at
- *  most once per repository per app run; the push goes on as before. Carries nothing from
+ *  most once per working folder per app run; the push goes on as before. Carries nothing from
  *  Git or from the address. The interface says: `This repository runs its own program when
- *  you push. memegit will not use your GitHub sign-in for pushes here.`
+ *  you push. memegit will not use your GitHub sign-in for pushes here.` Relayed from the
+ *  prompt hub in `lib.rs`.
  */
 export type GithubSignInPushBlocked = GithubSignInPushBlocked_Serialize | GithubSignInPushBlocked_Deserialize;
 
@@ -1960,12 +2347,15 @@ export type GithubSignInPushBlocked = GithubSignInPushBlocked_Serialize | Github
  *  The GitHub sign-in will not answer pushes for repository `id` because its hooks folder
  *  holds a `pre-push` or `reference-transaction` hook, a program that runs inside a push.
  *  Sent before a foreground push to an eligible `https://github.com/…` address starts, at
- *  most once per repository per app run; the push goes on as before. Carries nothing from
+ *  most once per working folder per app run; the push goes on as before. Carries nothing from
  *  Git or from the address. The interface says: `This repository runs its own program when
- *  you push. memegit will not use your GitHub sign-in for pushes here.`
+ *  you push. memegit will not use your GitHub sign-in for pushes here.` Relayed from the
+ *  prompt hub in `lib.rs`.
  */
 export type GithubSignInPushBlocked_Deserialize = {
+	/**  The tab whose push raised the notice. */
 	id?: RepoId | null,
+	/**  The push's operation id; `None` when it has none. */
 	op_id?: string | null,
 };
 
@@ -1973,12 +2363,15 @@ export type GithubSignInPushBlocked_Deserialize = {
  *  The GitHub sign-in will not answer pushes for repository `id` because its hooks folder
  *  holds a `pre-push` or `reference-transaction` hook, a program that runs inside a push.
  *  Sent before a foreground push to an eligible `https://github.com/…` address starts, at
- *  most once per repository per app run; the push goes on as before. Carries nothing from
+ *  most once per working folder per app run; the push goes on as before. Carries nothing from
  *  Git or from the address. The interface says: `This repository runs its own program when
- *  you push. memegit will not use your GitHub sign-in for pushes here.`
+ *  you push. memegit will not use your GitHub sign-in for pushes here.` Relayed from the
+ *  prompt hub in `lib.rs`.
  */
 export type GithubSignInPushBlocked_Serialize = {
+	/**  The tab whose push raised the notice. */
 	id: RepoId | null,
+	/**  The push's operation id; `None` when it has none. */
 	op_id: string | null,
 };
 
@@ -1989,6 +2382,7 @@ export type GithubStatus = GithubStatus_Serialize | GithubStatus_Deserialize;
 export type GithubStatus_Deserialize = {
 	/**  False while the build has no client id: nothing else is offered. */
 	set_up: boolean,
+	/**  Whether a sign-in is held (read from the store, or made by a connect). */
 	connected: boolean,
 	/**  The account's login name; `None` when it does not have a GitHub login's shape. */
 	login?: string | null,
@@ -2015,6 +2409,7 @@ export type GithubStatus_Deserialize = {
 export type GithubStatus_Serialize = {
 	/**  False while the build has no client id: nothing else is offered. */
 	set_up: boolean,
+	/**  Whether a sign-in is held (read from the store, or made by a connect). */
 	connected: boolean,
 	/**  The account's login name; `None` when it does not have a GitHub login's shape. */
 	login: string | null,
@@ -2197,6 +2592,7 @@ export type GraphPage = GraphPage_Serialize | GraphPage_Deserialize;
 export type GraphPage_Deserialize = {
 	/**  The generation of the graph that answered; rows of an older one are stale. */
 	generation: number,
+	/**  The rows from the `start` asked for, in order. */
 	rows: GraphRow[],
 	/**
 	 *  More rows were asked for than one answer holds ([`MAX_PAGE_ROWS`]): `rows` are the
@@ -2210,6 +2606,7 @@ export type GraphPage_Deserialize = {
 export type GraphPage_Serialize = {
 	/**  The generation of the graph that answered; rows of an older one are stale. */
 	generation: number,
+	/**  The rows from the `start` asked for, in order. */
 	rows: GraphRow[],
 	/**
 	 *  More rows were asked for than one answer holds ([`MAX_PAGE_ROWS`]): `rows` are the
@@ -2222,19 +2619,25 @@ export type GraphPage_Serialize = {
 /**
  *  More of a repository's commit graph is known. Sent at most 10 times a second per
  *  graph; the last one for a graph has `complete: true`. `generation` numbers the graph:
- *  rows read from an older generation belong to a graph since replaced.
+ *  rows read from an older generation belong to a graph since replaced. Sent through
+ *  `graph_progress` in `lib.rs`, from the graph store's walk.
  */
 export type GraphProgress = GraphProgress_Serialize | GraphProgress_Deserialize;
 
 /**
  *  More of a repository's commit graph is known. Sent at most 10 times a second per
  *  graph; the last one for a graph has `complete: true`. `generation` numbers the graph:
- *  rows read from an older generation belong to a graph since replaced.
+ *  rows read from an older generation belong to a graph since replaced. Sent through
+ *  `graph_progress` in `lib.rs`, from the graph store's walk.
  */
 export type GraphProgress_Deserialize = {
+	/**  The tab whose graph this is. */
 	id: RepoId,
+	/**  The graph's number; one graph replacing another has a higher one. */
 	generation: number,
+	/**  How many rows are known so far. */
 	known: number,
+	/**  The walk has ended: `known` is the graph's length. */
 	complete: boolean,
 	/**  The walk stopped at the commit limit with older history left; see `GraphLength`. */
 	truncated: boolean,
@@ -2249,12 +2652,17 @@ export type GraphProgress_Deserialize = {
 /**
  *  More of a repository's commit graph is known. Sent at most 10 times a second per
  *  graph; the last one for a graph has `complete: true`. `generation` numbers the graph:
- *  rows read from an older generation belong to a graph since replaced.
+ *  rows read from an older generation belong to a graph since replaced. Sent through
+ *  `graph_progress` in `lib.rs`, from the graph store's walk.
  */
 export type GraphProgress_Serialize = {
+	/**  The tab whose graph this is. */
 	id: RepoId,
+	/**  The graph's number; one graph replacing another has a higher one. */
 	generation: number,
+	/**  How many rows are known so far. */
 	known: number,
+	/**  The walk has ended: `known` is the graph's length. */
 	complete: boolean,
 	/**  The walk stopped at the commit limit with older history left; see `GraphLength`. */
 	truncated: boolean,
@@ -2341,10 +2749,18 @@ export type Hunk = Hunk_Serialize | Hunk_Deserialize;
  *  actually present, also when the diff was truncated inside this hunk.
  */
 export type Hunk_Deserialize = {
+	/**
+	 *  The hunk's first old line, 1-based; when it has no old line, the line before it (0
+	 *  at the start of the file).
+	 */
 	old_start: number,
+	/**  Lines of the old side present in the hunk (context and deleted). */
 	old_lines: number,
+	/**  The hunk's first new line, 1-based; when it has no new line, the line before it. */
 	new_start: number,
+	/**  Lines of the new side present in the hunk (context and added). */
 	new_lines: number,
+	/**  The lines, in order; never empty. */
 	lines: DiffLine_Deserialize[],
 };
 
@@ -2354,10 +2770,18 @@ export type Hunk_Deserialize = {
  *  actually present, also when the diff was truncated inside this hunk.
  */
 export type Hunk_Serialize = {
+	/**
+	 *  The hunk's first old line, 1-based; when it has no old line, the line before it (0
+	 *  at the start of the file).
+	 */
 	old_start: number,
+	/**  Lines of the old side present in the hunk (context and deleted). */
 	old_lines: number,
+	/**  The hunk's first new line, 1-based; when it has no new line, the line before it. */
 	new_start: number,
+	/**  Lines of the new side present in the hunk (context and added). */
 	new_lines: number,
+	/**  The lines, in order; never empty. */
 	lines: DiffLine_Serialize[],
 };
 
@@ -2431,6 +2855,7 @@ export type Label = Label_Serialize | Label_Deserialize;
 
 /**  One of the repository's labels. */
 export type Label_Deserialize = {
+	/**  The label's name, accepted by `is_label_name`; sent back to GitHub as it is. */
 	name: string,
 	/**  Six hexadecimal digits, as GitHub gave them. */
 	colour?: string | null,
@@ -2438,6 +2863,7 @@ export type Label_Deserialize = {
 
 /**  One of the repository's labels. */
 export type Label_Serialize = {
+	/**  The label's name, accepted by `is_label_name`; sent back to GitHub as it is. */
 	name: string,
 	/**  Six hexadecimal digits, as GitHub gave them. */
 	colour: string | null,
@@ -2514,14 +2940,25 @@ export type LeftReason =
 "GitTooOld";
 
 /**  What a line in a hunk is. */
-export type LineKind = "Context" | "Add" | "Del";
+export type LineKind = 
+/**  Unchanged: on both sides. */
+"Context" | 
+/**  Only on the new side. */
+"Add" | 
+/**  Only on the old side. */
+"Del";
 
 /**
  *  Chosen lines of one hunk: indexes into [`Hunk::lines`]. Only added and removed lines
  *  can be chosen.
  */
 export type LineSelection = {
+	/**  The hunk's index in the diff's hunks; one that does not exist is refused. */
 	hunk: number,
+	/**
+	 *  Indexes into that hunk's lines; an index that does not exist, or a context line,
+	 *  is refused.
+	 */
 	lines: number[],
 };
 
@@ -2552,7 +2989,12 @@ export type ListState =
 } }) & { Failed?: never } | 
 /**  Ended, for this reason, with the sentence to show. */
 ({ Failed: {
+	/**  The kind of failure, for the interface to pick its action (Retry, Connect). */
 	problem: ListProblem,
+	/**
+	 *  The app's own sentence, one of the constants of this module or of `api` and
+	 *  `device_flow`; never GitHub's text.
+	 */
 	message: string,
 } }) & { Done?: never };
 
@@ -2562,6 +3004,7 @@ export type ListedRepo = {
 	owner: string,
 	/**  The repository's name: letters, digits, `.`, `_` and `-`. */
 	name: string,
+	/**  Whether GitHub says the repository is private. */
 	private: boolean,
 };
 
@@ -2613,7 +3056,9 @@ export type MergeMethod =
  *  that repository, with `message` ([`merge_not_recorded`]). Sent once per record.
  */
 export type MergeNotRecorded = {
+	/**  The tab the merge was made from. */
 	id: RepoId,
+	/**  The app's sentence, from `merge_not_recorded`. */
 	message: string,
 };
 
@@ -2641,7 +3086,15 @@ export type NewRepo_Deserialize = {
 	publish?: Publish | null,
 	/**  One of the owners [`github_owners`] gave. */
 	owner: string,
+	/**
+	 *  The new repository's name: 1 to 100 letters, digits, `.`, `-` and `_`, not `.`,
+	 *  `..` or `.git` and not starting with `-` (checked by `repos_write::check_name`).
+	 */
 	name: string,
+	/**
+	 *  At most 350 characters, with no control or format character
+	 *  (`repos_write::check_description`); empty by default.
+	 */
 	description?: string,
 	/**  Private unless said otherwise. */
 	private?: boolean,
@@ -2658,7 +3111,15 @@ export type NewRepo_Serialize = {
 	publish: Publish | null,
 	/**  One of the owners [`github_owners`] gave. */
 	owner: string,
+	/**
+	 *  The new repository's name: 1 to 100 letters, digits, `.`, `-` and `_`, not `.`,
+	 *  `..` or `.git` and not starting with `-` (checked by `repos_write::check_name`).
+	 */
 	name: string,
+	/**
+	 *  At most 350 characters, with no control or format character
+	 *  (`repos_write::check_description`); empty by default.
+	 */
 	description: string,
 	/**  Private unless said otherwise. */
 	private: boolean,
@@ -2699,15 +3160,35 @@ export type NotTried =
 "ReadOnly";
 
 /**  An operation that stopped part way and waits for the person to continue or abort it. */
-export type OpKind = "Merge" | "Rebase" | "CherryPick" | "Revert";
+export type OpKind = 
+/**  `MERGE_HEAD` is there. */
+"Merge" | 
+/**
+ *  `rebase-merge` is there, or `rebase-apply` without `applying` (with `applying` it is
+ *  `git am`, which is none of these).
+ */
+"Rebase" | 
+/**  `CHERRY_PICK_HEAD` is there, or a stopped sequence of picks. */
+"CherryPick" | 
+/**  `REVERT_HEAD` is there, or a stopped sequence of reverts. */
+"Revert";
 
-/**  A command was added to the operation log. */
+/**
+ *  A command was added to the operation log. Sent from `lib.rs` by the operation log's
+ *  callback; the entry's command and output are redacted by the core as it is added.
+ */
 export type OpLogAdded = OpLogAdded_Serialize | OpLogAdded_Deserialize;
 
-/**  A command was added to the operation log. */
+/**
+ *  A command was added to the operation log. Sent from `lib.rs` by the operation log's
+ *  callback; the entry's command and output are redacted by the core as it is added.
+ */
 export type OpLogAdded_Deserialize = OpLogEntry_Deserialize;
 
-/**  A command was added to the operation log. */
+/**
+ *  A command was added to the operation log. Sent from `lib.rs` by the operation log's
+ *  callback; the entry's command and output are redacted by the core as it is added.
+ */
 export type OpLogAdded_Serialize = OpLogEntry_Serialize;
 
 /**  One command in the log. */
@@ -2721,6 +3202,7 @@ export type OpLogEntry_Deserialize = {
 	command: string,
 	/**  Milliseconds since the Unix epoch. A plain TypeScript `number`: never near 2^53. */
 	started_ms: number,
+	/**  How long the command ran, in milliseconds. */
 	duration_ms: number,
 	/**  `None` when the command did not run to an exit (not started, cancelled, killed). */
 	exit_code?: number | null,
@@ -2762,6 +3244,7 @@ export type OpLogEntry_Serialize = {
 	command: string,
 	/**  Milliseconds since the Unix epoch. A plain TypeScript `number`: never near 2^53. */
 	started_ms: number,
+	/**  How long the command ran, in milliseconds. */
 	duration_ms: number,
 	/**  `None` when the command did not run to an exit (not started, cancelled, killed). */
 	exit_code: number | null,
@@ -2796,7 +3279,9 @@ export type OpLogEntry_Serialize = {
 };
 
 /**  How an operation that can stop part way ended. */
-export type OpOutcome = "Done" | 
+export type OpOutcome = 
+/**  Git's command succeeded (also when there was nothing to do). */
+"Done" | 
 /**  Git stopped with at least one conflicted path; the status shows what is left. */
 "Conflicts";
 
@@ -2813,8 +3298,11 @@ export type OpProgress = OpProgress_Serialize | OpProgress_Deserialize;
  *  `phase` is one of the phase names Git prints, never text from the server.
  */
 export type OpProgress_Deserialize = {
+	/**  The operation's id, as the interface gave it to the command. */
 	op_id: string,
+	/**  The phase Git is in, as one of the core's fixed phase names. */
 	phase: string,
+	/**  How far the phase has got, from 0 to 100; `None` when Git only counts. */
 	percent?: number | null,
 };
 
@@ -2824,8 +3312,11 @@ export type OpProgress_Deserialize = {
  *  `phase` is one of the phase names Git prints, never text from the server.
  */
 export type OpProgress_Serialize = {
+	/**  The operation's id, as the interface gave it to the command. */
 	op_id: string,
+	/**  The phase Git is in, as one of the core's fixed phase names. */
 	phase: string,
+	/**  How far the phase has got, from 0 to 100; `None` when Git only counts. */
 	percent: number | null,
 };
 
@@ -2850,7 +3341,9 @@ export type OpenPull = OpenPull_Serialize | OpenPull_Deserialize;
 
 /**  An open pull request from the branch asked about. */
 export type OpenPull_Deserialize = {
+	/**  The pull request's number, 1 to `MAX_NUMBER`. */
 	number: number,
+	/**  Whether GitHub marks it a draft; anything but `true` reads as not one. */
 	draft: boolean,
 	/**  The branch it goes into, only when it is one of the branches the caller listed. */
 	base?: string | null,
@@ -2858,7 +3351,9 @@ export type OpenPull_Deserialize = {
 
 /**  An open pull request from the branch asked about. */
 export type OpenPull_Serialize = {
+	/**  The pull request's number, 1 to `MAX_NUMBER`. */
 	number: number,
+	/**  Whether GitHub marks it a draft; anything but `true` reads as not one. */
 	draft: boolean,
 	/**  The branch it goes into, only when it is one of the branches the caller listed. */
 	base: string | null,
@@ -2866,13 +3361,17 @@ export type OpenPull_Serialize = {
 
 /**  The author or committer of a commit. */
 export type Person = {
+	/**  The name as the commit gives it, decoded lossily: repository text. */
 	name: string,
+	/**  The e-mail as the commit gives it, decoded lossily: repository text. */
 	email: string,
 };
 
 /**  A picker's list: at most 1,000 entries; `capped` when there were more. */
 export type PickList<T> = {
+	/**  The entries, as the core read them from GitHub's answer. */
 	entries: T[],
+	/**  GitHub had more than the list holds. */
 	capped: boolean,
 };
 
@@ -2894,7 +3393,9 @@ export type PrAccount =
  *  else of the create is told.
  */
 export type PrCreateSending = {
+	/**  The tab the pull request is created from. */
 	id: RepoId,
+	/**  The create's operation id, as the interface gave it to `pr_create`. */
 	op_id: string,
 };
 
@@ -2926,7 +3427,9 @@ export type PrEntry_Serialize =
 /**  Which of the open pull requests the section shows. */
 export type PrFilter = 
 /**  Authored by the signed-in login. */
-"Mine" | "All";
+"Mine" | 
+/**  Every open pull request listed. */
+"All";
 
 /**  What the dialog sends. Untrusted: see the module's comment. */
 export type PrInput = PrInput_Serialize | PrInput_Deserialize;
@@ -2944,11 +3447,17 @@ export type PrInput_Deserialize = {
 	remote_branch: string,
 	/**  The branch chosen in Into: one of the dialog's targets. */
 	target: string,
+	/**  The title: not empty, at most 256 characters. */
 	title: string,
+	/**  The description: at most 65,536 characters. */
 	body: string,
+	/**  Create the pull request as a draft. */
 	draft: boolean,
+	/**  Logins to ask for a review: at most 15, each in a login's shape. */
 	reviewers: string[],
+	/**  Logins to assign: at most 10, each in a login's shape. */
 	assignees: string[],
+	/**  Label names: at most 20, each in the shape memegit sends (`pulls::is_label_name`). */
 	labels: string[],
 	/**  Push the branch first. */
 	push: boolean,
@@ -2972,11 +3481,17 @@ export type PrInput_Serialize = {
 	remote_branch: string,
 	/**  The branch chosen in Into: one of the dialog's targets. */
 	target: string,
+	/**  The title: not empty, at most 256 characters. */
 	title: string,
+	/**  The description: at most 65,536 characters. */
 	body: string,
+	/**  Create the pull request as a draft. */
 	draft: boolean,
+	/**  Logins to ask for a review: at most 15, each in a login's shape. */
 	reviewers: string[],
+	/**  Logins to assign: at most 10, each in a login's shape. */
 	assignees: string[],
+	/**  Label names: at most 20, each in the shape memegit sends (`pulls::is_label_name`). */
 	labels: string[],
 	/**  Push the branch first. */
 	push: boolean,
@@ -3008,7 +3523,9 @@ export type PrList_Deserialize =
  *  A newer request was made, or the repository's remote or the account changed, before
  *  this answer came: it was dropped, and what is shown stays.
  */
-"Dropped" | { Listed: PullList_Deserialize };
+"Dropped" | 
+/**  The list, as the core read it from GitHub's answer and filtered it. */
+{ Listed: PullList_Deserialize };
 
 /**  What [`pr_list`] answers. */
 export type PrList_Serialize = 
@@ -3028,11 +3545,17 @@ export type PrList_Serialize =
  *  A newer request was made, or the repository's remote or the account changed, before
  *  this answer came: it was dropped, and what is shown stays.
  */
-"Dropped" | { Listed: PullList_Serialize };
+"Dropped" | 
+/**  The list, as the core read it from GitHub's answer and filtered it. */
+{ Listed: PullList_Serialize };
 
 /**  How a create ended when the pull request exists. */
-export type PrOutcome = ({ Created: {
+export type PrOutcome = 
+/**  GitHub created pull request `number`; `follow_up` says which follow-ups failed. */
+({ Created: {
+	/**  The new pull request's number, as GitHub answered it. */
 	number: number,
+	/**  Which follow-up requests failed. */
 	follow_up: FollowUp,
 } }) & { OpenUnread?: never } | 
 /**
@@ -3040,6 +3563,7 @@ export type PrOutcome = ({ Created: {
  *  branch into the target was found: `number`. The follow-ups were not made.
  */
 ({ OpenUnread: {
+	/**  The number of the one open pull request found. */
 	number: number,
 } }) & { Created?: never };
 
@@ -3057,6 +3581,7 @@ export type PrPrepare_Deserialize = {
 	 *  same name.
 	 */
 	remote_branch: string,
+	/**  How `branch` stands against the repository's copy of `remote_branch`. */
 	standing: Standing,
 	/**
 	 *  `remote`'s branches as the repository has them, short names (without
@@ -3086,6 +3611,7 @@ export type PrPrepare_Serialize = {
 	 *  same name.
 	 */
 	remote_branch: string,
+	/**  How `branch` stands against the repository's copy of `remote_branch`. */
 	standing: Standing,
 	/**
 	 *  `remote`'s branches as the repository has them, short names (without
@@ -3127,6 +3653,10 @@ export type PrRefresh_Deserialize = {
 	branch?: string | null,
 	/**  The active remote the answer is for; `None` as `branch`. */
 	remote?: string | null,
+	/**
+	 *  The open pull requests from the branch, lowest number first; empty where nothing
+	 *  was asked, and in the other empty cases `pr_refresh` names.
+	 */
 	open: OpenPull_Deserialize[],
 };
 
@@ -3147,6 +3677,10 @@ export type PrRefresh_Serialize = {
 	branch: string | null,
 	/**  The active remote the answer is for; `None` as `branch`. */
 	remote: string | null,
+	/**
+	 *  The open pull requests from the branch, lowest number first; empty where nothing
+	 *  was asked, and in the other empty cases `pr_refresh` names.
+	 */
 	open: OpenPull_Serialize[],
 };
 
@@ -3154,18 +3688,235 @@ export type PrRefresh_Serialize = {
  *  One variant of a write operation: where the core chooses between commands, each
  *  choice is its own key.
  */
-export type PreviewKey = "Fetch" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "DeleteRemoteBranch" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "UpstreamSet" | "UpstreamConfig" | "UpstreamUnset" | "Merge" | "MergeFastForward" | "MergeFastForwardOnly" | "Rebase" | "RebaseInteractive" | "RebaseInteractiveRoot" | "CherryPick" | "CherryPickRun" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | 
+export type PreviewKey = 
+/**
+ *  One remote fetched, removing branches gone from it: Fetch all and Fetch (one run per
+ *  remote), the fetch of a pull, the background fetch, a pull request's checkout.
+ */
+"Fetch" | 
+/**  A branch pushed to its upstream or where the person chose, never forced. */
+"Push" | 
+/**  `PreviewKey::Push` that also makes the destination the branch's upstream. */
+"PushSetUpstream" | 
+/**
+ *  A forced push, only with a lease: the remote branch is replaced only if it is still
+ *  at the commit the person confirmed.
+ */
+"PushForce" | 
+/**  `PreviewKey::PushForce` that also makes the destination the branch's upstream. */
+"PushForceSetUpstream" | 
+/**  A branch deleted on the remote, with a lease on the commit last fetched. */
+"DeleteRemoteBranch" | 
+/**  A clone of a checked address into the chosen folder. */
+"Clone" | 
+/**
+ *  A branch made at a start point, not switched to (also an undo that brings a
+ *  deleted branch back).
+ */
+"BranchCreate" | 
+/**  A branch made at a start point and switched to. */
+"BranchCreateSwitch" | 
+/**  A switch to an existing local branch. */
+"SwitchLocal" | 
+/**  A switch to a new local branch made tracking a remote branch. */
+"SwitchTrack" | 
+/**  HEAD detached at a commit. */
+"CheckoutDetached" | 
+/**  A local branch renamed (also an undo that names it back). */
+"BranchRename" | 
+/**  A merged local branch deleted (`-d`: Git refuses one not merged). */
+"BranchDelete" | 
+/**
+ *  A local branch deleted whether merged or not (`-D`): a confirmed delete, a flow
+ *  finish, a worktree removed with its branch, an undo.
+ */
+"BranchDeleteForce" | 
+/**  A branch's upstream set to a remote branch this repository has. */
+"UpstreamSet" | 
+/**  One of the two upstream settings written for a remote branch the next push makes. */
+"UpstreamConfig" | 
+/**  A branch's upstream removed. */
+"UpstreamUnset" | 
+/**
+ *  A merge that never fast-forwards (`--no-ff`): a merge commit, unless there is
+ *  nothing to merge.
+ */
+"Merge" | 
+/**  A merge that fast-forwards when it can (`--ff`); also a pull's merge in that mode. */
+"MergeFastForward" | 
+/**
+ *  A pull's merge that only fast-forwards (`--ff-only`); also a pull into a branch with
+ *  no commits.
+ */
+"MergeFastForwardOnly" | 
+/**  The current branch rebased onto another (also a pull's rebase). */
+"Rebase" | 
+/**  An interactive rebase onto a base commit, steered with no editor window. */
+"RebaseInteractive" | 
+/**  An interactive rebase of a range that starts at the root commit (`--root`). */
+"RebaseInteractiveRoot" | 
+/**  One commit cherry-picked. */
+"CherryPick" | 
+/**  A run of commits cherry-picked as one step. */
+"CherryPickRun" | 
+/**  One commit reverted. */
+"Revert" | 
+/**  A soft reset: the branch moves, changes stay staged. */
+"ResetSoft" | 
+/**  A mixed reset: the branch moves, changes stay unstaged. */
+"ResetMixed" | 
+/**  A hard reset: the branch moves and uncommitted changes are lost. */
+"ResetHard" | 
+/**  Local changes, untracked files included, saved to a new stash entry. */
+"StashSave" | 
+/**  `PreviewKey::StashSave` with a message. */
+"StashSaveMessage" | 
+/**  A stash entry applied and kept. */
+"StashApply" | 
+/**  A stash entry applied and removed. */
+"StashPop" | 
+/**  A stash entry removed. */
+"StashDrop" | 
+/**  A commit of the index, its message on standard input. */
+"Commit" | 
+/**  The last commit amended, also with nothing new staged. */
+"CommitAmend" | 
+/**  Paths staged, read from standard input. */
+"Stage" | 
+/**  Paths unstaged back to HEAD, read from standard input. */
+"Unstage" | 
+/**  Paths unstaged on a branch with no commits yet. */
+"UnstageUnborn" | 
+/**  Chosen lines staged by a proven patch on standard input. */
+"StageLines" | 
+/**  Chosen lines unstaged by a proven patch on standard input. */
+"UnstageLines" | 
+/**  Tracked files returned to their index content (also an undo's restore). */
+"DiscardTracked" | 
+/**  Untracked files deleted, ignored ones named included (`-x`). */
+"DiscardFiles" | 
+/**  Untracked folders deleted, their ignored files kept (`-d`). */
+"DiscardFolders" | 
+/**  A stopped merge continued. */
+"MergeContinue" | 
+/**  A stopped rebase continued. */
+"RebaseContinue" | 
 /**
  *  Continue at a stop where a hook or signing refused the typed message: this amend of
- *  the message runs first, then [`PreviewKey::RebaseContinue`] (B187).
+ *  the message runs first, then [`PreviewKey::RebaseContinue`].
  */
-"RebaseContinueAmend" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "MergeTool" | "MergeToolNoBackup" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoConfigUnset" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "UndoRemoteConfigAdd" | "UndoRefsCreate" | "UndoSymbolicRef" | "FlowConfig" | "TagCreate" | "PushTag" | "UndoTagDelete" | 
+"RebaseContinueAmend" | 
+/**  A stopped cherry-pick continued. */
+"CherryPickContinue" | 
+/**  A stopped revert continued. */
+"RevertContinue" | 
+/**  The stopped commit of a rebase skipped. */
+"RebaseSkip" | 
+/**  The stopped commit of a cherry-pick skipped. */
+"CherryPickSkip" | 
+/**  The stopped commit of a revert skipped. */
+"RevertSkip" | 
+/**  A stopped merge aborted. */
+"MergeAbort" | 
+/**  A stopped rebase aborted. */
+"RebaseAbort" | 
+/**  A stopped cherry-pick aborted. */
+"CherryPickAbort" | 
+/**  A stopped revert aborted. */
+"RevertAbort" | 
+/**  A conflicted file resolved by taking our side (stage 2). */
+"TakeOurs" | 
+/**  A conflicted file resolved by taking their side (stage 3). */
+"TakeTheirs" | 
+/**  A conflicted file resolved by deleting it. */
+"TakeDeletion" | 
+/**  A conflicted file marked resolved as it is in the working tree. */
+"MarkResolved" | 
+/**  A conflicted file opened in the merge tool, Git's backup setting kept. */
+"MergeTool" | 
+/**  `PreviewKey::MergeTool` with no backup copy left. */
+"MergeToolNoBackup" | 
+/**  Undo: a branch moved back, only if it is still where the step left it. */
+"UndoMoveBranch" | 
+/**  Undo: a detached HEAD moved back, only if it is still where the step left it. */
+"UndoMoveDetached" | 
+/**  Undo: a branch whose first commit the step made deleted again. */
+"UndoDeleteFirstCommit" | 
+/**  Undo: the branch reset back, keeping local changes (`--keep`). */
+"UndoResetKeep" | 
+/**  Undo: the branch the step switched from switched back to. */
+"UndoSwitch" | 
+/**  Undo: HEAD detached again at the commit the step left. */
+"UndoSwitchDetach" | 
+/**  Undo: one setting of a deleted branch or worktree's branch added back. */
+"UndoConfigAdd" | 
+/**  Undo: a setting the step wrote removed from the repository's own configuration. */
+"UndoConfigUnset" | 
+/**  Undo: the stash entry the step made applied, with its index, and removed. */
+"UndoStashPop" | 
+/**  Undo: a dropped or popped stash entry stored again. */
+"UndoStashStore" | 
+/**  A remote added with an address the GitHub gate accepted. */
+"RemoteAdd" | 
+/**  Undo: the remote the step added removed. */
+"UndoRemoteRemove" | 
+/**
+ *  The active remote written to `memegit.activeRemote` (also by a rename, and by an
+ *  undo).
+ */
+"RemoteSetActive" | 
+/**  `memegit.activeRemote` removed (a removal of the active remote, or an undo). */
+"UndoActiveRemoteUnset" | 
+/**  A linked worktree added for an existing branch (also an undo). */
+"WorktreeAdd" | 
+/**  A linked worktree added with a new branch. */
+"WorktreeAddCreate" | 
+/**  A linked worktree removed (also an undo of an add). */
+"WorktreeRemove" | 
+/**
+ *  A linked worktree removed with `--force`: only for what the removal dialog named
+ *  (uncommitted files, submodules).
+ */
+"WorktreeRemoveForce" | 
+/**  Undo: a removed worktree added back with a detached HEAD. */
+"UndoWorktreeAddDetach" | 
+/**  The fetch of one branch's upstream, for a pull of a branch not checked out. */
+"PullBranchFetch" | 
+/**
+ *  A branch not checked out moved to the commit pulled, only from the commit it was at
+ *  (also an undo).
+ */
+"PullBranchMove" | 
+/**  A remote renamed (also an undo). */
+"RemoteRename" | 
+/**  A remote's address changed (also an undo). */
+"RemoteSetAddress" | 
+/**  A remote removed. */
+"RemoteRemove" | 
+/**  Undo: one setting of a removed remote added back. */
+"UndoRemoteConfigAdd" | 
+/**  Undo: a removed remote's branches made again, the list on standard input. */
+"UndoRefsCreate" | 
+/**  Undo: a removed remote's symbolic reference (`origin/HEAD`) made again. */
+"UndoSymbolicRef" | 
+/**  One git flow setting written to the repository's own configuration. */
+"FlowConfig" | 
+/**  An annotated tag made, its message on standard input. */
+"TagCreate" | 
+/**  One tag pushed to the active remote, never forced. */
+"PushTag" | 
+/**  Undo: the tag the step made deleted, only if it is still that tag. */
+"UndoTagDelete" | 
 /**  The second run of a clone the GitHub sign-in answers: its files checked out. */
-"CloneCheckout" | "PrFetchHead";
+"CloneCheckout" | 
+/**  A fork's pull request head fetched into `pr/<number>`. */
+"PrFetchHead";
 
 /**  A key and its template, as the interface reads them. */
 export type PreviewTemplate = {
+	/**  The write variant: the key the interface asks for a preview by. */
 	key: PreviewKey,
+	/**  Its template: `PreviewKey::template`. */
 	template: string,
 };
 
@@ -3197,7 +3948,12 @@ export type PromptContext_Deserialize = {
 	 *  run that has none.
 	 */
 	op_id?: string | null,
+	/**
+	 *  What the run is doing, for the prompt to say what asks; the runner also reads `Push`
+	 *  to tell a push that GitHub denied after the sign-in answered.
+	 */
 	operation: PromptOperation,
+	/**  The repository or clone the run works in. */
 	asker: PromptAsker,
 };
 
@@ -3212,7 +3968,12 @@ export type PromptContext_Serialize = {
 	 *  run that has none.
 	 */
 	op_id: string | null,
+	/**
+	 *  What the run is doing, for the prompt to say what asks; the runner also reads `Push`
+	 *  to tell a push that GitHub denied after the sign-in answered.
+	 */
 	operation: PromptOperation,
+	/**  The repository or clone the run works in. */
 	asker: PromptAsker,
 };
 
@@ -3223,7 +3984,21 @@ export type PromptContext_Serialize = {
 export type PromptId = number;
 
 /**  What the asking Git run is doing. */
-export type PromptOperation = "Fetch" | "Pull" | "Push" | "Clone" | 
+export type PromptOperation = 
+/**
+ *  A fetch: the person's, the background fetch, or the fetch a pull request checkout
+ *  needs (`pr_fetch`).
+ */
+"Fetch" | 
+/**
+ *  The fetch step of a pull (`pull_branch`, `pull_in_turn`); its local step (a merge, a
+ *  rebase, or moving a branch that is not checked out) runs as `OtherGitCommand`.
+ */
+"Pull" | 
+/**  A push. */
+"Push" | 
+/**  A clone: no repository yet, so the asker is `PromptAsker::Clone`. */
+"Clone" | 
 /**  Any other Git command (for example one whose hook contacts a server). */
 "OtherGitCommand";
 
@@ -3268,25 +4043,28 @@ export type PromptRequest_Serialize = {
 
 /**
  *  Git or SSH asks for a username, password or passphrase: show this prompt and
- *  answer it with `prompt_answer`. Only one is shown at a time.
+ *  answer it with `prompt_answer`. Only one is shown at a time. Relayed from the prompt
+ *  hub in `lib.rs`; the answer never travels in an event.
  */
 export type PromptRequested = PromptRequested_Serialize | PromptRequested_Deserialize;
 
 /**
  *  Git or SSH asks for a username, password or passphrase: show this prompt and
- *  answer it with `prompt_answer`. Only one is shown at a time.
+ *  answer it with `prompt_answer`. Only one is shown at a time. Relayed from the prompt
+ *  hub in `lib.rs`; the answer never travels in an event.
  */
 export type PromptRequested_Deserialize = PromptRequest_Deserialize;
 
 /**
  *  Git or SSH asks for a username, password or passphrase: show this prompt and
- *  answer it with `prompt_answer`. Only one is shown at a time.
+ *  answer it with `prompt_answer`. Only one is shown at a time. Relayed from the prompt
+ *  hub in `lib.rs`; the answer never travels in an event.
  */
 export type PromptRequested_Serialize = PromptRequest_Serialize;
 
 /**
  *  The prompt shown is no longer wanted (its Git command ended or it timed out):
- *  close it without answering.
+ *  close it without answering. Relayed from the prompt hub in `lib.rs`.
  */
 export type PromptWithdrawn = {
 	/**  A plain TypeScript `number`: never near 2^32. */
@@ -3298,7 +4076,12 @@ export type PromptWithdrawn = {
  *  the name the form asked for).
  */
 export type Publish = {
+	/**  The tab of the repository to publish. */
 	id: RepoId,
+	/**
+	 *  The remote to add; refused unless it is a name memegit adds and not taken
+	 *  (`repos_write::check_new_remote`).
+	 */
 	remote: string,
 };
 
@@ -3307,6 +4090,10 @@ export type PullItem = PullItem_Serialize | PullItem_Deserialize;
 
 /**  One open pull request, as kept. */
 export type PullItem_Deserialize = {
+	/**
+	 *  The pull request's number, 1 to 999,999,999. The interface sends it back to open
+	 *  the page, and the core builds that page's address (`pulls::page_address`).
+	 */
 	number: number,
 	/**
 	 *  Trimmed, at most [`MAX_TITLE_CHARS`] characters; may hold control and direction
@@ -3315,7 +4102,9 @@ export type PullItem_Deserialize = {
 	title: string,
 	/**  The author's login; `None` when GitHub names none (a deleted account). */
 	author?: string | null,
+	/**  Whether GitHub marks it a draft; anything but `true` reads as not one. */
 	draft: boolean,
+	/**  How it stands, from its review decision and its checks. */
 	state: PullState,
 	/**  Why it is blocked; `None` whenever `state` is not [`PullState::Blocked`]. */
 	blocked_by?: BlockedBy | null,
@@ -3334,6 +4123,10 @@ export type PullItem_Deserialize = {
 
 /**  One open pull request, as kept. */
 export type PullItem_Serialize = {
+	/**
+	 *  The pull request's number, 1 to 999,999,999. The interface sends it back to open
+	 *  the page, and the core builds that page's address (`pulls::page_address`).
+	 */
 	number: number,
 	/**
 	 *  Trimmed, at most [`MAX_TITLE_CHARS`] characters; may hold control and direction
@@ -3342,7 +4135,9 @@ export type PullItem_Serialize = {
 	title: string,
 	/**  The author's login; `None` when GitHub names none (a deleted account). */
 	author: string | null,
+	/**  Whether GitHub marks it a draft; anything but `true` reads as not one. */
 	draft: boolean,
+	/**  How it stands, from its review decision and its checks. */
 	state: PullState,
 	/**  Why it is blocked; `None` whenever `state` is not [`PullState::Blocked`]. */
 	blocked_by: BlockedBy | null,
@@ -3413,7 +4208,9 @@ export type PullParent = PullParent_Serialize | PullParent_Deserialize;
 
 /**  The repository a fork was made from. */
 export type PullParent_Deserialize = {
+	/**  The parent's owner, accepted by `is_login`. */
 	owner: string,
+	/**  The parent's name, accepted by `is_repo_name`. */
 	name: string,
 	/**  Its default branch, when its name has a branch name's shape. */
 	base?: string | null,
@@ -3421,7 +4218,9 @@ export type PullParent_Deserialize = {
 
 /**  The repository a fork was made from. */
 export type PullParent_Serialize = {
+	/**  The parent's owner, accepted by `is_login`. */
 	owner: string,
+	/**  The parent's name, accepted by `is_repo_name`. */
 	name: string,
 	/**  Its default branch, when its name has a branch name's shape. */
 	base: string | null,
@@ -3600,6 +4399,7 @@ export type RebaseLine = RebaseLine_Serialize | RebaseLine_Deserialize;
 export type RebaseLine_Deserialize = {
 	/**  The commit's full id. */
 	id: string,
+	/**  What happens to the commit; a `Squash` or `Fixup` needs a kept line below it. */
 	action: RebaseAction,
 	/**
 	 *  The new message: on a `Reword` line, and on a line others are squashed into when
@@ -3614,6 +4414,7 @@ export type RebaseLine_Deserialize = {
 export type RebaseLine_Serialize = {
 	/**  The commit's full id. */
 	id: string,
+	/**  What happens to the commit; a `Squash` or `Fixup` needs a kept line below it. */
 	action: RebaseAction,
 	/**
 	 *  The new message: on a `Reword` line, and on a line others are squashed into when
@@ -3680,6 +4481,7 @@ export type RebasePlan = RebasePlan_Serialize | RebasePlan_Deserialize;
  *  and the base), and its lines, newest first.
  */
 export type RebasePlan_Deserialize = {
+	/**  Where the dialog was opened from; the range is read again from it inside the turn. */
 	from: RebaseFrom,
 	/**  [`RebaseList::branch`](crate::read::rebase_list::RebaseList::branch) as read. */
 	branch: string,
@@ -3687,6 +4489,10 @@ export type RebasePlan_Deserialize = {
 	tip: string,
 	/**  [`RebaseList::base`](crate::read::rebase_list::RebaseList::base) as read. */
 	base?: string | null,
+	/**
+	 *  The dialog's lines, newest first: every commit of the range exactly once, or the
+	 *  plan is refused with `CHANGED`.
+	 */
 	lines: RebaseLine_Deserialize[],
 };
 
@@ -3695,6 +4501,7 @@ export type RebasePlan_Deserialize = {
  *  and the base), and its lines, newest first.
  */
 export type RebasePlan_Serialize = {
+	/**  Where the dialog was opened from; the range is read again from it inside the turn. */
 	from: RebaseFrom,
 	/**  [`RebaseList::branch`](crate::read::rebase_list::RebaseList::branch) as read. */
 	branch: string,
@@ -3702,6 +4509,10 @@ export type RebasePlan_Serialize = {
 	tip: string,
 	/**  [`RebaseList::base`](crate::read::rebase_list::RebaseList::base) as read. */
 	base: string | null,
+	/**
+	 *  The dialog's lines, newest first: every commit of the range exactly once, or the
+	 *  plan is refused with `CHANGED`.
+	 */
 	lines: RebaseLine_Serialize[],
 };
 
@@ -3728,7 +4539,9 @@ export type RebaseStep = RebaseStep_Serialize | RebaseStep_Deserialize;
  *  each line once (a joined or dropped one too).
  */
 export type RebaseStep_Deserialize = {
+	/**  The commit it stopped at, 1-based (Git's `msgnum` or `next`). */
 	number: number,
+	/**  How many it replays (Git's `end` or `last`); never below `number`. */
 	total: number,
 	/**
 	 *  Whether skipping the commit it stopped at also drops the commits joined into it
@@ -3756,7 +4569,9 @@ export type RebaseStep_Deserialize = {
  *  each line once (a joined or dropped one too).
  */
 export type RebaseStep_Serialize = {
+	/**  The commit it stopped at, 1-based (Git's `msgnum` or `next`). */
 	number: number,
+	/**  How many it replays (Git's `end` or `last`); never below `number`. */
 	total: number,
 	/**
 	 *  Whether skipping the commit it stopped at also drops the commits joined into it
@@ -3781,13 +4596,24 @@ export type RebaseStep_Serialize = {
 /**  What a reference label stands for. */
 export type RefKind = 
 /**  The commit HEAD points at. A detached HEAD has this label and no `Local` one. */
-"Head" | "Local" | "Remote" | "Tag" | 
+"Head" | 
+/**  A local branch (`refs/heads/`). */
+"Local" | 
+/**  A remote-tracking branch (`refs/remotes/`), its remote's `HEAD` pointer aside. */
+"Remote" | 
+/**  A tag (`refs/tags/`), lightweight or annotated. */
+"Tag" | 
 /**  Another worktree's HEAD; the label's name is that worktree's path. */
 "Worktree";
 
 /**  A reference by its short name, e.g. "main", "origin/main", "v1.0". */
 export type RefLabel = {
+	/**
+	 *  The short name, decoded lossily: repository text. For a `Worktree` label, the
+	 *  worktree's path.
+	 */
 	name: string,
+	/**  What the label stands for. */
 	kind: RefKind,
 };
 
@@ -3821,10 +4647,15 @@ export type Refs = Refs_Serialize | Refs_Deserialize;
 
 /**  Every reference the sidebar shows. Lists are sorted by name; stashes newest first. */
 export type Refs_Deserialize = {
+	/**  Where HEAD points. */
 	head: HeadState,
+	/**  The local branches, by name, each with its upstream's counts. */
 	locals: BranchInfo_Deserialize[],
+	/**  The remote-tracking branches, by name, without each remote's `HEAD` pointer. */
 	remotes: RefTarget_Deserialize[],
+	/**  The tags, by name. */
 	tags: RefTarget_Deserialize[],
+	/**  The stash entries, newest first. */
 	stashes: StashInfo[],
 	/**
 	 *  The names of the configured remotes, sorted, whether or not any of their branches
@@ -3863,10 +4694,15 @@ export type Refs_Deserialize = {
 
 /**  Every reference the sidebar shows. Lists are sorted by name; stashes newest first. */
 export type Refs_Serialize = {
+	/**  Where HEAD points. */
 	head: HeadState,
+	/**  The local branches, by name, each with its upstream's counts. */
 	locals: BranchInfo_Serialize[],
+	/**  The remote-tracking branches, by name, without each remote's `HEAD` pointer. */
 	remotes: RefTarget_Serialize[],
+	/**  The tags, by name. */
 	tags: RefTarget_Serialize[],
+	/**  The stash entries, newest first. */
 	stashes: StashInfo[],
 	/**
 	 *  The names of the configured remotes, sorted, whether or not any of their branches
@@ -3927,6 +4763,7 @@ export type RemoteAddress = RemoteAddress_Serialize | RemoteAddress_Deserialize;
 
 /**  Where a configured remote points, for its line's tip and the `Change address…` dialog. */
 export type RemoteAddress_Deserialize = {
+	/**  The remote's name, as in `Refs::remote_names`. */
 	name: string,
 	/**
 	 *  Its first `remote.<name>.url`, with every part that may hold a user name, a
@@ -3952,6 +4789,7 @@ export type RemoteAddress_Deserialize = {
 
 /**  Where a configured remote points, for its line's tip and the `Change address…` dialog. */
 export type RemoteAddress_Serialize = {
+	/**  The remote's name, as in `Refs::remote_names`. */
 	name: string,
 	/**
 	 *  Its first `remote.<name>.url`, with every part that may hold a user name, a
@@ -4077,15 +4915,19 @@ export type RenamedBranch = {
 
 /**  Something in repository `id` changed; the interface refetches the views `scopes` affect. */
 export type RepoChanged = {
+	/**  The tab whose repository changed. */
 	id: RepoId,
+	/**  What may have changed: the working tree, the index, the references. */
 	scopes: ChangeScope[],
 };
 
 /**
  *  Repository `id`'s folder disappeared (deleted, renamed or unmounted). Its commands
- *  now fail; the tab can only be closed.
+ *  now fail; the tab can only be closed. Sent by `events::repo_gone` for the watcher, and by
+ *  `session_restore` for a tab it finds gone.
  */
 export type RepoGone = {
+	/**  The tab whose folder is gone. */
 	id: RepoId,
 };
 
@@ -4130,9 +4972,16 @@ export type RepoPage = RepoPage_Serialize | RepoPage_Deserialize;
  *  `listing` (`None`: no listing), how many there are in all, and how it stands.
  */
 export type RepoPage_Deserialize = {
+	/**  The listing's number, so the picker can tell one listing from the next. */
 	listing?: number | null,
+	/**  The repositories kept so far, from position `from` on. */
 	repos: ListedRepo[],
+	/**  How many repositories the listing has kept so far, in all. */
 	total: number,
+	/**
+	 *  How the listing stands: idle (no listing, or it was stopped), loading, done (maybe
+	 *  cut at `LIMIT`), or failed.
+	 */
 	state: ListState,
 };
 
@@ -4141,9 +4990,16 @@ export type RepoPage_Deserialize = {
  *  `listing` (`None`: no listing), how many there are in all, and how it stands.
  */
 export type RepoPage_Serialize = {
+	/**  The listing's number, so the picker can tell one listing from the next. */
 	listing: number | null,
+	/**  The repositories kept so far, from position `from` on. */
 	repos: ListedRepo[],
+	/**  How many repositories the listing has kept so far, in all. */
 	total: number,
+	/**
+	 *  How the listing stands: idle (no listing, or it was stopped), loading, done (maybe
+	 *  cut at `LIMIT`), or failed.
+	 */
 	state: ListState,
 };
 
@@ -4313,8 +5169,11 @@ export type Standing =
 
 /**  One entry of the stash, `stash@{index}`. */
 export type StashInfo = {
+	/**  Its place, 0 for the newest: `stash@{index}`. */
 	index: number,
+	/**  The stash's reflog message, decoded lossily: repository text. */
 	message: string,
+	/**  The stash commit's full id. */
 	oid: string,
 };
 
@@ -4338,6 +5197,7 @@ export type Status_Deserialize = {
 	unstaged: FileChange_Deserialize[],
 	/**  Paths with unresolved conflicts, each once. They appear in no other list. */
 	conflicted: string[],
+	/**  The operation half done, from its marker files in the git directory. */
 	in_progress?: OpKind | null,
 	/**
 	 *  While a rebase is stopped, the commit it stopped at and how many it replays, as
@@ -4361,6 +5221,7 @@ export type Status_Serialize = {
 	unstaged: FileChange_Serialize[],
 	/**  Paths with unresolved conflicts, each once. They appear in no other list. */
 	conflicted: string[],
+	/**  The operation half done, from its marker files in the git directory. */
 	in_progress: OpKind | null,
 	/**
 	 *  While a rebase is stopped, the commit it stopped at and how many it replays, as
@@ -4375,8 +5236,17 @@ export type StepInfo = StepInfo_Serialize | StepInfo_Deserialize;
 
 /**  One step, as the interface shows it. */
 export type StepInfo_Deserialize = {
+	/**
+	 *  The step's number in this tab's timeline, counted from 1; never used twice (an
+	 *  undo that changed nothing uses up its number without a step).
+	 */
 	number: number,
+	/**  What kind of write it is. */
 	kind: StepKind,
+	/**
+	 *  The step's title, made by `spec::title` from its arguments and from where HEAD was
+	 *  when it started.
+	 */
 	title: string,
 	/**  Milliseconds since the Unix epoch. A plain TypeScript `number`: never near 2^53. */
 	started_ms: number,
@@ -4388,15 +5258,31 @@ export type StepInfo_Deserialize = {
 	main_entry?: number | null,
 	/**  The main command's text, as logged. */
 	main_command?: string | null,
+	/**  The main command's exit code, as logged; `None` when the entry holds none. */
 	main_exit_code?: number | null,
+	/**  Where the step stands for undo. */
 	undo: UndoState,
+	/**
+	 *  What a step that can be undone or finished waits for when it is not the target (a
+	 *  newer step, a push or an open operation above it); `None` for the target and for
+	 *  every step in any other state.
+	 */
 	waiting?: Wait | null,
 };
 
 /**  One step, as the interface shows it. */
 export type StepInfo_Serialize = {
+	/**
+	 *  The step's number in this tab's timeline, counted from 1; never used twice (an
+	 *  undo that changed nothing uses up its number without a step).
+	 */
 	number: number,
+	/**  What kind of write it is. */
 	kind: StepKind,
+	/**
+	 *  The step's title, made by `spec::title` from its arguments and from where HEAD was
+	 *  when it started.
+	 */
 	title: string,
 	/**  Milliseconds since the Unix epoch. A plain TypeScript `number`: never near 2^53. */
 	started_ms: number,
@@ -4408,13 +5294,45 @@ export type StepInfo_Serialize = {
 	main_entry: number | null,
 	/**  The main command's text, as logged. */
 	main_command: string | null,
+	/**  The main command's exit code, as logged; `None` when the entry holds none. */
 	main_exit_code: number | null,
+	/**  Where the step stands for undo. */
 	undo: UndoState,
+	/**
+	 *  What a step that can be undone or finished waits for when it is not the target (a
+	 *  newer step, a push or an open operation above it); `None` for the target and for
+	 *  every step in any other state.
+	 */
 	waiting: Wait | null,
 };
 
 /**  What kind of write a step is. */
-export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | 
+export type StepKind = 
+/**  Paths staged (`stage`); undone by putting the index copy back. */
+"Stage" | 
+/**  Paths unstaged (`unstage`); undone by putting the index copy back. */
+"Unstage" | 
+/**  Lines of one file staged (`stage_lines`); undone by putting the index copy back. */
+"StageLines" | 
+/**  Lines of one file unstaged (`unstage_lines`); undone by putting the index copy back. */
+"UnstageLines" | 
+/**  A new commit (`commit`); undone by moving the branch back, the changes staged. */
+"Commit" | 
+/**  The last commit amended (`commit` with amend); undone by moving the branch back. */
+"Amend" | 
+/**  A branch created, and switched to when asked (`branch_create`). */
+"BranchCreate" | 
+/**  HEAD switched to a branch (`branch_switch`, `remote_branch_switch`). */
+"Switch" | 
+/**  HEAD detached at a commit (`checkout_detached`). */
+"CheckoutDetached" | 
+/**  A local branch renamed (`branch_rename`). */
+"BranchRename" | 
+/**
+ *  A local branch deleted (`branch_delete`, `flow_delete`). Refused when what undo
+ *  needs could not be kept: its confirmation may promise undo.
+ */
+"BranchDelete" | 
 /**  A branch's upstream set (`set_upstream`). */
 "SetUpstream" | 
 /**  A branch's upstream removed (`unset_upstream`). */
@@ -4423,31 +5341,140 @@ export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Co
  *  The first remote's branches made the upstreams of the same-named local branches
  *  that had none (`match_upstreams`).
  */
-"MatchUpstreams" | "Merge" | "Pull" | "PullBranch" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "MergeTool" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | 
+"MatchUpstreams" | 
+/**
+ *  A merge into HEAD's branch (`merge`, `flow_merge`); may stop and leave the merge
+ *  open.
+ */
+"Merge" | 
+/**  A pull of HEAD's branch (`pull`); may stop and leave a merge or rebase open. */
+"Pull" | 
+/**
+ *  A fast-forward of a branch that is not checked out (`pull_branch`); what was
+ *  fetched stays when it is undone.
+ */
+"PullBranch" | 
+/**  A rebase of HEAD's branch, plain or interactive (`rebase`, `rebase_interactive`). */
+"Rebase" | 
+/**  One commit or a run of commits cherry-picked (`cherry_pick`, `cherry_pick_run`). */
+"CherryPick" | 
+/**  A commit reverted (`revert`). */
+"Revert" | 
+/**  A soft reset (`reset`): only the branch moves. */
+"ResetSoft" | 
+/**  A mixed reset (`reset`): the branch and the staging area move. */
+"ResetMixed" | 
+/**
+ *  A hard reset (`reset`): the branch, the staging area and the files move. Its
+ *  confirmation may promise undo, so the write is refused when recording fails (an
+ *  I/O error, or a copy that outgrew the confirmation's promise); a copy over the limit
+ *  without a promise only makes the step not undoable.
+ */
+"ResetHard" | 
+/**
+ *  Changes discarded (`discard`); the content it overwrites or removes is copied first.
+ *  Refused when that copy could not be kept, only when its confirmation promised undo.
+ */
+"Discard" | 
+/**  Changes stashed (`stash_save`). */
+"StashSave" | 
+/**  A stash entry applied (`stash_apply`). */
+"StashApply" | 
+/**  A stash entry applied and dropped (`stash_pop`). */
+"StashPop" | 
+/**
+ *  A stash entry dropped (`stash_drop`); undone by storing it again as the newest.
+ *  Refused when what undo needs could not be kept: its confirmation may promise undo.
+ */
+"StashDrop" | 
+/**  A conflicted file resolved with our side (`conflict_take`). */
+"TakeOurs" | 
+/**  A conflicted file resolved with their side (`conflict_take`). */
+"TakeTheirs" | 
+/**  A conflicted file marked resolved (`conflict_mark_resolved`). */
+"MarkResolved" | 
+/**  A conflicted file resolved in the external merge tool (`conflict_merge_tool`). */
+"MergeTool" | 
+/**  An open operation continued (`op_continue`): joins the operation's open step. */
+"Continue" | 
+/**  A commit of an open operation skipped (`op_skip`): joins the operation's open step. */
+"Skip" | 
+/**  An open operation aborted (`op_abort`): joins and closes the operation's open step. */
+"Abort" | 
+/**
+ *  A fetch (`fetch_all`, `fetch_remote`, `pr_fetch`): never undone. A fetch of remotes,
+ *  or one that failed, is filed as nothing to undo; a pull request's head fetched into
+ *  `pr/N` makes or moves that branch, and once it succeeded is filed as
+ *  `FetchedPullRequest`.
+ */
+"Fetch" | 
+/**
+ *  A push of a branch or a tag (`push`, `push_tag`). Once it succeeded it has left
+ *  this machine and hides the steps below it from Cmd+Z, except a partly undone one,
+ *  whose undo can still be finished. A push that failed is filed as nothing to undo
+ *  and blocks nothing.
+ */
+"Push" | 
 /**  A branch deleted on a remote (`delete_remote_branch`). */
-"DeleteRemoteBranch" | "RemoteAdd" | "RemoteSetActive" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "WorktreeAdd" | "WorktreeRemove" | "FlowSetup" | 
+"DeleteRemoteBranch" | 
+/**  A remote added (`remote_add`); undone by removing it. */
+"RemoteAdd" | 
+/**  The active remote chosen (`remote_set_active`): the `memegit.activeRemote` setting. */
+"RemoteSetActive" | 
+/**  A remote renamed (`remote_rename`). */
+"RemoteRename" | 
+/**  A remote's address changed (`remote_set_address`). */
+"RemoteSetAddress" | 
+/**
+ *  A remote removed (`remote_remove`). Its confirmation may promise undo, so the write
+ *  is refused when what undo needs could not be kept (an I/O failure); a setting that
+ *  may hold a secret is not a failure: the step is filed as not undoable.
+ */
+"RemoteRemove" | 
+/**  A linked worktree added (`worktree_add`). */
+"WorktreeAdd" | 
+/**
+ *  A linked worktree removed (`worktree_remove`); its uncommitted files do not come
+ *  back on undo.
+ */
+"WorktreeRemove" | 
+/**
+ *  Git flow set up (`flow_setup`): changed again in the Git flow settings, never
+ *  undone.
+ */
+"FlowSetup" | 
 /**  An annotated tag (`tag_create`). */
 "Tag" | 
 /**  A pull request merged on GitHub (`pr_merge_record`): nothing local changes. */
-"PullRequestMerge" | "Undo";
+"PullRequestMerge" | 
+/**  An undo, or the finish of a partly undone one (`undo_run`); it cannot be undone. */
+"Undo";
 
 /**  A repository's steps, newest first, and what Cmd+Z means. */
 export type StepList = StepList_Serialize | StepList_Deserialize;
 
 /**  A repository's steps, newest first, and what Cmd+Z means. */
 export type StepList_Deserialize = {
+	/**  Every kept step, newest first. */
 	steps: StepInfo_Deserialize[],
+	/**  What Cmd+Z means now, with the first command its undo would run. */
 	target: UndoTarget_Deserialize,
 };
 
 /**  A repository's steps, newest first, and what Cmd+Z means. */
 export type StepList_Serialize = {
+	/**  Every kept step, newest first. */
 	steps: StepInfo_Serialize[],
+	/**  What Cmd+Z means now, with the first command its undo would run. */
 	target: UndoTarget_Serialize,
 };
 
-/**  Repository `id`'s timeline changed: re-read it with `steps_list`. */
+/**
+ *  Repository `id`'s timeline changed: re-read it with `steps_list`. Sent from `lib.rs`
+ *  when the repository's write queue reports a change of its steps.
+ */
 export type StepsChanged = {
+	/**  The tab whose timeline changed. */
 	id: RepoId,
 };
 
@@ -4529,7 +5556,9 @@ export type UndoDone_Serialize = {
 
 /**  One line of what an undo puts back, with the paths it names. */
 export type UndoLine = {
+	/**  The line, in the app's own words. */
 	text: string,
+	/**  The paths the line names, listed under it; empty for most lines. */
 	paths: string[],
 };
 
@@ -4538,12 +5567,18 @@ export type UndoPlan = UndoPlan_Serialize | UndoPlan_Deserialize;
 
 /**  What undoing the step Cmd+Z means would do, or why it cannot be done. */
 export type UndoPlan_Deserialize = {
+	/**
+	 *  The step the plan is for; `None` when no step can be undone (nothing to undo, or
+	 *  Cmd+Z blocked).
+	 */
 	step?: number | null,
 	/**  `Undo: <title>` or `Finish undo: <title>`. */
 	title?: string | null,
+	/**  What the undo puts back, in words; empty when it is refused. */
 	lines: UndoLine[],
 	/**  The Git commands, filled in, and the in-process actions in words. */
 	commands: string[],
+	/**  Why the undo cannot be done now; `None` when every check passed. */
 	refusal?: string | null,
 	/**
 	 *  The refusal is of a partly undone step whose checks cannot be captured: the person
@@ -4564,12 +5599,18 @@ export type UndoPlan_Deserialize = {
 
 /**  What undoing the step Cmd+Z means would do, or why it cannot be done. */
 export type UndoPlan_Serialize = {
+	/**
+	 *  The step the plan is for; `None` when no step can be undone (nothing to undo, or
+	 *  Cmd+Z blocked).
+	 */
 	step: number | null,
 	/**  `Undo: <title>` or `Finish undo: <title>`. */
 	title: string | null,
+	/**  What the undo puts back, in words; empty when it is refused. */
 	lines: UndoLine[],
 	/**  The Git commands, filled in, and the in-process actions in words. */
 	commands: string[],
+	/**  Why the undo cannot be done now; `None` when every check passed. */
 	refusal: string | null,
 	/**
 	 *  The refusal is of a partly undone step whose checks cannot be captured: the person
@@ -4589,18 +5630,31 @@ export type UndoPlan_Serialize = {
 };
 
 /**  Where a step stands. */
-export type UndoState = "CanBeUndone" | "Undone" | 
+export type UndoState = 
+/**
+ *  It can be undone: Cmd+Z undoes it once it is the target, with no newer step Cmd+Z
+ *  can act on (one that can be undone or finished) and no block above it.
+ */
+"CanBeUndone" | 
+/**  Undone by a later `Undo` step; never offered again. */
+"Undone" | 
 /**  An undo stopped half-way; it can be finished. */
 "PartlyUndone" | 
 /**  The open step of an operation that stopped and is not finished. */
-({ InProgress: OpKind }) & { Cannot?: never } | ({ Cannot: CannotUndo }) & { InProgress?: never };
+({ InProgress: OpKind }) & { Cannot?: never } | 
+/**  It cannot be undone, for the reason given; this state never changes back. */
+({ Cannot: CannotUndo }) & { InProgress?: never };
 
 /**  What Cmd+Z means now. */
 export type UndoTarget = UndoTarget_Serialize | UndoTarget_Deserialize;
 
 /**  What Cmd+Z means now. */
-export type UndoTarget_Deserialize = ({ Step: {
+export type UndoTarget_Deserialize = 
+/**  The step Cmd+Z undoes, or whose undo it finishes. */
+({ Step: {
+	/**  The step's number. */
 	number: number,
+	/**  The step's title. */
 	title: string,
 	/**  The step is partly undone: Cmd+Z finishes its undo. */
 	finish: boolean,
@@ -4609,17 +5663,27 @@ export type UndoTarget_Deserialize = ({ Step: {
 	 *  `None` when the undo would be refused.
 	 */
 	first_command?: string | null,
-} }) & { Blocked?: never; Nothing?: never } | ({ Blocked: {
+} }) & { Blocked?: never; Nothing?: never } | 
+/**  A step that blocks Cmd+Z, with nothing below it that may be finished. */
+({ Blocked: {
+	/**  The blocking step's number. */
 	number: number,
+	/**  What it is. */
 	block: Block,
-} }) & { Nothing?: never; Step?: never } | ({ Nothing: {
+} }) & { Nothing?: never; Step?: never } | 
+/**  No kept step can be undone. */
+({ Nothing: {
 	/**  Older steps were dropped by the limit. */
 	older: boolean,
 } }) & { Blocked?: never; Step?: never };
 
 /**  What Cmd+Z means now. */
-export type UndoTarget_Serialize = ({ Step: {
+export type UndoTarget_Serialize = 
+/**  The step Cmd+Z undoes, or whose undo it finishes. */
+({ Step: {
+	/**  The step's number. */
 	number: number,
+	/**  The step's title. */
 	title: string,
 	/**  The step is partly undone: Cmd+Z finishes its undo. */
 	finish: boolean,
@@ -4628,10 +5692,16 @@ export type UndoTarget_Serialize = ({ Step: {
 	 *  `None` when the undo would be refused.
 	 */
 	first_command: string | null,
-} }) & { Blocked?: never; Nothing?: never } | ({ Blocked: {
+} }) & { Blocked?: never; Nothing?: never } | 
+/**  A step that blocks Cmd+Z, with nothing below it that may be finished. */
+({ Blocked: {
+	/**  The blocking step's number. */
 	number: number,
+	/**  What it is. */
 	block: Block,
-} }) & { Nothing?: never; Step?: never } | ({ Nothing: {
+} }) & { Nothing?: never; Step?: never } | 
+/**  No kept step can be undone. */
+({ Nothing: {
 	/**  Older steps were dropped by the limit. */
 	older: boolean,
 } }) & { Blocked?: never; Step?: never };
@@ -4646,7 +5716,10 @@ export type Upstream =
 	remote: string,
 	branch: string,
 } }) & { Local?: never } | 
-/**  A branch of this repository (`branch.<b>.remote` is `.`). */
+/**
+ *  A branch of this repository (`branch.<b>.remote` is `.`); `branch` is its short
+ *  name.
+ */
 ({ Local: {
 	branch: string,
 } }) & { Remote?: never };

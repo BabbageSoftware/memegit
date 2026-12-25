@@ -30,7 +30,17 @@
  * action (never while a text field or a menu has the focus), Alt+Up / Alt+Down move it,
  * Enter does nothing. Escape cancels, asking first when a message was typed.
  *
- * Every text from the repository (subjects, ids, branch names) goes through `oneLine`.
+ * Subjects, short ids and the branch names in the title go through `oneLine`. Shown as
+ * they are: the warning line's remote-tracking branch name (`warningText`), the core's
+ * message when it refuses the read or the rebase, and the message fields, which hold the
+ * messages as stored so they can be edited.
+ *
+ * What `Rebase` sends (`rebase_interactive`, through the write gate): where the list
+ * started, the branch, its tip and base as read, and each line's id, action and edited
+ * message (`toPlan`). The core looks again and refuses, running nothing, among other
+ * cases when the range changed since the read, another operation is in progress, tracked
+ * files have changes, nothing would be left, a join has no kept line below it, or a new
+ * message is empty.
  */
 import { memo, useCallback, useEffect, useId, useMemo, useReducer, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { commands, type CoreError, type RebaseAction, type RebaseFrom, type RebaseList_Serialize as RebaseList, type Status } from "../../ipc/bindings";
@@ -44,23 +54,30 @@ import { oneLine } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
 import { ACTIONS, actionBlock, blocker, initialLines, lineInfo, messageOf, move, moveTo, NOT_ALL_ON_BRANCH, presetFits, presetLines, reducePlan, resultText, setAction, setMessage, toPlan, typed, utf8Note, warningText, type Line, type RebasePreset } from "./plan";
 
+/** Why `Rebase` is disabled while tracked files have changes or files are conflicted; the core refuses changes in tracked files in the same words. */
 export const UNCOMMITTED = "Commit or stash your changes first.";
 /** Escape's question with a typed message, when an error left the rebase Git began in progress. */
 const LEFT_IN_PROGRESS = "The rebase Git began stays in progress: continue or abort it in the conflict banner. The messages you typed here are lost.";
 /** Shown when the rebase was cancelled while it ran. */
 export const CANCELLED = "The rebase was cancelled. If Git had begun it, the conflict banner shows it in progress: continue or abort it there.";
+/** The note under a line whose message is not stored as UTF-8 and that Git replays (`utf8Note`). */
 export const SAVED_AS_UTF8 = "Git saves this message as UTF-8 when it rewrites the commit.";
 
+/** The dialog's props. */
 type Props = {
+  /** The repository. */
   bench: Workbench;
+  /** Where the list starts: sent to `rebase_list` and back in the plan. */
   from: RebaseFrom;
   /** For `Rebase interactively onto NAME…`: NAME, as shown. */
   ontoName: string | null;
   /** Actions set on the listed lines when the list is read (the run menu's squash or drop). */
   preset?: RebasePreset;
+  /** Closes the dialog: after a rebase that ran, or a cancel. */
   onClose: () => void;
 };
 
+/** The letter keys that set the focused line's action. */
 const KEYS: Record<string, RebaseAction> = { p: "Pick", r: "Reword", s: "Squash", f: "Fixup", d: "Drop" };
 
 /** Whether `status` has changes Git would refuse to rebase over: staged, unstaged in tracked files, conflicted. */
@@ -69,6 +86,7 @@ function uncommitted(status: Status | null): boolean {
   return status.staged.length > 0 || status.conflicted.length > 0 || status.unstaged.some((f) => f.kind !== "Untracked");
 }
 
+/** The interactive rebase dialog for `bench`'s current branch; see the file's comment. */
 export function RebaseDialog({ bench, from, ontoName, preset, onClose }: Props) {
   const repoId = bench.repoId;
   const [list, setList] = useState<RebaseList | null>(null);
@@ -352,13 +370,20 @@ function blockedActions(lines: Line[], i: number): Partial<Record<RebaseAction, 
   // The same object for every line with none, so a line redraws only when it changes.
   return Object.keys(blocked).length > 0 ? blocked : NONE_BLOCKED;
 }
+/** The one empty set of refused actions, shared by every line with none. */
 const NONE_BLOCKED: Partial<Record<RebaseAction, string>> = Object.freeze({});
 
+/** One line's props. */
 type RowProps = {
+  /** The line shown. */
   line: Line;
+  /** Its place in the list, newest first. */
   index: number;
+  /** It is the last (oldest) line: it cannot be joined into anything. */
   oldest: boolean;
+  /** It is the one line in the tab order. */
   focused: boolean;
+  /** A dragged line would land here: a mark above it. */
   dropTarget: boolean;
   /** The message its field shows, or null for no field. */
   message: string | null;
@@ -370,12 +395,17 @@ type RowProps = {
   note: boolean;
   /** While the core works: nothing changes. */
   locked: boolean;
+  /** It received the focus. */
   onFocus: (i: number) => void;
+  /** An action was chosen in its menu. */
   onAction: (i: number, a: RebaseAction) => void;
+  /** Its message field was edited. */
   onMessage: (i: number, text: string) => void;
+  /** A press on its drag handle: a drag starts. */
   onHandle: (i: number, e: PointerEvent<HTMLElement>) => void;
 };
 
+/** One line: its handle, its action menu, its short id and subject (through `oneLine`), its note and its message field. Redrawn only when its props change. */
 const Row = memo(function Row({ line, index, oldest, focused, dropTarget, message, joined, blocked, note, locked, onFocus, onAction, onMessage, onHandle }: RowProps) {
   const id = oneLine(line.shortId);
   const dropped = line.action === "Drop";

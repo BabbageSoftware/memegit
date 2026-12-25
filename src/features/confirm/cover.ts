@@ -13,6 +13,7 @@ import type { CoverRequest } from "../steps/store";
 import { coverText } from "../steps/words";
 import type { UndoNote } from "./confirm";
 
+/** Asks the core whether the write `request` describes will be undoable; never rejects. The reason is the app's words for the core's reason (`coverText`). */
 export function askCover(repoId: RepoId, request: CoverRequest): Promise<UndoNote> {
   return commands.undoCover(repoId, request).then(
     (cover): UndoNote =>

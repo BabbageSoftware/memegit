@@ -29,14 +29,21 @@ import { notifyError } from "../oplog/Notice";
 
 /** The step types as the core sends them, under their plain names. */
 export type StepList = StepList_Serialize;
+/** One step of a timeline; its title is repository text (shown through `oneLine`). */
 export type StepInfo = StepInfo_Serialize;
+/** What Cmd+Z means now: a step to undo or finish undoing, nothing, or why it is blocked. */
 export type UndoTarget = UndoTarget_Serialize;
+/** What an undo would do, as `undo_plan` answers. */
 export type UndoPlan = UndoPlan_Serialize;
+/** What an undo did, as `undo_run` answers. */
 export type UndoDone = UndoDone_Serialize;
+/** Whether a write about to run will be undoable, as `undo_cover` answers. */
 export type Cover = Cover_Serialize;
 export type { Block, CannotUndo, CoverRequest, StepKind, UndoLine, UndoState, Wait } from "../../ipc/bindings";
 
+/** What is held for one repository. */
 type Entry = {
+  /** The newest answer; null before the first. */
   list: StepList | null;
   /** The number of the newest read asked for. */
   asked: number;
@@ -49,14 +56,18 @@ type Entry = {
 /** How long after a failed read it is tried again (once). */
 export const STEPS_RETRY_MS = 1000;
 
+/** Each repository someone asked about, until its tab closes (`forgetSteps`). */
 const entries = new Map<RepoId, Entry>();
+/** The renders following any repository's steps. */
 const listeners = new Set<() => void>();
+/** `StepsChanged` is listened for, or the listening is being set up; reset when that fails, so a later ask tries again. */
 let listening = false;
 /** Whether `StepsChanged` is listened for (or could not be): reads no longer wait. */
 let placed = false;
 /** Repositories asked about before that: read once it is. */
 const waiting = new Set<RepoId>();
 
+/** Tells every listener that some held steps changed. */
 function tell() {
   for (const l of [...listeners]) l();
 }
@@ -148,6 +159,7 @@ export function subscribeSteps(cb: () => void): () => void {
   return () => void listeners.delete(cb);
 }
 
+/** The callbacks `onUndoRequest` holds. */
 const undoRequests = new Set<(repoId: RepoId) => void>();
 
 /** Asks the undo dialog to open for `repoId` (Cmd+Z, the panel's Undo button, the palette). */

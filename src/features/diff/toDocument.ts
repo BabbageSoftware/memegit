@@ -6,6 +6,7 @@ import type { FileDiff, LineKind } from "../../ipc/bindings";
 
 /** What the editor shows around document line `i` (0-based): `lineMeta[i]`. */
 export type LineMeta = {
+  /** Added, removed or context. */
   kind: LineKind;
   /** 1-based number in the old side; null for an added line. */
   oldNo: number | null;
@@ -17,9 +18,11 @@ export type LineMeta = {
   noNewline: boolean;
   /** Where the line is in the diff: its hunk's index, and its index in that hunk's lines. */
   hunk: number;
+  /** Its index in that hunk's lines (with `hunk`). */
   line: number;
 };
 
+/** A diff as one editor document: its text (lines joined by `\n`) and each line's `LineMeta`, index for index. */
 export type DiffDocument = { text: string; lineMeta: LineMeta[] };
 
 /** An empty document for a binary, too large, or unchanged body. */

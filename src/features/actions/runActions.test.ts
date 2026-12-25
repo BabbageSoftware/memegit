@@ -1,3 +1,7 @@
+/**
+ * The run menu's entries (`runMenuEntries`): their order, labels, tips and preview keys, each
+ * disabled reason in its order, and what cherry-pick, squash, drop, the rebase and copy run.
+ */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Refs_Serialize } from "../../ipc/bindings";
 

@@ -19,8 +19,10 @@ import { pullModeChoices, readPullMode } from "./pullMode";
 let on: boolean | null = null;
 /** Increases with each choice, so a read answered late never undoes one. */
 let chosen = 0;
+/** The renders following the setting (`useFastForward`). */
 const listeners = new Set<() => void>();
 
+/** Holds `next`, telling the followers only when it changed. */
 function set(next: boolean | null) {
   if (on === next) return;
   on = next;

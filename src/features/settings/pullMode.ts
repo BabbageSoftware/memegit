@@ -5,8 +5,9 @@
  * The core reads its own setting for a pull it is not told the mode of; the interface holds
  * it only to name it in the Pull button's tip and preview and to mark it in the menu. It is
  * changed only once the core has saved a choice (`Default pull` in Settings), and a launch
- * read answered after a choice never undoes it. It is read at launch in the one settings
- * read that `startFastForward` makes, and again when Settings opens.
+ * read answered after a choice never undoes it. It is taken at launch from the settings read
+ * `startFastForward` is handed (the one `main.tsx` shares with the theme), and again from the
+ * read the `General` section makes when Settings opens.
  */
 import { useSyncExternalStore } from "react";
 import { commands, type PullMode } from "../../ipc/bindings";
@@ -22,11 +23,14 @@ export const PULL_MODES: readonly { mode: PullMode; label: string; words: string
 /** `fast-forward if possible`, `fast-forward only` or `rebase`. */
 export const pullWords = (mode: PullMode): string => PULL_MODES.find((m) => m.mode === mode)!.words;
 
+/** The saved pull as last read or saved; fast-forward if possible until then. */
 let held: PullMode = "FfIfPossible";
 /** Increases with each choice, so a read answered late never undoes one. */
 let chosen = 0;
+/** The renders following the saved pull (`usePullMode`). */
 const listeners = new Set<() => void>();
 
+/** Holds `next`, telling the followers only when it changed. */
 function set(next: PullMode) {
   if (held === next) return;
   held = next;

@@ -404,6 +404,37 @@ fn kept_branch_config(name: &str, settings: Vec<Setting>) -> (Vec<Setting>, bool
     (kept, true)
 }
 
+/// The write-back of branch `name`'s saved settings (`settings`, in file order): one
+/// `git config --local --add -- <key> <value>` per entry, shown and logged with `<value>`
+/// in place of the value ([`put_back`](super::remotes::put_back)), so the plan, the log and
+/// any error name the key only; the value itself goes back byte for byte. A setting written
+/// without a value goes back as `true`. `None`, and nothing is written back, when a key is
+/// not `branch.<name>.<var>` of exactly this branch with a variable name Git reads (a
+/// letter, then letters, digits and `-`: no dot, so Git reads the subsection as `name`), or
+/// when `name` is empty or holds a character Git cannot keep in a key (a newline, a NUL).
+pub(super) fn branch_settings_back(name: &str, settings: &[Setting]) -> Option<Vec<ActionRun>> {
+    if name.is_empty() || name.contains(['\n', '\0']) {
+        return None;
+    }
+    let prefix = format!("branch.{name}.");
+    settings
+        .iter()
+        .map(|(key, value)| {
+            let mut var = key.strip_prefix(&prefix)?.chars();
+            let read = var.next().is_some_and(|c| c.is_ascii_alphabetic())
+                && var.all(|c| c.is_ascii_alphanumeric() || c == '-');
+            if !read {
+                return None;
+            }
+            let value = value.as_deref().unwrap_or("true");
+            Some(super::remotes::put_back(
+                &["config", "--local", "--add", "--", key],
+                value,
+            ))
+        })
+        .collect()
+}
+
 /// The `branch.<name>.remote` and `branch.<name>.merge` entries of the repository's own
 /// config file, in file order, keyed `branch.<name>.remote` and `branch.<name>.merge`; or
 /// why they may not be kept: a value that is not text, or that may hold a password or a
@@ -1687,11 +1718,11 @@ fn undo_delete(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     if !ctx.before.refs.branch_config.is_empty() {
         checks.push(no_branch_settings(name.clone()));
     }
+    let Some(settings) = branch_settings_back(name, &ctx.before.refs.branch_config) else {
+        return not_supported();
+    };
     let mut actions = vec![action(run, all(checks))];
-    for (key, value) in &ctx.before.refs.branch_config {
-        // A setting written without a value means `true`.
-        let value = value.as_deref().unwrap_or("true");
-        let run = git(&["config", "--add", key, value]);
+    for run in settings {
         actions.push(action(run, nothing_to_check()));
     }
     Ok(Planned {
@@ -1996,15 +2027,8 @@ mod tests {
 
     /// `git args` in `dir` with no user or system config; returns trimmed stdout.
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
+        let out = crate::test_env::git(dir)
             .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            // No file of the developer's: `~/.config/git/ignore` and `attributes` too.
-            .env("HOME", dir)
-            .env("XDG_CONFIG_HOME", dir.join(".no-config"))
-            .env("GIT_ALLOW_PROTOCOL", "file")
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "Test")
@@ -2035,10 +2059,7 @@ mod tests {
         git(&theirs, &["commit", "-q", "-m", "theirs"]);
         git(&theirs, &["push", "-q", "origin", "main"]);
 
-        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
-        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
+        let env = crate::test_env::git_env(&ours);
         let runner = GitRunner::new(
             platform::locate_git().unwrap(),
             EnvSource::fixed(env),
@@ -2046,7 +2067,7 @@ mod tests {
             None,
             None,
         );
-        let writer = RepoWriter::new(Repo::open(&ours).unwrap(), Arc::new(runner), 1);
+        let writer = RepoWriter::new(Repo::open_isolated(&ours).unwrap(), Arc::new(runner), 1);
         let pulled = writer
             .pull(None, PullMode::FfIfPossible, |_| {}, &CancelToken::new())
             .await
@@ -2168,5 +2189,87 @@ mod tests {
         assert!(panel.unstaged.is_empty(), "the panel reads {panel:?}");
         let check = super::current_status(&repo, &git).ok().unwrap();
         assert_eq!(check, panel);
+    }
+
+    /// sec-undo: a branch's saved settings are written back only under keys
+    /// `branch.<name>.<var>` of exactly that branch, with a variable name Git reads; each
+    /// runs as `git config --local --add -- <key> <value>` and is shown with `<value>`.
+    #[test]
+    fn branch_settings_back_keeps_to_the_branchs_own_section_and_hides_values() {
+        use crate::steps::engine::ActionRun;
+        let set = |entries: &[(&str, Option<&str>)]| -> Vec<super::Setting> {
+            entries
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.map(str::to_string)))
+                .collect()
+        };
+        let runs = super::branch_settings_back(
+            "we\"ird.x",
+            &set(&[
+                ("branch.we\"ird.x.description", Some("-l")),
+                ("branch.we\"ird.x.rebase", None),
+                ("branch.we\"ird.x.push-Remote2", Some("")),
+            ]),
+        )
+        .expect("every key is the branch's own");
+        let shown: Vec<(Vec<String>, Option<String>)> = runs
+            .into_iter()
+            .map(|run| match run {
+                ActionRun::Git {
+                    args, logged_as, ..
+                } => (args, logged_as),
+                ActionRun::InProcess { .. } => panic!("a Git action"),
+            })
+            .collect();
+        let expect = |key: &str, value: &str| {
+            (
+                ["config", "--local", "--add", "--", key, value]
+                    .map(String::from)
+                    .to_vec(),
+                // The key shown as the log shows any word (quoted when it holds a quote).
+                Some(format!(
+                    "{} <value>",
+                    crate::write::runner::display_command(
+                        &["config", "--local", "--add", "--", key].map(String::from)
+                    )
+                )),
+            )
+        };
+        assert_eq!(
+            shown,
+            [
+                expect("branch.we\"ird.x.description", "-l"),
+                // A setting written without a value means `true`.
+                expect("branch.we\"ird.x.rebase", "true"),
+                expect("branch.we\"ird.x.push-Remote2", ""),
+            ]
+        );
+
+        // Any key not of that branch's own section, or naming no variable Git reads, and
+        // a name Git cannot hold in a key: nothing is written back.
+        for (name, key) in [
+            ("feat", "branch.other.description"),
+            ("feat", "branch.feat.x.description"),
+            ("feat", "branch.feat.description\n[core]"),
+            ("feat", "branch.feat."),
+            ("feat", "branch.feat.1st"),
+            ("feat", "branch.feat.a b"),
+            ("feat", "branch.feat.a=b"),
+            ("feat", "Branch.feat.description"),
+            ("feat", "remote.feat.url"),
+            ("feat", "branch.featx.description"),
+            ("we\"ird", "branch.we\"ird.x.description"),
+            ("fe\nat", "branch.fe\nat.description"),
+            ("", "branch..description"),
+        ] {
+            assert!(
+                super::branch_settings_back(name, &set(&[(key, Some("v"))])).is_none(),
+                "{name:?} {key:?}"
+            );
+        }
+        assert_eq!(
+            super::branch_settings_back("feat", &[]).map(|r| r.len()),
+            Some(0)
+        );
     }
 }

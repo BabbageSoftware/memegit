@@ -12,6 +12,7 @@
 import type { BranchInfo_Serialize as BranchInfo, Refs_Serialize } from "../../ipc/bindings";
 import { unbornBranch } from "../status/head";
 
+/** An upstream: a branch on a configured remote, a branch of this repository (`.`), or none (null). */
 export type UpstreamOf = { kind: "Remote"; remote: string; branch: string } | { kind: "Local"; branch: string } | null;
 
 /** The upstream from a configured remote and branch, as the core validates them. */

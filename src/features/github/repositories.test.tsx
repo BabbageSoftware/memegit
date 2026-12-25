@@ -1,5 +1,5 @@
 /**
- * Repositories on GitHub (design Part 3), the interface: `New repository` with `Local only`
+ * Repositories on GitHub, the interface: `New repository` with `Local only`
  * and `On GitHub`, `Publish to GitHub…`, `Fork on GitHub…`, `Open on GitHub` on each menu
  * the design names, and the entries' cost (none: building a menu or the palette calls
  * nothing in the core).

@@ -1,3 +1,4 @@
+/** Which remote names a write's label may show (`shownName`). */
 import { expect, test } from "vitest";
 import { shownName } from "./shownName";
 

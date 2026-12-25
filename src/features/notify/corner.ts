@@ -6,7 +6,9 @@
  */
 import { useSyncExternalStore } from "react";
 
+/** The place's element while the corner's column is mounted, else null. */
 let slot: HTMLElement | null = null;
+/** The renders following the place (`useCornerSlot`). */
 const listeners = new Set<() => void>();
 
 /** Called with the place's element when it mounts, and with null when it goes. */
@@ -16,6 +18,7 @@ export function setCornerSlot(el: HTMLElement | null): void {
   for (const l of [...listeners]) l();
 }
 
+/** Adds a listener for `useSyncExternalStore`; returns the function that removes it. */
 function subscribe(cb: () => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);

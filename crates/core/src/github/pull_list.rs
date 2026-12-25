@@ -1,6 +1,6 @@
 //! The open pull requests of a repository on GitHub, with their review and check state,
 //! the merge methods the repository allows and the repository it was forked from: one
-//! GraphQL request (design, Part 4 and "How the pull request list is read").
+//! GraphQL request.
 //!
 //! The query is a constant; the owner and repository travel only as GraphQL variables in
 //! the JSON body, and come only from a remote's address through the existing check. The
@@ -95,13 +95,17 @@ impl MergeMethod {
 /// One open pull request, as kept.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub struct PullItem {
+    /// The pull request's number, 1 to 999,999,999. The interface sends it back to open
+    /// the page, and the core builds that page's address (`pulls::page_address`).
     pub number: u32,
     /// Trimmed, at most [`MAX_TITLE_CHARS`] characters; may hold control and direction
     /// characters, which the interface marks. Never logged.
     pub title: String,
     /// The author's login; `None` when GitHub names none (a deleted account).
     pub author: Option<String>,
+    /// Whether GitHub marks it a draft; anything but `true` reads as not one.
     pub draft: bool,
+    /// How it stands, from its review decision and its checks.
     pub state: PullState,
     /// Why it is blocked; `None` whenever `state` is not [`PullState::Blocked`].
     pub blocked_by: Option<BlockedBy>,
@@ -119,7 +123,9 @@ pub struct PullItem {
 /// The repository a fork was made from.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub struct PullParent {
+    /// The parent's owner, accepted by `is_login`.
     pub owner: String,
+    /// The parent's name, accepted by `is_repo_name`.
     pub name: String,
     /// Its default branch, when its name has a branch name's shape.
     pub base: Option<String>,
@@ -134,6 +140,8 @@ pub struct PullAnswer {
     pub more: bool,
     /// The methods the repository allows, in this order: merge, squash, rebase.
     pub methods: Vec<MergeMethod>,
+    /// The repository this one was forked from, when GitHub says it is a fork and the
+    /// parent's names have their shapes.
     pub parent: Option<PullParent>,
 }
 
@@ -288,17 +296,26 @@ fn rollup(node: &Value) -> Option<Option<&Value>> {
 
 /// The state from the review decision and the checks' rollup state, and why when blocked.
 fn state(review: Option<&Value>, checks: Option<Option<&Value>>) -> (PullState, Option<BlockedBy>) {
+    /// What the checks say, reduced to the three the state needs.
     #[derive(PartialEq)]
     enum Checks {
+        /// The rollup is `SUCCESS`, or there are no checks.
         Passed,
+        /// The rollup is `FAILURE` or `ERROR`.
         Failed,
+        /// Any other rollup, or an answer without the shape asked for.
         Running,
     }
+    /// What the review decision says.
     #[derive(PartialEq)]
     enum Review {
+        /// No decision (`null` or absent): no review was asked for.
         NoneAsked,
+        /// `APPROVED`.
         Approved,
+        /// `CHANGES_REQUESTED`.
         ChangesRequested,
+        /// Any other value, `REVIEW_REQUIRED` among them.
         Pending,
     }
     let checks = match checks {

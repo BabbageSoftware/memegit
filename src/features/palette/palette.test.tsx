@@ -1,3 +1,8 @@
+/**
+ * Tests of the command palette, mounted in the app with a mocked core: the shortcut, the
+ * sections and their limits, step two (pickers and reference menus), the Commits search,
+ * the write gate, focus, screen-reader semantics, and repository text shown with its marks.
+ */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { StrictMode, useEffect } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";

@@ -14,6 +14,7 @@ import { notifyError } from "../oplog/Notice";
 
 // ---- the pending prompts, outside React so the confirmation dialog can see them ----
 
+/** The prompts the layer holds. Never an answer: only the core's requests. */
 type Layer = {
   /** Waiting for an answer, oldest first; the first is shown unless `notice` is. */
   pending: PromptRequest[];
@@ -21,20 +22,24 @@ type Layer = {
   notice: PromptRequest | null;
 };
 
+/** The pending prompts and the notice now, replaced whole on each change. */
 let layer: Layer = { pending: [], notice: null };
 /** Ids answered or withdrawn: never shown again, whatever arrives late. */
 const finished = new Set<number>();
 /** Prompts whose answer is on its way to the core, each with its request; see `answer`. */
 const sending = new Map<number, PromptRequest>();
+/** The renders following the layer (`subscribePrompts`). */
 const listeners = new Set<() => void>();
 /** Empties the input of the prompt shown, by id; registered by its dialog. */
 export const clearers = new Map<number, () => void>();
 
+/** Holds `next` and tells the listeners. */
 function publish(next: Layer) {
   layer = next;
   for (const l of [...listeners]) l();
 }
 
+/** Queues `request` by prompt id, unless it was answered or withdrawn or is queued already. */
 function add(request: PromptRequest) {
   if (finished.has(request.prompt_id) || layer.pending.some((p) => p.prompt_id === request.prompt_id)) return;
   publish({ ...layer, pending: [...layer.pending, request].sort((a, b) => a.prompt_id - b.prompt_id) });
@@ -61,10 +66,12 @@ function withdraw(promptId: number) {
   if (pending.length !== layer.pending.length || shown) publish({ pending, notice: shown ?? layer.notice });
 }
 
+/** The person closed the withdrawn prompt's notice: the next prompt, if any, is shown. */
 export function closeNotice() {
   if (layer.notice) publish({ ...layer, notice: null });
 }
 
+/** Follows the pending prompts; returns the unsubscriber. */
 export function subscribePrompts(cb: () => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);

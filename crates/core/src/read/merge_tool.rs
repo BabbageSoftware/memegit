@@ -30,12 +30,20 @@ fn valid_tool_name(name: &str) -> bool {
 /// say so (unset, or unreadable, counts as false), and `mergetool.<tool>.cmd` and
 /// `.path`, when set and not empty (Git ignores an empty one).
 pub(crate) struct ToolSettings {
+    /// `mergetool.keepBackup` is true; when false, the run passes `keepBackup=false` to Git.
     pub keep_backup: bool,
+    /// `mergetool.writeToTemp` is true: Git's copies of the file are out of the working
+    /// tree.
     pub write_to_temp: bool,
+    /// `mergetool.<tool>.cmd`, decoded lossily: the person's own command, never run by the
+    /// core (Git runs it); only its first word is looked for, to tell whether it can start.
     pub cmd: Option<String>,
+    /// `mergetool.<tool>.path`, decoded lossily: only looked for, never run by the core.
     pub path: Option<String>,
 }
 
+/// `ToolSettings` for `tool`, read in-process and fresh each call, every scope Git reads;
+/// all false and `None` when the repository cannot be read.
 pub(crate) fn tool_settings(repo: &Repo, tool: &str) -> ToolSettings {
     let Ok(gix) = repo.gix_for_read() else {
         return ToolSettings {

@@ -1,5 +1,5 @@
 /**
- * B166: the sign-in's `Connect…` offers. Connected through one notice, every notice's
+ * The sign-in's `Connect…` offers. Connected through one notice, every notice's
  * `Connect…` ends (no second sign-in from another one). A clone that fails as
  * `SignInFailed` keeps its "Edit and try again…" beside `Connect…`, so the address is not
  * typed again.

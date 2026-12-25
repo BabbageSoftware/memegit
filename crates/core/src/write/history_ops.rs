@@ -57,6 +57,7 @@ impl FastForward {
 /// How an operation that can stop part way ended.
 #[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OpOutcome {
+    /// Git's command succeeded (also when there was nothing to do).
     Done,
     /// Git stopped with at least one conflicted path; the status shows what is left.
     Conflicts,
@@ -251,7 +252,7 @@ pub(crate) async fn merge_in_turn(
 /// folder holding files: Git would delete them to write the file back.
 async fn refuse_folder_where_a_tracked_file_was(turn: &WriteTurn<'_>) -> Result<()> {
     let repo = turn.repo().clone();
-    // The step's record read the changes moments ago in this turn: that read, once (B257).
+    // The step's record read the changes moments ago in this turn: that read, once.
     let tracked = crate::steps::scope::current().and_then(|scope| scope.take_tracked());
     let found = crate::steps::engine::blocking(move || {
         crate::steps::files::folder_where_a_tracked_file_was_given(&repo, tracked)
@@ -353,6 +354,7 @@ pub(crate) async fn read_status(turn: &WriteTurn<'_>) -> Result<Status> {
         })?
 }
 
+/// The operation's name as the app's sentences say it (`A merge is in progress.`).
 pub(crate) fn op_name(kind: OpKind) -> &'static str {
     match kind {
         OpKind::Merge => "merge",
@@ -445,7 +447,7 @@ static CHECK_OPENS: std::sync::Mutex<Vec<(std::path::PathBuf, usize)>> =
     std::sync::Mutex::new(Vec::new());
 
 /// Tests: how many repository handles the checks before a pick, revert or unstage opened
-/// in this process for the repository whose git directory is `git_dir` (B268).
+/// in this process for the repository whose git directory is `git_dir`.
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn check_opens(git_dir: &std::path::Path) -> usize {

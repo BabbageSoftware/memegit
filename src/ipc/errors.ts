@@ -1,3 +1,8 @@
+/**
+ * Turns whatever a core command rejected with into a `CoreError`, the one error shape the
+ * interface reports. A `CoreError`'s `message` and `detail` come from the core and may hold
+ * Git's own text; this file passes them on unchanged and shows nothing itself.
+ */
 import type { CoreError } from "./bindings";
 
 /**

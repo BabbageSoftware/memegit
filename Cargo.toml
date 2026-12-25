@@ -26,3 +26,25 @@ notify = { version = "9.0.1", default-features = false, features = ["macos_fseve
 [patch.crates-io]
 weave-core = { path = "vendor/weave-core" }
 sem-core = { path = "vendor/sem-core" }
+
+# The app's release build (APP-3): one codegen unit and fat LTO, for a smaller and faster
+# binary (clean build of `-p memegit` measured at 143 s against 56 s with cargo's
+# defaults). `cargo bench` builds with it too (the bench profile inherits it).
+[profile.release]
+lto = "fat"
+codegen-units = 1
+# `panic` must stay "unwind" (cargo's default, written here so nobody changes it): the app
+# catches a library's panic on purpose with `catch_unwind` (the references read, the pull
+# requests, the graph store, the steps engine, the platform layer, the automatic conflict
+# resolution), which "abort" would
+# turn into a crash. No `strip`: a panic's backtrace keeps its symbol names.
+panic = "unwind"
+
+# Dev and test builds (APP-11): line tables only for the workspace's own crates, so a
+# panic's backtrace still names file and line, and no debug info for dependencies. Less
+# to write and link on every build; a debugger shows no variables.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

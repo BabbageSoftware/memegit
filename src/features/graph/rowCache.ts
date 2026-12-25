@@ -39,8 +39,10 @@ export const RETRY_MS = 1000;
  */
 export const REQUEST_TIMEOUT_MS = 5000;
 
+/** Asks the core for rows `start..end` of tab `id`'s graph (`graph_rows`); the answer says its generation. */
 export type FetchRows = (id: RepoId, start: number, end: number) => Promise<GraphPage>;
 
+/** What the owner hears from the cache; every callback is optional. */
 export type RowCacheOptions = {
   /** Called after a page arrives, or when a failed page may be retried, so the owner can redraw. */
   onRows?: () => void;
@@ -55,6 +57,7 @@ export type RowCacheOptions = {
 
 /** The rows to draw for a range: all from one generation, whatever the cache does after. */
 export type RowView = {
+  /** The row at an index, from the pages this view was made from; undefined where none arrived. */
   row: (index: number) => GraphRow | undefined;
   /** The rows are the previous generation's, kept until the current one's arrive. */
   stale: boolean;
@@ -62,6 +65,12 @@ export type RowView = {
   covered: boolean;
 };
 
+/**
+ * One tab's pages of rows. A request goes out only for a planned page that is missing or
+ * short, while one of `MAX_IN_FLIGHT` slots is free (requests that gave up their slot, timed
+ * out or belong to an older epoch may still be out beside them), from `ensure`, a move of
+ * generation, `invalidate`, or as answers and timers free a slot; `get` and `view` ask the core nothing, so a frame may call them freely.
+ */
 export type RowCache = {
   /** The row at `index` in the current generation, if its page has arrived. */
   get(index: number): GraphRow | undefined;
@@ -96,8 +105,10 @@ export type RowCache = {
   dispose(): void;
 };
 
+/** A page's rows (fewer than `PAGE_SIZE` when it arrived short or is the last), and when it was last planned or arrived (for eviction). */
 type Page = { rows: GraphRow[]; used: number };
 
+/** The row cache of tab `id`, fetching with `fetch` (the core's `graph_rows` in the app, a stand-in in tests). */
 export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOptions = {}): RowCache {
   let pages = new Map<number, Page>();
   /** The previous generation's pages, while they may still be drawn. */
@@ -110,25 +121,32 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
   const askedAgain = new Set<number>();
   /** Pages that failed, until they may be asked for again. */
   const resting = new Map<number, ReturnType<typeof setTimeout>>();
+  /** The newest generation seen; the current pages are of it. */
   let generation = -1;
   // Requests are tagged with the epoch they were sent in; moving generation or
   // invalidating starts a new one, so the bookkeeping of older requests is ignored.
   let epoch = 0;
+  /** Set by `dispose`: every answer and timer after it does nothing. */
   let disposed = false;
+  /** Rows the core knows (`setKnown`); until told, pages are planned as if the graph had no end. */
   let known = Infinity;
+  /** Counts plans and arrivals: a page's `used` is the clock when it was last wanted. */
   let clock = 0;
   /** The pages wanted now, in the order to ask for them. */
   let plan: number[] = [];
   /** How many of `plan`'s first pages are in view (the rest is the look-ahead). */
   let inView = 0;
+  /** The range last planned: asked for again when the generation moves or the cache is invalidated. */
   let lastRange: [number, number] | null = null;
   /** A failure has been reported and no page has arrived since. */
   let reported = false;
 
+  /** Whether page `page` holds every row the core knows for it. */
   function isComplete(page: number, p: Page) {
     return p.rows.length >= Math.min(PAGE_SIZE, known - page * PAGE_SIZE);
   }
 
+  /** Whether page `page` is to be asked for: missing or short, and not on its way, left or resting. */
   function needs(page: number) {
     if (inFlight.has(page) || left.has(page) || resting.has(page)) return false;
     const have = pages.get(page);
@@ -256,6 +274,7 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
     }
   }
 
+  /** Makes rows `start..end` (cut to `known`) the plan: their pages, then the look-ahead; marks the planned pages used. */
   function plan_(start: number, end: number) {
     lastRange = [start, end];
     const end_ = Math.min(end, known);
@@ -286,6 +305,7 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
     return set.get(Math.floor(index / PAGE_SIZE))?.rows[index % PAGE_SIZE];
   }
 
+  /** Whether the pages of `set` hold every row of `first..last`. */
   function covers(set: Map<number, Page>, first: number, last: number) {
     for (let i = first; i < last; i += PAGE_SIZE - (i % PAGE_SIZE)) {
       const page = set.get(Math.floor(i / PAGE_SIZE));
@@ -310,6 +330,7 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
     reported = false;
   }
 
+  /** Moves the cache to generation `g`: what is on screen is kept aside (`stale`) and a new epoch starts. */
   function moveTo(g: number) {
     // Keep what is on screen: the current pages if they cover the range in view, or the
     // older pages already kept aside if the current ones never did.

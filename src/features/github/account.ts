@@ -23,11 +23,19 @@ import { commands, type GithubStatus } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
 
+/**
+ * What the profile button shows: whether sign-in is set up in this build (`setUp`),
+ * whether an account is connected (`connected`), and its login (`login`; null when not
+ * connected or not known yet). Never the token.
+ */
 export type KnownAccount = { readonly setUp: boolean; readonly connected: boolean; readonly login: string | null };
 
+/** The account as last learned; null before anything read it, and after a sign-out seen. */
 let known: KnownAccount | null = null;
+/** The renders following the account (`useKnownAccount`). */
 const listeners = new Set<() => void>();
 
+/** Follows the account; returns the unsubscriber. */
 function subscribe(cb: () => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);
@@ -38,6 +46,7 @@ export function knownAccount(): KnownAccount | null {
   return known;
 }
 
+/** The account as last learned, re-rendering when it changes; reads nothing itself. */
 export function useKnownAccount(): KnownAccount | null {
   return useSyncExternalStore(subscribe, knownAccount);
 }
@@ -51,6 +60,7 @@ export function tellAccount(s: GithubStatus): void {
   set(next);
 }
 
+/** Holds `next` and tells the listeners. */
 function set(next: KnownAccount | null) {
   known = next;
   for (const l of [...listeners]) l();
@@ -58,6 +68,7 @@ function set(next: KnownAccount | null) {
 
 /** The read in flight, if any; `again`: asked for again while it runs. */
 let reading: Promise<void> | null = null;
+/** A read was asked for while `reading` ran: one more follows it. */
 let again = false;
 /** Whether every ask made while the read ran was automatic: the read after it is then too. */
 let againAutomatic = true;

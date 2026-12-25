@@ -5,8 +5,11 @@
  */
 import { oneLine } from "../oplog/text";
 
+/** No name typed. */
 export const REMOTE_EMPTY = "Give the remote a name.";
+/** A name outside the rule `remoteNameProblem` keeps. */
 export const REMOTE_INVALID = 'That is not a valid remote name: use letters, digits, ".", "_" and "-".';
+/** A name already taken, letter case aside; `name` is the remote's name as configured, on one line. */
 export const remoteTaken = (name: string) => `A remote named ${oneLine(name)} already exists.`;
 
 /**

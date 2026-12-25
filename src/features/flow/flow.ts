@@ -9,6 +9,7 @@ import type { Flow, FlowKind, Refs_Serialize } from "../../ipc/bindings";
 /** Each kind as the words name it: `Start a feature…`, `Finish release NAME…`. */
 export const KIND_WORD: Record<FlowKind, "feature" | "release" | "hotfix"> = { Feature: "feature", Release: "release", Hotfix: "hotfix" };
 
+/** The three kinds, in the order menus, the palette and the prefixes list them. */
 export const KINDS: FlowKind[] = ["Feature", "Release", "Hotfix"];
 
 /** The repository's git flow settings; null when neither branch key is set. */
@@ -57,7 +58,9 @@ export function flowBranches(refs: Refs_Serialize | null): { branch: string; kin
 
 /** Set up waits for a first commit. */
 export const FIRST_COMMIT = "Make a first commit before setting up git flow.";
+/** Said under the development field when it names the production branch; nothing is sent. */
 export const SAME_BRANCH = "The production and development branches must be two different branches.";
+/** Said under a feature, release or hotfix prefix left empty; nothing is sent. The version tag prefix may be empty. */
 export const EMPTY_PREFIX = "A prefix cannot be empty.";
 
 /**
@@ -87,7 +90,11 @@ export function developmentStart(refs: Refs_Serialize | null, development: strin
   return { start: `refs/heads/${production}`, label: production };
 }
 
-/** Why `kind`'s branch `branch` (with version `value`) cannot be started, known before sending; or null. */
+/**
+ * Why `kind`'s branch `branch` (with version `value`) cannot be started, known before sending; or null.
+ * The sentence holds branch and tag names as Git has them; the start dialog shows it through
+ * `visibleText`.
+ */
 export function startRefusal(refs: Refs_Serialize | null, flow: Flow, kind: FlowKind, branch: string, value: string): string | null {
   if (kind !== "Feature") {
     const open = flowBranches(refs).find((b) => b.kind === kind);

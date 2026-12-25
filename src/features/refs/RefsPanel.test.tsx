@@ -1,3 +1,8 @@
+/**
+ * Tests of the references sidebar (`RefsPanel.tsx`) against stand-in core commands: its
+ * sections and lines, HEAD, folds and folders, the filter, menus and double-clicks, drags and
+ * drops, remotes, priority branches and worktrees.
+ */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef } from "react";

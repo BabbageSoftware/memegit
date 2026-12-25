@@ -1,4 +1,4 @@
-//! A local branch's upstream, validated before any of it is used (design, constraint 3),
+//! A local branch's upstream, validated before any of it is used,
 //! and the remote a branch's pull requests and first push default to. Read in-process
 //! from the configuration, never by a Git command.
 //!
@@ -23,11 +23,12 @@ pub enum Upstream {
     /// A branch on a configured remote: `remote` is its listed name, `branch` the branch's
     /// name on that remote (without `refs/heads/`).
     Remote { remote: String, branch: String },
-    /// A branch of this repository (`branch.<b>.remote` is `.`).
+    /// A branch of this repository (`branch.<b>.remote` is `.`); `branch` is its short
+    /// name.
     Local { branch: String },
 }
 
-/// The validated upstream of a local branch (design, constraint 3); `None` when unset or invalid.
+/// The validated upstream of a local branch; `None` when unset or invalid.
 pub fn upstream_of(repo: &Repo, local: &str) -> Result<Option<Upstream>> {
     let gix = repo.gix_for_read()?;
     Ok(validated(&gix, local))

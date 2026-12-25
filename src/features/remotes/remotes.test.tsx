@@ -1,3 +1,9 @@
+/**
+ * The remote operations in the interface: each run's operation id, progress and Cancel; the
+ * credential prompts (masking, queueing, withdrawal, focus); a push's force offer and its
+ * confirmation, withdrawn when what it names moves; the toolbar while a run holds the gate;
+ * the clone dialog and its retry, never keeping a password; the active remote.
+ */
 import { headOidFromRefs } from "../../test/headOid";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";

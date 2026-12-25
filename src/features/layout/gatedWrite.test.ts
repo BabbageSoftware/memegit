@@ -1,3 +1,8 @@
+/**
+ * The write gate and `gatedWrite`'s reporting: a refused write and its notice (none for the
+ * same write clicked again), failures and cancellations, operation ids and Cancel, and holds
+ * for a chain of writes.
+ */
 import { beforeEach, expect, test, vi } from "vitest";
 
 const shown = vi.hoisted(() => [] as { kind: string; message: string }[]);

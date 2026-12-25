@@ -21,10 +21,15 @@ use crate::{CoreError, ErrorKind, Repo, Result};
 /// The action a forecast is asked about.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ForecastKind {
+    /// Merging `rev` into the current branch, with the fast-forward choice given.
     Merge,
+    /// Rebasing the current branch onto `rev`.
     Rebase,
+    /// Cherry-picking the commit `rev` onto the current branch.
     CherryPick,
+    /// Reverting the commit `rev` on the current branch.
     Revert,
+    /// Resetting the current branch to `rev`.
     Reset,
 }
 

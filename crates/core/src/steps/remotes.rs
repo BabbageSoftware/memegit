@@ -103,7 +103,10 @@ pub(crate) fn record(
 /// The stored settings an undo of a change of address or of a removal of remote `name`
 /// would put back: its own section, and what Git removes with it.
 pub(crate) struct Kept {
+    /// Every setting of the remote's own section, keyed `remote.<name>.<var>`, in file
+    /// order.
     pub section: Vec<Setting>,
+    /// The settings Git removes with the remote (see `RemoteRecord::upstreams`).
     pub upstreams: Vec<Setting>,
 }
 
@@ -238,6 +241,9 @@ fn branches_follow(name: String) -> Shared {
 }
 
 /// The `url` settings of remote `name` are still `expected`.
+///
+/// Its baseline is the `url` settings the step's after-record holds, never the settings
+/// as they are now.
 fn urls_at(name: String, expected: Vec<Option<String>>) -> Shared {
     Arc::new(move |repo: &Repo| {
         let gix = repo.gix_for_read().map_err(failed)?;
@@ -325,8 +331,10 @@ fn settings_absent(keys: Vec<String>) -> Shared {
 // ----- planners -----
 
 /// `git <args> <value>`, shown and logged as `git <args> <value>` with the placeholder in
-/// place of the stored value (see [`kept_settings`]).
-fn put_back(args: &[&str], value: &str) -> ActionRun {
+/// place of the stored value (see [`kept_settings`]); a branch's settings put back by the
+/// undo of its delete take it too
+/// ([`branch_settings_back`](crate::steps::refs::branch_settings_back)).
+pub(super) fn put_back(args: &[&str], value: &str) -> ActionRun {
     let ActionRun::Git { args: mut all, .. } = git(args) else {
         unreachable!("git() makes a Git action")
     };
@@ -490,6 +498,9 @@ pub(crate) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
     // The settings Git removed with the remote go back only where nothing took their
     // place: a branch's, while the branch exists and has no upstream of its own now; the
     // default push remote, while none is set. The others are left as they are.
+    // Reading the settings now only narrows what goes back, and each branch left out is
+    // named in a line below; the checks still refuse when a chosen key is set again or
+    // its branch is gone by the time the undo runs.
     let gix = ctx.repo.gix_for_read().map_err(failed)?;
     let now = local_config(&gix, |section, _| {
         section.eq_ignore_ascii_case(b"branch") || section.eq_ignore_ascii_case(b"remote")
@@ -563,7 +574,7 @@ pub(crate) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
         ))),
     }
     // The branches whose upstream is not put back (gone, or with another upstream now) are
-    // named too, never left out without a word (B134).
+    // named too, never left out without a word.
     let skipped: Vec<String> = branch_names(&kept.upstreams)
         .into_iter()
         .filter(|b| !branches.contains(b))

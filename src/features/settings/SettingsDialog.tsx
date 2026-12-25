@@ -39,25 +39,33 @@ import { GeneralSection } from "./GeneralSection";
 import { GitFlowSection } from "./GitFlowSection";
 import { Section } from "./Row";
 
+/** One entry of the navigation column: its section, its words and its icon. */
 type Entry = { id: SettingsSection; label: string; Icon: ComponentType<{ className?: string }> };
 
+/** The `Preferences` group's entries, in order. */
 const PREFERENCES: Entry[] = [
   { id: "General", label: "General", Icon: SlidersIcon },
   { id: "Appearance", label: "Appearance", Icon: AppearanceIcon },
   { id: "GitHub", label: "GitHub", Icon: CloudIcon },
 ];
+/** The `This repository` group's one entry. */
 const GIT_FLOW: Entry = { id: "GitFlow", label: "Git flow", Icon: FlowIcon };
 
+/** The classes of a navigation entry, `Close` included. */
 const ENTRY =
   "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent";
+/** The classes of a group's heading. */
 const GROUP = "px-2 pb-1 text-xs font-semibold text-fg-muted";
 
+/** The screen's props. */
 type Props = {
+  /** Closes the screen (`Close`, Escape). */
   onClose: () => void;
   /** Where a failure to save goes; `notifyError` by default. */
   onError?: (e: unknown) => void;
 };
 
+/** The settings screen; see the file's comment. Its default export is the same component, for `React.lazy`. */
 export function SettingsDialog({ onClose, onError }: Props) {
   const fail = onError ?? report;
   const box = useRef<HTMLDivElement>(null);
@@ -172,6 +180,7 @@ export function SettingsDialog({ onClose, onError }: Props) {
   );
 }
 
+/** The default `onError`: a notice with the core's error. */
 function report(e: unknown) {
   notifyError(toCoreError(e));
 }

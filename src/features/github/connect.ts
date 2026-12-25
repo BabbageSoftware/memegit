@@ -15,14 +15,18 @@ export const CONNECT = "Connect…";
 /** The dialog is asked for; `onConnected` runs once an account is connected through it. */
 export type ConnectAsk = { readonly onConnected: () => void };
 
+/** The ask in force; null while the dialog is not asked for. */
 let asked: ConnectAsk | null = null;
+/** The renders following the ask (`useConnectAsk`). */
 const listeners = new Set<() => void>();
 
+/** Holds `next` and tells the listeners. */
 function set(next: ConnectAsk | null) {
   asked = next;
   for (const l of [...listeners]) l();
 }
 
+/** Follows the ask; returns the unsubscriber. */
 function subscribe(cb: () => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);

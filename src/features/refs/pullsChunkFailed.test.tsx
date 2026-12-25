@@ -1,5 +1,5 @@
 /**
- * The pull requests' code fails to load (B251): it is told, the rest of the panel stays, and
+ * The pull requests' code fails to load: it is told, the rest of the panel stays, and
  * the next home tries again. Its own file: a module once loaded stays loaded.
  */
 import { act, cleanup, render, screen } from "@testing-library/react";

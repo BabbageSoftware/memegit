@@ -6,6 +6,7 @@
  */
 import type { Status } from "../../ipc/bindings";
 
+/** The words for each operation in progress, the summary's first part. */
 const IN_PROGRESS: Record<NonNullable<Status["in_progress"]>, string> = {
   Merge: "Merge in progress",
   Rebase: "Rebase in progress",
@@ -13,7 +14,7 @@ const IN_PROGRESS: Record<NonNullable<Status["in_progress"]>, string> = {
   Revert: "Revert in progress",
 };
 
-/** The summary's parts, in the spec's order; [] when there is nothing to name; null before the first status. */
+/** The summary's parts, in the order the file's header gives; [] when there is nothing to name; null before the first status. */
 export function workingParts(status: Status | null): string[] | null {
   if (status === null) return null;
   const untracked = status.unstaged.filter((c) => c.kind === "Untracked").length;

@@ -1,3 +1,8 @@
+/**
+ * Tests of the window's right-button guard (`contextGuard.ts`): where the system's menu is
+ * kept, what is cancelled, Control-click series, and that `TEXT_ENTRY` matches the text
+ * cursor rule in `styles/theme.css`.
+ */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";

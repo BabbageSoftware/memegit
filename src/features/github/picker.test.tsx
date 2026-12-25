@@ -1,3 +1,9 @@
+/**
+ * The repository picker (`Choose a repository`, over the shared `RepoList`) and its
+ * `Choose from GitHub…` button: addresses built from the two names, pages as they arrive,
+ * the filter, keys and picks, the address form, failures and Retry, names as plain text,
+ * the listing stopped by its id, focus after a pick, and the `Related` group.
+ */
 import { StrictMode, useRef } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";

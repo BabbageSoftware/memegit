@@ -1,3 +1,8 @@
+/**
+ * The drop menu's entries (`pairEntries`): what a branch, a tag, a commit or a run dropped on
+ * the working row, the current branch or another local branch offers, their labels and
+ * disabled reasons, and what the two-step entries run and say when the second step does not.
+ */
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { Refs_Serialize } from "../../ipc/bindings";
 

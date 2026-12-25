@@ -1,5 +1,5 @@
 /**
- * The workspace's side of the working row (spec, Part 4): whether the row is in the layout,
+ * The workspace's side of the working row: whether the row is in the layout,
  * and the selection leaving the working changes for HEAD's commit by itself.
  *
  * Shown is `rowShown` of the status, the drag and the selection. While a menu is open (a
@@ -52,12 +52,16 @@ export function forgetOpenedForTests(): void {
   firstPending.clear();
 }
 
+/** The status's entries, staged, unstaged (untracked included) and conflicted, together. */
 const filesOf = (s: Status) => s.staged.length + s.unstaged.length + s.conflicted.length;
 
+/** What the workspace hands the hook. */
 type Options = {
+  /** The repository whose working row this is. */
   repoId: RepoId;
   /** The repository's own view is shown: nothing is read before. */
   active: boolean;
+  /** The selected commit; null when none (the working changes are shown). */
   selectedOid: string | null;
   /** A reference's, commit's, run's or the drop menu is open. */
   menuOpen: boolean;
@@ -74,6 +78,7 @@ type Options = {
    * drop had been decided on it; a later one leaves the selection alone.
    */
   dropPick: { current: DropPick | null };
+  /** Reading HEAD for a moment failed. */
   onError: (e: unknown) => void;
 };
 
@@ -95,10 +100,14 @@ const LOST_READ_MS = 30_000;
 
 // The status's facts for the row, as one number of bits: read, files (more than none), an operation.
 const READ = 1;
+/** The status has one entry or more. */
 const FILES = 2;
+/** A merge, rebase, cherry-pick or revert has stopped. */
 const OPERATION = 4;
+/** A status's facts for the row, as bits: a status that changes none of them is the same number. */
 const factsOf = (s: Status) => READ | (filesOf(s) > 0 ? FILES : 0) | (s.in_progress !== null ? OPERATION : 0);
 
+/** What the hook answers. */
 type WorkingRowState = {
   /** The row is in the layout now. */
   shown: boolean;

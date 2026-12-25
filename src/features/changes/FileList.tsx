@@ -1,7 +1,8 @@
 /**
  * A list of files with fixed-height rows, of which only those in view (and a margin
  * around them) are in the document: the working changes' unstaged, staged and
- * conflicted lists and a commit's changed files. Ten thousand files cost the same few
+ * conflicted lists, a commit's changed files, and the GitHub repository list
+ * (`github/RepoList.tsx`). Ten thousand files cost the same few
  * dozen rows as fifty.
  *
  * The list scrolls inside `scroller` (shared by several lists, as in the working
@@ -19,9 +20,13 @@ const OVERSCAN = 12;
 /** Assumed view height until the scroller has been measured. */
 const DEFAULT_VIEW = 800;
 
+/** The list's props, for items of type `T`. */
 type Props<T> = {
+  /** The list's accessible name. */
   label: string;
+  /** Every row's item, in order; only those in view (and a margin) are drawn. */
   items: readonly T[];
+  /** A key unique in the list (a path, say), so a row keeps its element as the list scrolls. */
   itemKey: (item: T) => string;
   /** One row's content. */
   row: (item: T) => ReactNode;
@@ -29,9 +34,14 @@ type Props<T> = {
   scroller?: RefObject<HTMLElement | null>;
   /** Classes of the list's own scroll box, when it has one. */
   className?: string;
+  /** Classes added to every row's `li`. */
   rowClassName?: string;
 };
 
+/**
+ * The list of `items`, its rows drawn by `row`: what a row shows, what it does when chosen and
+ * how it shows a file name are the caller's. This component only places the rows.
+ */
 export function FileList<T>({ label, items, itemKey, row, scroller, className, rowClassName = "" }: Props<T>) {
   const list = useRef<HTMLUListElement>(null);
   const own = useRef<HTMLDivElement>(null);

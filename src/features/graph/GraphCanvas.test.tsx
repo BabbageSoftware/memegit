@@ -1,3 +1,8 @@
+/**
+ * Tests of the commit graph component (`GraphCanvas.tsx`) against stand-in core commands and
+ * a stand-in canvas: rows asked for, generations followed, selection, keys, reveals, scopes,
+ * runs, sweeps, drags, menus, the hover card and the end line.
+ */
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi, type Mock } from "vitest";
 import { resetViews } from "../layout/viewState";

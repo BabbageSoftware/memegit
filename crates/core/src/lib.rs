@@ -11,6 +11,8 @@ pub mod repo;
 pub mod resolve;
 pub mod steps;
 pub mod terminal;
+#[cfg(test)]
+mod test_env;
 pub mod watch;
 pub mod write;
 

@@ -35,6 +35,7 @@ const NOT_TEXT = 'button, [contenteditable="false"]';
 /** The terminal's root, which handles the right button itself. */
 const TERMINAL = ".xterm";
 
+/** The element an event target is, or a text node's parent; null for anything else. */
 function elementOf(target: EventTarget | null): Element | null {
   if (target instanceof Element) return target;
   return target instanceof Node ? target.parentElement : null;

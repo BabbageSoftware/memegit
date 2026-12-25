@@ -52,13 +52,17 @@ export function activeLine(look: Pick<RemoteLook, "active" | "next_active">): st
   return look.next_active ? `${oneLine(look.next_active)} becomes the active remote.` : "No remote is left. Push, Pull and Fetch will have nowhere to go.";
 }
 
+/** What the remove dialog is opened with, from a remote's menu. */
 type Props = {
+  /** The repository's workbench: its write gate. */
   bench: Workbench;
   /** The remote, byte for byte as the core lists it. */
   name: string;
+  /** Closes the dialog: Cancel, Escape, a failed look, or the removal ended. */
   onClose: () => void;
 };
 
+/** The dialog for remote `name`: asks the core's look once, then sends it back with the removal. */
 export function RemoveRemoteDialog({ bench, name, onClose }: Props) {
   const [look, setLook] = useState<RemoteLook | null>(null);
   const [sending, setSending] = useState(false);

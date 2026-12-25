@@ -1,3 +1,6 @@
+/**
+ * Tests of which diff lines a selection or a hunk stands for (`selection.ts`).
+ */
 import { expect, test } from "vitest";
 import { selectionForHunk, selectionFromRange } from "./selection";
 import type { LineMeta } from "./toDocument";

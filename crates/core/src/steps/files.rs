@@ -34,7 +34,9 @@ use crate::{CoreError, ErrorKind, Repo, Result, platform};
 
 /// The in-process line of an index put.
 const PUT_INDEX: &str = "memegit puts the saved staging area in place";
+/// The plan's line for an index put-back.
 const STAGING_LINE: &str = "Puts the staging area back as it was.";
+/// The refusal when the index entries are not those the step left.
 const STAGING_CHANGED: &str = "The staging area changed after this step.";
 /// A finish's refusal when the staging area changed after the undo stopped: a stage made
 /// since may sit beneath a push, where Cmd+Z cannot reach it.
@@ -44,6 +46,12 @@ const STAGING_CHANGED_SINCE_STOP: &str = "The staging area changed after the und
 const OUTGREW: &str = "the changes grew past what undo keeps after the confirmation promised undo";
 
 /// What an index or content kind recorded.
+///
+/// Nothing here is a reference: the saved blobs are unreachable objects. Only the kinds
+/// `refs::holds_gc` lists keep the app's automatic gc off while they can be undone; for
+/// the others (a discard, a conflict step, and the index-copy kinds: stage, unstage, stage
+/// or unstage lines, mark resolved, stash apply) the blobs rely on Git's prune age, and a
+/// check refuses with "the data is gone" when one is missing.
 #[derive(Default, Debug)]
 pub(crate) struct FilesRecord {
     /// The kinds that put the staging area back.
@@ -65,6 +73,7 @@ pub(crate) struct FilesRecord {
 /// An index copy in the undo folder; dropping the record deletes the file.
 #[derive(Debug)]
 pub(crate) enum IndexCopy {
+    /// The copy, at `<undo folder>/<step>-<phase>.index`.
     File(PathBuf),
     /// There was no index file.
     Absent,
@@ -81,25 +90,36 @@ impl Drop for IndexCopy {
 /// One path of a copy set, as it was before the write.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Saved {
+    /// The path, relative to the working tree, `/`-separated.
     pub path: String,
+    /// What was there.
     pub was: PathState,
 }
 
 /// What was at a path: nothing, or a file or link whose raw bytes are blob `id`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PathState {
+    /// Nothing; in a record, also what is neither a file nor a link (see `recorded`).
     Absent,
+    /// A file or link of kind `kind`, its raw bytes saved as blob `id` (a link: its
+    /// target text).
     Present { kind: SavedKind, id: ObjectId },
 }
 
+/// What a saved path was: undo writes it back as the same kind, the executable bit
+/// included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SavedKind {
+    /// A regular file without the executable bit.
     File,
+    /// A regular file with the executable bit.
     Executable,
+    /// A symbolic link.
     Link,
 }
 
 impl SavedKind {
+    /// `file`, `executable` or `link`, as the undo's notes name it.
     fn word(self) -> &'static str {
         match self {
             SavedKind::File => "file",
@@ -130,6 +150,7 @@ fn copies_index(kind: StepKind) -> bool {
     )
 }
 
+/// An I/O error whose sentence is `message`, the cause in its detail.
 fn io_error(message: String, e: impl std::fmt::Display) -> CoreError {
     CoreError {
         kind: ErrorKind::Io,
@@ -144,7 +165,7 @@ fn io_error(message: String, e: impl std::fmt::Display) -> CoreError {
 ///
 /// With it, for a hard reset, the tracked paths the status lists as changed, as read for
 /// its copy set: the check before the reset ([`folder_where_a_tracked_file_was_given`])
-/// uses that read, made in the same turn, instead of reading again (B257).
+/// uses that read, made in the same turn, instead of reading again.
 pub(crate) fn record_before(
     spec: &StepSpec,
     number: u32,
@@ -676,6 +697,7 @@ fn same_entries(a: Option<&gix::index::State>, b: Option<&gix::index::State>) ->
         })
 }
 
+/// The entries of `state`; none for no index.
 fn entries(state: Option<&gix::index::State>) -> &[gix::index::Entry] {
     state.map(|s| s.entries()).unwrap_or(&[])
 }
@@ -754,6 +776,14 @@ pub(crate) fn put_index_back_after_git(ctx: &PlanCtx<'_>) -> std::result::Result
 /// The entries the latest check of a put-back passed on, which the work expects to find.
 type Passed = Arc<Mutex<Option<Arc<Option<gix::index::File>>>>>;
 
+/// The index put-back, `recheck`: the work compares the entries again under the lock
+/// with those the up-front check passed on.
+///
+/// Baselines: the up-front check compares the index with the step's after copy; a guard
+/// with the entries the last check passed on, or else the index as the stop left it; the
+/// late check with the after copy, or for the action that failed the before copy, or the
+/// tree the undo's own `reset --keep` went back to. None compares with the index as it is
+/// when the check runs.
 fn put_index_back_checked(
     ctx: &PlanCtx<'_>,
     recheck: bool,
@@ -788,7 +818,7 @@ fn put_index_back_checked(
     let (b, p) = (before.clone(), passed.clone());
     let guard: Guard = Arc::new(move |repo: &Repo| {
         // The entries the check passed on, when the work compares them under the lock: a
-        // stage made between that check and the lock is not taken as the baseline (B9).
+        // stage made between that check and the lock is not taken as the baseline.
         let held = p.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let captured = match held {
             Some(entries) => entries,
@@ -970,8 +1000,11 @@ enum Now {
 /// `Absent` in [`FilesRecord::paths`] and its shape here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shape {
+    /// A real folder is at the path.
     Folder,
+    /// A folder on the way is a file.
     BeneathFile,
+    /// Neither a file, a link nor a folder.
     Other,
 }
 
@@ -1128,8 +1161,13 @@ fn compare_any<'a>(
     Ok(())
 }
 
-/// Each path is as `after.paths` says; used by [`write_content_back`] and by Task 5's
-/// restore. The guard captures each path as it is when it runs.
+/// Each path is as `after.paths` says; used by [`write_content_back`] and by the restore
+/// of the tracked files an apply or pop changed (`mixed.rs`). The guard captures each path
+/// as it is when it runs.
+///
+/// The check's baseline is the after-record; the guard runs only at a stop, in the undo's
+/// own turn, so its baseline is the state the undo left, never the state when a finish
+/// runs.
 pub(crate) fn paths_as_left(ctx: &PlanCtx<'_>, paths: &[String]) -> (Check, Guard) {
     let expected = left_as(ctx, paths);
     let check: Check = Box::new(move |repo: &Repo| compare(repo, &expected));
@@ -1186,11 +1224,15 @@ pub(crate) fn paths_late(ctx: &PlanCtx<'_>, paths: &[String]) -> Late {
 /// the after-record and the saved before-state. Never the state as it is now.
 #[derive(Clone)]
 struct ResetRan {
+    /// Where HEAD was before the step: the undo's reset ran while HEAD is there.
     head: HeadRecord,
+    /// The commit HEAD was at before the step; `None` on an unborn branch.
     commit: Option<ObjectId>,
 }
 
 impl ResetRan {
+    /// For a hard-reset step, what its undo's reset goes back to, from the before-record;
+    /// `None` for every other kind.
     fn of(ctx: &PlanCtx<'_>) -> Option<ResetRan> {
         if ctx.spec.kind != StepKind::ResetHard {
             return None;
@@ -1429,10 +1471,11 @@ fn untracked_under(
     Ok(None)
 }
 
-/// The guard of [`write_content_back`]: each path as it is now, except that a path where
-/// a folder is now passes later when that folder is empty or gone (the write removes an
-/// empty folder first). A non-empty folder there, or a file or link that appeared, does
-/// not pass.
+/// The guard of [`write_content_back`], run at a stop in the undo's own turn: each path
+/// as the stop left it (its baseline, never the state when a finish runs), except that a
+/// path where a folder is now passes later when that folder is empty or gone (the write
+/// removes an empty folder first). A non-empty folder there, or a file or link that
+/// appeared, does not pass.
 fn emptied_or_as_now(repo: &Repo, paths: &[String]) -> Result<Check> {
     let hash = repo.gix_for_read()?.object_hash();
     let (mut folders, mut others) = (Vec::new(), Vec::new());
@@ -1602,6 +1645,10 @@ fn write_one(repo: &Repo, rel: &str, kind: SavedKind, bytes: &[u8]) -> Result<()
 /// before or after the step has there (a file compared as Git would store it, through
 /// its line-ending and encoding conversions, without a filter driver); never through a
 /// link, never a folder. `None` when there is no such path.
+///
+/// Baselines: up front, absent as the after-record has it; the guard and the late check,
+/// the blobs the recorded commits (before and after the step) hold, never the state as it
+/// is when they run.
 pub(crate) fn remove_left_by_git(
     ctx: &PlanCtx<'_>,
 ) -> std::result::Result<Option<Action>, Refusal> {
@@ -1944,6 +1991,7 @@ fn remove_paths(
 
 /// What saving a copy set gave.
 enum Content {
+    /// Every path, saved.
     Saved(Vec<Saved>),
     /// Over the limit: the bytes counted.
     TooLarge(u64),
@@ -2205,6 +2253,7 @@ pub(crate) fn promise_covers(promised: &CoverRequest, spec: &StepSpec) -> bool {
     }
 }
 
+/// An I/O error for a failed listing of what changed, with `message` as its sentence.
 fn list_failed(message: &str, e: &dyn std::fmt::Display) -> CoreError {
     io_error(message.into(), e)
 }
@@ -2323,6 +2372,7 @@ pub fn content_copies(git_dir: &Path) -> usize {
     counted("copies", git_dir)
 }
 
+/// How many `what` were counted for the repository at `git_dir`.
 #[cfg(any(test, feature = "test-support"))]
 fn counted(what: &str, git_dir: &Path) -> usize {
     let key = git_dir
@@ -2557,15 +2607,8 @@ mod tests {
 
     /// `git args` in `dir` with no user or system config; returns trimmed stdout.
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
+        let out = crate::test_env::git(dir)
             .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            // No file of the developer's: `~/.config/git/ignore` and `attributes` too.
-            .env("HOME", dir)
-            .env("XDG_CONFIG_HOME", dir.join(".no-config"))
-            .env("GIT_ALLOW_PROTOCOL", "file")
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "Test")
@@ -2587,15 +2630,7 @@ mod tests {
         let dir = root.path().canonicalize().unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);
         git(&dir, &["config", "commit.gpgsign", "false"]);
-        let mut env: HashMap<String, String> = std::env::vars().collect();
-        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
-        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
-        env.insert("HOME".into(), dir.display().to_string());
-        env.insert(
-            "XDG_CONFIG_HOME".into(),
-            dir.join(".no-config").display().to_string(),
-        );
+        let env = crate::test_env::git_env(&dir);
         let runner = GitRunner::new(
             platform::locate_git().unwrap(),
             EnvSource::fixed(env),
@@ -2603,7 +2638,7 @@ mod tests {
             None,
             None,
         );
-        let writer = RepoWriter::new(Repo::open(&dir).unwrap(), Arc::new(runner), 1);
+        let writer = RepoWriter::new(Repo::open_isolated(&dir).unwrap(), Arc::new(runner), 1);
         (dir, writer)
     }
 
