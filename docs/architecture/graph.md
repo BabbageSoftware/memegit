@@ -37,7 +37,8 @@ their parents, each commit on a lane with the lines that join it to its parents.
   repeat, is ignored, and so is every name past the 16th (`MOST` in `priority.rs`).
 
 The walk stops after `limit` commits. No commit is read unless it gets a row, is a parent of one
-(its line needs it), or a reference points at it; priority lines read a little more (below).
+(its line needs it), or a reference points at it; priority lines read a little more (below). In
+`Mine` the walk also reads the commits that get no row: they count toward the limit.
 
 `GraphLen` reports progress: `known` (rows `0..known` are final), `complete` (the walk has ended)
 and `truncated` (the walk stopped at its limit with history left). A history of exactly `limit`
@@ -109,8 +110,9 @@ to the commit it waits for:
 - Lanes are reused as soon as a line ends, so the lane count follows the number of branches alive
   at once.
 
-Lane numbers are 16-bit. More than 65,534 lines alive at once ends the walk with an error
-(`TooManyLanes`).
+Lane numbers are 16-bit. Two cases end the walk with an error (`TooManyLanes`): more than 65,534
+lines alive at once, and a commit with 32,768 or more parents (the parent count shares its 16-bit
+word with the merge flag, `MERGE` = `0x8000`).
 
 `Log` keeps only what each placement decided (a few 16-bit words per commit), plus the lane colours
 every `CHECKPOINT` = 256 rows. `Log::layout` replays from the nearest checkpoint to rebuild the
@@ -209,16 +211,18 @@ above.
 
 All of these commands take the tab's id. Each looks the repository up (refused with the
 missing-folder error when the tab is gone), clones the `Arc<Graph>` and reads the store after every
-lock is released, on a blocking thread (`live_graph`, `off_thread`).
+lock is released (`live_graph`). `graph_rows`, `graph_index_of`, `graph_run` and `graph_search` read
+on a blocking thread (`off_thread`). `graph_len` reads only the store's length and answers on the
+async runtime. `graph_set_scope` runs on a blocking thread through `off_main`.
 
 | Command | Answer | Checks and caps |
 | --- | --- | --- |
 | `graph_len` | `GraphLength`: generation, known, complete, truncated, scope, limit, email | none |
 | `graph_rows(start, end)` | `GraphPage`: generation, rows, `capped` | clamped to the rows known; at most `MAX_PAGE_ROWS` = 1,000 rows (laying out holds the read lock and costs more with more lines alive) |
-| `graph_index_of(oid)` | `GraphIndex`: generation, index, `past_limit`, `outside_scope`, `needs_exact` | a full 40-character id |
+| `graph_index_of(oid)` | `GraphIndex`: generation, index, `past_limit`, `outside_scope`, `needs_exact` | expects a full 40-character id; any other text is not refused, it is simply not found |
 | `graph_run(anchor, to)` | `GraphRun`: generation, commits, capped, complete | full ids; `complete` is read before the run, so a walk ending meanwhile reads as not complete |
 | `graph_search(query)` | `GraphMatches`: generation, complete, truncated, searched, rows, capped, scope, limit | at most `MAX_MATCHES` matches; `complete` read before searching |
-| `graph_set_scope(scope)` | `GraphLength` of the graph now in place | runs off the async runtime's threads (it may open the repository to read `user.email`) |
+| `graph_set_scope(scope)` | `GraphLength` of the graph now in place | runs off the async runtime's threads, through `off_main` (it may open the repository to read `user.email`) |
 
 `past_limit` is true for a commit the walk reached and did not load because it stopped at its
 limit. `outside_scope` is true for a commit that has no row because of the scope (see
@@ -327,8 +331,8 @@ What a frame does not redo:
   references read (`pillMarks`), never while drawing. Each mark is prepared once as a `Path2D`. A
   read that moved no mark (`sameMarks`, most fetches) schedules no frame. At most `MOST` = 3 marks
   per pill, then `+N`.
-- A ghost (what an action about to be chosen would do) adds dashed marks; with no ghost a frame
-  does one null check and allocates nothing.
+- A ghost (what an action about to be chosen would do) adds dashed marks. With no ghost a frame
+  does one null check and one integer compare per row in view, and allocates no marks.
 
 `src/features/graph/remoteMarks.perf.test.ts` holds that, after the first frame, a frame makes no
 `Path2D`, and that 1,000 rows of labels in view allocate no map, set or array and work out no
@@ -375,12 +379,14 @@ How to run them is in [../develop/index.md](../develop/index.md).
 
 ## Rules a change must keep
 
-- Nothing reads all of history. The walk reads at most `limit` commits, plus their parents, the
-  commits references point at, and the bounded priority reads.
+- The graph never reads all of history. The walk reads at most `limit` commits, plus their
+  parents, the commits references point at, and the bounded priority reads.
 - A row is final once known: rows `0..known` never change for a store. Anything that would change
   them is a new graph, with a new generation.
 - An index is meaningful only with its generation. Every answer about rows carries the generation;
   the interface never mixes rows of two generations in one frame.
-- No store starts while the `graphs` lock is held; no repository is read while a lock is held.
+- No store starts while the `graphs` lock is held. No repository is read while an `AppState` lock
+  is held, with one exception outside the graph: `sync_watchers` opens each new watcher's
+  repository while holding `watchers` (see [state-and-events.md](state-and-events.md)).
 - Nothing per frame allocates what a references read, a theme change or a run change could compute
   once. Nothing new runs per pointer move.

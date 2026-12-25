@@ -140,9 +140,11 @@ The callbacks run on the watcher's own thread.
 ## Life of a watcher
 
 `AppState::sync_watchers` runs after every session change. It starts a watcher for each open tab
-that has none and drops those of closed tabs. A tab whose folder could not be reached at launch
-gets none. A watcher that fails to start is logged to standard error; the tab still works and only
-misses changes made outside memegit.
+that has none and drops those of closed tabs. It holds the `watchers` lock for all of it, so each
+new watcher opens its repository (`common_dir`, through `gix_for_read`) and spawns its thread with
+that lock held; it takes the session lock only to copy the tabs, before it starts any. A tab whose
+folder could not be reached at launch gets none. A watcher that fails to start is logged to standard
+error; the tab still works and only misses changes made outside memegit.
 
 Dropping a `Watcher` stops the event stream first, so no more events arrive, then sends `Stop` to
 the thread and joins it (unless the drop runs on that thread).
