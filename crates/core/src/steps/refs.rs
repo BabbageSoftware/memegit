@@ -1078,11 +1078,35 @@ fn published_check(ctx: &PlanCtx<'_>, merges_only: bool) -> Option<Shared> {
     let HeadRecord::Branch { name, id: made } = &ctx.after.head else {
         return None;
     };
+    if ctx.spec.kind == StepKind::Pull && fast_forwarded(ctx, *made) {
+        return None;
+    }
     let recorded = ctx.after.refs.upstream.clone().map(|upstream| {
         let tip = ctx.after.refs.value(&upstream);
         (upstream, tip)
     });
     Some(not_published(name.clone(), recorded, *made, merges_only))
+}
+
+/// Whether a pull moved its branch to `made` without making a commit: the branch's commit
+/// before the step is an ancestor of `made`, and `made` is not a merge whose first parent
+/// is that commit (the merge the pull made). Its undo then unpublishes nothing, whatever
+/// the upstream holds. When it cannot be told, it is taken as having made commits.
+fn fast_forwarded(ctx: &PlanCtx<'_>, made: ObjectId) -> bool {
+    let HeadRecord::Branch { id: was, .. } = &ctx.before.head else {
+        return false;
+    };
+    let Ok(gix) = ctx.repo.gix_for_read() else {
+        return false;
+    };
+    let Ok(commit) = gix.find_commit(made) else {
+        return false;
+    };
+    let parents: Vec<ObjectId> = commit.parent_ids().map(|id| id.detach()).collect();
+    if parents.len() >= 2 && parents[0] == *was {
+        return false;
+    }
+    reaches(&gix, made, *was).unwrap_or(false)
 }
 
 /// The tracked paths a stash holds are as the step left them (no staged or unstaged

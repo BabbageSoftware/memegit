@@ -1529,3 +1529,31 @@ async fn an_upstream_outside_the_rule_is_neither_checked_nor_quoted() {
     undo_newest(&writer).await.unwrap();
     assert_undone(&writer, 1);
 }
+
+/// B175: a fast-forward pull made no commit, so a later change of upstream to one that
+/// holds the pulled commit does not make its undo refuse as published.
+#[tokio::test(flavor = "current_thread")]
+async fn a_fast_forward_pull_is_not_refused_after_its_upstream_changed() {
+    let never = CancelToken::new();
+    let remote = remote_with_commit();
+    let repo = TestRepo::clone_from(&remote);
+    let theirs = TestRepo::clone_from(&remote);
+    theirs.write("b.txt", b"theirs\n");
+    theirs.commit("theirs");
+    theirs.git(&["push", "-q", "origin", "main", "main:other"]);
+    let main = repo.git(&["rev-parse", "main"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer
+            .pull(None, PullMode::FfIfPossible, ignore(), &never)
+            .await
+            .unwrap(),
+        OpOutcome::Done
+    );
+    repo.git(&["fetch", "-q", "origin"]);
+    repo.git(&["branch", "-q", "--set-upstream-to", "origin/other"]);
+
+    assert_eq!(writer.undo_plan().await.unwrap().refusal, None);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.git(&["rev-parse", "main"]), main);
+}
