@@ -13,8 +13,8 @@ use crate::steps::refs::{LocalSetting, local_config};
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::write::history_ops::{commit_id, refused, revision_arg};
 use crate::write::remote_ops::{
-    find_branch, is_usable_remote, kept_branch, kept_remote, listed_remote, may_hold_a_secret,
-    remote_names, tracking_ref,
+    branch_unreadable, find_branch, is_usable_remote, kept_branch, kept_remote, listed_remote,
+    may_hold_a_secret, remote_names, tracking_ref,
 };
 use crate::write::worktree_ops::checked_out_elsewhere;
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
@@ -60,7 +60,9 @@ impl RepoWriter {
         };
         self.step(spec, async |turn| {
             check_branch_name(turn, name).await?;
-            if has_ref(turn.repo(), &format!("refs/heads/{name}")) {
+            if ref_exists(turn.repo(), &format!("refs/heads/{name}"), || {
+                branch_unreadable(name)
+            })? {
                 return switch_to_local(turn, name).await;
             }
             switch_for_remote(turn, name, || {
@@ -537,7 +539,11 @@ async fn switch_for_remote(
 ) -> Result<()> {
     let repo = turn.repo();
     let remote_ref = format!("refs/remotes/{name}");
-    if !has_ref(repo, &remote_ref) {
+    if !ref_exists(repo, &remote_ref, || {
+        refused(format!(
+            "The remote branch {name:?} could not be read, so nothing was done. Try again."
+        ))
+    })? {
         return Err(missing());
     }
     let local = local_name_for_remote(repo, name);
@@ -547,7 +553,9 @@ async fn switch_for_remote(
         )));
     }
     check_new_branch_name(turn, local).await?;
-    if has_ref(repo, &format!("refs/heads/{local}")) {
+    if ref_exists(repo, &format!("refs/heads/{local}"), || {
+        branch_unreadable(local)
+    })? {
         return switch_to_local(turn, local).await;
     }
     turn.run(GitCmd::new([
@@ -611,6 +619,21 @@ pub(crate) async fn check_branch_name(turn: &WriteTurn<'_>, name: &str) -> Resul
 pub(crate) fn has_ref(repo: &Repo, full_name: &str) -> bool {
     repo.gix_for_read()
         .is_ok_and(|gix| matches!(gix.try_find_reference(full_name), Ok(Some(_))))
+}
+
+/// Whether the reference `full_name` exists, as [`has_ref`], but a repository that cannot
+/// be opened is its open error and a reference that cannot be read is `unreadable`'s:
+/// neither is taken for a missing reference (B182).
+fn ref_exists(
+    repo: &Repo,
+    full_name: &str,
+    unreadable: impl FnOnce() -> CoreError,
+) -> Result<bool> {
+    let gix = repo.gix_for_read()?;
+    match gix.try_find_reference(full_name) {
+        Ok(found) => Ok(found.is_some()),
+        Err(_) => Err(unreadable()),
+    }
 }
 
 /// The local branch name for remote branch `name` (`origin/x` → `x`): the part after

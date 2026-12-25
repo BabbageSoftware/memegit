@@ -1761,7 +1761,7 @@ fn no_upstream(branch: &str) -> CoreError {
 
 /// The refusal for a local branch `name` whose reference could not be read (a damaged
 /// file, a read error): a read failure, not a missing branch or one with no commits (B151).
-fn branch_unreadable(name: &str) -> CoreError {
+pub(crate) fn branch_unreadable(name: &str) -> CoreError {
     refused(format!(
         "The branch {name:?} could not be read, so nothing was done. Try again."
     ))

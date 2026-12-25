@@ -446,3 +446,23 @@ async fn branch_methods_in_a_repository_without_commits_follow_git() {
     assert_eq!(head(&repo), HeadState::Unborn("trunk".into()));
     assert!(repo.path().join("a.txt").exists());
 }
+
+/// B182: a branch whose reference cannot be read is a read failure, never "There is no
+/// branch named …".
+#[tokio::test(flavor = "current_thread")]
+async fn a_branch_that_cannot_be_read_is_said_as_a_read_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let (repo, _) = base();
+    repo.git(&["branch", "side"]);
+    let file = repo.path().join(".git/refs/heads/side");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let (writer, _) = repo.writer();
+    let err = writer.branch_switch("side").await.unwrap_err();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!err.message.contains("There is no branch"), "{err:?}");
+    assert_eq!(
+        err.message,
+        "The branch \"side\" could not be read, so nothing was done. Try again."
+    );
+    assert_eq!(head(&repo), HeadState::Branch("main".into()));
+}
