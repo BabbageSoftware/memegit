@@ -431,6 +431,88 @@ fn details_matches_links_exactly_and_ignores_crlf_in_similarity() {
     );
 }
 
+/// B141: a commit whose first parent is missing in a repository that is not shallow is
+/// corrupt: refused, not shown as if every file were added.
+#[test]
+fn details_refuses_a_missing_parent_outside_a_shallow_clone() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    let parent = t.commit("first");
+    t.write("a.txt", b"b\n");
+    let child = t.commit("second");
+    // The parent's object goes; the repository is not shallow.
+    let object = t
+        .path()
+        .join(format!(".git/objects/{}/{}", &parent[..2], &parent[2..]));
+    std::fs::remove_file(&object).unwrap();
+
+    let err = commits::details(&t.repo(), &child).unwrap_err();
+    assert!(err.message.contains(&child), "{err:?}");
+    assert!(err.message.contains("parent"), "{err:?}");
+}
+
+/// B141: renames are keyed by the paths' bytes: two paths that are not valid UTF-8 and
+/// read the same once made readable are told apart.
+#[test]
+fn details_keys_renames_by_the_path_s_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    let t = TestRepo::new();
+    // The file system refuses such names: the index is written directly.
+    let stage = |path: &[u8], content: Option<&str>| {
+        let mut cmd = std::process::Command::new("git");
+        cmd.current_dir(t.path()).envs(t.isolation_env());
+        match content {
+            Some(content) => {
+                let blob = t.path().join("blob");
+                std::fs::write(&blob, content).unwrap();
+                let id = t.git(&["hash-object", "-w", "blob"]);
+                std::fs::remove_file(&blob).unwrap();
+                cmd.args(["update-index", "--add", "--cacheinfo"]).arg(
+                    std::ffi::OsStr::from_bytes(
+                        &[format!("100644,{},", id.trim()).as_bytes(), path].concat(),
+                    ),
+                );
+            }
+            None => {
+                cmd.args(["update-index", "--force-remove", "--"])
+                    .arg(std::ffi::OsStr::from_bytes(path));
+            }
+        }
+        assert!(cmd.status().unwrap().success());
+    };
+    let body = |tag: &str| (0..20).map(|i| format!("{tag} {i}\n")).collect::<String>();
+    // Both read as "x\u{FFFD}.txt".
+    stage(b"x\xff.txt", Some(&body("first")));
+    stage(b"x\xfe.txt", Some(&body("second")));
+    t.git(&["commit", "-q", "-m", "base"]);
+    stage(b"x\xff.txt", None);
+    stage(b"x\xfe.txt", None);
+    stage(b"one.txt", Some(&body("first")));
+    t.git(&["commit", "-q", "-m", "rename one, delete the other"]);
+    let oid = t.git(&["rev-parse", "HEAD"]).trim().to_string();
+
+    let d = commits::details(&t.repo(), &oid).unwrap();
+
+    let kinds: Vec<(Option<String>, ChangeKind)> = d
+        .files
+        .iter()
+        .map(|f| (f.old_path.clone(), f.kind))
+        .collect();
+    assert_eq!(d.files.len(), 2, "{:?}", d.files);
+    assert!(
+        kinds.contains(&(None, ChangeKind::Deleted)),
+        "{:?}",
+        d.files
+    );
+    assert!(
+        kinds
+            .iter()
+            .any(|(old, kind)| *kind == ChangeKind::Renamed && old.is_some()),
+        "{:?}",
+        d.files
+    );
+}
+
 #[test]
 fn details_reports_a_type_change() {
     let t = TestRepo::new();
