@@ -730,17 +730,71 @@ test("commit search waits for the pause, needs three characters, and drops stale
   expect(document.getElementById(capped.getAttribute("aria-labelledby")!)!.textContent).toBe("Commits");
 });
 
+/** Row `i` of a graph as the core's `graph_rows` answers it: every row from `start` to `end`. */
+const rowsFrom = (generation: number) => (_id: number, start: number, end: number) =>
+  Promise.resolve({
+    generation,
+    rows: Array.from({ length: end - start }, (_, k) => ({
+      oid: oid(String(start + k)),
+      lane: 0,
+      color: 0,
+      edges: [],
+      is_merge: false,
+      summary: `commit ${start + k}`,
+      author: "a",
+      time: 0,
+      refs: [],
+    })),
+  });
+
+test("the Commits section reads its matches' rows in a few asks, the same rows in the same order (UI-5)", async () => {
+  vi.useFakeTimers();
+  const answers: { query: string; resolve: (m: unknown) => void }[] = [];
+  commands.graphSearch.mockImplementation((_id: number, query: string) => new Promise((resolve) => answers.push({ query, resolve })));
+  commands.graphRows.mockImplementation(rowsFrom(4));
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10);
+  });
+  pressK();
+  const search = async (query: string, rows: number[]) => {
+    commands.graphRows.mockClear();
+    type(query);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    await act(async () => {
+      answers.at(-1)!.resolve({ generation: 4, complete: true, truncated: false, searched: 10_000, rows });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const commits = screen.getAllByRole("group").at(-1)!;
+    return within(commits).getAllByRole("option").map(labelOf);
+  };
+  // Eight matches close together: one ask. Only the first eight of more are read.
+  expect(await search("abc", [3, 4, 10, 12, 40, 41, 42, 60, 61, 70])).toEqual([3, 4, 10, 12, 40, 41, 42, 60].map((i) => `commit ${i}`));
+  expect(commands.graphRows).toHaveBeenCalledTimes(1);
+  // Three clusters far apart: one ask each, none of more than 64 rows.
+  expect(await search("abcd", [1, 2, 3, 500, 501, 9000, 9001, 9002])).toEqual([1, 2, 3, 500, 501, 9000, 9001, 9002].map((i) => `commit ${i}`));
+  expect(commands.graphRows).toHaveBeenCalledTimes(3);
+  expect(commands.graphRows.mock.calls.every(([, start, end]) => end - start <= 64)).toBe(true);
+  // A match past the graph's end (no row answered) is left out, as before.
+  commands.graphRows.mockImplementation((id: number, start: number, end: number) => rowsFrom(4)(id, start, Math.min(end, 9001)));
+  expect(await search("abcde", [5, 9000, 9001])).toEqual(["commit 5", "commit 9000"]);
+  // The rows of an ask answered from another graph are dropped; the others stay.
+  commands.graphRows.mockImplementation((id: number, start: number, end: number) => rowsFrom(start >= 500 ? 5 : 4)(id, start, end));
+  expect(await search("abcdef", [1, 2, 500, 3])).toEqual(["commit 1", "commit 2", "commit 3"]);
+  expect(commands.graphRows.mock.calls.map(([, start, end]) => [start, end])).toEqual([
+    [1, 4],
+    [500, 501],
+  ]);
+});
+
 test("the Commits section is searched again when the graph completes or is replaced, with no key (B110)", async () => {
   vi.useFakeTimers();
   const answers: { query: string; resolve: (m: unknown) => void }[] = [];
   commands.graphSearch.mockImplementation((_id: number, query: string) => new Promise((resolve) => answers.push({ query, resolve })));
   let generation = 4;
-  commands.graphRows.mockImplementation((_id: number, start: number) =>
-    Promise.resolve({
-      generation,
-      rows: [{ oid: oid("e"), lane: 0, color: 0, edges: [], is_merge: false, summary: `commit ${start}`, author: "a", time: 0, refs: [] }],
-    }),
-  );
+  commands.graphRows.mockImplementation((id: number, start: number, end: number) => rowsFrom(generation)(id, start, end));
   render(<Harness app={makeApp()} ws={workspace()} />);
   await act(async () => {
     await vi.advanceTimersByTimeAsync(10);
