@@ -1887,7 +1887,7 @@ describe("the working row steps aside (spec, Part 4)", () => {
     expect(heading.nextElementSibling!.textContent).toBe("");
   });
 
-  test("an open menu holds the row through status flips; it lands once on close and the selection moves at most once", async () => {
+  test("an open menu holds the row and the selection through status flips; both land once on close", async () => {
     commands.status.mockResolvedValue(DIRTY);
     await open();
     expect(selected()).toBeNull();
@@ -1902,11 +1902,15 @@ describe("the working row steps aside (spec, Part 4)", () => {
       expect(rowButton()).not.toBeNull();
       seen.push(selected());
     }
-    expect(seen).toEqual([HEAD, HEAD, HEAD, HEAD, HEAD]);
-    // One read of HEAD, for the one clean arrival with nothing selected.
-    expect(commands.refsList.mock.calls.length - reads).toBe(1);
+    // Nothing moves under the menu, and HEAD is not read while it is open.
+    expect(seen).toEqual([null, null, null, null, null]);
+    expect(commands.refsList.mock.calls.length - reads).toBe(0);
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await act(async () => {});
+    await act(async () => {});
+    // One read of HEAD, for the clean arrival held under the menu.
+    expect(commands.refsList.mock.calls.length - reads).toBe(1);
+    expect(selected()).toBe(HEAD);
     expect(rowButton()).toBeNull();
   });
 
@@ -2080,9 +2084,9 @@ describe("the working row steps aside (spec, Part 4)", () => {
     });
 
     test("a reset that leaves the tree clean, then a file edited later than the window: the new HEAD commit stays selected, the row comes in", async () => {
-      const real = performance.now.bind(performance);
+      const real = Date.now.bind(Date);
       let later = 0;
-      vi.spyOn(performance, "now").mockImplementation(() => real() + later);
+      vi.spyOn(Date, "now").mockImplementation(() => real() + later);
       await open();
       await graphAnswers();
       await refsAnswer();

@@ -174,7 +174,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   const dropTo = (head: string | null) => {
     const pick = row.afterDrop(head);
     setSelectedOid(pick);
-    dropPick.current = pick === null ? null : { oid: pick, at: performance.now() };
+    dropPick.current = pick === null ? null : { oid: pick, at: Date.now() };
   };
   /** Selects one commit (or none); a run that commit does not anchor goes. */
   const setSelectedOid = (oid: string | null) => {
