@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use gix::bstr::BStr;
+use gix::bstr::{BStr, BString};
 use gix::hash::ObjectId;
 use gix::object::tree::diff::ChangeDetached;
 use gix::objs::tree::{EntryKind, EntryMode};
@@ -84,7 +84,7 @@ pub fn details(repo: &Repo, oid: &str) -> Result<CommitDetails> {
     let parents: Vec<ObjectId> = commit.parent_ids().map(|p| p.detach()).collect();
     let tree = commit.tree().map_err(bad)?;
     // The boundary commit of a shallow clone names a parent that is not in the object
-    // store: it is shown like a root commit.
+    // store: it is shown like a root commit. Anywhere else a missing parent is damage.
     let parent_tree = match parents.first() {
         Some(parent) => match gix
             .try_find_object(*parent)
@@ -97,7 +97,16 @@ pub fn details(repo: &Repo, oid: &str) -> Result<CommitDetails> {
                     .tree()
                     .map_err(bad)?,
             ),
-            None => None,
+            None if gix.is_shallow().unwrap_or(false) => None,
+            None => {
+                return Err(CoreError::new(
+                    ErrorKind::Internal,
+                    format!(
+                        "The parent of commit {oid} is missing from the repository: it may be \
+                         damaged."
+                    ),
+                ));
+            }
         },
         None => None,
     };
@@ -107,23 +116,31 @@ pub fn details(repo: &Repo, oid: &str) -> Result<CommitDetails> {
     let changes = gix
         .diff_tree_to_tree(parent_tree.as_ref(), &tree, options)
         .map_err(|e| read_error(format!("Could not list the files commit {oid} changed."), e))?;
-    let renamed: HashMap<String, String> = renames::find(&gix, &changes)?
+    // Keyed by the paths' bytes: two paths that are not UTF-8 can read the same.
+    let renamed: HashMap<BString, BString> = renames::find(&gix, &changes)?
         .into_iter()
-        .map(|r| (lossy(r.from.as_ref()), lossy(r.to.as_ref())))
+        .map(|r| (r.from, r.to))
         .collect();
-    let mut files: Vec<FileChange> = changes
+    let sources: HashMap<&BStr, &BString> = renamed
         .iter()
-        .filter_map(file_change)
-        .filter(|f| !(f.kind == ChangeKind::Deleted && renamed.contains_key(&f.path)))
+        .map(|(from, to)| (to.as_ref(), from))
         .collect();
-    let sources: HashMap<&String, &String> = renamed.iter().map(|(from, to)| (to, from)).collect();
-    for file in &mut files {
+    let mut files: Vec<FileChange> = Vec::new();
+    for change in &changes {
+        let Some(mut file) = file_change(change) else {
+            continue;
+        };
+        let location = change.location();
+        if file.kind == ChangeKind::Deleted && renamed.contains_key(location) {
+            continue;
+        }
         if file.kind == ChangeKind::Added
-            && let Some(from) = sources.get(&file.path)
+            && let Some(from) = sources.get(&location)
         {
             file.kind = ChangeKind::Renamed;
-            file.old_path = Some((*from).clone());
+            file.old_path = Some(lossy(from.as_ref()));
         }
+        files.push(file);
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
 
