@@ -5,7 +5,7 @@ a change to, and what a bug report needs.
 
 ## Build and run
 
-memegit builds on macOS 13.3 or later. Install the [requirements](README.md#requirements), then:
+Install the [requirements](README.md#requirements), the Xcode Command Line Tools among them, then:
 
 ```sh
 npm ci
@@ -32,13 +32,13 @@ in [docs/develop/benchmarks-and-gates.md](docs/develop/benchmarks-and-gates.md).
 
 ## What a review holds a change to
 
-All the rules are in [docs/develop/conventions.md](docs/develop/conventions.md). The ones that
-matter most:
+The ones that matter most (all of them: [docs/develop/conventions.md](docs/develop/conventions.md)):
 
 - **Tests first.** New behaviour starts with a failing test. A change that must not alter
   behaviour keeps the existing tests green without changing them.
 - **Comments as strong as the code.** A comment says what the code does now, no more and no less.
-  Every interface file and declaration has one: `npm run check:comments` fails without it.
+  Every interface file has a header, and the declarations the check names (top-level ones,
+  members of exported types) have one: `npm run check:comments` fails without them.
 - **The security rules are binding.**
   [docs/architecture/security.md](docs/architecture/security.md) lists each rule, why it exists
   and where it is kept. A new feature follows the rule it falls under.

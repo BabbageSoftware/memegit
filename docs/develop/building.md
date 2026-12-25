@@ -6,6 +6,12 @@ name what another target would need in `src/platform`.
 
 ## What a build needs
 
+### The Xcode Command Line Tools
+
+The Rust build compiles C code (`aws-lc-sys`, `ring` and the tree-sitter grammars of automatic
+conflict resolution, through the `cc` crate) and links with Apple's tools. Install
+them with `xcode-select --install`, or install Xcode.
+
 ### Rust
 
 `rust-toolchain.toml` pins the toolchain:
@@ -193,8 +199,8 @@ sums them up.
 How they are wired in:
 
 - The root `Cargo.toml` has a `[patch.crates-io]` section that points `weave-core` and `sem-core`
-  at `vendor/weave-core` and `vendor/sem-core`. Its comment says "three changes"; there are four:
-  the fourth is the facts store (change 4 in `vendor/README.md`).
+  at `vendor/weave-core` and `vendor/sem-core`. Its comment names the four changes,
+  the fourth being the facts store (change 4 in `vendor/README.md`).
 - `crates/core/Cargo.toml` asks for `weave-core = "=0.7.0"` and
   `sem-core = { version = "=0.29.0", default-features = false, features = ["grammar-core"] }`.
   The exact versions keep the patch matching the copies.

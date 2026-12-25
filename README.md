@@ -18,12 +18,15 @@
 memegit is a Git client for macOS, for developers who want to see and change their repositories
 in a window without giving up the Git they already use. Each repository opens in its own tab with
 its history as a graph, its working changes and a terminal. It is held to speed limits that the
-repository checks: a launch, a scroll through 100,000 commits and a staged file each have a
-number they must stay under. Most changes can be undone with ⌘Z, up to the last push. When a
-merge, rebase, cherry-pick or revert stops with conflicts, the files that can be merged safely by
-function, class and key are resolved for you, and nothing is accepted until you say so. It runs on
-your machine only: it runs your own `git` for its writes, and its own network requests go only to
-GitHub, for the GitHub features.
+repository defines and its gates check: a launch, a scroll through 100,000 commits and a staged
+file each have a number they must stay under. Most changes can be undone with ⌘Z: the newest 30
+steps of each open tab, back to the last step that left your machine (a push, a pushed tag, a
+branch deleted on a remote). When a merge, rebase, cherry-pick or revert stops with conflicts,
+the files that can be merged safely by function, class and key are merged again and written to
+the working tree; none counts as resolved until you accept it, and you can put the conflict back.
+It runs on your machine and runs your own `git`. The Git commands it runs go to your remotes,
+among them a background fetch of the active repository every 60 seconds unless you turn it off;
+apart from those, it connects only to GitHub, for the GitHub features.
 
 ## Features
 
@@ -31,7 +34,7 @@ GitHub, for the GitHub features.
 [command palette](docs/user/command-palette.md))
 
 - Read the history as a graph, and show all commits, the current branch's or only yours.
-- Search commit messages, authors and ids.
+- Search the loaded commits' messages, authors and ids.
 - Load the newest 1,000 commits by default, or up to 100,000 (a setting).
 - Read the diff of an uncommitted file or of any file in a commit.
 - See what a merge, rebase, cherry-pick, revert or reset would do before you choose it.
@@ -40,8 +43,8 @@ GitHub, for the GitHub features.
 **Changes and commits** ([working changes](docs/user/working-changes.md),
 [committing](docs/user/committing.md), [stashes](docs/user/stashes.md))
 
-- Stage, unstage and discard whole files or single lines.
-- Commit and amend, with your Git hooks and signing as on the command line.
+- Stage and unstage whole files or single lines, and discard a file's changes.
+- Commit and amend with your Git hooks and commit signing (a passphrase needs a graphical pinentry).
 - Stash everything, untracked files included, then apply, pop or drop a stash.
 
 **Branches** ([branches](docs/user/branches.md), [merging](docs/user/merging.md),
@@ -50,7 +53,8 @@ GitHub, for the GitHub features.
 
 - Create, switch, rename and delete branches, and set their upstreams.
 - Merge or rebase from a menu, or drag a branch onto the working row and choose from a menu.
-- Rebase interactively: reorder, reword, squash, fix up or drop up to 200 commits.
+- Rebase interactively: reorder, reword, squash, fix up or drop up to 200 commits with no merge
+  among them.
 - Cherry-pick, revert, reset to or check out a commit, or cherry-pick a run of commits.
 - Check out and push tags.
 - Set up git flow, then start and finish feature, release and hotfix branches.
@@ -62,16 +66,21 @@ GitHub, for the GitHub features.
 - Resolve a conflicted file block by block, take a whole side, or open your own merge tool.
 - Continue or abort a stopped merge, rebase, cherry-pick or revert, or skip a commit.
 - Have TypeScript, JavaScript, Python, Go, Rust, Java, JSON and TOML files merged again by
-  function, class and key. A file is written only when every check passes (Git 2.43 or later).
+  function, class and key, and written when every check passes; then accept each file or put the
+  conflict back (Git 2.43 or later).
 
 **Remotes and GitHub** ([remotes](docs/user/remotes.md), [sync](docs/user/sync.md),
 [GitHub](docs/user/github.md), [pull requests](docs/user/pull-requests.md))
 
-- Add, rename and remove remotes; fetch, pull and push, each with a cancel.
+- Clone a repository; add, rename and remove remotes, change a remote's address, and delete a
+  branch on a remote.
+- Fetch, pull and push, each with a cancel, and force push with a lease once you confirm.
 - Fetch the active repository in the background, every 60 seconds by default.
 - Connect your GitHub account with a device code; the sign-in is kept in the macOS Keychain.
-- Publish, create or fork a repository on GitHub, and add an SSH key to your account.
-- Open, check out and merge pull requests. GitHub is the only hosting service built in.
+- Publish, create or fork a repository on GitHub, and have memegit make an SSH key and add it to
+  your account.
+- Create, check out and merge pull requests, and open a repository, branch, commit or pull
+  request on GitHub. GitHub is the only hosting service built in.
 
 **A safety net** ([undo](docs/user/undo.md), [notifications](docs/user/notifications.md),
 [terminal](docs/user/terminal.md))
@@ -84,8 +93,10 @@ GitHub, for the GitHub features.
 
 Being quick is the app's promise, and the repository holds it to numbers. The bench programs in
 `crates/core/benches/` time the core, and the scripts in `scripts/` start the release app and time
-what a person would see. A gate fails when its number reaches its limit. The fixtures they read are
-generated repositories: a history of 100,000 commits and a tree of 50,000 files.
+what a person would see. A gate fails when its number reaches its limit, or for the scroll when
+fewer than 95% of the frame slots are on time. `npm run check` runs the bundle gate; the benches
+and the scripts are run by hand (there is no CI). The fixtures they read are generated
+repositories: a history of 100,000 commits and a tree of 50,000 files.
 
 | What is measured | Limit | One run |
 | --- | --- | --- |
@@ -115,13 +126,15 @@ you build is not signed or notarised.
 | Platform | Support |
 | --- | --- |
 | macOS 13.3 or later | Supported. |
-| Linux, Windows | Does not build. The core's platform module stops the build with a message naming what another system needs (process facts, opening a file, Git's locations, the terminal and the password prompt). |
+| Linux, Windows | Does not build. The core's platform module stops the build with a message naming what another system needs: a process start time, a process list and opening a file without following links; outside Unix also Git's locations, child process groups, the terminal and the password prompt. |
 
 ## Getting started
 
 ### Requirements
 
 - macOS 13.3 or later.
+- The Xcode Command Line Tools (`xcode-select --install`): the build compiles C code and links
+  with Apple's tools.
 - Rust 1.100.1, pinned in `rust-toolchain.toml`; [rustup](https://rustup.rs) installs it on first
   use.
 - Node.js `^22.22.2`, `^24.15.0` or 26 or later (the range `jsdom` asks for), with npm.
@@ -181,8 +194,9 @@ vulnerability** on the repository's **Security** tab.
 
 memegit is released under the [MIT License](LICENSE). The third-party crates that automatic
 conflict resolution brings, with their licences, are listed in
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md); the two vendored crates and their changes are
-described in [vendor/README.md](vendor/README.md).
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md); it is not yet a full list of memegit's
+dependencies. The two vendored crates and their changes are described in
+[vendor/README.md](vendor/README.md).
 
 ## Acknowledgements
 
