@@ -8,7 +8,9 @@
  * `develop` and the usual prefixes, as they are when drawn: a field follows them as they
  * arrive or change until the person changes it. A name that would not show as it is
  * (`oneLine(n) !== n`) is never offered nor put into a field: such a branch is not in the
- * production list, and such a saved name leaves its field empty. A development branch that does not exist is said
+ * production list, and such a saved name leaves its field empty (a saved version tag prefix,
+ * which may be empty, is then kept as saved until the person changes its field or clears it,
+ * and a line under the field says so). A development branch that does not exist is said
  * beside its field. Before it is created the core checks the settings as set up would,
  * that branch aside (`flowSetupCheck`); a refusal is said under the form and nothing is
  * created. Then it is created, without switching to it, from the active remote's branch of
@@ -45,6 +47,9 @@ const PREFIXES = [
   { key: "version_tag", label: "Version tag" },
 ] as const;
 
+export const KEPT_TAG = "A saved prefix that cannot be shown here is kept until you type a new one.";
+export const CLEAR_TAG = "Clear it";
+
 /** Whether `name` shows as it is: only such a name is offered or put into a field. */
 const shows = (name: string) => oneLine(name) === name;
 
@@ -76,8 +81,11 @@ export function flowSettingsMode(refs: Refs_Serialize | null): boolean {
 type Props = {
   bench: Workbench;
   layout: "dialog" | "section";
-  /** Called once a write has set git flow up, while the form is not gone. */
-  onSaved: () => void;
+  /**
+   * Called once a write has set git flow up, while the form is not gone; `edited` when the
+   * person changed a field while it was being sent.
+   */
+  onSaved: (edited: boolean) => void;
   /** Called on every change the person makes to a field. */
   onEdit?: () => void;
   /** Set by what holds the form when it goes; the form also sets it when it unmounts. */
@@ -99,6 +107,8 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
   // form follows the repository's settings as they arrive or change, never over a typed field.
   const [edits, setEdits] = useState<Partial<FlowSettings>>({});
   const form: FlowSettings = { ...startValues(refs), ...edits };
+  const savedTag = flowOf(refs)?.version_tag;
+  const hiddenTag = savedTag && !shows(savedTag) ? savedTag : null;
   const [refusal, setRefusal] = useState<{ sent: string; text: string } | null>(null);
   const [sending, setSending] = useState(false);
   const noteId = useId();
@@ -107,6 +117,8 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
   // Set once what holds the form is gone: no further write starts, and a refusal is a notice.
   const own = useRef(false);
   const gone = given ?? own;
+  // The person's changes so far, counted: a save says whether one came while it was sent.
+  const editCount = useRef(0);
   useEffect(() => {
     gone.current = false;
     return () => {
@@ -120,7 +132,9 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
     feature: form.feature.trim(),
     release: form.release.trim(),
     hotfix: form.hotfix.trim(),
-    version_tag: form.version_tag.trim(),
+    // A saved version tag prefix that would not show as it is starts as an empty field, which
+    // may be sent as it is: until the person changes that field, the saved prefix is kept.
+    version_tag: edits.version_tag === undefined && hiddenTag !== null ? hiddenTag : form.version_tag.trim(),
   };
   // Only a branch whose name shows as it is can be chosen.
   const branches = (refs?.locals ?? []).map((b) => b.name).filter(shows);
@@ -133,6 +147,7 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
     busy !== null || sending || settings.production === "" || settings.development === "" || sameBranch !== null || PREFIXES.some((p) => empty(p.key) !== null);
 
   const set = (key: keyof FlowSettings) => (value: string) => {
+    editCount.current += 1;
     onEdit?.();
     setEdits((f) => ({ ...f, [key]: value }));
   };
@@ -143,6 +158,7 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
     setSending(true);
     setRefusal(null);
     const sent = settings;
+    const editsAtSubmit = editCount.current;
     if (created !== null) {
       // Nothing is created for settings the core would refuse.
       const refused = await commands.flowSetupCheck(bench.repoId, sent).then(
@@ -177,7 +193,7 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
       },
     );
     setSending(false);
-    if (r?.ok && !gone.current) onSaved();
+    if (r?.ok && !gone.current) onSaved(editCount.current !== editsAtSubmit);
   }
 
   const field = "rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent";
@@ -209,6 +225,19 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
       ))}
     </select>
   );
+  // The saved version tag prefix kept unseen: said under its field, with a way to clear it.
+  const keptTag = hiddenTag !== null && edits.version_tag === undefined;
+  const keptId = useId();
+  const kept = (key: (typeof PREFIXES)[number]["key"]) =>
+    key === "version_tag" &&
+    keptTag && (
+      <span className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
+        <span id={keptId}>{KEPT_TAG}</span>
+        <button type="button" className="rounded border border-border px-2 py-0.5 hover:bg-surface" onClick={() => set("version_tag")("")}>
+          {CLEAR_TAG}
+        </button>
+      </span>
+    );
   const note =
     created !== null ? (
       <span id={noteId} className="text-xs break-words text-fg-muted">
@@ -245,8 +274,9 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
         <RowGroup title="Prefixes">
           {PREFIXES.map((p) => (
             <Row key={p.key} label={p.label} htmlFor={id(p.key)}>
-              {textInput(p.key, undefined, id(p.key))}
+              {textInput(p.key, p.key === "version_tag" && keptTag ? keptId : undefined, id(p.key))}
               {reason(empty(p.key))}
+              {kept(p.key)}
             </Row>
           ))}
         </RowGroup>
@@ -278,8 +308,9 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
         <legend className="mb-1 text-xs text-fg-muted">Prefixes</legend>
         {PREFIXES.map((p) => (
           <div key={p.key} className="flex flex-col gap-1">
-            {labelled(p.label, textInput(p.key))}
+            {labelled(p.label, textInput(p.key, p.key === "version_tag" && keptTag ? keptId : undefined))}
             {reason(empty(p.key))}
+            {kept(p.key)}
           </div>
         ))}
       </fieldset>

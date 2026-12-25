@@ -3,8 +3,9 @@
  * memory while it is open (design Part 2: "kept for the repository while it is open,
  * asked again when the dialog is opened again"): a second open shows the last list at once
  * while it is asked again, and the new answer replaces it. Dropped when the repository's
- * tab closes and when the account changes (the pull requests store's `dropPulls` and
- * `refreshAllPulls`); an answer asked for before a drop is not kept.
+ * tab closes, when the account changes, and when the remote its current branch pushes to,
+ * or that remote's address, changes (the pull requests store's `dropPulls`,
+ * `refreshAllPulls` and `followPulls`); an answer asked for before a drop is not kept.
  */
 import type { RepoId } from "../../ipc/bindings";
 

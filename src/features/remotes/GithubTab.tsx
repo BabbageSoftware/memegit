@@ -13,21 +13,24 @@
  * GitHub`; `Name`: `origin` when free, else the chosen repository owner's login when it is
  * a valid remote name, free, and shows as it is, else empty; a name typed is never replaced.
  * `Add remote` adds the address the app built for the chosen repository, through the
- * dialog's `send`. A listing that fails reads the status again (the sign-in may be gone).
+ * dialog's `send`. A listing that fails reads the status again (the sign-in may be gone), and
+ * so does the account store saying connected when the status read said not (connected from
+ * the connect dialog or Settings): until that answer the tab shows nothing.
  * The list gone (a disconnect, or no permission), nothing chosen from it stays.
  *
  * Under them, when a remote of the repository is on GitHub and none points at a repository
  * of the connected login (each GitHub remote's owner is asked of the core,
  * `githubRemoteCheck`, once this tab shows the list): `Fork and add remote…`, disabled while
  * a write runs, which closes the dialog and asks for the fork dialog (`onFork`) for the
- * active remote when it is on GitHub, else the first GitHub remote.
+ * active remote when it is on GitHub, else the first GitHub remote; one whose address names
+ * no repository the core can read is passed over for the next.
  */
 import { Suspense, lazy, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { commands, type CoreError, type GithubRepo, type GithubStatus } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { tellAccount, useKnownAccount } from "../github/account";
 import { hasGithubRemote, isGithubRemote } from "../github/githubActions";
-import { CANNOT_LIST, NOT_SET_UP } from "../github/GithubSection";
+import { CANNOT_LIST, NOT_SET_UP } from "../github/sentences";
 import { originTaken, remoteNameProblem } from "../github/NewRepositoryDialog";
 import { RepoList, type Taken } from "../github/RepoList";
 import { notifyError } from "../oplog/Notice";
@@ -102,9 +105,14 @@ export function GithubTab({ bench, taken, busy, sending, send, onClose, onFork, 
     };
   }, []);
 
+  // Counts the status reads: only the answer of the one started last is taken here.
+  const reads = useRef(0);
+
   function readStatus() {
+    const read = ++reads.current;
     commands.githubStatus().then(
       (s) => {
+        if (read !== reads.current) return;
         // What the dialog learned, the profile button shows too.
         if (s) tellAccount(s);
         if (!alive.current) return;
@@ -112,14 +120,25 @@ export function GithubTab({ bench, taken, busy, sending, send, onClose, onFork, 
         setAnswered(true);
       },
       (e) => {
+        if (read !== reads.current) return;
         notifyError(toCoreError(e));
-        if (alive.current) setAnswered(true);
+        if (!alive.current) return;
+        // Not known: the list is shown as before a status was read, and a failed listing reads it again.
+        setStatus(null);
+        setAnswered(true);
       },
     );
   }
 
+  // Connected since the status was read (the connect dialog, or Settings): until it is read
+  // again, whether the account can list is not known, and nothing is shown or asked.
+  const stale = answered && account?.connected === true && status !== null && !status.connected;
+  useEffect(() => {
+    if (stale) readStatus();
+  }, [stale]);
+
   let view: View;
-  if (!answered) view = "wait";
+  if (!answered || stale) view = "wait";
   else if (account?.setUp === false) view = "notSetUp";
   else if (account?.connected !== true) view = "connect";
   else if (status?.connected === true && status.can_list === false) view = "cannotList";
@@ -158,10 +177,12 @@ export function GithubTab({ bench, taken, busy, sending, send, onClose, onFork, 
     };
   }, [listing, addressesKey]);
 
-  // The fork box: for the active remote when it is on GitHub, else the first GitHub remote.
+  // The fork box: for the active remote when it is on GitHub, else the first GitHub remote;
+  // passing over one whose address names no repository the core can read.
   const login = account?.login ?? null;
   const active = refs?.active_remote ?? null;
-  const forkRemote = active !== null && githubRemotes.includes(active) ? active : (githubRemotes[0] ?? null);
+  const forkOrder = active !== null && githubRemotes.includes(active) ? [active, ...githubRemotes.filter((n) => n !== active)] : githubRemotes;
+  const forkRemote = forkOrder.find((n) => (owners.get(n) ?? null) !== null) ?? null;
   const forkRepo = forkRemote === null ? null : (owners.get(forkRemote) ?? null);
   const ownersKnown = githubRemotes.every((n) => owners.has(n));
   const ownsOne = login !== null && githubRemotes.some((n) => owners.get(n)?.owner.toLowerCase() === login.toLowerCase());

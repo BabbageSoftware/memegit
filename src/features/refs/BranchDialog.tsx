@@ -10,7 +10,9 @@
  */
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { commands } from "../../ipc/bindings";
+import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
+import { oneLine } from "../oplog/text";
 import { useWriteInFlight } from "../layout/writeGate";
 import { write, type DialogRequest, type Workbench } from "./actions";
 
@@ -121,12 +123,12 @@ type BranchDialogProps = {
 /** Creating a branch at a reference or commit, or renaming a local branch. */
 export function BranchDialog({ bench, request, onClose }: BranchDialogProps) {
   const running = useWriteInFlight(bench.repoId);
-  const busy = running ? `Wait for “${running}” to finish` : null;
+  const busy = busyText(running);
   const ok = (r: { ok: boolean } | null) => r?.ok === true;
   if (request.kind === "CreateBranch") {
     return (
       <NameDialog
-        title={`New branch from ${request.startLabel}`}
+        title={`New branch from ${oneLine(request.startLabel)}`}
         label="Branch name"
         action="Create branch"
         option={{ label: "Switch to the new branch", checked: true }}
@@ -140,9 +142,10 @@ export function BranchDialog({ bench, request, onClose }: BranchDialogProps) {
   }
   return (
     <NameDialog
-      title={`Rename ${request.name}`}
+      title={`Rename ${oneLine(request.name)}`}
       label="New name"
-      initial={request.name}
+      // A name that would not show as it is is never put into a field.
+      initial={oneLine(request.name) === request.name ? request.name : ""}
       action="Rename"
       busy={busy}
       onClose={onClose}

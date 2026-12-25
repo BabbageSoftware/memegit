@@ -117,8 +117,19 @@ function offerForce(
   refusedAt: string | null,
   dismiss: () => void,
 ): void {
+  // A references change while the two reads run may not be in them, and the watch below
+  // starts only once they answer: then they are made again.
+  let moved = false;
+  const early = onRepoChanged(repoId, (scopes) => {
+    if (scopes.includes("Refs")) moved = true;
+  });
   Promise.all([commands.refsList(repoId), commands.pushTarget(repoId, pushed, to)]).then(
     ([refs, target]) => {
+      early();
+      if (moved) {
+        offerForce(repoId, name, pushed, to, refused, refusedAt, dismiss);
+        return;
+      }
       // The push would go elsewhere than where it was refused: the offer no longer holds.
       const inputs = destinationInputs(refs, pushed);
       if (refusedAt !== null && inputs !== refusedAt) {
@@ -183,6 +194,9 @@ function offerForce(
         );
       });
     },
-    (e) => notifyError(toCoreError(e)),
+    (e) => {
+      early();
+      notifyError(toCoreError(e));
+    },
   );
 }

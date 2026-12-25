@@ -23,7 +23,7 @@ import { toCoreError } from "../../ipc/errors";
 import { Modal } from "../layout/Modal";
 import { notifyError } from "../oplog/Notice";
 import { refreshAllPulls } from "../pulls/store";
-import { accountConnected, readAccount } from "./account";
+import { accountAsked, accountConnected, readAccount } from "./account";
 
 /** How often the dialog asks the core how the connect is going. */
 export const POLL_MS = 1000;
@@ -77,6 +77,8 @@ export function ConnectDialog({ onConnected, onClose }: Props) {
   // StrictMode in development) starts a second connect, which replaces the first in the
   // core, and the first run's cleanup cancels only its own connect, by its id.
   useEffect(() => {
+    // Connect was pressed: a failed read of the account is said again.
+    accountAsked();
     let alive = true;
     /** This run's connect, once the core has answered; ended: approved or cancelled. */
     let connect: number | null = null;

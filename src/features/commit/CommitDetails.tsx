@@ -34,6 +34,13 @@ type Shown = { oid: string; path: string; diff: FileDiff | null; failed?: boolea
 
 export function CommitDetails({ repoId, oid, onError, diffHost, onDiffOpen }: Props) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
+  // A failed read is for that request only: once the selection moves, the commit chosen again
+  // is read again, and says Loading until it answers (not the old failure).
+  const [askedFor, setAskedFor] = useState(oid);
+  if (askedFor !== oid) {
+    setAskedFor(oid);
+    if (loaded?.details === null) setLoaded(null);
+  }
   const [shown, setShown] = useState<Shown | null>(null);
   // Increases with every diff request and every change of commit: an answer is used
   // only if no request was made after it.

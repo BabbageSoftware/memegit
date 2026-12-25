@@ -12,7 +12,8 @@
  * after the last change, so the rule lives in one place; only the answer for the address as
  * it is now counts (while it is awaited the hint is the neutral one), and `Add remote` waits
  * for it. Enter pressed before it has come is remembered and sent once the answer for the
- * same address is "accepted"; a changed address or a refusal (then shown) drops it.
+ * same address is "accepted" (once another write that started meanwhile has ended); a change
+ * of either field, the GitHub tab shown, or a refusal (then shown) drops it.
  *
  * `GitHub`: see `GithubTab`, which owns its status read, its choice, its name and the
  * fork box; the dialog gives it the write (`send`) both tabs share.
@@ -103,6 +104,8 @@ export function AddRemoteDialog({ bench, taken, onClose, onFork }: Props) {
 
   function show(next: Tab) {
     setTab(next);
+    // Another tab shown: a remembered Enter of URL is dropped.
+    if (next !== "URL") setQueued(null);
     if (next === "GitHub") setGithubShown(true);
   }
 
@@ -147,11 +150,12 @@ export function AddRemoteDialog({ bench, taken, onClose, onFork }: Props) {
   else hint = { text: answer.message, danger: true };
 
   // A remembered Enter: dropped when the address changed, sent or dropped once the
-  // answer for its address has come.
+  // answer for its address has come; kept while another write runs, and sent when it ends.
   useEffect(() => {
     if (queued === null) return;
     if (queued !== url) setQueued(null);
     else if (answer !== null) {
+      if (answer.ok && busy !== null) return;
       setQueued(null);
       if (!blocked) sendUrl();
     }
@@ -273,6 +277,8 @@ export function AddRemoteDialog({ bench, taken, onClose, onFork }: Props) {
                   onChange={(e) => {
                     setName(e.target.value);
                     setNameError(null);
+                    // Changed since Enter was pressed: the remembered Enter is dropped.
+                    setQueued(null);
                   }}
                   className={field}
                 />
@@ -298,6 +304,7 @@ export function AddRemoteDialog({ bench, taken, onClose, onFork }: Props) {
                   onChange={(e) => {
                     setAddress(e.target.value);
                     setAddressError(null);
+                    setQueued(null);
                   }}
                   className={field}
                 />

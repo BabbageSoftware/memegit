@@ -293,28 +293,38 @@ export const pushTagRepo = (repoId: RepoId, name: string): Promise<RemoteResult<
  * `retry`, which should let the person edit what they asked for and try again.
  */
 export function cloneRepo(url: string, dest: string, retry?: () => void): Promise<RepoInfo | null> {
-  return track("Clone", null, `Cloning into ${dest}`, (opId) => commands.clone(url, dest, opId)).then(
-    (info) => info,
-    (e) => {
-      const err = toCoreError(e);
-      if (err.kind !== "Cancelled") {
-        notifyError(
-          err,
-          retry
-            ? {
-                label: "Edit and try again…",
-                repoId: null,
-                run: (dismiss) => {
-                  dismiss();
-                  retry();
-                },
-              }
-            : null,
-        );
-      }
-      return null;
-    },
-  );
+  // The address (it may hold a password) is held by the clone's call only, which goes when
+  // the clone settles: nothing made here that outlives it (the failure's notice and its
+  // retry) shares a scope with it.
+  return track("Clone", null, `Cloning into ${dest}`, cloneCall(url, dest)).then((info) => info, cloneFailed(retry));
+}
+
+/** The clone's call: holds the address while the clone runs. */
+function cloneCall(url: string, dest: string): (opId: string) => Promise<RepoInfo> {
+  return (opId) => commands.clone(url, dest, opId);
+}
+
+/** A failed clone's notice, offering `retry` (which holds no password); null for a cancel. */
+function cloneFailed(retry: (() => void) | undefined): (e: unknown) => null {
+  return (e) => {
+    const err = toCoreError(e);
+    if (err.kind !== "Cancelled") {
+      notifyError(
+        err,
+        retry
+          ? {
+              label: "Edit and try again…",
+              repoId: null,
+              run: (dismiss) => {
+                dismiss();
+                retry();
+              },
+            }
+          : null,
+      );
+    }
+    return null;
+  };
 }
 
 /** Tests only: forgets every operation and listener. */

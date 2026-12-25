@@ -33,7 +33,7 @@ import { write, type Workbench } from "../refs/actions";
 import { newOpId } from "../remotes/ops";
 import { tellAccount } from "./account";
 import { ConnectDialog } from "./ConnectDialog";
-import { NOT_SET_UP } from "./GithubSection";
+import { NOT_SET_UP } from "./sentences";
 
 export const NAME_EMPTY = "Give the repository a name.";
 export const NAME_CHARS = 'Use only letters, digits, ".", "-" and "_".';
@@ -366,7 +366,7 @@ export function NewRepositoryDialog({ onClose, onLocal, onCreated }: NewProps) {
                   <span data-testid="github-folder" className={`min-w-0 flex-1 truncate font-mono text-xs ${folder ? "" : "text-fg-muted"}`}>
                     {folder ? oneLine(folder) : NO_FOLDER}
                   </span>
-                  <button type="button" className={button} onClick={pickFolder}>
+                  <button type="button" aria-label="Choose folder…" className={button} onClick={pickFolder}>
                     Choose…
                   </button>
                 </div>
