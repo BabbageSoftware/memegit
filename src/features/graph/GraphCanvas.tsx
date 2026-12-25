@@ -737,6 +737,8 @@ class GraphView {
    */
   private readonly hoverSpans: number[] = [];
   private hoverOnMarks = false;
+  /** Whether the row under the pointer hid something in the branch column, as last seen. */
+  private hoverHidden = false;
   private hoverTimer = 0;
   /** A press on the scroller is held: set by `press`, cleared by a move with no button down. */
   private pressHeld = false;
@@ -829,6 +831,7 @@ class GraphView {
     this.refsSeen = refs;
     if (refs === null && this.marks === null) return;
     this.marks = refs === null ? null : pillMarks(refs);
+    this.rehover();
     this.schedule();
   }
 
@@ -1611,16 +1614,33 @@ class GraphView {
     this.hoverSpans.length = 0;
     this.hoverOnMarks = false;
     this.hideCard();
+    this.hoverHidden = false;
     if (!column) return;
     const row = this.drawnAt(index);
     if (!row || row.refs.length === 0) return;
-    if (!hiddenLabels(row, this.refsWidth, this.current, this.text, this.marks)) {
+    this.hoverHidden = hiddenLabels(row, this.refsWidth, this.current, this.text, this.marks);
+    if (!this.hoverHidden) {
       // Nothing hidden: the card only for a pill with marks, under the pointer.
       markedSpans(row, this.refsWidth, this.current, this.text, this.marks, this.hoverSpans);
       this.hoverOnMarks = this.overSpans(x);
       if (!this.hoverOnMarks) return;
     }
     this.startCard(index);
+  }
+
+  /**
+   * The marks changed (a references read): when the row under the pointer now hides
+   * something else or has other marked pills, the hover there ends and the next move looks
+   * again. Once per references read, for that one row; nothing when the pointer is on none.
+   */
+  private rehover() {
+    if (this.hoverIndex < 0 || !this.hoverColumn) return;
+    const row = this.drawnAt(this.hoverIndex);
+    const hidden = row !== undefined && row.refs.length > 0 && hiddenLabels(row, this.refsWidth, this.current, this.text, this.marks);
+    const spans: number[] = [];
+    if (row !== undefined && !hidden) markedSpans(row, this.refsWidth, this.current, this.text, this.marks, spans);
+    if (hidden === this.hoverHidden && spans.length === this.hoverSpans.length && spans.every((x, i) => x === this.hoverSpans[i])) return;
+    this.endHover();
   }
 
   /** Whether canvas x is on one of `hoverSpans`. */

@@ -258,6 +258,27 @@ describe("the hover card", () => {
     expect(card()).toBeNull();
   });
 
+  test("a references read that changes the marks under a resting pointer: the next move on the row looks again", async () => {
+    rowsAt = (i) => (i === 3 ? row(3, [local("feature"), local("main")]) : row(i));
+    let refs = refsOf(true);
+    const view = await show(() => refs);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const y = 3 * ROW_HEIGHT + 10;
+    move(20, y);
+    // `main` is no longer pushed: its pill carries no mark now.
+    refs = refsOf(false);
+    view.rerender(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refs={() => refs} refsWidth={360} />);
+    move(75, y);
+    await wait(500);
+    expect(card()).toBeNull();
+    // Pushed again, with the pointer resting on `main`: moving on it shows its card.
+    refs = refsOf(true);
+    view.rerender(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refs={() => refs} refsWidth={360} />);
+    move(80, y);
+    await wait(120);
+    expect(card()).not.toBeNull();
+  });
+
   test("a row whose only branch is not pushed, with nothing cut, shows none", async () => {
     await show(() => refsOf(true));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
