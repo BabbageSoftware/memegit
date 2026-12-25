@@ -115,7 +115,7 @@ export const LazyAutoBanner = part((m) => m.AutoBanner);
 /** The conflict editor's part (`AutoPanel`), rendered by `ConflictEditor.tsx` for a file resolved automatically. */
 export const LazyAutoPanel = part((m) => m.AutoPanel);
 
-/** An operation the app ran in `repoId` stopped with conflicts. A failed load is told by `loadAuto`. */
+/** A write of the app in `repoId` answered `Conflicts`. A failed load is told by `loadAuto`. */
 export function afterStop(repoId: RepoId): void {
   loadAuto().then(
     (m) => m.afterStop(repoId),

@@ -4,7 +4,8 @@
  * (`changes/ChangesPanel.tsx`) and the command palette (`palette/Palette.tsx`).
  *
  * `prefetchDialogs()` loads every one once in the background after the first frame and the
- * first graph rows (`Root.tsx`),
+ * first graph rows, or `PREFETCH_WAIT_MS` after the first frame if no rows come first
+ * (`Root.tsx`),
  * so no first open waits on its code: once a dialog's code is in, it renders at once, as if
  * it had never been split, and never suspends (as `terminal/xtermChunk.ts` renders xterm).
  * Opened before its code is in, it shows once the code arrives; meanwhile its `fallback` is

@@ -32,7 +32,7 @@ import { ViewSwitch } from "./ViewSwitch";
 type Props = {
   /** The repository the file is in. */
   repoId: RepoId;
-  /** The conflicted file, repo-relative; also the text editor's accessible name. */
+  /** The conflicted file, repo-relative; the text editor's accessible name is `Resolve PATH`. */
   path: string;
   /** The words for the two sides (`labels.ts`). */
   labels: { ours: string; theirs: string };

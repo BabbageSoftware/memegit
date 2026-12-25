@@ -8,7 +8,7 @@
  *   write again (its label: a fast double click) is refused with no notice: it runs.
  * - Failed: the core's error is shown, unless `handled` takes it. A cancellation the
  *   person asked for is a result, not a failure: it is not shown.
- * - A write that answers `Conflicts` (an operation the app ran stopped with conflicts)
+ * - A write that answers `Conflicts` (it stopped with conflicts)
  *   tells `onConflictStop`'s listener: automatic resolution may follow.
  * - In every case the status is read again (unless `refresh` is false: the caller reads
  *   it itself, with what else it needs).
@@ -47,7 +47,8 @@ let conflictStop: ((repoId: RepoId) => void) | null = null;
 
 /**
  * Sets the one listener told when a write answers `Conflicts`; a later call replaces it.
- * Automatic resolution's code sets it when it loads, so before then nobody is told.
+ * Set by `conflicts/autoState.ts` when its module is evaluated, with the first screen (the
+ * conflict banner and the working changes import it), so before any write can stop.
  */
 export function onConflictStop(cb: (repoId: RepoId) => void): void {
   conflictStop = cb;
@@ -64,7 +65,7 @@ export function gatedWrite<T>(repoId: RepoId, label: string, op: (opId: string) 
     if (r === null) {
       if (running !== label) notifyBusy(repoId, running);
     } else if (!r.ok && r.error.kind !== "Cancelled" && !options.handled?.(r.error)) notifyError(r.error);
-    // An operation the app ran stopped with conflicts: automatic resolution may follow.
+    // The write stopped with conflicts: automatic resolution may follow.
     if (r?.ok && r.value === "Conflicts") conflictStop?.(repoId);
     if (options.refresh !== false) refreshStatus(repoId);
     return r;

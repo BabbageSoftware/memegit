@@ -2,11 +2,11 @@
  * Automatic conflict resolution, the work and the views, loaded on first use
  * (`autoState.ts` holds what the first screen needs).
  *
- * - The run (`conflict_auto_resolve`), through the write gate: at once when an operation
- *   the app ran stops with conflicts and the setting `Resolve conflicts automatically` is
- *   on (`afterStop`), or when the person presses `Resolve automatically` in the conflict
- *   banner (shown while no run has been made at this stop and no file resolved
- *   automatically is listed). Files with unsaved edits in
+ * - The run (`conflict_auto_resolve`), through the write gate: when a write of the app
+ *   answers `Conflicts` and the setting `Resolve conflicts automatically` is on
+ *   (`afterStop`; not while another write holds the gate), or when the person presses
+ *   `Resolve automatically` in the conflict banner (shown while no run has been made at
+ *   this stop, the list of files resolved was read, and no file in it is listed). Files with unsaved edits in
  *   the conflict editor, or saved from it and not resolved, are not sent: an automatic
  *   resolution is never written over them. Files that failed are told once; the files
  *   left, and why, are listed under the banner.
@@ -26,10 +26,13 @@
  * Accepting goes through the core's `conflict_auto_accept`, which accepts a file only while
  * it holds exactly what was written, and refuses the others in words. Every write goes
  * through the write gate; nothing is accepted without a press. After each press here, when
- * focus fell to the page, it is moved to a visible control if one of those `keepFocus`
- * looks for is there. Names from the file reach the sentences here through `oneLine`; the
- * labels of the writes on one file (`Accepting …`, `Putting the conflict back in …`) carry
- * the path as it is, and the write gate shows them so (busy notice, disabled reasons).
+ * focus fell to the page, it is moved to a control in the page if one of those `keepFocus`
+ * looks for is there. Names from the file reach the sentences here through `oneLine`. The
+ * labels of the writes on one file (`Accepting …`, `Putting the conflict back in …`) hold
+ * the path as it is; where they are shown, the disabled reasons (`busyText`) and the
+ * workspace's running line put them through `oneLine`, the busy notice through
+ * `visibleText` (line breaks kept), and the merge tool button's tip shows a running
+ * write's label as it is.
  */
 import { useEffect, useSyncExternalStore } from "react";
 import {
@@ -144,7 +147,10 @@ export function names(paths: readonly string[]): string {
   return `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}`;
 }
 
-/** An operation the app ran stopped with conflicts: resolved at once when the setting is on. */
+/**
+ * A write of the app answered `Conflicts`: a quiet run when the setting is on, unless
+ * another write holds the gate by then or every conflicted file has edits of the person's.
+ */
 export function afterStop(repoId: RepoId): void {
   commands.settingsGet().then(
     (s) => {

@@ -96,15 +96,19 @@ type Phase =
 
 /**
  * The editor of `path`: its bar (the file's name, `unsaved edits`, `changed on disk`, the
- * view switch while the editor's code is not there, `Open in TOOL`, the take buttons, Save,
+ * view switch, disabled, while the workbench is not shown (the file being read or
+ * unreadable, the editor's code loading or failed), `Open in TOOL`, the take buttons, Save,
  * `Save and mark resolved` or `Mark resolved as it is`, Close), automatic resolution's part
  * for a file resolved automatically, a note on the sides, and the text or side-by-side view
  * (`ConflictWorkbench.tsx`, once its code is in). It reads the file with `file_read` and
  * writes with `file_write`, `conflict_mark_resolved` and `conflict_take`, each through the
  * write gate (the merge tool button and automatic resolution's part send their own writes,
- * through the gate too). The file's path is shown as it is in the bar and its title, the section's
- * label, the `Reading …` lines, the notice of dropped edits and the write labels;
- * confirmations show it through `oneLine`.
+ * through the gate too). The file's path is shown as it is in the bar and its title, the
+ * section's label and the `Reading …` line and tip. The notice of dropped edits shows it
+ * through `visibleText` (line breaks kept). The write labels hold it as it is and are shown
+ * through `oneLine` (disabled reasons, the running line), through `visibleText` in the
+ * busy notice, and as they are in the merge tool button's tip. Confirmations show it
+ * through `oneLine`.
  */
 export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Props) {
   const [phase, setPhase] = useState<Phase>({ k: "reading" });

@@ -100,10 +100,15 @@ const isFolder = (path: string) => path.endsWith("/");
  * unstaged and staged lists with their row and heading actions, the commit box, and the
  * chosen diff or the conflict editor in `diffHost`. It reads the status from the status
  * store and diffs with `diff_worktree_file`; it writes through the write gate (staging and
- * unstaging lines with `stage_lines` / `unstage_lines`, discarding with `discard` after a
- * confirmation, committing through the commit box). The rows, their tips and the write
- * labels show paths as they are; confirmations and the top line's branch go through
- * `oneLine`.
+ * unstaging whole files with `writeWholeFiles`, also Stage all and Unstage all; staging
+ * and unstaging lines with `stage_lines` / `unstage_lines`; discarding with `discard`
+ * after a confirmation; committing through the commit box). The rows, their tips and the
+ * buttons' names show paths as they are; the two notices (a file changed while a Discard
+ * was asked about, unsaved edits dropped) show them through `visibleText` (line breaks
+ * kept); the write labels hold them as they are and are shown through `oneLine`
+ * (disabled reasons, the running line), through `visibleText` in the busy notice, and as
+ * they are in the merge tool button's tip. Confirmations and the top line's branch go
+ * through `oneLine`.
  */
 export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Props) {
   const [status, setStatus] = useState<Status | null>(null);

@@ -14,7 +14,7 @@
  * `Merging` is whether a merge fast-forwards; `Default pull` is the pull the Pull button
  * runs (the three pulls of its menu).
  *
- * `Conflicts` is whether an operation the app ran that stops with conflicts has them
+ * `Conflicts` is whether, when a write of the app stops with conflicts, they are
  * resolved automatically where that is safe (on unless turned off). The interface reads the
  * setting at each such stop; the switch shows what the core saved, and a read answered
  * after a choice never undoes it.

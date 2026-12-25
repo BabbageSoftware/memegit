@@ -29,10 +29,10 @@
  * withdrawn when a references read shows that subject gone (the branch deleted or
  * renamed, the stash list changed), and with everything else when the repository goes.
  *
- * The pull request dialog, or instead the GitHub sign-in it may need, opens from here
- * (`pulls/entry.ts` decides which). Both are in chunks of their own: the dialog is a lazy
- * dialog (`lazyDialog.tsx`, loaded in the background), the sign-in's dialog is loaded when
- * first shown.
+ * The pull request dialog, or instead the GitHub sign-in it may need, is asked for from
+ * here (`pulls/entry.ts` decides which). The dialog is a lazy dialog shown here
+ * (`lazyDialog.tsx`, loaded in the background); the sign-in is shown by the app's
+ * `SignInLayer`, its dialog loaded when first shown.
  *
  * The finish dialog asked for by a stopped finish's notice (`flow/finish.ts`) opens here when
  * this repository's view is shown.

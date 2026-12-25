@@ -141,7 +141,7 @@ export function ConflictBanner({ repoId }: Props) {
   );
 }
 
-/** The sentence after `The … stopped.`: what is left and what to do, by what the status shows. */
+/** The sentence after the banner's first words: what is left and what to do, by what the status shows. */
 function describe(status: Status, op: OpKind | null): string {
   const n = status.conflicted.length;
   if (!op) return `Resolve ${n === 1 ? "the conflicted file" : `each of the ${n} conflicted files`} in the working changes; the stash was kept.`;
