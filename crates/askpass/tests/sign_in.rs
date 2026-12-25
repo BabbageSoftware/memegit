@@ -722,7 +722,7 @@ fn a_push_github_refuses_for_want_of_permission_points_to_a_fork_not_to_connecti
     assert_ne!(err.message, PUSH_DENIED);
 }
 
-/// B149: an answered push that exits 1 (a hook, or the server, printed the words) is not a
+/// An answered push that exits 1 (a hook, or the server, printed the words) is not a
 /// refused credential: Git's own failure, not the sign-in notice.
 #[test]
 fn an_answered_push_exiting_1_with_the_words_in_a_hooks_line_is_not_a_refused_sign_in() {

@@ -66,7 +66,7 @@ test("ConnectAgain keeps the account: it is connected, with too few permissions"
 });
 
 test("the repository picker's status read tells the account store, with no other call", async () => {
-  // Since B265 the button reads nothing when it is drawn; pressed while the account is not
+  // The button reads nothing when it is drawn; pressed while the account is not
   // known, it reads the status once. This account cannot list, so the picker stays shut and
   // the read is the only call.
   commands.githubStatus.mockResolvedValue({ ...status("hubot"), can_list: false });

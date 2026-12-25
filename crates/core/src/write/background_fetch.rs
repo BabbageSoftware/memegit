@@ -444,7 +444,7 @@ fn snapshot(turn: &WriteTurn<'_>) -> Result<RefSnapshot> {
 mod tests {
     use super::*;
 
-    /// B196: a sign-in fetch stopped at the limit leaves the core with the app's sentence
+    /// A sign-in fetch stopped at the limit leaves the core with the app's sentence
     /// alone; Git's last lines stay in the log line only. Any other fetch keeps them as its
     /// detail, as before.
     #[test]

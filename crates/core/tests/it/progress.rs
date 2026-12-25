@@ -159,7 +159,7 @@ fn throttle_flush_with_nothing_held_back_delivers_nothing() {
     assert_eq!(*count.borrow(), 1, "delivered at once, nothing held back");
 }
 
-/// B142: an update held back is delivered once the interval has passed even when no
+/// An update held back is delivered once the interval has passed even when no
 /// other update follows, so a quiet stretch does not show a stale value.
 #[test]
 fn a_trailing_throttle_delivers_what_it_held_back_after_a_quiet_stretch() {
@@ -185,7 +185,7 @@ fn a_trailing_throttle_delivers_what_it_held_back_after_a_quiet_stretch() {
     assert_eq!(*seen.lock().unwrap(), [Some(1), Some(3)]);
 }
 
-/// B142, review: a transfer's worth of updates (two seconds of them, many held back)
+/// A transfer's worth of updates (two seconds of them, many held back)
 /// starts one timer thread, and dropping the throttle ends it.
 #[test]
 fn a_trailing_throttle_starts_one_timer_for_a_whole_transfer() {

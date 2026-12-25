@@ -339,7 +339,7 @@ async fn unstage_lines_reverses_stage_lines() {
     assert_eq!(repo.read("f.txt"), changed.as_bytes());
 }
 
-/// B5: every line of a file deleted in the working tree, staged by lines, stages the
+/// Every line of a file deleted in the working tree, staged by lines, stages the
 /// deletion, not an empty file; every line of an added file, unstaged by lines, removes
 /// its entry, not leaves an empty one.
 #[tokio::test]
@@ -374,7 +374,7 @@ async fn every_line_of_a_deleted_or_added_file_stages_or_unstages_the_whole_file
     assert_eq!(repo.read("new.txt"), numbered(1..=2).as_bytes());
 }
 
-/// B13: a file a filter driver manages (as Git LFS) is not staged or unstaged by lines:
+/// A file a filter driver manages (as Git LFS) is not staged or unstaged by lines:
 /// the unstaged diff compares the stored form with the raw file, so a patch would put
 /// raw content into the index, bypassing the filter.
 #[tokio::test]
@@ -1115,7 +1115,7 @@ async fn discard_with_a_submodule_restores_the_file_and_leaves_the_submodule_alo
     assert!(repo.path().join("sub/.git").is_dir());
 }
 
-/// B4: a tracked submodule whose path is now a file or a symbolic link is refused: Git's
+/// A tracked submodule whose path is now a file or a symbolic link is refused: Git's
 /// restore would put an empty folder there and the file's content would be lost.
 #[tokio::test]
 async fn discard_refuses_a_submodule_path_that_is_now_a_file_or_a_link() {
@@ -1155,7 +1155,7 @@ async fn discard_refuses_a_submodule_path_that_is_now_a_file_or_a_link() {
     );
 }
 
-/// B15: a path that cannot be looked at (no permission on its folder) is refused, not
+/// A path that cannot be looked at (no permission on its folder) is refused, not
 /// taken as missing.
 #[tokio::test]
 async fn discard_refuses_a_path_it_cannot_look_at() {

@@ -957,7 +957,7 @@ mod tests {
         assert!(status.last_fetched_ms.is_some());
     }
 
-    /// B75: a fetch stopped (by a tab switch or a hidden window) is tried again as soon
+    /// A fetch stopped (by a tab switch or a hidden window) is tried again as soon
     /// as a skipped one, not a whole interval later.
     #[tokio::test(start_paused = true)]
     async fn a_skipped_or_stopped_fetch_is_tried_again_soon() {
@@ -1052,7 +1052,7 @@ mod tests {
         assert!(at.elapsed().unwrap_or_default() < Duration::from_secs(60));
     }
 
-    /// B75: a fetch stopped by hiding the window is caught up soon after the window is
+    /// A fetch stopped by hiding the window is caught up soon after the window is
     /// shown again.
     #[tokio::test(start_paused = true)]
     async fn a_fetch_stopped_by_a_hide_is_caught_up_on_return() {
@@ -1070,7 +1070,7 @@ mod tests {
         assert_eq!(host.fetches(), [(1, 60), (1, 71)]);
     }
 
-    /// B74: a failure streak ends when the repository has no remote left: `Auto fetch
+    /// A failure streak ends when the repository has no remote left: `Auto fetch
     /// failing` does not stay.
     #[tokio::test(start_paused = true)]
     async fn a_streak_ends_when_no_remote_is_left() {

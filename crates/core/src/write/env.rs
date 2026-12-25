@@ -147,7 +147,7 @@ fn inherited() -> HashMap<String, String> {
 mod tests {
     use super::*;
 
-    /// B133: an answer sent just before the lookup ended is used, never the inherited
+    /// An answer sent just before the lookup ended is used, never the inherited
     /// environment, however the blocking wait interleaves with it.
     #[test]
     fn get_blocking_sees_an_answer_sent_as_the_lookup_ends() {

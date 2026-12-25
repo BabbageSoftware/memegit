@@ -2135,7 +2135,7 @@ mod tests {
 
     use crate::oplog::OpLog;
 
-    /// B192 (c): a folder that could not be made because something the look did not find
+    /// A folder that could not be made because something the look did not find
     /// is there is not said to be "not empty".
     #[test]
     fn a_destination_found_taken_at_creation_is_not_said_to_be_not_empty() {

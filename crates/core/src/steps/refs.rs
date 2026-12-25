@@ -370,8 +370,8 @@ pub(crate) fn section_config(
         .collect())
 }
 
-/// Whether a `branch.<b>.<var>` value of an upstream may be kept, written back and shown
-/// (design constraint 3): for `remote`, exactly `.` or a name inside the remote-name rule
+/// Whether a `branch.<b>.<var>` value of an upstream may be kept, written back and shown:
+/// for `remote`, exactly `.` or a name inside the remote-name rule
 /// ([`is_remote_name`]); for `merge`, `refs/heads/NAME` with a valid NAME
 /// ([`branch_of_merge`](crate::read::refs::branch_of_merge)). `var` is lower-case; a
 /// setting written without a value never passes. Other variables are not an upstream's.
@@ -1271,7 +1271,7 @@ pub(super) fn current_status(
     crate::read::status::status(repo, git).map_err(failed)
 }
 
-// ----- actions that Task 5's planners share -----
+// ----- actions the planners share -----
 
 /// `memegit: undo <title>`, on one line.
 pub(super) fn reason(ctx: &PlanCtx<'_>) -> String {
@@ -2068,7 +2068,7 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim_end().to_string()
     }
 
-    /// M4: reading the steps list plans the target but walks no history for a pull.
+    /// Reading the steps list plans the target but walks no history for a pull.
     #[tokio::test(flavor = "current_thread")]
     async fn a_steps_list_read_runs_no_fast_forward_walk() {
         let root = tempfile::tempdir().unwrap();
@@ -2117,7 +2117,7 @@ mod tests {
         assert_eq!(writer.undo_plan().await.unwrap().refusal, None);
     }
 
-    /// CORE-5: the undo checks' status read opens one repository handle, for the route
+    /// The undo checks' status read opens one repository handle, for the route
     /// and the read.
     #[test]
     fn an_undo_check_status_read_opens_one_handle() {
@@ -2150,7 +2150,7 @@ mod tests {
         }
     }
 
-    /// OD-1: the undo checks' status runs `git status` as the status panel's read does:
+    /// The undo checks' status runs `git status` as the status panel's read does:
     /// the runner's Git with the runner's environment. A clean filter found only on the
     /// runner's `PATH` reads the file as clean in both.
     #[test]
@@ -2220,7 +2220,7 @@ mod tests {
         assert_eq!(check, panel);
     }
 
-    /// sec-undo: a branch's saved settings are written back only under keys
+    /// Security: a branch's saved settings are written back only under keys
     /// `branch.<name>.<var>` of exactly that branch, with a variable name Git reads; each
     /// runs as `git config --local --add -- <key> <value>` and is shown with `<value>`.
     #[test]

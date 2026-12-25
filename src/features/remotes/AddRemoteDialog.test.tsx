@@ -540,7 +540,7 @@ describe("the tabs", () => {
     const panel = screen.getByRole("tabpanel");
     expect(panel.getAttribute("aria-labelledby")).toBe(tab("URL").id);
     expect(within(panel).getByRole("textbox", { name: "GitHub address" })).toBeTruthy();
-    // Nothing is read while only URL has been shown (B265): no status read (the session's
+    // Nothing is read while only URL has been shown: no status read (the session's
     // first Keychain read), no listing.
     await flush();
     await flush();

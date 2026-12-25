@@ -552,7 +552,7 @@ mod tests {
         assert!(ok, "git {args:?}");
     }
 
-    /// CORE-3: a stage's and a commit's before and after records open two repository
+    /// A stage's and a commit's before and after records open two repository
     /// handles in all, one per record.
     #[test]
     fn stage_and_commit_records_open_one_handle_each() {

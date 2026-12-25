@@ -733,7 +733,7 @@ test("commit search waits for the pause, needs three characters, and drops stale
   const commits = screen.getAllByRole("group").at(-1)!;
   expect(document.getElementById(commits.getAttribute("aria-labelledby")!)!.textContent).toBe("Commits in the newest 1,000 commits");
   expect(within(commits).getAllByRole("option").map(labelOf)).toEqual(["commit 3"]);
-  // Capped by the core, `searched` is where the search stopped: the heading names no count (B266).
+  // Capped by the core, `searched` is where the search stopped: the heading names no count.
   type("abcdef");
   await act(async () => {
     await vi.advanceTimersByTimeAsync(150);
@@ -1291,7 +1291,7 @@ test("a held request is dropped when its repository is gone", async () => {
   expect(taken).not.toHaveBeenCalled();
 });
 
-// Fix round 1.
+// Further cases.
 
 test("keys of an input method's composition are left to it: no row runs, the active row stays, the palette stays open", async () => {
   render(<Harness app={makeApp()} ws={workspace()} />);
@@ -1359,7 +1359,7 @@ test("step two's title shows repository text with its marks: heading, accessible
   expect(dialog.textContent).not.toContain("\u202E");
 });
 
-// Final fix wave.
+// Further cases.
 
 test("references with no commit get no row and are no picker's target, as in the sidebar", async () => {
   refsNow = {
@@ -1588,7 +1588,7 @@ function shownRows(): string[][] {
   ]);
 }
 
-/** What the palette showed for each query before its sections were kept between renders (UI-4): label | disabled | right side. */
+/** What the palette showed for each query before its sections were kept between renders: label | disabled | right side. */
 const ROWS_SHOWN: Record<string, string[][]> = {
   "": [
     [

@@ -263,7 +263,7 @@ fn hash3(a: u64, b: u64, c: u64) -> u64 {
 #[path = "../../core/tests/common/clean_git_env.rs"]
 mod clean_git_env;
 
-/// `git -C dir` with an environment built from nothing (B301): the core's tests' list
+/// `git -C dir` with an environment built from nothing: the core's tests' list
 /// ([`clean_git_env::clean_git_env`]) with `HOME` at `dir` and no global configuration.
 /// Nothing of the person's (a `GIT_DIR`, `GIT_INDEX_FILE`, their configuration,
 /// attributes or ignore rules) can change a fixture.

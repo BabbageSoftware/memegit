@@ -254,7 +254,7 @@ async fn the_look_counts_changed_files_and_commits_on_no_other_branch() {
     assert_eq!(look(&t, &folder).commits, 0);
 }
 
-/// B153: commits another worktree's detached HEAD still reaches are not lost with this one.
+/// Commits another worktree's detached HEAD still reaches are not lost with this one.
 #[tokio::test]
 async fn the_look_does_not_count_commits_another_worktrees_detached_head_reaches() {
     let t = based();
@@ -292,7 +292,7 @@ async fn a_missing_worktrees_head_does_not_hide_commits_from_the_look() {
     assert_eq!(look(&t, &folder).commits, 2);
 }
 
-/// B153: a worktree gix cannot open gets the app's sentence, never Git's raw refusal.
+/// A worktree gix cannot open gets the app's sentence, never Git's raw refusal.
 #[tokio::test]
 async fn a_worktree_that_cannot_be_opened_gets_the_apps_sentence() {
     let t = based();
@@ -409,7 +409,7 @@ async fn remove_undo_does_not_put_back_an_upstream_outside_the_rule() {
     }
 }
 
-/// sec-undo: the branch removed with its worktree had a setting whose value begins with `-`
+/// Security: the branch removed with its worktree had a setting whose value begins with `-`
 /// and reads as an option to Git (`--file=<another file>`): the undo writes it back with
 /// `--local` and `--` before the key, as a value, byte for byte, and no other file is
 /// written.
@@ -447,7 +447,7 @@ async fn remove_undo_writes_a_value_that_looks_like_an_option_back_as_a_value() 
     assert_eq!(linked(&t), [text(&folder)]);
 }
 
-/// sec-undo: the branch removed with its worktree had settings holding a bare token and an
+/// Security: the branch removed with its worktree had settings holding a bare token and an
 /// scp-form address with a password: they come back byte for byte, and neither value is in
 /// the plan, the operation log (its entries and the event each one sends), the steps, or
 /// the error and the finishing plan when the undo stops half-way at a write-back.
@@ -795,7 +795,7 @@ async fn a_failed_step_kind_is_not_undoable() {
     assert_eq!(step.undo, UndoState::Cannot(CannotUndo::NothingToUndo));
 }
 
-// ----- fix round 1 -----
+// ----- further cases -----
 
 #[tokio::test]
 async fn a_branch_the_dialog_did_not_name_is_never_deleted() {
@@ -977,7 +977,7 @@ async fn a_folder_with_a_space_is_added_listed_and_removed() {
     assert!(!has_branch(&t, "spaced"));
 }
 
-// ----- final fix wave -----
+// ----- further cases -----
 
 #[tokio::test]
 async fn undo_of_add_says_the_folder_goes_with_everything_in_it() {
@@ -1043,7 +1043,7 @@ async fn undo_of_a_removal_says_its_submodules_do_not_come_back() {
     );
 }
 
-/// B263: the removal's check before its step reads the worktree list off the async
+/// The removal's check before its step reads the worktree list off the async
 /// runtime (on the blocking pool), not on the thread that runs the app's tasks.
 #[tokio::test(flavor = "current_thread")]
 async fn the_removal_reads_the_worktree_list_off_the_async_thread() {
@@ -1060,7 +1060,7 @@ async fn the_removal_reads_the_worktree_list_off_the_async_thread() {
     assert!(linked(&t).is_empty());
 }
 
-/// sec-undo fix round 1 (I-1): with Git's tracing on in the environment the app hands on,
+/// Security: with Git's tracing on in the environment the app hands on,
 /// the value of a setting of the branch a worktree removal deleted is in none of the log
 /// entries' commands and outputs, the plan, or the half-way error's message and detail.
 #[tokio::test]

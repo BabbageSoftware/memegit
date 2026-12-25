@@ -612,7 +612,7 @@ fn regex_quote(text: &str) -> String {
     quoted
 }
 
-/// sec-undo: a deleted branch's setting whose value begins with `-` and reads as an option
+/// Security: a deleted branch's setting whose value begins with `-` and reads as an option
 /// to Git (`--file=<another file>`): the undo writes it back with `--local` and `--` before
 /// the key, as a value, byte for byte, and no other file is written.
 #[tokio::test(flavor = "current_thread")]
@@ -644,7 +644,7 @@ async fn delete_undo_writes_a_value_that_looks_like_an_option_back_as_a_value() 
     assert!(!elsewhere.exists(), "Git read the value as an option");
 }
 
-/// sec-undo: a deleted branch's settings holding a bare token and an scp-form address with a
+/// Security: a deleted branch's settings holding a bare token and an scp-form address with a
 /// password come back byte for byte, and neither value is in the plan, the operation log
 /// (its entries and the event each one sends), the steps, or the error and the finishing
 /// plan when the undo stops half-way at a write-back.
@@ -705,7 +705,7 @@ async fn delete_undo_never_shows_a_value_it_writes_back() {
     hidden(&format!("{:?}", writer.steps()), "steps");
 }
 
-/// sec-undo: several entries with one key come back in order and complete; an empty value
+/// Security: several entries with one key come back in order and complete; an empty value
 /// and one holding a newline come back as Git stored them (the record keeps each value as
 /// Git reads it, and `git config --add` writes it escaped).
 #[tokio::test(flavor = "current_thread")]
@@ -729,7 +729,7 @@ async fn delete_undo_puts_back_repeated_empty_and_multi_line_values_as_git_store
     assert_undone(&writer, 1);
 }
 
-/// sec-undo fix round 1 (M-4): values Git must quote or escape in the file (leading and
+/// Security: values Git must quote or escape in the file (leading and
 /// trailing spaces, a tab, `#`, `;`, double quotes, a backslash), and an inline comment and
 /// a continued line read by Git, come back byte for byte as Git reads them.
 #[tokio::test(flavor = "current_thread")]
@@ -768,7 +768,7 @@ async fn delete_undo_puts_back_values_git_quotes_and_escapes_byte_for_byte() {
     assert_undone(&writer, 1);
 }
 
-/// sec-undo: a branch whose name holds a `"` and a `.` is written back into its own section
+/// Security: a branch whose name holds a `"` and a `.` is written back into its own section
 /// only: Git escapes the `"` in the section header, and reads the variable after the key's
 /// last dot, which is the captured one (the planner refuses any other key).
 #[tokio::test(flavor = "current_thread")]
@@ -794,7 +794,7 @@ async fn delete_undo_of_a_branch_named_with_a_quote_and_a_dot_writes_its_own_sec
     assert!(file.contains("[branch \"we\\\"ird.x\"]"), "{file}");
 }
 
-/// sec-undo: Git's `branch -D` leaves the section of a branch whose name holds a `]`, so the
+/// Security: Git's `branch -D` leaves the section of a branch whose name holds a `]`, so the
 /// undo of its delete refuses before writing anything, with the line of a section that
 /// exists again.
 #[tokio::test(flavor = "current_thread")]
@@ -821,7 +821,7 @@ async fn delete_undo_of_a_branch_named_with_a_bracket_refuses_before_writing() {
     assert!(!repo.try_git(&["rev-parse", "--verify", "-q", "refs/heads/q]z"]));
 }
 
-/// sec-undo: with `GIT_CONFIG` naming another file in the environment the app hands on, the
+/// Security: with `GIT_CONFIG` naming another file in the environment the app hands on, the
 /// runner removes it (as it removes `GIT_DIR`): the settings go back into the repository's
 /// own file, the undo completes, and the other file is untouched.
 #[tokio::test(flavor = "current_thread")]
@@ -853,7 +853,7 @@ pub(crate) const TRACING: [(&str, &str); 3] = [
     ("GIT_TRACE2_EVENT", "1"),
 ];
 
-/// sec-undo fix round 1 (I-1): with Git's tracing on in the environment the app hands on,
+/// Security: with Git's tracing on in the environment the app hands on,
 /// a deleted branch's value it writes back is in none of the log entries' commands and
 /// outputs, the plan, or the half-way error's message and detail: the runner switches
 /// Git's tracing off for every run.
@@ -1843,7 +1843,7 @@ async fn a_refused_add_remote_changes_nothing_and_cannot_be_undone() {
     assert_eq!(repo.git(&["remote"]), "");
 }
 
-/// B155: an earlier upstream that is not text, or that holds a password, is not kept, and
+/// An earlier upstream that is not text, or that holds a password, is not kept, and
 /// the upstream step says so in the upstream's words, not the remote's.
 #[tokio::test(flavor = "current_thread")]
 async fn an_earlier_upstream_not_kept_is_said_in_the_upstreams_words() {
@@ -1881,7 +1881,7 @@ async fn an_earlier_upstream_not_kept_is_said_in_the_upstreams_words() {
     );
 }
 
-/// B40: a commit with a skewed time (years in the past) on top of the step's commit does
+/// A commit with a skewed time (years in the past) on top of the step's commit does
 /// not hide that the step's commit is on the upstream.
 #[tokio::test(flavor = "current_thread")]
 async fn commit_undo_refuses_when_a_skewed_commit_on_the_upstream_holds_it() {
@@ -1898,7 +1898,7 @@ async fn commit_undo_refuses_when_a_skewed_commit_on_the_upstream_holds_it() {
     assert_refused(&repo, &writer, "This is already on origin/main.").await;
 }
 
-/// B199: an upstream whose remote is outside the name rule (Git accepts `we@ird`) is not
+/// An upstream whose remote is outside the name rule (Git accepts `we@ird`) is not
 /// looked up: the already-published check is skipped and quotes nothing.
 #[tokio::test(flavor = "current_thread")]
 async fn an_upstream_outside_the_rule_is_neither_checked_nor_quoted() {
@@ -1917,7 +1917,7 @@ async fn an_upstream_outside_the_rule_is_neither_checked_nor_quoted() {
     assert_undone(&writer, 1);
 }
 
-/// B175: a fast-forward pull made no commit, so a later change of upstream to one that
+/// A fast-forward pull made no commit, so a later change of upstream to one that
 /// holds the pulled commit does not make its undo refuse as published.
 #[tokio::test(flavor = "current_thread")]
 async fn a_fast_forward_pull_is_not_refused_after_its_upstream_changed() {
@@ -1945,7 +1945,7 @@ async fn a_fast_forward_pull_is_not_refused_after_its_upstream_changed() {
     assert_eq!(repo.git(&["rev-parse", "main"]), main);
 }
 
-/// B258: the listener is told once, after the turn is free, when an undo finds its data
+/// The listener is told once, after the turn is free, when an undo finds its data
 /// gone; and a timeline read after a write runs the target's planner once, not per read.
 #[tokio::test(flavor = "current_thread")]
 async fn the_listener_hears_once_outside_the_turn_and_reads_do_not_replan() {
@@ -1987,7 +1987,7 @@ async fn the_listener_hears_once_outside_the_turn_and_reads_do_not_replan() {
     );
 }
 
-/// sec-address round 2: a branch name with an `@` (as Dependabot makes them) in
+/// Security: a branch name with an `@` (as Dependabot makes them) in
 /// `branch.<b>.merge` is a ref, not an address: setting and unsetting that branch's
 /// upstream keep the earlier merge value, and undo puts it back.
 #[tokio::test(flavor = "current_thread")]

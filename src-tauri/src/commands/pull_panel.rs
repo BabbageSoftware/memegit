@@ -1178,7 +1178,7 @@ mod tests {
         );
     }
 
-    /// B157: a fork's head fetched as `pr/N` whose switch is refused says it was fetched.
+    /// A fork's head fetched as `pr/N` whose switch is refused says it was fetched.
     #[test]
     fn a_forks_head_fetched_but_not_switched_to_says_so() {
         let server = TestServer::start(vec![usual()]);
@@ -1330,7 +1330,7 @@ mod tests {
         }
     }
 
-    /// Fix round 2: one repository's records run in the order the merges were answered,
+    /// One repository's records run in the order the merges were answered,
     /// though the first takes longer.
     #[test]
     fn records_of_one_repository_run_in_order() {
@@ -1358,7 +1358,7 @@ mod tests {
         assert!(told.recv_timeout(SHORT).is_err(), "nothing told");
     }
 
-    /// Fix round 2: a failed record and a panicking one are each told once, with the
+    /// A failed record and a panicking one are each told once, with the
     /// number and the repository, and the next record still runs.
     #[test]
     fn a_failed_or_panicking_record_is_told_and_the_next_runs() {
@@ -1398,7 +1398,7 @@ mod tests {
         );
     }
 
-    /// Fix round 2: a record held up in repository A (its turn held) holds up no record
+    /// A record held up in repository A (its turn held) holds up no record
     /// of repository B.
     #[test]
     fn a_held_turn_in_one_repository_holds_up_no_other() {
@@ -1430,7 +1430,7 @@ mod tests {
         assert_eq!(done.recv_timeout(SECOND).unwrap(), 1);
     }
 
-    /// B148: the merge's outcome comes back as soon as GitHub answers, though a long write
+    /// The merge's outcome comes back as soon as GitHub answers, though a long write
     /// holds the turn; its step is recorded once the turn is free.
     #[test]
     fn a_merge_answers_at_once_while_a_write_holds_the_turn() {
@@ -1577,7 +1577,7 @@ mod tests {
             refused(9, MergeMethod::Merge, &oid('a')).message,
             "This is a draft."
         );
-        // B158: one kind for this sentence, before the request as after it.
+        // One kind for this sentence, before the request as after it.
         let not_allowed = refused(128, MergeMethod::Squash, &oid('a'));
         assert_eq!(
             (not_allowed.kind, not_allowed.message.as_str()),

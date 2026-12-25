@@ -1092,7 +1092,7 @@ fn git_version(path: &std::path::Path) -> Option<(u32, u32, u32)> {
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    /// B36: a group dropped before its child was reaped is never signalled again: the
+    /// A group dropped before its child was reaped is never signalled again: the
     /// exit hook may hold its entry, and the child's id may be reused once the runtime
     /// reaps it.
     #[tokio::test]
@@ -1109,7 +1109,7 @@ mod tests {
         child.kill().await.unwrap();
     }
 
-    /// B34: `exited` returns once the child has exited, and leaves it unreaped: its group
+    /// `exited` returns once the child has exited, and leaves it unreaped: its group
     /// can still be signalled until `wait` reaps it.
     #[tokio::test]
     async fn exited_leaves_the_child_unreaped_until_wait() {

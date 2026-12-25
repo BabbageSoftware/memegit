@@ -1,7 +1,7 @@
 //! Undo of the steps that need both references and files: reset mixed and hard, apply
 //! and pop stash. Each step is made through the writer on a real repository and undone;
-//! the state before the step must come back exactly. The `l…` tests pin the ways an
-//! earlier draft of the design could lose work (`.superpowers/sdd/builder-check-undo.md`).
+//! the state before the step must come back exactly. The `l…` tests pin cases where an
+//! undo could lose work.
 
 use crate::common::{TestRepo, newest, undo_newest};
 use memegit_core::steps::{CannotUndo, StepKind, UndoLine, UndoState, UndoTarget};
@@ -137,7 +137,7 @@ async fn undo_of_reset_hard_puts_back_branch_staging_area_and_uncommitted_change
             line(&format!("Moves main back to {}.", short(&tip)), &[]),
             line(STAGING, &[]),
             line("Puts back the content of 2 files:", &["a.txt", "s.txt"]),
-            // B176: the removal is said.
+            // The removal is said.
             line(
                 "Deletes again the 2 files the reset brought back:",
                 &["dir/deep.txt", "gone.txt"]
@@ -160,10 +160,10 @@ async fn undo_of_reset_hard_puts_back_branch_staging_area_and_uncommitted_change
     assert_undone(&writer, step.number);
 }
 
-/// The six paths of Task 4's copy-set test: an untracked and an ignored file where the
-/// target has files, an untracked folder where the target has a file, an untracked file
-/// where the target has a folder, a modified file and a staged new file. Returns the
-/// repository and the target.
+/// Six paths a hard reset to the target may overwrite: an untracked and an ignored file
+/// where the target has files, an untracked folder where the target has a file, an
+/// untracked file where the target has a folder, a modified file and a staged new file.
+/// Returns the repository and the target.
 fn six_paths() -> (TestRepo, String) {
     let repo = TestRepo::new();
     repo.write(".gitignore", b"*.log\n");
@@ -395,7 +395,7 @@ async fn undo_of_apply_from_a_clean_tree_puts_the_files_back_and_keeps_the_entry
     assert_undone(&writer, step.number);
 }
 
-/// B176: a pop of an entry below the top comes back at the top, and the dialog says so.
+/// A pop of an entry below the top comes back at the top, and the dialog says so.
 #[tokio::test]
 async fn undo_of_a_pop_below_the_top_says_where_the_entry_comes_back() {
     let repo = stashed();
@@ -749,7 +749,7 @@ async fn a_hard_reset_is_refused_when_a_folder_with_files_stands_where_a_tracked
     }
 }
 
-/// B39: the confirmation is not told it can undo a hard reset the core will refuse, and
+/// The confirmation is not told it can undo a hard reset the core will refuse, and
 /// the refused step keeps no index copies.
 #[tokio::test]
 async fn a_hard_reset_refused_for_a_folder_is_not_promised_and_keeps_no_copies() {

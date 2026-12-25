@@ -310,7 +310,7 @@ test("the provided workspace is withdrawn only by its own unmount", () => {
   expect(workspaceContext()).toBeNull();
 });
 
-// Final fix wave.
+// Further cases.
 
 /** Each action's id and the preview key it names, in order. */
 /** `main`'s upstream is configured, but its tracking reference was pruned. */
@@ -529,7 +529,7 @@ test("every action names the preview key of what it runs", () => {
     ]);
   }
   // A rebase stopped where a hook or signing refused the typed message: Continue amends the
-  // message first, and its preview says so (B187).
+  // message first, and its preview says so.
   const refused = (message_refused: boolean) =>
     keysOf(
       paletteActions(

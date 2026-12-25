@@ -799,7 +799,7 @@ mod tests {
         std::fs::write(repo.git_dir().join("index"), b"not an index").unwrap();
         assert!(is_conflicted(&repo, "c.txt").is_err());
         assert!(is_conflicted(&repo, "../c.txt").is_err());
-        // No index at all is a failure too (B78).
+        // No index at all is a failure too.
         std::fs::remove_file(repo.git_dir().join("index")).unwrap();
         assert!(is_conflicted(&repo, "c.txt").is_err());
     }

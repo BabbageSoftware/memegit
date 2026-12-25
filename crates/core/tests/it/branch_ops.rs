@@ -445,7 +445,7 @@ async fn branch_methods_in_a_repository_without_commits_follow_git() {
     assert!(repo.path().join("a.txt").exists());
 }
 
-/// B182: a branch whose reference cannot be read is a read failure, never "There is no
+/// A branch whose reference cannot be read is a read failure, never "There is no
 /// branch named …".
 #[tokio::test(flavor = "current_thread")]
 async fn a_branch_that_cannot_be_read_is_said_as_a_read_failure() {

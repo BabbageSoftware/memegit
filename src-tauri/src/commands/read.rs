@@ -971,7 +971,7 @@ mod tests {
         (dir, graph)
     }
 
-    /// B266 with the real caps: a rows answer holds at most `MAX_PAGE_ROWS` and says so; a
+    /// With the real caps: a rows answer holds at most `MAX_PAGE_ROWS` and says so; a
     /// search holds at most `MAX_MATCHES` and says how far it searched.
     #[test]
     fn the_real_caps_hold_and_are_told() {

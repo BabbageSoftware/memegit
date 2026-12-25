@@ -733,7 +733,7 @@ async fn a_commit_already_on_the_branch_stops_the_run_and_skip_goes_on() {
     assert_eq!(status.in_progress, None);
 }
 
-/// B268: a run's commits are checked through one repository handle, not one per commit;
+/// A run's commits are checked through one repository handle, not one per commit;
 /// an unstage takes HEAD from its step's record, read moments before in the same turn.
 #[tokio::test(flavor = "current_thread")]
 async fn a_run_opens_one_handle_for_its_checks_and_an_unstage_none() {

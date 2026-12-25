@@ -881,7 +881,7 @@ async fn pull_of_a_branch_a_bare_main_repository_names_in_its_head_is_not_checke
     assert!(!listed[0].is_main);
 }
 
-// ---- fix round 1 ----
+// ---- further cases ----
 
 const SYMBOLIC: &str = "The branch \"alias\" is a link to another branch (a symbolic reference), so it is not pushed or pulled from here.";
 
@@ -1051,7 +1051,7 @@ async fn a_switch_while_the_pull_waits_its_turn_never_pulls_another_branch() {
     assert!(!ran(&oplog, " update-ref "));
 }
 
-/// B262: a push's choice of branch and destination reads the repository through one
+/// A push's choice of branch and destination reads the repository through one
 /// handle, in the confirmation's read and in the push itself.
 #[tokio::test]
 async fn a_push_and_its_target_each_open_one_handle() {

@@ -784,7 +784,7 @@ mod tests {
         session.end();
     }
 
-    /// M2: the reader does not depend on `TermProcess::exited` answering true at the one
+    /// The reader does not depend on `TermProcess::exited` answering true at the one
     /// moment it is woken (it answers false while another thread holds the child): the
     /// exit watch's own record is enough.
     #[test]
