@@ -112,7 +112,10 @@ fn every_public_write_method_is_a_step_or_listed() {
     for name in &steps {
         let body = &bodies[*name];
         assert!(
-            body.contains("self.step(") || body.contains("self.step_cancellable("),
+            // `run_step`: a step in a turn already taken (`match_upstreams` looks first).
+            body.contains("self.step(")
+                || body.contains("self.step_cancellable(")
+                || body.contains("self.run_step("),
             "{name} is a public write method but not a step: wrap it in self.step or list it in NOT_A_STEP"
         );
     }
@@ -135,6 +138,7 @@ fn every_kind_has_a_planner_or_a_reason() {
         BranchDelete,
         SetUpstream,
         UnsetUpstream,
+        MatchUpstreams,
         Merge,
         Pull,
         Rebase,

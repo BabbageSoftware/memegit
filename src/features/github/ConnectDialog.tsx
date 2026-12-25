@@ -3,6 +3,11 @@
  * copy, a button that opens GitHub's device page (the core opens its one fixed address),
  * and `Waiting for GitHub…` until the core says how it ended.
  *
+ * When this run's connect first has its code, the dialog asks the core once
+ * (`githubConnectShow`, by the connect's id) to put the code on the clipboard and open the
+ * device page, and says what happened in one sentence; neither failing is a notice. The
+ * core does it once per connect, so a second ask (a dialog mounted twice) changes nothing.
+ *
  * The connect runs in the core. This dialog polls `githubConnectStatus` once a second;
  * it is only ever told the user code, never the token or the device code.
  *
@@ -13,7 +18,7 @@
  * app quitting stops it in the core.
  */
 import { useEffect, useId, useRef, useState } from "react";
-import { commands, type ConnectStatus } from "../../ipc/bindings";
+import { commands, type ConnectShown, type ConnectStatus } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { Modal } from "../layout/Modal";
 import { notifyError } from "../oplog/Notice";
@@ -25,6 +30,19 @@ export const POLL_MS = 1000;
 
 /** The ending when the core's connect stopped without one of its own endings. */
 export const STOPPED = "Connecting to GitHub stopped before it finished. Connect again.";
+
+/** What the dialog says once the core opened GitHub and copied the code. */
+export const OPENED_COPIED = "GitHub opened in your browser. The code is copied: paste it there.";
+/** Opened, but the code could not be copied. */
+export const OPENED_NOT_COPIED = "GitHub opened in your browser. Copy this code and paste it there.";
+/** The browser could not be opened. */
+export const NOT_OPENED = "Could not open the browser. Copy the code, then open GitHub.";
+
+/** The sentence for what the core did with the code. */
+function told(shown: ConnectShown): string {
+  if (!shown.opened) return NOT_OPENED;
+  return shown.copied ? OPENED_COPIED : OPENED_NOT_COPIED;
+}
 
 type Props = {
   /** The connect was approved: the section re-reads the core's status. */
@@ -50,6 +68,8 @@ export function ConnectDialog({ onConnected, onClose }: Props) {
   const firstButton = useRef<HTMLButtonElement>(null);
   const [shown, setShown] = useState<Shown>({ kind: "starting" });
   const [copied, setCopied] = useState(false);
+  /** What the core did when the code first arrived; null until it says. */
+  const [said, setSaid] = useState<string | null>(null);
   const latest = useRef({ onConnected, onClose });
   latest.current = { onConnected, onClose };
 
@@ -61,6 +81,8 @@ export function ConnectDialog({ onConnected, onClose }: Props) {
     /** This run's connect, once the core has answered; ended: approved or cancelled. */
     let connect: number | null = null;
     let ended = false;
+    /** Whether the core was asked to open GitHub and copy this connect's code. */
+    let showAsked = false;
     let timer: ReturnType<typeof setInterval> | null = null;
     const stop = () => {
       if (timer !== null) clearInterval(timer);
@@ -87,6 +109,18 @@ export function ConnectDialog({ onConnected, onClose }: Props) {
       }
       setShown(next);
       if (next.kind === "failed") stop();
+      if (next.kind === "waiting" && !showAsked && connect !== null) {
+        showAsked = true;
+        // A refusal is said as the browser not opening: whether it did is not known.
+        commands.githubConnectShow(connect).then(
+          (shown) => {
+            if (alive && shown) setSaid(told(shown));
+          },
+          () => {
+            if (alive) setSaid(NOT_OPENED);
+          },
+        );
+      }
     };
     const poll = () =>
       commands.githubConnectStatus().then(follow, (e) => {
@@ -152,6 +186,7 @@ export function ConnectDialog({ onConnected, onClose }: Props) {
           {shown.kind === "starting" && <p className="text-fg-muted">Asking GitHub for a code…</p>}
           {shown.kind === "waiting" && (
             <>
+              {said !== null && <p>{said}</p>}
               <div className="flex items-center gap-2">
                 <span className="flex-1">1. Copy this code:</span>
                 <code data-testid="github-user-code" className="select-text font-mono text-base tracking-wider">

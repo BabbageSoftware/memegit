@@ -25,7 +25,7 @@ import { commands, events, type CoreError, type ForcedPush, type PullMode, type 
 import { toCoreError } from "../../ipc/errors";
 import { onRepoGone, type Unlisten } from "../../ipc/events";
 import { gatedWrite } from "../layout/gatedWrite";
-import { notifyError } from "../oplog/Notice";
+import { notifyError, notifyInfo } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { shownName } from "./shownName";
 
@@ -214,6 +214,29 @@ export const fetchRepo = (repoId: RepoId, name: string) =>
 /** Fetches remote `remote` of `repoId` only (`Fetch NAME` on its menu). */
 export const fetchRemoteRepo = (repoId: RepoId, remote: string) =>
   repoOp("Fetch", repoId, shownName(remote) ? `Fetching ${remote}` : "Fetching a remote", (opId) => commands.fetchRemote(repoId, remote, opId));
+
+/** The notice when the fetch after an add matched `n` (at least one) branches with `remote` by name. */
+export const matchedBranches = (n: number, remote: string) =>
+  `Matched ${n} ${n === 1 ? "branch" : "branches"} with ${oneLine(remote)} by name.`;
+
+/**
+ * Fetches remote `remote` of `repoId` straight after it was added (`Add a remote`, either
+ * tab, or `Fork and add remote…`), once the add's write has ended: as `Fetch NAME` does, its
+ * own operation with the progress toast and Cancel; a failure says what a failed `Fetch NAME`
+ * says, and the remote stays added. When the fetch ended well and it is still the only
+ * remote, the core matches its branches by name (it decides; only the name is sent), and
+ * one notice says how many when any were. A match that failed after the fetch ended well
+ * is not a failed fetch: its own error notice, as the core worded it
+ * (`Fetched NAME, but could not match its branches by name.`).
+ */
+export const fetchAddedRemote = (repoId: RepoId, remote: string) =>
+  repoOp("Fetch", repoId, shownName(remote) ? `Fetching ${remote}` : "Fetching a remote", (opId) =>
+    commands.fetchAddedRemote(repoId, remote, opId),
+  ).then((r) => {
+    if (r?.ok && r.value.unmatched) notifyError(r.value.unmatched);
+    else if (r?.ok && r.value.matched > 0) notifyInfo(matchedBranches(r.value.matched, remote));
+    return r;
+  });
 
 /** Pulls into the current branch of `repoId` from its upstream: as `mode` says, or (null) as the saved default. */
 export const pullRepo = (repoId: RepoId, name: string, mode: PullMode | null = null) =>
