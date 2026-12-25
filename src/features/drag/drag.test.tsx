@@ -466,6 +466,17 @@ describe("dragging onto the working row", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
+  test("a drop from the branch list: when the drop menu closes, the focus is back on the line pressed", async () => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    await dragFeature(ON_ROW);
+    fireEvent.pointerUp(nav(), { ...ON_ROW, pointerId: 1 });
+    await settle();
+    fireEvent.keyDown(screen.getByRole("menu", { name: "feature and main" }), { key: "Escape" });
+    await settle();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(line());
+  });
+
   test("a right-click during a drag ends it: a later release on the row opens no drop menu", async () => {
     await dragFeature(ON_ROW);
     fireEvent.contextMenu(nav(), { ...ON_ROW, button: 2 });
