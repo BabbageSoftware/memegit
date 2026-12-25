@@ -388,17 +388,31 @@ fn a_job_left_by_a_shell_that_exited_keeps_running_while_the_session_is_open() {
         .exited
         .recv_timeout(WITHIN)
         .expect("on_exit was never called");
+    // A read can catch the file empty (the job empties it before each write), or holding
+    // the job's line of zeros beside the number: once the shell has exited, text the job
+    // printed for the terminal can land in the file it writes next. So a reading is the
+    // largest number in the file, and zero is no reading.
     let count = || -> u64 {
         std::fs::read_to_string(&counter)
             .ok()
-            .and_then(|s| s.lines().rev().find_map(|l| l.trim().parse().ok()))
+            .and_then(|s| s.lines().filter_map(|l| l.trim().parse().ok()).max())
             .unwrap_or(0)
     };
     std::thread::sleep(memegit_core::terminal::DISCARD_LIMIT + Duration::from_secs(1));
-    let before = count();
+    let mut before = 0;
+    assert!(
+        within(WITHIN, || {
+            before = count();
+            before > 0
+        }),
+        "the job's count was never read"
+    );
     std::thread::sleep(Duration::from_millis(500));
     assert!(started.job_runs(job));
-    assert!(count() > before, "the job stalled at {before}");
+    assert!(
+        within(WITHIN, || count() > before),
+        "the job stalled at {before}"
+    );
 }
 
 #[test]
