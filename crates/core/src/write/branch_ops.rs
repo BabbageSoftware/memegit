@@ -19,7 +19,7 @@ use crate::write::remote_ops::{
     may_hold_a_secret, remote_names, tracking_ref,
 };
 use crate::write::worktree_ops::checked_out_elsewhere;
-use crate::write::{GitCmd, RepoWriter, WriteTurn};
+use crate::write::{CancelToken, GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, HeadState, Repo, Result, is_branch_name};
 use gix::bstr::ByteSlice;
 
@@ -354,7 +354,9 @@ pub(crate) async fn write_upstream(
     let remote_key = format!("branch.{branch}.remote");
     let merge_key = format!("branch.{branch}.merge");
     // What the first write replaces, put back when the second fails: the branch never keeps
-    // the new remote with its old merge value.
+    // the new remote with its old merge value. A cancel cannot split the pair: it is seen
+    // once, before the first write (then nothing is written); from there both writes and
+    // any putting back run with a token that never fires.
     let before: Vec<LocalSetting> = local_config(&turn.repo().gix_for_read()?, |section, sub| {
         section.eq_ignore_ascii_case(b"branch") && sub == Some(branch.as_bytes())
     })?
@@ -364,8 +366,19 @@ pub(crate) async fn write_upstream(
     let write = |key: &str, value: &str| {
         GitCmd::new(["config", "--local", "--replace-all", "--", key, value])
     };
-    turn.run(write(&remote_key, remote)).await?;
-    if let Err(e) = turn.run(write(&merge_key, &merge)).await {
+    if turn.cancel().is_cancelled() {
+        return Err(CoreError::new(
+            ErrorKind::Cancelled,
+            "The Git command was cancelled.",
+        ));
+    }
+    let never = CancelToken::new();
+    turn.run_cancellable(write(&remote_key, remote), &never)
+        .await?;
+    if let Err(e) = turn
+        .run_cancellable(write(&merge_key, &merge), &never)
+        .await
+    {
         put_back(turn, &remote_key, &before).await;
         return Err(e);
     }
@@ -380,10 +393,12 @@ pub(crate) async fn write_upstream(
 /// usable remote, an address with a password for one) the setting is unset: such a value
 /// already meant "no upstream", which unsetting keeps, and it never reaches Git's command
 /// line. Best effort: the failure that called for it is the one reported, and the step's
-/// after-record holds what is left.
+/// after-record holds what is left. Its commands run with a token that never fires, so a
+/// cancel of the write cannot stop them.
 ///
 /// [`carried_remote`]: crate::read::refs::carried_remote
 async fn put_back(turn: &WriteTurn<'_>, key: &str, before: &[LocalSetting]) {
+    let never = CancelToken::new();
     let remotes = match turn.repo().gix_for_read() {
         Ok(gix) => crate::read::refs::remote_names(&gix),
         Err(_) => Vec::new(),
@@ -396,7 +411,10 @@ async fn put_back(turn: &WriteTurn<'_>, key: &str, before: &[LocalSetting]) {
     };
     if before.is_empty() || !before.iter().all(usable) {
         let _ = turn
-            .run(GitCmd::new(["config", "--local", "--unset-all", "--", key]))
+            .run_cancellable(
+                GitCmd::new(["config", "--local", "--unset-all", "--", key]),
+                &never,
+            )
             .await;
         return;
     }
@@ -405,7 +423,7 @@ async fn put_back(turn: &WriteTurn<'_>, key: &str, before: &[LocalSetting]) {
         let value = setting.value.as_deref().unwrap_or_default();
         let mut cmd = GitCmd::new(["config", "--local", how, "--", key, value]);
         cmd.log_command_as = Some(format!("git config --local {how} -- {key} <value>"));
-        if turn.run(cmd).await.is_err() {
+        if turn.run_cancellable(cmd, &never).await.is_err() {
             return;
         }
     }

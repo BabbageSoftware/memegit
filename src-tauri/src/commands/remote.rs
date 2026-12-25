@@ -420,9 +420,11 @@ pub async fn push_target(
 ///
 /// Checks the tab id; the remote list is the one `git remote` gives inside the write turn.
 /// An operation, which can be cancelled, only when `op_id` is given
-/// (`AppState::run_as_op`, which checks it): a cancel stops the wait for the write turn
-/// and the Git command running (`git remote`, the name check, or the write itself). Sends
-/// `RepoChanged` with `Refs` whatever the outcome.
+/// (`AppState::run_as_op`, which checks it): a cancel stops the wait for the write turn,
+/// `git remote`, the name check, and `git branch --set-upstream-to` (one command, which
+/// writes both settings at once). The two `git config` writes used when the remote branch
+/// is not fetched here are never split: a cancel before the first writes nothing; once it
+/// has started, both run. Sends `RepoChanged` with `Refs` whatever the outcome.
 #[tauri::command]
 pub async fn set_upstream(
     app: AppHandle,

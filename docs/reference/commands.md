@@ -279,8 +279,10 @@ files inside it. Move them away first. Nothing was changed.`
 Reported scopes: `Worktree`, `Index` and `Refs` for `branchSwitch`, `remoteBranchSwitch`, and
 `branchCreate` with `checkout`; `Refs` for the others that write. `setUpstream` and `unsetUpstream`
 can be cancelled when given an `opId`: a cancel stops the wait for the write turn and the Git
-command running (`git remote`, the name check or the write for `setUpstream`; `git branch
---unset-upstream` for `unsetUpstream`). The priority list lives in the app's settings, keyed by the
+command running (for `setUpstream`, `git remote`, the name check or `git branch --set-upstream-to`,
+which writes both settings at once; `git branch --unset-upstream` for `unsetUpstream`). The two
+`git config` writes `setUpstream` uses when the remote branch is not fetched here are never split:
+a cancel before the first writes nothing, and once it has started both run. The priority list lives in the app's settings, keyed by the
 repository's common directory, so worktrees of one repository share it. `priorityBranchesSet` and a
 successful `branchRename` send `RepoChanged` with `Refs` to each open tab of the repository whose
 list changed, so each graph is rebuilt with the list.
