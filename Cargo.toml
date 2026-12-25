@@ -30,3 +30,12 @@ codegen-units = 1
 # requests, the graph store, the steps engine, the platform layer), which "abort" would
 # turn into a crash. No `strip`: a panic's backtrace keeps its symbol names.
 panic = "unwind"
+
+# Dev and test builds (APP-11): line tables only for the workspace's own crates, so a
+# panic's backtrace still names file and line, and no debug info for dependencies. Less
+# to write and link on every build; a debugger shows no variables.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
