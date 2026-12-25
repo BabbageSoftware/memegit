@@ -670,15 +670,17 @@ pub(crate) async fn create(
             log(None, &e.message);
             return Err(e);
         }
-        // The push took its own turn, so the active remote, its owner and repository, or
-        // the branch may have moved meanwhile: looked at once more, and nothing is asked of
-        // GitHub unless they are still what the fresh look found.
+        // The push took its own turn, so the active remote, its owner and repository, the
+        // branch, or the target may have moved meanwhile: looked at once more, and nothing
+        // is asked of GitHub unless they are still what the fresh look found (the target
+        // still listed, as the fresh look checked it).
         let still = matches!(
             context(state, id),
             Ok(Ok(now)) if now.repo == ctx.repo
                 && now.prepare.remote == ctx.prepare.remote
                 && now.prepare.branch == ctx.prepare.branch
                 && now.prepare.remote_branch == ctx.prepare.remote_branch
+                && (input.into_parent || now.prepare.targets.contains(&input.target))
         );
         if !still {
             log(None, CHANGED);
@@ -1361,6 +1363,31 @@ mod tests {
         assert_eq!(a.state.running_ops(), 0);
         // No request was begun, so none was told.
         assert_eq!(*a.told.lock().unwrap(), 0);
+    }
+
+    /// A target gone from the remote's branches while the push ran: nothing is asked of
+    /// GitHub, whose own refusal would otherwise be shown.
+    #[test]
+    fn a_target_gone_during_the_push_ends_before_any_request() {
+        let server = TestServer::start(vec![json_reply(201, json!({ "number": 1 }))]);
+        let repos = Repos::new();
+        repos.commit("One more");
+        let hook = repos.work.join(".git/hooks/pre-push");
+        std::fs::write(
+            &hook,
+            "#!/bin/sh\ngit update-ref -d refs/remotes/origin/main\n",
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let a = app(&repos, Account::Signed, &server.base);
+        let (result, _, pushed) = create_in(&a, input(true));
+        assert_eq!(pushed, Some(true));
+        assert_eq!(result.unwrap_err().message, CHANGED);
+        assert!(server.seen().is_empty());
+        assert_eq!(a.state.running_ops(), 0);
     }
 
     /// The push sets the upstream only for a branch with none configured: a local upstream
