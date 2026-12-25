@@ -232,6 +232,12 @@ impl RepoWriter {
     pub fn repo(&self) -> &Repo {
         &self.repo
     }
+
+    /// How a status read for this repository runs `git status` when it may not read
+    /// in-process; see [`GitRunner::git_status`].
+    pub(crate) fn git_status(&self) -> crate::read::status::GitStatus {
+        self.runner.git_status()
+    }
 }
 
 impl Drop for RepoWriter {

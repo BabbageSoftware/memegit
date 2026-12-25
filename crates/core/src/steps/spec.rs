@@ -425,16 +425,19 @@ pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
 /// Public write methods that are not steps: a read that takes a write turn, the
 /// conflict editor's save (the editor has its own undo), and the background fetch of auto
 /// fetch (which must never reach the timeline or the receipt).
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) const NOT_A_STEP: &[&str] = &["push_target", "file_write", "background_fetch"];
 
 /// Public functions in `src/write/` with no repository (a clone, and the checkout that
 /// follows a clone the sign-in answered), or that write nothing (the plan of a run that
 /// talks to a server): never steps.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) const FREE_FUNCTIONS: &[&str] =
     &["clone", "clone_with_start", "net_plan", "check_out_cloned"];
 
 /// The names in [`STEPS`], [`NOT_A_STEP`] and [`FREE_FUNCTIONS`], for the test that
 /// every public write method is one of them.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn step_lists() -> (Vec<&'static str>, Vec<&'static str>, Vec<&'static str>) {
     (

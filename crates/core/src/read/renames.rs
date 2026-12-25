@@ -10,6 +10,8 @@
 //! [`MAX_RENAME_LOOKUPS`] gets no similarity search: its files stay Added and Deleted.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use gix::bstr::BString;
 use gix::hash::ObjectId;
@@ -46,8 +48,59 @@ struct Candidate<'a> {
     mode: EntryMode,
 }
 
+/// The renames last found between two trees, with what they are computed from: the
+/// repository (its common directory), the commit's tree and its first parent's tree
+/// (`None`: diffed as a root, as a shallow boundary is). Keyed by the trees, not the commit:
+/// a parent replaced (`git replace`) or arriving later changes the key.
+type Remembered = (PathBuf, ObjectId, Option<ObjectId>, Arc<Vec<Rename>>);
+
+/// One commit's renames, kept so a click on one of its added files does not search again
+/// what the commit's file list just found. At most [`MAX_KEPT_RENAME_BYTES`].
+static LAST: Mutex<Option<Remembered>> = Mutex::new(None);
+
+/// Renames whose paths and entries take more than this many bytes are not kept: they are
+/// found again on each read.
+pub(crate) const MAX_KEPT_RENAME_BYTES: usize = 256 * 1024;
+
+/// Keeps `found`, the renames between `parent` (`None`: none) and `tree`, in place of what
+/// was kept before; when `found` is larger than [`MAX_KEPT_RENAME_BYTES`], keeps nothing.
+pub(crate) fn remember(
+    gix: &gix::Repository,
+    tree: ObjectId,
+    parent: Option<ObjectId>,
+    found: Arc<Vec<Rename>>,
+) {
+    let bytes: usize = found
+        .iter()
+        .map(|r| std::mem::size_of::<Rename>() + r.from.len() + r.to.len())
+        .sum();
+    let entry = (bytes <= MAX_KEPT_RENAME_BYTES)
+        .then(|| (gix.common_dir().to_path_buf(), tree, parent, found));
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = entry;
+}
+
+/// The renames kept for `parent` → `tree` in this repository.
+pub(crate) fn remembered(
+    gix: &gix::Repository,
+    tree: ObjectId,
+    parent: Option<ObjectId>,
+) -> Option<Arc<Vec<Rename>>> {
+    let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, kept_tree, kept_parent, renames) = last.as_ref()?;
+    (*kept_tree == tree && *kept_parent == parent && dir.as_path() == gix.common_dir())
+        .then(|| renames.clone())
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// Tests: how many times this thread ran [`find`].
+    pub(crate) static FINDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// Finds renames among `changes`, a tree diff made without rename tracking.
 pub(crate) fn find(gix: &gix::Repository, changes: &[ChangeDetached]) -> Result<Vec<Rename>> {
+    #[cfg(any(test, feature = "test-support"))]
+    FINDS.with(|n| n.set(n.get() + 1));
     let mut deleted = Vec::new();
     let mut added = Vec::new();
     for change in changes {
@@ -251,10 +304,10 @@ fn similar_pairs(
 type Chunk<'a> = (&'a [u8], bool);
 
 /// How many bytes of each distinct chunk `data` holds. In text (no NUL in the first 8000
-/// bytes, Git's test), a CR right before a LF is not counted and not part of the chunk, as
-/// Git does, so a file whose line endings changed still matches.
+/// bytes, Git's test, `diff::is_binary`), a CR right before a LF is not counted and not
+/// part of the chunk, as Git does, so a file whose line endings changed still matches.
 fn chunks(data: &[u8]) -> HashMap<Chunk<'_>, u64> {
-    let text = !data[..data.len().min(8000)].contains(&0);
+    let text = !super::diff::is_binary(data);
     let mut out: HashMap<Chunk<'_>, u64> = HashMap::new();
     let mut rest = data;
     while !rest.is_empty() {
