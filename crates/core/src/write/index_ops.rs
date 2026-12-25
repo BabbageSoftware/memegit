@@ -17,7 +17,7 @@ use gix::objs::tree::EntryKind;
 use crate::read::commits::ChangeKind;
 use crate::read::diff::{self, FileDiff, TreeEntry, WorktreeSide};
 use crate::write::patch::{self, LineSelection};
-use crate::write::{GitCmd, RepoWriter, WriteTurn};
+use crate::write::{CancelToken, GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, HeadState, Repo, Result, platform};
 
 /// Makes every pathspec Git reads a literal path.
@@ -210,15 +210,38 @@ async fn keep_or_put_back(
     if now.map(|e| e.id) == expected {
         return Ok(());
     }
-    let restore = match before {
-        Some(e) => GitCmd::new([
-            "update-index".to_owned(),
-            "--cacheinfo".to_owned(),
-            format!("{:06o},{},{path}", e.mode, e.id),
-        ]),
-        None => GitCmd::new(["update-index", "--force-remove", "--", path]),
+    // Never stopped: a cancel after `apply --cached` must not leave the wrong entry staged.
+    let never = CancelToken::new();
+    let restore = async {
+        match before {
+            // `--cacheinfo` cannot mark an entry intent-to-add: removed, then marked again.
+            Some(e) if e.intent_to_add => {
+                let remove = GitCmd::new(["update-index", "--force-remove", "--", path]);
+                turn.run_cancellable(remove, &never).await?;
+                let mark = literal(GitCmd::new([
+                    "add",
+                    "--force",
+                    "--intent-to-add",
+                    "--",
+                    path,
+                ]));
+                turn.run_cancellable(mark, &never).await
+            }
+            Some(e) => {
+                let put = GitCmd::new([
+                    "update-index".to_owned(),
+                    "--cacheinfo".to_owned(),
+                    format!("{:06o},{},{path}", e.mode, e.id),
+                ]);
+                turn.run_cancellable(put, &never).await
+            }
+            None => {
+                let remove = GitCmd::new(["update-index", "--force-remove", "--", path]);
+                turn.run_cancellable(remove, &never).await
+            }
+        }
     };
-    let (message, detail) = match turn.run(restore).await {
+    let (message, detail) = match restore.await {
         Ok(_) => (
             format!(
                 "Nothing was staged: Git's result for {path:?} differed from the expected \
@@ -340,6 +363,8 @@ fn line_patch(
 struct IndexEntry {
     mode: u32,
     id: ObjectId,
+    /// Marked `git add --intent-to-add`: tracked, with nothing staged yet.
+    intent_to_add: bool,
 }
 
 /// `path`'s entry in the index as it is on disk now (not a cached copy); `None` when the
@@ -360,6 +385,7 @@ fn index_entry(repo: &Repo, path: &str) -> Result<Option<IndexEntry>> {
         .map(|e| IndexEntry {
             mode: e.mode.bits(),
             id: e.id,
+            intent_to_add: e.flags.contains(gix::index::entry::Flags::INTENT_TO_ADD),
         }))
 }
 
@@ -621,13 +647,13 @@ mod tests {
         std::fs::write(dir.join("f.txt"), "wrong\n").unwrap();
         git(&dir, &["add", "f.txt", "new.txt"]);
         let turn = writer.turn().await.unwrap();
-        let err = keep_or_put_back(&turn, "f.txt", before, elsewhere)
+        let err = keep_or_put_back(&turn, "f.txt", before, Some(elsewhere))
             .await
             .unwrap_err();
         assert!(err.message.contains("Nothing was staged"), "{err:?}");
         assert!(err.message.contains("was put back"), "{err:?}");
         assert!(err.detail.is_none(), "{err:?}");
-        let err = keep_or_put_back(&turn, "new.txt", None, elsewhere)
+        let err = keep_or_put_back(&turn, "new.txt", None, Some(elsewhere))
             .await
             .unwrap_err();
         assert!(err.message.contains("put back"), "{err:?}");
@@ -647,7 +673,9 @@ mod tests {
         git(&dir, &["add", "f.txt"]);
         let turn = writer.turn().await.unwrap();
         let now = index_entry(&repo, "f.txt").unwrap().unwrap().id;
-        keep_or_put_back(&turn, "f.txt", before, now).await.unwrap();
+        keep_or_put_back(&turn, "f.txt", before, Some(now))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -671,7 +699,7 @@ mod tests {
         std::fs::write(dir.join(".git/index.lock"), "").unwrap();
 
         let turn = writer.turn().await.unwrap();
-        let err = keep_or_put_back(&turn, "f.txt", before, elsewhere)
+        let err = keep_or_put_back(&turn, "f.txt", before, Some(elsewhere))
             .await
             .unwrap_err();
         assert!(!err.message.contains("was put back"), "{err:?}");
@@ -684,6 +712,77 @@ mod tests {
                 .is_some_and(|d| d.starts_with("Putting the entry back failed:")),
             "{err:?}"
         );
+    }
+
+    /// A writer of a fresh repository in `dir` with `files` written and added.
+    fn writer_with(dir: &Path, files: &[(&str, &str)]) -> (Repo, RepoWriter) {
+        git(dir, &["init", "-q"]);
+        for (name, content) in files {
+            std::fs::write(dir.join(name), content).unwrap();
+        }
+        let repo = Repo::open(dir).unwrap();
+        let env = std::env::vars()
+            .chain([("GIT_ALLOW_PROTOCOL".to_string(), "file".to_string())])
+            .collect();
+        let runner = GitRunner::new(
+            platform::locate_git().unwrap(),
+            EnvSource::fixed(env),
+            Arc::new(OpLog::new(|_| {})),
+            None,
+            None,
+        );
+        let writer = RepoWriter::new(repo.clone(), Arc::new(runner), 1);
+        (repo, writer)
+    }
+
+    /// B14: the put-back runs even when the turn's token has fired: a cancel between
+    /// `apply --cached` and the put-back would otherwise leave the wrong entry staged.
+    #[tokio::test]
+    async fn the_entry_is_put_back_even_after_the_turn_was_cancelled() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        let (repo, writer) = writer_with(&dir, &[("f.txt", "before\n")]);
+        git(&dir, &["add", "f.txt"]);
+        let before = index_entry(&repo, "f.txt").unwrap();
+        std::fs::write(dir.join("f.txt"), "wrong\n").unwrap();
+        git(&dir, &["add", "f.txt"]);
+        let elsewhere = diff::blob_id(gix::hash::Kind::Sha1, b"expected\n").unwrap();
+
+        let cancel = CancelToken::new();
+        let turn = writer.turn_cancellable(&cancel).await.unwrap();
+        cancel.cancel();
+        let err = keep_or_put_back(&turn, "f.txt", before, Some(elsewhere))
+            .await
+            .unwrap_err();
+        drop(turn);
+
+        assert!(err.message.contains("was put back"), "{err:?}");
+        assert_eq!(git(&dir, &["show", ":f.txt"]), "before");
+    }
+
+    /// B106: an intent-to-add entry is put back intent-to-add, not as a staged empty file.
+    #[tokio::test]
+    async fn an_intent_to_add_entry_is_put_back_intent_to_add() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        let (repo, writer) = writer_with(&dir, &[("new.txt", "one\ntwo\n")]);
+        git(&dir, &["add", "--intent-to-add", "new.txt"]);
+        let before = index_entry(&repo, "new.txt").unwrap();
+        assert!(before.is_some_and(|e| e.intent_to_add));
+        git(&dir, &["add", "new.txt"]);
+        let elsewhere = diff::blob_id(gix::hash::Kind::Sha1, b"expected\n").unwrap();
+
+        let turn = writer.turn().await.unwrap();
+        let err = keep_or_put_back(&turn, "new.txt", before, Some(elsewhere))
+            .await
+            .unwrap_err();
+        drop(turn);
+
+        assert!(err.message.contains("was put back"), "{err:?}");
+        let now = index_entry(&repo, "new.txt").unwrap();
+        assert!(now.is_some_and(|e| e.intent_to_add));
+        // Nothing staged for the commit: the file is only marked to be added.
+        assert_eq!(git(&dir, &["diff", "--cached", "--name-only"]), "");
     }
 
     #[test]
