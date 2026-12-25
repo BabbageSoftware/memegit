@@ -7,6 +7,8 @@ mod measure;
 mod prompts;
 mod settings;
 mod state;
+#[cfg(test)]
+mod test_git;
 
 use std::sync::Arc;
 
