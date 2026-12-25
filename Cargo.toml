@@ -19,15 +19,16 @@ thiserror = "2.0.21"
 tokio = { version = "1.55.0", features = ["io-util", "macros", "process", "sync", "time"] }
 notify = { version = "9.0.1", default-features = false, features = ["macos_fsevent"] }
 
-# The automatic conflict resolution library, vendored with three changes (no
-# environment reads, no disk cache, the core grammars only): see vendor/README.md.
+# The automatic conflict resolution library, vendored with four changes (the core grammars
+# only, a parse cache with a fixed setting and no disk cache, no environment reads, and the
+# on-disk facts store left out with its CBOR crates): see vendor/README.md.
 # These are path dependencies outside the workspace members, so the workspace's
 # lints and `cargo fmt` do not apply to them.
 [patch.crates-io]
 weave-core = { path = "vendor/weave-core" }
 sem-core = { path = "vendor/sem-core" }
 
-# The app's release build (APP-3): one codegen unit and fat LTO, for a smaller and faster
+# The app's release build: one codegen unit and fat LTO, for a smaller and faster
 # binary (clean build of `-p memegit` measured at 143 s against 56 s with cargo's
 # defaults). `cargo bench` builds with it too (the bench profile inherits it).
 [profile.release]
@@ -40,7 +41,7 @@ codegen-units = 1
 # turn into a crash. No `strip`: a panic's backtrace keeps its symbol names.
 panic = "unwind"
 
-# Dev and test builds (APP-11): line tables only for the workspace's own crates, so a
+# Dev and test builds: line tables only for the workspace's own crates, so a
 # panic's backtrace still names file and line, and no debug info for dependencies. Less
 # to write and link on every build; a debugger shows no variables.
 [profile.dev]
