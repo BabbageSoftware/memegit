@@ -313,6 +313,9 @@ pub struct GitRunner {
     /// The app's own SSH key (the private key's path), once set; see
     /// [`GitRunner::use_ssh_key`].
     ssh_key: OnceLock<PathBuf>,
+    /// Git's exec path (`git --exec-path`), read once per runner: see
+    /// [`GitRunner::exec_path_cache`].
+    exec_path: OnceLock<String>,
     /// See [`GitRunner::force_sign_in_for_tests`].
     #[cfg(feature = "test-support")]
     sign_in_forced: AtomicBool,
@@ -341,9 +344,17 @@ impl GitRunner {
             prompts,
             fallback_logged: AtomicBool::new(false),
             ssh_key: OnceLock::new(),
+            exec_path: OnceLock::new(),
             #[cfg(feature = "test-support")]
             sign_in_forced: AtomicBool::new(false),
         }
+    }
+
+    /// Where Git's exec path (`git --exec-path`, which depends on the Git program only:
+    /// `GIT_EXEC_PATH` is never passed on) is kept once read, so a session reads it once
+    /// (B267).
+    pub(crate) fn exec_path_cache(&self) -> &OnceLock<String> {
+        &self.exec_path
     }
 
     /// The value of `key` in the environment `git` children start from (before the

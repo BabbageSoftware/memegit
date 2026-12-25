@@ -376,9 +376,19 @@ async fn not_startable(
             )
         }));
     }
-    // Git's own tools are the scripts in its `mergetools` folder.
-    let out = turn.run(GitCmd::new(["--exec-path"])).await?;
-    let exec_path = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
+    // Git's own tools are the scripts in its `mergetools` folder. Its exec path is read
+    // once per session, unlogged (B267).
+    let cache = turn.runner().exec_path_cache();
+    let exec_path = match cache.get() {
+        Some(path) => path.clone(),
+        None => {
+            let mut cmd = GitCmd::new(["--exec-path"]);
+            cmd.unlogged = true;
+            let out = turn.run(cmd).await?;
+            let path = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
+            cache.get_or_init(|| path).clone()
+        }
+    };
     if !known_tool(Path::new(&exec_path), tool) {
         return Ok(Some(format!(
             "{tool} could not be started: Git has no merge tool of that name, and \

@@ -801,3 +801,59 @@ async fn while_the_tool_is_open_no_other_write_runs_and_a_background_fetch_gives
     other.await.unwrap().unwrap();
     assert_eq!(conflicted_now(&repo), ["gone.txt"]);
 }
+
+/// B267: Git's exec path (where its own tools' scripts are) is read once per runner, not
+/// once per open, and never logged. Counted by a `git` that writes down each run.
+#[tokio::test(flavor = "current_thread")]
+async fn the_exec_path_is_read_once_per_runner_not_per_open() {
+    let (repo, marks) = conflicted("#!/bin/sh\nexit 0\n");
+    // A tool Git knows (so its scripts are looked at), its program our script.
+    repo.git(&["config", "merge.tool", "opendiff"]);
+    let fake = marks.join("fake-tool.sh");
+    repo.git(&["config", "mergetool.opendiff.path", fake.to_str().unwrap()]);
+    let real = memegit_core::platform::locate_git().expect("locate git");
+    let dir = tempfile::tempdir().unwrap();
+    let runs = dir.path().join("git-runs");
+    let wrapper = dir.path().join("git");
+    write_executable(
+        &wrapper,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            runs.display(),
+            real.path.display()
+        ),
+    );
+    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+    env.extend(repo.isolation_env());
+    let git = memegit_core::platform::GitLocation {
+        path: wrapper,
+        version: real.version,
+    };
+    let oplog = Arc::new(OpLog::new(|_| {}));
+    let runner = memegit_core::write::GitRunner::new(
+        git,
+        memegit_core::write::EnvSource::fixed(env),
+        oplog.clone(),
+        None,
+        None,
+    );
+    let writer = RepoWriter::new(repo.repo(), Arc::new(runner), 1);
+    for _ in 0..2 {
+        let outcome = writer
+            .conflict_merge_tool("a.txt", "opendiff")
+            .await
+            .unwrap();
+        assert_eq!(outcome, MergeToolOutcome::Left);
+    }
+    let read = std::fs::read_to_string(&runs).unwrap();
+    let exec_path_runs = read.lines().filter(|l| *l == "--exec-path").count();
+    assert_eq!(exec_path_runs, 1, "{read}");
+    assert!(
+        oplog
+            .list()
+            .iter()
+            .all(|e| !e.command.contains("--exec-path")),
+        "{:?}",
+        oplog.list()
+    );
+}
