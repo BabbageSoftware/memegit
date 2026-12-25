@@ -25,8 +25,8 @@ const RECENT_LIMIT: usize = 10;
 
 /// Said when a session change could not be saved; the next change tries again.
 const SETTINGS_UNSAVED: &str = "Your open tabs and recent repositories could not be saved. \
-                                memegit keeps them for this run and tries again at the next \
-                                change.";
+                                memegit keeps them for this run and tries again the next time \
+                                a tab opens or closes or a setting changes.";
 
 /// Said once when the settings file is there and cannot be read.
 const SETTINGS_UNREADABLE: &str = "Settings could not be read, so this run uses the defaults \
@@ -2619,7 +2619,14 @@ pub(crate) mod tests {
         let b = opened.unwrap().id;
         let s = s.unwrap();
         assert_eq!(s.tabs.len(), 2);
-        assert_eq!(s.notices, [SETTINGS_UNSAVED]);
+        assert_eq!(
+            s.notices,
+            [
+                "Your open tabs and recent repositories could not be saved. memegit keeps them \
+              for this run and tries again the next time a tab opens or closes or a setting \
+              changes."
+            ]
+        );
         assert!(again.unwrap().notices.is_empty(), "said once");
         assert_eq!(settings::load(&f.config()).open_tabs.len(), 1);
         // Writable again: the next change saves everything.
@@ -4090,7 +4097,12 @@ pub(crate) mod tests {
         let once = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let inner = Arc::new(Mutex::new(None));
         {
-            let (state2, once, inner, a) = (state.clone(), once.clone(), inner.clone(), a.clone());
+            let (weak, once, inner, a) = (
+                Arc::downgrade(&state),
+                once.clone(),
+                inner.clone(),
+                a.clone(),
+            );
             let _ = state.before_heads_apply.set(Box::new(move || {
                 if once.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     return;
@@ -4104,7 +4116,9 @@ pub(crate) mod tests {
                     .unwrap()
                     .success();
                 assert!(ok);
-                *inner.lock().unwrap() = Some(state2.restore().unwrap());
+                if let Some(state) = weak.upgrade() {
+                    *inner.lock().unwrap() = Some(state.restore().unwrap());
+                }
             }));
         }
         let outer = state.restore().unwrap();
@@ -4114,8 +4128,6 @@ pub(crate) mod tests {
         assert!(branch(&inner).contains("moved"), "{}", branch(&inner));
         assert!(branch(&outer).contains("moved"), "{}", branch(&outer));
         let _ = id;
-        // Tests hold the state in an `Arc` here; nothing else keeps it.
-        drop(state);
     }
 
     #[test]
