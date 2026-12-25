@@ -1622,10 +1622,10 @@ async fn git_refusing_over_unstaged_changes_with_a_drop_pending_puts_the_todo_ba
     repo.git(&["add", "two.txt"]);
     repo.write("base.txt", b"changed, not staged\n");
     let todo = todo_of(&repo);
-    assert_eq!(
-        writer.op_continue(false).await.unwrap_err().kind,
-        ErrorKind::ConfirmDrop
-    );
+    // Git would refuse: that is said first, not the drop question (B83).
+    let first = writer.op_continue(false).await.unwrap_err();
+    assert_eq!(first.message, UNSTAGED, "{first:?}");
+    assert_eq!(todo_of(&repo), todo);
     let error = writer.op_continue(true).await.unwrap_err();
     assert_eq!(error.message, UNSTAGED);
     assert_eq!(todo_of(&repo), todo, "the dropped lines are put back");

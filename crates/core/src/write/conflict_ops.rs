@@ -108,6 +108,23 @@ async fn continue_rebase(turn: &WriteTurn<'_>, mut cmd: GitCmd) -> Result<OpOutc
     after_failure(turn, err).await
 }
 
+/// Whether Git's own check before `git rebase --continue` finds changes to tracked files it
+/// was not given: a diff of the working tree against the index, submodules left out as Git
+/// leaves them, the index not written.
+async fn unstaged_now(turn: &WriteTurn<'_>) -> Result<bool> {
+    let mut cmd = GitCmd::new([
+        "diff",
+        "--quiet",
+        "--ignore-submodules",
+        "--no-ext-diff",
+        "--no-textconv",
+    ]);
+    cmd.ok_codes = vec![0, 1];
+    cmd.extra_env
+        .push(("GIT_OPTIONAL_LOCKS".into(), "0".into()));
+    Ok(turn.run(cmd).await?.code == 1)
+}
+
 impl RepoWriter {
     /// Continues the operation in progress (`git merge|rebase|cherry-pick|revert
     /// --continue`), keeping the message Git prepared. Refused, with nothing run, when
@@ -162,6 +179,10 @@ impl RepoWriter {
                 && status.staged.is_empty()
                 && rebase_interactive::joined_after_stop(turn.repo());
             if drops && !drop_squashed {
+                // Git would refuse over unstaged changes: the question would be for nothing.
+                if unstaged_now(turn).await? {
+                    return Err(refused(UNSTAGED));
+                }
                 return Err(confirm_drop(CONTINUE_DROPS));
             }
             // A hook or signing refused the typed message of a commit Git made: it is
