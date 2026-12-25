@@ -340,7 +340,15 @@ fn marker_lines_read_as_the_conflict_editor_reads_them() {
     }
 }
 
+/// The cases checked by a test of their own and in neither list: `f_no_final_newline` is
+/// resolved, but not with the library's text byte for byte (its added final newline is
+/// taken off), so it is not in [`RESOLVED`].
+const OWN_TEST: &[&str] = &["f_no_final_newline"];
+
 /// Every trial case and what becomes of it, printed (`--nocapture`) for the report's table.
+/// It fails when a case folder is in none of [`RESOLVED`], [`LEFT`] and [`OWN_TEST`], or in
+/// more than one, or when a name in them has no folder: so every case's verdict is checked
+/// by the list's test (or its own).
 #[test]
 fn the_table_of_every_case() {
     let mut names: Vec<String> = std::fs::read_dir(fixtures())
@@ -363,4 +371,25 @@ fn the_table_of_every_case() {
         println!("TABLE {name}: {what}");
     }
     println!("TABLE resolved {resolved} of {}", names.len());
+
+    let listed: Vec<&str> = RESOLVED
+        .iter()
+        .copied()
+        .chain(LEFT.iter().map(|(name, _)| *name))
+        .chain(OWN_TEST.iter().copied())
+        .collect();
+    for name in &names {
+        let count = listed.iter().filter(|l| **l == name.as_str()).count();
+        assert!(
+            count != 0,
+            "{name}: a case in none of RESOLVED, LEFT and OWN_TEST"
+        );
+        assert!(count == 1, "{name}: a case in more than one list");
+    }
+    for name in &listed {
+        assert!(
+            names.iter().any(|n| n == name),
+            "{name}: listed, but there is no case folder"
+        );
+    }
 }
