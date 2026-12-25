@@ -3,7 +3,8 @@
 //!
 //! Each operation is named by an `op_id` the interface makes (a UUID); its progress
 //! arrives as `OpProgress` events with that id, and `op_cancel` stops it, ending it as
-//! `Cancelled`.
+//! `Cancelled`. A `RepoChanged` "whatever the outcome" below is sent once the tab is found
+//! (and a required `op_id` registered), whether the write then succeeds or fails.
 
 use std::path::{Path, PathBuf};
 
@@ -29,6 +30,9 @@ pub struct PromptId(#[specta(type = u32)] pub u64);
 
 /// Answers the credential prompt shown; `null` cancels it, which fails its Git
 /// command as `PromptRefused`. Ignored when that prompt is no longer pending.
+///
+/// Takes no tab id, no write turn and no operation id; changes no repository and sends no
+/// `RepoChanged`.
 #[tauri::command]
 pub fn prompt_answer(state: State<'_, AppState>, prompt_id: PromptId, answer: Option<String>) {
     state.prompt_answer(prompt_id.0, answer);
@@ -37,6 +41,8 @@ pub fn prompt_answer(state: State<'_, AppState>, prompt_id: PromptId, answer: Op
 /// The credential prompts waiting for an answer now, oldest first; the first is the one
 /// shown. For an interface that starts listening after a prompt was raised. Never holds
 /// an answer.
+///
+/// A read with no tab id, no write turn and no operation id.
 #[tauri::command]
 pub fn prompt_current(state: State<'_, AppState>) -> Vec<PromptRequest> {
     state.prompts_pending()
@@ -50,6 +56,12 @@ pub fn prompt_current(state: State<'_, AppState>) -> Vec<PromptRequest> {
 ///
 /// A password in `url` is never used: `ClonePasswordIgnored` is sent before Git runs,
 /// and Git asks for the password through the credential prompt instead.
+///
+/// Checks, in this order: `dest` against the picked folder, `op_id` (a UUID not already
+/// running, as `AppState::op_begin` asks), then `url` through the clone gate
+/// (`CloneUrl::parse`). No tab id: there is no repository yet, so there is no write turn
+/// and no step to undo. Operation `op_id` sends `OpProgress` and can be cancelled with
+/// `op_cancel`. Sends no `RepoChanged`: the new tab builds its own graph when it opens.
 #[tauri::command]
 pub async fn clone(
     app: AppHandle,
@@ -115,6 +127,12 @@ async fn clone_into(
 /// Fetches every remote of repository `id`: one `git fetch --prune -- NAME` each, in the
 /// order `git remote` lists them. One failing does not stop the others; the error names
 /// the ones that failed.
+///
+/// Checks the tab id (`AppState::writer`) and `op_id` (`AppState::op_begin`); the names
+/// come from `git remote` inside the write turn, never from the interface. One step, which
+/// cannot be undone. Operation `op_id` sends `OpProgress`; `op_cancel` stops the wait for
+/// the turn and every run. Sends `RepoChanged` with `Refs` whatever the outcome, and tells
+/// auto fetch (`FetchStatusChanged` when the fetch succeeded).
 #[tauri::command]
 pub async fn fetch_all(
     app: AppHandle,
@@ -134,6 +152,11 @@ pub async fn fetch_all(
 
 /// `git fetch --prune -- REMOTE` in repository `id`: one remote. The name is untrusted: it
 /// must be, byte for byte, one `git remote` lists, or it is refused before Git runs.
+///
+/// Checks the tab id and `op_id`; `remote` is checked inside the write turn against the
+/// names `git remote` lists there. One step, which cannot be undone. Operation `op_id`, with
+/// `OpProgress` and Cancel. Sends `RepoChanged` with `Refs` whatever the outcome, and tells
+/// auto fetch (`FetchStatusChanged` when the fetch succeeded).
 #[tauri::command]
 pub async fn fetch_remote(
     app: AppHandle,
@@ -164,6 +187,12 @@ pub async fn fetch_remote(
 /// untrusted, as [`fetch_remote`] says; nothing else comes from the interface. A failed
 /// fetch is the error; a match that fails after a fetch that ended well is not (the fetch
 /// is done) and comes back as [`AddedFetch::unmatched`], its own sentence.
+///
+/// Checks the tab id and `op_id`. The fetch is one step that cannot be undone, in its own
+/// write turn; the match, when there is one, is a second step, which undo can take back.
+/// Operation `op_id`: the fetch sends `OpProgress` with it, and Cancel stops the fetch.
+/// Sends `RepoChanged` with `Refs` whatever the outcome, and tells auto fetch whether the
+/// fetch ended well (`FetchStatusChanged` when it did).
 #[tauri::command]
 pub async fn fetch_added_remote(
     app: AppHandle,
@@ -228,6 +257,11 @@ async fn fetch_then_match(
 /// Pulls the current branch of repository `id` from its upstream: the upstream's remote
 /// fetched, then a merge or rebase onto its branch, as `mode` says (`None`: the saved
 /// `pull_mode` setting). Refused before Git runs when the branch has no upstream.
+///
+/// Checks the tab id and `op_id`; the upstream is read in the write turn, never sent by
+/// the interface. One step, which undo can take back. Operation `op_id`, with `OpProgress`
+/// and Cancel. Sends `RepoChanged` with `Worktree`, `Index` and `Refs` whatever the outcome,
+/// and tells auto fetch (`FetchStatusChanged` when the pull succeeded).
 #[tauri::command]
 pub async fn pull(
     app: AppHandle,
@@ -262,6 +296,11 @@ pub async fn pull(
 /// untrusted: the core finds `refs/heads/<branch>` before any Git command sees it, and
 /// refuses in words otherwise (no such branch, no upstream, checked out in another
 /// worktree, diverged, already ahead).
+///
+/// Checks the tab id and `op_id`; `branch` as above. One step, which undo can take back.
+/// Operation `op_id`, with `OpProgress` and Cancel. Sends `RepoChanged` with `Worktree`,
+/// `Index` and `Refs` whatever the outcome, and tells auto fetch (`FetchStatusChanged` when
+/// the pull succeeded).
 #[tauri::command]
 pub async fn pull_branch(
     app: AppHandle,
@@ -304,6 +343,11 @@ pub async fn pull_branch(
 /// not forced is refused because the remote branch has commits this one does not. The
 /// answer: a notice when the push went through but what followed it did not (`Pushed
 /// BRANCH to REMOTE, but could not make it the upstream.`), else `None`.
+///
+/// Checks the tab id and `op_id`; `to.remote` must be, byte for byte, one of the names `git
+/// remote` lists inside the write turn. One step, which cannot be undone. Operation
+/// `op_id`, with `OpProgress` and Cancel. Then `after_push`: `RepoChanged` with `Refs`
+/// whatever the outcome.
 #[tauri::command]
 pub async fn push_branch(
     app: AppHandle,
@@ -344,6 +388,10 @@ pub(crate) fn after_push(app: &AppHandle, id: RepoId, ok: bool) {
 /// Where a push of `branch` of repository `id` (`None`: the current branch) would go, to
 /// `to` as [`push_branch`] takes it, and where its remote branch was at the last fetch:
 /// what a force push confirmation shows and leases on.
+///
+/// A read: checks the tab id, takes no write turn and no operation id (it cannot be
+/// cancelled), runs no Git process, and sends no `RepoChanged`. `to.remote` is compared with
+/// the remotes the configuration lists, read in-process.
 #[tauri::command]
 pub async fn push_target(
     state: State<'_, AppState>,
@@ -365,6 +413,10 @@ pub async fn push_target(
 /// repository `id`, as a step that can be undone. Every name is untrusted: refused before
 /// anything is written unless `branch` is a local branch, `remote` is, byte for byte, one
 /// `git remote` lists, and `name` is a branch name.
+///
+/// Checks the tab id; the remote list is the one `git remote` gives inside the write turn.
+/// Takes no operation id, so it cannot be cancelled. Sends `RepoChanged` with `Refs`
+/// whatever the outcome.
 #[tauri::command]
 pub async fn set_upstream(
     app: AppHandle,
@@ -382,6 +434,10 @@ pub async fn set_upstream(
 
 /// Removes the upstream of local branch `branch` of repository `id`, as a step that can be
 /// undone. Refused when it has none.
+///
+/// Checks the tab id; `branch` must be a local branch (not a symbolic reference, not
+/// starting with `-`), checked inside the write turn. Takes no operation id, so it cannot
+/// be cancelled. Sends `RepoChanged` with `Refs` whatever the outcome.
 #[tauri::command]
 pub async fn unset_upstream(
     app: AppHandle,
@@ -400,6 +456,10 @@ pub async fn unset_upstream(
 /// repository's copy is no longer there, and by Git when the remote's branch moved. Refused
 /// for `HEAD` and for a remote or name that is not, byte for byte, listed. Cannot be undone.
 /// A network push like [`push_branch`]: operation `op_id`, with progress and Cancel.
+///
+/// Checks the tab id and `op_id`; `remote` against the names `git remote` lists inside the
+/// write turn. One step, which cannot be undone. Then `after_push`: `RepoChanged` with
+/// `Refs` whatever the outcome.
 #[tauri::command]
 pub async fn delete_remote_branch(
     app: AppHandle,
@@ -429,6 +489,12 @@ pub async fn delete_remote_branch(
 /// Switches repository `id` to the local branch for remote branch `name` (`origin/x`):
 /// local `x`, made tracking it when there is none. A local branch literally named `name` is
 /// never taken for it.
+///
+/// Checks the tab id; inside the write turn, `name` must pass `git check-ref-format
+/// --branch` and `refs/remotes/<name>` must exist. One step, which undo can take back. Runs
+/// as an operation, and can be cancelled, only when `op_id` is given (`AppState::run_as_op`,
+/// which checks it). Sends `RepoChanged` with `Worktree`, `Index` and `Refs` whatever the
+/// outcome.
 #[tauri::command]
 pub async fn remote_branch_switch(
     app: AppHandle,
@@ -447,6 +513,13 @@ pub async fn remote_branch_switch(
 
 /// Adds remote `name` to repository `id` with the GitHub address `url`, as a step that
 /// can be undone; nothing is fetched. A refused address or name runs no `git remote add`.
+///
+/// Checks the tab id; inside the write turn, `url` must be one of the accepted `github.com`
+/// forms (`GithubRemote::parse`); `name` must be inside the remote-name rule, make a
+/// `refs/remotes/<name>/HEAD` that `git check-ref-format` accepts, and not be a configured
+/// remote's name in any letter case. One step, which undo can take back. An operation,
+/// which can be cancelled, only when `op_id` is given. Sends `RepoChanged` with `Refs`
+/// whatever the outcome.
 #[tauri::command]
 pub async fn remote_add(
     app: AppHandle,
@@ -467,6 +540,11 @@ pub async fn remote_add(
 /// Makes remote `name` the active remote of repository `id` (the one a first push and pull
 /// requests default to), as a step that can be undone. A name that is not a configured remote is
 /// refused before anything is written.
+///
+/// Checks the tab id; inside the write turn, `name` must be, byte for byte, one of the
+/// names `git remote` lists, and must not start with `-` or be `.`. One step, which undo can
+/// take back. An operation, which can be cancelled, only when `op_id` is given. Sends
+/// `RepoChanged` with `Refs` whatever the outcome.
 #[tauri::command]
 pub async fn remote_set_active(
     app: AppHandle,
@@ -485,6 +563,13 @@ pub async fn remote_set_active(
 
 /// Renames remote `old` of repository `id` to `new`, as a step that can be undone: its
 /// branches, the upstreams naming it and the active remote follow.
+///
+/// Checks the tab id. Among the refusals `RepoWriter::remote_rename` lists, inside the
+/// write turn: `old` must be, byte for byte, one of the names `git remote` lists, must not
+/// start with `-`, and must be set up in the repository's own configuration file and
+/// nowhere else; `new` must pass the rule `remote_add` applies. An operation, which can be
+/// cancelled, only when `op_id` is given. Sends `RepoChanged` with `Refs` whatever the
+/// outcome.
 #[tauri::command]
 pub async fn remote_rename(
     app: AppHandle,
@@ -504,6 +589,13 @@ pub async fn remote_rename(
 
 /// Points remote `name` of repository `id` at the GitHub address `url`, as a step that
 /// can be undone; nothing is fetched and a separate push address is left as it is.
+///
+/// Checks the tab id. Among the refusals `RepoWriter::remote_set_address` lists, inside the
+/// write turn: `url` must be one of the accepted `github.com` forms
+/// (`GithubRemote::parse`), and `name` must be, byte for byte, one of the names `git remote`
+/// lists, must not start with `-`, and must be set up in the repository's own configuration
+/// file and nowhere else. An operation, which can be cancelled, only when `op_id` is given.
+/// Sends `RepoChanged` with `Refs` whatever the outcome.
 #[tauri::command]
 pub async fn remote_set_address(
     app: AppHandle,
@@ -523,6 +615,9 @@ pub async fn remote_set_address(
 
 /// What removing remote `name` of repository `id` takes away, looked at now. Takes no
 /// write turn and runs no Git process.
+///
+/// Checks the tab id (`AppState::repo`) and nothing else: a name that is not a remote gets
+/// an empty look. No operation id, and no `RepoChanged`.
 #[tauri::command]
 pub async fn remote_look(
     state: State<'_, AppState>,
@@ -542,6 +637,13 @@ pub async fn remote_look(
 
 /// Removes remote `name` of repository `id`, as a step that can be undone; refused when
 /// the remote changed since `confirmed` was looked at.
+///
+/// Checks the tab id. Among the refusals `RepoWriter::remote_remove` lists, inside the
+/// write turn: `name` must be, byte for byte, one of the names `git remote` lists, must not
+/// start with `-`, and must be set up in the repository's own configuration file and
+/// nowhere else; the look is taken again there and must equal `confirmed`. An operation,
+/// which can be cancelled, only when `op_id` is given. Sends `RepoChanged` with `Refs`
+/// whatever the outcome.
 #[tauri::command]
 pub async fn remote_remove(
     app: AppHandle,
@@ -562,12 +664,16 @@ pub async fn remote_remove(
 /// A GitHub repository an address names.
 #[derive(serde::Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub struct GithubRepo {
+    /// The owner (a user or an organisation), as the address writes it.
     pub owner: String,
+    /// The repository's name, as the address writes it, without `.git`.
     pub repo: String,
 }
 
 /// Whether `url` can be added as a remote (the rule `remote_add` applies): the owner and
 /// repository it names, or the refusal. Reads and runs nothing.
+///
+/// Takes no tab id, no write turn and no operation id.
 #[tauri::command]
 pub fn github_remote_check(url: String) -> Result<GithubRepo, CoreError> {
     let remote = GithubRemote::parse(&url)?;
@@ -580,6 +686,9 @@ pub fn github_remote_check(url: String) -> Result<GithubRepo, CoreError> {
 /// Cancels running operation `op_id` (a clone, fetch, pull or push, or any write given
 /// an `op_id`), which then fails as `Cancelled`. Does nothing when no such operation is
 /// running.
+///
+/// `op_id` is compared in lower case with the running operations; it is not checked
+/// otherwise. Takes no tab id and no write turn.
 #[tauri::command]
 pub fn op_cancel(state: State<'_, AppState>, op_id: String) {
     state.op_cancel(&op_id);
@@ -587,6 +696,8 @@ pub fn op_cancel(state: State<'_, AppState>, op_id: String) {
 
 /// Asks for the folder to clone into with the native dialog. `None` when cancelled.
 /// The folder returned is the only one `clone` accepts until the next pick.
+///
+/// Takes no tab id, no write turn and no operation id; changes no repository.
 #[tauri::command]
 pub async fn pick_directory(
     app: AppHandle,

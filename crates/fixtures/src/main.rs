@@ -259,7 +259,7 @@ fn hash3(a: u64, b: u64, c: u64) -> u64 {
 
 // ---------------------------------------------------------------- git
 
-// The one list of a clean Git environment, shared with the core's tests.
+/// The one list of a clean Git environment, shared with the core's tests.
 #[path = "../../core/tests/common/clean_git_env.rs"]
 mod clean_git_env;
 
