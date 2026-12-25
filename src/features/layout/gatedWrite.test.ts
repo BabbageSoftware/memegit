@@ -166,3 +166,17 @@ test("a Cancel pinned to one write of a hold cancels the chain while it runs a l
   expect(next).not.toHaveBeenCalled();
   hold.release();
 });
+
+test("a second click on the same action while it runs is refused without a notice: the band shows it running (B146)", async () => {
+  let finish!: () => void;
+  const first = gatedWrite(16, "Fetching origin", () => new Promise<null>((r) => (finish = () => r(null))));
+  const op = vi.fn(() => Promise.resolve(null));
+  expect(await gatedWrite(16, "Fetching origin", op)).toBeNull();
+  expect(op).not.toHaveBeenCalled();
+  expect(shown).toEqual([]);
+  // Another action is still told what runs.
+  expect(await gatedWrite(16, "Pushing main", op)).toBeNull();
+  expect(shown).toEqual([expect.objectContaining({ kind: "Busy", message: expect.stringContaining("Fetching origin is still running") })]);
+  finish();
+  await first;
+});
