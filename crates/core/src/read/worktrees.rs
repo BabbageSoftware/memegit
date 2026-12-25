@@ -33,6 +33,7 @@ pub struct WorktreeInfo {
 
 /// A worktree as read, with what the operations need beyond [`WorktreeInfo`].
 pub(crate) struct Worktree {
+    /// What the interface is shown of it.
     pub info: WorktreeInfo,
     /// The folder, as Git recorded it (canonical when it exists).
     pub folder: PathBuf,
@@ -60,6 +61,9 @@ pub(crate) fn holding(gix: &gix::Repository, name: &str) -> Option<Worktree> {
         .find(|w| w.info.branch.as_deref() == Some(name) || w.rebasing.as_deref() == Some(name))
 }
 
+/// Every worktree, in `list`'s order, with what the operations need. Reads the worktree
+/// records and each one's `HEAD` and rebase files as files; looks up only each branch's
+/// reference, never an object.
 pub(crate) fn read(gix: &gix::Repository) -> Vec<Worktree> {
     let current = canonical(gix.git_dir());
     let common = canonical(gix.common_dir());
@@ -114,6 +118,9 @@ fn main_folder(gix: &gix::Repository, common: &Path) -> Option<PathBuf> {
     gix.main_repo().ok()?.workdir().map(canonical)
 }
 
+/// The worktree whose folder is `folder` and whose git directory is `git_dir`: its HEAD,
+/// a rebase in progress, and whether the folder is still there. `is_current` when
+/// `git_dir` is `current`.
 fn describe(
     gix: &gix::Repository,
     folder: PathBuf,
@@ -181,6 +188,7 @@ fn head_of(gix: &gix::Repository, git_dir: &Path) -> (Option<String>, Option<Str
     (None, head)
 }
 
+/// `path` with its symlinks resolved, or as it is when it cannot be (a missing folder).
 fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }

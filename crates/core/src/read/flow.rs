@@ -53,8 +53,12 @@ pub enum FlowState {
 /// The kinds of branch git flow starts and finishes.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlowKind {
+    /// Under `gitflow.prefix.feature`; finished into the development branch.
     Feature,
+    /// Under `gitflow.prefix.release`; finished into the production branch, tagged, then
+    /// into the development branch.
     Release,
+    /// Under `gitflow.prefix.hotfix`; finished as a release is.
     Hotfix,
 }
 
@@ -185,8 +189,11 @@ pub enum FinishStep {
     /// Make the annotated tag `name` on the commit `target` (the production branch's full
     /// reference name) resolves to when the step runs; `branch` is that branch's short name.
     Tag {
+        /// The tag's name: the version tag prefix, then the flow branch's name.
         name: String,
+        /// The production branch's short name.
         branch: String,
+        /// The production branch's full reference name, resolved when the step runs.
         target: String,
     },
     /// Delete the flow branch `branch` (its short name), once the core has checked it is
@@ -229,6 +236,7 @@ pub(crate) const CONTAINS_LIMIT: usize = 10_000;
 /// Whether a branch contains a flow branch's tip, as a bounded walk tells it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Contains {
+    /// The branch has every commit of the tip's.
     Yes,
     /// It does not, or the branch does not exist.
     No,

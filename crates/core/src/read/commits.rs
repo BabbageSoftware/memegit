@@ -28,20 +28,28 @@ pub fn head_oid(repo: &Repo) -> Result<Option<String>> {
 /// The author or committer of a commit.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
 pub struct Person {
+    /// The name as the commit gives it, decoded lossily: repository text.
     pub name: String,
+    /// The e-mail as the commit gives it, decoded lossily: repository text.
     pub email: String,
 }
 
 /// How a file changed.
 #[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Debug)]
 pub enum ChangeKind {
+    /// A new file.
     Added,
+    /// The same file with other content or another executable bit.
     Modified,
+    /// A file removed.
     Deleted,
+    /// A file moved, `old_path` naming where it was (with or without edits).
     Renamed,
     /// Changed between a file, a symbolic link and a submodule.
     TypeChanged,
+    /// In the working tree and not in the index (status only).
     Untracked,
+    /// Unmerged in the index (status only).
     Conflicted,
 }
 
@@ -49,19 +57,24 @@ pub enum ChangeKind {
 /// UTF-8 is shown lossily.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
 pub struct FileChange {
+    /// Where the file is (after a rename, the new path).
     pub path: String,
     /// The path before a rename.
     pub old_path: Option<String>,
+    /// How it changed.
     pub kind: ChangeKind,
 }
 
 /// Everything the commit panel shows about one commit.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
 pub struct CommitDetails {
+    /// The full 40-character id.
     pub oid: String,
     /// The full message, decoded lossily.
     pub message: String,
+    /// Who wrote the change.
     pub author: Person,
+    /// Who made the commit.
     pub committer: Person,
     /// Author time, seconds since the Unix epoch.
     // The bindings refuse `i64` because values past 2^53 would round in JavaScript; seconds
@@ -69,6 +82,7 @@ pub struct CommitDetails {
     // add `| null`); the value is still sent as the full `i64`.
     #[specta(type = i32)]
     pub time: i64,
+    /// The parents' full ids, in the commit's order (first parent first).
     pub parents: Vec<String>,
     /// Files changed against the first parent (against nothing for a root commit),
     /// sorted by path. Renames are detected as described in `read::renames`: exact renames
@@ -206,6 +220,7 @@ pub(crate) fn parse_oid(oid: &str) -> Result<ObjectId> {
     ObjectId::from_hex(oid.as_bytes()).map_err(|_| invalid())
 }
 
+/// A `Person` from a signature's raw name and e-mail, decoded lossily.
 fn person(name: &BStr, email: &BStr) -> Person {
     Person {
         name: lossy(name),

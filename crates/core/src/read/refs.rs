@@ -19,8 +19,11 @@ use crate::{HeadState, Repo, Result};
 pub enum RefKind {
     /// The commit HEAD points at. A detached HEAD has this label and no `Local` one.
     Head,
+    /// A local branch (`refs/heads/`).
     Local,
+    /// A remote-tracking branch (`refs/remotes/`), its remote's `HEAD` pointer aside.
     Remote,
+    /// A tag (`refs/tags/`), lightweight or annotated.
     Tag,
     /// Another worktree's HEAD; the label's name is that worktree's path.
     Worktree,
@@ -29,7 +32,10 @@ pub enum RefKind {
 /// A reference by its short name, e.g. "main", "origin/main", "v1.0".
 #[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
 pub struct RefLabel {
+    /// The short name, decoded lossily: repository text. For a `Worktree` label, the
+    /// worktree's path.
     pub name: String,
+    /// What the label stands for.
     pub kind: RefKind,
 }
 
@@ -46,7 +52,10 @@ pub struct RefTarget {
 /// A local branch and where it stands against its upstream.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
 pub struct BranchInfo {
+    /// The short name, without `refs/heads/`, decoded lossily.
     pub name: String,
+    /// The commit it points at, full id: its stored id when that commit is missing, so
+    /// the branch can still be seen and deleted.
     pub oid: String,
     /// The short name of the configured upstream, e.g. "origin/main". `None` when no upstream
     /// is configured or the configured upstream reference does not exist; `ahead` and
@@ -77,6 +86,7 @@ pub struct BranchInfo {
     pub ahead: u32,
     /// Commits on the upstream that are not on this branch.
     pub behind: u32,
+    /// HEAD is on this branch in the worktree this tab shows.
     pub is_head: bool,
     /// The path of the other worktree this branch is checked out in; `None` when it is
     /// checked out nowhere or in the worktree this tab shows.
@@ -86,18 +96,26 @@ pub struct BranchInfo {
 /// One entry of the stash, `stash@{index}`.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
 pub struct StashInfo {
+    /// Its place, 0 for the newest: `stash@{index}`.
     pub index: u32,
+    /// The stash's reflog message, decoded lossily: repository text.
     pub message: String,
+    /// The stash commit's full id.
     pub oid: String,
 }
 
 /// Every reference the sidebar shows. Lists are sorted by name; stashes newest first.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
 pub struct Refs {
+    /// Where HEAD points.
     pub head: HeadState,
+    /// The local branches, by name, each with its upstream's counts.
     pub locals: Vec<BranchInfo>,
+    /// The remote-tracking branches, by name, without each remote's `HEAD` pointer.
     pub remotes: Vec<RefTarget>,
+    /// The tags, by name.
     pub tags: Vec<RefTarget>,
+    /// The stash entries, newest first.
     pub stashes: Vec<StashInfo>,
     /// The names of the configured remotes, sorted, whether or not any of their branches
     /// has been fetched (a remote added a moment ago has none). A hand-written `[remote
@@ -129,6 +147,7 @@ pub struct Refs {
 /// Where a configured remote points, for its line's tip and the `Change address…` dialog.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
 pub struct RemoteAddress {
+    /// The remote's name, as in `Refs::remote_names`.
     pub name: String,
     /// Its first `remote.<name>.url`, with every part that may hold a user name, a
     /// password or a token taken out (the user `git` of an SSH address stays); `None`
@@ -527,6 +546,8 @@ fn upstream_at(
 const LOCAL: u8 = 1;
 /// Reached from the upstream tip.
 const UPSTREAM: u8 = 2;
+/// Reached from both tips: a shared ancestor, counted on neither side. Also the mask of
+/// the two reach flags.
 const BOTH: u8 = LOCAL | UPSTREAM;
 /// Waiting in the queue.
 const QUEUED: u8 = 4;
@@ -584,7 +605,9 @@ fn ahead_behind(
 
 /// The counts and flags of one [`walk`] while it runs.
 struct Counts {
+    /// Commits counted as reachable from the local tip only.
     ahead: u32,
+    /// Commits counted as reachable from the upstream tip only.
     behind: u32,
     /// Merge commits among those counted in `ahead`.
     ahead_merges: u32,
