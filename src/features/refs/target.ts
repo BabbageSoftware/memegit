@@ -21,9 +21,11 @@ export type RefTarget =
   | { kind: "Stash"; index: number; oid: string; message: string }
   /** A worktree of the repository (its line under WORKTREES, its pill in the graph): `name` is its folder's name. */
   | {
+      /** The variant's tag: this target is a worktree. */
       kind: "Worktree";
       /** The worktree's folder. */
       path: string;
+      /** Its folder's name, as the core listed it. */
       name: string;
       /** The branch checked out there; null when detached. */
       branch: string | null;
