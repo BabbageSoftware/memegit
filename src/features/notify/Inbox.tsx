@@ -19,24 +19,30 @@ import { clockTime, oneLine } from "../oplog/text";
 import { Card } from "./Card";
 import { clearAll, markAllRead, removeNotification, useNotifications } from "./store";
 
+/** Whether the inbox is open. */
 let open = false;
 /** What had focus when the inbox opened. */
 let opener: HTMLElement | null = null;
+/** The renders following whether the inbox is open. */
 const listeners = new Set<() => void>();
 
+/** Tells every listener that the inbox opened or closed. */
 function emit() {
   for (const l of [...listeners]) l();
 }
 
+/** Adds a listener for `useSyncExternalStore`; returns the function that removes it. */
 function subscribe(cb: () => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);
 }
 
+/** Whether the inbox is open now. */
 export function inboxOpen(): boolean {
   return open;
 }
 
+/** Whether the inbox is open, re-rendering when it opens or closes. */
 export function useInboxOpen(): boolean {
   return useSyncExternalStore(subscribe, inboxOpen);
 }
@@ -70,12 +76,17 @@ export function toggleInbox(): void {
 /** Marks the buttons that open or close the inbox themselves: a press on one is not "outside". */
 export const INBOX_TOGGLE = "data-mg-inbox-toggle";
 
+/** The inbox panel while it is open, nothing while closed; mounted once by the app. No props. */
 export function Inbox() {
   const isOpen = useInboxOpen();
   if (!isOpen) return null;
   return <Panel />;
 }
 
+/**
+ * The open panel: its heading, `Clear all`, and each notification's card with its time and
+ * its repository's name (through `oneLine`). It marks what arrives while open read.
+ */
 function Panel() {
   const all = useNotifications();
   const panel = useRef<HTMLDivElement>(null);

@@ -22,13 +22,17 @@ import { visibleText } from "../oplog/text";
 import { overflows } from "./measure";
 import { addNotification, runAction, type Notification } from "./store";
 
+/** How the card is framed: `toast` a floating box (the toast and the popover), `row` a row of the inbox's list. */
 export type CardLook = "toast" | "row";
 
 type Props = {
+  /** The notification shown. */
   n: Notification;
   /** Announced: an error as an alert, information as a status. Only the toast is. */
   live: boolean;
+  /** The frame drawn. */
   look: CardLook;
+  /** Its `Dismiss` was pressed: what that does is the place's own (the toast hides the card, the inbox deletes it). */
   onDismiss: () => void;
   /** Runs before the action does (the inbox closes first). */
   beforeAction?: () => void;
@@ -50,6 +54,12 @@ function followLink(seq: number) {
   );
 }
 
+/**
+ * One notification's card. The message and the detail go through `visibleText`; the
+ * buttons' labels are the callers' own and are shown as given. Its buttons run the
+ * notification's offers through `runAction`; the log link asks the core for the kept
+ * entries (`oplog_list`) and reports a failure of that as a new notification.
+ */
 export function Card({ n, live, look, onDismiss, beforeAction, header }: Props) {
   const { missing } = useBottomPanel();
   const [more, setMore] = useState(false);

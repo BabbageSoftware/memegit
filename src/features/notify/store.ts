@@ -8,19 +8,24 @@
  * When more arrive, read ones go first and an unread error last (`bounded`).
  * Dismissing its card (`dismissCard`) does not delete it: it stays in the inbox until the
  * inbox removes it or clears all. The same notification again while it is unread (the same
- * kind, message and detail) is not a second one: it moves to the top, its count goes up
- * and its card is raised again.
+ * kind, message, detail and repository) is not a second one: it moves to the top, its count
+ * goes up and its card is raised again (unless it is about a view not shown now).
+ *
+ * What a notification may carry: a message and a detail, both shown as text only (the card
+ * passes them through `visibleText`, the status bar the message through `oneLine`); a link to its operation log entry; at most two
+ * buttons, whose labels the callers write; and its repository's name.
  *
  * Nothing here is saved: a restart starts empty.
  */
 import { useSyncExternalStore } from "react";
 import type { RepoId } from "../../ipc/bindings";
 
-/** How many notifications are kept; the oldest go first. */
+/** How many notifications are kept; the oldest read ones go first (`bounded`). */
 export const MAX_NOTIFICATIONS = 50;
 
 /** Something the person can do about a notification: a button on it. */
 export type NoticeAction = {
+  /** The button's text, written by the caller and shown as given. */
   label: string;
   /** The repository it acts on (its button goes with its tab), or null for none. */
   repoId: RepoId | null;
@@ -28,10 +33,14 @@ export type NoticeAction = {
   run: (dismiss: () => void) => void;
 };
 
+/** `error`: a failure, drawn with a cross, its card staying by default; `info`: information, drawn with a dot, its card leaving by itself by default. */
 export type NotificationKind = "error" | "info";
 
+/** One notification as the store keeps it; replaced, never changed in place, when anything about it changes. */
 export type Notification = {
+  /** Unique in the session, counting up from 1. */
   id: number;
+  /** Error or information. */
   kind: NotificationKind;
   /** Shown as text only, never as HTML. */
   message: string;
@@ -39,6 +48,7 @@ export type Notification = {
   detail: string | null;
   /** The operation log entry of the failed command, when one ran. */
   logEntry: number | null;
+  /** The button it offers, or null. */
   action: NoticeAction | null;
   /**
    * A second offer, shown after `action`: a clone that failed as `SignInFailed` offers
@@ -47,15 +57,17 @@ export type Notification = {
   also: NoticeAction | null;
   /** The repository it is about, when known (its action's), and that tab's name then. */
   repoId: RepoId | null;
+  /** That tab's name when it was added, or null; repository text, shown through `oneLine`. */
   repoName: string | null;
   /** When it was raised last (`Date.now()`). */
   at: number;
   /** How many times it was raised while unread. */
   count: number;
+  /** Not yet seen: set when added, cleared while the inbox is open or when the status bar's popover dismisses it. */
   unread: boolean;
   /** Whether its toast card shows (false once dismissed or once it left by itself). */
   card: boolean;
-  /** Whether its card leaves by itself (information, except the startup notices). */
+  /** Whether its card leaves by itself (`NewNotification.leaves`; by default information does and an error does not). */
   leaves: boolean;
   /**
    * Whether it is about its repository's view (the graph's information): its card shows
@@ -63,18 +75,26 @@ export type Notification = {
    */
   whileShown: boolean;
   /**
-   * Whether the status bar may show it in place of the last step's receipt; false for an
-   * auto fetch failure, which the status bar says in words of its own.
+   * Whether the status bar may show it in place of the last step's receipt; false where the
+   * caller asks, among them an auto fetch failure, which the status bar says in words of its
+   * own.
    */
   inStatusBar: boolean;
 };
 
+/** What a caller hands `addNotification`; the fields mean what `Notification`'s do. */
 export type NewNotification = {
+  /** Error or information. */
   kind: NotificationKind;
+  /** The sentence shown; text only. */
   message: string;
+  /** Git's output or the core's reason, or null; text only. */
   detail: string | null;
+  /** The operation log entry of the failed command. Default: none. */
   logEntry?: number | null;
+  /** The button it offers. Default: none. */
   action?: NoticeAction | null;
+  /** A second button, after `action`. Default: none. */
   also?: NoticeAction | null;
   /** The repository it is about when no action names one (it is then named as its tab is). */
   repoId?: RepoId | null;
@@ -86,17 +106,24 @@ export type NewNotification = {
   whileShown?: boolean;
 };
 
+/** Every notification of the session, newest first. */
 let list: Notification[] = [];
+/** The id the next new notification gets. */
 let nextId = 1;
+/** The open tabs' names, as last handed in by `setRepoNames`. */
 let names: ReadonlyMap<RepoId, string> = new Map();
+/** The repository of the active tab, as last handed in by `setActiveRepo`. */
 let activeRepo: RepoId | null = null;
+/** The renders following the list. */
 const listeners = new Set<() => void>();
 
+/** Replaces the list and tells every listener. */
 function set(next: Notification[]) {
   list = next;
   for (const l of [...listeners]) l();
 }
 
+/** Adds a listener for `useSyncExternalStore`; returns the function that removes it. */
 function subscribe(cb: () => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);
@@ -107,6 +134,7 @@ export function notifications(): readonly Notification[] {
   return list;
 }
 
+/** Every notification of this session, newest first, re-rendering when the list changes. */
 export function useNotifications(): readonly Notification[] {
   return useSyncExternalStore(subscribe, notifications);
 }
@@ -193,12 +221,12 @@ function bounded(next: Notification[]): Notification[] {
   return out;
 }
 
+/** Replaces each notification `pick` picks by `change` of it; with none picked, the listeners are not told. */
 function update(pick: (n: Notification) => boolean, change: (n: Notification) => Notification): void {
   if (!list.some(pick)) return;
   set(list.map((n) => (pick(n) ? change(n) : n)));
 }
 
-/** Its card goes; the notification stays in the inbox. */
 /**
  * Points notification `id` at log line `logEntry`, quietly (not raised again): the line it
  * pointed at was replaced, as a failure streak of auto fetch replaces its line.
@@ -208,6 +236,7 @@ export function setLogEntry(id: number, logEntry: number): void {
   set(list.map((o) => (o.id === id ? { ...o, logEntry } : o)));
 }
 
+/** Its card goes; the notification stays in the inbox. */
 export function dismissCard(id: number): void {
   update((n) => n.id === id && n.card, (n) => ({ ...n, card: false }));
 }
@@ -244,6 +273,7 @@ function without(n: Notification, gone: (a: NoticeAction) => boolean, card: bool
   return { ...n, action, also, card: card && action === null && also === null ? false : n.card };
 }
 
+/** Whether `n`'s button or its second offer is one `pick` picks. */
 const offers = (n: Notification, pick: (a: NoticeAction) => boolean) => (n.action !== null && pick(n.action)) || (n.also !== null && pick(n.also));
 
 /** `action`'s offer no longer holds: its button goes from every view. */

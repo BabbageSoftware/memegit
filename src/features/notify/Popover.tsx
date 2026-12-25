@@ -19,12 +19,15 @@ import { dismissCard, markRead, useNotifications } from "./store";
 export const POPOVER_TOGGLE = "data-mg-popover-toggle";
 
 type Props = {
+  /** The notification shown. */
   id: number;
   /** The status bar's button, where focus goes back. */
   anchor: () => HTMLElement | null;
+  /** Called when it closes, for any reason; the status bar then stops drawing it. */
   onClose: () => void;
 };
 
+/** The status bar's popover for notification `id`; nothing once that notification is gone. */
 export function FailurePopover({ id, anchor, onClose }: Props) {
   const n = useNotifications().find((o) => o.id === id) ?? null;
   const box = useRef<HTMLDivElement>(null);

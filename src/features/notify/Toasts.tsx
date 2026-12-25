@@ -6,11 +6,12 @@
  * keep their corner and the cards stack above them. The column never runs past the window:
  * it is bounded by the window's height, and the cards scroll inside it.
  *
- * An error's card stays until dismissed. Information's leaves by itself after
- * {@link INFO_LEAVES_MS}; the wait starts again while the pointer is over the card or
- * focus is inside it (also while the window is in the background, focus still in the
- * card), so a card never leaves with focus in it. Dismissing a card, or its
- * leaving, keeps the notification in the inbox.
+ * A card stays until dismissed unless its notification `leaves` (by default information
+ * does and an error does not; a caller may choose otherwise, as information with a button
+ * does): then it leaves by itself after {@link INFO_LEAVES_MS}; the wait starts again
+ * while the pointer is over the card or focus is inside it (also while the window is in the
+ * background, focus still in the card), so a card never leaves with focus in it.
+ * Dismissing a card, or its leaving, keeps the notification in the inbox.
  *
  * Focus is never dropped: a card with focus in it keeps its place among the three until
  * focus leaves it, and after `Dismiss` pressed with focus in the card focus goes to the
@@ -52,6 +53,10 @@ function cardOf(target: EventTarget | null): number | null {
   return el ? Number(el.getAttribute("data-notification")) : null;
 }
 
+/**
+ * The corner's column of cards, drawn once by the app; no props. It also ends every
+ * `Connect…` offer once an account is known to be connected.
+ */
 export function Toasts() {
   const shown = useNotifications().filter((n) => n.card);
   // An account connected, from a notice or anywhere else (the profile button, Settings):
@@ -132,6 +137,11 @@ export function Toasts() {
 /** Each notification's count when its card was last announced. */
 const announced = new Map<number, number>();
 
+/**
+ * One card in the column: `n`'s card, live when this raise was not announced yet, leaving
+ * by itself when `n.leaves` and neither the pointer nor focus is on it. `onDismiss` runs
+ * on its `Dismiss`.
+ */
 function Toast({ n, onDismiss }: { n: Notification; onDismiss: () => void }) {
   // Live unless this raise was announced already (decided when the card mounts), and live
   // again when it is raised again while shown.
