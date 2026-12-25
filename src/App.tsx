@@ -20,8 +20,8 @@ import { dropPulls } from "./features/pulls/store";
 import { ProgressToast } from "./features/remotes/ProgressToast";
 import { PromptLayer } from "./features/remotes/PromptDialog";
 import { closeTerminal, terminalRunning } from "./features/terminal/sessions";
-import { StatusBar } from "./features/status/StatusBar";
-import { useActiveRefs } from "./features/status/activeRefs";
+import { ActiveStatusBar } from "./features/status/StatusBar";
+import { forgetActiveRefs, takeActiveRefs } from "./features/status/activeRefs";
 import { useProvideApp } from "./features/actions/context";
 import { installContextGuard } from "./features/menu/contextGuard";
 import { installSelectionGuard } from "./features/selection/guard";
@@ -83,6 +83,8 @@ export default function App() {
   useEffect(() => installUndoShortcut(() => activeRef.current), []);
   useEffect(() => installContextGuard(), []);
   useEffect(() => installSelectionGuard(), []);
+  // The references read the status bar shows goes with the app.
+  useEffect(() => forgetActiveRefs, []);
 
   // The `seq` of the session answer shown. Answers can arrive out of order (the core
   // answers session reads concurrently); one older than this is dropped, so a late read
@@ -238,7 +240,6 @@ export default function App() {
     }, report);
   }
 
-  const { refs: activeRefs, take: takeActiveRefs } = useActiveRefs(activeId);
 
   if (startup.state === "failed") {
     const { kind, message, detail } = startup.error;
@@ -312,7 +313,7 @@ export default function App() {
             key={active.id}
             repoId={active.id}
             name={active.name}
-            head={activeRefs?.id === active.id ? activeRefs.refs.head : active.head}
+            head={active.head}
             onError={report}
             onRefs={(refs) => takeActiveRefs(active.id, refs)}
           />
@@ -338,11 +339,7 @@ export default function App() {
         </main>
       )}
       {!active && <BottomPanel />}
-      <StatusBar
-        repoId={active?.id ?? null}
-        head={active && (activeRefs?.id === active.id ? activeRefs.refs.head : active.head)}
-        refs={active && activeRefs?.id === active.id ? activeRefs.refs : null}
-      />
+      <ActiveStatusBar repoId={active?.id ?? null} head={active ? active.head : null} />
     </div>
   );
 }

@@ -1,17 +1,46 @@
 /**
- * The active tab's references, the read the status bar shows (and the toolbar's head line
- * until the workspace's own read arrives). Nothing is read here: the workspace reads them
- * when its tab is shown and on each change to them, and gives each read it takes
- * (`take`), so one read serves the workspace, the header and the status bar. A read for a
- * tab that is no longer the active one is not kept.
+ * The active tab's references, the read the status bar shows. Nothing is read here: the
+ * workspace reads them when its tab is shown and on each change to them, and gives each read
+ * it takes (`takeActiveRefs`), so one read serves the workspace, the header and the status
+ * bar. A store outside React, so a read renders the status bar only, not the whole app. A
+ * read for a tab that is no longer the active one is not shown (`useActiveRefs`).
  */
-import { useCallback, useState } from "react";
+import { useSyncExternalStore } from "react";
 import type { Refs_Serialize, RepoId } from "../../ipc/bindings";
 
 export type ActiveRefs = { id: RepoId; refs: Refs_Serialize };
 
-export function useActiveRefs(activeId: RepoId | null): { refs: ActiveRefs | null; take: (id: RepoId, refs: Refs_Serialize) => void } {
-  const [now, setNow] = useState<ActiveRefs | null>(null);
-  const take = useCallback((id: RepoId, refs: Refs_Serialize) => setNow({ id, refs }), []);
-  return { refs: now !== null && now.id === activeId ? now : null, take };
+/** The newest read taken: one object per read, the same until the next. */
+let now: ActiveRefs | null = null;
+const listeners = new Set<() => void>();
+
+function set(next: ActiveRefs | null) {
+  now = next;
+  for (const l of [...listeners]) l();
+}
+
+/** Takes read `refs` of tab `id`. */
+export function takeActiveRefs(id: RepoId, refs: Refs_Serialize): void {
+  set({ id, refs });
+}
+
+/** The newest read taken, of whichever tab; null before the first. */
+export function activeRefs(): ActiveRefs | null {
+  return now;
+}
+
+export function subscribeActiveRefs(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
+}
+
+/** Forgets the read held (the app is gone). */
+export function forgetActiveRefs(): void {
+  if (now !== null) set(null);
+}
+
+/** The newest read when it is of tab `activeId`, else null; re-renders on each read. */
+export function useActiveRefs(activeId: RepoId | null): ActiveRefs | null {
+  const read = useSyncExternalStore(subscribeActiveRefs, activeRefs);
+  return read !== null && read.id === activeId ? read : null;
 }

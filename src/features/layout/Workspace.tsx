@@ -275,6 +275,8 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     (hostNow.current?.firstElementChild as HTMLElement | null)?.focus();
   }, [cover]);
   const [refsShown, setRefsShown] = useState<Refs_Serialize | null>(null);
+  // The head line: the newest read given to the app (`onRefs`), else the tab's own head.
+  const headShown = onRefs && refsShown ? refsShown.head : head;
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const [dialog, setDialog] = useState<DialogRequest | null>(null);
   const priority = usePriority(repoId);
@@ -554,7 +556,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   if (gone === null && goneUnknown) {
     return (
       <>
-        <ToolbarShell name={name} head={head} />
+        <ToolbarShell name={name} head={headShown} />
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-8 text-sm text-fg-muted">
           <p>memegit could not check whether this repository is still available.</p>
           <button className="rounded border border-border px-3 py-1 text-fg hover:bg-surface" onClick={() => setGoneAsk((n) => n + 1)}>
@@ -567,7 +569,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   if (gone === null) {
     return (
       <>
-        <ToolbarShell name={name} head={head} />
+        <ToolbarShell name={name} head={headShown} />
         <div className="min-h-0 flex-1" />
       </>
     );
@@ -576,7 +578,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     // The panes are gone with their requests; the tab can still be closed.
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <ToolbarShell name={name} head={head} />
+        <ToolbarShell name={name} head={headShown} />
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1 p-8 text-center text-sm text-fg-muted">
           <p role="status">This repository is no longer available.</p>
           <p>Its folder was moved or deleted. Close this tab; if the folder is somewhere else now, open it from there.</p>
@@ -592,7 +594,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   const back = backAction(() => setSelectedOid(null));
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <Toolbar bench={bench} refs={refsShown} name={name} head={head} />
+      <Toolbar bench={bench} refs={refsShown} name={name} head={headShown} />
       <ConflictBanner repoId={repoId} />
       {cancel && (
         <div className="relative flex shrink-0 items-center gap-2 overflow-hidden border-b border-line bg-surface px-3 py-0.5 text-xs text-fg-muted">
@@ -682,7 +684,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               onRefMenu={(target, x, y) => setMenu({ kind: "Ref", target, x, y })}
               onSwitch={(target) => switchOnDoubleClick(bench, target)}
               refs={bench.refs}
-              head={head}
+              head={headShown}
               refsWidth={refsCol}
               onGraphWidth={showGraphWidth}
               onLeaveTop={
