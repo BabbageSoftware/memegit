@@ -25,8 +25,9 @@ The sides are named this way:
 
 The banner offers **Continue**, **Skip** (for a rebase, cherry-pick and revert) and **Abort**.
 
-Conflicts left by applying a stash show `Applying a stash left conflicts.` with no buttons.
-Resolve each file; the stash was kept.
+Conflicts left by applying a stash show `Applying a stash left conflicts.` with no buttons, and,
+for example, `Resolve each of the 2 conflicted files in the working changes; the stash was
+kept.`
 
 The banner also appears when an operation stopped with nothing conflicted, for example because
 the commit became empty or a hook failed.
@@ -83,7 +84,9 @@ When neither side can be shown as text, **Side by side** is disabled and says wh
 `Take Current branch` (or the other side's name) replaces the file with that side's version,
 whole, and marks it resolved.
 If that side deleted the file, the file is deleted.
-When you have unsaved edits, the app asks first.
+When you have unsaved edits, the app asks first: `Replace NAME with “SIDE”?`.
+When the file changed on disk since the editor read it, it asks `NAME changed on disk. Replace it
+with “SIDE”?`.
 
 ### Save and mark resolved
 
@@ -127,6 +130,9 @@ When no merge tool is set in Git, there is no button.
 
 Press **Continue** once every file is resolved.
 Before that it is disabled with, for example, `Resolve 1 conflicted file first`.
+Continue runs Git's own continue and keeps the message Git prepared; no editor opens.
+A merge then makes its merge commit; a rebase, cherry-pick or revert goes on with the next commit
+and may stop again.
 
 When nothing is left of a commit that others were squashed into, the app asks first: `Continue
 the rebase?`, with the body `Nothing is left of this commit. Continuing drops it and the commits
@@ -165,10 +171,14 @@ rebase…`, `Abort the merge…` (with the operation's name).
 - `A merge is in progress. Continue or abort it first.`
   (Or rebase, cherry-pick, revert.)
   Use the banner first.
+- `Stage your changes or discard them, then continue.`
+  A rebase does not continue over changes to tracked files it was not given.
+  Stage or discard them, then press **Continue**.
 - `The file changed while you were saving. Nothing was written.`
   Something else changed the file.
   Look at it again, then save.
 - `Your unsaved edits to FILE were dropped: it no longer has a conflict to resolve.`
   The file was resolved outside the editor.
+- `The editor could not be loaded. Open the file again to retry.`
 - `Neither side can be shown as text.` followed by the reason.
   Take a side, or resolve the file in the merge tool or the [terminal panel](terminal.md).

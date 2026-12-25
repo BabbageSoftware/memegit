@@ -9,7 +9,10 @@ For the graph itself, see [The commit graph](commit-graph.md).
 The left panel has a filter field at the top and these sections, each with a heading you can fold:
 **Local**, **Remote**, **Pull requests** (only for a repository on GitHub), **Tags**, **Stashes**
 and **Worktrees**.
-The number at the right of a heading counts its lines.
+The number at the right of a heading counts what the section holds: branches under **Local**
+(with the line for HEAD) and **Remote**, and tags, stashes, worktrees or pull requests in the
+others.
+Folder lines and the remotes' own lines are not counted.
 
 Under **Local**:
 
@@ -66,6 +69,8 @@ they do.
 
 Double-clicking a remote branch, for example `origin/feature`, switches to the local branch of
 the same name after the remote's name (`feature`).
+When that local branch exists, you are switched to it as it is: it is not moved to the remote
+branch's commit.
 When there is no such local branch, the app creates one that tracks the remote branch.
 The menu entry's tip says so: `Switches to the local branch for it, creating one that tracks it
 if there is none`.
@@ -90,6 +95,8 @@ See [Tags](tags.md).
 2. Type the new name in **New name**.
 3. Press **Rename**.
 
+The current branch can be renamed even before its first commit.
+
 ## Delete a branch
 
 1. Choose `Delete NAME` on the branch's menu.
@@ -97,9 +104,15 @@ See [Tags](tags.md).
 
 When Git refuses because the branch is not merged, the app asks first.
 The question is titled `Force delete NAME?`.
-It says: `Force deleting removes NAME anyway. Its commits that are on no other branch will no
-longer be on any branch.`
+It says:
+
+- `The branch "NAME" is not fully merged. Deleting it may lose commits.`
+- `Force deleting removes NAME anyway. Its commits that are on no other branch will no longer be
+  on any branch.`
+
 Press **Force delete** to go ahead, or **Cancel**.
+If the branch moves or is deleted while the question is open, the question is withdrawn and
+nothing happens.
 
 You cannot delete the current branch.
 The menu of the current branch has no `Delete` entry.
@@ -111,17 +124,17 @@ See [Worktrees](worktrees.md).
 
 ## What is asked before something is lost
 
-Force deleting a branch asks first, as above.
-Removing a worktree with its branch asks first and lists what is lost; see
-[Worktrees](worktrees.md).
-Every such confirmation works the same way.
-Its top line says either `You can undo this with ⌘Z.` or `⚠ This cannot be undone.`
-Focus starts on **Cancel**, and Enter confirms only when the action's own button has focus.
-The action button does nothing for a short moment after the dialog opens, so a double click
-never confirms it.
-If what the confirmation is about goes away while it is open, the confirmation is withdrawn
-and nothing happens.
-See [Undo](undo.md).
+The force delete question above is the app's shared confirmation.
+
+- Its top line says `You can undo this with ⌘Z.`, or `⚠ This cannot be undone.`, or `⚠ This
+  cannot be undone:` followed by the reason.
+- Focus starts on **Cancel**.
+  Enter confirms only when the action's own button has focus.
+- The action button does nothing for a short moment after the dialog opens, so a double click
+  never confirms it.
+
+Removing a worktree with its branch has a dialog of its own, which lists what is lost.
+See [Worktrees](worktrees.md) and [Undo](undo.md).
 
 ## Set or remove an upstream
 
@@ -136,37 +149,70 @@ The upstream is the branch a local branch pulls from and pushes to.
 
 When you type a name the remote does not have yet, a line says, for example, `origin has no
 branch feature yet. The next push of feature makes it.`
-A refusal stays in the dialog, under the field.
+A refusal stays in the dialog, under the field, for example `There is no remote named
+"NAME".` or `"NAME" is not a valid branch name.`
 Setting an upstream can be undone.
 
-**Set upstream…** is disabled until the repository has a remote.
+**Set upstream…** is disabled with `Add a remote first: the plus beside REMOTE` until the
+repository has a remote.
 
 When a branch has an upstream configured, its menu also has **Remove upstream**.
 Removing it can be undone too.
 
 ## Priority branches
 
-Priority branches come first in the left panel and take the leftmost lanes in the graph.
+A priority branch is a local branch you mark as one of the most significant.
+You order them, and the app shows them in that order:
 
-- Each one shows its number under **Local**, in the order you set.
-- They stand outside every folder.
-- The list holds at most 16 branches.
-- The list belongs to the repository, and every worktree of the repository shares it.
-- A name whose branch no longer exists stays on the list and takes no place.
+- Under **Local**, they come first, before the other branches and outside every folder.
+  Each one starts with its number: `1` for the most significant.
+- In the graph, each one keeps a lane of its own, the first one the leftmost.
+  Its line (the commits reached from its tip by first parents) runs in that lane, in the colour
+  of its place.
+  A commit on several priority lines is drawn on the most significant one.
+  Every other commit and line stays to the right of those lanes.
+- When a priority branch has no commits of its own and its upstream is ahead, its line starts
+  from the upstream's tip.
 
-To add or remove one, choose `Make NAME a priority branch` or `Remove NAME from the priority
-branches` on a local branch's menu.
-When the list is full, the entry is disabled with `The priority list is full (16 branches).`
+The list:
 
-To order them, choose **Priority branches…** on a local branch's menu.
-The dialog **Priority branches** says `The first is the most significant: on top in the list,
-leftmost in the graph.`
-Each row has buttons to move the branch up, move it down, and remove it.
-A branch that no longer exists says `no such branch`.
-Choose a branch under **Add a branch:** to add it at the end.
-Every change is saved at once; press **Done** to close.
-Priority branches are a setting of the app, not a change to the repository, so they are never
-disabled while another action runs.
+- holds at most 16 branches;
+- belongs to the repository: every worktree of the repository shares one list, and a change
+  shows in every open tab of it;
+- is kept in the app's settings, not in the repository;
+- keeps a name whose branch no longer exists; that name takes no place and no number;
+- follows a rename: a renamed branch keeps its place under its new name.
+
+A change to the list is not a step: ⌘Z does not undo it.
+Change the list again to put it back.
+
+Setting up git flow adds its production and development branches at the end of the list, unless
+they are on it already or the earlier git flow settings named them.
+See [Git flow](git-flow.md).
+
+### Make or unmake a priority branch
+
+- Choose `Make NAME a priority branch` on a local branch's menu.
+  It is added at the end of the list.
+  When the list is full, the entry is disabled with `The priority list is full (16 branches).`
+- Choose `Remove NAME from the priority branches` to take it off.
+
+### Order them
+
+1. Choose **Priority branches…** on any local branch's menu.
+2. The dialog **Priority branches** says `The first is the most significant: on top in the list,
+   leftmost in the graph.`
+3. Each row shows the branch's number and name, and three buttons: `Move NAME up`, `Move NAME
+   down` and `Remove NAME from the priority branches`.
+   A name with no branch says `no such branch`.
+4. To add a branch, choose it under **Add a branch:** (`choose a local branch`).
+   It goes at the end.
+   The picker is disabled when the list is full.
+5. Press **Done** or Escape.
+
+Each press is saved at once, and the left panel and the graph follow.
+There is no Cancel.
+These entries change no repository, so they stay enabled while another change runs.
 
 ## The menus
 
@@ -241,9 +287,16 @@ See [Merging](merging.md) and [Pull, push and fetch](sync.md).
   Open the main worktree and switch it to another branch.
 - `NAME is checked out in the worktree at FOLDER. Remove that worktree with its branch instead.`
   Use `Delete NAME` on the branch's menu, which removes the worktree with it.
-- `There is no branch named "NAME".`
+- `There is no branch named "NAME".` or `There is no remote branch named "NAME".`
   The branch was renamed or deleted meanwhile.
   The list updates; try again.
+- `The remote branch "NAME" could not be read, so nothing was done. Try again.`
+  Try the switch again.
+- `There is no remote named "NAME".`
+  The remote was removed or renamed; choose another in **Set upstream…**.
+- `“NAME” is not a branch name.`
+  The priority list takes only branch names, and the list was not changed.
+  Choose a branch from the menu or the dialog's picker.
 - `"NAME" only names the remote's default branch. Switch to that branch instead.`
   You tried to switch to a remote's `HEAD`.
   Switch to the branch it points at.

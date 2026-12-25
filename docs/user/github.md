@@ -9,11 +9,16 @@ creates and forks repositories, and works with pull requests.
 1. Press **Sign in** at the right end of the toolbar.
    Or open [Settings](settings.md), section **GitHub**, and press **Connect to GitHub** in the
    **Account** row.
-2. The dialog **Connect to GitHub** says `Asking GitHub for a code…`, then shows a short code.
-3. The app opens GitHub's device page in your browser and copies the code.
-   The dialog says `GitHub opened in your browser. The code is copied: paste it there.`
-4. On GitHub, paste the code and approve memegit.
-5. Meanwhile the dialog says `Waiting for GitHub…`.
+2. The dialog **Connect to GitHub** says `Asking GitHub for a code…`.
+3. When GitHub sends the code, the app does two things, once for each connection:
+   it puts the short code on the clipboard, then it opens GitHub's device page
+   (`https://github.com/login/device`) in your default browser.
+   Only the short code is copied.
+4. The dialog shows `1. Copy this code:` with the code and **Copy**, and `2. Enter it on
+   GitHub:` with **Open GitHub**.
+   Above them it says `GitHub opened in your browser. The code is copied: paste it there.`
+5. On GitHub, paste the code and approve memegit.
+6. Meanwhile the dialog says `Waiting for GitHub…`.
    Once you approve, it closes by itself.
 
 If the code could not be copied, the dialog says `GitHub opened in your browser. Copy this code
@@ -21,7 +26,8 @@ and paste it there.`
 Press **Copy** beside the code; it then reads `Copied`.
 If the browser could not be opened, it says `Could not open the browser. Copy the code, then open
 GitHub.`
-Press **Open GitHub** to open GitHub's device page.
+Press **Open GitHub** to open GitHub's device page; it opens no other address.
+When a connection ends without success, the dialog shows why, with **Close**.
 
 Press **Cancel** or Escape to stop connecting.
 Nothing is kept.
@@ -29,7 +35,8 @@ Nothing is kept.
 Once connected:
 
 - the toolbar's profile button shows your login, and opens the GitHub settings;
-- the **Account** row says `Connected as LOGIN`, with **Disconnect**;
+- the **Account** row says `Connected as LOGIN` (or `Connected to GitHub`), with
+  **Disconnect**;
 - under it: `HTTPS to github.com uses this sign-in.`
 
 When your sign-in cannot list your repositories, the row also says `memegit cannot list your
@@ -44,23 +51,50 @@ this build.` and offers nothing.
 - **Sign in over HTTPS.**
   A fetch, pull, push or clone to an `https://github.com/OWNER/REPO` address is answered by your
   sign-in, without a password prompt.
-  The app does this only when the repository's own Git settings do not change how it connects,
-  and only with Git 2.46 or newer.
+  The app does this only when every address of the run is exactly `https://github.com/OWNER/REPO`
+  (after Git's own address rewrites), the remote has one fetch address, the repository's own
+  Git settings do not change how it connects, and Git is 2.46 or newer.
   Otherwise your own credential helpers and prompts are used, as without memegit.
 - **List your repositories** in the **GitHub** tab of Add a remote, and in **Choose from
   GitHub…** where a GitHub address is typed.
   See [Remotes](remotes.md).
 - **Publish to GitHub…** (the **Remote** heading's menu, or the palette): creates the open
-  repository on GitHub, adds it as a remote, and pushes the branch.
+  repository on GitHub, adds it as a remote, makes that remote's branch of the same name the
+  current branch's upstream, and pushes the current branch when it has a commit.
   The form has **Owner**, **Name**, **Description** and **Private** (ticked), and **Remote
-  name** when `origin` is taken.
-- **New repository** (the tab bar's `New…`), **On GitHub**: creates a repository on GitHub with
-  the same fields and a folder.
+  name** (prefilled with your login) when `origin` is taken.
+  Press **Publish**; the button reads `Publishing to GitHub…` meanwhile.
+  Like every push, the publish ends undo for the steps before it.
+- **New repository** (the tab bar's `New…`) offers **Local only** and **On GitHub**.
+  **On GitHub** asks for a **Folder** (`Choose folder…`; `No folder chosen` until you do) and
+  the same fields; **Name** is prefilled from the folder's name.
+  Press **Create**; the button reads `Creating the repository on GitHub…`, and `Cancelling…`
+  when you cancel.
+  While you are not connected, **On GitHub** is disabled with `Connect to GitHub to create
+  repositories there.` and **Connect…**.
 - **Fork on GitHub…** (a GitHub remote's menu): forks the repository into your account and adds
   the fork as a remote.
   The dialog asks for the **Remote name**, prefilled with your login.
-  While GitHub makes the fork it says `Waiting for GitHub to make the fork…`.
+  Press **Fork**.
+  While GitHub makes the fork it says `Waiting for GitHub to make the fork…`; it waits up to 30
+  seconds, and **Cancel** stops the wait.
   The active remote does not change, and the fork is fetched once added.
+  While you are not connected, it says `Connect to GitHub to fork repositories.`
+
+A remote added by Publish or by Fork gets an SSH address (`git@github.com:OWNER/REPO.git`) when
+memegit has its own SSH key, else an HTTPS address (`https://github.com/OWNER/REPO.git`).
+
+The Publish and New repository forms check the fields as you type:
+
+| Sentence | What it means |
+| --- | --- |
+| `Give the repository a name.` | The name is empty. |
+| `Use only letters, digits, ".", "-" and "_".` | The name has another character. |
+| `A name is at most 100 characters.` | The name is too long. |
+| `A name cannot be ".", ".." or ".git".` | The name is reserved. |
+| `A name cannot start with "-".` | Change the first character. |
+| `A description is at most 350 characters.` | Shorten the description. |
+| `A description is one line of plain text.` | Remove line breaks and hidden characters. |
 - **Open on GitHub**, on the menu of a GitHub remote, of a remote branch of one, of a local
   branch whose upstream is on one, and of a commit when the active remote is on GitHub.
 - **Pull requests**: see [Pull requests](pull-requests.md).
@@ -69,6 +103,7 @@ this build.` and offers nothing.
 
 - `Connect to GitHub to use HTTPS without a password.`, with **Connect…**, when a run could have
   used the sign-in and you are not connected.
+  It is shown once per repository while the app runs.
 - `This repository's own Git settings change how it connects. memegit will not use your GitHub
   sign-in here.`
 - `This repository runs its own program when you push. memegit will not use your GitHub sign-in
@@ -84,11 +119,15 @@ on `github.com` work without setting up a key yourself.
    The button reads `Adding the key to GitHub…` meanwhile.
 3. The row then says `SSH key added to GitHub`, with the key's fingerprint and **Remove key**.
 
-- On GitHub, the key is titled `memegit` and the date it was made.
+- On GitHub, the key is titled `memegit (` the date it was made `)`, for example `memegit
+  (2026-12-25)`.
 - The key has no passphrase.
-- It is used only for SSH addresses on `github.com`.
+- It is used for a remote when any of that remote's addresses is an SSH address on
+  `github.com`.
+  If the same remote also has an address on another server, the key is offered there as well.
 - It is not used when you have set an SSH command of your own in Git or in your environment.
 - A key is never made over an existing one.
+- It needs a connection: without one the app says `Connect to GitHub first.`
 
 **Remove key** deletes the key from your Mac.
 It stays listed on GitHub: the row says `The key is still listed on GitHub. Delete it there:
@@ -117,7 +156,8 @@ Press **Disconnect** in the **Account** row.
 - The token GitHub gives is never shown, never written to the operation log, and never sent to
   the app's window.
 - The device code behind the short code is never shown or logged.
-- Requests go only to `github.com` and `api.github.com`, over HTTPS.
+- memegit's own requests go only to `github.com` and `api.github.com`, over HTTPS.
+  Git itself contacts whatever addresses your remotes name.
 
 ## If something goes wrong
 
@@ -127,6 +167,15 @@ Press **Disconnect** in the **Account** row.
   You refused on GitHub; connect again if you meant to approve.
 - `Could not reach GitHub. Check the connection and try again.`
 - `Connecting to GitHub stopped before it finished. Connect again.`
+- `GitHub refused the sign-in: device flow is not enabled for memegit's GitHub app.`
+  This build cannot connect; there is nothing you can change in the app.
+- `GitHub no longer accepts this sign-in. Connect again.`
+  GitHub refused the sign-in memegit kept, so it was forgotten.
+  Press **Connect to GitHub**.
+- `Could not delete the sign-in from the Keychain.`
+  Disconnecting did not finish; check that the Keychain is unlocked, then press **Disconnect**
+  again.
+- `Could not copy the code. Select it and press ⌘C.`
 - `GitHub gave an answer memegit does not understand. Try again later.`
 - `Could not keep the sign-in in the Keychain, so memegit is not connected.`
   Check that the Keychain is unlocked, then connect again.
@@ -136,3 +185,35 @@ Press **Disconnect** in the **Account** row.
 - `GitHub refused this push: your account cannot write to this repository. Fork it with Fork on
   GitHub… on the remote's menu, then push to your fork.`
 - `memegit already has an SSH key. Remove it first to make a new one.`
+- `An SSH key is already being made.`
+  Wait for the first press to finish.
+- `GitHub did not add the key:` followed by GitHub's reason, for example `key is already in use.`
+  No key is left on your Mac.
+- `Half of memegit's SSH key is left from before: FILE, without its private key. The key may
+  still be listed on GitHub: github.com/settings/keys. Delete the file to make a new key.`
+  Delete that file, and the key on GitHub if it is listed, then make a new key.
+- `A leftover file could not be removed: FILE. memegit does not use it; you can delete it.`
+
+When creating, publishing or forking fails, the dialog stays open with your fields, or a notice
+says what was made:
+
+- `OWNER already has a repository named NAME.`
+  Choose another name.
+- `OWNER does not allow you to create repositories there.`
+  Choose another owner.
+- `The GitHub sign-in lacks permission for this. Connect again in the GitHub section of Settings.`
+  Connect again.
+- `GitHub did not accept that.`
+  GitHub refused the request.
+- `GitHub did not answer, so it may have done it all the same. Look on GitHub before trying again.`
+  Check GitHub first.
+- `GitHub's request limit is reached. Try again later.`
+  Wait, then try again.
+- `Sign in to GitHub again.`
+  Connect again.
+- `Could not reach GitHub. Try again.`
+  Check the connection.
+- `OWNER/NAME was created on GitHub, but the push failed. Push again from the toolbar.`
+  The repository and remote exist; press **Push**.
+- `The fork is still being made. Add it from "Add a remote" in a minute.`
+  GitHub took longer than 30 seconds; add the fork yourself.

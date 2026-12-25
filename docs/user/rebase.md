@@ -65,7 +65,8 @@ these commits are already on origin/main. Rewriting them means a force push.`
 - **Fixup** joins the commit into the nearest kept line below it and keeps that line's message.
 - **Drop** removes the commit; its line is struck through and stays in the list.
 
-The oldest line cannot be squashed or fixed up: there is nothing below it to join into.
+Set the oldest line to Squash or Fixup and there is nothing below it to join into: **Rebase** is
+then disabled with `Commit ID has nothing below it to join into.`
 A message field you leave as it was sends nothing: a reword is then a pick.
 A commit whose message is not stored as UTF-8 can be picked, moved or dropped, not reworded or
 joined.
@@ -105,8 +106,15 @@ During a rebase the two sides are called `Branch being rebased onto` and `Your c
 
 - **Continue** goes on once every conflicted file is resolved.
   Before that it is disabled with, for example, `Resolve 2 conflicted files first`.
-- **Skip** leaves out the commit the rebase stopped at.
+  In an interactive rebase, each commit keeps the message the dialog showed or you typed; no
+  editor opens.
+  When nothing is left of a commit others were squashed into, it asks first: `Continue the
+  rebase?`, with the body `Nothing is left of this commit. Continuing drops it and the commits
+  squashed into it.`
+- **Skip** leaves out the commit the rebase stopped at, with its changes.
   It asks first: `Skip this commit of the rebase?`, with **Skip commit**.
+  When others were squashed into that commit, it adds `Skipping this commit also drops the
+  commits squashed into it.`
 - **Abort** ends the rebase and returns HEAD and the branch to where they were.
   It asks first: `Abort the rebase?`, with **Abort the rebase**.
 
@@ -140,5 +148,12 @@ rebase.`
   continue or abort it.`
   Look in the [terminal panel](terminal.md), then continue or abort from the banner.
 - `Git could not apply a commit. The rebase is still in progress: continue or abort it.`
+- `Stage your changes or discard them, then continue.`
+  Git will not continue over changes to tracked files it was not given.
+  Stage them in the [working changes](working-changes.md), or discard them, then press
+  **Continue**.
+- `Continue tries again only the message you typed, not the changes you staged. Stash them
+  first, then continue.`
+  Stash the staged changes (see [Stashes](stashes.md)), then press **Continue**.
 - `A rebase is in progress. Continue or abort it first.`
   Finish the stopped operation from the banner first.

@@ -27,8 +27,11 @@ Its tip reads `Checked out in the worktree at` and the folder.
    Or choose `Open NAME in a new worktree…` on a local branch's menu, which chooses that branch.
 2. Under **Branch**, choose **An existing branch** or **A new branch**.
    - **An existing branch** offers the local branches not checked out in any worktree.
-   - **A new branch** asks for a **Branch name** and where it **Starts from**: the current branch
-     (marked `(current)`) first, then the local branches, the remote branches and the tags.
+     It is disabled when every branch is checked out somewhere.
+   - **A new branch** asks for a **Branch name** and where it **Starts from**.
+     The first entry is the current branch, marked `(current)`, or, when HEAD is on no branch,
+     `HEAD (` and the short id `)`.
+     The local branches, the remote branches and the tags follow.
 3. Check the **Folder**.
    It is suggested beside the repository's folder: the repository folder's name, a `-`, and the
    branch's name with each `/` turned into `-`.
@@ -48,15 +51,18 @@ See [Undo](undo.md).
   branch's menu.
 
 When the worktree is already open in a tab, that tab is shown.
-**Open in a tab** is disabled with `This tab shows this worktree.` in its own tab, and with `The
-folder FOLDER is gone` when the folder is missing.
+On the main worktree, in its own tab, **Open in a tab** is disabled with `This tab shows this
+worktree.`
+In a linked worktree's own tab, its menu has only **Remove worktree…**, disabled.
+**Open in a tab** is disabled with `The folder FOLDER is gone` when the folder is missing.
 
 ## Remove a worktree
 
 1. Choose **Remove worktree…** on the worktree's menu.
 2. The dialog `Remove the worktree NAME?` says `The folder FOLDER is deleted, with everything in
    it.`
-   When the folder is already gone, it says nothing is deleted from disk.
+   When the folder is already gone, it says `The folder FOLDER is gone already; nothing is
+   deleted from disk.`
 3. Leave **Delete the branch too** ticked to delete its branch as well, or untick it.
    The dialog then says `The branch NAME is deleted.` or `The branch NAME is kept.`
 4. The dialog says `Looking at the worktree…` while it checks what would be lost, then lists
@@ -68,8 +74,13 @@ What the list can say:
 
 - `3 files in it have changes that are not committed. They are lost.`
 - `2 commits on NAME are on no other branch. They will no longer be on any branch.`
-- for a worktree on no branch: its commits that are on no branch will no longer be reachable;
+  Past 10,000 it says `More than 10000 commits on NAME …`.
+- for a worktree on no branch: `2 commits in it are on no branch. They will no longer be
+  reachable.`
 - `2 submodules checked out in it are deleted with it.`
+
+Each line has a form for one, for example `1 file in it has changes that are not committed. It
+is lost.`
 
 When nothing would be lost, the dialog shows no list.
 The tab of a removed worktree closes.
@@ -115,4 +126,10 @@ A branch checked out in a linked worktree cannot be deleted on its own.
 - `That worktree is no longer listed.`
   It was removed meanwhile.
 - `NAME is no longer checked out in that worktree.`
-  The worktree switched branch; close the dialog and look again.
+  The worktree switched branch; press **Close** and look again.
+- `There is no branch named "NAME".`
+  The branch you chose for the new worktree was deleted or renamed meanwhile.
+- `NAME is checked out in the worktree at FOLDER.`
+  That branch is already in another worktree; choose another branch.
+- `Could not open the worktree at FOLDER.`
+  The removal dialog could not look inside it; check that the folder can be read.

@@ -52,6 +52,8 @@ See [Undo](undo.md).
 
 **Pull** is disabled with `NAME has no upstream. Set one from its menu.` when the current branch
 has no upstream.
+Until the branches have been read, the tips are general: `Pull the upstream branch into the
+current branch (…)` and `Push the current branch`.
 See [Branches](branches.md) to set one.
 
 ### Push
@@ -91,7 +93,12 @@ The entry then reads `Push NAME…`, and its tip `Push NAME… (choose where)`.
    It is the branch's own name.
 4. Press **Push**.
 
-The branch gets that remote branch as its upstream, so the next push goes there at once.
+What happens next depends on the branch's upstream:
+
+- A branch with no upstream gets that remote branch as its upstream, so the next push goes there
+  at once.
+- A branch whose upstream is another local branch keeps that upstream.
+  The push asks where again each time.
 
 A branch with no commits yet has nothing to push; the app says so at once.
 
@@ -108,8 +115,13 @@ memegit fetches the repository of the active tab in the background.
 - Nothing runs while the window is hidden.
   When it is shown again and a fetch is due, one runs at once.
 - A background fetch never asks for a password.
-  A remote that needs one fails.
-- When one of your changes is running, the background fetch is skipped and tried again soon.
+  A remote that needs one fails, unless your GitHub sign-in answers it (see
+  [GitHub](github.md)).
+- When one of your changes is running, the background fetch is skipped and tried again 10
+  seconds later.
+  A change you start while it runs stops it.
+- A background fetch still running when you switch to another tab, or when the window is
+  hidden, is stopped; that does not count as a failure.
 - It shows no progress and disables no button.
 - A fetch by hand (Fetch, Fetch all, Pull, Push) restarts the interval.
 - A background fetch still running after 30 seconds is stopped and counts as failed.
@@ -136,9 +148,12 @@ appears above everything else.
   elsewhere is not sent.
 - One question is shown at a time; the dialog says how many more are waiting.
 
-What you type is never kept, logged or shown.
-If the operation ends before you answer, the dialog says `Nothing was sent. The fetch ended or
-was cancelled before an answer.`, with **Close**.
+A secret is masked, with no way to show it.
+What you type is never logged, and the app keeps none of it once the dialog closes.
+If the operation ends before you answer, the title says, for example, `Fetch in the repository
+“app” no longer needs this.`, and the dialog says `Nothing was sent. The fetch ended or was
+cancelled before an answer.`, with **Close**.
+It also says `Stop typing to close this with the keyboard.`
 A question unanswered for five minutes is cancelled.
 
 When you are connected to GitHub, HTTPS addresses on `github.com` are answered by your sign-in
@@ -188,6 +203,8 @@ notice says `The remote branch moved. Push again to see what a forced push does 
 - `HEAD is detached (not on a branch), so there is no upstream to pull from. Switch to a branch
   first.`
 - `The branch "NAME" has no commits yet, so there is nothing to push.`
+- `A merge is in progress. Continue or abort it first.` (or rebase, cherry-pick, revert)
+  A pull does not start while an operation is stopped; finish it from the conflict banner.
 - `NAME is already ahead of FROM: there is nothing to pull.`
 - `NAME cannot be pulled without switching to it: it and FROM have each got commits the other
   lacks. Switch to NAME, then pull.`
@@ -197,8 +214,8 @@ notice says `The remote branch moved. Push again to see what a forced push does 
 - `The forced push was refused: REMOTE/NAME is no longer at 1a2b3c4d5e, the commit you
   confirmed. Fetch, look at what changed, and decide again.`
 - `The push changed since you confirmed it. Push again to see what it does now.`
-- `There is no copy of REMOTE/NAME to lease on: fetch first.`
-  Fetch, then press **Force push…** again.
+- After the push refusal: `There is no copy of REMOTE/NAME to lease on: fetch first.`
+  Fetch, then push again and press **Force push…**.
 - `Pushed BRANCH to REMOTE, but could not make it the upstream.`
   The push went through; set the upstream yourself.
 - `memegit could not sign in to GitHub for this run. Connect again, or ask the organisation to

@@ -47,7 +47,8 @@ A list cut at 1,000 says `Showing the first 1,000.`
 A line above the buttons tells you when the branch is pushed first:
 
 - `This branch is not on origin yet. It is pushed first.`
-- `This branch is 2 commits ahead of origin/feature. They are pushed first.`
+- `This branch is 2 commits ahead of origin/feature. They are pushed first.` (or `This branch
+  is 1 commit ahead of origin/feature. It is pushed first.`)
 
 The button then reads **Push and create pull request**, and shows `Pushing…`, then
 `Creating…`.
@@ -58,8 +59,13 @@ origin/feature have diverged. Pull or push it yourself first.`
 ### After creating
 
 A notice says, for example, `Pull request #12 created.`, with **Open on GitHub**.
-When the pull request was made but some of its details were not set, the notice says which,
-for example `Pull request #12 was created, but its reviewers could not be requested.`
+When the pull request was made but some of its details were not set, the notice says which:
+
+- `Pull request #12 was created, but its reviewers could not be requested.`
+- `Pull request #12 was created, but its assignees and labels could not be set.`
+- `Pull request #12 was created, but its reviewers, assignees and labels could not be set.`
+
+Set them on GitHub.
 
 ## The pull request chips
 
@@ -83,7 +89,10 @@ after **Remote**.
 - The tip gives the title, then the head branch `into` the base branch.
 - The heading's chooser shows **Mine** (your own pull requests, the default) or **All**.
   The choice is kept per repository until you quit.
-- The first 100 open pull requests are listed, newest first.
+- The newest 100 open pull requests are read, newest first.
+  **Mine** is taken from those 100: in a busy repository, an older pull request of yours may not
+  be listed.
+  Use `More on GitHub…` to see the rest.
   When GitHub has more, the last line is `More on GitHub…`, which opens the list on GitHub.
 - The panel's filter field also filters these lines, by number, title or author.
 
@@ -106,7 +115,8 @@ Double-click a line to check it out.
 ## Merge a pull request on GitHub
 
 1. Choose **Merge…** on a pull request's line.
-2. The dialog asks, for example, `Merge #12 into main on GitHub?` and shows the title.
+2. The dialog asks, for example, `Merge #12 into main on GitHub?` (or `Merge #12 on GitHub?`
+   when the base branch is not known) and shows the title.
 3. Choose how: **Create a merge commit**, **Squash and merge** or **Rebase and merge**.
    Only the ways the repository allows are offered; the first is chosen.
 4. The dialog says `This cannot be undone.`
@@ -118,12 +128,23 @@ The button is disabled with the reason when:
 - `Checks have failed`
 - `Changes were requested`
 
+When the repository allows no way to merge, the dialog says `The repository on GitHub allows no
+merge method.`
+
 Nothing in your local repository changes.
 A notice says, for example, `Merged #12 into main on GitHub.`, with **Fetch** to bring the
 result in.
 
 ## If something goes wrong
 
+- `Creating the pull request in REPOSITORY was refused.` followed by the reason.
+  The dialog was gone (its tab was closed) before GitHub answered; the reason is one of the
+  sentences below.
+- `GitHub refused the pull request.`
+  GitHub gave no more reason; look at the branches on GitHub.
+- `Pull request #12 is open, but GitHub's answer could not be read. Check it on GitHub.`
+- `Could not load the reviewers.` (or assignees, labels)
+  Press **Try again** in that picker.
 - `A pull request from feature into main is already open.`
   Open the existing one from its chip.
 - `feature has no commits that main lacks.`
