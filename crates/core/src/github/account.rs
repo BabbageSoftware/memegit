@@ -137,6 +137,15 @@ struct Listing {
 }
 
 impl State {
+    /// Drops a sign-in GitHub no longer accepts, in memory: the session, with the notice
+    /// that says so, and its list. What [`GithubAccount::signed_out`] and
+    /// [`GithubAccount::drop_session`] share.
+    fn drop_unaccepted(&mut self) {
+        self.session = None;
+        self.notice = Some(api::UNAUTHORIZED.to_string());
+        self.drop_listing();
+    }
+
     /// Drops the session's list, stopping its thread if it is still loading.
     fn drop_listing(&mut self) {
         if let Some(old) = self.listing.take() {
@@ -410,9 +419,7 @@ impl GithubAccount {
             {
                 return;
             }
-            state.session = None;
-            state.notice = Some(api::UNAUTHORIZED.to_string());
-            state.drop_listing();
+            state.drop_unaccepted();
         }
         let _ = self.store.delete();
     }
@@ -628,10 +635,7 @@ impl GithubAccount {
     /// Drops a sign-in GitHub no longer accepts, with the notice that says so.
     fn drop_session(&self) {
         let _ = self.store.delete();
-        let mut state = self.lock();
-        state.session = None;
-        state.notice = Some(api::UNAUTHORIZED.to_string());
-        state.drop_listing();
+        self.lock().drop_unaccepted();
     }
 
     /// Makes the app's key pair and adds its public half to the account. If adding fails
