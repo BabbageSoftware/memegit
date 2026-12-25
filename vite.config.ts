@@ -1,6 +1,31 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
+
+// Test files that touch no DOM, and import nothing that does or that branches on whether
+// a `document` or `window` exists: they run under plain node and skip jsdom's set-up per
+// file. Every other test file (and any new one) runs under jsdom. A file goes here only
+// when its whole import chain was read.
+const nodeTests = [
+  "scripts/check-bundle.test.ts",
+  "scripts/check.test.ts",
+  "scripts/measure-scripts.test.ts",
+  "src/features/changes/message.test.ts",
+  "src/features/graph/limitText.test.ts",
+  "src/features/graph/remoteMarks.count.test.ts",
+  "src/features/graph/run.test.ts",
+  "src/features/palette/match.budget.test.ts",
+  "src/features/palette/match.test.ts",
+  "src/features/rebase/plan.test.ts",
+  "src/features/refs/branchRemotes.test.ts",
+  "src/features/refs/tree.test.ts",
+  "src/features/remotes/host.test.ts",
+  "src/features/remotes/shownName.test.ts",
+  "src/features/working/shown.test.ts",
+  "src/styles/cursor.test.ts",
+  "src/styles/dividers.test.ts",
+  "src/styles/theme.test.ts",
+];
 
 // Tauri loads the dev server at a fixed port and shows Rust errors in the terminal.
 export default defineConfig({
@@ -19,5 +44,11 @@ export default defineConfig({
       },
     },
   },
-  test: { environment: "jsdom" },
+  test: {
+    environment: "jsdom",
+    projects: [
+      { extends: true, test: { name: "node", environment: "node", include: nodeTests } },
+      { extends: true, test: { name: "dom", exclude: [...configDefaults.exclude, ...nodeTests] } },
+    ],
+  },
 });
