@@ -75,6 +75,7 @@ import { resetAutoFetchForTests, startAutoFetch } from "../remotes/autoFetch";
 import { fetchRepo, pullRepo, pushRepo, resetOpsForTests } from "../remotes/ops";
 import { Toolbar } from "../remotes/Toolbar";
 import { PullChips } from "./PullChips";
+import { keepList, keptList, listsAge, type KeptList } from "./lists";
 import * as text from "./pullText";
 import { accountStanding, dropPulls, pullsKey, refreshAllPulls, refreshPulls, resetPullsForTests, setPulls } from "./store";
 
@@ -502,6 +503,22 @@ test("a repository dropped while a request is in flight shows nothing of its ans
   act(() => dropPulls(1));
   await answer([pr(12)]);
   expect(chipNames()).toEqual([]);
+});
+
+test("the dialog's kept lists go when the address of the remote the branch pushes to changes; not for another branch", async () => {
+  const people: KeptList<string> = { entries: ["octocat"], capped: false };
+  const r = await show(refsOf());
+  keepList(1, "people", people, listsAge());
+  r.rerender(<PullChips repoId={1} refs={refsOf({ branch: "develop" })} />);
+  await flush();
+  expect(keptList(1, "people")).toBe(people);
+  // Detached a moment, then on another GitHub repository.
+  r.rerender(<PullChips repoId={1} refs={refsOf({ branch: null })} />);
+  await flush();
+  expect(keptList(1, "people")).toBe(people);
+  r.rerender(<PullChips repoId={1} refs={refsOf({ address: "git@github.com:o/other.git" })} />);
+  await flush();
+  expect(keptList(1, "people")).toBeUndefined();
 });
 
 test("an answer for another branch or remote than the key's is dropped", async () => {

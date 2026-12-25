@@ -77,6 +77,8 @@ type Entry = {
   flight: Flight | undefined;
   /** Asked for again while `flight` ran for the same key: once more when it ends. */
   again: boolean;
+  /** The remote and address of the last key that had them: the dialog's kept lists are theirs. */
+  place: string | undefined;
 };
 
 const entries = new Map<RepoId, Entry>();
@@ -236,9 +238,17 @@ export function subscribeAccountChanged(listener: () => void): () => void {
 export function followPulls(repoId: RepoId, key: string | null): void {
   listen();
   let e = entries.get(repoId);
-  if (!e) entries.set(repoId, (e = { key: undefined, held: NONE, flight: undefined, again: false }));
+  if (!e) entries.set(repoId, (e = { key: undefined, held: NONE, flight: undefined, again: false, place: undefined }));
   if (e.key === key) return;
   e.key = key;
+  if (key !== null) {
+    // Another remote, or its address moved (another GitHub repository): the dialog's lists
+    // kept for the repository were that one's.
+    const [remote, address] = JSON.parse(key) as KeyParts;
+    const place = JSON.stringify([remote, address]);
+    if (e.place !== undefined && e.place !== place) forgetLists(repoId);
+    e.place = place;
+  }
   hold(repoId, e, []);
   refreshPulls(repoId);
 }
