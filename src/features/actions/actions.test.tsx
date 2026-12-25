@@ -500,6 +500,17 @@ test("every action names the preview key of what it runs", () => {
       ["op.abort", `${op}Abort`],
     ]);
   }
+  // A rebase stopped where a hook or signing refused the typed message: Continue amends the
+  // message first, and its preview says so (B187).
+  const refused = (message_refused: boolean) =>
+    keysOf(
+      paletteActions(
+        app,
+        workspace({ status: () => ({ ...CHANGED, in_progress: "Rebase", rebase_step: { number: 1, total: 2, drops_joined: false, message_refused } }) }),
+      ),
+    ).filter(([id]) => id === "op.continue");
+  expect(refused(true)).toEqual([["op.continue", "RebaseContinueAmend"]]);
+  expect(refused(false)).toEqual([["op.continue", "RebaseContinue"]]);
 });
 
 test("titles and busy reasons that hold repository text show it with its marks", () => {

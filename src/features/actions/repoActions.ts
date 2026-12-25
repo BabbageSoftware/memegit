@@ -414,7 +414,9 @@ export function finishActions(repoId: RepoId, status: Status | null, busy: strin
       label: `Continue the ${name}`,
       short: "Continue",
       disabled: busy ?? (conflicted > 0 ? `Resolve ${conflictedFiles(conflicted)} first` : null),
-      preview: `${op}Continue`,
+      // At a rebase stop where a hook or signing refused the typed message, the core amends
+      // the message first, then continues: the preview names both (B187).
+      preview: op === "Rebase" && status.rebase_step?.message_refused ? "RebaseContinueAmend" : `${op}Continue`,
       run: () => cont(repoId, op),
     },
     ...(SKIPPABLE.has(op)
