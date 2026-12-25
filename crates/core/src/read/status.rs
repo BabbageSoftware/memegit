@@ -105,10 +105,17 @@ pub enum StatusRoute {
 /// The status of `repo`: in-process (the faster of the two implementations on the
 /// 50,000-file fixture: see `benches/status.rs`), unless the repository configures a
 /// filter driver, when `git status` reads it, as `git` describes.
+///
+/// One handle on the repository, its configuration read once, decides the route and
+/// reads in-process.
 pub fn status(repo: &Repo, git: &GitStatus) -> Result<Status> {
-    match status_route(repo)? {
-        StatusRoute::InProcess => status_with_gix(repo),
-        StatusRoute::Git => run_git_status(repo, &git.git, Some(&git.env.get_blocking())),
+    let gix = repo.gix_for_read().map_err(redacted)?;
+    match route_of(&gix) {
+        StatusRoute::InProcess => status_on(repo, &gix),
+        StatusRoute::Git => {
+            drop(gix);
+            run_git_status(repo, &git.git, Some(&git.env.get_blocking()))
+        }
     }
     .map_err(redacted)
 }
@@ -123,7 +130,11 @@ fn redacted(mut err: CoreError) -> CoreError {
 /// Which implementation [`status`] uses for `repo`: [`StatusRoute::Git`] when any
 /// configuration it reads (in any scope, trusted or not) names a filter driver's program.
 pub fn status_route(repo: &Repo) -> Result<StatusRoute> {
-    let gix = repo.gix_for_read()?;
+    Ok(route_of(&repo.gix_for_read()?))
+}
+
+/// [`status_route`] on an open handle.
+fn route_of(gix: &gix::Repository) -> StatusRoute {
     let config = gix.config_snapshot();
     let driver = config
         .plumbing()
@@ -136,11 +147,11 @@ pub fn status_route(repo: &Repo) -> Result<StatusRoute> {
                     .iter()
                     .any(|key| section.value(key).is_some())
         });
-    Ok(if driver {
+    if driver {
         StatusRoute::Git
     } else {
         StatusRoute::InProcess
-    })
+    }
 }
 
 /// The status of `repo` from `git status --porcelain=v2 -z`, run with the environment
@@ -349,7 +360,11 @@ fn change(path: &[u8], old: Option<&[u8]>, kind: ChangeKind) -> FileChange {
 /// files is split into several directory walks that run at once, each limited by
 /// pathspec to its share of the tree, while tracked files are checked on other threads.
 pub fn status_with_gix(repo: &Repo) -> Result<Status> {
-    let gix = repo.gix_for_read()?;
+    status_on(repo, &repo.gix_for_read()?)
+}
+
+/// [`status_with_gix`] on an open handle.
+fn status_on(repo: &Repo, gix: &gix::Repository) -> Result<Status> {
     let index = gix.index_or_empty().map_err(|e| failed(&e))?;
     let precompose = gix
         .filesystem_options()
@@ -366,7 +381,7 @@ pub fn status_with_gix(repo: &Repo) -> Result<Status> {
                 scope.spawn(move || untracked_in(&walker, index, patterns))
             })
             .collect();
-        let tracked = tracked_changes(&gix, index.clone());
+        let tracked = tracked_changes(gix, index.clone());
         let untracked: Result<Vec<Vec<FileChange>>> = walks
             .into_iter()
             .map(|walk| {
@@ -779,6 +794,33 @@ u UU N... 100644 100644 100644 100644 aa bb cc both\0\
         let (tx, rx) = mpsc::channel();
         tx.send(b"out".to_vec()).unwrap();
         assert_eq!(waited(Some(&rx), Duration::from_secs(1)).unwrap(), b"out");
+    }
+
+    /// A status read opens one handle (and reads the configuration once), not one for
+    /// the route and another for the read.
+    #[test]
+    fn a_status_read_opens_one_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        std::fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        let repo = Repo::open(dir.path()).unwrap();
+        let git = GitStatus {
+            git: crate::platform::locate_git().unwrap(),
+            env: EnvSource::fixed(HashMap::new()),
+        };
+        let opened = || crate::repo::HANDLES_OPENED.with(|n| n.get());
+        let before = opened();
+        let read = status(&repo, &git).unwrap();
+        assert_eq!(read.unstaged.len(), 1);
+        assert_eq!(opened() - before, 1);
     }
 
     #[test]
