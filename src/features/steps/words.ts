@@ -53,7 +53,7 @@ export function cannotText(reason: CannotUndo): string {
         return "memegit could not keep a copy";
       case "AddressHeldPassword":
         // Neutral, as the core's reason: the secret may be in the address or in any other
-        // setting of the remote (a proxy, an upload-pack command, a branch setting) (B154).
+        // setting of the remote (a proxy, an upload-pack command, a branch setting).
         return "a setting of the remote held a password, so memegit did not keep it";
       case "ChangedInSettings":
         // Set up git flow: the core's refusal is the whole sentence; here a phrase.

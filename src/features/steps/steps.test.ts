@@ -1,3 +1,8 @@
+/**
+ * Tests of the steps store and the words about steps: reads and re-reads, a failed read
+ * and its one retry, a closed tab, undo requests, and the words for each state, cover,
+ * target and block.
+ */
 import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
