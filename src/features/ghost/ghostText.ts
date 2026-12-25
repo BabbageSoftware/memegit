@@ -22,7 +22,12 @@ function commits(n: number): string {
   return n === 1 ? "1 commit" : `${commitCount(n)} commits`;
 }
 
-/** A forecast's outcome with its data, as the core sends it: at most one key set. */
+/**
+ * A forecast's outcome with its data, as the core sends it, at most one key set: `Moves` (the
+ * branch would point `to` a commit; `leaves` and `joins` count the commits it would lose and
+ * gain), `Adds` (a new commit with these `parents`, bringing in `joins` commits), `Copies`
+ * (up to `commits` commits copied `onto` a commit).
+ */
 type Parts = { Moves?: { to: string; leaves: number; joins: number }; Adds?: { parents: string[]; joins: number }; Copies?: { onto: string; commits: number } };
 
 /** The outcome's parts: at most one of them is set; none for Nothing, Moot and Unknown. */

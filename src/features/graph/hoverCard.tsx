@@ -3,10 +3,12 @@
  * button down, and `HoverCard`, which shows every label of a row in full over it.
  *
  * Per pointer move `Hover` does arithmetic on the scroller's box, read again only after a
- * resize, a scroll or the pointer entering, and touches state only when the row or the side
- * of the branch column under the pointer changes (or, on a row whose card waits for a marked
- * pill, when the pointer crosses one). A card never shows under a held button, during a drag,
- * under the inert cover or beside an open menu. Names are rendered as text, never as markup.
+ * resize, a scroll or the pointer entering, and, beyond clearing the held-press flag,
+ * touches state only when the row or the side of the branch column under the pointer changes
+ * (or, on a row whose card waits for a marked pill, when the pointer crosses one). When its
+ * timer fires, a card is not shown under a held button, during a drag, under the inert cover
+ * or beside an open menu; a card already shown stays while a press on it is held, until the
+ * press becomes a drag or a sweep. Names are rendered as text, never as markup.
  */
 import { Fragment, useEffect, useLayoutEffect, useRef, type MouseEvent, type PointerEvent } from "react";
 import type { GraphRow, RefLabel, RepoId } from "../../ipc/bindings";
@@ -26,7 +28,7 @@ const CARD_GAP = 4;
 /** The row whose card is shown. */
 export type HoverTarget = { index: number; oid: string };
 
-/** What `Hover` reads of the graph's view (`GraphView`), only on pointer events and card renders, never while either is built. */
+/** What `Hover` reads of the graph's view (`GraphView`): on pointer events, its card timer, card renders and a references read (`rehover`), never while either is built. */
 type HoverView = {
   readonly refsWidth: number;
   readonly current: CurrentBranch | null;
@@ -98,7 +100,7 @@ export class Hover {
     private readonly hooks: { current: { onCard: (card: HoverTarget | null) => void } },
   ) {}
 
-  /** The hover listener: with no button down and no drag, a changed row or side of the column, and nothing else, does work. */
+  /** The hover listener: with no button down and no drag, it clears the held-press flag; beyond that only a changed row or side of the column does work. */
   readonly hoverMove = (e: globalThis.PointerEvent) => {
     if (e.buttons !== 0 || currentDrag() !== null) return;
     this.pressHeld = false;

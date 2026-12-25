@@ -12,7 +12,10 @@ export const selectedText = (n: number) => `${n} commits selected`;
 /** What is said of a run that stopped at the most commits a run holds (the core's `MAX_RUN`). */
 export const CAPPED = "A selection holds at most 200 commits.";
 
-/** Newest first, at least 2, the anchor at one end. */
+/**
+ * A run: its `anchor`'s id, its `commits` (newest first, at least 2, the anchor at one end), and
+ * `capped`, set when it stopped at the most commits a run holds.
+ */
 export type Run = { anchor: string; commits: RunCommit[]; capped: boolean };
 
 /** The run the core answered from `anchor`; null under 2 commits or when the anchor is not an end. */

@@ -78,7 +78,7 @@ type Props = {
   ref?: Ref<HTMLButtonElement>;
 };
 
-/** The working row (see the file's header) and its live region; renders on a change of status, ghost or drag only. */
+/** The working row (see the file's header) and its live region. A change of its status, ghost or drag renders it alone, not its owner; it also renders whenever its owner does. */
 export function WorkingRow({ repoId, selected, shown = true, onChoose, onDown, ref }: Props) {
   const status = useStatus(repoId);
   // Worked out once a render, for the name and the summary.

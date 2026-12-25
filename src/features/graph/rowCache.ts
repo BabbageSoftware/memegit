@@ -66,9 +66,10 @@ export type RowView = {
 };
 
 /**
- * One tab's pages of rows. A request goes out only for a planned page not in memory, within
- * `MAX_IN_FLIGHT` (from `ensure`, a move of generation, `invalidate`, or as answers and timers
- * free a slot); `get` and `view` ask the core nothing, so a frame may call them freely.
+ * One tab's pages of rows. A request goes out only for a planned page that is missing or
+ * short, while one of `MAX_IN_FLIGHT` slots is free (requests that gave up their slot, timed
+ * out or belong to an older epoch may still be out beside them), from `ensure`, a move of
+ * generation, `invalidate`, or as answers and timers free a slot; `get` and `view` ask the core nothing, so a frame may call them freely.
  */
 export type RowCache = {
   /** The row at `index` in the current generation, if its page has arrived. */

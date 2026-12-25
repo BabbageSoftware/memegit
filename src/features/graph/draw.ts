@@ -886,8 +886,8 @@ export class TextFitter {
   }
 
   /**
-   * `s` cut with an ellipsis to fit `max` px (whole when it fits; empty when not even the
-   * ellipsis does), by binary search on measured widths, never inside a character. Remembered
+   * `s` cut with an ellipsis to fit `max` px (whole when it fits and is not over `TEXT_CAP`;
+   * empty when not even one character with the ellipsis fits), by binary search on measured widths, never inside a character. Remembered
    * per whole width and text; cleared past 4,000 entries.
    */
   fit(s: string, max: number): string {

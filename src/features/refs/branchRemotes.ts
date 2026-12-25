@@ -16,7 +16,7 @@ export type Server = Host;
 /** A remote, and that remote's server. */
 export type RemotePlace = { remote: string; server: Server };
 
-/** Per local branch: its counterpart on each configured remote (its upstream when on that remote, else the same name there), with that branch's commit id (null when it has none). */
+/** Per local branch: its counterpart on each configured remote: the `remote`, the `branch` there (its upstream when on that remote, else the same name), that branch's commit id `oid` (null when it has none), and the remote's `server`. */
 export type Counterpart = { remote: string; branch: string; oid: string | null; server: Server };
 
 /** Each configured remote's server, by its name. */

@@ -1,9 +1,11 @@
 /**
  * The graph's questions to the core about runs (`graph_run`), as a base class of the graph's
  * view: one ask on its way at a time, at most one waiting, which a newer ask replaces; an
- * answer from another graph than the one in place is not taken, and is asked again once the
- * view has the newer graph. The run's ids are made into a set once per run (`runSet`), which
- * each frame tests its rows against; nothing here runs per frame.
+ * answer from another graph than the one in place is not taken, and when it is still the
+ * newest ask it is asked again in the view's graph (for a newer graph, once the view has
+ * it). The run's ids are made into a set once per run (`runSet`), which
+ * each frame tests its rows against; no method here runs on every frame (a frame that finds
+ * the selected row calls `speakRun` once).
  */
 import { commands, type GraphRow, type GraphRun, type RepoId, type RunTo } from "../../ipc/bindings";
 import { CAPPED, far, idsOf, runOf, sameRun, selectedText, shorter, type Run } from "./run";

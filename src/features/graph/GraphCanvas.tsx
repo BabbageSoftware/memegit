@@ -68,7 +68,8 @@
  * anchor alone. A click, an arrow without Shift, a search result or a reveal selects one
  * commit, and the run goes. One `graph_run` is on its way at a time; a newer ask waits, and
  * replaces any other waiting. An answer from another graph than the one in place is not
- * taken: it is asked again once the view has the newer graph. A run taken is drawn (its ids
+ * taken: when it is still the newest ask, it is asked again in the view's graph (for a newer
+ * graph, once the view has it). A run taken is drawn (its ids
  * made into a set once, which each frame tests its rows against) and said in the live
  * region (`3 commits selected`, and when the run stopped at its most commits, that too).
  * When the graph is read again with a run selected, the run is asked again from the anchor
@@ -83,8 +84,9 @@
  * Hovering a row's part of the branch column for 120 ms, when that row hides something
  * there (a name cut, a `+N`), shows a card over the row with every label in full
  * (`HoverCard`). It is the one listener for pointer movement with no button down: it does
- * arithmetic on a box read on resize and scroll, and touches state only when the row or
- * the side of the column under the pointer changes. On a row where nothing is hidden, the
+ * arithmetic on a box read on resize and scroll, and, beyond clearing the press it tracks,
+ * touches state only when the row or the side of the column under the pointer changes. On
+ * a row where nothing is hidden, the
  * card shows only while the pointer rests on a pill that carries servers' marks (their x
  * spans are laid out once when the pointer reaches the row; a move on it compares x with
  * them): there too that pill carries its marks, and one line per remote it is on says where
@@ -495,7 +497,7 @@ class GraphView extends RunAsks {
    * against a graph the screen does not show. Three fields, so a frame allocates nothing.
    */
   private drawnRow: ((index: number) => GraphRow | undefined) | null = null;
-  /** How many rows the last frame drew over (see `drawnRow`). */
+  /** The row count the last frame drew with (`known`, or `shownRows` while the graph before's rows are drawn): an index at or past it has no row (see `drawnRow`). */
   private drawnCount = 0;
   /** The last frame drew the graph before's rows (see `drawnRow`). */
   private drawnStale = false;
@@ -507,7 +509,7 @@ class GraphView extends RunAsks {
   private revealedAt = -Infinity;
   /** The animation frame asked for by `schedule`; 0 when none is pending. */
   private frame = 0;
-  /** Set by `dispose`: every answer, timer and frame that comes later does nothing. */
+  /** Set by `dispose`: an answer, timer or frame that comes later draws nothing, asks the core nothing and tells the owner nothing. */
   disposed = false;
   /** The theme's colours and font, read at construction and again when `data-theme` changes; never per frame. */
   theme: Theme;
@@ -559,8 +561,9 @@ class GraphView extends RunAsks {
    * length. The order is relied on: `RunAsks`'s fields are set inside `super()`, before any
    * field of this class exists, so `RunAsks` has no constructor and none of its members runs
    * while the view is built. `hover` is made first, since the listeners added below and every
-   * later method reach it; `Hover` only keeps `this` and reads the view's fields on pointer
-   * events, never while it is built. Nothing here draws: the first frame comes in an animation
+   * later method reach it; `Hover` only keeps `this` and reads the view's fields only after
+   * the constructor returns (on pointer events, its card timer, card renders and a references
+   * read through `rehover`). Nothing here draws: the first frame comes in an animation
    * frame and every answer from the core after the constructor returns, when `theme` and
    * `cache` are set.
    */
@@ -920,7 +923,9 @@ class GraphView extends RunAsks {
    * Asks the core for row `index` of the graph in place, whose page is not in memory, and hands
    * it to `take` when it comes: only while the view is mounted, the answer is of the graph that
    * was in place when asked and that graph is still in place, and `still` says the row is still
-   * wanted. The one fetch of a single row; every caller adds its own `still`.
+   * wanted. The one fetch of a single row. `foundAt`, `menuForSelection` and `chooseFetched`
+   * pass their own `still`; `showRow` passes none, so only the checks on the view and the graph
+   * apply to it.
    */
   private fetchRow(index: number, take: (row: GraphRow) => void, still: (row: GraphRow) => boolean = () => true) {
     const generation = this.generation;
@@ -1238,7 +1243,12 @@ class GraphView extends RunAsks {
     this.edgeFrame = requestAnimationFrame(this.edgeTick);
   }
 
-  /** One animation frame of a sweep near an edge: scrolls a step and asks again for the row under the pointer; stops at the end or away from the edges. */
+  /**
+   * One animation frame of a sweep near an edge: scrolls a step and asks again for the row
+   * under the pointer. At the end of the list it scrolls nothing and asks nothing, but asks for
+   * the next frame all the same, reading the scroller's box each frame. It stops when the
+   * pointer leaves the edges (a step of 0) or the sweep ends (`endSweep`).
+   */
   private readonly edgeTick = () => {
     this.edgeFrame = 0;
     if (this.disposed || this.sweepOid === null) return;
@@ -1668,10 +1678,16 @@ class GraphView extends RunAsks {
   /**
    * Draws one frame: sizes the canvas, plans and reads the rows in view from the cache, keeps
    * the graph before's rows drawn while the graph in place does not cover the view, and draws
-   * (`drawGraph`). Sizes are read before any style is written, so no layout is forced. What
-   * changed since the last frame (the graph column's width, the lanes, the rows drawn) is
-   * handed on only when it changed. Nothing is asked of the core here but by the cache, for a
-   * planned page not in memory (`ensure`), within its bound of requests on their way.
+   * (`drawGraph`). In the usual frame the scroller's sizes and scroll position are read before
+   * any style is written, so no layout is forced. Two frames read the scroll position after a
+   * write: one that resizes the canvas (its style's width and height), and one that lets go of
+   * the held height (`setShownRows` may write the spacer's height). What changed since the last
+   * frame (the graph column's width, the lanes, the rows drawn) is handed on only when it
+   * changed. The core is asked for rows only through the cache (`ensure`, also from
+   * `landJump`): a planned page missing or short, while a slot is free. Once per arrival of
+   * rows during a drag over this graph, the drop target is asked again (`redoDropTarget`);
+   * when that changes whether the target takes the ghost, `showGhost` asks the core for a
+   * forecast. Nothing else here asks the core.
    */
   private draw() {
     const s = this.scroller;

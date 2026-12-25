@@ -268,7 +268,7 @@ export function reset(bench: Workbench, c: CommitTarget, mode: ResetMode) {
 export const stashApply = (bench: Workbench, index: number, oid: string) =>
   op(bench, `Applying stash ${index}`, (opId) => commands.stashApply(bench.repoId, index, oid, opId));
 
-/** Applies stash entry `index` and drops it; the core refuses when the entry there is no longer commit `oid`. */
+/** Applies stash entry `index` and drops it (kept when its changes conflict); the core refuses when the entry there is no longer commit `oid`. */
 export const stashPop = (bench: Workbench, index: number, oid: string) =>
   op(bench, `Popping stash ${index}`, (opId) => commands.stashPop(bench.repoId, index, oid, opId));
 

@@ -29,7 +29,7 @@ export type SidePaneProps = {
   labels: { ours: string; theirs: string };
   /** The result's blocks, and its lines they were found in. */
   blocks: readonly Block[];
-  /** The result's lines as they are now, read only when the blocks or `revision` change. */
+  /** The result's lines as they are now, read only when the located blocks are worked out again. */
   lines: () => readonly string[];
   /** Changes when the result's text changed since: the marks are worked out again. */
   revision: number;
@@ -114,7 +114,7 @@ const marksField = StateField.define<Marks>({
 /**
  * One side's text in a read-only CodeMirror view, its located blocks marked and each with
  * `Take`. The view is built again only when the text or the label changes; new marks are
- * dispatched into it, and only a new choice made in the other pane scrolls it.
+ * dispatched into it, and only a new choice made elsewhere scrolls it.
  */
 export default function SidePane({ text, side, labels, blocks, lines, revision, take, onTake, onChoose, chosen }: SidePaneProps) {
   const label = labels[side];

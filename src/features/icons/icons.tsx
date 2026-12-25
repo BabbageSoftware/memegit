@@ -202,7 +202,7 @@ export function SearchIcon({ className }: IconProps) {
   );
 }
 
-/** A chevron pointing right: a folded section, folder or remote. */
+/** A chevron pointing right: for example a folded section, folder or remote, or a separator between names in the toolbar. */
 export function ChevronRightIcon({ className }: IconProps) {
   return (
     <Svg className={className}>
@@ -211,7 +211,7 @@ export function ChevronRightIcon({ className }: IconProps) {
   );
 }
 
-/** A chevron pointing down: an open section, folder or remote. */
+/** A chevron pointing down: for example an open section, folder or remote, or a menu button's marker. */
 export function ChevronDownIcon({ className }: IconProps) {
   return (
     <Svg className={className}>

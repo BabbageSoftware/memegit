@@ -121,7 +121,7 @@ class ActionLine extends WidgetType {
   ) {
     super();
   }
-  /** Equal for the same place, count and names: CodeMirror then keeps the drawn line. */
+  /** Equal for the same place, count and the same names object: CodeMirror then keeps the drawn line. */
   eq(other: WidgetType) {
     return other instanceof ActionLine && other.index === this.index && other.count === this.count && other.labels === this.labels;
   }

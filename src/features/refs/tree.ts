@@ -18,7 +18,7 @@ export type FoldKey = string;
 
 /** One line of a section in the left panel, in the order shown. */
 export type TreeLine =
-  /** `index` is the branch's place in the section's list of names. */
+  /** A branch: its folder depth, its name past its folders' parts (`short`), its `full` name, and `index`, its place in the section's list of names. */
   | { kind: "branch"; depth: number; short: string; full: string; index: number }
   /**
    * A folder: its own part of the names (`name`), the full `prefix` it stands for, its fold

@@ -26,7 +26,7 @@ type Props = {
   repoId: RepoId;
   /** The repository's local branches as last read. */
   locals: readonly { name: string }[];
-  /** Done or Escape: the dialog closes (every change is saved already). */
+  /** Done or Escape: the dialog closes (every change was sent when it was made). */
   onClose: () => void;
 };
 

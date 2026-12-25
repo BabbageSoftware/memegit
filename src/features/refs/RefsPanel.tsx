@@ -1025,7 +1025,7 @@ type PullActs = {
 
 /** No section left out of the layout: the pull requests' section shows. */
 const NO_SECTIONS: ReadonlySet<SectionName> = new Set();
-/** The layout without the pull requests' section (not a repository on GitHub, or no `pulls`). */
+/** The layout without the pull requests' section: used whenever that section is not shown (`pullsShown`). */
 const WITHOUT_PULLS: ReadonlySet<SectionName> = new Set([PULLS]);
 
 /**
