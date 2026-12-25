@@ -207,7 +207,10 @@ impl RepoWriter {
             } else {
                 run_may_stop(turn, cmd).await
             };
-            finish.ended(turn, outcome).await
+            let ended = finish.ended(turn, outcome).await;
+            // What automatic resolution kept belongs to this stop only.
+            crate::resolve::ops::tidy(turn.repo());
+            ended
         })
         .await
     }
@@ -257,7 +260,9 @@ impl RepoWriter {
                 }
                 Err(e) => Err(e),
             };
-            finish.ended(turn, outcome).await
+            let ended = finish.ended(turn, outcome).await;
+            crate::resolve::ops::tidy(turn.repo());
+            ended
         })
         .await
     }
@@ -281,9 +286,12 @@ impl RepoWriter {
             let status = read_status(turn).await?;
             let kind = in_progress(&status, "abort")?;
             rebase_interactive::tidy(turn.repo().git_dir());
-            turn.run(GitCmd::new([command(kind), "--abort"]))
+            let aborted = turn
+                .run(GitCmd::new([command(kind), "--abort"]))
                 .await
-                .map(|_| ())
+                .map(|_| ());
+            crate::resolve::ops::tidy(turn.repo());
+            aborted
         })
         .await
     }
@@ -366,6 +374,8 @@ impl RepoWriter {
                     .await?;
                 }
             }
+            // Resolved by hand: an automatic resolution's record of it goes.
+            crate::resolve::ops::forget(repo, path);
             Ok(())
         })
         .await
@@ -375,7 +385,8 @@ impl RepoWriter {
     /// update-index --add --remove`): its content is staged, or, when the file was
     /// deleted, its removal. Conflict markers left in the file are staged as they are,
     /// as Git allows; the interface warns about them. Refused, with nothing changed,
-    /// when `path` is not conflicted.
+    /// when `path` is not conflicted. This is also how a file resolved automatically is
+    /// accepted: its record and saved bytes go (see [`crate::resolve`]).
     pub async fn conflict_mark_resolved(&self, path: &str) -> Result<()> {
         let spec = StepSpec {
             kind: StepKind::MarkResolved,
@@ -394,8 +405,10 @@ impl RepoWriter {
                 "--",
                 path,
             ]))
-            .await
-            .map(|_| ())
+            .await?;
+            // Accepting a file resolved automatically: its record and saved bytes go.
+            crate::resolve::ops::forget(repo, path);
+            Ok(())
         })
         .await
     }
