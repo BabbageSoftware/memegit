@@ -1874,3 +1874,26 @@ async fn b86_a_typed_message_is_labelled_utf8_whatever_the_repository_says() {
     );
     assert_eq!(message(&repo, "HEAD~2"), "deux \u{e9}t\u{e9}\n".as_bytes());
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn b81_a_killed_start_s_folder_is_not_taken_into_a_terminal_rebase_of_the_same_commits() {
+    let (repo, _, _) = conflicting();
+    let two = repo.git(&["rev-parse", "HEAD~2"]);
+    // A start killed before Git began, that would have reworded `two`.
+    let git = repo.path().join(".git");
+    let staging = git.join("memegit-rebase");
+    std::fs::create_dir(&staging).unwrap();
+    std::fs::write(staging.join("todo"), format!("reword {two}\n")).unwrap();
+    std::fs::write(staging.join(&two), b"stale typed message\n").unwrap();
+    // A plain rebase of the same commits begun in a terminal: `two` is a pick there.
+    assert!(!repo.try_git(&["rebase", "other"]));
+    repo.write("two.txt", b"two resolved\n");
+    repo.git(&["add", "two.txt"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer.op_continue(false).await.unwrap(),
+        OpOutcome::Conflicts
+    );
+    assert!(leftovers(&repo).is_empty(), "{:?}", leftovers(&repo));
+    writer.op_abort().await.unwrap();
+}

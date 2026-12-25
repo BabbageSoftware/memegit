@@ -516,39 +516,52 @@ pub(crate) fn tidy(git_dir: &Path) {
 
 /// Whether the rebase in progress can be the one the folder at `staging` was written for:
 /// every commit the folder names (its todo list's lines that are not `drop`, and its
-/// message files) is on a line of Git's lists, done or to do. Git keeps the full ids the
-/// app wrote.
+/// message files, which are `reword` lines) is on a line of Git's lists, done or to do,
+/// with the same command (Git keeps the full ids and the words the app wrote).
 fn began_with(git_dir: &Path, staging: &Path) -> bool {
-    let ids_in = |text: &str, skip_drop: bool| -> Vec<ObjectId> {
+    let full = |word: &str| -> String {
+        match word {
+            "p" => "pick",
+            "r" => "reword",
+            "e" => "edit",
+            "s" => "squash",
+            "f" => "fixup",
+            "d" => "drop",
+            w => w,
+        }
+        .to_string()
+    };
+    let lines_in = |text: &str| -> Vec<(String, ObjectId)> {
         text.lines()
             .filter_map(|line| {
                 let mut words = line.split_whitespace();
-                let word = words.next()?;
-                if skip_drop && matches!(word, "drop" | "d") {
-                    return None;
-                }
-                ObjectId::from_hex(words.next()?.as_bytes()).ok()
+                let word = full(words.next()?);
+                Some((word, ObjectId::from_hex(words.next()?.as_bytes()).ok()?))
             })
             .collect()
     };
-    let mut named = std::fs::read_to_string(staging.join(TODO))
-        .map(|todo| ids_in(&todo, true))
-        .unwrap_or_default();
+    let mut named: Vec<(String, ObjectId)> = std::fs::read_to_string(staging.join(TODO))
+        .map(|todo| lines_in(&todo))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(word, _)| word != "drop")
+        .collect();
     named.extend(
         std::fs::read_dir(staging)
             .into_iter()
             .flatten()
             .flatten()
-            .filter_map(|e| ObjectId::from_hex(e.file_name().as_encoded_bytes()).ok()),
+            .filter_map(|e| ObjectId::from_hex(e.file_name().as_encoded_bytes()).ok())
+            .map(|id| ("reword".to_string(), id)),
     );
     let rebase = git_dir.join("rebase-merge");
     let mut lines = Vec::new();
     for list in ["done", "git-rebase-todo"] {
         if let Ok(text) = std::fs::read_to_string(rebase.join(list)) {
-            lines.extend(ids_in(&text, false));
+            lines.extend(lines_in(&text));
         }
     }
-    !named.is_empty() && named.iter().all(|id| lines.contains(id))
+    !named.is_empty() && named.iter().all(|line| lines.contains(line))
 }
 
 /// The Git folders where a writer found a run's folder left while a rebase was in
