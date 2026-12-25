@@ -44,7 +44,9 @@ import { oneLine } from "../oplog/text";
 /** How often the list reads the core while pages are still coming. */
 export const POLL_MS = 150;
 
+/** Always under the list: why a repository the person expects may be missing. */
 export const HELP = "Repositories of an organisation that has not approved memegit are not listed.";
+/** Under the list when the core stopped listing at 1,000. */
 export const TRUNCATED = "Showing the first 1,000. Type the address for others.";
 /** Said when the core's listing kept stopping underneath the list. */
 export const STOPPED = "The list stopped before it was complete. Try again.";
@@ -66,6 +68,7 @@ export type Taken = { repo: ListedRepo; address: string };
 /** Failures after which asking again may help. */
 const RETRYABLE = new Set(["Network", "Timeout", "RateLimited", "Other"]);
 
+/** What a surface gives the list: how a line is taken and what it draws around it. */
 type Props = {
   /** How a line is taken: see the file's comment. */
   take: "pick" | "select";
@@ -77,6 +80,7 @@ type Props = {
   heading: (refresh: () => void) => ReactNode;
   /** Drawn beside the address form switch. */
   footer?: ReactNode;
+  /** The filter field, for the surface to focus (the picker's first focus). */
   filterRef?: RefObject<HTMLInputElement | null>;
   /** The listing ended failed. */
   onFailed?: () => void;
@@ -93,6 +97,11 @@ type Row =
 /** The repositories related to the one the list was shown for: the parent first, marked. */
 type RelatedRepo = { repo: ListedRepo; parent: boolean };
 
+/**
+ * The list, its filter and the address form switch; see the header. Every name is from
+ * GitHub, checked by the core for a login's or a repository name's shape, and shown
+ * through `oneLine`.
+ */
 export function RepoList({ take, onTake, related, heading, footer, filterRef, onFailed, height = "h-72" }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const [repos, setRepos] = useState<ListedRepo[]>([]);
@@ -356,6 +365,7 @@ function filterMatches(repo: ListedRepo, filter: string): boolean {
   return needle === "" || `${repo.owner}/${repo.name}`.toLowerCase().includes(needle);
 }
 
+/** A failure no longer shown in the list (a cancel, the related read) is a notice. */
 function notifyErrorOf(e: unknown) {
   notifyError(toCoreError(e));
 }

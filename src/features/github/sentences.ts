@@ -5,7 +5,9 @@
  */
 import { oneLine } from "../oplog/text";
 
+/** This build has no GitHub sign-in set up: nothing can connect. */
 export const NOT_SET_UP = "GitHub sign-in is not set up in this build.";
+/** A connected account whose sign-in lacks the permission to list repositories: `Connect again` follows it. */
 export const CANNOT_LIST = "memegit cannot list your repositories yet.";
 
 /** `owner/repo on GitHub`: the repository an address or a choice names, shown as repository text. */

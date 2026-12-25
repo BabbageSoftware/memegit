@@ -1,5 +1,5 @@
 /**
- * The profile button, at the right end of the toolbar (design Part 2): `Sign in` when no
+ * The profile button, at the right end of the toolbar: `Sign in` when no
  * GitHub account is connected, which opens the Connect dialog; the account's login when
  * one is (through `oneLine`), which opens the settings at the GitHub section. Its group is
  * named `GitHub account`.
@@ -19,8 +19,10 @@ import { oneLine } from "../oplog/text";
 import { askSettingsAt, knownAccount, tellAccount, useKnownAccount, type KnownAccount } from "./account";
 import { openConnect } from "./connect";
 
+/** The button's text with no account known. */
 export const SIGN_IN = "Sign in";
 
+/** The toolbar button's look: an icon over a short text, cut at the width. */
 const button =
   "flex min-w-12 max-w-40 flex-col items-center justify-center gap-1 rounded px-1.5 py-1 text-fg-muted hover:bg-surface hover:text-fg";
 
@@ -41,6 +43,7 @@ function go(a: KnownAccount): void {
 /** The read asked for by a press while the account was unknown; presses meanwhile add none. */
 let reading = false;
 
+/** A press: goes where the known account says, or reads it once first when none is known. */
 function press(): void {
   const a = knownAccount();
   if (a !== null) return go(a);
@@ -60,6 +63,7 @@ function press(): void {
   );
 }
 
+/** The button itself; it reads nothing to be drawn. */
 export function ProfileButton() {
   const account = useKnownAccount();
   const connected = account?.connected === true;
