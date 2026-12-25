@@ -1757,6 +1757,45 @@ async fn the_tracking_copy_of_a_chosen_destination_follows_its_fetch_refspec() {
     assert_eq!(main_settings(&local), settings);
 }
 
+/// Where a push would go is read in-process, without the write turn: a fetch or push
+/// running meanwhile does not hold up the Force push… confirmation, and no Git command
+/// runs for it.
+#[tokio::test(flavor = "current_thread")]
+async fn the_push_target_is_read_without_waiting_for_a_running_write() {
+    let (_origin, fork, local) = two_remotes();
+    let (writer, oplog) = local.writer();
+    let before = oplog.list().len();
+    let held = writer.turn().await.unwrap();
+    let never = CancelToken::new();
+    let target = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        writer.push_target(None, None, &never),
+    )
+    .await
+    .expect("not held up by the running write")
+    .unwrap();
+    assert_eq!((target.remote.as_str(), target.branch.as_str()), ("origin", "main"));
+    assert_eq!(target.tracking_oid.as_deref(), Some(rev(&local, "refs/remotes/origin/main").as_str()));
+    let to = PushTo {
+        remote: "fork".into(),
+        name: "side".into(),
+        set_upstream: true,
+    };
+    let target = writer.push_target(None, Some(&to), &never).await.unwrap();
+    assert_eq!((target.remote.as_str(), target.branch.as_str()), ("fork", "side"));
+    assert_eq!(target.tracking_oid, None);
+    assert!(target.sets_upstream);
+    let bad = PushTo {
+        name: "a..b".into(),
+        ..to.clone()
+    };
+    let err = writer.push_target(None, Some(&bad), &never).await.unwrap_err();
+    assert_eq!(err.message, r#""a..b" is not a valid branch name."#);
+    drop(held);
+    assert_eq!(oplog.list().len(), before, "{}", logged(&oplog));
+    let _ = fork;
+}
+
 // ---- a remote named `.` ----
 
 /// A hand-written `[remote "."]` (Git refuses to add one) is never the active remote, and a

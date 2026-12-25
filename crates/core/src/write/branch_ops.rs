@@ -624,7 +624,7 @@ pub(crate) fn local_name_for_remote<'a>(repo: &Repo, name: &'a str) -> &'a str {
     }
 }
 
-fn invalid_name(name: &str, detail: Option<String>) -> CoreError {
+pub(crate) fn invalid_name(name: &str, detail: Option<String>) -> CoreError {
     CoreError {
         kind: ErrorKind::GitFailed,
         message: format!("{name:?} is not a valid branch name."),

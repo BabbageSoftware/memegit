@@ -639,7 +639,12 @@ impl RepoWriter {
             },
         };
         self.step_cancellable(spec, cancel, async |turn| {
-            let plan = push_plan(turn, branch, to, cancel).await?;
+            let branch = push_branch(turn.repo(), branch)?;
+            let remotes = remote_names(turn, cancel).await?;
+            let plan = push_plan(turn.repo(), &branch, to, &remotes)?;
+            if let Some(to) = to {
+                check_new_branch_name(turn, &to.name).await?;
+            }
             if let Some(forced) = forced
                 && (forced.remote != plan.remote
                     || forced.branch != plan.branch()
@@ -730,16 +735,36 @@ impl RepoWriter {
     /// Where [`RepoWriter::push`] would push `branch` (`None`: the current branch) with
     /// `to` now, and the commit the remote branch was at when this repository last fetched
     /// it. Refused as `push` is (detached HEAD, no commits, no such branch, no upstream and
-    /// no `to`, a `to` that is refused).
+    /// no `to`, a `to` that is refused). Read in-process, without the write turn, so a fetch
+    /// or push running meanwhile does not hold it up and no Git command runs: the remotes
+    /// as the configuration lists them, and `to`'s name checked by [`is_branch_name`]
+    /// (`push` asks Git itself again).
+    ///
+    /// [`is_branch_name`]: crate::is_branch_name
     pub async fn push_target(
         &self,
         branch: Option<&str>,
         to: Option<&PushTo>,
-        cancel: &CancelToken,
+        // Nothing waits, so there is nothing to cancel; kept for the callers.
+        _cancel: &CancelToken,
     ) -> Result<PushTarget> {
-        let turn = self.turn_cancellable(cancel).await?;
-        let plan = push_plan(&turn, branch, to, cancel).await?;
-        let tracking_oid = ref_id(&turn, &plan.tracking, cancel).await?;
+        let repo = self.repo();
+        let branch = push_branch(repo, branch)?;
+        let gix = repo.gix_for_read()?;
+        let remotes = crate::read::refs::remote_names(&gix);
+        let plan = push_plan(repo, &branch, to, &remotes)?;
+        if let Some(to) = to
+            && !crate::is_branch_name(&to.name)
+        {
+            return Err(crate::write::branch_ops::invalid_name(&to.name, None));
+        }
+        // Only a full name: a short one would be looked up as Git abbreviates.
+        let tracking_oid = plan
+            .tracking
+            .starts_with("refs/")
+            .then(|| gix.try_find_reference(plan.tracking.as_str()).ok().flatten())
+            .flatten()
+            .and_then(|mut r| r.peel_to_id().ok().map(|id| id.detach().to_string()));
         Ok(PushTarget {
             source: plan.source_branch().to_string(),
             source_oid: plan.source_oid.clone(),
@@ -1243,19 +1268,14 @@ impl PushPlan {
     }
 }
 
-/// Chooses the remote and branch [`RepoWriter::push`] pushes `branch` to (`None`: the
-/// current branch) with `to`. One rule for every branch: the toolbar's Push is the case of
-/// the current one.
-async fn push_plan(
-    turn: &WriteTurn<'_>,
-    branch: Option<&str>,
-    to: Option<&PushTo>,
-    cancel: &CancelToken,
-) -> Result<PushPlan> {
-    let head = turn.repo().head()?;
-    let branch = match (branch, head) {
+/// The local branch [`RepoWriter::push`] pushes for `branch` (`None`: the current
+/// branch), refused when there is none to push. One rule for every branch: the toolbar's
+/// Push is the case of the current one.
+fn push_branch(repo: &Repo, branch: Option<&str>) -> Result<String> {
+    let head = repo.head()?;
+    Ok(match (branch, head) {
         (Some(name), head) => {
-            let gix = turn.repo().gix_for_read()?;
+            let gix = repo.gix_for_read()?;
             match find_branch(&gix, name) {
                 Ok(_) => name.to_string(),
                 // The current branch, with no commits yet.
@@ -1268,7 +1288,7 @@ async fn push_plan(
             }
         }
         (None, HeadState::Branch(name)) => {
-            let gix = turn.repo().gix_for_read()?;
+            let gix = repo.gix_for_read()?;
             current_push_branch(&gix, &name)?;
             name
         }
@@ -1283,17 +1303,26 @@ async fn push_plan(
                 "The branch {name:?} has no commits yet, so there is nothing to push."
             )));
         }
-    };
-    let remotes = remote_names(turn, cancel).await?;
+    })
+}
+
+/// Chooses the remote and branch [`RepoWriter::push`] pushes local branch `branch` (from
+/// [`push_branch`]) to with `to`, among the configured `remotes`. `to`'s name is the
+/// caller's to check.
+fn push_plan(
+    repo: &Repo,
+    branch: &str,
+    to: Option<&PushTo>,
+    remotes: &[String],
+) -> Result<PushPlan> {
     let (remote, on_remote, sets_upstream) = match to {
         Some(to) => {
-            listed_remote(&remotes, &to.remote)?;
-            check_new_branch_name(turn, &to.name).await?;
+            listed_remote(remotes, &to.remote)?;
             (to.remote.clone(), to.name.clone(), to.set_upstream)
         }
         None => {
-            let gix = turn.repo().gix_for_read()?;
-            match upstream_in(&gix, &branch) {
+            let gix = repo.gix_for_read()?;
+            match upstream_in(&gix, branch) {
                 Some(Upstream::Remote {
                     remote,
                     branch: upstream,
@@ -1306,7 +1335,7 @@ async fn push_plan(
             }
         }
     };
-    let gix = turn.repo().gix_for_read()?;
+    let gix = repo.gix_for_read()?;
     let source = format!("refs/heads/{branch}");
     // Read in-process: no Git command, so nothing for the operation log to keep.
     let source_oid = gix
@@ -1955,28 +1984,6 @@ pub(crate) fn remote_addresses(turn: &WriteTurn<'_>, names: &[String]) -> Result
         }
     }
     Ok(out)
-}
-
-/// The commit id reference `full_name` points at now; `None` when it does not exist.
-async fn ref_id(
-    turn: &WriteTurn<'_>,
-    full_name: &str,
-    cancel: &CancelToken,
-) -> Result<Option<String>> {
-    if !full_name.starts_with("refs/") {
-        return Ok(None);
-    }
-    let mut cmd = GitCmd::new([
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        "--end-of-options",
-        full_name,
-    ]);
-    cmd.ok_codes = vec![0, 1];
-    let out = turn.run_cancellable(cmd, cancel).await?;
-    let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    Ok((out.code == 0 && !id.is_empty()).then_some(id))
 }
 
 /// Paces the progress updates of one command; shared with its stderr callback.
