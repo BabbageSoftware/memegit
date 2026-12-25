@@ -58,8 +58,8 @@ export function nameProblem(name: string): string | null {
   return null;
 }
 
-/** Control and format characters (a line break among them). */
-const NOT_PLAIN = /[\p{Cc}\p{Cf}]/u;
+/** Control and format characters (a line break among them), and the Unicode line and paragraph separators. */
+const NOT_PLAIN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 /** What is wrong with description `text`; null when it may be sent. */
 export function descriptionProblem(text: string): string | null {

@@ -26,6 +26,7 @@ import type { Workbench } from "../refs/actions";
 import { ForkDialog, WAITING } from "./ForkDialog";
 import {
   DESCRIPTION_LINE,
+  descriptionProblem,
   DESCRIPTION_LONG,
   NAME_CHARS,
   NAME_DASH,
@@ -343,6 +344,13 @@ describe("New repository", () => {
     fireEvent.change(box("Description"), { target: { value: "turn\u202eover" } });
     expect(screen.getByText(DESCRIPTION_LINE)).toBeTruthy();
     expect(create.disabled).toBe(true);
+    // The Unicode line and paragraph separators break a line too (B195).
+    for (const separator of ["\u2028", "\u2029"]) {
+      fireEvent.change(box("Description"), { target: { value: `one${separator}two` } });
+      expect(screen.getByText(DESCRIPTION_LINE)).toBeTruthy();
+      expect(create.disabled).toBe(true);
+    }
+    expect(descriptionProblem("one line, plain")).toBeNull();
     expect(commands.githubCreate).not.toHaveBeenCalled();
   });
 
