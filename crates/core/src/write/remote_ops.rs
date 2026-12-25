@@ -1962,6 +1962,9 @@ pub(crate) async fn remote_names(
     turn: &WriteTurn<'_>,
     cancel: &CancelToken,
 ) -> Result<Vec<String>> {
+    if let Ok(gix) = turn.repo().gix_for_read() {
+        hide_unruled_remotes(turn, &gix);
+    }
     let out = turn
         .run_cancellable(GitCmd::new(["remote"]), cancel)
         .await?;
@@ -1972,11 +1975,26 @@ pub(crate) async fn remote_names(
         .collect())
 }
 
+/// Hides from the log, wherever it appears (`git remote`'s listing, a fetch's or a push's
+/// command line, an error), each configured remote's name outside the name rule
+/// ([`is_remote_name`]): written by hand, it may hold a password or a token, or characters
+/// that change how a line reads. Read in-process from the configuration `gix` holds; no
+/// Git process. `.` is left alone: Git reads it as this repository, and it holds nothing.
+pub(crate) fn hide_unruled_remotes(turn: &WriteTurn<'_>, gix: &gix::Repository) {
+    for name in gix.remote_names() {
+        let name = String::from_utf8_lossy(name.as_ref());
+        if !is_remote_name(&name) && name != "." {
+            turn.runner().hide(name.into_owned());
+        }
+    }
+}
+
 /// Every address the remotes `names` fetch from and push to, `url.<base>.insteadOf` and
 /// `pushInsteadOf` applied, read in-process; for choosing whether a command gets the app's
 /// own SSH key (see [`GitCmd::remote_addresses`]). Never shown or logged.
 pub(crate) fn remote_addresses(turn: &WriteTurn<'_>, names: &[String]) -> Result<Vec<String>> {
     let gix = turn.repo().gix_for_read()?;
+    hide_unruled_remotes(turn, &gix);
     let mut out = Vec::new();
     for name in names {
         let Ok(remote) = gix.find_remote(name.as_bytes().as_bstr()) else {

@@ -329,6 +329,45 @@ async fn a_configured_remote_whose_name_could_hold_a_secret_is_logged_by_its_key
     }
 }
 
+/// A hand-written remote name outside the rule is masked wherever the log would show it:
+/// `git remote`'s listing, and the fetch's command line and output.
+#[tokio::test(flavor = "current_thread")]
+async fn a_hand_written_remote_name_outside_the_rule_never_reaches_the_log() {
+    let names = ["x\u{202E}gpj.exe", "https://u:s3cret@host/r"];
+    let origin = TestRepo::new();
+    origin.write("o.txt", b"o\n");
+    origin.commit("o");
+    let repo = with_remotes(&[]);
+    for (i, name) in names.iter().enumerate() {
+        repo.git(&["config", &format!("remote.{name}.url"), &origin.url()]);
+        repo.git(&[
+            "config",
+            &format!("remote.{name}.fetch"),
+            &format!("+refs/heads/*:refs/remotes/hand{i}/*"),
+        ]);
+    }
+    let (writer, oplog) = repo.writer();
+    for name in names {
+        writer.remote_set_active(name).await.unwrap();
+        // Fetches every remote: their names are on the command lines.
+        writer
+            .fetch_all(None, ignore(), &CancelToken::new())
+            .await
+            .unwrap();
+    }
+    let shown: String = oplog
+        .list()
+        .iter()
+        .map(|e| format!("{}\n{}\n", e.command, e.output))
+        .collect();
+    assert!(shown.contains("git remote"), "{shown}");
+    for name in names {
+        assert!(!shown.contains(name), "{name:?} in {shown}");
+    }
+    assert!(!shown.contains("s3cret"), "{shown}");
+    assert!(!shown.contains('\u{202E}'), "{shown}");
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn an_add_that_keeps_a_hand_configured_active_remote_logs_the_key_only() {
     let repo = with_remotes(&[]);
