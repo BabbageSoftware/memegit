@@ -76,6 +76,45 @@ test("ref names render as text", async () => {
   expect(container.querySelector("img")).toBeNull();
 });
 
+test("names from Git reach the lines, their tips and their spoken names only as one visible line", async () => {
+  const rlo = String.fromCodePoint(0x202e);
+  commands.refsList.mockResolvedValue({
+    ...refs,
+    head: { Branch: "main" },
+    locals: [
+      { name: `a${rlo}b`, oid: oid("d"), upstream: `origin/u${rlo}p`, upstream_configured: true, upstream_remote: "origin", upstream_branch: `u${rlo}p`, ahead: 1, behind: 0, is_head: false, worktree: null },
+      refs.locals[1],
+    ],
+    remotes: [{ name: `gone/s${rlo}t`, oid: oid("a") }],
+    tags: [{ name: `t${rlo}1`, oid: oid("f") }],
+    stashes: [{ index: 0, message: `WIP${rlo}\nsecond`, oid: oid("c") }],
+  });
+  render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} onMenu={() => {}} />);
+  const local = await screen.findByRole("group", { name: /Local/ });
+  const line = within(local).getByRole("button", { name: /^a\[U\+202E\]b/ });
+  expect(line.textContent).not.toContain(rlo);
+  expect(line.getAttribute("title")).toBe("origin/u[U+202E]p");
+  expect(within(line).getByText("↑1").getAttribute("title")).toBe("1 ahead of and 0 behind origin/u[U+202E]p");
+  expect(screen.getByRole("button", { name: "Actions for a[U+202E]b" })).toBeTruthy();
+  const tags = screen.getByRole("group", { name: /Tags/ });
+  expect(within(tags).getByText("t[U+202E]1")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Actions for t[U+202E]1" })).toBeTruthy();
+  const remote = screen.getByRole("group", { name: /Remote/ });
+  expect(within(remote).getByText("gone/s[U+202E]t")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Actions for gone/s[U+202E]t" })).toBeTruthy();
+  const stashes = screen.getByRole("group", { name: /Stashes/ });
+  const message = within(stashes).getByText("WIP[U+202E][U+000A]second");
+  expect(message.closest("[title]")?.getAttribute("title")).toBe("WIP[U+202E][U+000A]second");
+});
+
+test("an unborn branch's name is one visible line", async () => {
+  const rlo = String.fromCodePoint(0x202e);
+  commands.refsList.mockResolvedValue({ ...refs, head: { Unborn: `n${rlo}w` }, locals: [] });
+  render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);
+  const local = await screen.findByRole("group", { name: /Local/ });
+  expect(within(local).getByText("n[U+202E]w")).toBeTruthy();
+});
+
 test("choosing a branch jumps to its commit", async () => {
   const onJump = vi.fn();
   render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={onJump} />);
