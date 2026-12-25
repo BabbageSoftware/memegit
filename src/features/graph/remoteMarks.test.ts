@@ -108,7 +108,7 @@ describe("which pills carry a server's icon and which remote labels fold", () =>
       upstream,
       upstream_configured: upstream !== null,
       upstream_remote: upstream === null ? null : upstream.split("/")[0],
-      upstream_branch: null,
+      upstream_branch: upstream === null ? null : upstream.slice(upstream.indexOf("/") + 1),
       ahead: 0,
       behind: 0,
       is_head: false,

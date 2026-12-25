@@ -27,6 +27,8 @@ type NameDialogProps = {
   optional?: boolean;
   /** A checkbox under the field, and its starting state. */
   option?: { label: string; checked: boolean };
+  /** A line under the field that describes the dialog. */
+  note?: string;
   /** Disables submitting, with this reason. */
   busy: string | null;
   /** Called with the trimmed value; resolves true to close the dialog. */
@@ -34,13 +36,14 @@ type NameDialogProps = {
   onClose: () => void;
 };
 
-export function NameDialog({ title, label, initial = "", action, optional, option, busy, onSubmit, onClose }: NameDialogProps) {
+export function NameDialog({ title, label, initial = "", action, optional, option, note, busy, onSubmit, onClose }: NameDialogProps) {
   const [value, setValue] = useState(initial);
   const [checked, setChecked] = useState(option?.checked ?? false);
   const [sending, setSending] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const alive = useRef(true);
   const titleId = useId();
+  const noteId = useId();
 
   useEffect(() => {
     alive.current = true;
@@ -71,6 +74,7 @@ export function NameDialog({ title, label, initial = "", action, optional, optio
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        aria-describedby={note ? noteId : undefined}
         onSubmit={submit}
         className="flex max-h-full w-full overflow-y-auto max-w-md flex-col gap-3 rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
       >
@@ -89,6 +93,7 @@ export function NameDialog({ title, label, initial = "", action, optional, optio
             className="rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent"
           />
         </label>
+        {note && <p id={noteId} className="text-xs text-fg-muted">{note}</p>}
         {option && (
           <label className="flex items-center gap-1.5 text-xs text-fg-muted">
             <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} className="accent-accent" />

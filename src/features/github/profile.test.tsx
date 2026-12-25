@@ -200,3 +200,12 @@ test("an answer saying no account is signed in takes the login off the button, w
   expect(openSettings).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+test("with no app around it, a press asks no section of the next Settings opened (B167)", async () => {
+  tellAccount(status({ connected: true, login: "octocat" }));
+  render(<ProfileButton />);
+  fireEvent.click(profile());
+  await settle();
+  expect(openSettings).not.toHaveBeenCalled();
+  expect(settingsSectionAsked()).toBeNull();
+});

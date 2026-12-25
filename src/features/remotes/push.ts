@@ -12,23 +12,34 @@ import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { confirm } from "../confirm/confirm";
 import { hasNoticeWith, notifyError, withdrawNotice, type NoticeAction } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
+import { addNotification, notifications } from "../notify/store";
 import { headName, headOid, short, type Workbench } from "../refs/actions";
 import { pushRepo } from "./ops";
-import { tracked } from "./upstream";
+import { homeRemote, tracked } from "./upstream";
+
+/** Said when a force offer no longer holds: the push would now go elsewhere, or what it replaces moved. */
+export const REMOTE_MOVED = "The remote branch moved. Push again to see what a forced push does now.";
+
+/** Says `REMOTE_MOVED`, under repository `repoId`. */
+function movedNotice(repoId: RepoId): void {
+  addNotification({ kind: "info", message: REMOTE_MOVED, detail: null, repoId });
+}
+
+/** Why a watch of the references ended: they no longer satisfy what it watched. */
+const MOVED = "moved";
 
 /**
- * What the core decides where a push of `branch` (null: the head branch) goes from, as a
- * references read carries it: HEAD (for the head branch) or the branch's name, the active
- * remote (a push with no upstream is asked where, the active remote chosen), and the
- * branch's configured upstream remote and branch. While it is the same, so
- * is the push's destination; nothing here decides that destination.
+ * What the core decides where a push of `branch` (null: the head branch) to `to` (null: its
+ * upstream) goes from, as a references read carries it: HEAD (for the head branch) or the
+ * branch's name, the branch's upstream as push follows it (`tracked`), and, only for a push
+ * to no named place by a branch with no upstream on a remote, the active remote
+ * (`homeRemote`). While it is the same, so is the push's destination; nothing here decides
+ * that destination.
  */
-function destinationInputs(refs: Refs_Serialize | null | undefined, branch: string | null = null): string | null {
+function destinationInputs(refs: Refs_Serialize | null | undefined, branch: string | null, to: PushTo | null): string | null {
   if (!refs) return null;
-  const head = refs.head;
-  const name = branch ?? ("Branch" in head && head.Branch !== undefined ? head.Branch : null);
-  const info = name !== null ? refs.locals.find((b) => b.name === name) : undefined;
-  return JSON.stringify([branch ?? head, refs.active_remote, info?.upstream_remote ?? null, info?.upstream_branch ?? null]);
+  const up = tracked(refs, branch)?.upstream ?? null;
+  return JSON.stringify([branch ?? refs.head, up, to === null ? homeRemote(refs, up) : null]);
 }
 
 /**
@@ -47,12 +58,22 @@ export function pushPlan(refs: Refs_Serialize | null | undefined, branch: string
 }
 
 /**
+ * Whether Push of `branch` (null: the current branch) opens the `Push NAME` dialog: it asks
+ * where (`Ask`) and the branch has commits (one with none is refused by the core at once).
+ */
+export function asksWhere(refs: Refs_Serialize | null | undefined, branch: string | null = null): boolean {
+  return pushPlan(refs, branch).kind === "Ask" && tracked(refs, branch)?.info != null;
+}
+
+/**
  * Push of `branch` (null: the current branch), run under `name`: at once to its upstream on
- * a remote, else through the `Push NAME` dialog, which asks where.
+ * a remote, else through the `Push NAME` dialog, which asks where. A branch with no commits
+ * yet has nothing to push: no dialog is asked first, the core refuses at once in its words.
  */
 export function pushOrAsk(bench: Workbench, name: string, branch: string | null = null): Promise<void> {
-  const plan = pushPlan(bench.refs(), branch);
-  if (plan.kind === "Ask") {
+  const refs = bench.refs();
+  const plan = pushPlan(refs, branch);
+  if (plan.kind === "Ask" && asksWhere(refs, branch)) {
     bench.openDialog({ kind: "Push", branch, local: plan.local, label: name });
     return Promise.resolve();
   }
@@ -70,14 +91,17 @@ export function pushWithForceOffer(bench: Workbench, name: string, branch: strin
   const repoId = bench.repoId;
   // Named now: the workspace may be gone by the time the remote answers.
   const pushed = branch ?? headName(bench.refs()?.head);
-  const refused = destinationInputs(bench.refs(), branch);
+  const refused = destinationInputs(bench.refs(), branch, to);
   return pushRepo(repoId, name, branch, to, null, (e) => {
     if (e.kind !== "PushRejected") return false;
     const offer: NoticeAction = { label: "Force push…", repoId, run: (dismiss) => offerForce(repoId, name, branch, to, e, refused, dismiss) };
     const what = branch === null ? `Pushing ${pushed} in ${name}` : `Pushing ${pushed}`;
     notifyError({ ...e, message: `${what} was refused. ${e.message}` }, offer);
     if (refused !== null) {
-      const watch = watchRefs(repoId, (now) => hasNoticeWith(offer) && destinationInputs(now, branch) === refused);
+      // Watched while its card shows: once dismissed (kept in the inbox), no references read
+      // is made for it; a press from the inbox checks where the push would go then.
+      const shows = () => notifications().some((n) => n.action === offer && n.card);
+      const watch = watchRefs(repoId, (now) => hasNoticeWith(offer) && destinationInputs(now, branch, to) === refused, shows);
       watch.signal.addEventListener("abort", () => {
         watch.stop();
         withdrawNotice(offer);
@@ -87,16 +111,27 @@ export function pushWithForceOffer(bench: Workbench, name: string, branch: strin
   }).then(() => undefined);
 }
 
-/** Aborted when a references read of `repoId` no longer satisfies `still`, or it goes. */
-function watchRefs(repoId: RepoId, still: (r: Refs_Serialize) => boolean): { signal: AbortSignal; stop: () => void } {
+/**
+ * Aborted when a references read of `repoId` no longer satisfies `still`, or it goes. With
+ * `wanted`, asked at each references change before any read: once false, the watch stops
+ * without aborting.
+ */
+function watchRefs(repoId: RepoId, still: (r: Refs_Serialize) => boolean, wanted?: () => boolean): { signal: AbortSignal; stop: () => void } {
   const ctrl = new AbortController();
   let asked = 0;
+  const stop = () => stops.forEach((s) => s());
   const stops = [
     onRepoChanged(repoId, (scopes) => {
       if (!scopes.includes("Refs")) return;
+      if (wanted && !wanted()) {
+        // A read on its way is not taken either.
+        asked++;
+        stop();
+        return;
+      }
       const n = ++asked;
       commands.refsList(repoId).then(
-        (now) => n === asked && !still(now) && ctrl.abort(),
+        (now) => n === asked && !still(now) && ctrl.abort(MOVED),
         (e) => {
           ctrl.abort();
           notifyError(toCoreError(e));
@@ -105,7 +140,7 @@ function watchRefs(repoId: RepoId, still: (r: Refs_Serialize) => boolean): { sig
     }),
     onRepoGone(repoId, () => ctrl.abort()),
   ];
-  return { signal: ctrl.signal, stop: () => stops.forEach((s) => s()) };
+  return { signal: ctrl.signal, stop };
 }
 
 function offerForce(
@@ -131,9 +166,10 @@ function offerForce(
         return;
       }
       // The push would go elsewhere than where it was refused: the offer no longer holds.
-      const inputs = destinationInputs(refs, pushed);
+      const inputs = destinationInputs(refs, pushed, to);
       if (refusedAt !== null && inputs !== refusedAt) {
         dismiss();
+        movedNotice(repoId);
         return;
       }
       const lease = target.tracking_oid ?? null;
@@ -157,16 +193,19 @@ function offerForce(
             : null;
       // Withdrawn when the subject moves: HEAD is no longer on the source (for the current
       // branch), the source moved, or the remote-tracking branch moved; and when where the
-      // push goes may have changed: the branch's configured upstream (remote or branch). The
-      // inputs still hold the active remote too, so a change of it also withdraws the offer,
-      // though it no longer decides where a push with an upstream goes.
+      // push goes may have changed: the branch's upstream (remote or branch), and the active
+      // remote only where it decides (no upstream on a remote, no place named).
       const still = (now: Refs_Serialize) =>
         tip(now) === local &&
         (now.remotes.find((r) => r.name === target.tracking)?.oid ?? null) === lease &&
-        destinationInputs(now, pushed) === inputs;
-      // The two reads disagree (HEAD or the branch moved between them): nothing is asked;
-      // the notice stays until a read shows where the push would go now.
-      if (!still(refs)) return;
+        destinationInputs(now, pushed, to) === inputs;
+      // The two reads disagree (HEAD or the branch moved between them): nothing is asked,
+      // and the offer, which no longer holds, goes with words.
+      if (!still(refs)) {
+        dismiss();
+        movedNotice(repoId);
+        return;
+      }
       const watch = watchRefs(repoId, still);
       return confirm({
         title: `Force push ${branch} to ${remoteBranch}?`,
@@ -187,6 +226,13 @@ function offerForce(
         signal: watch.signal,
       }).then((yes) => {
         watch.stop();
+        // Withdrawn because what it named moved: the offer goes with words. Withdrawn because
+        // the repository went, or a read failed (told already): nothing more.
+        if (watch.signal.aborted && watch.signal.reason === MOVED) {
+          dismiss();
+          movedNotice(repoId);
+          return;
+        }
         if (!yes || watch.signal.aborted) return;
         dismiss();
         return pushRepo(repoId, name, pushed, to, { lease, remote: target.remote, branch: target.branch, source: target.source, source_oid: target.source_oid }).then(

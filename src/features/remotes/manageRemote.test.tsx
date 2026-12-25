@@ -7,6 +7,7 @@ const notices = vi.hoisted(() => ({ notifyError: vi.fn() }));
 vi.mock("../oplog/Notice", async (actual) => ({ ...(await actual<typeof import("../oplog/Notice")>()), notifyError: notices.notifyError }));
 
 import { commands, resetBindings } from "../../test/bindings";
+import { resetAccountForTests, tellAccount } from "../github/account";
 import { runWrite, writeInFlight } from "../layout/writeGate";
 import type { Workbench } from "../refs/actions";
 import { RemoteFieldDialog } from "./RemoteFieldDialog";
@@ -48,6 +49,7 @@ const button = (name: string) => screen.getByRole("button", { name }) as HTMLBut
 
 beforeEach(() => {
   resetBindings();
+  resetAccountForTests();
   notices.notifyError.mockReset();
 });
 afterEach(async () => {
@@ -162,6 +164,36 @@ describe("Change address", () => {
     expect(screen.queryByText(SAID)).toBeNull();
   });
 
+  test("the password warning follows the stored address as each references read gives it, not only as it was at open (B179)", async () => {
+    const SAID = "The stored address holds a password. Saving removes it, and this cannot be undone.";
+    const watchers: ((r: Refs_Serialize) => boolean)[] = [];
+    const live: Workbench = {
+      ...bench,
+      watch: (still) => {
+        watchers.push(still);
+        return { signal: new AbortController().signal, stop: () => watchers.splice(watchers.indexOf(still), 1) };
+      },
+    };
+    const read = (holds: boolean) =>
+      act(() => {
+        const now = { ...refs, remote_addresses: refs.remote_addresses!.map((a) => (a.name === "origin" ? { ...a, holds_secret: holds } : a)) };
+        for (const w of [...watchers]) w(now);
+      });
+    const { unmount } = render(<RemoteFieldDialog bench={live} name="origin" what="Address" onClose={() => {}} />);
+    expect(screen.queryByText(SAID)).toBeNull();
+    // A token written into the stored address from a terminal while the dialog is open.
+    read(true);
+    expect(screen.getByText(SAID)).toBeTruthy();
+    // Taken out again: the warning goes; the field the person may have typed in is kept.
+    fireEvent.change(field("GitHub address"), { target: { value: "git@github.com:o/typed.git" } });
+    read(false);
+    expect(screen.queryByText(SAID)).toBeNull();
+    expect(field("GitHub address").value).toBe("git@github.com:o/typed.git");
+    unmount();
+    // Nothing is left listening once the dialog closes.
+    expect(watchers).toEqual([]);
+  });
+
   test("a separate push address is said in one line", () => {
     render(<RemoteFieldDialog bench={bench} name="upstream" what="Address" onClose={() => {}} />);
     expect(screen.getByText("upstream pushes to a different address. It is not changed.")).toBeTruthy();
@@ -232,6 +264,7 @@ describe("Remove", () => {
     expect([...dialog.querySelectorAll(`#${CSS.escape(dialog.getAttribute("aria-describedby")!)} p`)].map((p) => p.textContent)).toEqual([
       "Its 4 branches leave the list. Nothing on the server is touched.",
       "2 local branches lose their upstream: main, feature/login.",
+      "An undo puts its branches back, but not their reflogs.",
     ]);
     expect(document.getElementById(dialog.getAttribute("aria-describedby")!)!.classList).toContain("select-text");
     expect(document.activeElement).toBe(button("Cancel"));
@@ -252,6 +285,21 @@ describe("Remove", () => {
     render(<RemoveRemoteDialog bench={bench} name="upstream" onClose={() => {}} />);
     await flush();
     expect(screen.queryByText("This cannot be undone.")).toBeNull();
+  });
+
+  test("the reflogs line: only with branches and when it can be undone (B178)", async () => {
+    const REFLOGS = "An undo puts its branches back, but not their reflogs.";
+    for (const [over, shown] of [
+      [{}, true],
+      [{ branches: 0 }, false],
+      [{ undoable: false }, false],
+    ] as const) {
+      commands.remoteLook.mockResolvedValue(look(over));
+      render(<RemoveRemoteDialog bench={bench} name="upstream" onClose={() => {}} />);
+      await flush();
+      expect(screen.queryByText(REFLOGS) !== null).toBe(shown);
+      cleanup();
+    }
   });
 
   test("the active remote's removal names the next one, or says none is left", async () => {
@@ -315,6 +363,8 @@ describe("Choose from GitHub… in Change address", () => {
   const CONNECTED = { set_up: true, connected: true, login: "octocat", key_fingerprint: null, notice: null, can_list: true };
   beforeEach(() => {
     commands.githubStatus.mockResolvedValue(CONNECTED);
+    // The button follows the account already known: the dialog reads nothing when it opens.
+    tellAccount(CONNECTED);
     commands.githubReposStart.mockResolvedValue(1);
     commands.githubReposRead.mockResolvedValue({
       listing: 1,

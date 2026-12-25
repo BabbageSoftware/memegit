@@ -66,10 +66,13 @@ export function GithubSection({ top }: { top: boolean }) {
   const [removed, setRemoved] = useState(false);
   const wasConnected = useRef(false);
 
-  /** Shows `s`; a sign-in gone since the last status shown clears the chips. */
+  /**
+   * Shows `s`; a sign-in gone since the last status shown clears the chips, and the account
+   * is known to have none (the create entry says so at once, with no repository asked).
+   */
   const take = (s: GithubStatus) => {
     const now = pick(s);
-    if (wasConnected.current && !now.connected) refreshAllPulls();
+    if (wasConnected.current && !now.connected) refreshAllPulls("SignIn");
     wasConnected.current = now.connected;
     tellAccount(s);
     setStatus(now);
