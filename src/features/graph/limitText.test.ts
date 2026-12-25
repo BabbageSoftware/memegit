@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { endLine, NO_EMAIL, noneMine, olderThanLoaded, SCOPES, searchWhere, SHOWING_ALL } from "./limitText";
+import { commitsHeading, endLine, NO_EMAIL, noneMine, olderThanLoaded, SCOPES, searchWhere, SHOWING_ALL } from "./limitText";
 
 test("the end line names the scope and the commit limit", () => {
   expect(endLine("All", 1000)).toBe("Showing the newest 1,000 commits. Change the limit in Settings.");
@@ -30,4 +30,15 @@ test("the fixed sentences and the chips", () => {
     { scope: "CurrentBranch", label: "Current branch" },
     { scope: "Mine", label: "Mine" },
   ]);
+});
+
+test("the palette's Commits heading in each scope, cut or not", () => {
+  const m = { truncated: false, capped: false, limit: 1000, searched: 400 };
+  expect(commitsHeading({ ...m, scope: "All" })).toBe("Commits");
+  expect(commitsHeading({ ...m, scope: "All", truncated: true })).toBe("Commits in the newest 400 commits");
+  expect(commitsHeading({ ...m, scope: "All", truncated: true, capped: true })).toBe("Commits");
+  expect(commitsHeading({ ...m, scope: "CurrentBranch" })).toBe("Commits in this branch");
+  expect(commitsHeading({ ...m, scope: "CurrentBranch", truncated: true })).toBe("Commits in the newest 1,000 commits of this branch");
+  expect(commitsHeading({ ...m, scope: "Mine" })).toBe("Your commits");
+  expect(commitsHeading({ ...m, scope: "Mine", truncated: true })).toBe("Your commits among the newest 1,000");
 });

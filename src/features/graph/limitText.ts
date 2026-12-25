@@ -5,7 +5,7 @@
  * person's own (`GraphScope`). N is always the limit the graph was built with, never its
  * number of rows: in Mine the two differ.
  */
-import type { GraphScope } from "../../ipc/bindings";
+import type { GraphMatches, GraphScope } from "../../ipc/bindings";
 import { oneLine } from "../oplog/text";
 
 /** The chips above the graph, in their order, each with its palette action's id and label. */
@@ -66,5 +66,22 @@ export function searchWhere(scope: GraphScope, truncated: boolean, limit: number
       return truncated ? ` in your commits among the newest ${commitCount(limit)}` : " in your commits";
     default:
       return "";
+  }
+}
+
+/**
+ * The palette's Commits heading: the scope searched when it is not All, as the search count
+ * (`searchWhere`) names it, and the newest commits searched when the history was cut, in every
+ * scope (in a narrow scope N is the limit the graph was built with).
+ */
+export function commitsHeading(m: Pick<GraphMatches, "scope" | "truncated" | "capped" | "limit" | "searched">): string {
+  switch (m.scope) {
+    case "CurrentBranch":
+      return m.truncated ? `Commits in the newest ${commitCount(m.limit)} commits of this branch` : "Commits in this branch";
+    case "Mine":
+      return m.truncated ? `Your commits among the newest ${commitCount(m.limit)}` : "Your commits";
+    default:
+      // Capped, `searched` is where the search stopped, not the commits the graph holds.
+      return m.truncated && !m.capped ? `Commits in the newest ${commitCount(m.searched)} commits` : "Commits";
   }
 }

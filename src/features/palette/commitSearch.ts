@@ -8,11 +8,11 @@
  * completes after an answer given while it was still running.
  */
 import { useEffect, useRef, useState } from "react";
-import { commands, type GraphMatches, type RepoId } from "../../ipc/bindings";
+import { commands, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onGraphProgress } from "../../ipc/events";
 import type { WorkspaceContext } from "../actions/context";
-import { commitCount } from "../graph/limitText";
+import { commitsHeading } from "../graph/limitText";
 import { SEARCH_PAUSE_MS } from "../graph/SearchBox";
 import { notifyError } from "../oplog/Notice";
 
@@ -37,19 +37,6 @@ function rangesOf(rows: readonly number[]): [number, number][] {
     else out.push([i, i + 1]);
   }
   return out;
-}
-
-/**
- * The section's heading: the scope searched when it is not All, as the search count names
- * it, and the newest commits searched when the history was cut, in every scope (in a
- * narrow scope N is the limit the graph was built with).
- */
-function commitsHeading(m: GraphMatches): string {
-  const n = () => commitCount(m.limit);
-  if (m.scope === "CurrentBranch") return m.truncated ? `Commits in the newest ${n()} commits of this branch` : "Commits in this branch";
-  if (m.scope === "Mine") return m.truncated ? `Your commits among the newest ${n()}` : "Your commits";
-  // Capped, `searched` is where the search stopped, not the commits the graph holds.
-  return m.truncated && !m.capped ? `Commits in the newest ${commitCount(m.searched)} commits` : "Commits";
 }
 
 type Found = { repoId: RepoId; query: string; generation: number; complete: boolean; result: CommitSearch };
