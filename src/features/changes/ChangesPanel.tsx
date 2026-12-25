@@ -114,6 +114,10 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
   const chosen = useRef<Chosen | null>(null);
   // Increases with every diff request and every change of choice.
   const diffRequest = useRef(0);
+  // The choice of file, counted: changed by every show and close; a diff read belongs to one.
+  const choice = useRef(0);
+  // The diff read that is out, for which choice, and whether it is asked for again.
+  const diffRead = useRef<{ choice: number; again: boolean } | null>(null);
   // While a line operation runs: Infinity. After it returns: the diff request whose
   // answer allows the next one. Null when none is waiting.
   const lineGate = useRef<number | null>(null);
@@ -154,9 +158,31 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
   }
 
   /** Reads `c`'s diff; returns the request's number. */
+  /**
+   * Asks for `c`'s diff; returns the number of this ask. One read of the chosen file at a
+   * time: an ask while it is out is answered by one more read once it ends, however many
+   * changes came meanwhile. Another choice is read at once, and an answer for an earlier
+   * choice is not shown.
+   */
   function readDiff(c: Chosen): number {
     const request = ++diffRequest.current;
-    const current = () => alive.current && request === diffRequest.current;
+    const out = diffRead.current;
+    if (out !== null && out.choice === choice.current) out.again = true;
+    else startDiff(c);
+    return request;
+  }
+
+  /** Reads `c`'s diff now, as ask `diffRequest` (and every one before it). */
+  function startDiff(c: Chosen) {
+    const request = diffRequest.current;
+    const read = { choice: choice.current, again: false };
+    diffRead.current = read;
+    const current = () => alive.current && read.choice === choice.current;
+    const ended = () => {
+      if (diffRead.current !== read) return;
+      diffRead.current = null;
+      if (read.again && current()) startDiff(c);
+    };
     const answered = () => {
       if (lineGate.current !== null && request >= lineGate.current) {
         lineGate.current = null;
@@ -178,14 +204,14 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
         answered();
         notifyError(toCoreError(e));
       },
-    );
-    return request;
+    ).finally(ended);
   }
 
   /** Reads and shows `c`'s diff. */
   function show(c: Chosen) {
     setConflict(null);
     chosen.current = c;
+    choice.current++;
     saveView(repoId, { changesFile: c });
     lineGate.current = null;
     setLineBusy(false);
@@ -196,6 +222,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
 
   function close() {
     chosen.current = null;
+    choice.current++;
     if (alive.current) saveView(repoId, { changesFile: null });
     diffRequest.current++;
     lineGate.current = null;
