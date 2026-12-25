@@ -25,11 +25,11 @@ Four sources are untrusted, and each is handled the same way wherever it enters.
   rules below name the places that keep it.
 - **Values from Git's configuration.** Addresses, upstream settings, remote names and tool names
   can be written by hand or by another program. They are read in-process and checked. A name
-  reaches Git after `--` or `--end-of-options`, or as a value an undo writes back after `--`. There
-  are two exceptions. The merge tool's name goes as `--tool=NAME` once it passed its strict shape
-  check (`merge_tool_ops.rs` module comment). The settings of a deleted branch are written back by
-  an undo as `git config --add KEY VALUE`, without `--` (see
-  [Stored setting values an undo puts back](#stored-setting-values-an-undo-puts-back)).
+  reaches Git after `--` or `--end-of-options`, or as a value an undo writes back after `--` (the
+  settings of a deleted branch included: see
+  [Stored setting values an undo puts back](#stored-setting-values-an-undo-puts-back)). There is
+  one exception: the merge tool's name goes as `--tool=NAME` once it passed its strict shape check
+  (`merge_tool_ops.rs` module comment).
 - **What GitHub answers.** Names are validated, only listed fields are kept, addresses are built
   by the app, and no redirect is followed. See [github.md](github.md#how-answers-are-treated).
 - **Names and paths from a repository.** Branch names, paths, commit messages and Git's own output
@@ -310,36 +310,55 @@ must pass it.
 
 ### Stored setting values an undo puts back
 
-- **Rule:** an undo that puts a remote's stored setting back logs, shows and reports the command
-  with the value as `<value>`, the key only; a remote's settings are not kept at all when any may
-  hold a secret; an upstream setting is kept only when it passes the same question and the shape
-  rule.
-- **Where it does not hold:** the settings of a branch that a branch delete, or a worktree
-  removal that deletes its branch, removes. This is the present behaviour:
+- **Rule:** an undo that puts a stored setting back, a remote's or a deleted branch's, logs,
+  shows and reports the command with the value as `<value>`, the key only, and writes it with
+  `git config --local --add --`; a remote's settings are not kept at all when any may hold a
+  secret; an upstream setting is kept only when it passes the same question and the shape rule.
+- **A deleted branch's settings** (a branch delete, or a worktree removal that deletes its
+  branch):
   - Captured in the step's before-record from the repository's own common config file only
-    (`<common git dir>/config`, read and parsed by `refs::local_config`): every entry of every
-    `[branch "<name>"]` section, in file order. Included files, `config.worktree`, the global
-    and the system file are not read. Values are decoded lossily, so a value that is not text is
+    (`<common git dir>/config`, read and parsed by `refs::local_config`): every entry of the
+    `[branch "<name>"]` sections whose subsection is the branch's name byte for byte, in file
+    order, keyed `branch.<name>.<var>`. Included files, `config.worktree`, the global and the
+    system file are not read. Values are decoded lossily, so a value that is not text is
     written back with its invalid bytes replaced.
   - Checked by `refs::kept_branch_config`: only the vars `remote` and `merge`, by the shape rule
     (`upstream_value_passes`: `remote` is `.` or a remote name, `merge` is `refs/heads/NAME`).
     If either fails, both are left out. Every other entry (`pushRemote`, `description`, …) is
-    kept unchecked; no entry is asked `setting_holds_secret` or tested for being text.
+    kept as it is; no entry is asked `setting_holds_secret` or tested for being text, which is
+    why its value is never shown.
   - Kept in memory only, in the tab's timeline (`RefsRecord::branch_config`), and gone with the
     tab.
-  - Written back, after the branch is made again, with one `git config --add KEY VALUE` per
-    entry (a valueless entry as `true`), with neither `--local` nor `--` (`refs.rs`
-    `undo_delete`, `worktrees.rs`).
-  - Logged, planned and reported as run, through the log's redaction: a credential in the user
-    part or the query of an address holding `://` is masked; a bare token, or a password in an
-    scp-like address (no `://`), is logged and shown in full. See
-    [undo.md](undo.md#what-is-never-recorded).
+  - Written back, after the branch is made again, with one
+    `git config --local --add -- KEY VALUE` per entry in file order (a valueless entry as
+    `true`), built by `refs::branch_settings_back` through `remotes::put_back` (`refs.rs`
+    `undo_delete`, `worktrees.rs` `undo_remove`). A value that begins with `-` is a value; with
+    `GIT_CONFIG` set in Git's environment, Git refuses the write instead of writing that file.
+    An empty value and one holding a newline come back as Git stored them; repeated entries
+    come back in order.
+  - Logged, planned and reported (the half-way error and the finishing plan included) as
+    `git config --local --add -- KEY <value>`: the value itself never reaches the log, the plan,
+    the step list or an error, whatever it holds.
+  - Acted on only under a key `branch.<name>.<var>` of exactly that branch, with a variable name
+    Git reads (a letter, then letters, digits and `-`; no dot, so Git reads the subsection as the
+    name); any other key, or a name holding a newline, makes the undo not supported before
+    anything is written. Git escapes a `"` of the name in the section header. Git's own
+    `branch -D` leaves the section of a branch whose name holds a `]`, so the undo of that
+    delete refuses with the line of settings that exist again.
 - **Why:** the value is untrusted configuration and may be anything (`steps/remotes.rs`,
   `kept_settings`).
-- **Where:** `ActionRun::Git::logged_as` (`steps/engine.rs`); `remotes::kept_settings`;
-  `upstreams` (`upstream_value_passes`).
+- **Where:** `ActionRun::Git::logged_as` (`steps/engine.rs`); `remotes::put_back`,
+  `remotes::kept_settings`; `refs::branch_settings_back`; `upstreams` (`upstream_value_passes`).
 - **Test:** `a_secret_in_any_setting_of_the_remote_makes_each_step_final_and_keeps_no_value`
-  (`remote_manage.rs`).
+  (`remote_manage.rs`); `delete_undo_never_shows_a_value_it_writes_back`,
+  `delete_undo_writes_a_value_that_looks_like_an_option_back_as_a_value`,
+  `delete_undo_writes_settings_only_to_the_repositorys_own_file`,
+  `delete_undo_puts_back_repeated_empty_and_multi_line_values_as_git_stored_them`,
+  `delete_undo_of_a_branch_named_with_a_quote_and_a_dot_writes_its_own_section_only`,
+  `delete_undo_of_a_branch_named_with_a_bracket_refuses_before_writing` (`undo_refs.rs`);
+  `remove_undo_never_shows_a_value_it_writes_back`,
+  `remove_undo_writes_a_value_that_looks_like_an_option_back_as_a_value` (`worktree_ops.rs`);
+  `branch_settings_back_keeps_to_the_branchs_own_section_and_hides_values` (`steps/refs.rs`).
 
 ### Sign-in runs carry no trace
 
@@ -505,10 +524,9 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
 ### The person's Git configuration is never changed outside the repository
 
 - **Rule:** the app writes configuration to the repository's own file only: with
-  `git config --local` (upstreams, remotes, `memegit.activeRemote`, `gitflow.*`), and, in the
-  undo of a branch delete or worktree removal, with `git config --add`, whose default for a write
-  is that same file. Settings for one command go through the environment or `-c`, never into a
-  file.
+  `git config --local` (upstreams, remotes, `memegit.activeRemote`, `gitflow.*`, and a deleted
+  branch's settings in the undo of a branch delete or worktree removal). Settings for one
+  command go through the environment or `-c`, never into a file.
 - **Why:** the global and system settings are the person's; the sign-in "honours" them (`net.rs`).
   No `--global` or `--system` write exists in the core.
 - **Where:** the `git config` calls in `branch_ops`, `remote_ops`, `flow_ops` and the undo actions;

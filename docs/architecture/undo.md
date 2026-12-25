@@ -285,9 +285,12 @@ Where it is not asked:
   (`refs::kept_branch_config`). Only `remote` and `merge` are tested, by the shape rule alone; an
   upstream that fails it is left out. Every other entry (`pushRemote`, `description`, …) is kept
   as it is (a value that is not text is written back with its invalid bytes replaced), and the
-  undo writes it back with `git config --add KEY VALUE` (`refs.rs`,
-  `worktrees.rs`), with neither `--local` nor `--`, logged with its value, which the log's
-  redaction then scrubs.
+  undo writes it back with `git config --local --add -- KEY VALUE`, one per entry in file order
+  (`refs::branch_settings_back`, used by `refs.rs` `undo_delete` and `worktrees.rs`
+  `undo_remove`). Like a remote's setting, it goes through `put_back`: the log, the plan and
+  any error show the value as `<value>`, the key only. A key that is not `branch.<name>.<var>`
+  of exactly that branch, with a variable name Git reads, makes the undo not supported before
+  anything is written.
 - **An added remote's section.** For a remote add, the record keeps the new remote's section
   (`refs::section_config`), to compare with when undoing; the undo removes the remote and writes
   none of it back.
@@ -296,10 +299,10 @@ Where it is not asked:
   no secret question, but keeps a value only when it passes `is_remote_name` and names a
   configured remote; any other value is kept as absent.
 
-How a stored value is written back: a remote's setting is put back with `put_back` in
-`steps/remotes.rs`, after `--`, and the log, the plan and any error show the value as
-`<value>`, the key only (`ActionRun::Git::logged_as`). An upstream setting is written after `--`
-and logged as run.
+How a stored value is written back: a remote's setting, and a deleted branch's setting, is put
+back with `put_back` in `steps/remotes.rs`, with `--local` and after `--`, and the log, the plan
+and any error show the value as `<value>`, the key only (`ActionRun::Git::logged_as`). An
+upstream setting is written with `--local`, after `--`, and logged as run.
 
 The rule for a change: a new record field that holds text read from the configuration or from
 the interface goes through `setting_holds_secret` (or the kind's own name rule) before it is
