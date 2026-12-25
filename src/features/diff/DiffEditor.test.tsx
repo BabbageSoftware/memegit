@@ -1,3 +1,7 @@
+/**
+ * Tests of the diff and text editors (`DiffEditor.tsx`): special characters shown visibly,
+ * line endings, undo, keys, Select All, hunk headers, and the spoken kind of a changed line.
+ */
 import { act, cleanup, render } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { createRef } from "react";

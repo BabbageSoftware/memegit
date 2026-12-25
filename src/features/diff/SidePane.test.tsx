@@ -1,3 +1,7 @@
+/**
+ * Tests of the conflict editor's upper panes (`SidePane.tsx`): marked blocks with `Take`,
+ * choosing by cursor, blocks resolved or edited in the result, and mixed line endings.
+ */
 import { act, cleanup, render } from "@testing-library/react";
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";

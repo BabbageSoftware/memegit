@@ -1,3 +1,7 @@
+/**
+ * Tests of one file's diff (`DiffView.tsx`): the editor shown without a hold, the notices,
+ * renamed paths, and the hunk buttons in stage and unstage mode.
+ */
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { FileDiff_Serialize } from "../../ipc/bindings";
