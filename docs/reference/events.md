@@ -272,7 +272,10 @@ All three have the payload `{ id: Option<RepoId>, op_id: Option<String> }` and c
   - usually Git's standard error, redacted by the runner (`GitRunner::failure`);
   - for a fetch stopped at its time limit, Git's last 20 lines, redacted; for a sign-in run
     stopped there, none;
-  - when the references could not be read, the I/O error's text.
+  - when the references could not be read, the I/O error's text;
+  - when `git remote` failed while listing the remotes, its error's detail, redacted;
+  - when Git could not start or was ended by a signal, that error's detail, redacted
+    (`failed_early`).
 
 ## Pull requests
 

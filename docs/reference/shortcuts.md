@@ -203,11 +203,12 @@ While the terminal has the focus (`terminal/XtermHost.tsx`):
   the terminal, so listeners above it do not see it: ⎋ closes nothing. Listeners that hear keys
   before the terminal (capture phase: a drag, a sweep, the hover card, an open notification
   card) still do, so ⎋ still ends a drag or a sweep.
-- ⌘⎋ and ⌘K never reach the shell. Other ⌘ keys go to xterm.js 6.0.0 and reach the window
-  too, where ⌘Z does not open the undo dialog while the terminal has the focus. xterm.js
-  sends nothing for ⌘ with a letter or an arrow (⌘A selects all). It sends ⌘↩, ⌘⌫, ⌘⇥, ⌘⌦,
-  ⌘Home, ⌘End and ⌘ with a function key to the shell, encoded as it encodes those keys
-  (`@xterm/xterm`, `Keyboard.ts`). Whether macOS lets ⌘⇥ reach the window was not checked.
+- ⌘⎋ and ⌘K never reach the shell. Other ⌘ keys go to xterm.js 6.0.0. It sends ⌘↩, ⌘⌫,
+  ⌘⇥, ⌘⌦, ⌘Home, ⌘End and ⌘ with a function key to the shell, encoded as it encodes those
+  keys (`@xterm/xterm`, `Keyboard.ts`), and they stop there. It sends nothing for ⌘ with a
+  letter or an arrow (⌘A selects all); those reach the window, where ⌘Z does not open the
+  undo dialog while the terminal has the focus. Whether macOS lets ⌘⇥ reach the terminal was
+  not checked.
 
 | Keys | What it does |
 | --- | --- |
