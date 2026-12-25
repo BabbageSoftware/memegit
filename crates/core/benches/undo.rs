@@ -13,6 +13,15 @@
 //! - `undo of that folder discard (core)`: `undo_run` of that step, which writes the 2,000
 //!   files back, gate `FOLDER_UNDO_GATE`.
 //!
+//! Two report-only lines follow, with no gate of their own:
+//!
+//! - `stage lines`: `stage_lines` end to end (the diff read, the patch, `git apply` and
+//!   the step's records) of every changed line of one modified file;
+//! - `commit step record`: `last_record_cost` after a commit of one staged file.
+//!
+//! Git runs with no configuration but the copy's own (`GIT_CONFIG_GLOBAL=/dev/null`,
+//! `GIT_CONFIG_NOSYSTEM=1`), a `HOME` inside the copy's folder and a fixed identity.
+//!
 //! With `--gate` it exits 1 unless every median is under its gate.
 //!
 //! `cargo bench -p memegit-core --bench undo -- --gate`
@@ -25,7 +34,9 @@ use std::time::{Duration, Instant};
 use memegit_core::Repo;
 use memegit_core::oplog::OpLog;
 use memegit_core::platform::locate_git;
+use memegit_core::read::diff::{self, DiffBody, LineKind, WorktreeSide};
 use memegit_core::steps::UndoTarget;
+use memegit_core::write::patch::LineSelection;
 use memegit_core::write::{EnvSource, GitRunner, RepoWriter};
 
 const STAGE_RECORD_GATE: Duration = Duration::from_millis(10);
@@ -58,11 +69,14 @@ fn main() {
         "no target/fixtures/tree (run `npm run fixtures`)"
     );
     let copy = Copy(target.join(format!("bench-undo-{}", std::process::id())));
-    copy_fixture(&fixture, &copy.0);
+    let home = Copy(target.join(format!("bench-undo-home-{}", std::process::id())));
+    std::fs::create_dir_all(&home.0).expect("make the bench HOME");
+    let isolation = isolation(&home.0);
+    copy_fixture(&fixture, &copy.0, &isolation);
 
     let git = locate_git().expect("git");
     let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-    env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+    env.extend(isolation.iter().cloned());
     let oplog = Arc::new(OpLog::new(|_| {}));
     let runner = GitRunner::new(git, EnvSource::fixed(env), oplog, None, None);
     let repo = Repo::open(&copy.0).expect("open the copy");
@@ -72,7 +86,7 @@ fn main() {
         .build()
         .expect("runtime");
 
-    let file = first_tracked_file(&copy.0);
+    let file = first_tracked_file(&copy.0, &isolation);
     let original = std::fs::read(copy.0.join(&file)).expect("read the file");
     let paths = vec![file.clone()];
     let mut n = 0u32;
@@ -129,6 +143,29 @@ fn main() {
         },
     );
 
+    let stage_lines = measure("stage lines", || {
+        change();
+        let d = diff::worktree_file(writer.repo(), &file, WorktreeSide::Unstaged)
+            .expect("read the unstaged diff");
+        let selection = every_changed_line(&d.body);
+        let start = Instant::now();
+        rt.block_on(writer.stage_lines(&file, &d.stamp, &selection))
+            .expect("stage lines");
+        start.elapsed()
+    });
+    let mut commits = 0u32;
+    let commit_record = measure("commit step record", || {
+        change();
+        rt.block_on(writer.stage(&paths)).expect("stage");
+        commits += 1;
+        rt.block_on(writer.commit(&format!("bench commit {commits}"), false))
+            .expect("commit");
+        writer.last_record_cost().expect("a record cost")
+    });
+    println!(
+        "report only, no gate: stage lines {stage_lines:?}, commit step record {commit_record:?}"
+    );
+
     let gates = [
         ("stage step record", stage, STAGE_RECORD_GATE),
         (
@@ -159,6 +196,7 @@ fn main() {
     }
     drop(writer);
     drop(copy);
+    drop(home);
     if gate && !passed {
         std::process::exit(1);
     }
@@ -166,7 +204,7 @@ fn main() {
 
 /// Copies `fixture` to `to` as `scripts/measure-stage.sh` does, then refreshes the copy's
 /// index so the first command does not re-read every file.
-fn copy_fixture(fixture: &Path, to: &Path) {
+fn copy_fixture(fixture: &Path, to: &Path, isolation: &[(String, String)]) {
     let cloned = Command::new("cp")
         .arg("-cR")
         .arg(fixture)
@@ -184,14 +222,16 @@ fn copy_fixture(fixture: &Path, to: &Path) {
         assert!(copied, "copy {} to {}", fixture.display(), to.display());
     }
     let _ = Command::new("git")
+        .envs(isolation.iter().cloned())
         .args(["update-index", "-q", "--refresh"])
         .current_dir(to)
         .output();
 }
 
 /// The first file `git ls-files` lists in the copy.
-fn first_tracked_file(dir: &Path) -> String {
+fn first_tracked_file(dir: &Path, isolation: &[(String, String)]) -> String {
     let out = Command::new("git")
+        .envs(isolation.iter().cloned())
         .args(["ls-files", "-z"])
         .current_dir(dir)
         .output()
@@ -202,6 +242,46 @@ fn first_tracked_file(dir: &Path) -> String {
         .next()
         .expect("a tracked file");
     String::from_utf8(first.to_vec()).expect("a UTF-8 path")
+}
+
+/// The variables every Git of the bench runs with: no global or system configuration, its
+/// own `HOME`, and a fixed identity for the commits.
+fn isolation(home: &Path) -> Vec<(String, String)> {
+    let pairs = [
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_AUTHOR_NAME", "Bench"),
+        ("GIT_AUTHOR_EMAIL", "bench@example.invalid"),
+        ("GIT_COMMITTER_NAME", "Bench"),
+        ("GIT_COMMITTER_EMAIL", "bench@example.invalid"),
+    ];
+    let mut vars: Vec<(String, String)> = pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
+    vars.push(("HOME".into(), home.display().to_string()));
+    vars
+}
+
+/// Every added and removed line of every hunk of `body`, chosen.
+fn every_changed_line(body: &DiffBody) -> Vec<LineSelection> {
+    let DiffBody::Text(hunks) = body else {
+        panic!("expected a text diff, got {body:?}");
+    };
+    hunks
+        .iter()
+        .enumerate()
+        .map(|(h, hunk)| LineSelection {
+            hunk: h as u32,
+            lines: hunk
+                .lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.kind != LineKind::Context)
+                .map(|(i, _)| i as u32)
+                .collect(),
+        })
+        .collect()
 }
 
 /// Writes `FOLDER_FILES` new files of `FILE_BYTES` under `folder`, in 100 subfolders, each
