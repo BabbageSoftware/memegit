@@ -27,7 +27,8 @@ in `src/ipc/bindings.ts`, and its signatures there say which take a path:
 
 - a file in the open repository's working tree: `diff_commit_file`, `diff_worktree_file`, `stage`,
   `unstage`, `stage_lines`, `unstage_lines`, `discard`, `file_read`, `file_write`,
-  `conflict_sides`, `conflict_take`, `conflict_mark_resolved` and `conflict_merge_tool`;
+  `conflict_sides`, `conflict_take`, `conflict_mark_resolved`, `conflict_merge_tool`, and
+  `undo_cover` for a `Discard` request;
 - a folder to open or make a repository in: `clone`'s `dest`, `worktree_add`'s `folder`,
   `worktree_open`'s `path` and `github_create`'s `NewRepo.folder`;
 - another worktree of the open repository: `worktree_look`'s and `worktree_remove`'s `path`.
