@@ -1510,3 +1510,22 @@ async fn commit_undo_refuses_when_a_skewed_commit_on_the_upstream_holds_it() {
     repo.git(&["reset", "-q", "--keep", &made]);
     assert_refused(&repo, &writer, "This is already on origin/main.").await;
 }
+
+/// B199: an upstream whose remote is outside the name rule (Git accepts `we@ird`) is not
+/// looked up: the already-published check is skipped and quotes nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn an_upstream_outside_the_rule_is_neither_checked_nor_quoted() {
+    let repo = based();
+    repo.write("b.txt", b"b\n");
+    repo.git(&["add", "b.txt"]);
+    let (writer, _) = repo.writer();
+    writer.commit("b", false).await.unwrap();
+    let made = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["config", "branch.main.remote", "we@ird"]);
+    repo.git(&["config", "branch.main.merge", "refs/heads/main"]);
+    repo.git(&["update-ref", "refs/remotes/we@ird/main", &made]);
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None, "{plan:?}");
+    undo_newest(&writer).await.unwrap();
+    assert_undone(&writer, 1);
+}

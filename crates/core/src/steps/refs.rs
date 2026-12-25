@@ -322,6 +322,8 @@ fn local_branches(gix: &gix::Repository) -> Result<Vec<(String, Option<ObjectId>
 
 /// The full name of branch `b`'s upstream from `branch.<b>.remote` and `.merge`:
 /// `refs/heads/<merge's branch>` for `remote = .`, else `refs/remotes/<remote>/<branch>`.
+/// `None` when either value fails the shape rule ([`upstream_value_passes`]): such a
+/// name is never looked up, recorded or quoted.
 fn upstream_of(gix: &gix::Repository, b: &str) -> Option<String> {
     let config = gix.config_snapshot();
     let value = |key: &str| {
@@ -331,7 +333,12 @@ fn upstream_of(gix: &gix::Repository, b: &str) -> Option<String> {
             .map(|v| lossy(v.as_ref()))
     };
     let (remote, merge) = (value("remote")?, value("merge")?);
-    let branch = merge.strip_prefix("refs/heads/").unwrap_or(&merge);
+    if !upstream_value_passes("remote", Some(&remote))
+        || !upstream_value_passes("merge", Some(&merge))
+    {
+        return None;
+    }
+    let branch = crate::read::refs::branch_of_merge(&merge)?;
     Some(if remote == "." {
         format!("refs/heads/{branch}")
     } else {
