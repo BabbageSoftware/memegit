@@ -160,10 +160,10 @@ async fn undo_of_reset_hard_puts_back_branch_staging_area_and_uncommitted_change
     assert_undone(&writer, step.number);
 }
 
-/// Six paths a hard reset to the target may overwrite: an untracked and an ignored file
-/// where the target has files, an untracked folder where the target has a file, an
-/// untracked file where the target has a folder, a modified file and a staged new file.
-/// Returns the repository and the target.
+/// Six paths a hard reset to the target may overwrite or remove: an untracked and an
+/// ignored file where the target has files, an untracked folder where the target has a
+/// file, an untracked file where the target has a folder, a modified file and a staged new
+/// file. Returns the repository and the target.
 fn six_paths() -> (TestRepo, String) {
     let repo = TestRepo::new();
     repo.write(".gitignore", b"*.log\n");

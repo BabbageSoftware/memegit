@@ -310,9 +310,6 @@ test("the provided workspace is withdrawn only by its own unmount", () => {
   expect(workspaceContext()).toBeNull();
 });
 
-// Further cases.
-
-/** Each action's id and the preview key it names, in order. */
 /** `main`'s upstream is configured, but its tracking reference was pruned. */
 const pruned: Refs_Serialize = {
   ...REFS,

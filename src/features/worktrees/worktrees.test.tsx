@@ -496,7 +496,7 @@ test("a worktree's pill shows its folder's name and makes room for its mark", ()
   expect(hiddenLabels(row, 360, null, new TextFitter())).toBe(false);
 });
 
-// ----- further cases -----
+// ----- the removal dialog, folder names and a missing worktree -----
 
 const LOOK = { changed: 0, commits: 0, commits_more: false, head: oid("b"), branch: "feat", changes: "", submodules: 0 };
 
@@ -556,7 +556,7 @@ test("Open its worktree is disabled for a missing worktree, as Open in a tab is"
   expect(entries.find((a) => a.id === "ref.openWorktree")!.disabled).toBe("The folder /r/app-old is gone");
 });
 
-// ----- further cases -----
+// ----- Delete NAME, and a branch whose worktree's folder is gone -----
 
 test("Delete NAME deletes NAME or nothing: another branch or none there by the look says so, with only Close", async () => {
   for (const seen of ["other", null]) {

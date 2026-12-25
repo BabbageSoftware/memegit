@@ -43,7 +43,7 @@ pub(crate) struct RefsRecord {
     /// `BranchDelete`, and `WorktreeRemove` when it deletes its branch: the
     /// `branch.<name>.<var>` entries of the repository's config file, in file order; `None`
     /// for a setting written without a value. `SetUpstream` and `UnsetUpstream`: only its
-    /// `remote` and `merge` entries ([`upstream_config`]).
+    /// `remote` and `merge` entries (`upstream_config`).
     /// `MatchUpstreams`: every branch's `remote` and `merge` entries
     /// ([`upstream_entries`](super::upstreams::upstream_entries)).
     /// `BranchDelete` and `WorktreeRemove`: an upstream whose values fail the shape rule
@@ -412,7 +412,7 @@ fn kept_branch_config(name: &str, settings: Vec<Setting>) -> (Vec<Setting>, bool
 /// `git config --local --add -- <key> <value>` per entry, shown and logged with `<value>`
 /// in place of the value ([`put_back`](super::remotes::put_back)), so the plan, the log and
 /// any error name the key only; the value itself goes back as it was read (a value that is
-/// not valid UTF-8 with each invalid byte replaced by U+FFFD). A setting written without a
+/// not valid UTF-8 with each invalid sequence replaced by U+FFFD). A setting written without a
 /// value goes back as `true`. `None`, and nothing is written back, when a key is not
 /// `branch.<name>.<var>` of exactly this branch with a variable name Git reads (a
 /// letter, then letters, digits and `-`: no dot, so Git reads the subsection as `name`), or
@@ -616,9 +616,11 @@ fn stash_list(repo: &Repo, gix: &gix::Repository) -> Result<Vec<(ObjectId, Strin
 type Outcome = std::result::Result<(), Refusal>;
 
 /// A check that can run more than once: before the action, and again (as the check its
-/// guard captures) when an undo that stopped half-way is finished. Each check here
-/// compares the repository with values the step recorded, which the earlier actions of
-/// the same undo never change, so the check captured later is the same check.
+/// guard captures) when an undo that stopped half-way is finished. Most checks here
+/// compare the repository with values the step recorded, which the earlier actions of the
+/// same undo never change, so the check captured later is the same check; others (among
+/// them `nothing_to_check`, a worktree's cleanliness, a free folder) read only the present
+/// state.
 pub(super) type Shared = Arc<dyn Fn(&Repo) -> Outcome + Send + Sync>;
 
 /// The action that does `run` once `check` passes. The same check is its up-front check, the

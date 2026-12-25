@@ -648,7 +648,7 @@ async fn what_the_app_writes_is_readable_by_the_person_only() {
     writer.op_abort().await.unwrap();
 }
 
-// ----- further cases -----
+// ----- more of the rebase, among them empty and joined commits, undo and restarts -----
 
 /// `four()` plus a branch `other` from `base` that already holds `one`'s change: replayed
 /// onto it, `one` becomes empty.
@@ -1190,7 +1190,7 @@ async fn a_step_git_cannot_apply_is_told_in_the_apps_words_with_no_subject() {
     writer.op_abort().await.unwrap();
 }
 
-// ----- further cases -----
+// ----- more on messages and on Continue -----
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_utf8_commit_squashed_into_a_message_not_stored_as_utf8_is_refused_by_the_core() {
@@ -1354,7 +1354,7 @@ async fn modify_delete_and_rename_delete_stops_name_no_subject() {
     assert!(last.ends_with("Git finished the rebase.\n"), "{last}");
 }
 
-// ----- further cases -----
+// ----- hooks, a commit made by hand at a stop, unstaged changes -----
 
 /// A `commit-msg` hook that refuses every message until `.git/accept` exists.
 fn refusing_hook(repo: &TestRepo) {
@@ -1818,7 +1818,7 @@ async fn b8_continue_at_a_refused_message_with_a_staged_change_is_refused() {
     );
 }
 
-// ----- backlog: the order of the stop's checks, a staged change at a refused stop -----
+// ----- the order of the stop's checks, a staged change at a refused stop -----
 
 /// `conflicting()`, except that `one` and `two` share their message (`wip`) and their
 /// author, date included.

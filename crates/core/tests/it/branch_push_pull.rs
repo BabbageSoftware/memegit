@@ -881,7 +881,7 @@ async fn pull_of_a_branch_a_bare_main_repository_names_in_its_head_is_not_checke
     assert!(!listed[0].is_main);
 }
 
-// ---- further cases ----
+// ---- symbolic branches, an unborn branch, a choice made in the turn, one handle ----
 
 const SYMBOLIC: &str = "The branch \"alias\" is a link to another branch (a symbolic reference), so it is not pushed or pulled from here.";
 

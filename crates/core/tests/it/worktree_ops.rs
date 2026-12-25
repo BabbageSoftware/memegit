@@ -795,7 +795,7 @@ async fn a_failed_step_kind_is_not_undoable() {
     assert_eq!(step.undo, UndoState::Cannot(CannotUndo::NothingToUndo));
 }
 
-// ----- further cases -----
+// ----- the removal and its look, folder names, submodules -----
 
 #[tokio::test]
 async fn a_branch_the_dialog_did_not_name_is_never_deleted() {
@@ -977,7 +977,7 @@ async fn a_folder_with_a_space_is_added_listed_and_removed() {
     assert!(!has_branch(&t, "spaced"));
 }
 
-// ----- further cases -----
+// ----- undo of an add and of a removal, and the removal's reads -----
 
 #[tokio::test]
 async fn undo_of_add_says_the_folder_goes_with_everything_in_it() {
