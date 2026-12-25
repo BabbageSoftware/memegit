@@ -23,6 +23,7 @@ import { short, write, type Workbench } from "../refs/actions";
 import { insideRepository, openWorktree, suggestedFolder } from "./worktrees";
 import { isRefusal } from "../actions/refusal";
 
+/** The new worktree dialog's props. */
 type Props = {
   /** The repository the worktree is added to. */
   bench: Workbench;

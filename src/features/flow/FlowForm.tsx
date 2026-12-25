@@ -76,6 +76,7 @@ export function flowSettingsMode(refs: Refs_Serialize | null): boolean {
   return ready(flow) || missingBranch(flow) !== null;
 }
 
+/** The form's props. */
 type Props = {
   /** The repository whose settings the form shows and writes. */
   bench: Workbench;

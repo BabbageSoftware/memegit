@@ -47,6 +47,7 @@ export type Status = "idle" | "starting" | "open" | "exited" | "failed";
 
 /** What the interface keeps for one tab's session. */
 type Entry = {
+  /** Where the session is, as the panel shows it. */
   status: Status;
   /** The core's session id, while open. */
   term: number | null;

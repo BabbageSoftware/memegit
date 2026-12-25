@@ -63,6 +63,7 @@ export const CANCELLED = "The rebase was cancelled. If Git had begun it, the con
 /** The note under a line whose message is not stored as UTF-8 and that Git replays (`utf8Note`). */
 export const SAVED_AS_UTF8 = "Git saves this message as UTF-8 when it rewrites the commit.";
 
+/** The dialog's props. */
 type Props = {
   /** The repository. */
   bench: Workbench;

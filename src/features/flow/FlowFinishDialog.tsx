@@ -21,6 +21,7 @@ import type { Workbench } from "../refs/actions";
 import { finishBlocked, runFinish, stepLabel } from "./finish";
 import { KIND_WORD, flowOf, kindOf } from "./flow";
 
+/** The finish dialog's props. */
 type Props = {
   /** The repository. */
   bench: Workbench;

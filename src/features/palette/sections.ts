@@ -93,7 +93,9 @@ function ranked<T>(
 // The searchable lists, built once per references read and per status read (the same
 // objects are kept until the next read), so a keystroke only runs the matcher.
 const refLists = new WeakMap<Refs_Serialize, Item<RefTarget>[]>();
+/** The configured remotes as items, per references read. */
 const remoteLists = new WeakMap<Refs_Serialize, Item<RefTarget>[]>();
+/** The changed files as items, per status read. */
 const fileLists = new WeakMap<Status, Item<{ side: "Unstaged" | "Staged"; path: string }>[]>();
 
 /**

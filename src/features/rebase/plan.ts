@@ -142,6 +142,7 @@ function fieldKey(lines: Line[], i: number, info = lineInfo(lines)): string {
 // Lines holding nothing but white space at the start of a message, and white space at its
 // end: the same characters the core takes out of a joined message.
 const LEADING_BLANK_LINES = /^(?:[ \t\r\f]*\n)+/;
+/** White space at the end of a message. */
 const TRAILING_SPACE = /[ \t\n\r\f]+$/;
 
 /** The lines whose messages make up line `i`'s field: it, then the lines squashed into it, oldest first. */

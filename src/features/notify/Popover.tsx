@@ -18,6 +18,7 @@ import { dismissCard, markRead, useNotifications } from "./store";
 /** Marks the button that opens and closes the popover: a press on it is not "outside". */
 export const POPOVER_TOGGLE = "data-mg-popover-toggle";
 
+/** The popover's props. */
 type Props = {
   /** The notification shown. */
   id: number;

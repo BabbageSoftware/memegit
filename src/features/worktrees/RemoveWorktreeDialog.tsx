@@ -24,6 +24,7 @@ import { oneLine } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
 import { closeTabOf, lockedText, worktreeAt } from "./worktrees";
 
+/** The removal dialog's props. */
 type Props = {
   /** The repository. */
   bench: Workbench;

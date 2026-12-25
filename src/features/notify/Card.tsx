@@ -25,6 +25,7 @@ import { addNotification, runAction, type Notification } from "./store";
 /** How the card is framed: `toast` a floating box (the toast and the popover), `row` a row of the inbox's list. */
 export type CardLook = "toast" | "row";
 
+/** A card's props. */
 type Props = {
   /** The notification shown. */
   n: Notification;

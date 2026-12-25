@@ -26,7 +26,9 @@ const NONE = -0x3fffffff;
 
 // Per-text buffers, indexed by code point: the folded code point, its UTF-16 offset, its bonus.
 let points = new Int32Array(256);
+/** Each code point's UTF-16 offset, and one past the last: the text's length. */
 let offsets = new Int32Array(257);
+/** Each code point's word-start bonus (`WORD_START` or 0). */
 let bonuses = new Int8Array(256);
 // Best score with query character i matched at text position j, at [i * n + j].
 let table = new Int32Array(MAX_QUERY * 256);
