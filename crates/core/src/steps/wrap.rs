@@ -130,7 +130,7 @@ impl RepoWriter {
 
     async fn run_step<T>(
         &self,
-        spec: StepSpec,
+        mut spec: StepSpec,
         turn: WriteTurn<'_>,
         body: impl AsyncFnOnce(&WriteTurn<'_>) -> Result<T>,
     ) -> Result<T> {
@@ -156,8 +156,13 @@ impl RepoWriter {
                 }
                 _ => None,
             };
-            let undone = match &spec.args {
-                StepArgs::Undo { step, .. } => timeline.get(*step).map(|s| s.title.clone()),
+            // Whether an undo finishes its step is read here, in the turn.
+            let undone = match &mut spec.args {
+                StepArgs::Undo { step, finish } => {
+                    let undone = timeline.get(*step);
+                    *finish = undone.is_some_and(|s| s.undo == UndoState::PartlyUndone);
+                    undone.map(|s| s.title.clone())
+                }
                 _ => None,
             };
             (closed_outside, join, timeline.next_number(), undone)

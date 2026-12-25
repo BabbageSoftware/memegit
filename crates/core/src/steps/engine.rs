@@ -1280,6 +1280,26 @@ mod tests {
         assert_eq!(writer.undo_drop(1).await.unwrap_err().message, NOT_STUCK);
     }
 
+    /// B97: whether an undo is a finish is read inside its turn: a step that became partly
+    /// undone while the undo waited gets the title `Finish undo: …`.
+    #[tokio::test]
+    async fn an_undo_is_titled_by_the_state_its_step_has_when_the_turn_is_taken() {
+        use std::sync::atomic::AtomicBool;
+        let root = tempfile::tempdir().unwrap();
+        let writer = staged_once(&root).await;
+        let turn = writer.turn().await.unwrap();
+        let mut undo = std::pin::pin!(writer.undo_run(1));
+        let waits =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(undo.as_mut().poll(cx).is_pending()))
+                .await;
+        assert!(waits);
+        stuck_at_one(&writer, Arc::new(AtomicBool::new(false)));
+        drop(turn);
+        undo.await.unwrap();
+        let timeline = writer.steps.timeline();
+        assert_eq!(timeline.get(2).unwrap().title, "Finish undo: Stage a.txt");
+    }
+
     #[tokio::test]
     async fn a_step_that_can_be_undone_is_not_dropped() {
         let root = tempfile::tempdir().unwrap();
