@@ -48,7 +48,9 @@
  * Send does nothing until the prompt has been shown for `ARMING_MS`: a prompt that
  * comes up while the person is typing elsewhere (a sudo password in the terminal, a
  * commit message) takes focus, and the rest of what they type plus Enter must never be
- * sent as a credential. Such an early Send empties the field instead.
+ * sent as a credential. Such an early Send empties the field instead. A held Enter or
+ * Escape (the key's auto-repeat) neither sends nor refuses, at any time: only a fresh
+ * press answers.
  */
 import { useEffect, useId, useRef, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { commands, events, type PromptContext, type PromptRequest } from "../../ipc/bindings";
@@ -251,9 +253,18 @@ export function PromptDialog({ request, waiting, withdrawn = false }: DialogProp
     answer(request.prompt_id, null);
   }
 
-  /** The notice swallows every key; Enter, Space or Escape close it only after a quiet moment. */
+  /**
+   * The notice swallows every key; Enter, Space or Escape close it only after a quiet moment.
+   * On a prompt, a held Enter or Escape (auto-repeat) neither sends nor refuses: the key was
+   * pressed for something else, such as the notice it closed.
+   */
   function noticeKey(e: KeyboardEvent): boolean {
-    if (!withdrawn) return false;
+    if (!withdrawn) {
+      if (!e.repeat || (e.key !== "Enter" && e.key !== "Escape")) return false;
+      e.preventDefault();
+      e.stopPropagation();
+      return true;
+    }
     e.preventDefault();
     e.stopPropagation();
     const now = Date.now();
