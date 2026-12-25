@@ -15,15 +15,22 @@ import { headName, type Workbench } from "../refs/actions";
 import { useBusyTitle, useGhostOfFocus } from "../refs/RefMenu";
 import { dragName, type DragSource, type DropAt } from "./drag";
 
+/** What the workspace hands the drop menu. */
 type Props = {
+  /** The tab's workbench: the pair's actions go through its write gate. */
   bench: Workbench;
+  /** What was dropped, as captured at the press. */
   source: DragSource;
+  /** Where it was dropped. */
   at: DropAt;
+  /** Where the menu opens, in window coordinates (where the drop was released). */
   x: number;
   y: number;
+  /** The menu closed (`Menu` says what closes it): the owner unmounts it. */
   onClose: () => void;
 };
 
+/** The drop's menu at (`x`, `y`), named `X and B` with both names put through `oneLine`. */
 export function DropMenu({ bench, source, at, x, y, onClose }: Props) {
   const busy = useBusyTitle(bench.repoId);
   const target = at.kind === "Working" ? undefined : { name: at.name };
