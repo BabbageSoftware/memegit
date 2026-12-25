@@ -85,7 +85,7 @@ fn half_left(path: &Path) -> String {
 /// Said of a file this run made and could not remove.
 fn leftover(path: &Path) -> String {
     format!(
-        "A leftover file could not be removed: {}. It holds no key in use; you can delete it.",
+        "A leftover file could not be removed: {}. memegit does not use it; you can delete it.",
         path.display()
     )
 }
@@ -160,8 +160,11 @@ impl Pending {
     /// that fails when the name exists: a file put there meanwhile, by another memegit for
     /// one, is never replaced nor deleted. The pending names go once both are in place.
     /// Called once GitHub has accepted the key: a failure says it is listed there, and
-    /// leaves nothing this run made, or names what it could not remove.
-    pub fn commit(self) -> Result<()> {
+    /// leaves nothing this run made, or names what it could not remove. With the key in
+    /// place, a pending name that could not be removed is no failure: the answer is the
+    /// notice that names it (`memegit's new SSH key is in place. A leftover file could not
+    /// be removed: PATH. …`).
+    pub fn commit(self) -> Result<Option<String>> {
         let (public, private) = (public_path(&self.dir), private_path(&self.dir));
         let mut left = Vec::new();
         let placed = std::fs::hard_link(&self.public, &public).and_then(|()| {
@@ -182,15 +185,14 @@ impl Pending {
             }
             return Err(io(message, e));
         }
-        self.discard().map_err(|left| {
-            CoreError::new(
-                ErrorKind::Io,
-                left.iter()
-                    .map(|p| leftover(p))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            )
-        })
+        Ok(self.discard().err().map(|left| {
+            let mut notice = String::from("memegit's new SSH key is in place.");
+            for path in &left {
+                notice.push(' ');
+                notice.push_str(&leftover(path));
+            }
+            notice
+        }))
     }
 
     /// Deletes this pending pair; files already gone are not an error. The files that could
@@ -494,15 +496,45 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(
             err.message.contains(&format!(
-                "A leftover file could not be removed: {}. It holds no key in use; you can \
+                "A leftover file could not be removed: {}. memegit does not use it; you can \
                  delete it.",
                 own.display()
             )),
             "{}",
             err.message
         );
+        assert!(err.message.contains(STILL_LISTED), "{}", err.message);
         assert!(own.exists(), "never removed behind the message");
         assert!(!exists(&dir));
+    }
+
+    #[test]
+    fn a_key_in_place_with_a_pending_file_left_is_a_success_with_a_notice() {
+        let (_tmp, dir) = key_dir();
+        // The pending pair in a folder of its own, which can be read but not changed once
+        // made: the links into the key's folder work, the removals do not.
+        std::fs::create_dir_all(dir.join("pend")).unwrap();
+        NEXT_PENDING.with(|n| *n.borrow_mut() = Some(format!("pend/{PENDING_FILE}.t")));
+        let (pending, line) = generate(&dir).unwrap();
+        let own = pending.private_path().to_path_buf();
+        let pend = dir.join("pend");
+        std::fs::set_permissions(&pend, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let notice = pending.commit();
+        std::fs::set_permissions(&pend, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let notice = notice.unwrap().expect("a notice");
+        assert!(
+            notice.starts_with(&format!(
+                "memegit's new SSH key is in place. A leftover file could not be removed: {}. \
+                 memegit does not use it; you can delete it.",
+                own.display()
+            )),
+            "{notice}"
+        );
+        assert!(exists(&dir));
+        assert_eq!(
+            std::fs::read_to_string(public_path(&dir)).unwrap().trim(),
+            line
+        );
     }
 
     #[test]

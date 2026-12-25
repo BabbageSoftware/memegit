@@ -51,6 +51,13 @@ pub struct GithubStatus {
     /// can be listed. False for a sign-in kept before memegit asked for it, and once
     /// GitHub refuses a listing for want of it. Known without a request.
     pub can_list: bool,
+    /// Said once, by the generate that put the key in place, when it could not remove a
+    /// file it made (`memegit's new SSH key is in place. A leftover file could not be
+    /// removed: PATH. memegit does not use it; you can delete it.`); `None` otherwise. Left
+    /// out when `None`, so a status built by hand may leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub key_notice: Option<String>,
 }
 
 /// The sign-in as the pull request commands need it.
@@ -288,6 +295,7 @@ impl GithubAccount {
                 key_fingerprint: None,
                 notice: None,
                 can_list: false,
+                key_notice: None,
             };
         }
         let cached = {
@@ -313,6 +321,7 @@ impl GithubAccount {
             key_fingerprint: fingerprint,
             notice: state.notice.clone(),
             can_list: state.session.as_ref().is_some_and(|s| s.can_list),
+            key_notice: None,
         }
     }
 
@@ -652,18 +661,21 @@ impl GithubAccount {
         let result = self.generate_with(&dir, &token);
         self.generating.store(false, Ordering::SeqCst);
         self.lock().fingerprint = None;
-        result.map_err(|e| CoreError {
+        let key_notice = result.map_err(|e| CoreError {
             message: hide(&e.message, &[token.expose().to_string()]),
             detail: e.detail.map(|d| hide(&d, &[token.expose().to_string()])),
             ..e
         })?;
-        Ok(self.status())
+        Ok(GithubStatus {
+            key_notice,
+            ..self.status()
+        })
     }
 
     /// Makes a pending pair, adds it, and only then puts it in place as the key (see
     /// [`key::Pending::commit`]): the runner never offers a key GitHub has not accepted. A `201`
     /// is acceptance, whatever its body.
-    fn generate_with(&self, dir: &Path, token: &Secret) -> Result<()> {
+    fn generate_with(&self, dir: &Path, token: &Secret) -> Result<Option<String>> {
         let (pending, line) = key::generate(dir)?;
         match api::add_key(&self.endpoints, token, &key::title(), &line) {
             Ok(()) => pending.commit(),

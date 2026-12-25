@@ -1824,6 +1824,13 @@ export type GithubStatus_Deserialize = {
 	 *  GitHub refuses a listing for want of it. Known without a request.
 	 */
 	can_list: boolean,
+	/**
+	 *  Said once, by the generate that put the key in place, when it could not remove a
+	 *  file it made (`memegit's new SSH key is in place. A leftover file could not be
+	 *  removed: PATH. memegit does not use it; you can delete it.`); `None` otherwise. Left
+	 *  out when `None`, so a status built by hand may leave it out.
+	 */
+	key_notice?: string | null,
 };
 
 /**  What the interface is told about the sign-in. */
@@ -1843,6 +1850,13 @@ export type GithubStatus_Serialize = {
 	 *  GitHub refuses a listing for want of it. Known without a request.
 	 */
 	can_list: boolean,
+	/**
+	 *  Said once, by the generate that put the key in place, when it could not remove a
+	 *  file it made (`memegit's new SSH key is in place. A leftover file could not be
+	 *  removed: PATH. memegit does not use it; you can delete it.`); `None` otherwise. Left
+	 *  out when `None`, so a status built by hand may leave it out.
+	 */
+	key_notice?: string,
 };
 
 /**  Where a commit is in one generation of a repository's commit graph. */
