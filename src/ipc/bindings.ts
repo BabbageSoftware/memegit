@@ -27,7 +27,8 @@ export const commands = {
 	/**
 	 * The open tabs; the first answer of a run reopens the saved ones and says what became
 	 * of those that did not open (`dropped`, `notices`). Answers may arrive out of order:
-	 * apply one only if its `seq` is above the last applied.
+	 * apply one only if its `seq` is above the last applied. A tab found gone is told with
+	 * `RepoGone`, as a watcher tells it.
 	 */
 	sessionRestore: (options?: InvokeOptions) => __TAURI_INVOKE<SessionState_Serialize>("session_restore", undefined, options),
 	/** Records which tab is active, so it is active again next launch. */
@@ -3672,9 +3673,10 @@ export type SessionState_Deserialize = {
 	 */
 	dropped: string[],
 	/**
-	 *  What happened to saved tabs at launch, one sentence each, worded by cause: a tab
-	 *  removed (see `dropped`), or one kept as a gone tab because its folder could not be
-	 *  reached (a volume not mounted, say). Only in the first answer of a run.
+	 *  Sentences to tell once: what happened to saved tabs at launch, one each (a tab kept
+	 *  as a gone tab because its folder could not be reached, a volume not mounted, say;
+	 *  a removed tab is told only through `dropped`), and that the settings could not be
+	 *  read or saved.
 	 */
 	notices: string[],
 	/**
@@ -3696,9 +3698,10 @@ export type SessionState_Serialize = {
 	 */
 	dropped: string[],
 	/**
-	 *  What happened to saved tabs at launch, one sentence each, worded by cause: a tab
-	 *  removed (see `dropped`), or one kept as a gone tab because its folder could not be
-	 *  reached (a volume not mounted, say). Only in the first answer of a run.
+	 *  Sentences to tell once: what happened to saved tabs at launch, one each (a tab kept
+	 *  as a gone tab because its folder could not be reached, a volume not mounted, say;
+	 *  a removed tab is told only through `dropped`), and that the settings could not be
+	 *  read or saved.
 	 */
 	notices: string[],
 	/**
