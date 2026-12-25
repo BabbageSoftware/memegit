@@ -13,12 +13,12 @@ import { forgetView } from "./features/layout/viewState";
 import { confirm } from "./features/confirm/confirm";
 import { discardAll, draftPaths } from "./features/conflicts/drafts";
 import { writeInFlight } from "./features/layout/writeGate";
-import { CloneDialog, type CloneRequest } from "./features/remotes/CloneDialog";
+import type { CloneRequest } from "./features/remotes/CloneDialog";
 import { cancelRepoOps, remoteOps } from "./features/remotes/ops";
 import { forgetFetchState } from "./features/remotes/autoFetch";
 import { dropPulls } from "./features/pulls/store";
 import { ProgressToast } from "./features/remotes/ProgressToast";
-import { PromptLayer } from "./features/remotes/PromptDialog";
+import { PromptLayer } from "./features/remotes/prompts";
 import { closeTerminal, terminalRunning } from "./features/terminal/sessions";
 import { ActiveStatusBar } from "./features/status/StatusBar";
 import { forgetActiveRefs, takeActiveRefs } from "./features/status/activeRefs";
@@ -29,7 +29,7 @@ import { Palette } from "./features/palette/Palette";
 import { installPaletteShortcut } from "./features/palette/shortcut";
 import { openPalette } from "./features/palette/store";
 import { installUndoShortcut } from "./features/undo/shortcut";
-import { UndoDialog } from "./features/undo/UndoDialog";
+import { UndoLayer } from "./features/undo/undoRequests";
 import { forgetSteps } from "./features/steps/store";
 import { forgetPriority } from "./features/priority/priority";
 import { forgetFolds } from "./features/refs/folds";
@@ -38,9 +38,12 @@ import { Inbox } from "./features/notify/Inbox";
 import { setActiveRepo, setRepoNames } from "./features/notify/store";
 import { Toasts } from "./features/notify/Toasts";
 import { SignInLayer } from "./features/github/SignInLayer";
+import { lazyDialog } from "./features/layout/lazyDialog";
 
 const SettingsDialog = lazy(() => import("./features/settings/SettingsDialog"));
-const NewRepositoryDialog = lazy(() => import("./features/github/NewRepositoryDialog"));
+// Each in its own chunk, loaded in the background after the first frame (`lazyDialog.tsx`).
+const NewRepositoryDialog = lazyDialog(() => import("./features/github/NewRepositoryDialog").then((m) => m.default));
+const CloneDialog = lazyDialog(() => import("./features/remotes/CloneDialog").then((m) => m.CloneDialog));
 
 type Startup = { state: "checking" } | { state: "ready" } | { state: "failed"; error: CoreError };
 
@@ -286,7 +289,7 @@ export default function App() {
       <SignInLayer />
       <ProgressToast />
       <Palette />
-      <UndoDialog activeId={activeId} />
+      <UndoLayer activeId={activeId} />
       {cloning && (
         <CloneDialog
           // A retry opens a fresh dialog with what the failed clone was asked for.
@@ -302,11 +305,7 @@ export default function App() {
           <SettingsDialog onClose={() => setSettings(false)} />
         </Suspense>
       )}
-      {creating && (
-        <Suspense fallback={null}>
-          <NewRepositoryDialog onClose={() => setCreating(false)} onLocal={initLocal} onCreated={() => refresh()} />
-        </Suspense>
-      )}
+      {creating && <NewRepositoryDialog onClose={() => setCreating(false)} onLocal={initLocal} onCreated={() => refresh()} />}
       {active ? (
         <main className="flex min-h-0 flex-1 flex-col">
           <Workspace

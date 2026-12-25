@@ -43,7 +43,28 @@ export function markFirstFrame(): Promise<void> {
 
 /** Call after the first render that draws real graph rows has committed. */
 export function markFirstGraphRows(): Promise<void> {
-  return markAfterPaint("FirstGraphRows");
+  const marked = markAfterPaint("FirstGraphRows");
+  marked.then(() => {
+    graphRowsSent = true;
+    for (const w of graphRowsWaiters.splice(0)) w();
+  });
+  return marked;
+}
+
+let graphRowsSent = false;
+const graphRowsWaiters: (() => void)[] = [];
+
+/**
+ * Resolves once the first graph rows have been marked, or after `ms` without them (no
+ * repository is shown, or its graph is slow): work that may wait starts after the timing
+ * measurement mode takes of the first rows, never inside it.
+ */
+export function afterFirstGraphRows(ms: number): Promise<void> {
+  if (graphRowsSent) return Promise.resolve();
+  return new Promise((resolve) => {
+    graphRowsWaiters.push(resolve);
+    setTimeout(resolve, ms);
+  });
 }
 
 /**

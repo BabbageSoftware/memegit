@@ -3,33 +3,33 @@
  * withdraws of the menu and the dialog open (`withdrawn`): a menu or dialog keeps the subject
  * it was opened on, and goes when a read shows that subject gone.
  */
-import { lazy, Suspense } from "react";
 import type { Refs_Serialize, RepoId } from "../../ipc/bindings";
 import type { DragSource, DropAt } from "../drag/drag";
 import { flowOf, ready } from "../flow/flow";
-import { FlowFinishDialog } from "../flow/FlowFinishDialog";
-import { FlowStartDialog } from "../flow/FlowStartDialog";
 import type { Run } from "../graph/run";
-import { PriorityDialog } from "../priority/PriorityDialog";
-import { RebaseDialog } from "../rebase/RebaseDialog";
 import type { CommitTarget, DialogRequest, Workbench } from "../refs/actions";
 import { BranchDialog } from "../refs/BranchDialog";
 import type { RefTarget } from "../refs/RefMenu";
-import { RemoteFieldDialog } from "../remotes/RemoteFieldDialog";
-import { RemoveRemoteDialog } from "../remotes/RemoveRemoteDialog";
 import { StashDialog } from "../remotes/Toolbar";
-import { NewWorktreeDialog } from "../worktrees/NewWorktreeDialog";
-import { RemoveWorktreeDialog } from "../worktrees/RemoveWorktreeDialog";
+import { lazyDialog } from "./lazyDialog";
 
-// Loaded when first opened: neither is part of the first paint.
-const CreatePullDialog = lazy(() => import("../pulls/CreatePullDialog"));
-const PushDialog = lazy(() => import("../remotes/PushDialog").then((m) => ({ default: m.PushDialog })));
-const UpstreamDialog = lazy(() => import("../remotes/UpstreamDialog").then((m) => ({ default: m.UpstreamDialog })));
-const DeleteRemoteBranchDialog = lazy(() => import("../remotes/DeleteRemoteBranchDialog").then((m) => ({ default: m.DeleteRemoteBranchDialog })));
-const PublishDialog = lazy(() => import("../github/NewRepositoryDialog").then((m) => ({ default: m.PublishDialog })));
-const ForkDialog = lazy(() => import("../github/ForkDialog"));
-const FlowSetupDialog = lazy(() => import("../flow/FlowSetupDialog").then((m) => ({ default: m.FlowSetupDialog })));
-const AddRemoteDialog = lazy(() => import("../remotes/AddRemoteDialog"));
+// Each in its own chunk, loaded in the background after the first frame (`lazyDialog.tsx`).
+const CreatePullDialog = lazyDialog(() => import("../pulls/CreatePullDialog").then((m) => m.default));
+const PushDialog = lazyDialog(() => import("../remotes/PushDialog").then((m) => m.PushDialog));
+const UpstreamDialog = lazyDialog(() => import("../remotes/UpstreamDialog").then((m) => m.UpstreamDialog));
+const DeleteRemoteBranchDialog = lazyDialog(() => import("../remotes/DeleteRemoteBranchDialog").then((m) => m.DeleteRemoteBranchDialog));
+const PublishDialog = lazyDialog(() => import("../github/NewRepositoryDialog").then((m) => m.PublishDialog));
+const ForkDialog = lazyDialog(() => import("../github/ForkDialog").then((m) => m.default));
+const FlowSetupDialog = lazyDialog(() => import("../flow/FlowSetupDialog").then((m) => m.FlowSetupDialog));
+const AddRemoteDialog = lazyDialog(() => import("../remotes/AddRemoteDialog").then((m) => m.default));
+const RebaseDialog = lazyDialog(() => import("../rebase/RebaseDialog").then((m) => m.RebaseDialog));
+const NewWorktreeDialog = lazyDialog(() => import("../worktrees/NewWorktreeDialog").then((m) => m.NewWorktreeDialog));
+const RemoveWorktreeDialog = lazyDialog(() => import("../worktrees/RemoveWorktreeDialog").then((m) => m.RemoveWorktreeDialog));
+const FlowFinishDialog = lazyDialog(() => import("../flow/FlowFinishDialog").then((m) => m.FlowFinishDialog));
+const FlowStartDialog = lazyDialog(() => import("../flow/FlowStartDialog").then((m) => m.FlowStartDialog));
+const PriorityDialog = lazyDialog(() => import("../priority/PriorityDialog").then((m) => m.PriorityDialog));
+const RemoteFieldDialog = lazyDialog(() => import("../remotes/RemoteFieldDialog").then((m) => m.RemoteFieldDialog));
+const RemoveRemoteDialog = lazyDialog(() => import("../remotes/RemoveRemoteDialog").then((m) => m.RemoveRemoteDialog));
 
 export type OpenMenu =
   | { kind: "Ref"; target: RefTarget; x: number; y: number }
@@ -143,14 +143,12 @@ export function WorkspaceDialogs({ bench, repoId, name, dialog, refs, onClose }:
       return <StashDialog bench={bench} onClose={onClose} />;
     case "AddRemote":
       return (
-        <Suspense fallback={null}>
-          <AddRemoteDialog
-            bench={bench}
-            taken={refs?.remote_names ?? []}
-            onClose={onClose}
-            onFork={(remote) => bench.openDialog({ kind: "ForkGithub", remote })}
-          />
-        </Suspense>
+        <AddRemoteDialog
+          bench={bench}
+          taken={refs?.remote_names ?? []}
+          onClose={onClose}
+          onFork={(remote) => bench.openDialog({ kind: "ForkGithub", remote })}
+        />
       );
     case "NewWorktree":
       return <NewWorktreeDialog bench={bench} branch={dialog.branch} onClose={onClose} />;
@@ -164,31 +162,15 @@ export function WorkspaceDialogs({ bench, repoId, name, dialog, refs, onClose }:
     case "RemoveRemote":
       return <RemoveRemoteDialog key={dialog.name} bench={bench} name={dialog.name} onClose={onClose} />;
     case "Push":
-      return (
-        <Suspense fallback={null}>
-          <PushDialog key={dialog.local} bench={bench} branch={dialog.branch} local={dialog.local} label={dialog.label} onClose={onClose} />
-        </Suspense>
-      );
+      return <PushDialog key={dialog.local} bench={bench} branch={dialog.branch} local={dialog.local} label={dialog.label} onClose={onClose} />;
     case "SetUpstream":
-      return (
-        <Suspense fallback={null}>
-          <UpstreamDialog key={dialog.branch} bench={bench} branch={dialog.branch} onClose={onClose} />
-        </Suspense>
-      );
+      return <UpstreamDialog key={dialog.branch} bench={bench} branch={dialog.branch} onClose={onClose} />;
     case "DeleteRemoteBranch":
-      return (
-        <Suspense fallback={null}>
-          <DeleteRemoteBranchDialog key={`${dialog.remote}/${dialog.name}`} bench={bench} remote={dialog.remote} name={dialog.name} oid={dialog.oid} onClose={onClose} />
-        </Suspense>
-      );
+      return <DeleteRemoteBranchDialog key={`${dialog.remote}/${dialog.name}`} bench={bench} remote={dialog.remote} name={dialog.name} oid={dialog.oid} onClose={onClose} />;
     case "PriorityBranches":
       return <PriorityDialog repoId={repoId} locals={refs?.locals ?? []} onClose={onClose} />;
     case "FlowSetup":
-      return (
-        <Suspense fallback={null}>
-          <FlowSetupDialog bench={bench} onClose={onClose} />
-        </Suspense>
-      );
+      return <FlowSetupDialog bench={bench} onClose={onClose} />;
     case "FlowStart":
       return <FlowStartDialog key={dialog.flow} bench={bench} flow={dialog.flow} onClose={onClose} />;
     case "FlowFinish":
@@ -196,23 +178,11 @@ export function WorkspaceDialogs({ bench, repoId, name, dialog, refs, onClose }:
     case "RebaseInteractive":
       return <RebaseDialog bench={bench} from={dialog.from} ontoName={dialog.ontoName} preset={dialog.preset} onClose={onClose} />;
     case "CreatePull":
-      return (
-        <Suspense fallback={null}>
-          <CreatePullDialog bench={bench} prepare={dialog.prepare} target={dialog.target} onClose={onClose} />
-        </Suspense>
-      );
+      return <CreatePullDialog bench={bench} prepare={dialog.prepare} target={dialog.target} onClose={onClose} />;
     case "PublishGithub":
-      return (
-        <Suspense fallback={null}>
-          <PublishDialog bench={bench} name={name} onClose={onClose} />
-        </Suspense>
-      );
+      return <PublishDialog bench={bench} name={name} onClose={onClose} />;
     case "ForkGithub":
-      return (
-        <Suspense fallback={null}>
-          <ForkDialog key={dialog.remote} bench={bench} remote={dialog.remote} onClose={onClose} />
-        </Suspense>
-      );
+      return <ForkDialog key={dialog.remote} bench={bench} remote={dialog.remote} onClose={onClose} />;
     default:
       return null;
   }

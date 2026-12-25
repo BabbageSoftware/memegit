@@ -87,11 +87,14 @@ import { forgetPriority } from "../priority/priority";
 import { Workspace } from "./Workspace";
 import { forgetOpenedForTests } from "../working/useWorkingRow";
 import { loadEditor } from "../diff/editorChunk";
+import { loadDialogs } from "./lazyDialog";
 import { resetAccountForTests } from "../github/account";
 
 // The editor chunk loads once before the tests: a test's first `diff-editor` then does not
 // wait on its import within the default second.
 beforeAll(() => loadEditor());
+// The dialogs' chunks too, as the app loads them after its first frame.
+beforeAll(() => loadDialogs());
 
 const VIEWPORT = 600;
 const oidOf = (i: number) => String(i).padStart(40, "0");
