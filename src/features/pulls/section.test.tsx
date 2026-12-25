@@ -207,6 +207,34 @@ test("Mine is the default; All asks again; the filter is kept for the repository
   expect(commands.prList).toHaveBeenCalledTimes(2);
 });
 
+test("a heading's name is one row: cut with an ellipsis, the whole name on the pointer", async () => {
+  renderPanel();
+  await settle();
+  const ONE_ROW = ["overflow-hidden", "text-ellipsis", "whitespace-nowrap"];
+  const name = within(heading()).getByText("Pull requests");
+  expect(name.className.split(" ")).toEqual(expect.arrayContaining(ONE_ROW));
+  expect(name.title).toBe("Pull requests");
+  const local = screen.getAllByRole("button", { name: /^Local/ }).find((b) => b.hasAttribute("aria-expanded"))!;
+  const localName = within(local).getByText("Local");
+  expect(localName.className.split(" ")).toEqual(expect.arrayContaining(ONE_ROW));
+  expect(localName.title).toBe("Local");
+});
+
+test("the filter chooser gives way in a narrow heading while its menu is closed, and stays while it is open", async () => {
+  const NARROW = ["@max-[288px]:hidden", "@max-[288px]:group-hover:flex", "@max-[288px]:group-focus-within:flex"];
+  renderPanel();
+  await settle();
+  const chooser = within(section()).getByRole("button", { name: "Pull requests shown: Mine" });
+  const wrapper = () => chooser.parentElement!.className.split(" ");
+  // The heading row is the size container and the group the hover and focus read.
+  const row = heading().parentElement!.className.split(" ");
+  expect(row).toEqual(expect.arrayContaining(["@container", "group"]));
+  expect(wrapper()).toEqual(expect.arrayContaining(NARROW));
+  fireEvent.click(chooser);
+  expect(chooser.getAttribute("aria-expanded")).toBe("true");
+  for (const c of NARROW) expect(wrapper()).not.toContain(c);
+});
+
 test("More on GitHub… is the last line when there are more, and opens the repository's list", async () => {
   commands.prList.mockResolvedValue(listed([item(1)], { more: true }));
   renderPanel();
