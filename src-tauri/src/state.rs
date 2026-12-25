@@ -346,8 +346,11 @@ pub struct Pulls {
     pub head: String,
     /// Lowest number first.
     pub open: Vec<OpenPull>,
-    /// A refresh for these three is in flight: another is not started.
-    pub asking: bool,
+    /// The ticket of the refresh for these three in flight, if one is: another is not
+    /// started. Tickets are never reused, so an answer to a request made for the same
+    /// three before they were replaced and held again (A, B, then A) neither ends the
+    /// newer request's turn nor replaces what it brings.
+    pub asking: Option<u64>,
 }
 
 /// The pull request list of one repository (`pr_list`): what the newest request was for,
