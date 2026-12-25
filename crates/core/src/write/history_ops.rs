@@ -107,7 +107,7 @@ impl RepoWriter {
         };
         self.step(spec, async |turn| {
             ensure_not_stopped(turn).await?;
-            single_parent_commit(turn.repo(), id, "cherry-pick")?;
+            single_parent_commits(turn.repo(), &[id], "cherry-pick")?;
             run_may_stop(
                 turn,
                 GitCmd::new(["cherry-pick", "--end-of-options", id.to_string().as_str()]),
@@ -154,9 +154,7 @@ impl RepoWriter {
         };
         self.step(spec, async |turn| {
             ensure_not_stopped(turn).await?;
-            for &id in &ids {
-                single_parent_commit(turn.repo(), id, "cherry-pick")?;
-            }
+            single_parent_commits(turn.repo(), &ids, "cherry-pick")?;
             let mut args = vec!["cherry-pick".to_string(), "--end-of-options".to_string()];
             args.extend(ids.iter().map(|id| id.to_string()));
             run_may_stop(turn, GitCmd::new(args)).await
@@ -174,7 +172,7 @@ impl RepoWriter {
         };
         self.step(spec, async |turn| {
             ensure_not_stopped(turn).await?;
-            single_parent_commit(turn.repo(), id, "revert")?;
+            single_parent_commits(turn.repo(), &[id], "revert")?;
             run_may_stop(
                 turn,
                 GitCmd::new([
@@ -440,18 +438,56 @@ pub(crate) fn commit_id(repo: &Repo, oid: &str) -> Result<ObjectId> {
     Ok(id)
 }
 
-/// Checks that `id` is a commit and not a merge commit, which `action` refuses.
-fn single_parent_commit(repo: &Repo, id: ObjectId, action: &str) -> Result<()> {
-    let gix = repo.gix_for_read()?;
-    let commit = gix
-        .find_commit(id)
-        .map_err(|_| refused(format!("There is no commit {id} in this repository.")))?;
-    if commit.parent_ids().count() > 1 {
-        return Err(refused(format!(
-            "Commit {} is a merge commit. memegit cannot {action} a merge commit, because \
-             that needs a choice of which parent to compare it with.",
-            id.to_hex_with_len(10)
-        )));
+/// How many repository handles the write side's checks opened ([`check_handle`]), per
+/// repository (its git directory).
+static CHECK_OPENS: std::sync::Mutex<Vec<(std::path::PathBuf, usize)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Tests: how many repository handles the checks before a pick, revert or unstage opened
+/// in this process for the repository whose git directory is `git_dir` (B268).
+#[doc(hidden)]
+pub fn check_opens(git_dir: &std::path::Path) -> usize {
+    let key = git_dir
+        .canonicalize()
+        .unwrap_or_else(|_| git_dir.to_path_buf());
+    let opens = CHECK_OPENS.lock().unwrap_or_else(|e| e.into_inner());
+    opens
+        .iter()
+        .find(|(dir, _)| *dir == key)
+        .map_or(0, |(_, n)| *n)
+}
+
+/// A repository handle for a check before a command, counted ([`check_opens`]).
+pub(crate) fn check_handle(repo: &Repo) -> Result<gix::Repository> {
+    let git_dir = repo.git_dir();
+    let key = git_dir
+        .canonicalize()
+        .unwrap_or_else(|_| git_dir.to_path_buf());
+    {
+        let mut opens = CHECK_OPENS.lock().unwrap_or_else(|e| e.into_inner());
+        match opens.iter_mut().find(|(dir, _)| *dir == key) {
+            Some((_, n)) => *n += 1,
+            None => opens.push((key, 1)),
+        }
+    }
+    repo.gix_for_read()
+}
+
+/// Checks that each of `ids` is a commit and not a merge commit, which `action` refuses,
+/// through one repository handle.
+fn single_parent_commits(repo: &Repo, ids: &[ObjectId], action: &str) -> Result<()> {
+    let gix = check_handle(repo)?;
+    for &id in ids {
+        let commit = gix
+            .find_commit(id)
+            .map_err(|_| refused(format!("There is no commit {id} in this repository.")))?;
+        if commit.parent_ids().count() > 1 {
+            return Err(refused(format!(
+                "Commit {} is a merge commit. memegit cannot {action} a merge commit, because \
+                 that needs a choice of which parent to compare it with.",
+                id.to_hex_with_len(10)
+            )));
+        }
     }
     Ok(())
 }

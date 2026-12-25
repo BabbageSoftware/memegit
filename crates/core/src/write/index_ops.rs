@@ -61,9 +61,19 @@ impl RepoWriter {
         self.step(spec, async |turn| {
             // `restore` needs HEAD; `reset` also works on an unborn branch, but refreshes the
             // whole index afterwards, which costs tens of milliseconds in a large repository.
-            let args: &[&str] = match turn.repo().head()? {
-                HeadState::Unborn(_) => &["reset", "--quiet"],
-                _ => &["restore", "--staged"],
+            // HEAD as the step's record read it moments ago in this turn (B268).
+            let unborn = match crate::steps::scope::current().and_then(|s| s.unborn()) {
+                Some(unborn) => unborn,
+                None => matches!(
+                    crate::write::history_ops::check_handle(turn.repo())
+                        .and_then(|gix| crate::repo::head_state(&gix))?,
+                    HeadState::Unborn(_)
+                ),
+            };
+            let args: &[&str] = if unborn {
+                &["reset", "--quiet"]
+            } else {
+                &["restore", "--staged"]
             };
             turn.run(from_stdin(args, paths)).await?;
             Ok(())

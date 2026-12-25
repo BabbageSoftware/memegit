@@ -214,6 +214,13 @@ impl RepoWriter {
         let scope = Arc::new(StepScope::new(number, rule));
         let mut before = before;
         scope.keep_tracked(before.tracked.take());
+        if before.failed.is_none() {
+            let unborn = matches!(
+                before.record.head,
+                crate::steps::record::HeadRecord::Unborn(_)
+            );
+            scope.keep_unborn(Some(unborn));
+        }
         let result = scope::with(scope.clone(), body(&turn)).await;
         let ok = result.is_ok();
         // An undo that changed nothing takes no place in the timeline.
