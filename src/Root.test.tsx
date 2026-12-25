@@ -22,6 +22,8 @@ vi.mock("./ipc/bindings", () => ({
   },
 }));
 vi.mock("./App", () => ({ default: () => <p>app</p> }));
+const prefetchDialogs = vi.hoisted(() => vi.fn());
+vi.mock("./features/layout/lazyDialog", () => ({ prefetchDialogs }));
 
 import { Root } from "./Root";
 import { startAutoFetch } from "./features/remotes/autoFetch";
@@ -59,4 +61,38 @@ test("the core hears the window is visible only after the first frame is marked,
   await frame();
   await act(async () => {});
   expect(calls).toEqual(["mark FirstFrame", "windowVisible true"]);
+});
+
+test("the dialogs' code is fetched once, only after the first frame and the first graph rows are marked", async () => {
+  // A fresh root and measurement module: the first frame not yet marked, nothing prefetched.
+  vi.resetModules();
+  prefetchDialogs.mockClear();
+  calls.length = 0;
+  const { Root: FreshRoot } = await import("./Root");
+  const measure = await import("./measure/measure");
+  render(
+    <StrictMode>
+      <FreshRoot />
+    </StrictMode>,
+  );
+  await act(async () => {});
+  await frame();
+  await frame();
+  await act(async () => {});
+  expect(calls).toContain("mark FirstFrame");
+  // The first frame is marked; the graph's first rows not yet.
+  expect(prefetchDialogs).not.toHaveBeenCalled();
+  const rows = measure.markFirstGraphRows();
+  await frame();
+  await frame();
+  await act(async () => rows);
+  await act(async () => {});
+  expect(calls).toContain("mark FirstGraphRows");
+  expect(prefetchDialogs).toHaveBeenCalledTimes(1);
+  // Mounted again: not fetched again.
+  render(<FreshRoot />);
+  await frame();
+  await frame();
+  await act(async () => {});
+  expect(prefetchDialogs).toHaveBeenCalledTimes(1);
 });

@@ -289,3 +289,29 @@ for (const outcome of ["resolved", "rejected"] as const) {
     file.remove();
   });
 }
+
+test("a session asks the core for the measurement config once, for the scroll and the stage scripts together", async () => {
+  vi.resetModules();
+  const fresh = await import("./measure");
+  commands.measureConfig.mockReset().mockResolvedValue({ active: false, scroll: false, stage: false });
+  const el = document.createElement("div");
+  fresh.scrollIfMeasuring(el);
+  fresh.stageIfMeasuring();
+  fresh.stageIfMeasuring();
+  await flush();
+  expect(commands.measureConfig).toHaveBeenCalledTimes(1);
+  expect(queued.length).toBe(0);
+});
+
+test("a failed measurement config read is logged once and runs neither script", async () => {
+  vi.resetModules();
+  const fresh = await import("./measure");
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  commands.measureConfig.mockReset().mockRejectedValue(new Error("no"));
+  fresh.scrollIfMeasuring(document.createElement("div"));
+  fresh.stageIfMeasuring();
+  await flush();
+  expect(commands.measureConfig).toHaveBeenCalledTimes(1);
+  expect(logged.mock.calls.filter((c) => c[0] === "measure_config failed")).toHaveLength(1);
+  expect(commands.shellEnvFallback).not.toHaveBeenCalled();
+});
