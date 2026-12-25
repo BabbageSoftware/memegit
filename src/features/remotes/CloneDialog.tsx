@@ -12,7 +12,7 @@
  * with the same address and folder (`onRetry`), so nothing has to be typed again.
  */
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { commands } from "../../ipc/bindings";
+import { commands, type RepoInfo } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { ChooseFromGithub } from "../github/ChooseFromGithub";
 import { Modal } from "../layout/Modal";
@@ -70,6 +70,21 @@ export function withoutPassword(address: string): string {
   return user === "" ? head + tail : `${head}${user}@${tail}`;
 }
 
+/**
+ * Starts the clone, made outside the dialog: the address typed (it may hold a password) is
+ * handed to the clone and held by nothing here once it settles; what waits on the clone
+ * holds only `onCloned`.
+ */
+function startClone(url: string, dest: string, retry: (() => void) | undefined, onCloned: () => void): void {
+  void cloneRepo(url, dest, retry).then(clonedThen(onCloned));
+}
+
+function clonedThen(onCloned: () => void): (info: RepoInfo | null) => void {
+  return (info) => {
+    if (info) onCloned();
+  };
+}
+
 /** The retry, made outside the dialog so that it holds only what it is given. */
 function retryWith(onRetry: (request: CloneRequest) => void, request: CloneRequest): () => void {
   return () => onRetry(request);
@@ -113,9 +128,7 @@ export function CloneDialog({ onClose, onCloned, initial, onRetry }: Props) {
     e.preventDefault();
     if (url === "" || dest === null) return;
     onClose();
-    cloneRepo(url, dest, onRetry && retryWith(onRetry, { address: withoutPassword(address), dest })).then((info) => {
-      if (info) onCloned();
-    });
+    startClone(url, dest, onRetry && retryWith(onRetry, { address: withoutPassword(address), dest }), onCloned);
   }
 
   return (
