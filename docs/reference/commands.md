@@ -1,10 +1,10 @@
 # Commands
 
-The interface can call 145 commands. This page lists each of them, grouped by what it is for. The
+The interface can call 150 commands. This page lists each of them, grouped by what it is for. The
 count is the length of the `collect_commands!` list in `specta_builder` (`src-tauri/src/lib.rs`).
 It equals the number of functions under `src-tauri/src/` with the `#[tauri::command]` attribute
 and the number of entries in the `commands` object of the generated `src/ipc/bindings.ts`. The
-three lists name the same 145 commands.
+three lists name the same 150 commands.
 
 Events are listed on [events.md](events.md), the settings file on [settings.md](settings.md), the
 Git configuration keys on [git-config.md](git-config.md). The other reference pages are listed on
@@ -21,7 +21,7 @@ Git configuration keys on [git-config.md](git-config.md). The other reference pa
 - [Commits and history](#commits-and-history) (6)
 - [Branches and tags](#branches-and-tags) (10)
 - [Stashes](#stashes) (4)
-- [Merging, rebase and conflicts](#merging-rebase-and-conflicts) (13)
+- [Merging, rebase and conflicts](#merging-rebase-and-conflicts) (17)
 - [Remotes and sync](#remotes-and-sync) (23)
 - [GitHub](#github) (18)
 - [Pull requests](#pull-requests) (10)
@@ -29,7 +29,7 @@ Git configuration keys on [git-config.md](git-config.md). The other reference pa
 - [Git flow](#git-flow) (5)
 - [Undo steps](#undo-steps) (5)
 - [Terminal](#terminal) (5)
-- [Settings and misc](#settings-and-misc) (11)
+- [Settings and misc](#settings-and-misc) (12)
 - [Measurement](#measurement) (2)
 
 ## How to read this page
@@ -324,7 +324,7 @@ refused while an operation is stopped, as the history commands are (see
 ## Merging, rebase and conflicts
 
 `src-tauri/src/commands/history.rs`, core `write/history_ops.rs`, `write/rebase_interactive.rs`,
-`write/conflict_ops.rs` and `write/merge_tool_ops.rs`.
+`write/conflict_ops.rs`, `write/merge_tool_ops.rs` and `resolve/ops.rs`.
 
 | Command | Arguments | Returns | Kind | What it does |
 | --- | --- | --- | --- | --- |
@@ -341,16 +341,24 @@ refused while an operation is stopped, as the history commands are (see
 | `conflictSides` | `id`, `path` | `ConflictSides` | read | The conflicted file as each side has it, read from the index. |
 | `mergeToolName` | `id` | `string` or `null` | read | The merge tool `merge.tool` names, read now; `null` when none is set or its name is not in the strict shape. |
 | `conflictMergeTool` | `id`, `path`, `tool`, `opId?` | `MergeToolOutcome` | step | Opens the conflicted file in the merge tool the Git settings name and waits until it closes. `opCancel` ends the tool. |
+| `conflictAutoResolve` | `id`, `paths: string[]?`, `opId?` | `AutoResolveRun` | turn | Merges each conflicted file again by function, class and key where every guard allows, writes it, and leaves it conflicted; `paths` (or, when `null`, every conflicted file). Answers each file's outcome ([auto-resolve.md](../architecture/auto-resolve.md)). |
+| `conflictAutoResolved` | `id` | `AutoResolved[]` | read | The files resolved automatically and not accepted: recorded for this conflict, still conflicted, still holding what was written. |
+| `conflictAutoAccept` | `id`, `paths: string[]`, `opId?` | `AutoAccept` | step | Marks each of `paths` resolved, each as its own step, only when it still holds what was written for this conflict; answers which were accepted, changed, no longer conflicted or failed. |
+| `conflictAutoPutBack` | `id`, `path`, `evenIfChanged: boolean`, `opId?` | `PutBack` | turn | Gives the file back what it held before it was resolved automatically. `Changed`, with nothing written, when the file changed since and `evenIfChanged` is false. |
 
 `step, joins`: a continue, skip or abort joins the open step of the operation it finishes when the
 timeline has one; with none (the operation was not started here) it files a step of its own that
 cannot be undone ([undo.md](../architecture/undo.md#what-a-step-is)). `fileWrite` is not a step: the
 conflict editor has its own undo (`NOT_A_STEP` in `steps/spec.rs`). `conflictMergeTool` holds the
 write turn while the tool is open, so the repository takes no other write meanwhile.
+`conflictAutoResolve` and `conflictAutoPutBack` are not steps: the content from before is kept in
+the git directory and put back by `conflictAutoPutBack`. Each path `conflictAutoAccept` accepts is
+a `MarkResolved` step; filed while an operation is stopped, it cannot be undone.
 
 Reported scopes: `Worktree`, `Index` and `Refs` for `merge`, `rebase`, `rebaseInteractive` and the
 three operation commands; `Worktree` and `Index` for `conflictTake` and `conflictMergeTool`; `Index`
-for `conflictMarkResolved`; `Worktree` for `fileWrite`. The three reads report nothing.
+for `conflictMarkResolved` and `conflictAutoAccept`; `Worktree` for `fileWrite`,
+`conflictAutoResolve` and `conflictAutoPutBack`. The four reads report nothing.
 
 Refusals and checks:
 
@@ -400,6 +408,20 @@ Refusals and checks:
   settings, read by the core; `tool` is only compared with it: `Your Git settings now name TOOL as
   the merge tool. Open the file in TOOL to use it.`
   ([writes.md](../architecture/writes.md#merge_tool_ops)).
+- `conflictAutoResolve` refuses when no merge, rebase, cherry-pick or revert is in progress:
+  `Conflicts are resolved automatically only while a merge, rebase, cherry-pick or revert is
+  stopped.` It tries a path of `paths` only when it is, byte for byte, a conflicted path the index
+  lists now. A file it does not write is answered as `Left` (with a reason), `NotTried` or `Failed`;
+  a failure for one file does not stop the others. A cancel during a run fails the Git command it
+  reaches and each later one, so those files are answered as `Failed`; the command still answers
+  normally.
+- `conflictAutoAccept` answers a path that is not conflicted in `notConflicted`, one that changed
+  since or was not resolved automatically for this conflict in `changed`, and an error for one path
+  in `failed`, without stopping the others.
+- `conflictAutoPutBack` refuses a path with no record for this conflict, or no longer conflicted:
+  `"PATH" was not resolved automatically, so there is no conflict to put back.`, and a missing copy
+  of the earlier content: `"PATH" cannot be put back: its content from before it was resolved
+  automatically was not found.`
 
 ## Remotes and sync
 
@@ -758,11 +780,12 @@ longer open.`
 | Command | Arguments | Returns | Kind | What it does |
 | --- | --- | --- | --- | --- |
 | `appVersion` | | `string` | read | The app's version, as built. |
-| `settingsGet` | | `Settings` | read | The theme, the graph's commit limit, whether merges fast-forward, the pull mode and the auto fetch interval. |
+| `settingsGet` | | `Settings` | read | The theme, the graph's commit limit, whether merges fast-forward, the pull mode, the auto fetch interval and whether conflicts are resolved automatically. |
 | `settingsSetTheme` | `theme: Theme` | `null` | app | Saves the theme and gives the window's own appearance the same theme. |
 | `settingsSetGraphCommitLimit` | `limit: number` | `null` | app | Saves the most commits a graph loads and restarts each open tab's graph with it, one generation later. |
 | `settingsSetMergeFastForward` | `on: boolean` | `null` | app | Saves whether a merge fast-forwards when it can. The next merge and forecast read it from the app's state. |
 | `settingsSetPullMode` | `mode: PullMode` | `null` | app | Saves how a pull joins the upstream when the person does not choose. |
+| `settingsSetAutoResolveConflicts` | `on: boolean` | `null` | app | Saves whether the conflicted files of an operation the app ran are resolved automatically when it stops. The interface reads it through `settingsGet` at each stop; no command takes it. |
 | `settingsSetAutoFetchSeconds` | `seconds: number` | `number` | app | Saves the time between background fetches (0: off; anything else kept from 10 to 3600) and returns the value saved. The timer uses it at once. |
 | `shellEnvFallback` | | `string` or `null` | read | Waits for the login shell's environment lookup, then says why Git runs with the environment memegit was started with instead; `null` when it does not, or when Git was not found. |
 | `promptHelperMissing` | | `string` or `null` | read | Why Git cannot ask for a password or passphrase in this run; `null` when prompts work. |

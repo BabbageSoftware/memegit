@@ -49,6 +49,7 @@ its fields, and what is kept elsewhere. How to change a setting is on
 | `pull_mode` | string | `"FfIfPossible"` | `"FfIfPossible"`, `"FfOnly"`, `"Rebase"` | any other value: `"FfIfPossible"`; the rest is kept |
 | `auto_fetch_seconds` | number | `60` | `0` (off), or 10 to 3600 | a number: rounded; 0 stays 0, any other is clamped to 10..3600; anything else: `60`; the rest is kept |
 | `priority_branches` | object: path to list of strings | `{}` | per repository, at most 16 local branch names | not an object: `{}`; a key whose value is not a list: dropped; in a list, entries that are not strings, strings that are not branch names and repeats after the first are dropped, and the list stops once 16 names are kept; a list left empty: dropped; the rest is kept |
+| `auto_resolve_conflicts` | boolean | `true` | `true`, `false` | anything but `false` (a string `"false"`, `0`, `null` included): `true`; the rest is kept |
 
 The 10-entry limit of `recent` is applied when a repository is opened (`AppState::open`),
 which puts it first and cuts the list to 10. A longer list read from the file is kept as it is
@@ -66,6 +67,7 @@ until then.
 | `pull_mode` | **Settings** › **General** › **Default pull**: `Pull (fast-forward if possible)`, `Pull (fast-forward only)`, `Pull (rebase)` | `settings_set_pull_mode` | a pull sent with no mode (the toolbar's **Pull**); the **Pull options** menu marks it `(default)` |
 | `auto_fetch_seconds` | **Settings** › **General** › **Auto fetch**: `every [ ] seconds`, applied with Enter or on leaving the field | `settings_set_auto_fetch_seconds` | the auto fetch timer (`auto_fetch.rs`), read at launch and told at once of a change; it fetches the active tab's repository |
 | `priority_branches` | a local branch's menu: `Make <name> a priority branch`, `Remove <name> from the priority branches`, and `Priority branches…`; also set up git flow (below) | `priority_branches_set`; `flow_setup` | `priority_branches`: the order of branches in the left panel and the graph ([../user/branches.md](../user/branches.md#priority-branches)) |
+| `auto_resolve_conflicts` | **Settings** › **General** › **Conflicts**: **Resolve conflicts automatically** | `settings_set_auto_resolve_conflicts` | the interface, through `settings_get`, each time a merge, rebase, cherry-pick, revert or pull it ran stops with conflicts ([../user/auto-resolve.md](../user/auto-resolve.md)); no command reads it |
 
 A `priority_branches` key is the repository's canonical common Git folder, so every worktree
 of one repository shares one list. A branch renamed in the app keeps its place on the list
@@ -87,7 +89,7 @@ refused or clamped; the file is never set aside.
 | Commits loaded per repository | (`settings/GeneralSection.tsx`) not a whole number from 100 to 100,000: refused, left as typed, `Enter a whole number from 100 to 100,000.` (the numbers in the system's number format, `toLocaleString`) | outside 100 to 100,000: refused, `The number of commits loaded must be from 100 to 100,000.` (fixed text); the same value again restarts nothing |
 | Auto fetch | (`settings/GeneralSection.tsx`) not a whole number: refused, left as typed, `Enter a whole number of seconds: 0, or from 10 to 3600.`; above 3600: sent as 3600 | 1 to 9: saved as 10; the field then shows the value saved |
 | Priority branches | at 16, the branch menu's `Make <name> a priority branch` (`actions/refActions.ts`) and the `Priority branches…` dialog's `Add a branch:` list are disabled: `The priority list is full (16 branches).` | refused, nothing changes: a name that is not a branch name (`“<name>” is not a branch name.`, `check_priority_names`), or more than 16 names (`The priority list holds at most 16 branches.`); repeats dropped after those checks |
-| Theme, Merging, Default pull | radio buttons and a checkbox: no other value can be chosen | the types allow no other value |
+| Theme, Merging, Default pull, Conflicts | radio buttons and checkboxes: no other value can be chosen | the types allow no other value |
 
 A control acts only while the settings screen is the top layer (`top`). A change takes
 effect once the core has saved it; there is no **Save** button.

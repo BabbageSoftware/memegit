@@ -68,6 +68,11 @@ Rules that hold across the page:
 | `gitflow.branch.*`, `gitflow.prefix.*` | in-process, every scope, the last value winning | git flow: the references read, the finish plan | a value that is not UTF-8 is shown lossily and never counted valid; `bugfix` and `support` read to see whether they are unset |
 | the keys of the next section | `git config -z --show-scope --get-regexp` | the GitHub sign-in | see below |
 
+Automatic conflict resolution names no key. The Git commands it runs read what they read
+themselves: `git check-attr` reads the attributes, `git cat-file --filters` applies the filter
+drivers and conversions they name, and `git merge-file`, by the code's comment, reads the
+repository's conflict style ([../architecture/auto-resolve.md](../architecture/auto-resolve.md)).
+
 ### The GitHub sign-in read
 
 Before each fetch (the background fetch included), pull, push and clone, `net::net_plan` runs
