@@ -25,7 +25,7 @@ import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
 import { useRunningWrite } from "../layout/writeGate";
 import { oneLine, shortCommand } from "../oplog/text";
-import type { RefTarget } from "../refs/RefMenu";
+import type { RefTarget } from "../refs/target";
 import { stepsOf, subscribeSteps } from "../steps/store";
 import { watchStatus } from "../changes/statusStore";
 import { useCommitSearch } from "./commitSearch";

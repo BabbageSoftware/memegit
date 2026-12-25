@@ -26,7 +26,7 @@ import { RUN_HOLDS_MERGE, runMenuEntries } from "./runActions";
 import { holdsMerge } from "../graph/run";
 import type { Action, Entry } from "./types";
 import { cherryPick, cherryPickRun, headName, mergeInto, rebaseOnto, revert, short, switchTo, writeLabels, type Workbench } from "../refs/actions";
-import { fullName } from "../refs/RefMenu";
+import { fullName } from "../refs/target";
 import type { DragSource, DropAt } from "../drag/drag";
 import { remoteOf } from "../refs/remoteOf";
 import { pushWithForceOffer } from "../remotes/push";

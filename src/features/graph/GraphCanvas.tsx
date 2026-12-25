@@ -108,7 +108,7 @@ import { ghostMarks, type GhostMarks } from "../ghost/ghostText";
 import { HostIcon } from "../icons/HostIcon";
 import { notifyInfo } from "../oplog/Notice";
 import type { CommitTarget } from "../refs/actions";
-import type { RefTarget } from "../refs/RefMenu";
+import type { RefTarget } from "../refs/target";
 import { oneLine } from "../oplog/text";
 import type { HostKind } from "../remotes/host";
 import { worktreeAt, worktreeTarget } from "../worktrees/worktrees";
