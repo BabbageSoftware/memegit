@@ -409,6 +409,112 @@ async fn remove_undo_does_not_put_back_an_upstream_outside_the_rule() {
     }
 }
 
+/// sec-undo: the branch removed with its worktree had a setting whose value begins with `-`
+/// and reads as an option to Git (`--file=<another file>`): the undo writes it back with
+/// `--local` and `--` before the key, as a value, byte for byte, and no other file is
+/// written.
+#[tokio::test]
+async fn remove_undo_writes_a_value_that_looks_like_an_option_back_as_a_value() {
+    let t = based();
+    let folder = beside(&t, "repo-dash");
+    add_linked(&t, "dash", &folder);
+    let elsewhere = beside(&t, "elsewhere-config");
+    let value = format!("--file={}", elsewhere.display());
+    t.git(&["config", "--add", "branch.dash.description", &value]);
+    let before = crate::undo_refs::branch_entries(&t, "dash");
+    let w = writer(&t).await;
+    let seen = look(&t, &folder);
+    w.worktree_remove(&text(&folder), true, &seen)
+        .await
+        .unwrap();
+
+    let plan = w.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None, "{plan:?}");
+    assert!(
+        plan.commands
+            .iter()
+            .any(|c| c == "git config --local --add -- branch.dash.description <value>"),
+        "{:?}",
+        plan.commands
+    );
+    undo_newest(&w).await.unwrap();
+    assert_eq!(crate::undo_refs::branch_entries(&t, "dash"), before);
+    assert_eq!(t.git(&["config", "--get-all", "branch.dash.description"]), value);
+    assert!(!elsewhere.exists(), "Git read the value as an option");
+    assert_eq!(linked(&t), [text(&folder)]);
+}
+
+/// sec-undo: the branch removed with its worktree had settings holding a bare token and an
+/// scp-form address with a password: they come back byte for byte, and neither value is in
+/// the plan, the operation log (its entries and the event each one sends), the steps, or
+/// the error and the finishing plan when the undo stops half-way at a write-back.
+#[tokio::test]
+async fn remove_undo_never_shows_a_value_it_writes_back() {
+    let t = based();
+    let folder = beside(&t, "repo-kept");
+    add_linked(&t, "kept", &folder);
+    let (token, scp) = (
+        crate::undo_refs::token_word(),
+        crate::undo_refs::scp_with_password(),
+    );
+    t.git(&["config", "--add", "branch.kept.description", &token]);
+    t.git(&["config", "--add", "branch.kept.pushRemote", &scp]);
+    let before = crate::undo_refs::branch_entries(&t, "kept");
+    let (w, oplog, heard) = crate::undo_refs::writer_hearing(&t);
+    let seen = look(&t, &folder);
+    w.worktree_remove(&text(&folder), true, &seen)
+        .await
+        .unwrap();
+    let hidden = |shown: &str, place: &str| {
+        assert!(!shown.contains(&token), "{place}: {shown}");
+        assert!(!shown.contains(&scp), "{place}: {shown}");
+        assert!(!shown.contains("er2-pass"), "{place}: {shown}");
+    };
+
+    let plan = w.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None, "{plan:?}");
+    assert_eq!(
+        plan.commands[1..3],
+        [
+            "git config --local --add -- branch.kept.description <value>",
+            "git config --local --add -- branch.kept.pushRemote <value>",
+        ]
+    );
+    hidden(&format!("{plan:?}"), "plan");
+
+    // The config file locked: the branch comes back, then the first write-back fails.
+    let lock = t.path().join(".git/config.lock");
+    std::fs::write(&lock, b"").unwrap();
+    let err = undo_newest(&w).await.unwrap_err();
+    assert!(
+        err.message.starts_with(
+            "The undo stopped half-way: git config --local --add -- branch.kept.description \
+             <value> failed"
+        ),
+        "{err:?}"
+    );
+    hidden(&format!("{err:?}"), "error");
+    let finish = w.undo_plan().await.unwrap();
+    assert!(
+        finish
+            .title
+            .as_deref()
+            .is_some_and(|t| t.starts_with("Finish undo")),
+        "{finish:?}"
+    );
+    hidden(&format!("{finish:?}"), "finishing plan");
+
+    std::fs::remove_file(&lock).unwrap();
+    undo_newest(&w).await.unwrap();
+    assert_eq!(crate::undo_refs::branch_entries(&t, "kept"), before);
+    assert_eq!(t.git(&["config", "branch.kept.description"]), token);
+    assert_eq!(t.git(&["config", "branch.kept.pushRemote"]), scp);
+    assert_eq!(linked(&t), [text(&folder)]);
+    hidden(&format!("{:?}", oplog.list()), "log");
+    hidden(&format!("{:?}", heard.lock().unwrap()), "log events");
+    hidden(&format!("{:?}", w.steps()), "steps");
+}
+
 #[tokio::test]
 async fn remove_without_the_branch_keeps_it() {
     let t = based();
