@@ -362,8 +362,11 @@ fn cannot_sentence(reason: &CannotUndo) -> String {
             "Cannot be undone: there were uncommitted changes.".into()
         }
         CannotUndo::NoCopy => "Cannot be undone: memegit could not keep what undo needs.".into(),
+        // Neutral: the secret may be in the address or in any other setting (B154).
         CannotUndo::AddressHeldPassword => {
-            "The old address held a password. It was not kept.".into()
+            "Cannot be undone: a setting of the remote held a password, so memegit did not \
+             keep it."
+                .into()
         }
         CannotUndo::ChangedInSettings => {
             "Cannot be undone here: change it in Git flow settings.".into()
@@ -1519,6 +1522,18 @@ mod tests {
             "Cannot be undone: the changes were too many files to keep a copy (6200 files; \
              memegit keeps at most 5000)."
         );
+    }
+
+    /// B154: a secret in a proxy, uploadpack or branch setting is not blamed on the address.
+    #[test]
+    fn a_secret_in_any_setting_of_the_remote_is_said_in_neutral_words() {
+        let said = cannot_sentence(&CannotUndo::AddressHeldPassword);
+        assert_eq!(
+            said,
+            "Cannot be undone: a setting of the remote held a password, so memegit did not \
+             keep it."
+        );
+        assert!(!said.contains("address"), "{said}");
     }
 
     /// The kind declared at `index` (serde's variant index); `None` past the last.

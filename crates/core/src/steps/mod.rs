@@ -147,7 +147,8 @@ pub enum CannotUndo {
     /// What undo needs could not be kept (an I/O failure in the git directory).
     NoCopy,
     /// A remote's address (or another of its settings) held a password or a token, so it
-    /// was not kept: a change of address or a removal of the remote.
+    /// was not kept: a change of address or a removal of the remote. Said in words that do
+    /// not name the address, since the secret may be in any setting.
     AddressHeldPassword,
     /// Set up git flow: its settings are changed in the Git flow settings dialog, not
     /// undone.
