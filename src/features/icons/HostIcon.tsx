@@ -7,6 +7,7 @@ import type { HostKind } from "../remotes/host";
 import { HOST_MARKS } from "./hostPaths";
 import { ServerIcon } from "./icons";
 
+/** The icon of a server of kind `kind`, 16 px unless `className` sizes it. */
 export function HostIcon({ kind, className }: { kind: HostKind; className?: string }) {
   if (kind === "other") return <ServerIcon className={className} />;
   return (
