@@ -1,6 +1,6 @@
 /**
- * `New repository` (the tab bar's `New…`) and `Publish to GitHub…`: the two dialogs that
- * make a repository on GitHub.
+ * `New repository` (the tab bar's `New…`), which makes a new repository locally or on
+ * GitHub, and `Publish to GitHub…`, which publishes the open repository to GitHub.
  *
  * `New repository` offers two choices. `Local only` is today's flow: the core's folder
  * dialog and `git init` (`repoInitDialog`), nothing else. `On GitHub` is a form: the folder,
@@ -39,7 +39,7 @@ import { originTaken, remoteNameProblem } from "./remoteName";
 
 export { originTaken, REMOTE_EMPTY, REMOTE_INVALID, remoteNameProblem, remoteTaken } from "./remoteName";
 
-/** Under Name: nothing typed (shown once a folder is chosen or the name was edited). */
+/** Under Name: nothing typed (in `New repository`, shown once a folder is chosen or the name was edited; in `Publish`, at once). */
 export const NAME_EMPTY = "Give the repository a name.";
 /** Under Name: a character GitHub does not take. */
 export const NAME_CHARS = 'Use only letters, digits, ".", "-" and "_".';
@@ -84,7 +84,6 @@ function lastPart(path: string): string {
   return parts[parts.length - 1] ?? "";
 }
 
-/** The sign-in as a dialog needs it. */
 /**
  * The sign-in as a dialog needs it: set up in this build (`setUp`), connected
  * (`connected`), the account's login (`login`, prefilled as a remote name). Never the
@@ -239,7 +238,7 @@ function NotConnected({ account, onConnect }: { account: Account; onConnect: () 
 
 /** What `New repository` is opened with, from the tab bar. */
 type NewProps = {
-  /** Closes the dialog: Cancel while idle, `Choose folder…` (before `onLocal`), or a create ended. */
+  /** Closes the dialog: Cancel or Escape while idle, `Choose folder…` (before `onLocal`), or once the core answered a create with what it made. */
   onClose: () => void;
   /** `Local only`: today's flow, the core's folder dialog and `git init`. */
   onLocal: () => void;
@@ -411,7 +410,7 @@ type PublishProps = {
   bench: Workbench;
   /** The repository's name, the name prefilled. */
   name: string;
-  /** Closes the dialog: Cancel while idle, a publish done, or a push the sign-in could not answer. */
+  /** Closes the dialog: Cancel or Escape while idle, a publish done, or a push the sign-in could not answer. */
   onClose: () => void;
 };
 

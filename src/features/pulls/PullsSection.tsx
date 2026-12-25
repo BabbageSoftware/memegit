@@ -38,7 +38,7 @@ export const CONNECT_LINE = "Connect to GitHub to see pull requests";
 export const MORE_LINE = "More on GitHub…";
 /** The filter showing the account's own pull requests (the default). */
 export const MINE = "Mine";
-/** The filter showing every open pull request. */
+/** The filter not limited to the account's own pull requests. */
 export const ALL = "All";
 /** A line's menu entry: checks the pull request out, as a write. */
 export const CHECK_OUT = "Check out";

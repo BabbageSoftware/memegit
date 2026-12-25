@@ -365,7 +365,7 @@ function filterMatches(repo: ListedRepo, filter: string): boolean {
   return needle === "" || `${repo.owner}/${repo.name}`.toLowerCase().includes(needle);
 }
 
-/** A failure no longer shown in the list (a cancel, the related read) is a notice. */
+/** A failure the list does not show (a cancel, the related read) is a notice. */
 function notifyErrorOf(e: unknown) {
   notifyError(toCoreError(e));
 }

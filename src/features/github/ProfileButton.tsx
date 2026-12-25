@@ -19,7 +19,7 @@ import { oneLine } from "../oplog/text";
 import { askSettingsAt, knownAccount, tellAccount, useKnownAccount, type KnownAccount } from "./account";
 import { openConnect } from "./connect";
 
-/** The button's text with no account known. */
+/** The button's text when no account is connected or none is known yet. */
 export const SIGN_IN = "Sign in";
 
 /** The toolbar button's look: an icon over a short text, cut at the width. */

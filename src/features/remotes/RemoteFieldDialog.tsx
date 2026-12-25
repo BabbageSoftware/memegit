@@ -57,8 +57,9 @@ type Props = {
 
 /**
  * The dialog for remote `name`. The name sent is the core's own listing, byte for byte; the
- * value typed is checked by the core. The address prefilled is the core's, secret cut out,
- * through `visibleText`.
+ * value typed is checked by the core. The address prefilled is the core's, from which the
+ * core has already cut any user, password or token (`cut`); `visibleText` only makes
+ * invisible characters visible.
  */
 export function RemoteFieldDialog({ bench, name, what, onClose }: Props) {
   const [seen, setSeen] = useState(() => bench.refs()?.remote_addresses?.find((a) => a.name === name) ?? null);

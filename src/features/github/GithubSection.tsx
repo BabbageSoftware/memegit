@@ -6,8 +6,9 @@
  * - Not connected: `Connect to GitHub`, which opens the connect dialog; a notice when
  *   GitHub stopped accepting the last sign-in.
  * - Connected: `Connected as LOGIN` and `Disconnect`, then `HTTPS to github.com uses this
- *   sign-in.` (a fetch, push or clone to `https://github.com/…` is answered by the
- *   sign-in); under them, when the sign-in
+ *   sign-in.` (a fetch, push or clone to `https://github.com/…` can be answered by the
+ *   sign-in when the core's conditions hold; otherwise the run uses the person's own
+ *   credentials); under them, when the sign-in
  *   cannot list repositories (connected before memegit asked for `repo`, or GitHub
  *   refused a listing for want of it), `memegit cannot list your repositories yet.` and
  *   `Connect again`, which runs the same connect: the old sign-in stays until the new one
@@ -41,7 +42,7 @@ import { CANNOT_LIST, NOT_SET_UP } from "./sentences";
 export { CANNOT_LIST, NOT_SET_UP } from "./sentences";
 /** Said after `Remove key`: the core removes the app's key locally, and GitHub still lists it. */
 export const KEY_REMOVED = "The key is still listed on GitHub. Delete it there: github.com/settings/keys.";
-/** Under `Connected as LOGIN`: HTTPS runs to `github.com` use this sign-in. */
+/** Under `Connected as LOGIN`. The core uses the sign-in for an HTTPS run to `github.com` only when its conditions hold; the sentence does not list them. */
 export const HTTPS_LINE = "HTTPS to github.com uses this sign-in.";
 
 /** The fields of the core's status the section shows; never a token, which the status does not carry. */

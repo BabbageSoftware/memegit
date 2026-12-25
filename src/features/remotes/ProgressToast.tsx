@@ -26,7 +26,7 @@ import { cancelOp, useRemoteOps, type RemoteOp } from "./ops";
 /** Whether any modal layer is open: the toast then docks in the top band. */
 const layered = () => topLayer() !== null;
 
-/** Every running operation, in the band, the corner's column or the corner; nothing while none runs. */
+/** Every running operation (and one just cancelled), in the band, the corner's column or the corner; nothing while there is none. */
 export function ProgressToast() {
   const ops = useRemoteOps();
   const band = useSyncExternalStore(subscribeLayers, layered);

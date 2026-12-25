@@ -53,8 +53,9 @@ type Props = {
 };
 
 /**
- * What the dialog shows: asking for a code; the user code to copy (the only part of the
- * connect the interface is ever given); or an ending's sentence, the core's or `STOPPED`.
+ * What the dialog shows: asking for a code; the user code to copy (of the connect's codes,
+ * the only one the interface is ever given; never the device code or the token); or an
+ * ending's sentence, the core's or `STOPPED`.
  */
 type Shown = { kind: "starting" } | { kind: "waiting"; code: string } | { kind: "failed"; message: string };
 

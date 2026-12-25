@@ -58,7 +58,7 @@ import { pullsKey, refreshPulls } from "./store";
 /** The label of the fork's choice between itself and the repository it was forked from. */
 export const INTO_REPOSITORY = "Into repository";
 
-/** The most characters of a title and of a description. */
+/** The most characters of a title. */
 export const MAX_TITLE = 256;
 /** The most characters of a description. */
 export const MAX_BODY = 65_536;
@@ -71,7 +71,7 @@ export function cutTo(s: string, most: number): string {
   for (let n = 0; n < most && at < s.length; n++) at += s.codePointAt(at)! > 0xffff ? 2 : 1;
   return s.slice(0, at);
 }
-/** The most reviewers, assignees and labels chosen. */
+/** The most reviewers chosen. */
 export const MOST_REVIEWERS = 15;
 /** The most assignees chosen. */
 export const MOST_ASSIGNEES = 10;
@@ -90,7 +90,7 @@ type Props = {
   onClose: () => void;
 };
 
-/** A person's name is shown as it is (the picker passes it through `oneLine`). */
+/** An entry that is its own name (a login, or a branch in Into); the picker shows it through `oneLine`. */
 const self = (s: string) => s;
 /** A label is chosen and shown by its name. */
 const labelName = (l: Label) => l.name;
@@ -133,7 +133,8 @@ function useList<T>(repoId: RepoId, kind: ListKind, load: () => Promise<KeptList
 
 /**
  * The dialog itself, for the repository of `bench`; see the header for what it shows and
- * when it sends. Title and description never leave its state except in `prCreate`.
+ * when it sends. Title and description leave its state only in the create it sends
+ * (`createPull`, then `prCreate`).
  */
 export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
   const { repoId } = bench;

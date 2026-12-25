@@ -28,7 +28,11 @@ type Props = {
   onClose: () => void;
   /** A clone finished and the core opened it in a tab. */
   onCloned: () => void;
-  /** What to start with (a retry's address, its secret already taken out, and folder); empty by default. */
+  /**
+   * What to start with: empty by default; for a retry, the folder and the address with its
+   * user part taken out by `withoutPassword` (so no password, or token written as the user
+   * name); a query or fragment is kept as typed.
+   */
   initial?: CloneRequest;
   /** The clone failed and the person asked to try again with `request`. */
   onRetry?: (request: CloneRequest) => void;
@@ -68,8 +72,9 @@ export function userInfoShape(address: string): "none" | "user" | "password" {
 
 /**
  * `address` with its user part taken out whole, the scheme and everything after the last `@`
- * kept, so a retry never shows or holds a password or a token: a sign-in name and a local path
- * are kept as typed.
+ * kept, so a retry never shows or holds a password or a token written in the user part. A
+ * query and a fragment are kept as typed (unlike the core's `cut`), and so are a plain
+ * sign-in name (outside HTTP(S) and FTP(S)) and a local path.
  */
 export function withoutPassword(address: string): string {
   const { head, info, tail, name } = splitUserInfo(address);
@@ -98,8 +103,9 @@ function retryWith(onRetry: (request: CloneRequest) => void, request: CloneReque
 }
 
 /**
- * The dialog itself. The address typed lives in its state only until the clone starts;
- * a retry is given it through `withoutPassword`.
+ * The dialog itself. The address typed lives in its state until the dialog closes, as the
+ * clone starts; a retry is given it through `withoutPassword` (user part out, query and
+ * fragment kept).
  */
 export function CloneDialog({ onClose, onCloned, initial, onRetry }: Props) {
   const [address, setAddress] = useState(initial?.address ?? "");

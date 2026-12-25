@@ -35,7 +35,7 @@ export type FetchState = {
   lastFetchedMs: number | null;
 };
 
-/** The status of a repository not read yet: not failing, never fetched. */
+/** The status of a repository not read yet: not failing, no fetch known. */
 const NONE: FetchState = { failing: false, lastFetchedMs: null };
 
 /** Every repository's status, replaced whole on each change so a render sees a new value. */

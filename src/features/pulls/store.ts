@@ -46,8 +46,8 @@
  * unknown asks again, when it ends, each request still on its way). `prEntry`, asked when the
  * entry is chosen, and a create refused as signed out tell it too (`accountSaid`).
  *
- * A failed refresh keeps what is held for the same key and is not reported: the design's
- * stated exception to the interface's error pattern (the chip is a convenience; a notice
+ * A failed refresh keeps what is held for the same key and is not reported: an exception,
+ * on purpose, to the interface's error pattern (the chip is a convenience; a notice
  * at every failure would be worse than a chip briefly stale). The core takes a 401 through
  * the existing signed-out handling.
  *
@@ -150,7 +150,10 @@ function tell(repoId: RepoId) {
   for (const l of [...(listeners.get(repoId) ?? [])]) l();
 }
 
-/** Holds `pulls` (sorted, lowest number first) for the entry's current key; nothing is told when nothing changes. */
+/**
+ * Holds `pulls` (sorted, lowest number first) for the entry's current key and tells the
+ * listeners; only an empty answer over an empty hold for the same key tells nothing.
+ */
 function hold(repoId: RepoId, e: Entry, pulls: readonly OpenPull[]) {
   if (pulls.length === 0 && e.held.pulls.length === 0 && e.held.key === (e.key ?? null)) return;
   e.held = { key: e.key ?? null, pulls: [...pulls].sort((a, b) => a.number - b.number) };
@@ -158,7 +161,7 @@ function hold(repoId: RepoId, e: Entry, pulls: readonly OpenPull[]) {
 }
 
 /**
- * Makes one request for `key`: takes the answer only while the key is still this one,
+ * Makes one request for `key`: holds its pull requests only while the key is still this one,
  * tells how the account stands as the header says, and asks once more at its end when
  * asked again meanwhile.
  */
