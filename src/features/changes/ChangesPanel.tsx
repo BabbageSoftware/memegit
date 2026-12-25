@@ -102,14 +102,13 @@ const isFolder = (path: string) => path.endsWith("/");
  * store and diffs with `diff_worktree_file`; it writes through the write gate (staging and
  * unstaging whole files with `writeWholeFiles`, also Stage all and Unstage all; staging
  * and unstaging lines with `stage_lines` / `unstage_lines`; discarding with `discard`
- * after a confirmation; committing through the commit box). The rows, their tips, the
- * buttons' names, the diff bar's path and its tooltip (`DiffBar`), and the note on an
- * untracked folder show paths as they are; the two notices (a file changed while a
- * Discard was asked about, unsaved edits dropped) show them through `visibleText` (line
- * breaks kept); the write labels hold them as they are and are shown through `oneLine`
- * (among them the disabled reasons, the running line and its Cancel button), through
- * `visibleText` in the busy notice, and as they are in the merge tool button's tip.
- * Confirmations and the top line's branch go through `oneLine`.
+ * after a confirmation; committing through the commit box). Paths are shown through
+ * `oneLine`: in the rows, their tips, the buttons' names, the diff bar's path and its
+ * tooltip (`DiffBar`), the note on an untracked folder, the two notices (a file changed
+ * while a Discard was asked about, unsaved edits dropped) and the confirmations; the top
+ * line's branch too. The write labels hold paths as they are and are shown through
+ * `oneLine` (among them the disabled reasons, the running line and its Cancel button, the
+ * busy notice and the merge tool button's tip).
  */
 export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Props) {
   const [status, setStatus] = useState<Status | null>(null);
@@ -167,7 +166,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
       p.withdraw.abort();
       notifyError({
         kind: "Internal",
-        message: `${p.file.path} changed while you were deciding, so nothing was discarded. Look at it again.`,
+        message: `${oneLine(p.file.path)} changed while you were deciding, so nothing was discarded. Look at it again.`,
         detail: null,
       });
     }
@@ -184,7 +183,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
       dropDraft(repoId, path);
       notifyError({
         kind: "Internal",
-        message: `Your unsaved edits to ${path} were dropped: it no longer has a conflict to resolve.`,
+        message: `Your unsaved edits to ${oneLine(path)} were dropped: it no longer has a conflict to resolve.`,
         detail: null,
       });
     }
@@ -465,7 +464,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
         )}
         {isFolder(current.path) && (
           <p role="note" className="px-3 py-1 text-xs text-fg-muted">
-            {current.path} is an untracked folder. Stage it to add the files inside it that Git does not ignore.
+            {oneLine(current.path)} is an untracked folder. Stage it to add the files inside it that Git does not ignore.
           </p>
         )}
         {current.failed && (
@@ -523,14 +522,14 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
                 <button
                   data-conflict-row=""
                   aria-current={conflict === path ? "true" : undefined}
-                  title={`Resolve ${path}`}
+                  title={`Resolve ${oneLine(path)}`}
                   className="flex h-full min-w-0 flex-1 items-center gap-2 pr-3 pl-3 text-left aria-[current=true]:text-accent"
                   onClick={() => openConflict(path)}
                 >
                   <span aria-label="Conflicted" className={KIND_LETTER_CLASS.Conflicted}>
                     {KIND_LETTER.Conflicted}
                   </span>
-                  <span className="truncate">{path}</span>
+                  <span className="truncate">{oneLine(path)}</span>
                   {conflict !== path && getDraft(repoId, path) ? (
                     <span className="ml-auto shrink-0 text-xs text-warn">unsaved edits</span>
                   ) : (
@@ -564,11 +563,11 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
               chosen={current?.side === "Unstaged" && current.path === f.path}
               onOpen={() => show({ side: "Unstaged", path: f.path })}
             >
-              <RowButton label={`Discard ${f.path}`} disabled={writing} busy={asking.has(f.path) ? ASKING_COVER : null} onClick={() => discard(f)}>
+              <RowButton label={`Discard ${oneLine(f.path)}`} disabled={writing} busy={asking.has(f.path) ? ASKING_COVER : null} onClick={() => discard(f)}>
                 ↺
               </RowButton>
               <RowButton
-                label={`Stage ${f.path}`}
+                label={`Stage ${oneLine(f.path)}`}
                 disabled={writing}
                 stagePath={f.path}
                 onClick={() => writeFiles(`Staging ${f.path}`, "stage", [f.path])}
@@ -592,7 +591,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
           row={(f) => (
             <FileRow file={f} chosen={current?.side === "Staged" && current.path === f.path} onOpen={() => show({ side: "Staged", path: f.path })}>
               <RowButton
-                label={`Unstage ${f.path}`}
+                label={`Unstage ${oneLine(f.path)}`}
                 disabled={writing}
                 // A rename is unstaged whole: the new name leaves the index, the old one returns.
                 onClick={() => writeFiles(`Unstaging ${f.path}`, "unstage", f.old_path ? [f.old_path, f.path] : [f.path])}
@@ -766,7 +765,7 @@ function FileRow({ file, intentToAdd, chosen, onOpen, children }: FileRowProps) 
     <>
       <button
         aria-current={chosen ? "true" : undefined}
-        title={file.old_path ? `${file.old_path} → ${file.path}` : file.path}
+        title={file.old_path ? `${oneLine(file.old_path)} → ${oneLine(file.path)}` : oneLine(file.path)}
         className="flex h-full min-w-0 flex-1 items-center gap-2 pl-3 text-left aria-[current=true]:text-accent"
         onClick={onOpen}
       >
@@ -775,13 +774,13 @@ function FileRow({ file, intentToAdd, chosen, onOpen, children }: FileRowProps) 
         </span>
         {file.old_path && (
           <>
-            <span className="truncate text-fg-muted">{file.old_path}</span>
+            <span className="truncate text-fg-muted">{oneLine(file.old_path)}</span>
             <span aria-hidden="true" className="text-fg-muted">
               →
             </span>
           </>
         )}
-        <span className="truncate">{file.path}</span>
+        <span className="truncate">{oneLine(file.path)}</span>
       </button>
       <span className="flex shrink-0 pr-1">{children}</span>
     </>

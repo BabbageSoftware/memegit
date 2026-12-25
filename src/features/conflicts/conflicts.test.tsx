@@ -918,3 +918,29 @@ test("the notice of edits dropped by the editor names the path on one line, with
   await settle();
   expect(screen.getByRole("alert").textContent).toContain(`Your unsaved edits to ${SHOWN_PATH} were dropped`);
 });
+
+test("the notice of drafts dropped by the working changes names the path on one line, with its hidden characters as code points", async () => {
+  setDraft(1, HOSTILE_PATH, { base: "x\n", text: "y\n" });
+  commands.status.mockResolvedValue(status());
+  render(
+    <>
+      <Notices />
+      <ChangesPanel repoId={1} />
+    </>,
+  );
+  await settle();
+  expect(screen.getByRole("alert").textContent).toContain(`Your unsaved edits to ${SHOWN_PATH} were dropped`);
+});
+
+test("a conflicted file's row shows its path's hidden characters as code points, and opens the path as listed", async () => {
+  commands.status.mockResolvedValue(status({ in_progress: "Merge", conflicted: [HOSTILE_PATH] }));
+  commands.fileRead.mockResolvedValue("x\n");
+  render(<ChangesPanel repoId={1} />);
+  await settle();
+  const row = screen.getByTitle(`Resolve ${SHOWN_PATH}`);
+  expect(row.textContent).toContain(SHOWN_PATH);
+  fireEvent.click(row);
+  await settle();
+  await settle();
+  expect(commands.fileRead).toHaveBeenCalledWith(1, HOSTILE_PATH);
+});
