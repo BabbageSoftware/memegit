@@ -13,11 +13,13 @@ use gix::revwalk::graph::Commit;
 use serde::Serialize;
 
 use super::refs::{self, WalkLimits};
-use super::upstream::{home_remote, home_remote_in};
+use super::upstream::home_remote_in;
 use super::{lossy, read_error};
 use crate::github::pulls::GithubRepo;
 use crate::write::github_remote::github_repo_of;
-use crate::write::remote_ops::{current_push_branch, push_destination, tracking_ref};
+use crate::write::remote_ops::{
+    current_push_branch, is_usable_remote, push_destination, tracking_ref,
+};
 use crate::{HeadState, Repo, Result};
 
 /// The most characters the preset title has, as the dialog's title field allows.
@@ -115,8 +117,8 @@ pub fn pr_context(repo: &Repo) -> Result<std::result::Result<PrContext, NoPull>>
 }
 
 /// The repository pull requests belong to (design, Part 1): the home remote of the
-/// current branch ([`home_remote`]: its upstream's remote, else the active remote), when
-/// that remote's address is a GitHub repository's.
+/// current branch ([`home_remote`](super::upstream::home_remote): its upstream's remote,
+/// else the active remote), when that remote's address is a GitHub repository's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PullHome {
     /// The owner and repository on GitHub, from the remote's address.
@@ -135,14 +137,28 @@ pub fn pull_home(repo: &Repo) -> Result<Option<PullHome>> {
         HeadState::Branch(branch) | HeadState::Unborn(branch) => Some(branch),
         HeadState::Detached(_) => None,
     };
-    let Some(remote) = home_remote(repo, branch.as_deref())? else {
-        return Ok(None);
-    };
+    Ok(home_github(&gix, branch.as_deref()).map(|(remote, repo)| PullHome { repo, remote }))
+}
+
+/// The home remote of the branch `local` ([`home_remote`](super::upstream::home_remote))
+/// and the GitHub repository of its address, read on the one handle `gix`: only when the
+/// remote is, byte for byte, one of the configured remotes' names that may reach Git, and
+/// its address is a GitHub repository's. What [`pull_home`] and
+/// [`home_repo`](crate::github::repos_write::home_repo) answer from.
+pub(crate) fn home_github(
+    gix: &gix::Repository,
+    local: Option<&str>,
+) -> Option<(String, GithubRepo)> {
+    let remote = home_remote_in(gix, local)?;
+    let listed = refs::remote_names(gix)
+        .iter()
+        .any(|n| *n == remote && is_usable_remote(n));
+    if !listed {
+        return None;
+    }
     let address = refs::stored_address(gix.config_snapshot().plumbing(), &remote);
-    Ok(address
-        .as_deref()
-        .and_then(github_repo_of)
-        .map(|repo| PullHome { repo, remote }))
+    let repo = address.as_deref().and_then(github_repo_of)?;
+    Some((remote, repo))
 }
 
 /// The small read of `repo` now ([`PrHead`]); refuses as [`pr_context`] does.
@@ -1090,5 +1106,37 @@ mod tests {
         let p = prepare(&dir);
         let shown = format!("{p:?}");
         assert!(!shown.contains("github.com"), "{shown}");
+    }
+
+    /// The GitHub repository pull requests belong to is read on one handle: by
+    /// [`pull_home`] and by [`home_repo`](crate::github::repos_write::home_repo) alike, with
+    /// an upstream on another remote and with none (B271).
+    #[test]
+    fn the_home_repository_is_read_on_one_handle() {
+        let (_root, dir, bare) = fixture();
+        let repo = Repo::open(&dir).unwrap();
+        let opened = || crate::repo::HANDLES_OPENED.with(|n| n.get());
+        let count = |read: &dyn Fn()| {
+            let before = opened();
+            read();
+            opened() - before
+        };
+        let pull = || assert!(pull_home(&repo).unwrap().is_some());
+        let home = || {
+            assert!(
+                crate::github::repos_write::home_repo(&repo)
+                    .unwrap()
+                    .is_some()
+            )
+        };
+        assert_eq!((count(&pull), count(&home)), (1, 1));
+        git(&dir, &["remote", "add", "fork", bare.to_str().unwrap()]);
+        git(&dir, &["fetch", "-q", "fork"]);
+        git(
+            &dir,
+            &["remote", "set-url", "fork", "git@github.com:me/r.git"],
+        );
+        git(&dir, &["branch", "-q", "-u", "fork/main"]);
+        assert_eq!((count(&pull), count(&home)), (1, 1));
     }
 }

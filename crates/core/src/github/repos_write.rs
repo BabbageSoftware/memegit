@@ -402,14 +402,12 @@ pub fn active_repo(repo: &Repo) -> Result<Option<GithubRepo>> {
 /// The GitHub repository of the remote the current branch's pull requests default to
 /// ([`home_remote`](crate::read::upstream::home_remote)), when it is one.
 pub fn home_repo(repo: &Repo) -> Result<Option<GithubRepo>> {
-    let branch = match crate::repo::head_state(&repo.gix_for_read()?)? {
+    let gix = repo.gix_for_read()?;
+    let branch = match crate::repo::head_state(&gix)? {
         HeadState::Branch(name) => Some(name),
         _ => None,
     };
-    let Some(remote) = crate::read::upstream::home_remote(repo, branch.as_deref())? else {
-        return Ok(None);
-    };
-    remote_repo(repo, &remote)
+    Ok(crate::read::pull_request::home_github(&gix, branch.as_deref()).map(|(_, gh)| gh))
 }
 
 fn github_of(gix: &gix::Repository, remote: &str) -> Option<GithubRepo> {
