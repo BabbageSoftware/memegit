@@ -1,0 +1,479 @@
+# How the app changes a repository
+
+Everything that changes a repository runs the real `git` program through
+`crates/core/src/write/`. There is no second path: the interface asks for a write through its
+write gate (see [interface.md](interface.md)), the command layer calls one public method of
+`RepoWriter`, and that method runs Git through the repository's queue and the shared runner.
+Reads do not take the write turn or use the runner; the status read starts its own `git status`
+(see [reads.md](reads.md)).
+
+This page covers the queue, the runner, the environment of each Git process the runner starts,
+progress and cancelling, previews before a write, each family of write, and the operation log. The
+undo engine that wraps the writes that are steps is on [undo.md](undo.md). The rules these pieces
+keep are listed with their reasons on [security.md](security.md).
+
+## The queue: one write at a time
+
+`crates/core/src/write/queue.rs` holds `RepoWriter`, one per open repository tab. Its
+module comment states the rule: commands run one at a time, in the order they arrived.
+
+- `RepoWriter::turn` waits for the repository's write turn and returns a `WriteTurn`.
+  The turn is held until the `WriteTurn` is dropped: also on an error, a panic or a
+  dropped future.
+- The turn is a fair `tokio::sync::Mutex<()>`, so turns are taken in arrival order.
+  It is never poisoned, so a command that panics frees the queue as it unwinds.
+- Why one at a time: a write is never one command. It is checks, a command, and the
+  reading of the result. The `WriteTurn` comment says they "happen with no other write in
+  between". The family modules repeat it, for example `history_ops.rs`: "Each method
+  holds one write turn for its checks, its command and the reading of its outcome, so no
+  other write can change the repository in between."
+- While a turn is held, run commands through `WriteTurn::run`. Calling `RepoWriter::run`
+  or `RepoWriter::turn` from the task that holds a turn would wait for that same turn
+  forever. Debug builds panic instead (`RepoWriter::assert_not_holding`).
+- `RepoWriter::try_idle_turn` gives the turn only when no write holds it. It is for a
+  short look that must not run while a write's command may be changing what is looked at.
+- The background fetch takes the turn through `RepoWriter::try_background_turn`: only
+  when no write holds it or waits for it. A write that asks for the turn while the fetch
+  holds it cancels the fetch's token (`RepoWriter::want`), so the write goes ahead.
+- `RepoWriter::new` creates the repository's `Steps` (the undo timeline), sweeps undo
+  folders left by processes that have ended, and tidies a folder a killed interactive
+  rebase left (`rebase_interactive::tidy_at_open`). Dropping the writer (the tab closed)
+  removes this writer's own undo folder.
+
+Rule for a change: a write takes the turn once, does every check that decides what it
+will do inside that turn, and only then runs Git. A check made before the turn is taken
+may be repeated, never replaced.
+
+## The runner
+
+`crates/core/src/write/runner.rs` holds `GitRunner`, shared by every repository's queue.
+Its module comment: one `git` command, an explicit argument vector and working directory,
+never a shell; a fixed environment so no prompt or editor can open; cancellable, ending
+every process the command started; logged in the operation log.
+
+A command is a `GitCmd`. Its fields that matter when changing a write:
+
+| Field | What it does |
+| --- | --- |
+| `args` | The arguments after `git`. Never joined into a shell line. |
+| `stdin` | Bytes written to standard input, which is then closed. |
+| `ok_codes` | Exit codes that count as success; `[0]` by default. |
+| `on_stderr_line` | Called with each line of standard error; `\r` also ends a line. |
+| `extra_env` | Variables set last, over the required ones. |
+| `hold_gc` | Turns automatic gc and maintenance off through `GIT_CONFIG_COUNT`. |
+| `config` | Settings for this command only, through `GIT_CONFIG_COUNT`. |
+| `hide_subjects` | Passes Git's output through `without_subjects` before it is logged or shown. |
+| `prompts` | `Prompts::Ask` (the person answers) or `Prompts::Refuse` (nobody does). |
+| `unlogged` | The runner records nothing; the caller logs the command itself, if at all. |
+| `remote_addresses` | The addresses the command contacts, for choosing the app's SSH key. |
+| `log_output_as` | What the log records as the output, in place of what was printed. |
+| `log_command_as` | What the log records as the command, for an argument that may hold a secret. |
+| `env_remove` | Inherited variables the command does not get (`*` ends a prefix). |
+| `sign_in` | The run is answered by the GitHub sign-in (set only by `NetPlan::apply`). |
+| `sign_in_notice` | A notice raised before a foreground run (set only by `NetPlan::apply`). |
+
+`GitRunner::run` returns a `GitOutput` or a `CoreError`:
+
+- `GitFailed`, with standard error (redacted) in `detail`, when the exit code is not in
+  `ok_codes`.
+- `PromptRefused` when a credential prompt of the command was cancelled or timed out:
+  `git <subcommand> stopped: the credential prompt was cancelled or not answered in time.`
+- `SignInFailed` with `SIGN_IN_FAILED` and nothing of Git's, for a sign-in run whose first
+  question was refused, or that was answered and then failed with Git's own `fatal:` line
+  on exit 128 holding `Authentication failed` or `returned error: 403`
+  (`sign_in_rejected`).
+- `GitFailed` with `PUSH_DENIED` and nothing of Git's, for an answered sign-in push that
+  GitHub refused for want of permission (`permission_denied`).
+- `Cancelled` (`The Git command was cancelled.`) when the token fires first.
+- `Io` when `git` cannot start: `The repository folder <path> no longer exists.` or
+  `Could not run <git>.`
+
+`GitOutput::stdout` is never cut, since callers parse it. `GitOutput::stderr` keeps at most
+the first 256 KiB and the last 768 KiB, with one note where the middle was cut
+(`CappedBytes`). The cut drops the partial lines on both sides, so a secret or an address
+is kept whole or not at all, and redaction sees the whole of it. Both fields are Git's raw
+output, not redacted: pass them through `RepoWriter::redact` before showing, logging or
+emitting them.
+
+`failure_message` builds the one-line summary of a failure. For a held index lock it says:
+`Git could not lock the index: the file index.lock exists. Another Git process may be
+running in this repository; if none is, delete index.lock and try again.` Otherwise it
+quotes Git's first `fatal:` or `error:` line, else the last non-empty line of standard error
+(which may be a hook's), as `git <sub> failed: <line>`. With no line at all it says `git <sub>
+failed with exit code <n>.` or `git <sub> ended without an exit code.`
+
+## The environment of a Git process the runner starts
+
+The environment comes from `crates/core/src/write/env.rs`: `EnvSource::start` asks the
+person's login shell for its environment once, on a thread of its own, and gives up after
+`LOOKUP_TIMEOUT` (5 seconds). Why the login shell: hooks and tools installed for the shell
+must be found. When the lookup fails, the environment memegit was started with is used, and
+the operation log says so once (`GitRunner::log_env_fallback`):
+`Could not read the login shell environment: <reason>` followed by
+`Git commands run with the inherited environment instead, so hooks and tools installed for
+the shell may not be found.` The variables `PWD`, `OLDPWD`, `SHLVL` and `_` describe the
+lookup shell's own session and are removed (`SHELL_SESSION_VARS`).
+
+`child_env` in `runner.rs` builds what each child gets, in this order. The child starts
+from an empty environment (`env_clear`), so nothing else reaches it.
+
+1. The source environment, less:
+   - `REDIRECT_VARS`: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
+     `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`. They would point
+     Git at another repository, index or object store.
+   - `GIT_CHILD_VARS`: `GIT_CONFIG_PARAMETERS`, `GIT_EXEC_PATH`, `GIT_QUARANTINE_PATH`,
+     `GIT_PREFIX`, `GIT_REFLOG_ACTION`. Git sets them for its own children; inherited when
+     memegit is started from inside a hook or alias, they would change what Git does.
+   - `LC_ALL`, which would override `LC_MESSAGES`. Its value is kept as `LANG`, so its
+     choice still holds for everything else.
+   - `MEMEGIT_ASKPASS_SOCK` and `MEMEGIT_ASKPASS_TOKEN`, so an inherited prompt socket or
+     token is never used.
+   - Each variable the command's `env_remove` names.
+2. The required variables: `GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS` and `SSH_ASKPASS` (the
+   prompt helper, or the program that answers nothing), `SSH_ASKPASS_REQUIRE=force`,
+   `GIT_EDITOR=true`, `GIT_SEQUENCE_EDITOR=true`, `GIT_MERGE_AUTOEDIT=no`,
+   `LC_MESSAGES=C`. Why: no prompt or editor can open, and Git's messages are in English,
+   which the parsers rely on.
+3. With `hold_gc`, `gc.auto=0` and `maintenance.auto=false`, then the command's `config`,
+   as `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` numbered after the source's own
+   `GIT_CONFIG_COUNT` settings. Why the environment and not `-c`: the command as logged does
+   not change.
+4. The prompt socket and the run's prompt token.
+5. The command's `extra_env`. `GitRunner::run` puts the one `GIT_SSH_COMMAND` the app sets
+   at its front, so the command's own variables win.
+
+`GitRunner::ssh_command` decides that `GIT_SSH_COMMAND`. It sets `ssh`, then `-o BatchMode=yes` when
+the command's prompts are refused, then the app's own key (`identity_option`) when the key is a
+regular file and at least one of the command's addresses is a `github.com` SSH address by
+`GithubRemote::parse`. The addresses are every fetch and push address of the remotes the command
+names, and the option holds for every host the command contacts (see
+[security.md](security.md#when-the-apps-key-is-offered)). It sets nothing for a command that
+contacts no remote, and nothing when the person chose an SSH command of their own: `GIT_SSH_COMMAND`
+or `GIT_SSH` in the environment, `core.sshCommand` in the command's arguments, or `core.sshCommand`
+in the configuration Git reads there. That last one is asked of Git itself with one `git config
+--get core.sshCommand` process. Why not in-process: the child runs with the login shell's
+environment, whose `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_NOSYSTEM` can name
+other files than the app's own environment does. Any doubt leaves the person's setup as it is.
+
+`platform::lead_own_group` makes each child lead a process group of its own, so a cancel
+can end everything it started.
+
+### Runs that talk to a server
+
+`crates/core/src/write/net.rs` decides, just before the run and in the same turn, what a
+fetch, push or clone is started with. Every such run is built as
+`net_plan(…).await.apply(cmd)`. A plain plan leaves the command unchanged. An eligible plan
+(the GitHub sign-in answers the run) carries settings placed last on the command line,
+arguments placed before the command's `--`, variables removed from the environment
+(`SIGN_IN_ENV_REMOVE`) and the sign-in mark. The conditions and why each exists are on
+[github.md](github.md#when-the-token-answers-git).
+
+Every run that talks to a server also runs with `-c protocol.ext.allow=never -c
+protocol.fd.allow=never` (`NO_PROGRAM_TRANSPORTS`): clone, fetch (also inside a pull),
+`pull_branch`, push and deleting a remote branch in `remote_ops`, `push_tag` in `tag_ops`, the
+pull request fetch in `pull_ops`, and the background fetch. So neither a pasted address nor one
+stored in a configuration can reach Git's program-running transports. The other commands in
+`remote_ops` (`git remote add`, `git config`) do not carry it.
+
+## Progress and cancelling
+
+Fetch, pull, push and clone run with `--progress`. `crates/core/src/write/progress.rs`
+reads each standard error line with `parse_line`. A line becomes a `Progress` only when its
+phase is one Git itself prints (`Enumerating objects`, `Counting objects`, `Compressing
+objects`, `Writing objects`, `Receiving objects`, `Resolving deltas`, `Unpacking objects`,
+`Checking connectivity`, `Checking out files`, `Updating index flags`). The phase in the
+result is the module's own text, never the line's, so nothing a server sends (`remote: …`)
+reaches the interface unparsed. `Throttle` paces the updates to at most 10 a second
+(`Throttle::INTERVAL`, 100 ms).
+
+Before a line reaches `on_stderr_line`, the runner redacts it, since lines may become
+events. A line longer than 64 KiB (`MAX_LINE_BYTES`) is not delivered at all: a piece of it
+could end inside a secret that redaction would then miss.
+
+Cancelling goes through a `CancelToken`:
+
+- `queue::cancellable(cancel, write)` runs any write of a `RepoWriter` so that the token
+  stops it. Waiting for the turn ends as `Cancelled`, and so does every command the turn
+  runs. Writes started outside it cannot be cancelled, except fetch, pull and push, which
+  take a token themselves.
+- The command layer starts a write under an `op_id` with `AppState::run_as_op`
+  (`src-tauri/src/state.rs`); the interface's `op_cancel` command fires that token.
+  `AppState::cancel_all_ops` cancels every running operation at exit.
+- When the token fires during a command, `ChildGuard::end_and_reap` ends the child's
+  process group with `SIGTERM`, then `SIGKILL` after `platform::CHILD_TERM_GRACE`. The log
+  entry reads `[cancelled: the command and everything it started were ended]`.
+- A `ChildGuard` dropped before it is disarmed (a panic, an abandoned future) kills the
+  whole group.
+- After `git` exits, output is still read for one second (`DRAIN_AFTER_EXIT`), for a
+  background process that inherited the pipes. The child is reaped only after that drain,
+  so a cancel during it can still end what it left running.
+
+## Before a write: previews and forecasts
+
+Nothing in this section writes. Each is how the interface shows what a write will do before
+the person presses it.
+
+- **Command previews.** `crates/core/src/write/preview.rs` holds, per write variant
+  (`PreviewKey`), the logged command as a template, with variable arguments as placeholders
+  (`<branch>`, `<commit>`, `<paths>`). Every literal word the core passes is kept, safety
+  flags included, so a preview, the receipt and the operation log show the same text. The
+  one exception: a run the GitHub sign-in answers is logged with its extra `-c` settings,
+  which the template leaves out. `tests/preview.rs` runs each variant and checks its logged
+  command against its template with `preview::matches`. The step's main command is the
+  first logged command that matches one of the kind's templates (`steps::spec::main_keys`).
+- **Forecasts.** `crates/core/src/read/forecast.rs` works out what a merge, rebase,
+  cherry-pick, revert or reset would do to the current branch, in-process, from the commit
+  graph and the configuration. No `git` runs. The walk stops after `WALK_LIMIT` (10,000)
+  commits and at the edge of a shallow clone; the answer is then `Unknown`.
+- **Undo cover.** `RepoWriter::undo_cover` tells a confirmation whether the write it asks
+  about will be undoable; a yes is remembered as a promise (see [undo.md](undo.md)).
+- **Looks.** The removal dialogs take a look first: `remote_manage::look` and
+  `worktree_ops::look`. The write takes the look again inside its turn and refuses with
+  `STALE` when they differ. `RepoWriter::push_target` says where a push goes.
+
+## The families of write
+
+Every public write method of `RepoWriter` takes the repository's write turn. Each is a step,
+through
+`RepoWriter::step` (in `steps/wrap.rs`), which takes the turn, records what the kind can
+change, runs the method, records again and files the step (see [undo.md](undo.md)). The
+exceptions are listed in `steps/spec.rs`: `NOT_A_STEP` (`push_target`, `file_write`,
+`background_fetch`) take the turn but file no step, and `FREE_FUNCTIONS` (`clone`,
+`clone_with_start`, `net_plan`, `check_out_cloned`) have no repository turn. Every public write
+method is in `STEPS` or one of these lists; `every_public_write_method_is_a_step_or_listed`
+(`crates/core/tests/steps.rs`) fails when one is in none.
+
+What every family shares: a name from the interface is checked before Git runs and passed
+after `--`, after `--end-of-options`, or inside a full reference name, so no name can be
+read as an option. Refusals marked "refused" below are `CoreError`s with the app's own
+sentence, raised before Git runs.
+
+### `branch_ops`
+
+Creating, switching, renaming and deleting branches, detaching HEAD, and setting upstreams.
+
+- Runs `git branch`, `git switch`, `git branch --move`, `git branch -d`/`-D`,
+  `git branch --set-upstream-to=REMOTE/NAME -- BRANCH`, `git branch --unset-upstream`, and
+  `git config --local --replace-all` for an upstream branch the next push makes.
+- Checks first: a name starting with `-` is refused, and every name passes
+  `git check-ref-format --branch`. A branch checked out in another worktree is refused in
+  words before Git runs, for a switch to it or a delete of it.
+- Nothing here discards local changes: Git refuses a switch that would overwrite them.
+- Refusals: `There is no branch named "NAME".`, `There is no remote branch named "NAME".`,
+  `NAME has no upstream to remove.`
+- `match_upstreams` is decided inside the turn from what the core reads, never from the
+  interface. When the named remote is not, byte for byte, the repository's only remote, or
+  no branch matches, nothing is written and no step is filed.
+
+### `commit_ops`
+
+- Runs `git commit -F -` with the message on standard input; `--amend --allow-empty` for an
+  amend. Hooks run as from the command line; the person's `commit.cleanup` applies.
+- Refused before Git runs: an empty or whitespace-only message
+  (`The commit message is empty; write a message first.`).
+- After Git: `Nothing is staged to commit; stage changes first.`; a refusing hook gives
+  `The commit was refused, most likely by a hook; see its output.` when Git printed no
+  `fatal:` or `error:` line. `explain` replaces Git's message for a missing identity and adds
+  the pinentry hint when signing could not ask for a passphrase.
+
+### `index_ops` and `patch`
+
+Staging, unstaging, staging single lines, and discarding.
+
+- Paths are always literal (`GIT_LITERAL_PATHSPECS=1`): a file named `*.txt`, `:(top)x` or
+  `--force` is that one file. Where the command can read them, paths go on standard input,
+  NUL-separated (`--pathspec-from-file=- --pathspec-file-nul`), so any number fit.
+  `git clean` cannot read standard input, so its paths go in groups of bounded size.
+- `stage` runs `git add --all`; `unstage` runs `git restore --staged` (or `git reset` with
+  no commits yet); `discard` runs `git restore --worktree` and `git clean -f -q`.
+- `discard` checks every path first. If any is outside the repository, reached through a
+  symbolic link or a file, neither tracked nor present, a tracked file that is now a folder,
+  or a separate repository, nothing is discarded and the error names it.
+- Line staging (`stage_lines`, `unstage_lines`) reads the file's diff in the turn, checks it
+  is the one the lines were chosen from (`The file changed. Refresh and select again.`),
+  builds the patch (`patch::build`) and proves it gives exactly the expected bytes. Then it
+  runs `git apply --cached` and checks the index entry holds exactly the expected blob. If
+  not, it puts the entry back and fails.
+
+### `history_ops`
+
+Merge, rebase, cherry-pick (one commit or a run), revert, reset.
+
+- Whatever the interface names is resolved with `gix` and handed to Git as a reference
+  name or a commit id, after `--end-of-options` (`revision_arg`).
+- Runs `git merge --no-ff|--ff --no-edit`, `git rebase`, `git cherry-pick`, `git revert`,
+  `git reset --quiet --soft|--mixed|--hard --end-of-options <oid> --`.
+- Checks first (`ensure_not_stopped`): `A <operation> is in progress. Continue or abort it
+  first.` and `Some files have unresolved conflicts. Resolve them first.`
+- Refusals: `There is no branch, tag or commit named "REV".`, `There is no commit <id> in
+  this repository.`, and for a merge commit `Commit <id> is a merge commit. memegit cannot
+  <action> a merge commit, because that needs a choice of which parent to compare it with.`
+  A run of cherry-picks needs at least two commits and holds at most `MAX_PICKS`.
+- A hard reset is refused before Git runs when a tracked file was replaced on disk by a
+  folder holding files, since Git would delete them
+  (`refuse_folder_where_a_tracked_file_was`).
+
+### `stash_ops`
+
+- Runs `git stash push --include-untracked`, `git stash apply|pop|drop stash@{index}`.
+- An entry is chosen by its index and its commit id as last listed. Inside the turn,
+  `stash@{index}` must still be that commit, so an entry saved meanwhile never makes the
+  choice act on another entry: `There is no stash entry <n>.` or `The stash list changed.
+  Refresh and try again.`
+- `There are no local changes to stash.` when Git saved nothing.
+
+### `tag_ops`
+
+- `tag_create` makes an annotated tag with the message on standard input
+  (`--cleanup=whitespace`). Refused before Git runs: a name that is not a tag name
+  (`is_tag_name`), `Tag NAME exists already.`, `A tag needs a message.`, a target that
+  leads to no commit.
+- `push_tag` pushes `refs/tags/NAME` to the active remote, never forced. It is a Push step:
+  it cannot be undone and ends undo for every step before it. A tag the remote refuses
+  fails as `The remote refused tag NAME: ` and Git's words from its status line.
+
+### `remote_ops`
+
+Clone, fetch, pull, push, delete a remote branch, add a remote, choose the active remote.
+
+- Fetch: `git fetch --prune --progress -- <name>`, one run per remote, each through
+  `net_plan`. One remote failing does not stop the others.
+- Pull: one step with two runs, the fetch then `git merge --ff`, `git merge --ff-only` or
+  `git rebase` onto the upstream's remote-tracking branch. The mode is said to Git
+  explicitly, so the person's `pull.rebase`, `pull.ff` and `merge.ff` do not decide.
+  `pull_branch` of a branch not checked out fetches, compares, then moves the branch with
+  `git update-ref --no-deref`, so its refusals are the core's own words.
+- Push: `git push --progress --porcelain --no-follow-tags`. A forced push is always
+  `--force-with-lease=<remote ref>:<lease>`, never `--force`. The push is planned afresh in
+  the turn and refused when it differs from what was confirmed: `The push changed since you
+  confirmed it. Push again to see what it does now.` `PushRejected` is read from Git's
+  `--porcelain` status line, never from standard error, which the remote can write to.
+- Inside the turn only the list of remotes is read with `git remote`. The rest of the
+  configuration is read in-process from a handle opened anew in the turn
+  (`Repo::gix_for_read`), so a setting changed since the repository was opened is seen.
+- A remote name must be, byte for byte, one `git remote` lists (`listed_remote`). A name
+  that could hold a secret (`may_hold_a_secret`) is not quoted in a refusal.
+- `remote_add` accepts only an address `GithubRemote::parse` accepts, stored as it gives it.
+  A name outside `is_remote_name` is refused with `That is not a valid remote name: use
+  letters, digits, ".", "_" and "-".`, and a name already in use with `A remote named "NAME"
+  already exists.`
+- Clone: the address passes `check_clone_url` (see `clone_url` below). The destination must
+  be the folder the picker returned (`AppState::check_clone_dest`). Two clones never share
+  one folder (`CLONING`).
+
+### `remote_manage`
+
+Renaming a remote, changing its address, removing it.
+
+- The name must be one `git remote` lists, must not start with `-`, and must be set up in
+  the repository's own configuration file only.
+- Rename refuses when Git would leave the branches where they are, and when branches
+  already sit where they would go. Change of address accepts only what
+  `GithubRemote::parse` accepts, and refuses a remote with more than one address. Removal
+  is compared with the dialog's look, taken again in the turn, and refused with `STALE`:
+  `The remote changed since you confirmed. Open the dialog again.`
+
+### `worktree_ops`
+
+- A worktree path from the interface is acted on only when it is, byte for byte, the path
+  of a linked worktree listed in the same turn, never the main one's; otherwise `That worktree
+  is no longer listed.` (`NOT_LISTED`).
+- A new worktree's folder must be a full path, outside every worktree's working folder and
+  the Git folder, missing or empty (`check_folder`): `Choose a folder outside the
+  repository.`
+- Removal refuses the worktree this tab shows (`This tab shows this worktree. Remove it
+  from another tab.`), a locked one, and anything that differs from the dialog's look
+  (`STALE`). It is forced only for what the dialog named; the branch goes only once the
+  worktree is gone, and only the branch the dialog named.
+
+### `flow_ops`
+
+Setting up git flow writes `gitflow.*` with one `git config` per key, as one step. A finish
+merges after checking HEAD is where the plan merges, and deletes after checking the branch
+is merged everywhere git flow merges it. The `git flow` command line is never run. Every name
+and prefix is checked in-process first, for example `The production and development
+branches must be two different branches.`
+
+### `rebase_interactive`
+
+Git is steered with no editor window. The app writes, in the Git folder and readable by the
+person only, the todo list (`pick`, `reword`, `fixup`, `drop` and full commit ids) and one
+file per new message. Git runs as `git rebase --interactive` with two editor commands set
+through the environment, each a fixed text, so nothing from the repository or the person is
+part of a command. `commit.cleanup=verbatim` keeps the typed bytes. The module comment
+explains where the folder lives and how a folder left by a killed app is found and removed.
+Refusals include `The branch changed since you opened this. Open it again.` and `Commit or
+stash your changes first.`
+
+### `conflict_ops`
+
+Continue, skip or abort an operation, and resolve conflicted files one by one. Paths are
+checked with `Repo::check_relative` and reach Git only as exact paths after `--`, or under
+`--literal-pathspecs` for `git rm`. Taking one side is refused when the path is not
+conflicted, when either side is a submodule, when the working tree holds a folder at the
+path, or when a parent folder is a symbolic link.
+
+### `merge_tool_ops`
+
+Runs `git mergetool --no-prompt --tool=NAME -- PATH` and nothing else. `PATH` must be, byte
+for byte, a path the index lists as conflicted now. `NAME` is read from the settings by the
+core; the interface sends no command, only the name its button shows, to be compared. The run
+holds the write turn while the tool is open; `Stop` ends the process group.
+
+### `background_fetch`
+
+Auto fetch runs fetch all so that nobody notices it until it has something to say. It is not
+a step. No question reaches the person: its prompts are refused (`Prompts::Refuse`), and a
+fetch the GitHub sign-in answers is answered by the prompt hub alone. It starts only when no
+write holds or waits for the turn, and a write that asks stops it. A remote still fetching
+after `LIMIT` (30 seconds) is stopped and fails. It leaves a log line only when a fetch
+changed a reference or failed, marked automatic.
+
+### `clone_url`
+
+The gate a pasted clone address passes before Git sees it. The module comment lists what is
+accepted (`https://`, `http://`, `ssh://`, `git://`, `file://`, `user@host:path`,
+`host:path`) and every refusal. A password in a URL is cut out whole before Git runs, and
+Git asks for it through the credential prompt instead. See
+[security.md](security.md#remote-names-and-addresses).
+
+### `pull_ops`
+
+The pull request panel's writes: fetching what a checkout needs (`pr/N` built from the
+number only) and the step that records a merge made on GitHub, which names the number and
+the base only.
+
+### `undo_ops`
+
+`RepoWriter::undo_run` undoes the step Cmd+Z means. It is itself a step of kind `Undo`; see
+[undo.md](undo.md).
+
+## The operation log
+
+`crates/core/src/oplog.rs` keeps the Git commands the runner logs (all but those marked `unlogged`,
+whose callers log them themselves, if at all), what they printed and how they ended, up to the limit
+below. Its comment says why care is needed: the log is shown to the person and possibly pasted into
+bug reports.
+
+What an entry holds (`OpLogEntry`): `seq`, the command as a person would type it
+(`display_command`), the start time and duration, the exit code (`None` when it did not run
+to an exit), the output (standard output then standard error), the repository tab, the step
+number, whether it is the step's main command, and for a background fetch `automatic` and
+`replaces`.
+
+- At most `MAX_ENTRIES` (500) entries are kept; older ones are dropped.
+- An entry's output is capped at `MAX_OUTPUT_BYTES` (64 KiB): the first 16 KiB and the rest
+  from the end, where Git puts its verdict, with `[… N bytes omitted …]` between.
+- What is taken out before an entry is written: `OpLog::record` passes both the command and
+  the output through `scrub` (see [security.md](security.md#redaction)). Every registered
+  secret becomes `[redacted]`, then the user part, query and fragment of every word holding
+  `://` are taken out. A word without `://` is left as it is.
+- `OpLog::add_redaction` registers a secret: it is removed from entries already kept and
+  from every later one.
+- A command one of whose arguments could hold a secret the scrub does not know is logged
+  with `log_command_as` (`<name>` in its place).
+- A command whose new messages must reach no log line runs with `hide_subjects`: only whole
+  lines of Git's message-free forms pass, and every other line becomes fixed words such as
+  `(a line of Git's output that may hold a message: not shown)`.
+- `OpLog::record_action` logs an action that is not a Git command and not a step (creating a
+  pull request) the same way.
