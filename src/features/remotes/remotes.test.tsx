@@ -687,12 +687,21 @@ test("the force confirmation names and sends the source the push target gives, a
 const withFork = (over: Partial<Refs_Serialize>): Refs_Serialize => ({ ...REFS, remote_names: ["fork", "origin"], ...over });
 /** `REFS` with the head branch's configured upstream set to `remote` and `branch`. */
 const upstreamOn = (remote: string | null, branch: string | null): Refs_Serialize =>
-  withFork({ locals: [{ ...REFS.locals[0], upstream_remote: remote, upstream_branch: branch }] });
+  withFork({
+    locals: [
+      {
+        ...REFS.locals[0],
+        upstream_remote: remote,
+        upstream_branch: branch,
+        upstream_kind: remote === null || branch === null ? null : remote === "." ? { Local: { branch } } : { Remote: { remote, branch } },
+      },
+    ],
+  });
 
-test("the force confirmation is withdrawn when the active remote or the head branch's upstream changes", async () => {
+test("the force confirmation is withdrawn when the head branch's upstream changes", async () => {
   render(<Repo />);
   await settle();
-  const changed: Refs_Serialize[] = [withFork({ active_remote: "fork" }), upstreamOn("fork", "main"), upstreamOn("origin", "trunk")];
+  const changed: Refs_Serialize[] = [upstreamOn("fork", "main"), upstreamOn("origin", "trunk"), upstreamOn(null, null)];
   for (const refs of changed) {
     commands.refsList.mockResolvedValue(REFS);
     await openForceConfirmation();
@@ -706,15 +715,31 @@ test("the force confirmation is withdrawn when the active remote or the head bra
   expect(commands.pushBranch.mock.calls.every((c) => c[3] === null)).toBe(true);
 });
 
+test("a change of the active remote keeps the force offer of a branch whose upstream is on a remote: its push never depended on it (B170)", async () => {
+  render(<Repo />);
+  await settle();
+  commands.refsList.mockResolvedValue(REFS);
+  await openForceConfirmation();
+  await refsChange(withFork({ active_remote: "fork" }));
+  expect(screen.getByRole("alertdialog")).toBeTruthy();
+  expect(within(rejection()).getByRole("button", { name: "Force push…" })).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+  await settle();
+  // The notice alone stays too.
+  expect(within(rejection()).getByRole("button", { name: "Force push…" })).toBeTruthy();
+  await refsChange(withFork({ active_remote: "origin" }));
+  expect(within(rejection()).getByRole("button", { name: "Force push…" })).toBeTruthy();
+});
+
 test("the Force push… notice is withdrawn once the push would go elsewhere than where it was refused", async () => {
   render(<Repo />);
   await settle();
-  // A read where the destination is the same keeps it; a change of the active remote withdraws it.
+  // A read where the destination is the same keeps it; a change of the upstream withdraws it.
   commands.refsList.mockResolvedValue(REFS);
   await rejectPush();
   await refsChange({ ...REFS, remotes: [{ name: "origin/main", oid: "e".repeat(40) }] });
   expect(within(rejection()).getByRole("button", { name: "Force push…" })).toBeTruthy();
-  await refsChange(withFork({ active_remote: "fork" }));
+  await refsChange(upstreamOn("fork", "main"));
   expect(screen.queryByRole("button", { name: "Force push…" })).toBeNull();
 
   // Changed before any read reached the notice: pressing it withdraws it and asks nothing.
