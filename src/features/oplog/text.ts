@@ -1,8 +1,12 @@
 /**
  * The interface's rules for showing text it did not write: `visibleText` for text from
  * Git, a remote or a hook shown as a block (line breaks kept), `oneLine` for a name put in
- * a sentence or a single line, and `showsAsIs` for what may be offered or put into a
- * field. Also the small formats of the operation log (a clock time, an entry's status, a
+ * a sentence or a single line, and `showsAsIs` to tell whether a name shows as it is, for
+ * the places that offer or prefill only such names (the git flow form, the upstream
+ * dialog, the GitHub tab's suggested remote name). Not every field checks it: among the
+ * exceptions, the new worktree dialog's branch values and suggested folder, the finish
+ * dialog's tag message and the rebase dialog's message fields hold repository text as it
+ * is. Also the small formats of the operation log (a clock time, an entry's status, a
  * command shortened for one line).
  */
 import type { OpLogEntry } from "../../ipc/bindings";
@@ -54,7 +58,10 @@ export function oneLine(name: string): string {
   return name.replace(INVISIBLE, mark).replace(/[\n\r\t]/g, mark);
 }
 
-/** Whether `name` shows as it is (`oneLine` leaves it alone): only such a name is offered or put into a field. */
+/**
+ * Whether `name` shows as it is (`oneLine` leaves it alone); the git flow form, the upstream
+ * dialog and the GitHub tab offer or prefill only such names.
+ */
 export function showsAsIs(name: string): boolean {
   return oneLine(name) === name;
 }

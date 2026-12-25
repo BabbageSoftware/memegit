@@ -57,7 +57,8 @@ function followLink(seq: number) {
 
 /**
  * One notification's card. The message and the detail go through `visibleText`; the
- * buttons' labels are the callers' own and are shown as given. Its buttons run the
+ * offers' button labels are the callers' own and are shown as given (one holds a branch
+ * name: a stopped finish's `Finish feature NAME…`). The offer buttons run the
  * notification's offers through `runAction`; the log link asks the core for the kept
  * entries (`oplog_list`) and reports a failure of that as a new notification.
  */

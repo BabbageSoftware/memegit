@@ -29,7 +29,7 @@ type Props = {
   bench: Workbench;
   /** An existing local branch to check out, chosen where the dialog was asked for. */
   branch?: string;
-  /** Closes the dialog: on Cancel, or once the worktree is added. */
+  /** Closes the dialog: on Cancel or Escape, or once the worktree is added. */
   onClose: () => void;
 };
 

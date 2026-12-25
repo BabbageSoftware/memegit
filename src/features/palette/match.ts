@@ -16,7 +16,7 @@ export type Ranked<T> = { item: T; match: Match };
 
 /** What each matched character adds to the score. */
 const MATCHED = 1;
-/** What a match on a word's first character adds (after a separator, or a lower-to-upper case change). */
+/** What a match on a word's first character adds (the text's first character, one after a separator, or a lower-to-upper case change). */
 const WORD_START = 6;
 /** What a match right after the previous match adds, beyond having no gap. */
 const CONSECUTIVE = 7;

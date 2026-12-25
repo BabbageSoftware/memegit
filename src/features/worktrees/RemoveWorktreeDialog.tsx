@@ -34,7 +34,7 @@ type Props = {
   from: "Worktree" | "Branch";
   /** From the branch's side: the branch `Delete NAME` was chosen on, the only one it may delete. */
   branch?: string;
-  /** Closes the dialog: on Cancel, after the removal ran, or when the worktree is no longer listed or cannot be looked at. */
+  /** Closes the dialog: on Cancel or Escape, after the removal ran, or when the worktree is no longer listed or cannot be looked at. */
   onClose: () => void;
 };
 

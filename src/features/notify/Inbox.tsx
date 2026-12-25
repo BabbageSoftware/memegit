@@ -1,5 +1,5 @@
 /**
- * The inbox: a panel under the bell (`TabBar`) listing every notification of this session,
+ * The inbox: a panel under the bell (`TabBar`) listing every notification the store keeps,
  * newest first, each with its time, its repository's name when known, and the same card as
  * its toast; `Dismiss` here removes it, and `Clear all` empties the list. It is not a live
  * region.

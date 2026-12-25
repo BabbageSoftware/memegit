@@ -12,8 +12,9 @@
  * goes up and its card is raised again (unless it is about a view not shown now).
  *
  * What a notification may carry: a message and a detail, both shown as text only (the card
- * passes them through `visibleText`, the status bar the message through `oneLine`); a link to its operation log entry; at most two
- * buttons, whose labels the callers write; and its repository's name.
+ * passes them through `visibleText`, the status bar the message through `oneLine`); a link
+ * to its operation log entry; at most two offers (`action` and `also`), each a button whose
+ * label the caller writes; and its repository's name.
  *
  * Nothing here is saved: a restart starts empty.
  */
@@ -106,7 +107,7 @@ export type NewNotification = {
   whileShown?: boolean;
 };
 
-/** Every notification of the session, newest first. */
+/** The notifications kept (at most `MAX_NOTIFICATIONS`, none the inbox removed), newest first. */
 let list: Notification[] = [];
 /** The id the next new notification gets. */
 let nextId = 1;
@@ -129,12 +130,12 @@ function subscribe(cb: () => void): () => void {
   return () => listeners.delete(cb);
 }
 
-/** Every notification of this session, newest first. */
+/** The notifications kept this session (at most `MAX_NOTIFICATIONS`), newest first. */
 export function notifications(): readonly Notification[] {
   return list;
 }
 
-/** Every notification of this session, newest first, re-rendering when the list changes. */
+/** The notifications kept this session, newest first, re-rendering when the list changes. */
 export function useNotifications(): readonly Notification[] {
   return useSyncExternalStore(subscribe, notifications);
 }

@@ -8,9 +8,11 @@
  *
  * A card stays until dismissed unless its notification `leaves` (by default information
  * does and an error does not; a caller may choose otherwise, as information with a button
- * does): then it leaves by itself after {@link INFO_LEAVES_MS}; the wait starts again
- * while the pointer is over the card or focus is inside it (also while the window is in the
- * background, focus still in the card), so a card never leaves with focus in it.
+ * does): then, once it is among the cards shown, it leaves by itself after
+ * {@link INFO_LEAVES_MS} (a card waiting under `+N more` does not count down); the wait
+ * starts again while the pointer is over the card or focus is inside it (also while the
+ * window is in the background, focus still in the card), so a card never leaves with focus
+ * in it.
  * Dismissing a card, or its leaving, keeps the notification in the inbox.
  *
  * Focus is never dropped: a card with focus in it keeps its place among the three until
@@ -35,7 +37,7 @@ import { setCornerSlot } from "./corner";
 import { INBOX_TOGGLE, openInbox } from "./Inbox";
 import { dismissCard, useNotifications, type Notification } from "./store";
 
-/** How long information's card stays by itself. */
+/** How long a card whose notification `leaves` stays, once it is among the cards shown. */
 export const INFO_LEAVES_MS = 6000;
 
 /** How many cards show at once. */

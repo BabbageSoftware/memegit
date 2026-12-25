@@ -10,10 +10,15 @@
  * xterm.js as text; nothing from the terminal becomes HTML, and links it prints
  * (OSC 8) open nothing.
  *
- * Keyboard: while the terminal has focus every key goes to the shell (Ctrl-C, Escape,
- * Tab, arrows included) and none reaches the app, except ⌘ combinations, which the
- * shell never receives. ⌘ Esc leaves the terminal, focusing its panel; ⌘K opens the
- * command palette.
+ * Keyboard: while the terminal has focus, a key without ⌘ goes to xterm.js and on to the
+ * shell (Ctrl-C, Escape, Tab, arrows included) and stops at the screen's element, so no
+ * shortcut of the app that listens as it bubbles sees it; listeners in the capture phase
+ * still do. ⌘ Esc and ⌘K are held back from xterm.js and never reach the shell: ⌘ Esc
+ * leaves the terminal, focusing its panel; ⌘K opens the command palette. Every other ⌘ key
+ * goes to xterm.js. For most of them (⌘ with a letter, a digit or an arrow) it sends
+ * nothing and the key goes on to the window; ⌘ Backspace, ⌘ Return, and ⌘ with Delete,
+ * Home, End or a function key, among others, still send bytes to the shell. Text pasted
+ * with ⌘V reaches the shell as input.
  */
 import { useEffect, useRef } from "react";
 import { FitAddon } from "@xterm/addon-fit";
@@ -30,7 +35,7 @@ export const SCROLLBACK = 2000;
 export type TerminalIo = {
   /** The screen is laid out at `cols` × `rows`; output goes to `sink`. */
   ready: (cols: number, rows: number, sink: Sink) => void;
-  /** Bytes for the shell: typed keys and pastes as UTF-8, and mouse reports. */
+  /** Bytes for the shell: typed keys and pastes as UTF-8, mouse reports, and xterm.js's replies to the program's own queries. */
   input: (bytes: Uint8Array) => void;
   /** The screen now has `cols` × `rows` (the panel was resized). */
   resize: (cols: number, rows: number) => void;

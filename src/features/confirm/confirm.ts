@@ -1,8 +1,8 @@
 /**
  * The one confirmation every destructive action asks for: among them discard, hard reset,
  * force delete of an unmerged branch, stash drop, force push, dropping an undo step and
- * closing a tab that would lose something running. What it names is the caller's: a title saying what is
- * about to happen, a body saying what is lost, the action's label, and whether it can be
+ * closing a tab that would lose something (a running shell or write, unsaved conflict
+ * edits). What it names is the caller's: a title saying what is about to happen, a body saying what is lost, the action's label, and whether it can be
  * undone; the dialog (`ConfirmDialog`) arms its action only after `ARMING_MS` on top.
  *
  * `confirm` resolves `true` only when the person chooses the action. Confirmations are

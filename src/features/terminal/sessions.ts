@@ -205,9 +205,10 @@ function open(repoId: RepoId) {
 
 /**
  * Sends typed or pasted input; in order, joined while a write is in flight. What the screen
- * hands in is all the shell receives from the interface: the text xterm.js produces for
- * keys and pastes, as UTF-8, and mouse reports. Dropped while no session is open or after
- * the core said it has ended.
+ * hands in is all the shell receives from the interface: what xterm.js produces for keys
+ * and pastes (as UTF-8), its mouse reports, and its replies to the running program's own
+ * queries (among them cursor position, device attributes and focus reports). Dropped while
+ * no session is open or after the core said it has ended.
  */
 export function sendInput(repoId: RepoId, bytes: Uint8Array): void {
   const e = entries.get(repoId);

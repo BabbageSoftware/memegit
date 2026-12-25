@@ -8,8 +8,9 @@
  * opens its menu's items (step two), as Enter on a picker opens the references it
  * accepts. Backspace in an empty input or Esc in step two goes back; Esc in step one
  * closes, and Cmd+K closes from either step. A held key's repeats run nothing and toggle
- * nothing. Running a row closes the palette first, so a confirmation it asks for opens
- * with focus already back where it was before the palette, and returns it there.
+ * nothing. Running a row (other than one that opens step two) closes the palette first,
+ * so a confirmation it asks for opens with focus already back where it was before the
+ * palette, and returns it there.
  *
  * The input is a combobox over a listbox of labelled groups; the active row is its
  * `aria-activedescendant`. The count of results is said politely after a pause, and
@@ -57,10 +58,13 @@ const countText = (n: number) => (n === 0 ? "No results" : n === 1 ? "1 result" 
 /**
  * The open palette. Its reads from the core are the Commits search (`graph_search`, then
  * `graph_rows` for the summaries) and a commit picker's starting commits
- * (`rebase_starts`); everything else comes from what the interface holds. A picker row,
+ * (`rebase_starts`); everything else comes from what the interface holds (opening the
+ * palette also asks for the command templates again when none are held, `openPalette`).
+ * A picker row,
  * or a reference row whose default is its menu, opens step two. Any other row closes the
- * palette, then: an action or step-two row calls its definition's `run`, which may ask a
- * confirmation or start a write; a reference row runs its Switch or reveals its commit in
+ * palette, then: an action or step-two row calls its definition's `run`, which may open a
+ * dialog, ask a confirmation or start a write (writes go through the write gate; while one
+ * runs, the rows that would write are disabled with its reason, `busyTitle`); a reference row runs its Switch or reveals its commit in
  * the graph; a file row shows its diff; a tab or recent row activates or opens that
  * repository; a commit row reveals it in the graph. A disabled row runs nothing and says
  * why. Labels, references, paths and commit summaries are shown

@@ -40,7 +40,7 @@ import { connectAction } from "../github/connect";
 export { Toasts as Notices } from "../notify/Toasts";
 export type { NoticeAction } from "../notify/store";
 
-/** Set once `checkShellEnv` has asked, so the core is asked once per run. */
+/** Set once `checkShellEnv` has asked, so it asks the core only once per run (the stage measurement script asks too). */
 let shellEnvAsked = false;
 /** Set once `checkPromptHelper` has asked, so the core is asked once per run. */
 let helperAsked = false;

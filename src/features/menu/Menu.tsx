@@ -33,7 +33,7 @@ export type MenuItem =
   | {
       /** The entry's text; shown through `oneLine`, as it may hold a name from the repository. */
       label: string;
-      /** Runs when the entry is chosen, after the menu has closed and focus has gone back. */
+      /** Runs when the entry is chosen, right after `onClose` is called and focus has gone back to what had it (when that is still on screen). */
       onSelect: () => void;
       /** Shown, but cannot be focused or chosen. */
       disabled?: boolean;
