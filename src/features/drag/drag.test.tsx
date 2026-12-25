@@ -40,7 +40,7 @@ import type { RefTarget } from "../refs/RefMenu";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
 import { WorkingRow } from "../working/WorkingRow";
 import { currentGhost } from "../ghost/ghostStore";
-import { addDropSurface, currentDrag, dragName, dropAt, setDropTarget, useDrag, useDropTarget, watchPress, type DropAt, type DragSource } from "./drag";
+import { addDropSurface, currentDrag, dragName, dragRefsRead, dropAt, setDropTarget, useDrag, useDropTarget, watchPress, type DropAt, type DragSource } from "./drag";
 import { DragChip } from "./DragChip";
 import { DropMenu } from "./DropMenu";
 
@@ -165,7 +165,11 @@ function Harness({ spies, handle }: { spies: Spies; handle: RefObject<RefsHandle
   useDropTarget(1, bench, row, (source, at, x, y) => setDrop({ source, at, x, y }));
   return (
     <>
-      <RefsPanel onAddRemote={() => {}} ref={handle} repoId={1} onJump={spies.onJump} onRefs={(r) => (refsNow.current = r)} />
+      <RefsPanel onAddRemote={() => {}} ref={handle} repoId={1} onJump={spies.onJump} onRefs={(r) => {
+          // As the workspace's references read does.
+          refsNow.current = r;
+          dragRefsRead(1, r);
+        }} />
       <WorkingRow ref={row} repoId={1} selected={false} onChoose={spies.onChoose} onDown={() => {}} />
       <GraphCanvas repoId={1} selectedOid={null} onSelect={spies.onSelect} refs={bench.refs} />
       <DragChip repoId={1} />
@@ -435,6 +439,41 @@ describe("dragging onto the working row", () => {
     fireEvent.pointerUp(line(), { clientX: 13, clientY: 10, pointerId: 1 });
     fireEvent.click(line());
     expect(spies.onJump).toHaveBeenCalledWith(oid("b"));
+  });
+
+  test("a dragged branch that a references read no longer lists ends the drag: a release on the row opens nothing", async () => {
+    await dragFeature(ON_ROW);
+    commands.refsList.mockResolvedValue({ ...refs, locals: refs.locals.filter((b) => b.name !== "feature") });
+    await act(async () => handle.current!.refresh());
+    await settle();
+    expect(document.querySelector("[data-drag-chip]")).toBeNull();
+    expect(workingRow().textContent).not.toContain("Merge:");
+    fireEvent.pointerUp(nav(), { ...ON_ROW, pointerId: 1 });
+    await settle();
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  test("a references read during a drag that leaves the pair no action: the row no longer takes the drop", async () => {
+    await dragFeature(OFF_ROW);
+    expect(workingRow().textContent).toContain("Drop feature here");
+    commands.refsList.mockResolvedValue(unborn);
+    await act(async () => handle.current!.refresh());
+    await settle();
+    expect(workingRow().textContent).not.toContain("Drop feature here");
+    fireEvent.pointerMove(nav(), { ...ON_ROW, pointerId: 1, buttons: 1 });
+    fireEvent.pointerUp(nav(), { ...ON_ROW, pointerId: 1 });
+    await settle();
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  test("a right-click during a drag ends it: a later release on the row opens no drop menu", async () => {
+    await dragFeature(ON_ROW);
+    fireEvent.contextMenu(nav(), { ...ON_ROW, button: 2 });
+    await settle();
+    expect(document.querySelector("[data-drag-chip]")).toBeNull();
+    fireEvent.pointerUp(nav(), { ...ON_ROW, pointerId: 1 });
+    await settle();
+    expect(screen.queryByRole("menu", { name: "feature and main" })).toBeNull();
   });
 
   test("the source survives a references read that reorders the list during the drag", async () => {

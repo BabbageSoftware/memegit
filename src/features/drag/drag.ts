@@ -23,8 +23,12 @@
  * shows; over anything else it is cleared. Dropped on a target, the workspace is handed
  * what was dragged and where, and opens the drop menu, which keeps the ghost; a drop
  * never runs anything. Ended anywhere else, by `pointercancel`, Escape, the window losing
- * focus or a move with no button down (its release was lost), the drag does nothing and
- * the ghost is cleared.
+ * focus, a right-click (its own menu opens; the drag's never does) or a move with no button
+ * down (its release was lost), the drag does nothing and the ghost is cleared.
+ *
+ * A references read during a drag (`dragRefsRead`, which the workspace calls) decides again
+ * whether the working row and the target under the pointer take the drop; a dragged
+ * reference that read no longer lists ends the drag, as Escape does, so it opens no menu.
  *
  * The click a browser may send after a drag (to the capture target, to the element under
  * the pointer, or none at all) is stopped wherever it lands. The stopping starts when the
@@ -39,7 +43,7 @@
  * chip is moved by writing its style, after the surfaces have been asked.
  */
 import { useCallback, useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
-import type { RepoId } from "../../ipc/bindings";
+import type { Refs_Serialize, RepoId } from "../../ipc/bindings";
 import { dropEntries, pairEntries } from "../actions/pairActions";
 import { busyTitle } from "../actions/types";
 import { showGhost } from "../ghost/ghostStore";
@@ -151,6 +155,16 @@ function offers(repoId: RepoId, source: DragSource, at: DropAt): boolean {
   if (target === undefined) return false;
   if (at.kind === "Branch" && source.kind === "Ref" && source.target.kind === "Local" && source.target.name === at.name) return false;
   return dropEntries(target.bench, source, busyTitle(repoId), at).length > 0;
+}
+
+/** Whether the reference `source` drags is still in `refs` (commits and runs always are; null refs: not known, so yes). */
+function listed(source: DragSource, refs: Refs_Serialize | null): boolean {
+  if (source.kind !== "Ref" || refs === null) return true;
+  const t = source.target;
+  if (t.kind === "Local") return refs.locals.some((b) => b.name === t.name);
+  if (t.kind === "Remote") return refs.remotes.some((b) => b.name === t.name);
+  if (t.kind === "Tag") return refs.tags.some((b) => b.name === t.name);
+  return true;
 }
 
 /** The working row and the current branch's name show the ghost of the pair's first action. */
@@ -266,6 +280,10 @@ export function watchPress(repoId: RepoId, e: PointerEvent, capture: Element, so
     end("held");
   };
   const blur = () => end("held");
+  // A right-click during a drag: its own menu opens, and the drag ends, so two menus never follow each other.
+  const context = () => {
+    if (p.started !== null) end("held");
+  };
   // The press's own mousedown, which follows its pointerdown.
   const mouse = (ev: MouseEvent) => {
     if (ev.button !== 0) return;
@@ -278,6 +296,7 @@ export function watchPress(repoId: RepoId, e: PointerEvent, capture: Element, so
   window.addEventListener("pointercancel", cancel);
   window.addEventListener("keydown", key, true);
   window.addEventListener("blur", blur);
+  window.addEventListener("contextmenu", context, true);
   p.stop = () => {
     window.removeEventListener("mousedown", mouse, true);
     window.removeEventListener("pointermove", move);
@@ -285,6 +304,7 @@ export function watchPress(repoId: RepoId, e: PointerEvent, capture: Element, so
     window.removeEventListener("pointercancel", cancel);
     window.removeEventListener("keydown", key, true);
     window.removeEventListener("blur", blur);
+    window.removeEventListener("contextmenu", context, true);
   };
   press = p;
   return true;
@@ -368,6 +388,23 @@ function end(how: "up" | "cancel" | "held", x = 0, y = 0) {
     if (!ghostly(at)) showGhost(p.repoId, null);
     target!.drop(p.source, at, x, y);
   } else showGhost(p.repoId, null);
+}
+
+/**
+ * The references of `repoId` were read (`refs`): a drag there whose reference is gone ends, as
+ * Escape ends it; otherwise whether the working row and the target under the pointer take the
+ * drop is decided again.
+ */
+export function dragRefsRead(repoId: RepoId, refs: Refs_Serialize): void {
+  const p = press;
+  const d = drag;
+  if (p === null || p.repoId !== repoId || p.started === null || d === null) return;
+  if (!listed(p.source, refs)) return end("held");
+  const offered = offers(repoId, p.source, WORKING);
+  const over = p.at !== null && offers(repoId, p.source, p.at) ? p.at : null;
+  if (offered === d.offered && same(over, d.over)) return;
+  setDrag({ ...d, offered, over });
+  if (ghostly(over) !== ghostly(d.over)) showGhost(repoId, ghostly(over) ? (firstEnabled(p) ?? null) : null);
 }
 
 let unswallow: (() => void) | null = null;

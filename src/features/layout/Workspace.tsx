@@ -73,7 +73,7 @@ import type { Run } from "../graph/run";
 import { ScopeChips } from "../graph/ScopeChips";
 import { SearchBox } from "../graph/SearchBox";
 import { DragChip } from "../drag/DragChip";
-import { useDropTarget, type DragSource, type DropAt } from "../drag/drag";
+import { dragRefsRead, useDropTarget, type DragSource, type DropAt } from "../drag/drag";
 import { DropMenu } from "../drag/DropMenu";
 import { loadPriority, usePriority } from "../priority/priority";
 import { PriorityDialog } from "../priority/PriorityDialog";
@@ -405,6 +405,8 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   function takeRefs(r: Refs_Serialize) {
     refsNow.current = r;
     setRefsShown(r);
+    // A drag under way is decided again on this read (`drag.ts`).
+    dragRefsRead(repoId, r);
     // The graph dropped HEAD's commit before this read: if HEAD has moved, the drop stands.
     const kept = keptDrop.current;
     if (kept !== null && kept === selectedNow.current && kept !== headOid(r)) dropTo(headOid(r));
