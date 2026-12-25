@@ -1381,6 +1381,30 @@ async fn stash_apply_over_uncommitted_changes_cannot_be_undone() {
     );
 }
 
+/// B91: a stash apply refused before Git ran (the list moved: no entry at that place)
+/// changed nothing: it is filed with nothing to undo, though one of the stash's paths was
+/// present before and others absent.
+#[tokio::test]
+async fn a_refused_stash_apply_that_changed_nothing_has_nothing_to_undo() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"one\n");
+    repo.commit("base");
+    repo.write("a.txt", b"stashed\n");
+    repo.write("n.txt", b"new and tracked\n");
+    repo.git(&["add", "n.txt"]);
+    repo.write("u.txt", b"untracked, stashed\n");
+    repo.git(&["stash", "-q", "-u"]);
+    let stash = repo.git(&["rev-parse", "stash@{0}"]);
+    let (writer, _) = repo.writer();
+    let before = repo.state();
+    assert!(writer.stash_apply(1, &stash).await.is_err());
+    assert_eq!(repo.state(), before);
+    assert_eq!(
+        newest(&writer).undo,
+        UndoState::Cannot(CannotUndo::NothingToUndo)
+    );
+}
+
 #[tokio::test]
 async fn discard_undo_refuses_when_a_parent_folder_became_a_file() {
     let repo = TestRepo::new();

@@ -291,12 +291,21 @@ pub(crate) fn changed(before: &FilesRecord, after: &FilesRecord) -> bool {
         },
         _ => true,
     };
-    index_differs
-        || before
-            .content
-            .iter()
-            .zip(after.paths.iter())
-            .any(|(saved, (path, now))| saved.path != *path || saved.was != *now)
+    if index_differs {
+        return true;
+    }
+    // Matched by path: for apply and pop the before-record keeps only the stash's paths
+    // that were absent, and the after-record every path the stash changes. A path with no
+    // before state (present before, no bytes kept) is left to the index comparison.
+    let was: HashMap<&str, &PathState> = before
+        .content
+        .iter()
+        .map(|saved| (saved.path.as_str(), &saved.was))
+        .collect();
+    after
+        .paths
+        .iter()
+        .any(|(path, now)| was.get(path.as_str()).is_some_and(|was| *was != now))
 }
 
 /// The last 20 bytes of an index file: the checksum of what precedes it.
