@@ -1249,3 +1249,23 @@ test("the notice of a file changed while its Discard was asked about names the p
   expect(screen.getByRole("alert").textContent).toContain(`${SHOWN} changed while you were deciding, so nothing was discarded.`);
   expect(commands.discard).not.toHaveBeenCalled();
 });
+
+test("Unstage and Discard of a path with hidden characters send the core the paths as listed", async () => {
+  commands.status.mockResolvedValue(
+    status({
+      staged: [{ path: HOSTILE, old_path: "old\u202E\n.txt", kind: "Renamed" }],
+      unstaged: [{ path: HOSTILE, old_path: null, kind: "Modified" }],
+    }),
+  );
+  await show();
+  fireEvent.click(screen.getByRole("button", { name: `Unstage ${SHOWN}` }));
+  await settle();
+  expect(commands.unstage).toHaveBeenCalledWith(1, ["old\u202E\n.txt", HOSTILE], expect.any(String));
+  fireEvent.click(screen.getByRole("button", { name: `Discard ${SHOWN}` }));
+  await settle();
+  expect(commands.undoCover).toHaveBeenCalledWith(1, { Discard: { paths: [HOSTILE] } });
+  passArming();
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));
+  await settle();
+  expect(commands.discard).toHaveBeenCalledWith(1, [HOSTILE], expect.any(String));
+});
