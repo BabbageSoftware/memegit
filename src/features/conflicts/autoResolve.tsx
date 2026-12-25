@@ -6,10 +6,10 @@
  *   answers `Conflicts` and the setting `Resolve conflicts automatically` is on
  *   (`afterStop`; not while another write holds the gate), or when the person presses
  *   `Resolve automatically` in the conflict banner (shown while no run has been made at
- *   this stop, the list of files resolved was read, and none of its files is still
- *   conflicted). Files with unsaved edits in the conflict editor, or saved from it and not resolved, are not sent: an automatic
- *   resolution is never written over them. Files that failed are told once; the files
- *   left, and why, are listed under the banner.
+ *   this stop or the last one was cancelled, the list of files resolved was read, and none
+ *   of its files is still conflicted). Files with unsaved edits in the conflict editor, or saved from it and not resolved, are not sent: an automatic
+ *   resolution is never written over them. Files that failed are told once, and a run that
+ *   was cancelled is told as cancelled; the files left, and why, are listed under the banner.
  * - The list of files resolved and not accepted (`conflict_auto_resolved`), read when the
  *   banner shows (a tab switch shows it again), when the conflicted files change, on each
  *   change the watcher reports, and after each of these writes. Reads are numbered: an
@@ -54,7 +54,7 @@ import { confirm } from "../confirm/confirm";
 import { currentStatus } from "../changes/statusStore";
 import { gatedWrite } from "../layout/gatedWrite";
 import { useWriteInFlight, writeInFlight } from "../layout/writeGate";
-import { notifyError } from "../oplog/Notice";
+import { notifyError, notifyInfo } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { setAutoResolved, useAutoResolved, type AutoFiles } from "./autoState";
 import { draftPaths, dropDraft, operationNumber, savedEdits, setSavedEdits, stopNumber, useOperationNumber } from "./drafts";
@@ -69,10 +69,11 @@ const NOTHING_STOPPED = "Conflicts are resolved automatically only while";
 
 /**
  * The stop and the operation a run was made at (`drafts.ts`'s numbers), what it resolved,
- * and the files it left with why, per repository. Kept across a tab switch; a new stop, and
- * an operation seen to end or give way to another, has a new number.
+ * whether it was cancelled (a file of it is `NotTried` as `Cancelled`), and the files it
+ * left with why, per repository. Kept across a tab switch; a new stop, and an operation seen
+ * to end or give way to another, has a new number.
  */
-type Ran = { stop: number; op: number; resolved: number; left: { path: string; why: string }[] };
+type Ran = { stop: number; op: number; resolved: number; cancelled: boolean; left: { path: string; why: string }[] };
 /** The last run of each repository, kept until a later run replaces it. */
 const ran = new Map<RepoId, Ran>();
 /** Repositories whose list of files resolved could not be read (cleared by the next good read). */
@@ -134,7 +135,13 @@ const NOT_TRIED: Record<NotTried, string | null> = {
   Changed: "It changed while it was being resolved.",
   OverLimit: "The run reached its limit of files.",
   ReadOnly: "The file is read-only.",
+  Cancelled: "Cancelled before this file was tried.",
 };
+
+/** "2 of 5 files were resolved automatically.", the banner's count, also in a cancelled run's notice. */
+function resolvedCount(n: number, total: number): string {
+  return `${n} of ${total} ${total === 1 ? "file" : "files"} ${n === 1 ? "was" : "were"} resolved automatically.`;
+}
 
 /** At most this many names in one sentence; the rest are counted. */
 const MOST_IN_SENTENCE = 5;
@@ -196,14 +203,20 @@ function forgetList(repoId: RepoId) {
   changed();
 }
 
-/** The files a run left and why, and the files that failed, told once. */
+/**
+ * The files a run left and why, and the files that failed, told once. A cancelled run is
+ * told as cancelled, with the count of files resolved before the cancel, and never as
+ * failed; the failures in it are in that notice's details.
+ */
 function takeRun(repoId: RepoId, [stop, op]: [number, number], run: AutoResolveRun_Serialize) {
   const left: Ran["left"] = [];
   const failed: { path: string; message: string }[] = [];
+  let cancelled = false;
   for (const f of run.files) {
     const o = f.outcome;
     if (o.Left) left.push({ path: f.path, why: LEFT[o.Left.reason] });
     else if (o.NotTried) {
+      if (o.NotTried.why === "Cancelled") cancelled = true;
       const why = NOT_TRIED[o.NotTried.why];
       if (why) left.push({ path: f.path, why });
     } else if (o.Failed) {
@@ -211,13 +224,18 @@ function takeRun(repoId: RepoId, [stop, op]: [number, number], run: AutoResolveR
       left.push({ path: f.path, why: "Something failed; it is left as Git wrote it." });
     }
   }
-  setRan(repoId, { stop, op, resolved: run.resolved, left });
-  if (failed.length > 0) {
+  setRan(repoId, { stop, op, resolved: run.resolved, cancelled, left });
+  const detail = failed.map((f) => `${oneLine(f.path)}: ${f.message}`).join("\n");
+  if (cancelled) {
+    const words = `Automatic resolution was cancelled.${run.resolved > 0 ? ` ${resolvedCount(run.resolved, run.files.length)}` : ""}`;
+    if (failed.length > 0) notifyError({ kind: "Cancelled", message: words, detail });
+    else notifyInfo(words);
+  } else if (failed.length > 0) {
     const one = failed.length === 1;
     notifyError({
       kind: "Io",
       message: `Automatic resolution failed for ${names(failed.map((f) => f.path))}; ${one ? "it is" : "they are"} left as Git wrote ${one ? "it" : "them"}.`,
-      detail: failed.map((f) => `${oneLine(f.path)}: ${f.message}`).join("\n"),
+      detail,
     });
   }
 }
@@ -483,10 +501,10 @@ export function AutoBanner({ repoId, status }: BannerProps) {
         <>
           {n > 0 && (
             <span className="min-w-0 flex-1">
-              {n} of {total} {total === 1 ? "file" : "files"} {n === 1 ? "was" : "were"} resolved automatically. Look at {n === 1 ? "it" : "them"}, then accept.
+              {resolvedCount(n, total)} Look at {n === 1 ? "it" : "them"}, then accept.
             </span>
           )}
-          {n === 0 && ranHere?.resolved === 0 && <span className="min-w-0 flex-1 text-fg-muted">None of the conflicted files could be resolved automatically.</span>}
+          {n === 0 && ranHere?.resolved === 0 && !ranHere.cancelled && <span className="min-w-0 flex-1 text-fg-muted">None of the conflicted files could be resolved automatically.</span>}
           {toAccept.length > 0 && (
             <GateButton
               label="Accept all"
@@ -497,7 +515,7 @@ export function AutoBanner({ repoId, status }: BannerProps) {
               onPress={andKeepFocus(() => acceptAll(repoId, shown))}
             />
           )}
-          {ranHere === null && n === 0 && (
+          {(ranHere === null || ranHere.cancelled) && n === 0 && (
             <GateButton
               label="Resolve automatically"
               running={running}

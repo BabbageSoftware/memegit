@@ -3369,7 +3369,9 @@ export type NotTried =
 /**  The run's limit of [`MAX_FILES`] files was reached. */
 "OverLimit" | 
 /**  The working file is read-only. */
-"ReadOnly";
+"ReadOnly" | 
+/**  The run was cancelled before this file was resolved. */
+"Cancelled";
 
 /**  An operation that stopped part way and waits for the person to continue or abort it. */
 export type OpKind = 

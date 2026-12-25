@@ -84,6 +84,8 @@ pub enum NotTried {
     OverLimit,
     /// The working file is read-only.
     ReadOnly,
+    /// The run was cancelled before this file was resolved.
+    Cancelled,
 }
 
 /// A file resolved automatically and not yet accepted.
@@ -149,6 +151,10 @@ impl RepoWriter {
     /// At most [`MAX_FILES`] files and [`TIME_LIMIT`]; the library's parse cache is
     /// emptied at the end, on every way out. One line in the operation log, with counts.
     ///
+    /// When the turn's token is cancelled, the file the run is on when it sees the cancel
+    /// and every file after it are answered `NotTried::Cancelled` and not written; the
+    /// files resolved before stay written and recorded, and the run still answers.
+    ///
     /// Refused when no merge, rebase, cherry-pick or revert is in progress.
     pub async fn auto_resolve(&self, paths: Option<Vec<String>>) -> Result<AutoResolveRun> {
         let turn = self.turn().await?;
@@ -157,10 +163,16 @@ impl RepoWriter {
             let _clear = ClearCache;
             run(&turn, paths, max_files, time_limit).await?
         };
+        let cancelled = run.files.iter().any(|f| f.outcome == CANCELLED);
         let words = format!(
-            "Resolved {} of {} conflicted files automatically; none is accepted yet.",
+            "Resolved {} of {} conflicted files automatically{}; none is accepted yet.",
             run.resolved,
-            run.files.len()
+            run.files.len(),
+            if cancelled {
+                " before the run was cancelled"
+            } else {
+                ""
+            }
         );
         turn.log_line(&words, Some(0), "", false).await;
         Ok(run)
@@ -383,8 +395,14 @@ async fn run(
     let mut tried = 0;
     // Found once (the first `merge-file` call), then every file after is left the same way.
     let mut git_too_old = false;
+    // Found once (the turn's token fired, seen here or by a file's Git command or before
+    // its write), then no file after is tried.
+    let mut cancelled = false;
     for path in wanted {
-        let outcome = if attributes_conflicted {
+        cancelled |= turn.cancel().is_cancelled();
+        let outcome = if cancelled {
+            CANCELLED
+        } else if attributes_conflicted {
             AutoOutcome::Left {
                 reason: LeftReason::AttributesConflicted,
             }
@@ -402,7 +420,10 @@ async fn run(
             }
         } else {
             match try_file(turn, &mut record, &path, deadline).await {
-                Tried::No(outcome) => outcome,
+                Tried::No(outcome) => {
+                    cancelled = outcome == CANCELLED;
+                    outcome
+                }
                 Tried::Yes(outcome) => {
                     tried += 1;
                     git_too_old = matches!(
@@ -415,6 +436,8 @@ async fn run(
                 }
             }
         };
+        #[cfg(any(test, feature = "test-support"))]
+        hooks::cancel_if(turn, &path, hooks::CancelAt::AfterFile);
         files.push(AutoFile { path, outcome });
     }
     if record.files.is_empty() {
@@ -427,9 +450,14 @@ async fn run(
     Ok(AutoResolveRun { files, resolved })
 }
 
+/// The outcome of a file the run reached after it was cancelled.
+const CANCELLED: AutoOutcome = AutoOutcome::NotTried {
+    why: NotTried::Cancelled,
+};
+
 /// Whether a file counted against the run's limit of files.
 enum Tried {
-    /// Not looked at past the first checks.
+    /// Not looked at past the first checks, or reached by the run's cancel.
     No(AutoOutcome),
     /// Looked at: its versions were read.
     Yes(AutoOutcome),
@@ -444,6 +472,14 @@ async fn try_file(
 ) -> Tried {
     let repo = turn.repo();
     let failed = |e: CoreError| AutoOutcome::Failed { message: e.message };
+    // A Git command the turn's token cancelled: the file is not tried and does not count.
+    let git_failed = |e: CoreError| {
+        if e.kind == ErrorKind::Cancelled {
+            Tried::No(CANCELLED)
+        } else {
+            Tried::Yes(failed(e))
+        }
+    };
     let left = |reason| AutoOutcome::Left { reason };
     let stages = match stages_now(repo, path) {
         Ok(stages) => stages,
@@ -476,10 +512,12 @@ async fn try_file(
         Ok(Candidate::TooLarge) => return Tried::Yes(left(LeftReason::TooLarge)),
         Ok(Candidate::Versions { start, sides, ids }) => (start, sides, ids),
     };
+    #[cfg(any(test, feature = "test-support"))]
+    hooks::cancel_if(turn, path, hooks::CancelAt::BeforeGit);
     // Git's word on the file: its attributes, its conversion, its merge.
     let attributes = match attributes(turn, path).await {
         Ok(a) => a,
-        Err(e) => return Tried::Yes(failed(e)),
+        Err(e) => return git_failed(e),
     };
     if let Some(reason) = attributes.leaves() {
         return Tried::Yes(left(reason));
@@ -488,14 +526,14 @@ async fn try_file(
         match converted(turn, path, id, bytes).await {
             Ok(false) => {}
             Ok(true) => return Tried::Yes(left(LeftReason::Converted)),
-            Err(e) => return Tried::Yes(failed(e)),
+            Err(e) => return git_failed(e),
         }
     }
     match git_left(turn, ids, attributes.marker_size).await {
         Ok(Some(merged)) if same_conflict(&merged, &start, attributes.marker_size) => {}
         Ok(Some(_)) => return Tried::Yes(left(LeftReason::ChangedAfterConflict)),
         Ok(None) => return Tried::Yes(left(LeftReason::GitTooOld)),
-        Err(e) => return Tried::Yes(failed(e)),
+        Err(e) => return git_failed(e),
     }
     let owned = path.to_owned();
     let merged = tokio::task::spawn_blocking(move || {
@@ -522,6 +560,12 @@ async fn try_file(
                     kept,
                     check,
                 };
+                #[cfg(any(test, feature = "test-support"))]
+                hooks::cancel_if(turn, path, hooks::CancelAt::BeforeWrite);
+                // A cancel that came while the file was merged: it is not written.
+                if turn.cancel().is_cancelled() {
+                    return Tried::No(CANCELLED);
+                }
                 write(repo, record, entry, &start, &text)
             }
         }
@@ -991,6 +1035,42 @@ pub mod hooks {
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .any(|dir| dir == git_dir)
+    }
+
+    /// Where in a run a test's cancel fires (see `set_cancel`).
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum CancelAt {
+        /// Before the file's first Git command.
+        BeforeGit,
+        /// After the file was merged, before its working file is written.
+        BeforeWrite,
+        /// After the run has taken the file's outcome, before the next file.
+        AfterFile,
+    }
+
+    static CANCEL: Mutex<Vec<(PathBuf, String, CancelAt)>> = Mutex::new(Vec::new());
+
+    /// From now on, runs in the repository whose git directory is `git_dir` cancel their
+    /// write turn's token when they reach `at` for the file `path`.
+    pub fn set_cancel(git_dir: &Path, path: &str, at: CancelAt) {
+        CANCEL.lock().unwrap_or_else(|e| e.into_inner()).push((
+            git_dir.to_path_buf(),
+            path.to_owned(),
+            at,
+        ));
+    }
+
+    /// Cancels the token of `turn` when a test asked for it at `at` for `path`.
+    pub(super) fn cancel_if(turn: &crate::write::WriteTurn<'_>, path: &str, at: CancelAt) {
+        let git_dir = turn.repo().git_dir();
+        let asked = CANCEL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|(dir, p, a)| dir == git_dir && p == path && *a == at);
+        if asked {
+            turn.cancel().cancel();
+        }
     }
 
     pub(super) fn limits(git_dir: &Path) -> Option<(usize, Duration)> {

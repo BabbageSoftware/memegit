@@ -463,6 +463,58 @@ test("the files a run left are listed with why, and files that failed are told o
   expect(screen.getByText("c.md: Something failed; it is left as Git wrote it.")).toBeTruthy();
 });
 
+test("a cancelled run is told as cancelled with the count resolved before it, never as failed; its files say why", async () => {
+  const { Notices } = await import("../oplog/Notice");
+  commands.conflictAutoResolve.mockResolvedValue({
+    files: [
+      { path: "a.ts", outcome: { Resolved: { kept: [], check: [] } } },
+      { path: "b.json", outcome: { NotTried: { why: "Cancelled" } } },
+      { path: "c.md", outcome: { NotTried: { why: "Cancelled" } } },
+    ],
+    resolved: 1,
+  });
+  commands.conflictAutoResolved.mockResolvedValue([A]);
+  render(
+    <>
+      <Notices />
+      <AutoBanner repoId={REPO} status={status()} op="Merge" />
+    </>,
+  );
+  await settle();
+  await act(() => resolveAutomatically(REPO));
+  await settle();
+  expect(screen.getByText("Automatic resolution was cancelled. 1 of 3 files was resolved automatically.")).toBeTruthy();
+  expect(screen.queryByText(/failed for/)).toBeNull();
+  expect(screen.getByText("Why 2 files were left")).toBeTruthy();
+  expect(screen.getByText("b.json: Cancelled before this file was tried.")).toBeTruthy();
+  expect(screen.getByText("c.md: Cancelled before this file was tried.")).toBeTruthy();
+});
+
+test("a run cancelled before any file was resolved says so alone, does not say none could be, and offers the run again", async () => {
+  const { Notices } = await import("../oplog/Notice");
+  commands.conflictAutoResolve.mockResolvedValue({
+    files: [
+      { path: "a.ts", outcome: { Failed: { message: "Could not keep the content." } } },
+      { path: "b.json", outcome: { NotTried: { why: "Cancelled" } } },
+    ],
+    resolved: 0,
+  });
+  commands.conflictAutoResolved.mockResolvedValue([]);
+  render(
+    <>
+      <Notices />
+      <AutoBanner repoId={REPO} status={status()} op="Merge" />
+    </>,
+  );
+  await settle();
+  await act(() => resolveAutomatically(REPO));
+  await settle();
+  expect(screen.getByText("Automatic resolution was cancelled.")).toBeTruthy();
+  expect(screen.queryByText(/failed for/)).toBeNull();
+  expect(screen.queryByText("None of the conflicted files could be resolved automatically.")).toBeNull();
+  expect(screen.getByRole("button", { name: "Resolve automatically" })).toBeTruthy();
+});
+
 test("after Accept in the panel the panel goes and focus lands on the banner's button, not the page", async () => {
   render(
     <>

@@ -20,6 +20,7 @@ Resolving conflicts by hand is described on [Conflicts](conflicts.md).
   can; nothing is accepted until you press Accept`.
 - It runs once per stop.
   After a run that finished, **Resolve automatically** is no longer offered at that stop.
+  After a run that was cancelled, it is offered again (see "Cancelling a run").
 - Conflicts left by applying a stash are not resolved automatically: no operation is stopped,
   and the banner offers nothing for them.
 
@@ -52,10 +53,11 @@ A line under the operation's banner says what the run did:
 
 - `2 of 5 files were resolved automatically. Look at them, then accept.`
   With one file: `1 of 5 files was resolved automatically. Look at it, then accept.`
-- `None of the conflicted files could be resolved automatically.`
+- `None of the conflicted files could be resolved automatically.` (not after a run that was
+  cancelled)
 - **Accept all**, when at least one file can be accepted with it (see below).
-- **Resolve automatically**, while no run was made at this stop and nothing is listed as
-  resolved.
+- **Resolve automatically**, while no run was made at this stop, or the last run was cancelled,
+  and nothing is listed as resolved.
 - A folded list, `Why 1 file was left` or `Why 3 files were left`.
   Open it to see each file left and why, one line each, for example
   `src/app.ts: Files of this kind are not merged here.`
@@ -65,6 +67,9 @@ When there is nothing to say or to press, the line is not shown.
 
 The operation log gets one line per run, for example
 `Resolved 2 of 5 conflicted files automatically; none is accepted yet.`
+For a run that was cancelled:
+`Resolved 2 of 5 conflicted files automatically before the run was cancelled; none is accepted
+yet.`
 
 ### In the list of conflicted files
 
@@ -282,11 +287,29 @@ The list under the banner gives one of these sentences for each file left:
 | `It changed while it was being resolved.` | Something else wrote the file during the run; it is left as it is. |
 | `The run reached its limit of files.` | A run tries at most 200 files. |
 | `The file is read-only.` | The file is not replaced. |
+| `Cancelled before this file was tried.` | The run was cancelled before this file was resolved; it is left as it is. See "Cancelling a run". |
 | `Something failed; it is left as Git wrote it.` | See "If something goes wrong". |
 
 Two of these, `Git’s attributes file is in conflict. Resolve it first.` and `Automatic
 resolution needs Git 2.43 or newer.`, concern the whole run, but the list repeats the sentence
 for each file.
+
+## Cancelling a run
+
+While a run is going, the band under the toolbar shows it, with a **Cancel** button.
+Pressing it ends the run:
+
+- The files resolved before the cancel stay written and listed, as after any run.
+- The file the run was on and every file after it are not written; each is listed with
+  `Cancelled before this file was tried.`
+- A notice says `Automatic resolution was cancelled.`
+  When files were resolved before the cancel, it adds the count, for example
+  `Automatic resolution was cancelled. 1 of 3 files was resolved automatically.`
+  A file that failed before the cancel is named in the notice's details, with what failed.
+- **Resolve automatically** is offered again at that stop.
+
+A cancel that comes after the last file has nothing left to stop: the run is told as one that
+finished.
 
 ## What it needs
 
@@ -318,13 +341,6 @@ With an older Git, from the first file that reaches Git's own merge, every file 
   another editor in that moment is what Git stages.
 - After the last file is accepted, the keyboard focus can be on **Continue**.
   Pressing Enter then continues the operation.
-- Cancelling a run does not end it as cancelled.
-  The Git commands for the remaining files return cancelled, and each of those files is listed
-  as failed: `Something failed; it is left as Git wrote it.`, with `The Git command was
-  cancelled.` in the notice's details.
-  The notice says `Automatic resolution failed for a.ts; it is left as Git wrote it.` (several:
-  `…; they are left as Git wrote them.`).
-  A file whose Git checks had finished before the cancel is still written.
 - When an operation of a tab you are not looking at is ended outside memegit and a new one of
   the same kind stops there, the tab can still count the old run.
   **Resolve automatically** is then not offered.

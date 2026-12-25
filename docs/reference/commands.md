@@ -414,9 +414,10 @@ Refusals and checks:
   `Conflicts are resolved automatically only while a merge, rebase, cherry-pick or revert is
   stopped.` It tries a path of `paths` only when it is, byte for byte, a conflicted path the index
   lists now. A file it does not write is answered as `Left` (with a reason), `NotTried` or `Failed`;
-  a failure for one file does not stop the others. A cancel during a run fails the Git command it
-  reaches and each later one, so those files are answered as `Failed`; the command still answers
-  normally.
+  a failure for one file does not stop the others. A cancel during a run ends it: the file it is
+  on and every later one are answered as `NotTried` (`Cancelled`) and not written, the files
+  resolved before stay written, and the command still answers normally. A cancel while it waits
+  for the write turn fails it as `Cancelled`.
 - `conflictAutoAccept` answers, without stopping the others: a path that is not conflicted in
   `notConflicted`; one that changed since, or was not resolved automatically for this conflict,
   in `changed`; and in `failed` a path `Repo::check_relative` refuses, and any other error for one
