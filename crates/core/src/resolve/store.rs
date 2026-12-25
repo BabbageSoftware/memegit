@@ -20,6 +20,7 @@ use crate::Repo;
 
 /// The folder, under the git directory.
 const DIR: &str = "memegit/auto-resolve";
+/// The record's file name, in the folder.
 const RECORD: &str = "record.json";
 /// The largest record read: far above 200 entries of names and kept lists.
 const MAX_RECORD_BYTES: u64 = 8 * 1024 * 1024;
@@ -47,13 +48,15 @@ fn readable_entries<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Entry>
 /// One file written.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub(crate) struct Entry {
+    /// The repository-relative path written; acted on only as the file's header says.
     pub(crate) path: String,
     /// The three stages' blob ids (base, ours, theirs) of the conflict it was written for:
-    /// an entry whose ids are not the index's now belongs to another conflict, and is
-    /// removed, never used.
+    /// an entry whose ids are not the index's now belongs to another conflict and is never
+    /// used; a run or a put back that meets it removes it.
     pub(crate) stages: [Option<String>; 3],
     /// [`hash`] of the bytes written.
     pub(crate) written: String,
+    /// What the resolution kept, as the run reported it.
     pub(crate) kept: Vec<Kept>,
     /// The parents to check (the library's sibling advisory); empty when none.
     #[serde(default)]
@@ -61,11 +64,13 @@ pub(crate) struct Entry {
 }
 
 impl Record {
+    /// The entry for `path`, compared byte for byte, if there is one.
     pub(crate) fn entry(&self, path: &str) -> Option<&Entry> {
         self.files.iter().find(|e| e.path == path)
     }
 }
 
+/// The folder, under this repository's git directory.
 fn dir(repo: &Repo) -> PathBuf {
     repo.git_dir().join(DIR)
 }

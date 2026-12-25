@@ -17,7 +17,7 @@
 //! 4. both sides parse without a syntax error, and so does the output
 //!    ([`LeftReason::DoesNotParse`]);
 //! 5. neither side's change is whitespace only ([`LeftReason::WhitespaceOnly`]);
-//! 6. no enum was changed on both sides, and no struct, union, enum or class in a file
+//! 6. no enum was changed differently on both sides, and no struct, union, enum or class in a file
 //!    with a layout attribute (`#[repr(...)]`) ([`LeftReason::EnumOrLayout`]);
 //! 7. the merge did not panic ([`LeftReason::Panicked`], caught) and stayed within the
 //!    time limit ([`LeftReason::OutOfTime`]);
@@ -91,7 +91,9 @@ pub enum Verdict {
     /// Every rule held: `text` is the whole file to write, `kept` what was kept from
     /// which side.
     Resolved {
+        /// The whole file to write.
         text: String,
+        /// What was kept, and from which side.
         kept: Vec<Kept>,
         /// The parents (a class, an object) where both sides changed members that sit side
         /// by side, which the library merged under its advisory: the person checks that
@@ -99,11 +101,16 @@ pub enum Verdict {
         check: Vec<String>,
     },
     /// The file is left as Git wrote it, for the first of these reasons.
-    Left { reason: LeftReason },
+    Left {
+        /// The first rule that failed, or why the file was not tried.
+        reason: LeftReason,
+    },
 }
 
-/// Why a file was left as Git wrote it: one value per rule of the design's "When a
-/// result is taken", and the reasons a file is not tried at all.
+/// Why a file was left as Git wrote it: a value for each rule of the design's "When a
+/// result is taken" (two for rule 7), and the reasons a file is not tried at all. Some are
+/// given only by the run on the repository (`ops`), which sees Git's attributes, the working
+/// file and Git's version; some by both.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LeftReason {
     /// A version is larger than [`MAX_SIDE_BYTES`]; the library was not called.
@@ -119,15 +126,18 @@ pub enum LeftReason {
     /// Rule 2: an input or the output has a line that reads as a conflict marker.
     MarkerLine,
     /// Rule 3: the output's line endings or final newline cannot be made those of the
-    /// working tree's side.
+    /// working tree's side, or (seen by the run on the repository) its byte-order mark or
+    /// final line break is not the working file's.
     LineEndings,
     /// Rule 4: a side or the output does not parse.
     DoesNotParse,
     /// Rule 5: a side changed only whitespace.
     WhitespaceOnly,
-    /// Rule 6: an enum changed on both sides, or a type with a layout attribute.
+    /// Rule 6: an enum changed differently on both sides, or, in a file with a layout
+    /// attribute, a struct, union, enum or class so changed.
     EnumOrLayout,
-    /// Rule 7: the library panicked (caught).
+    /// Rule 7: the library, or a check run on its thread, panicked (caught), or that thread
+    /// could not be started.
     Panicked,
     /// Rule 7: the run's time limit was reached before or during the merge.
     OutOfTime,
@@ -140,7 +150,7 @@ pub enum LeftReason {
     /// The working file is not what Git's own merge of the three versions left (changed
     /// after the conflict, by hand or another tool).
     ChangedAfterConflict,
-    /// Rule 8: the result would not keep every line change of both sides (counted line
+    /// Rule 9: the result would not keep every line change of both sides (counted line
     /// by line, without trusting the library).
     LinesLost,
     /// Both sides added a member to the same parent with the same literal value.
@@ -163,10 +173,12 @@ pub enum LeftReason {
 /// [`ConflictSide`](crate::write::ConflictSide); the interface words it).
 #[derive(Serialize, Deserialize, specta::Type, Clone, PartialEq, Eq, Debug)]
 pub struct Kept {
+    /// What kind of thing it is, from the library's name for it.
     pub kind: KeptKind,
     /// The name from the file (repository text: shown only through the interface's rule
     /// for names). Empty for [`KeptKind::File`].
     pub name: String,
+    /// The side it came from (for a removal, the side that removed it), or `Both`.
     pub side: KeptSide,
     /// The side removed it.
     pub removed: bool,
@@ -177,19 +189,31 @@ pub struct Kept {
 /// The kind of a [`Kept`] thing.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum KeptKind {
+    /// What the library calls a function (`fn` included) and not a method.
     Function,
+    /// What the library calls a method, a constructor, a getter or a setter.
     Method,
+    /// What the library calls a class (and not an interface).
     Class,
+    /// What the library calls a struct.
     Struct,
+    /// What the library calls an enum.
     Enum,
+    /// What the library calls an interface.
     Interface,
+    /// What the library calls a trait.
     Trait,
+    /// What the library calls an `impl` block.
     Impl,
+    /// What the library calls a type (a type alias, say) and none of the above.
     Type,
     /// A key of a data file or a property of an object.
     Key,
+    /// What the library calls a variable, a constant, a static or a `let`.
     Variable,
+    /// What the library calls an import or a `use`.
     Import,
+    /// What the library calls a module or a namespace.
     Module,
     /// A member of a class, object or enum both sides changed elsewhere.
     Member,
@@ -349,7 +373,9 @@ fn text(bytes: &[u8]) -> Option<&str> {
 enum Lang {
     /// A tree-sitter grammar the library carries: the tree has no error node.
     Code,
+    /// JSON: `serde_json` reads it without an error.
     Json,
+    /// TOML: the `toml` crate reads it as a table without an error.
     Toml,
 }
 
@@ -466,6 +492,8 @@ const GENERATED_NAMES: &[&str] = &[
     "composer.lock",
     "go.sum",
 ];
+/// Generated files, by the end of their name: minified scripts and styles, and code
+/// generated from protocol buffer definitions.
 const GENERATED_ENDINGS: &[&str] = &[".min.js", ".min.css", ".pb.go", "_pb2.py"];
 
 /// Whether `path` is a lock file or a generated file: by its name, or by `@generated` or
@@ -725,12 +753,17 @@ fn whitespace_only(base: &str, side: &str) -> bool {
 /// The line endings a text uses.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Eol {
+    /// No line break at all.
     None,
+    /// Only `\n` line breaks.
     Lf,
+    /// Only `\r\n` line breaks.
     Crlf,
+    /// Both kinds.
     Mixed,
 }
 
+/// The line endings `text` uses.
 fn eol(text: &str) -> Eol {
     let crlf = text.matches("\r\n").count();
     let lf = text.matches('\n').count() - crlf;
@@ -813,43 +846,64 @@ fn entities_of(path: &str, text: &str) -> Vec<SemanticEntity> {
 
 /// The library's answer, in the terms the rules use.
 struct Outcome {
+    /// The merged text as the library wrote it (rule 3 may still take off a final newline).
     content: String,
     /// No conflict, no warning (the advisory `SiblingCoChange` aside), no line merge.
     clean: bool,
+    /// How each entity was resolved: what `kept` names.
     audit: Vec<Row>,
+    /// The library's `SiblingCoChange` findings: the parents the person is told to check.
     siblings: Vec<Siblings>,
 }
 
 /// One row of the library's audit: how one entity was resolved.
 struct Row {
+    /// The library's name for the entity's kind.
     entity_type: String,
+    /// The entity's name as the file has it (repository text).
     name: String,
+    /// How the library resolved it.
     how: How,
 }
 
+/// How the library resolved one entity, in the terms rule 1 and `kept` use.
 enum How {
+    /// Neither side changed it.
     Unchanged,
+    /// Taken from ours: changed or added there only.
     Ours,
+    /// Taken from theirs: changed or added there only.
     Theirs,
+    /// Both sides' text kept: merged, or the same on both.
     Both,
+    /// Removed: `kept` names the side that no longer has it.
     Deleted,
+    /// Renamed: `kept` names the side that has the new name.
     Renamed {
+        /// The name before.
         from: String,
+        /// The name after.
         to: String,
     },
+    /// A conflict the library could not settle: the file is not clean.
     Conflict,
     /// Settled by the library's own rules; `keeps_both` when every rule is one of
     /// [`KEEPS_BOTH`].
     Settled {
+        /// At least one rule was applied, and each is one of `KEEPS_BOTH`.
         keeps_both: bool,
     },
 }
 
 /// A container both sides changed at different members, and those members.
 struct Siblings {
+    /// The library's name for the container's kind.
     entity_type: String,
+    /// The container's name as the file has it (repository text).
     name: String,
+    /// The members ours added or changed.
     ours: Vec<String>,
+    /// The members theirs added or changed.
     theirs: Vec<String>,
 }
 
@@ -897,6 +951,7 @@ impl From<MergeResult> for Outcome {
     }
 }
 
+/// The app's `How` for one of the library's resolution strategies.
 fn how(resolution: ResolutionStrategy) -> How {
     use ResolutionStrategy as R;
     match resolution {
@@ -1065,10 +1120,13 @@ pub mod hooks {
     use std::sync::Mutex;
 
     thread_local! {
+        /// How many times this thread has called the library.
         static CALLS: Cell<usize> = const { Cell::new(0) };
     }
+    /// The paths whose merge panics, as `panic_on` added them, for every thread.
     static PANIC_ON: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+    /// Counts one call of the library on this thread.
     pub(super) fn called() {
         CALLS.with(|c| c.set(c.get() + 1));
     }
@@ -1087,6 +1145,7 @@ pub mod hooks {
             .push(path.to_owned());
     }
 
+    /// Panics when `path` is one `panic_on` was given.
     pub(super) fn maybe_panic(path: &str) {
         let hit = PANIC_ON
             .lock()
