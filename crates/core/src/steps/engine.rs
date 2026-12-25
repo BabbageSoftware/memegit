@@ -5,7 +5,8 @@
 //!
 //! The Git commands an undo runs (`update-ref`, `reset --keep`, `switch`, `branch`,
 //! `stash`, `remote`, `config`, `symbolic-ref`, `restore`, `worktree`) go through the write
-//! turn and are logged; its own writes (the index through `index.lock`, file bytes, links,
+//! turn and are logged (a command that puts a stored value back is logged with the value
+//! as `<value>`); its own writes (the index through `index.lock`, file bytes, links,
 //! the executable bit, removals) are in-process work built in `files.rs`.
 
 use std::sync::Arc;
@@ -186,7 +187,8 @@ pub(crate) struct PlanCtx<'a> {
     pub title: &'a str,
     /// What the step recorded before its write: what the undo puts back.
     pub before: &'a Record,
-    /// What the step recorded after its write: the baseline every check compares with.
+    /// What the step recorded after its write: the state every up-front check expects to
+    /// find (some also read `before`).
     pub after: &'a Record,
 }
 
@@ -336,7 +338,8 @@ const NOTHING_OLDER: &str =
     "Nothing to undo in this repository: older steps are not kept (only the newest 30).";
 /// The plan's refusal when a push blocks Cmd+Z.
 const PUBLISHED: &str = "Everything before the push is published; undo stops here.";
-/// The refusal in a sparse checkout or split index, or for a kind with no planner.
+/// The refusal in a sparse checkout or split index, for a kind with no planner, or when a
+/// planner finds the records do not fit its kind (`CannotUndo::NotSupported`).
 const NOT_SUPPORTED: &str = "Cannot be undone: not supported here.";
 /// The refusal when Git removed an object or index copy the undo needs.
 const DATA_GONE: &str = "Cannot be undone: the data is gone (Git removed it).";
@@ -796,9 +799,12 @@ impl RepoWriter {
     /// Whether the write a confirmation asks about will be undoable: no while an operation
     /// is in progress or in a sparse checkout or split index; a discard's or hard reset's
     /// copy set must fit the limit. A yes is remembered as the promise the confirmation
-    /// made, until the write it covers runs. A promise covers only a write that touches
-    /// no more than was asked about: a discard of those paths or of fewer, a hard reset to
-    /// that commit (`files::promise_covers`).
+    /// made, until the write it covers runs. A promise is matched by the write's arguments,
+    /// string for string (`files::promise_covers`): a discard of the paths asked about or
+    /// of fewer, a hard reset to the same commit id. A limit: a folder entry (ending in `/`)
+    /// may hold more files when the discard runs than when the confirmation asked; its copy
+    /// set is taken again then, and a promised write whose copy outgrew the limits is
+    /// refused, but the set is never compared with what the confirmation saw.
     pub async fn undo_cover(&self, request: CoverRequest) -> Result<Cover> {
         let repo = self.repo().clone();
         let (limit, file_limit) = (self.steps.store.limit(), self.steps.store.file_limit());

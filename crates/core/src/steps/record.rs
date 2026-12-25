@@ -83,8 +83,9 @@ fn head_of(gix: &gix::Repository) -> Result<HeadRecord> {
 
 /// What a step recorded at one moment.
 ///
-/// Kept in memory with its step and dropped with it; only its index copies are files
-/// (in the undo folder), deleted when the record is dropped.
+/// Kept in memory with its step and dropped with it; only its index copies are files in
+/// the undo folder, deleted when the record is dropped. Saved file content is blobs in
+/// Git's object store, which the app never removes.
 #[derive(Debug)]
 pub(crate) struct Record {
     /// Where HEAD was.
@@ -136,9 +137,9 @@ pub(crate) struct UndoStore {
     root: PathBuf,
     /// This writer's own folder in `root`.
     dir: PathBuf,
-    /// The most content one step copies, in bytes: [`MAX_COPY_BYTES`] outside tests.
+    /// The most content one step copies, in bytes: `MAX_COPY_BYTES` outside tests.
     limit: AtomicU64,
-    /// The most files one step copies: [`MAX_COPY_FILES`] outside tests.
+    /// The most files one step copies: `MAX_COPY_FILES` outside tests.
     file_limit: AtomicU32,
     /// The writes confirmations asked [`RepoWriter::undo_cover`] about and were told they
     /// can undo, oldest first; each is used by the one write it covers.
@@ -173,7 +174,7 @@ fn own_folder_name() -> String {
 
 impl UndoStore {
     /// A store for the repository at `git_dir`, with a folder name of its own; the folder
-    /// is made when the first copy needs it ([`UndoStore::ensure`]).
+    /// is made by the first step whose kind records (`UndoStore::ensure`).
     pub(crate) fn new(git_dir: &Path) -> UndoStore {
         let root = git_dir.join(UNDO_DIR);
         UndoStore {
@@ -351,7 +352,7 @@ pub(crate) fn unsupported(repo: &Repo) -> Result<bool> {
     Ok(unsupported_in(&gix))
 }
 
-/// [`unsupported`], read through the handle `gix`: `core.sparseCheckout` or
+/// `unsupported`, read through the handle `gix`: `core.sparseCheckout` or
 /// `core.splitIndex` set true, or a `sharedindex.*` file in the git directory or the common
 /// directory.
 pub(crate) fn unsupported_in(gix: &gix::Repository) -> bool {
@@ -374,11 +375,13 @@ pub(crate) fn unsupported_in(gix: &gix::Repository) -> bool {
 
 /// What a step recorded before its write.
 pub(crate) struct Before {
-    /// What was recorded; HEAD and the operation only, when recording failed.
+    /// What was recorded. HEAD and the operation only when recording failed, the kind
+    /// records nothing, or the repository does not support undo; HEAD is a placeholder when
+    /// this record did not read it (`Before::failed`).
     pub record: Record,
     /// The kind's recorders said the step will not be undoable.
     pub cannot: Option<CannotUndo>,
-    /// See [`Recorded::holds_gc`].
+    /// See `Recorded::holds_gc`.
     pub holds_gc: bool,
     /// Sparse checkout or split index.
     pub unsupported: bool,

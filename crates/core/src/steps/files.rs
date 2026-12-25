@@ -49,8 +49,9 @@ const OUTGREW: &str = "the changes grew past what undo keeps after the confirmat
 ///
 /// Nothing here is a reference: the saved blobs are unreachable objects. Only the kinds
 /// `refs::holds_gc` lists keep the app's automatic gc off while they can be undone; for
-/// the others (a discard, a conflict step) the blobs rely on Git's prune age, and a check
-/// refuses with "the data is gone" when one is missing.
+/// the others (a discard, a conflict step, and the index-copy kinds: stage, unstage, stage
+/// or unstage lines, mark resolved, stash apply) the blobs rely on Git's prune age, and a
+/// check refuses with "the data is gone" when one is missing.
 #[derive(Default, Debug)]
 pub(crate) struct FilesRecord {
     /// The kinds that put the staging area back.
@@ -98,7 +99,7 @@ pub(crate) struct Saved {
 /// What was at a path: nothing, or a file or link whose raw bytes are blob `id`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PathState {
-    /// Nothing; in a record, also what is neither a file nor a link (see [`recorded`]).
+    /// Nothing; in a record, also what is neither a file nor a link (see `recorded`).
     Absent,
     /// A file or link of kind `kind`, its raw bytes saved as blob `id` (a link: its
     /// target text).

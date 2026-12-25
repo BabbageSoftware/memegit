@@ -106,7 +106,7 @@ pub(crate) struct Kept {
     /// Every setting of the remote's own section, keyed `remote.<name>.<var>`, in file
     /// order.
     pub section: Vec<Setting>,
-    /// The settings Git removes with the remote (see [`RemoteRecord::upstreams`]).
+    /// The settings Git removes with the remote (see `RemoteRecord::upstreams`).
     pub upstreams: Vec<Setting>,
 }
 
