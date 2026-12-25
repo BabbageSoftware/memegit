@@ -8,6 +8,7 @@ import { commitCount } from "../graph/limitText";
 import { oneLine } from "../oplog/text";
 import type { Ghost } from "./ghostStore";
 
+/** Each action's verb, for the sentence of a forecast that gives no preview. */
 const VERB: Record<ForecastKind, string> = {
   Merge: "Merge",
   Rebase: "Rebase",
@@ -21,6 +22,7 @@ function commits(n: number): string {
   return n === 1 ? "1 commit" : `${commitCount(n)} commits`;
 }
 
+/** A forecast's outcome with its data, as the core sends it: at most one key set. */
 type Parts = { Moves?: { to: string; leaves: number; joins: number }; Adds?: { parents: string[]; joins: number }; Copies?: { onto: string; commits: number } };
 
 /** The outcome's parts: at most one of them is set; none for Nothing, Moot and Unknown. */

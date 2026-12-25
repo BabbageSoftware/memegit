@@ -1,3 +1,7 @@
+/**
+ * Tests of the ghost of a menu's focused entry (`useGhostOfFocus` in `refs/RefMenu.tsx`, through
+ * `RefMenu`): asked again when the references change the entry under the focus.
+ */
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Refs_Serialize } from "../../ipc/bindings";

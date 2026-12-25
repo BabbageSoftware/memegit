@@ -1,3 +1,8 @@
+/**
+ * Tests of ghosts: what each forecast says and marks (`ghostText.ts`), and the store
+ * (`ghostStore.ts`): one request at a time, the ghost kept until an answer, failures not
+ * reported, asks after a setting change, and the listener for changes.
+ */
 import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ChangeScope, Forecast, ForecastKind } from "../../ipc/bindings";
