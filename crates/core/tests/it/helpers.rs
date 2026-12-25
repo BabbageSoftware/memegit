@@ -63,10 +63,12 @@ fn a_cloned_test_repository_s_config_is_what_three_git_config_processes_leave() 
 
     let written = std::fs::read(t.path().join(".git/config")).unwrap();
     let expected = std::fs::read(dir.join(".git/config")).unwrap();
+    // As text first, so a failure shows the two files readably; then byte for byte.
     assert_eq!(
         String::from_utf8_lossy(&written),
         String::from_utf8_lossy(&expected)
     );
+    assert_eq!(written, expected);
 }
 
 /// The variables [`TestRepo::clean_env`] holds: these and nothing else.
@@ -111,8 +113,8 @@ fn the_clean_environment_holds_only_its_own_variables_inside_the_test_s_folder()
     assert_eq!(free["GIT_CONFIG_GLOBAL"], "/dev/null");
 }
 
-/// Set (to the hostile home) only in the child [`a_test_s_git_never_sees_the_developer_s_environment`]
-/// starts.
+/// Set (to the hostile home) only in the child that
+/// [`a_test_s_git_never_sees_the_developer_s_environment`] starts.
 const HOSTILE: &str = "MEMEGIT_TEST_HOSTILE_HOME";
 
 /// Every hostile value contains this, so one search finds any that got through.

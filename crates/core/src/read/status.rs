@@ -835,7 +835,7 @@ u UU N... 100644 100644 100644 100644 aa bb cc both\0\
         let repo = Repo::open_isolated(dir.path()).unwrap();
         let git = GitStatus {
             git: crate::platform::locate_git().unwrap(),
-            env: EnvSource::fixed(HashMap::new()),
+            env: EnvSource::fixed(crate::test_env::git_env(dir.path())),
         };
         let opened = || crate::repo::HANDLES_OPENED.with(|n| n.get());
         let before = opened();

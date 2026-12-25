@@ -1513,7 +1513,8 @@ async fn stage_timing_on_the_50000_file_fixture() {
     let repo = memegit_core::Repo::open_isolated(&copy).unwrap();
     let git = memegit_core::platform::locate_git().unwrap();
     let oplog = std::sync::Arc::new(memegit_core::oplog::OpLog::new(|_| {}));
-    let env = crate::common::git_env(&root.path().join("home"), std::path::Path::new("/dev/null"));
+    let home = root.path().join("home");
+    let env = crate::common::git_env(&home, std::path::Path::new("/dev/null"));
     let runner = memegit_core::write::GitRunner::new(
         git,
         memegit_core::write::EnvSource::fixed(env),

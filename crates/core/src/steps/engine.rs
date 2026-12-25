@@ -1256,7 +1256,7 @@ mod tests {
             })),
             git: GitStatus {
                 git: crate::platform::locate_git().unwrap(),
-                env: crate::write::EnvSource::fixed(std::collections::HashMap::new()),
+                env: crate::write::EnvSource::fixed(crate::test_env::git_env(&dir)),
             },
         };
         assert!(generic_checks(&repo, &t).is_ok());

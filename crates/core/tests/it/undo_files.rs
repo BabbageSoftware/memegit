@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use crate::common::{TestRepo, newest, symlink, undo_newest, write_executable};
+use crate::common::{RepoState, TestRepo, newest, symlink, undo_newest, write_executable};
 use memegit_core::Repo;
 use memegit_core::read::diff::{self, DiffBody, FileDiff, LineKind, WorktreeSide};
 use memegit_core::steps::{CannotUndo, Cover, CoverRequest, UndoState, UndoTarget, Wait};
@@ -35,7 +35,7 @@ fn state_of(writer: &RepoWriter, number: u32) -> UndoState {
 
 /// Undoes the newest step and checks the repository is `before` again and the step is
 /// `Undone`.
-async fn undo_and_compare(repo: &TestRepo, writer: &RepoWriter, before: &crate::common::RepoState) {
+async fn undo_and_compare(repo: &TestRepo, writer: &RepoWriter, before: &RepoState) {
     let step = newest(writer).number;
     undo_newest(writer).await.expect("undo");
     assert_eq!(&repo.state(), before);
