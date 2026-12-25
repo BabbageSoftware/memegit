@@ -18,12 +18,18 @@ It starts as a login shell, in the repository's folder.
 
 While the terminal has the focus, the keys go to the shell, including Control-C, Escape, Tab and
 the arrows.
-memegit takes two ⌘ combinations for itself:
+memegit keeps only two ⌘ combinations from the shell:
 
 - ⌘ Esc leaves the terminal and moves the focus to its panel.
 - ⌘K opens the [command palette](command-palette.md).
 
+Other ⌘ combinations can reach the shell, among them ⌘ with Return, Backspace, Delete, Home, End
+or a function key.
+So ⌘Return runs the line you typed, as Return does.
+⌘ with a letter, a digit or an arrow sends nothing to the shell.
+
 ⌘A selects everything in the terminal.
+⌘Z does not open the undo dialog while the terminal has the focus.
 
 The terminal keeps 2000 lines above the screen.
 Links the shell prints open nothing.

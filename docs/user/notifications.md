@@ -8,8 +8,11 @@ status bar, and the inbox under the bell.
 A card appears in the bottom-right corner, above the status bar.
 
 - An error has a cross mark and stays until you dismiss it.
-- Information has a dot and leaves by itself after 6 seconds.
+- Information has a dot and leaves by itself 6 seconds after its card shows.
   It stays while the pointer is over it or the focus is inside it.
+  Information with a button on it (for example **Connect…**) stays until you dismiss it.
+  So do the two warnings memegit may show when it starts: that it could not read your login
+  shell's environment, and that Git cannot ask you for a password in this run.
 
 At most 3 cards show at once, newest on top.
 With more, a line says "+N more"; choose it to open the inbox.
@@ -27,7 +30,9 @@ A card can hold:
 If the command is no longer in the log, the card says "This command is no longer in the operation
 log."
 
-If the same notification comes again while you have not read it, it is not repeated.
+If the same notification comes again for the same repository while you have not read it, it is
+not repeated.
+The same words about another repository are a separate notification.
 It moves to the top, and "×2", "×3" and so on shows how many times it came.
 
 Cards stay on top of dialogs, so you can dismiss one while a dialog is open.
