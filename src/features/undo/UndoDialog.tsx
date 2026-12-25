@@ -10,7 +10,9 @@
  * undo; Enter on Cancel cancels. While the undo runs, another Enter or press does
  * nothing. When the core refuses, the dialog shows its sentence as given and only Close;
  * when the refusal is of a partly undone step whose finish cannot be checked
- * (`droppable`), also Drop step, which drops that step from what undo can do.
+ * (`droppable`), also Drop step, which drops that step from what undo can do once a
+ * confirmation that names what is given up (the saved changes not yet put back) is
+ * answered.
  * Afterwards the dialog closes either way: success is announced as a notice ("Undone:
  * …"), a failure is the write's own notice, and an undone commit's message goes back to
  * an empty commit box.
@@ -22,6 +24,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboard
 import { commands, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { askChanges } from "../changes/requests";
+import { confirm } from "../confirm/confirm";
 import { gatedWrite } from "../layout/gatedWrite";
 import { Modal } from "../layout/Modal";
 import { notifyError, notifyInfo } from "../oplog/Notice";
@@ -99,6 +102,13 @@ function pathsText(paths: string[]): string {
   return paths.length > PATHS_SHOWN ? `${named} and ${paths.length - PATHS_SHOWN} more` : named;
 }
 
+/** What dropping a stuck step gives up: the saved changes it has not put back, or nothing. */
+function dropBody(givesUp: string[]): string {
+  if (givesUp.length === 0) return "This step can then no longer be undone. Nothing in the repository changes.";
+  const files = givesUp.length === 1 ? "1 file" : `${givesUp.length} files`;
+  return `Dropping this step gives up the changes it had saved and not yet put back: ${files}.\n${pathsText(givesUp)}`;
+}
+
 function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: () => void }) {
   const first = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
@@ -123,18 +133,24 @@ function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: ()
     });
   }
 
-  /** Through the write gate like every write; the button says so while it waits. A
-   * failure or a busy gate is reported by the gate. Nothing in the repository changes,
-   * so the status is not read again. */
+  /** Asks first, naming what a drop gives up; then through the write gate like every
+   * write, and the button says so while it waits. A failure or a busy gate is reported by
+   * the gate. Nothing in the repository changes, so the status is not read again. */
   function dropStep() {
     const stuck = plan.step;
     if (stuck === null || running.current) return;
     running.current = true;
-    setDropping(true);
     const title = stepTitle(plan.title);
-    gatedWrite(id, `Dropping ${title}`, () => commands.undoDrop(id, stuck), { refresh: false }).then((r) => {
-      if (r?.ok) notifyInfo(`Dropped: ${oneLine(title)}. It can no longer be undone.`);
-      onClose();
+    void confirm({ title: `Drop the step “${oneLine(title)}”?`, body: dropBody(plan.gives_up), action: "Drop step", danger: true }).then((yes) => {
+      if (!yes) {
+        running.current = false;
+        return;
+      }
+      setDropping(true);
+      gatedWrite(id, `Dropping ${title}`, () => commands.undoDrop(id, stuck), { refresh: false }).then((r) => {
+        if (r?.ok) notifyInfo(`Dropped: ${oneLine(title)}. It can no longer be undone.`);
+        onClose();
+      });
     });
   }
 

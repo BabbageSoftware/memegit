@@ -538,6 +538,25 @@ fn present(ctx: &PlanCtx<'_>) -> Vec<(String, SavedKind, ObjectId)> {
         .collect()
 }
 
+/// The paths whose saved content is not on disk now: what an undo stopped half-way has
+/// not put back yet, which dropping its step gives up. A path that cannot be looked at
+/// counts as not put back.
+pub(crate) fn not_put_back(ctx: &PlanCtx<'_>) -> Vec<String> {
+    let Ok(hash) = ctx.repo.gix_for_read().map(|gix| gix.object_hash()) else {
+        return present(ctx).into_iter().map(|(path, ..)| path).collect();
+    };
+    present(ctx)
+        .into_iter()
+        .filter(|(path, kind, id)| {
+            !matches!(
+                state_now(ctx.repo.workdir(), hash, path),
+                Ok(Now::State(PathState::Present { kind: k, id: i })) if k == *kind && i == *id
+            )
+        })
+        .map(|(path, ..)| path)
+        .collect()
+}
+
 /// The paths absent before the step and present after it.
 fn created_paths(ctx: &PlanCtx<'_>) -> Vec<String> {
     let after: HashMap<&str, &PathState> = ctx
@@ -2655,6 +2674,8 @@ mod tests {
         let index = std::fs::read(dir.join(".git/index")).unwrap();
 
         finish_refuses(&writer, "These files changed after this step: a.txt.").await;
+        // a.txt's saved content is not back: a drop would give it up.
+        assert_eq!(writer.undo_plan().await.unwrap().gives_up, ["a.txt"]);
         assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"edited\n");
         assert_eq!(std::fs::read(dir.join("d.txt")).unwrap(), b"d\n");
         assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
@@ -2672,6 +2693,8 @@ mod tests {
         let index = std::fs::read(dir.join(".git/index")).unwrap();
 
         finish_refuses(&writer, "These files changed after this step: d.txt.").await;
+        // a.txt was written back already: a drop gives up nothing saved.
+        assert!(writer.undo_plan().await.unwrap().gives_up.is_empty());
         assert_eq!(std::fs::read(dir.join("d.txt")).unwrap(), b"edited\n");
         assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
     }

@@ -305,17 +305,15 @@ const TARGET_CHANGED: &str = "The newest step changed. Press ⌘Z again.";
 const CAPTURE_FAILED: &str =
     "memegit could not look at the files where the undo stopped, so it does not finish it.";
 /// Why finishing is refused when the files where the undo stopped cannot be looked at.
+/// What a drop gives up, the confirmation of Drop step says.
 const STUCK_FILES: &str = "memegit could not look at the files where the undo stopped, so it \
-     cannot finish it. Press ⌘Z to try again, or drop the step: it can then no longer be \
-     undone, and nothing in the repository changes.";
+     cannot finish it yet. Press ⌘Z again once they can be read, or drop the step.";
 /// Why finishing is refused when the staging area where the undo stopped cannot be read.
 const STUCK_STAGING: &str = "memegit could not look at the staging area where the undo \
-     stopped, so it cannot finish it. Press ⌘Z to try again, or drop the step: it can then no \
-     longer be undone, and nothing in the repository changes.";
+     stopped, so it cannot finish it yet. Press ⌘Z again once it can be read, or drop the step.";
 /// Follows what changed when a stuck finish refuses because something moved since.
-const STUCK_MOVED: &str = "The undo stopped half-way: put back what changed and press ⌘Z \
-     again, or drop the step: it can then no longer be undone, and nothing in the repository \
-     changes.";
+const STUCK_MOVED: &str = "The undo stopped half-way, so it can be finished only once that is \
+     again as the step or the undo left it; or drop the step.";
 /// Why a drop is refused: the step is not one whose undo is stuck.
 const NOT_STUCK: &str = "Nothing was dropped: this step's undo is not stuck.";
 /// The line logged before an undo's first action, its output the saved data it uses.
@@ -652,6 +650,7 @@ impl RepoWriter {
             commands: Vec::new(),
             refusal: Some(sentence),
             droppable: false,
+            gives_up: Vec::new(),
         };
         let t = {
             let timeline = self.steps.timeline();
@@ -672,9 +671,13 @@ impl RepoWriter {
             return Ok(refusal(NOTHING.into()));
         };
         let repo = self.repo().clone();
-        let (t, prepared) = blocking(move || {
+        let (t, prepared, gives_up) = blocking(move || {
             let prepared = prepare(&repo, &t);
-            (t, prepared)
+            let gives_up = match &prepared {
+                Err(Stop::Stuck(_)) => files::not_put_back(&t.ctx(&repo)),
+                _ => Vec::new(),
+            };
+            (t, prepared, gives_up)
         })
         .await?;
         let plan = |lines, commands, refusal, droppable| UndoPlan {
@@ -684,6 +687,7 @@ impl RepoWriter {
             commands,
             refusal,
             droppable,
+            gives_up: gives_up.clone(),
         };
         Ok(match prepared {
             Ok(prepared) => plan(

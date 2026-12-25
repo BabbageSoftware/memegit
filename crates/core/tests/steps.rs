@@ -842,6 +842,7 @@ async fn undo_plan_with_no_step_says_nothing_to_undo() {
             commands: vec![],
             refusal: Some("Nothing to undo in this repository.".into()),
             droppable: false,
+            gives_up: Vec::new(),
         }
     );
 }

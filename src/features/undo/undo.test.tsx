@@ -199,11 +199,16 @@ test("a refusal shows its reason and only Close", async () => {
 });
 
 /** The core's refusal of a stuck finish whose files cannot be looked at (engine.rs STUCK_FILES). */
-const STUCK_FILES =
-  "memegit could not look at the files where the undo stopped, so it cannot finish it. Press ⌘Z to try again, or drop the step: it can then no longer be undone, and nothing in the repository changes.";
+const STUCK_FILES = "memegit could not look at the files where the undo stopped, so it cannot finish it yet. Press ⌘Z again once they can be read, or drop the step.";
 
-test("a stuck finish offers Drop step, which drops it in the core through the write gate and closes", async () => {
-  commands.undoPlan.mockResolvedValue({ ...PLAN, title: "Finish undo: Discard 3 files", refusal: STUCK_FILES, droppable: true });
+/** Answers the Drop step confirmation with its action. */
+function confirmDrop() {
+  passArming();
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Drop step" }));
+}
+
+test("a stuck finish offers Drop step, which asks first, then drops it in the core through the write gate and closes", async () => {
+  commands.undoPlan.mockResolvedValue({ ...PLAN, title: "Finish undo: Discard 3 files", refusal: STUCK_FILES, droppable: true, gives_up: [] });
   const answer = deferred<null>();
   commands.undoDrop.mockReturnValue(answer.promise);
   render(<Harness activeId={1} />);
@@ -214,6 +219,14 @@ test("a stuck finish offers Drop step, which drops it in the core through the wr
   expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Close" }));
   fireEvent.click(within(dialog).getByRole("button", { name: "Drop step" }));
   await settle();
+  // Nothing is sent before the confirmation is answered.
+  expect(commands.undoDrop).not.toHaveBeenCalled();
+  const ask = screen.getByRole("alertdialog");
+  expect(ask.textContent).toContain("Drop the step “Discard 3 files”?");
+  expect(ask.textContent).toContain("This step can then no longer be undone. Nothing in the repository changes.");
+  expect(document.activeElement).toBe(within(ask).getByRole("button", { name: "Cancel" }));
+  confirmDrop();
+  await settle();
   expect(commands.undoDrop).toHaveBeenCalledWith(1, 7);
   // Busy while the gate holds it: the button says so, a second press sends nothing.
   expect(writeInFlight(1)).toBe("Dropping Discard 3 files");
@@ -222,6 +235,7 @@ test("a stuck finish offers Drop step, which drops it in the core through the wr
   expect(busy.getAttribute("aria-disabled")).toBe("true");
   fireEvent.click(busy);
   await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(commands.undoDrop).toHaveBeenCalledTimes(1);
   answer.resolve(null);
   await settle();
@@ -231,8 +245,38 @@ test("a stuck finish offers Drop step, which drops it in the core through the wr
   expect(commands.undoRun).not.toHaveBeenCalled();
 });
 
+test("Drop step names the saved changes a drop gives up, cut as the dialog cuts paths; Cancel drops nothing", async () => {
+  const givesUp = ["a", "b", "c", "d", "e", "f", "g"];
+  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: STUCK_FILES, droppable: true, gives_up: givesUp });
+  render(<Harness activeId={1} />);
+  cmdZ();
+  await settle();
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Drop step" }));
+  await settle();
+  const ask = screen.getByRole("alertdialog");
+  expect(ask.textContent).toContain("Dropping this step gives up the changes it had saved and not yet put back: 7 files.");
+  expect(ask.textContent).toContain("a, b, c, d, e and 2 more");
+  fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+  await settle();
+  expect(commands.undoDrop).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog")).toBeTruthy();
+
+  // One file.
+  cleanup();
+  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: STUCK_FILES, droppable: true, gives_up: ["a.txt"] });
+  render(<Harness activeId={1} />);
+  cmdZ();
+  await settle();
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Drop step" }));
+  await settle();
+  expect(screen.getByRole("alertdialog").textContent).toContain("Dropping this step gives up the changes it had saved and not yet put back: 1 file.");
+  fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+  await settle();
+  expect(commands.undoDrop).not.toHaveBeenCalled();
+});
+
 test("a refusal that is not stuck offers no Drop step; a failed drop is reported", async () => {
-  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: "The staging area changed after this step.", droppable: false });
+  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: "The staging area changed after this step.", droppable: false, gives_up: [] });
   render(<Harness activeId={1} />);
   cmdZ();
   await settle();
@@ -240,11 +284,13 @@ test("a refusal that is not stuck offers no Drop step; a failed drop is reported
   fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
   await settle();
 
-  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: "Stuck.", droppable: true });
+  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: "Stuck.", droppable: true, gives_up: [] });
   commands.undoDrop.mockRejectedValue({ kind: "GitFailed", message: "Nothing was dropped: this step's undo is not stuck.", detail: null });
   cmdZ();
   await settle();
   fireEvent.keyDown(within(screen.getByRole("dialog")).getByRole("button", { name: "Drop step" }), { key: "Enter" });
+  await settle();
+  confirmDrop();
   await settle();
   expect(commands.undoDrop).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -252,7 +298,7 @@ test("a refusal that is not stuck offers no Drop step; a failed drop is reported
 });
 
 test("Drop step waits its turn at the write gate: refused while another write runs", async () => {
-  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: STUCK_FILES, droppable: true });
+  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: STUCK_FILES, droppable: true, gives_up: [] });
   const other = deferred<null>();
   void runWrite(1, "Pushing main", () => other.promise);
   try {
@@ -260,6 +306,8 @@ test("Drop step waits its turn at the write gate: refused while another write ru
     cmdZ();
     await settle();
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Drop step" }));
+    await settle();
+    confirmDrop();
     await settle();
     expect(commands.undoDrop).not.toHaveBeenCalled();
     expect(screen.getByRole("alert").textContent).toContain("Pushing main is still running. Try again when it has finished.");

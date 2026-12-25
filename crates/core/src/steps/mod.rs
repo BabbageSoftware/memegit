@@ -272,6 +272,9 @@ pub struct UndoPlan {
     /// The refusal is of a partly undone step whose checks cannot be captured: the person
     /// may drop it (`undo_drop`).
     pub droppable: bool,
+    /// For a droppable step: the paths whose saved content it has not put back yet, which
+    /// a drop gives up.
+    pub gives_up: Vec<String>,
 }
 
 /// An undo that was done.

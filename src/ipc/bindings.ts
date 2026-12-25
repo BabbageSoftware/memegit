@@ -4010,6 +4010,11 @@ export type UndoPlan_Deserialize = {
 	 *  may drop it (`undo_drop`).
 	 */
 	droppable: boolean,
+	/**
+	 *  For a droppable step: the paths whose saved content it has not put back yet, which
+	 *  a drop gives up.
+	 */
+	gives_up: string[],
 };
 
 /**  What undoing the step Cmd+Z means would do, or why it cannot be done. */
@@ -4026,6 +4031,11 @@ export type UndoPlan_Serialize = {
 	 *  may drop it (`undo_drop`).
 	 */
 	droppable: boolean,
+	/**
+	 *  For a droppable step: the paths whose saved content it has not put back yet, which
+	 *  a drop gives up.
+	 */
+	gives_up: string[],
 };
 
 /**  Where a step stands. */
