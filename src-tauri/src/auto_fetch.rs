@@ -435,6 +435,22 @@ pub fn by_hand(app: &AppHandle, id: RepoId, by_hand: ByHand) {
     }
 }
 
+/// A background fetch with `writer`. Without one (the tab closed or gone, or no Git found)
+/// nothing can run, now or in 10 s: it counts as a repository with nothing to fetch, which
+/// waits the whole interval, not as a fetch stopped part-way, which is tried again soon.
+fn fetch_with(
+    writer: Option<Arc<memegit_core::write::RepoWriter>>,
+    replaces: Option<u64>,
+    cancel: CancelToken,
+) -> FetchFuture {
+    Box::pin(async move {
+        match writer {
+            Some(writer) => writer.background_fetch(replaces, &cancel).await,
+            None => BackgroundFetch::NoRemote,
+        }
+    })
+}
+
 /// The app as the timer's [`Host`].
 pub struct AppHost(pub AppHandle);
 
@@ -461,13 +477,7 @@ impl Host for AppHost {
             .0
             .try_state::<AppState>()
             .and_then(|state| state.writer(id).ok());
-        Box::pin(async move {
-            match writer {
-                Some(writer) => writer.background_fetch(replaces, &cancel).await,
-                // Closed, or Git commands not ready yet.
-                None => BackgroundFetch::Cancelled,
-            }
-        })
+        fetch_with(writer, replaces, cancel)
     }
 
     fn changed(&self, id: RepoId) {
@@ -954,6 +964,14 @@ mod tests {
                 "{command} does not restart the auto fetch interval"
             );
         }
+    }
+
+    /// Review minor 1: with no writer (a gone tab, or no Git found) nothing could run in
+    /// 10 s either: it waits the whole interval, as a repository with no remote does.
+    #[tokio::test]
+    async fn no_writer_waits_the_whole_interval() {
+        let outcome = fetch_with(None, None, CancelToken::new()).await;
+        assert!(matches!(outcome, BackgroundFetch::NoRemote), "{outcome:?}");
     }
 
     #[test]
