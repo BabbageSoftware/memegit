@@ -13,7 +13,7 @@ use memegit_core::read::refs::{self, Refs};
 use memegit_core::read::status::{self, Status};
 use memegit_core::{CoreError, ErrorKind, Repo};
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 use super::off_thread;
 use crate::state::{AppState, Graph, RepoId};
@@ -262,9 +262,10 @@ async fn graph_run_in(
 
 /// Whether repository `id`'s folder has disappeared. A tab whose folder is gone shows
 /// only that, whenever it is shown: the `RepoGone` event comes once.
+// Async, so it waits for the session and gone locks off the main (interface) thread.
 #[tauri::command]
-pub fn repo_gone(state: State<'_, AppState>, id: RepoId) -> Result<bool, CoreError> {
-    repo_gone_in(&state, id)
+pub async fn repo_gone(app: AppHandle, id: RepoId) -> Result<bool, CoreError> {
+    repo_gone_in(&app.state::<AppState>(), id)
 }
 
 fn repo_gone_in(state: &AppState, id: RepoId) -> Result<bool, CoreError> {
