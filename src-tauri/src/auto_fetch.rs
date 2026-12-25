@@ -15,7 +15,8 @@
 //! - A fetch by hand (Fetch, Fetch all, Pull, Push) restarts the interval
 //!   ([`AutoFetch::by_hand`]); one that succeeded (a push that reached the remote too)
 //!   ends a failure streak. So does every background fetch, whatever its end; one
-//!   skipped because a write held the turn is tried again after [`BUSY_RETRY`].
+//!   skipped because a write held the turn, or stopped by a tab switch or a hidden window,
+//!   is tried again after [`BUSY_RETRY`] (once its tab is active and the window shown).
 //! - A new interval takes effect at once ([`AutoFetch::set_seconds`]); turned on from 0,
 //!   a tab whose last fetch is older than the interval is fetched at once.
 //! - A fetch that brought something in updates the window as a fetch by hand does
@@ -23,7 +24,7 @@
 //! - Failures: the first of a streak is reported ([`Host::failed`]) and the status says
 //!   failing; the rest of the streak is quiet, each one's log line replacing the last.
 //!   The status names the streak's current line, so the notification's link opens it.
-//!   The first success clears the status.
+//!   The first success clears the status, and so does finding no remote left.
 //! - A tab closed or gone while its fetch runs has the fetch cancelled, and nothing is
 //!   reported for it.
 //!
@@ -286,8 +287,10 @@ impl AutoFetch {
         let report = {
             let mut inner = self.lock();
             let seconds = Duration::from_secs(inner.seconds.into());
+            // Skipped, or stopped by a tab switch or a hidden window: tried again soon
+            // (once the tab is active and the window shown), not an interval later.
             let start = match outcome {
-                BackgroundFetch::Busy if seconds > BUSY_RETRY => {
+                BackgroundFetch::Busy | BackgroundFetch::Cancelled if seconds > BUSY_RETRY => {
                     now.checked_sub(seconds - BUSY_RETRY).unwrap_or(now)
                 }
                 _ => now,
@@ -315,6 +318,12 @@ impl AutoFetch {
                         status: streak.status,
                     }
                 }
+                // No remote left: nothing can be failing any more.
+                BackgroundFetch::NoRemote if streak.status.failing => {
+                    streak.status.failing = false;
+                    streak.status.log_entry = None;
+                    Report::Status(streak.status)
+                }
                 BackgroundFetch::Busy | BackgroundFetch::NoRemote | BackgroundFetch::Cancelled => {
                     Report::Nothing
                 }
@@ -333,6 +342,7 @@ impl AutoFetch {
                 }
                 host.status(id, status);
             }
+            Report::Status(status) => host.status(id, status),
             Report::Nothing => {}
         }
     }
@@ -360,6 +370,8 @@ impl AutoFetch {
 /// What one background fetch has to tell, worked out under the lock and told after it.
 enum Report {
     Nothing,
+    /// The status changed, and nothing else is told.
+    Status(FetchStatus),
     Fetched {
         changed: bool,
         status: FetchStatus,
@@ -866,16 +878,20 @@ mod tests {
         assert!(status.last_fetched_ms.is_some());
     }
 
+    /// B75: a fetch stopped (by a tab switch or a hidden window) is tried again as soon
+    /// as a skipped one, not a whole interval later.
     #[tokio::test(start_paused = true)]
-    async fn a_skipped_fetch_is_tried_again_soon_and_a_stopped_one_restarts_the_interval() {
+    async fn a_skipped_or_stopped_fetch_is_tried_again_soon() {
         let host = Fake::new(&[1]);
         host.then(Script::Ends(BackgroundFetch::Busy));
         host.then(Script::Ends(BackgroundFetch::Cancelled));
         let _timer = start(60, &host);
         pass(71).await;
         assert_eq!(host.fetches(), [(1, 60), (1, 70)]);
+        pass(10).await;
+        assert_eq!(host.fetches(), [(1, 60), (1, 70), (1, 80)]);
         pass(60).await;
-        assert_eq!(host.fetches(), [(1, 60), (1, 70), (1, 130)]);
+        assert_eq!(host.fetches(), [(1, 60), (1, 70), (1, 80), (1, 140)]);
         // Neither reports anything.
         assert!(
             host.seen()
@@ -947,6 +963,48 @@ mod tests {
         std::fs::write(dir.path().join("FETCH_HEAD"), "").unwrap();
         let at = fetch_head_modified(dir.path()).unwrap();
         assert!(at.elapsed().unwrap_or_default() < Duration::from_secs(60));
+    }
+
+    /// B75: a fetch stopped by hiding the window is caught up soon after the window is
+    /// shown again.
+    #[tokio::test(start_paused = true)]
+    async fn a_fetch_stopped_by_a_hide_is_caught_up_on_return() {
+        let host = Fake::new(&[1]);
+        host.then(Script::Hangs);
+        let timer = start(60, &host);
+        pass(61).await;
+        timer.set_visible(false);
+        settle().await;
+        pass(4).await;
+        timer.set_visible(true);
+        settle().await;
+        assert_eq!(host.fetches(), [(1, 60)]);
+        pass(6).await;
+        assert_eq!(host.fetches(), [(1, 60), (1, 71)]);
+    }
+
+    /// B74: a failure streak ends when the repository has no remote left: `Auto fetch
+    /// failing` does not stay.
+    #[tokio::test(start_paused = true)]
+    async fn a_streak_ends_when_no_remote_is_left() {
+        let host = Fake::new(&[1]);
+        host.then(failure(7));
+        host.then(Script::Ends(BackgroundFetch::NoRemote));
+        let timer = start(60, &host);
+        let id = RepoId(1);
+        pass(121).await;
+        assert_eq!(
+            host.seen(),
+            [
+                Seen::Fetch(id, None, 60),
+                Seen::Failed(id, Some(7)),
+                Seen::Status(id, true, Some(7)),
+                Seen::Fetch(id, Some(7), 120),
+                Seen::Status(id, false, None),
+            ]
+        );
+        assert!(!timer.status(id).failing);
+        assert_eq!(timer.status(id).log_entry, None);
     }
 
     #[tokio::test(start_paused = true)]
