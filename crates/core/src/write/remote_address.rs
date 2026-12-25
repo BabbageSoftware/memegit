@@ -1,7 +1,7 @@
 //! A remote's address as memegit shows it and keeps it: never with a password or a token.
 //!
 //! The address is a value read from the configuration (untrusted). [`cut`] gives the text
-//! a tip or a dialog shows, [`holds_secret`] says whether a value may hold a password or a
+//! a tip or a dialog shows, [`holds_secret_in`] says whether a setting may hold a password or a
 //! token (then no step keeps it), and the operation log strips URL credentials with the
 //! same reading ([`user_part`]). The interface's `splitUserInfo` reads the same way; the
 //! table in `crates/core/tests/fixtures/remote_addresses.json` is pinned by both suites.
@@ -91,9 +91,62 @@ pub(crate) fn cut_drops_user(address: &str) -> bool {
     user_part(address).is_some_and(|(scheme, at, name)| !(name && is_git_user(address, scheme, at)))
 }
 
+/// What a configuration setting holds, for [`holds_secret_in`]: an address (and every
+/// setting not named below), or a ref name or refspec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingKind {
+    /// `remote.<n>.url`, `remote.<n>.pushurl`, `branch.<b>.remote`, `branch.<b>.pushRemote`,
+    /// `remote.pushDefault`, `remote.<n>.proxy` and every other setting: read as an
+    /// address ([`holds_secret`]).
+    Address,
+    /// `branch.<b>.merge` (a ref name) and `remote.<n>.fetch` / `remote.<n>.push`
+    /// (refspecs). A ref name holds no `:` and a refspec one at most, as its separator, so
+    /// nothing Git accepts there is an address with credentials: such a value holds a
+    /// secret only when it holds `://` with an `@` after it (junk that looks like one).
+    Ref,
+}
+
+impl SettingKind {
+    /// The kind of the setting named `key` (`section.subsection.var`, the section and the
+    /// variable in any case, the subsection possibly holding dots). A key that cannot be
+    /// classified is an address: the safe side.
+    pub(crate) fn of(key: &str) -> Self {
+        let Some((section, rest)) = key.split_once('.') else {
+            return SettingKind::Address;
+        };
+        let Some((sub, var)) = rest.rsplit_once('.') else {
+            return SettingKind::Address;
+        };
+        let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        let refs = (is(section, "branch") && is(var, "merge"))
+            || (is(section, "remote") && (is(var, "fetch") || is(var, "push")));
+        if refs && !sub.is_empty() {
+            SettingKind::Ref
+        } else {
+            SettingKind::Address
+        }
+    }
+}
+
+/// Whether `value`, a setting of kind `kind`, may hold a password or a token: see
+/// [`SettingKind`]. The one question every caller asks.
+pub(crate) fn holds_secret_in(kind: SettingKind, value: &str) -> bool {
+    match kind {
+        SettingKind::Address => holds_secret(value),
+        SettingKind::Ref => value
+            .find("://")
+            .is_some_and(|i| value[i + 3..].contains('@')),
+    }
+}
+
+/// [`holds_secret_in`] for the setting named `key` ([`SettingKind::of`]).
+pub(crate) fn setting_holds_secret(key: &str, value: &str) -> bool {
+    holds_secret_in(SettingKind::of(key), value)
+}
+
 /// Whether configuration value `value` may hold a password or a token: a user part that
 /// is not a sign-in name (see the module), or a query or fragment over HTTP(S) or FTP(S).
-pub(crate) fn holds_secret(value: &str) -> bool {
+fn holds_secret(value: &str) -> bool {
     let scheme = scheme_len(value);
     let web = is_web(&value[..scheme]);
     user_part(value).is_some_and(|(_, _, name)| !name)
@@ -392,6 +445,51 @@ pub(crate) mod tests {
             dropped += 1;
         }
         assert!(dropped > 10_000);
+    }
+
+    #[test]
+    fn a_ref_valued_setting_holds_a_secret_only_when_it_looks_like_an_address_with_a_user() {
+        for (key, value, secret) in [
+            ("branch.main.merge", "refs/heads/a@b", false),
+            (
+                "branch.dependabot/npm_and_yarn/@types/node-20.merge",
+                "refs/heads/dependabot/npm_and_yarn/@types/node-20",
+                false,
+            ),
+            ("branch.v1.2.MERGE", "refs/heads/x@y", false),
+            (
+                "remote.origin.fetch",
+                "+refs/heads/a@b:refs/remotes/origin/a@b",
+                false,
+            ),
+            (
+                "remote.my.fork.push",
+                "refs/heads/a@b:refs/heads/a@b",
+                false,
+            ),
+            ("branch.main.merge", "https://u:p@host/x", true),
+            (
+                "remote.origin.fetch",
+                "+refs/heads/*:https://u:p@host/x",
+                true,
+            ),
+            ("remote.origin.push", "ssh://git@host/x", true),
+            // Address-valued and every other setting: read as an address.
+            ("remote.origin.proxy", "user:pass@proxy:8080", true),
+            ("remote.origin.url", "https://u:p@host/x", true),
+            ("remote.origin.url", "https://host/a@b", true),
+            ("branch.main.remote", "https://u@host/x", true),
+            ("branch.main.pushRemote", "u:p@host:x", true),
+            ("remote.pushDefault", "u:p@host:x", true),
+            ("remote.origin.url", "git@github.com:o/r.git", false),
+            // A key that cannot be classified is read as an address (the safe side).
+            ("merge", "refs/heads/a@b", true),
+            ("branch.merge", "refs/heads/a@b", true),
+            ("remote.fetch", "refs/heads/a@b", true),
+            ("core.fetch", "refs/heads/a@b", true),
+        ] {
+            assert_eq!(setting_holds_secret(key, value), secret, "{key} = {value}");
+        }
     }
 
     #[test]

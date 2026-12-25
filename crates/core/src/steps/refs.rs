@@ -420,7 +420,7 @@ fn kept_branch_config(name: &str, settings: Vec<Setting>) -> (Vec<Setting>, bool
 /// The `branch.<name>.remote` and `branch.<name>.merge` entries of the repository's own
 /// config file, in file order, keyed `branch.<name>.remote` and `branch.<name>.merge`; or
 /// why they may not be kept: a value that is not text, or that may hold a password or a
-/// token ([`holds_secret`](crate::write::remote_address::holds_secret)), or that fails the
+/// token ([`setting_holds_secret`](crate::write::remote_address::setting_holds_secret)), or that fails the
 /// shape rule ([`upstream_value_passes`]), is never kept, and the step cannot be undone.
 pub(super) fn upstream_config(
     gix: &gix::Repository,
@@ -437,16 +437,18 @@ pub(super) fn upstream_config(
         }
         // Not text, holding a password, or outside the shape rule: the upstream's own
         // reason in each case, not a remote's.
+        // `branch.<b>.remote` is asked as an address, `branch.<b>.merge` as a ref.
+        let key = format!("branch.{name}.{var}");
         if !setting.text
             || setting
                 .value
                 .as_deref()
-                .is_some_and(crate::write::remote_address::holds_secret)
+                .is_some_and(|v| crate::write::remote_address::setting_holds_secret(&key, v))
             || !upstream_value_passes(&var, setting.value.as_deref())
         {
             return Ok(Err(CannotUndo::UpstreamNotKept));
         }
-        kept.push((format!("branch.{name}.{var}"), setting.value));
+        kept.push((key, setting.value));
     }
     Ok(Ok(kept))
 }

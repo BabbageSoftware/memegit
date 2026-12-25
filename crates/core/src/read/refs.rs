@@ -289,9 +289,11 @@ fn remote_addresses(gix: &gix::Repository, names: &[String]) -> Vec<RemoteAddres
         .map(|name| {
             let sub = name.as_bytes().as_bstr();
             let stored = stored_address(config, name);
-            let holds_secret = stored
-                .as_deref()
-                .is_some_and(crate::write::remote_address::holds_secret);
+            let holds_secret = stored.as_deref().is_some_and(|v| {
+                // `remote.<n>.url`: an address.
+                use crate::write::remote_address::{SettingKind, holds_secret_in};
+                holds_secret_in(SettingKind::Address, v)
+            });
             RemoteAddress {
                 name: name.clone(),
                 address: stored.as_deref().map(crate::write::remote_address::cut),

@@ -2,7 +2,7 @@
 //!
 //! The records live with the step, in memory, and end with the tab. None holds a password
 //! or a token: an address (or any other setting of the remote) that may hold one
-//! ([`holds_secret`]) is not kept, and the step cannot be undone
+//! ([`setting_holds_secret`]) is not kept, and the step cannot be undone
 //! ([`CannotUndo::AddressHeldPassword`]).
 //!
 //! - Rename: undone by renaming back, once no remote and no branch has the old name's
@@ -29,7 +29,7 @@ use crate::steps::refs::{
 use crate::steps::spec::{StepArgs, StepSpec, rev};
 use crate::steps::{CannotUndo, UndoLine};
 use crate::write::preview::PreviewKey;
-use crate::write::remote_address::{cut, holds_secret};
+use crate::write::remote_address::{cut, setting_holds_secret};
 use crate::write::remote_manage::{
     RefTarget, branches_follow_a_rename, has_branches_under, removed_refs,
 };
@@ -113,7 +113,7 @@ pub(crate) struct Kept {
 /// The rule for stored settings: undo puts a stored value back as a value, after `--`
 /// (that is what restoring is), and logs, shows and reports the command with the value
 /// as `<value>`, the key only. A value is kept only when none of the values below may
-/// hold a password or token ([`holds_secret`], over every value of the section and of
+/// hold a password or token ([`setting_holds_secret`], over every value of the section and of
 /// the settings removed with it, not only the addresses) and all are text: else none is
 /// kept, and the step cannot be undone, saying why. The removal dialog's look asks the
 /// same, so it says so before the press.
@@ -132,11 +132,14 @@ pub(crate) fn kept_settings(
         .iter()
         .map(|s| (format!("remote.{name}.{}", s.var), s.value.clone()))
         .collect();
-    let values = section
+    // Each value asked by its key: the remote's addresses, `branch.<b>.remote`,
+    // `branch.<b>.pushRemote`, `remote.pushDefault` and every other setting as an address;
+    // `branch.<b>.merge` and the refspecs `remote.<n>.fetch` / `remote.<n>.push` as refs.
+    let secret = section
         .iter()
         .chain(&upstreams)
-        .filter_map(|(_, v)| v.as_deref());
-    if values.clone().any(holds_secret) {
+        .any(|(key, v)| v.as_deref().is_some_and(|v| setting_holds_secret(key, v)));
+    if secret {
         return Ok(Err(CannotUndo::AddressHeldPassword));
     }
     if !upstreams_text || own.iter().any(|s| !s.text) {
