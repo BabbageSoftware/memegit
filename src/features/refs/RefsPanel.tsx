@@ -70,6 +70,7 @@
 import {
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -423,8 +424,9 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
   // What the drop surface reads: the lines as drawn now.
   const drawn = useRef({ kept, sections, placed });
   drawn.current = { kept, sections, placed };
-  // The lines moved under a still pointer (a fold from the keyboard): a drag's target is asked again.
-  useEffect(() => redoDropTarget(repoId), [repoId, sections, folded]);
+  // The lines moved under a still pointer (a fold from the keyboard): a drag's target is asked
+  // again before paint, so no frame shows the old mark.
+  useLayoutEffect(() => redoDropTarget(repoId), [repoId, sections, folded]);
   useEffect(
     () =>
       addDropSurface(repoId, {

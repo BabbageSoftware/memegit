@@ -22,7 +22,8 @@
  * target whose pair has no actions is not one either. Over the working row or the
  * current branch's name, the ghost of the pair's first action that is not disabled
  * shows; over anything else it is cleared. Dropped on a target, the workspace is handed
- * what was dragged and where, and opens the drop menu, which keeps the ghost; a drop
+ * what was dragged and where (only when the target at the release point is the one marked),
+ * and opens the drop menu, which keeps the ghost; a drop
  * never runs anything. Ended anywhere else, by `pointercancel`, Escape, the window losing
  * focus, a right-click (its own menu opens; the drag's never does) or a move with no button
  * down (its release was lost), the drag does nothing and the ghost is cleared.
@@ -447,8 +448,10 @@ function end(how: "up" | "cancel" | "held", x = 0, y = 0) {
   if (how === "held") swallowAfterRelease(p.pointerId);
   else swallowNextClick();
   const target = targets.get(p.repoId);
-  // Asked again where it was released: a wheel may have moved the names under a still pointer.
-  const at = how === "up" && d !== null && target ? dropAt(p.repoId, x, y) : null;
+  // Asked again where it was released, and taken only when it is the target marked: a drop
+  // acts on what the person sees marked, never on a name that moved under the pointer unmarked.
+  const asked = how === "up" && d !== null && target ? dropAt(p.repoId, x, y) : null;
+  const at = asked !== null && d !== null && same(asked, d.over) ? asked : null;
   if (at !== null && offers(p.repoId, p.source, at)) {
     // The drop menu takes the ghost over (its first item has the focus); another branch has none.
     if (!ghostly(at)) showGhost(p.repoId, null);

@@ -102,7 +102,7 @@ import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useRef, useS
 import { commands, type GraphLength, type GraphRow, type GraphRun, type GraphScope, type HeadState, type RefLabel, type Refs_Serialize, type RepoId, type RunTo } from "../../ipc/bindings";
 import { onGraphProgress } from "../../ipc/events";
 import { markFirstGraphRows, scrollIfMeasuring } from "../../measure/measure";
-import { addDropSurface, currentDrag, inertNow, subscribeDrag, useDrag, watchPress, type DragSource, type DropAt } from "../drag/drag";
+import { addDropSurface, currentDrag, inertNow, redoDropTarget, subscribeDrag, useDrag, watchPress, type DragSource, type DropAt } from "../drag/drag";
 import { currentGhost, subscribeGhost, type Ghost } from "../ghost/ghostStore";
 import { ghostMarks, type GhostMarks } from "../ghost/ghostText";
 import { HostIcon } from "../icons/HostIcon";
@@ -714,6 +714,8 @@ class GraphView {
   private target: { oid: string; name: string; kind: "Local" | "Remote" } | null = null;
   /** The references the marks were worked out from; undefined before the first. */
   private refsSeen: Refs_Serialize | null | undefined = undefined;
+  /** Rows arrived (a page, or a new graph) since the last frame: a drag's target is asked again once they are drawn. */
+  private rowsArrived = false;
   /** The line below the rows as last handed to the owner (`onEnd`). */
   private endTold: { row: number; text: string } | null = null;
   /**
@@ -770,7 +772,10 @@ class GraphView {
     this.pendingTop = restoreTop > 0 ? restoreTop : null;
     scroller.dataset.blankRowsTotal = "0";
     this.cache = createRowCache(id, (repo, start, end) => commands.graphRows(repo, start, end), {
-      onRows: () => this.schedule(),
+      onRows: () => {
+        this.rowsArrived = true;
+        this.schedule();
+      },
       onError: (e) => this.report(e),
       // A reply from a newer graph: read its length to follow it.
       onNewerGeneration: () => this.refresh(),
@@ -934,6 +939,7 @@ class GraphView {
     // view never goes back to fewer rows, nor from complete to walking.
     if (!replaced && len.generation === this.generation && (len.known < this.known || (this.complete && !len.complete))) return;
     if (replaced) {
+      this.rowsArrived = true;
       this.held = Math.max(this.held, this.shownRows);
       // Its rows are other commits: the card of a row of the graph before goes.
       this.endHover();
@@ -2269,6 +2275,12 @@ class GraphView {
       this.meta = result.meta;
       this.scrollbar = scrollbar;
       this.hooks.current.onGraphWidth?.(result.graphWidth, result.meta, scrollbar);
+    }
+    // New rows now drawn under a still pointer during a drag: the pill there gets its mark
+    // (once per arrival, never per frame).
+    if (this.rowsArrived) {
+      this.rowsArrived = false;
+      if (currentDrag()?.repoId === this.id) redoDropTarget(this.id);
     }
     if (result.blank > 0) {
       this.blankTotal += result.blank;
