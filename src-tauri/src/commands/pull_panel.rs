@@ -108,7 +108,11 @@ pub async fn pr_merge(
     head_oid: String,
     op_id: String,
 ) -> Result<()> {
-    merge(&app, &state, id, number, method, &head_oid, &op_id, || {}).await
+    let (outcome, record) = merge_sent(&state, id, number, method, &head_oid, &op_id, || {}).await;
+    if let Some(record) = record {
+        queue_record(&app, record);
+    }
+    outcome
 }
 
 /// Opens the pull request page of repository `id`'s GitHub repository in the browser.
@@ -362,30 +366,11 @@ fn queue_record(app: &AppHandle, record: Record) {
 }
 
 /// The body of [`pr_merge`]: the checks against the held list, then the request outside
-/// the turn; its outcome is returned at once, and the step recorded in a task of its own
-/// (a long fetch or push may hold the turn; GitHub has merged by then, and Cancel can do
-/// nothing more). `before_send` runs once the checks passed, just before the request
-/// (tests cancel there); a cancel by then sends nothing.
-pub(crate) async fn merge(
-    app: &AppHandle,
-    state: &AppState,
-    id: RepoId,
-    number: u32,
-    method: MergeMethod,
-    head_oid: &str,
-    op_id: &str,
-    before_send: impl FnOnce(),
-) -> Result<()> {
-    let (outcome, record) =
-        merge_sent(state, id, number, method, head_oid, op_id, before_send).await;
-    if let Some(record) = record {
-        queue_record(app, record);
-    }
-    outcome
-}
-
-/// [`merge`], giving back the step's record to run instead of starting it: `None` when
-/// nothing was sent.
+/// the turn. Gives back its outcome at once, and the step's record to run (`None` when
+/// nothing was sent), which [`pr_merge`] queues: a long fetch or push may hold the turn,
+/// GitHub has merged by then, and Cancel can do nothing more. `before_send` runs once the
+/// checks passed, just before the request (tests cancel there); a cancel by then sends
+/// nothing.
 pub(crate) async fn merge_sent(
     state: &AppState,
     id: RepoId,
@@ -420,7 +405,7 @@ type Sent = (
     Option<String>,
 );
 
-/// The checks and the request of [`merge`]: what was sent and how it went; `Err` when
+/// The checks and the request of [`merge_sent`]: what was sent and how it went; `Err` when
 /// nothing was sent.
 async fn merge_request(
     state: &AppState,
