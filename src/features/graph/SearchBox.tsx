@@ -170,20 +170,22 @@ export function SearchBox({ repoId, graph, inputRef, before }: Props) {
 }
 
 /**
- * The count; while the walk was incomplete it is a lower bound, marked "+". It names the
- * graph's scope when that is not All; from a graph cut at its limit it says the commits
- * searched were the newest ones, in every scope.
+ * The count; while the walk was incomplete, or when the core stopped at the most matches it
+ * gives (`capped`), it is a lower bound, marked "+". It names the graph's scope when that is
+ * not All; from a graph cut at its limit it says the commits searched were the newest ones,
+ * in every scope, except when capped: `searched` is then where the search stopped, not the
+ * commits the graph holds.
  */
 function describe(f: Found): string {
   const count = counted(f);
   const where = searchWhere(f.scope, f.truncated, f.limit);
   if (where) return count + where;
-  return f.truncated ? `${count} in the newest ${commitCount(f.searched)} commits` : count;
+  return f.truncated && !f.capped ? `${count} in the newest ${commitCount(f.searched)} commits` : count;
 }
 
 function counted(f: Found): string {
   const n = f.rows.length;
-  const more = f.complete ? "" : "+";
+  const more = f.complete && !f.capped ? "" : "+";
   if (n === 0) return f.complete ? "No matches" : "No matches yet";
   if (f.at >= 0) return `${f.at + 1} of ${n}${more}`;
   return n === 1 && f.complete ? "1 match" : `${n}${more} matches`;
