@@ -402,12 +402,17 @@ export const commands = {
 	/**
 	 * Answers the credential prompt shown; `null` cancels it, which fails its Git
 	 * command as `PromptRefused`. Ignored when that prompt is no longer pending.
+	 * 
+	 * Takes no tab id, no write turn and no operation id; changes no repository and sends no
+	 * `RepoChanged`.
 	 */
 	promptAnswer: (promptId: PromptId, answer: string | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("prompt_answer", { promptId, answer }, options),
 	/**
 	 * The credential prompts waiting for an answer now, oldest first; the first is the one
 	 * shown. For an interface that starts listening after a prompt was raised. Never holds
 	 * an answer.
+	 * 
+	 * A read with no tab id, no write turn and no operation id.
 	 */
 	promptCurrent: (options?: InvokeOptions) => __TAURI_INVOKE<PromptRequest_Serialize[]>("prompt_current", undefined, options),
 	/**
@@ -419,17 +424,36 @@ export const commands = {
 	 * 
 	 * A password in `url` is never used: `ClonePasswordIgnored` is sent before Git runs,
 	 * and Git asks for the password through the credential prompt instead.
+	 * 
+	 * Checks first, in this order: `dest` against the picked folder, `op_id` (a UUID not
+	 * already running, as `AppState::op_begin` asks), then `url` through the clone gate
+	 * (`CloneUrl::parse`); the refusals after those are `clone_target`'s and the core's. No
+	 * tab id: there is no repository yet, so there is no write turn
+	 * and no step to undo. Operation `op_id` sends `OpProgress` and can be cancelled with
+	 * `op_cancel`. Sends no `RepoChanged`: the new tab builds its own graph when it opens.
 	 */
 	clone: (url: string, dest: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo_Serialize>("clone", { url, dest, opId }, options),
 	/**
 	 * Fetches every remote of repository `id`: one `git fetch --prune -- NAME` each, in the
 	 * order `git remote` lists them. One failing does not stop the others; the error names
 	 * the ones that failed.
+	 * 
+	 * Checks the tab id (`AppState::writer`) and `op_id` (`AppState::op_begin`); the names
+	 * come from `git remote` inside the write turn, never from the interface. One step, which
+	 * cannot be undone. Operation `op_id` sends `OpProgress`; `op_cancel` stops the wait for
+	 * the turn and every run. Sends `RepoChanged` with `Refs` whatever the outcome, and tells
+	 * auto fetch (`FetchStatusChanged` when the fetch succeeded).
 	 */
 	fetchAll: (id: RepoId, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("fetch_all", { id, opId }, options),
 	/**
 	 * `git fetch --prune -- REMOTE` in repository `id`: one remote. The name is untrusted: it
 	 * must be, byte for byte, one `git remote` lists, or it is refused before Git runs.
+	 * 
+	 * Checks the tab id and `op_id`; inside the write turn, `remote` must be, byte for byte,
+	 * one of the names `git remote` lists there, and must not start with `-` or be `.`
+	 * (`listed_remote`). One step, which cannot be undone. Operation `op_id`, with
+	 * `OpProgress` and Cancel. Sends `RepoChanged` with `Refs` whatever the outcome, and tells
+	 * auto fetch (`FetchStatusChanged` when the fetch succeeded).
 	 */
 	fetchRemote: (id: RepoId, remote: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("fetch_remote", { id, remote, opId }, options),
 	/**
@@ -440,12 +464,24 @@ export const commands = {
 	 * untrusted, as [`fetch_remote`] says; nothing else comes from the interface. A failed
 	 * fetch is the error; a match that fails after a fetch that ended well is not (the fetch
 	 * is done) and comes back as [`AddedFetch::unmatched`], its own sentence.
+	 * 
+	 * Checks the tab id and `op_id`. The fetch is one step that cannot be undone, in its own
+	 * write turn; the match, when there is one, is a second step, which undo can take back.
+	 * Operation `op_id`: the fetch sends `OpProgress` with it, and Cancel stops the fetch.
+	 * Sends `RepoChanged` with `Refs` whatever the outcome, and tells auto fetch whether the
+	 * fetch ended well (`FetchStatusChanged` when it did).
 	 */
 	fetchAddedRemote: (id: RepoId, remote: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<AddedFetch_Serialize>("fetch_added_remote", { id, remote, opId }, options),
 	/**
 	 * Pulls the current branch of repository `id` from its upstream: the upstream's remote
 	 * fetched, then a merge or rebase onto its branch, as `mode` says (`None`: the saved
 	 * `pull_mode` setting). Refused before Git runs when the branch has no upstream.
+	 * 
+	 * Checks the tab id and `op_id`; the upstream is read in the write turn, never sent by
+	 * the interface. One step, which undo can take back. Operation `op_id`, with `OpProgress`
+	 * and Cancel. Sends `RepoChanged` with `Worktree`, `Index` and `Refs` whatever the outcome,
+	 * and tells auto fetch (`FetchStatusChanged` when the pull returns without an error, a
+	 * stop at conflicts included).
 	 */
 	pull: (id: RepoId, mode: PullMode | null, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("pull", { id, mode, opId }, options),
 	/**
@@ -455,6 +491,11 @@ export const commands = {
 	 * untrusted: the core finds `refs/heads/<branch>` before any Git command sees it, and
 	 * refuses in words otherwise (no such branch, no upstream, checked out in another
 	 * worktree, diverged, already ahead).
+	 * 
+	 * Checks the tab id and `op_id`; `branch` as above. One step, which undo can take back.
+	 * Operation `op_id`, with `OpProgress` and Cancel. Sends `RepoChanged` with `Worktree`,
+	 * `Index` and `Refs` whatever the outcome, and tells auto fetch (`FetchStatusChanged` when
+	 * the pull returns without an error, a stop at conflicts included).
 	 */
 	pullBranch: (id: RepoId, branch: string, mode: PullMode | null, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("pull_branch", { id, branch, mode, opId }, options),
 	/**
@@ -470,12 +511,22 @@ export const commands = {
 	 * not forced is refused because the remote branch has commits this one does not. The
 	 * answer: a notice when the push went through but what followed it did not (`Pushed
 	 * BRANCH to REMOTE, but could not make it the upstream.`), else `None`.
+	 * 
+	 * Checks the tab id and `op_id`. Among the refusals `RepoWriter::push` lists, inside the
+	 * write turn: `to.remote` must be, byte for byte, one of the names `git remote` lists
+	 * there. One step, which cannot be undone. Operation
+	 * `op_id`, with `OpProgress` and Cancel. Then `after_push`: `RepoChanged` with `Refs`
+	 * whatever the outcome.
 	 */
 	pushBranch: (id: RepoId, branch: string | null, to: PushTo | null, forced: ForcedPush | null, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<CoreError_Serialize | null>("push_branch", { id, branch, to, forced, opId }, options),
 	/**
 	 * Where a push of `branch` of repository `id` (`None`: the current branch) would go, to
 	 * `to` as [`push_branch`] takes it, and where its remote branch was at the last fetch:
 	 * what a force push confirmation shows and leases on.
+	 * 
+	 * A read: checks the tab id, takes no write turn and no operation id (it cannot be
+	 * cancelled), runs no Git process, and sends no `RepoChanged`. `to.remote` is compared with
+	 * the remotes the configuration lists, read in-process.
 	 */
 	pushTarget: (id: RepoId, branch: string | null, to: PushTo | null, options?: InvokeOptions) => __TAURI_INVOKE<PushTarget_Serialize>("push_target", { id, branch, to }, options),
 	/**
@@ -483,11 +534,20 @@ export const commands = {
 	 * repository `id`, as a step that can be undone. Every name is untrusted: refused before
 	 * anything is written unless `branch` is a local branch, `remote` is, byte for byte, one
 	 * `git remote` lists, and `name` is a branch name.
+	 * 
+	 * Checks the tab id; the remote list is the one `git remote` gives inside the write turn.
+	 * Takes no operation id, so it cannot be cancelled. Sends `RepoChanged` with `Refs`
+	 * whatever the outcome.
 	 */
 	setUpstream: (id: RepoId, branch: string, remote: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_upstream", { id, branch, remote, name }, options),
 	/**
 	 * Removes the upstream of local branch `branch` of repository `id`, as a step that can be
 	 * undone. Refused when it has none.
+	 * 
+	 * Checks the tab id. Among the refusals `RepoWriter::unset_upstream` lists, inside the
+	 * write turn: `branch` must be a local branch (not a symbolic reference, not starting
+	 * with `-`). Takes no operation id, so it cannot
+	 * be cancelled. Sends `RepoChanged` with `Refs` whatever the outcome.
 	 */
 	unsetUpstream: (id: RepoId, branch: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("unset_upstream", { id, branch }, options),
 	/**
@@ -496,59 +556,119 @@ export const commands = {
 	 * repository's copy is no longer there, and by Git when the remote's branch moved. Refused
 	 * for `HEAD` and for a remote or name that is not, byte for byte, listed. Cannot be undone.
 	 * A network push like [`push_branch`]: operation `op_id`, with progress and Cancel.
+	 * 
+	 * Checks the tab id and `op_id`. Among the refusals `RepoWriter::delete_remote_branch`
+	 * lists, inside the write turn: `remote` must be, byte for byte, one of the names `git
+	 * remote` lists there. One step, which cannot be undone. Then `after_push`: `RepoChanged` with
+	 * `Refs` whatever the outcome.
 	 */
 	deleteRemoteBranch: (id: RepoId, remote: string, name: string, seenOid: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_remote_branch", { id, remote, name, seenOid, opId }, options),
 	/**
 	 * Switches repository `id` to the local branch for remote branch `name` (`origin/x`):
 	 * local `x`, made tracking it when there is none. A local branch literally named `name` is
 	 * never taken for it.
+	 * 
+	 * Checks the tab id. Inside the write turn, before Git switches, it refuses, among them:
+	 * `name` empty or starting with `-`; a name `git check-ref-format --branch` refuses or
+	 * rewrites; no `refs/remotes/<name>`, or one that cannot be read; a name that only names
+	 * the remote's `HEAD`; a local name that is not a valid new branch name (`HEAD`, a name
+	 * starting with `refs/`, or one the same name checks refuse); a local branch of that name
+	 * that cannot be read; and that local branch checked out in another worktree. One step,
+	 * which undo can take back. Runs as an operation, and can be cancelled, only when `op_id`
+	 * is given (`AppState::run_as_op`, which checks it). Sends `RepoChanged` with `Worktree`,
+	 * `Index` and `Refs` whatever the outcome.
 	 */
 	remoteBranchSwitch: (id: RepoId, name: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_branch_switch", { id, name, opId }, options),
 	/**
 	 * Adds remote `name` to repository `id` with the GitHub address `url`, as a step that
 	 * can be undone; nothing is fetched. A refused address or name runs no `git remote add`.
+	 * 
+	 * Checks the tab id. `url` must be one of the accepted `github.com` forms
+	 * (`GithubRemote::parse`, run before the turn; its refusal is returned inside the turn,
+	 * before any Git command). Inside the write turn, `name` must be inside the remote-name
+	 * rule, make a `refs/remotes/<name>/HEAD` that `git check-ref-format` accepts, and not be a
+	 * configured remote's name in any letter case. One step, which undo can take back. An operation,
+	 * which can be cancelled, only when `op_id` is given. Sends `RepoChanged` with `Refs`
+	 * whatever the outcome.
 	 */
 	remoteAdd: (id: RepoId, name: string, url: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_add", { id, name, url, opId }, options),
 	/**
 	 * Makes remote `name` the active remote of repository `id` (the one a first push and pull
 	 * requests default to), as a step that can be undone. A name that is not a configured remote is
 	 * refused before anything is written.
+	 * 
+	 * Checks the tab id; inside the write turn, `name` must be, byte for byte, one of the
+	 * names `git remote` lists, and must not start with `-` or be `.`. One step, which undo can
+	 * take back. An operation, which can be cancelled, only when `op_id` is given. Sends
+	 * `RepoChanged` with `Refs` whatever the outcome.
 	 */
 	remoteSetActive: (id: RepoId, name: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_set_active", { id, name, opId }, options),
 	/**
 	 * Renames remote `old` of repository `id` to `new`, as a step that can be undone: its
 	 * branches, the upstreams naming it and the active remote follow.
+	 * 
+	 * Checks the tab id. Among the refusals `RepoWriter::remote_rename` lists, inside the
+	 * write turn: `old` must be, byte for byte, one of the names `git remote` lists, must not
+	 * start with `-`, and must be set up in the repository's own configuration file and
+	 * nowhere else; `new` must pass the rule `remote_add` applies. An operation, which can be
+	 * cancelled, only when `op_id` is given. Sends `RepoChanged` with `Refs` whatever the
+	 * outcome.
 	 */
 	remoteRename: (id: RepoId, old: string, _new: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_rename", { id, old, new: _new, opId }, options),
 	/**
 	 * Points remote `name` of repository `id` at the GitHub address `url`, as a step that
 	 * can be undone; nothing is fetched and a separate push address is left as it is.
+	 * 
+	 * Checks the tab id. Among the refusals `RepoWriter::remote_set_address` lists: `url` must
+	 * be one of the accepted `github.com` forms (`GithubRemote::parse`, run before the turn;
+	 * its refusal is returned inside the turn, before any Git command), and, inside the write
+	 * turn, `name` must be, byte for byte, one of the names `git remote` lists, must not start
+	 * with `-`, and must be set up in the repository's own configuration file and nowhere
+	 * else. An operation, which can be cancelled, only when `op_id` is given.
+	 * Sends `RepoChanged` with `Refs` whatever the outcome.
 	 */
 	remoteSetAddress: (id: RepoId, name: string, url: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_set_address", { id, name, url, opId }, options),
 	/**
 	 * What removing remote `name` of repository `id` takes away, looked at now. Takes no
 	 * write turn and runs no Git process.
+	 * 
+	 * Checks the tab id (`AppState::repo`) and nothing else: `name` is not checked against the
+	 * configured remotes. No operation id, and no `RepoChanged`.
 	 */
 	remoteLook: (id: RepoId, name: string, options?: InvokeOptions) => __TAURI_INVOKE<RemoteLook_Serialize>("remote_look", { id, name }, options),
 	/**
 	 * Removes remote `name` of repository `id`, as a step that can be undone; refused when
 	 * the remote changed since `confirmed` was looked at.
+	 * 
+	 * Checks the tab id. Among the refusals `RepoWriter::remote_remove` lists, inside the
+	 * write turn: `name` must be, byte for byte, one of the names `git remote` lists, must not
+	 * start with `-`, and must be set up in the repository's own configuration file and
+	 * nowhere else; the look is taken again there and must equal `confirmed`. An operation,
+	 * which can be cancelled, only when `op_id` is given. Sends `RepoChanged` with `Refs`
+	 * whatever the outcome.
 	 */
 	remoteRemove: (id: RepoId, name: string, confirmed: RemoteLook_Deserialize, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_remove", { id, name, confirmed, opId }, options),
 	/**
 	 * Whether `url` can be added as a remote (the rule `remote_add` applies): the owner and
 	 * repository it names, or the refusal. Reads and runs nothing.
+	 * 
+	 * Takes no tab id, no write turn and no operation id.
 	 */
 	githubRemoteCheck: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<GithubRepo>("github_remote_check", { url }, options),
 	/**
 	 * Cancels running operation `op_id` (a clone, fetch, pull or push, or any write given
 	 * an `op_id`), which then fails as `Cancelled`. Does nothing when no such operation is
 	 * running.
+	 * 
+	 * `op_id` is compared in lower case with the running operations; it is not checked
+	 * otherwise. Takes no tab id and no write turn.
 	 */
 	opCancel: (opId: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("op_cancel", { opId }, options),
 	/**
 	 * Asks for the folder to clone into with the native dialog. `None` when cancelled.
 	 * The folder returned is the only one `clone` accepts until the next pick.
+	 * 
+	 * Takes no tab id, no write turn and no operation id; changes no repository.
 	 */
 	pickDirectory: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_directory", undefined, options),
 	/**
@@ -613,7 +733,8 @@ export const commands = {
 	 * Adds a linked worktree at `folder` with `branch` checked out (made at `start` when
 	 * given), as a step; its path, to open in a tab. The core refuses a folder that is not a
 	 * full path, is inside the repository, or exists and is not empty. Reports the
-	 * references as changed, whether it succeeded or not.
+	 * references as changed, whether it succeeded or not, unless `state.writer` refuses first
+	 * (the tab is no longer open, or no usable Git was found, say): then nothing is reported.
 	 */
 	worktreeAdd: (id: RepoId, folder: string, branch: string, start: string | null, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("worktree_add", { id, folder, branch, start, opId }, options),
 	/**
@@ -621,7 +742,8 @@ export const commands = {
 	 * step; refused when the worktree changed since `confirmed` was looked at. The core acts
 	 * on `path` only when it is, byte for byte, a linked worktree listed now, and deletes
 	 * only the branch `confirmed` named. Reports the references as changed, whether it
-	 * succeeded or not.
+	 * succeeded or not, unless `state.writer` refuses first (the tab is no longer open, or no
+	 * usable Git was found, say): then nothing is reported.
 	 */
 	worktreeRemove: (id: RepoId, path: string, deleteBranch: boolean, confirmed: WorktreeLook_Deserialize, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("worktree_remove", { id, path, deleteBranch, confirmed, opId }, options),
 	/**
@@ -1260,6 +1382,7 @@ export type CannotUndo =
  *  `title`: that step's title, or `another program`.
  */
 ({ EndedBy: {
+	/**  The title of the step that ended the operation, or `another program`. */
 	title: string,
 } }) & { Aborted?: never; MadeDuringOperation?: never; NotStartedHere?: never; PartOfFinished?: never; TooLarge?: never; TooManyFiles?: never } | 
 /**  Made while an operation was in progress. */
@@ -1268,13 +1391,17 @@ export type CannotUndo =
 ({ NotStartedHere: OpKind }) & { Aborted?: never; EndedBy?: never; MadeDuringOperation?: never; PartOfFinished?: never; TooLarge?: never; TooManyFiles?: never } | 
 /**
  *  The content to copy was larger than [`MAX_COPY_BYTES`]. `megabytes`: the bytes
- *  counted, rounded up to whole MiB (counting stops once past the limit).
+ *  counted, rounded up to whole MiB: every file's size when the sizes are over the
+ *  limit; when files grew after they were sized, what was read until the limit was
+ *  passed.
  */
 ({ TooLarge: {
+	/**  The bytes counted, rounded up to whole MiB. */
 	megabytes: number,
 } }) & { Aborted?: never; EndedBy?: never; MadeDuringOperation?: never; NotStartedHere?: never; PartOfFinished?: never; TooManyFiles?: never } | 
 /**  The content to copy was more files than [`MAX_COPY_FILES`]. `files`: how many. */
 ({ TooManyFiles: {
+	/**  The files and links counted for the copy. */
 	files: number,
 } }) & { Aborted?: never; EndedBy?: never; MadeDuringOperation?: never; NotStartedHere?: never; PartOfFinished?: never; TooLarge?: never } | 
 /**  Apply or pop on top of uncommitted changes. */
@@ -1419,7 +1546,17 @@ export type CommitDetails_Serialize = {
  *  `Theirs` the commit being merged, picked or reverted (during a rebase, the commit
  *  being replayed). The interface relabels them for a rebase.
  */
-export type ConflictSide = "Ours" | "Theirs";
+export type ConflictSide = 
+/**
+ *  Index stage 2: the branch checked out when the operation started (during a rebase,
+ *  the branch being rebased onto).
+ */
+"Ours" | 
+/**
+ *  Index stage 3: the commit being merged, picked or reverted (during a rebase, the
+ *  commit being replayed).
+ */
+"Theirs";
 
 /**
  *  A conflicted file as each side has it: `ours` is index stage 2, `theirs` stage 3
@@ -1454,6 +1591,10 @@ export type ConnectStatus =
  *  a secret. The device code is never here.
  */
 ({ Waiting: {
+	/**
+	 *  The short code GitHub gave for the person to enter on its page; shown and
+	 *  copied, not a secret.
+	 */
 	user_code: string,
 } }) & { Failed?: never } | 
 /**  Approved; the section reads connected. */
@@ -1463,6 +1604,10 @@ export type ConnectStatus =
  *  sentence, any secret of this connect in it replaced by `[hidden]`.
  */
 ({ Failed: {
+	/**
+	 *  The app's sentence for the ending, each secret of this connect in it replaced
+	 *  by `[hidden]`.
+	 */
 	message: string,
 } }) & { Waiting?: never };
 
@@ -1526,6 +1671,7 @@ export type CoverRequest =
  *  entry may hold more files when the discard runs than when the confirmation asked.
  */
 ({ Discard: {
+	/**  The paths the confirmation names. */
 	paths: string[],
 } }) & { ResetHard?: never } | 
 /**
@@ -1533,6 +1679,7 @@ export type CoverRequest =
  *  to that same id only.
  */
 ({ ResetHard: {
+	/**  The full id of the commit the hard reset goes to. */
 	oid: string,
 } }) & { Discard?: never } | 
 /**
@@ -2011,6 +2158,10 @@ export type FinishPlan_Serialize = {
 export type FinishStep = 
 /**  Switch to local branch `branch` (its short name). */
 ({ Switch: {
+	/**
+	 *  The short name of the local branch to switch to: one of the branches the finish
+	 *  merges the flow branch into, listed whether that merge is still to do or done.
+	 */
 	branch: string,
 } }) & { Delete?: never; Merge?: never; Tag?: never } | 
 /**
@@ -2019,7 +2170,9 @@ export type FinishStep =
  *  commit.
  */
 ({ Merge: {
+	/**  The flow branch's full reference name (`refs/heads/` and its short name). */
 	rev: string,
+	/**  The short name of the branch the merge goes into. */
 	into: string,
 } }) & { Delete?: never; Switch?: never; Tag?: never } | 
 /**
@@ -2042,6 +2195,7 @@ export type FinishStep =
  *  merged everywhere it must be.
  */
 ({ Delete: {
+	/**  The flow branch's short name. */
 	branch: string,
 } }) & { Merge?: never; Switch?: never; Tag?: never };
 
@@ -2144,18 +2298,28 @@ export type Forecast =
 "Nothing" | 
 /**  The branch would point at existing commit `to`: `leaves` commits stop being part of it, `joins` become part of it. */
 ({ Moves: {
+	/**  The full id of the commit the branch would point at. */
 	to: string,
+	/**  How many of the branch's commits would stop being part of it. */
 	leaves: number,
+	/**  How many commits would become part of the branch. */
 	joins: number,
 } }) & { Adds?: never; Copies?: never } | 
 /**  One new commit on top of HEAD with these parents (HEAD's commit first), bringing in `joins` commits. */
 ({ Adds: {
+	/**  The new commit's parents as full ids, HEAD's commit first. */
 	parents: string[],
+	/**
+	 *  How many commits it would bring into the branch: 1 for a cherry-pick or a
+	 *  revert; for a merge, the commits HEAD does not have.
+	 */
 	joins: number,
 } }) & { Copies?: never; Moves?: never } | 
 /**  Up to `commits` commits of the branch would be copied on top of `onto`. */
 ({ Copies: {
+	/**  The full id of the commit the copies would go on top of. */
 	onto: string,
+	/**  The branch's commits that `onto` does not have: the most that would be copied. */
 	commits: number,
 } }) & { Adds?: never; Moves?: never } | 
 /**  Git would most likely find nothing to do and stop. */
@@ -2242,7 +2406,9 @@ export type GithubForked = {
 
 /**  A GitHub repository an address names. */
 export type GithubRepo = {
+	/**  The owner (a user or an organisation), as the address writes it. */
 	owner: string,
+	/**  The repository's name, as the address writes it, without `.git`. */
 	repo: string,
 };
 
@@ -2792,10 +2958,42 @@ export type Hunk_Serialize = {
  */
 export type Kept = Kept_Serialize | Kept_Deserialize;
 
-/**  The kind of a [`Kept`] thing. */
-export type KeptKind = "Function" | "Method" | "Class" | "Struct" | "Enum" | "Interface" | "Trait" | "Impl" | "Type" | 
+/**
+ *  The kind of a `Kept` thing: the first of these whose word appears in the library's kind
+ *  name, in this order (file, matched exactly; method, constructor, getter, setter; function,
+ *  fn; interface; class; struct; enum; trait; impl; import, use; module, namespace, mod;
+ *  type; property, key, field, pair, section, table, entry; variable, const, static, let,
+ *  var), else `Item`; `Member` is given instead to the members the library's sibling
+ *  advisory names. So `struct_field` is a `Struct`, and the variants below are the usual
+ *  case.
+ */
+export type KeptKind = 
+/**  What the library calls a function (`fn` included) and not a method. */
+"Function" | 
+/**  What the library calls a method, a constructor, a getter or a setter. */
+"Method" | 
+/**  What the library calls a class (and not an interface). */
+"Class" | 
+/**  What the library calls a struct. */
+"Struct" | 
+/**  What the library calls an enum. */
+"Enum" | 
+/**  What the library calls an interface. */
+"Interface" | 
+/**  What the library calls a trait. */
+"Trait" | 
+/**  What the library calls an `impl` block. */
+"Impl" | 
+/**  What the library calls a type (a type alias, say) and none of the above. */
+"Type" | 
 /**  A key of a data file or a property of an object. */
-"Key" | "Variable" | "Import" | "Module" | 
+"Key" | 
+/**  What the library calls a variable, a constant, a static or a `let`. */
+"Variable" | 
+/**  What the library calls an import or a `use`. */
+"Import" | 
+/**  What the library calls a module or a namespace. */
+"Module" | 
 /**  A member of a class, object or enum both sides changed elsewhere. */
 "Member" | 
 /**  The file's keys as a whole (a data file merged by its keys). */
@@ -2818,12 +3016,14 @@ export type KeptSide =
  *  [`ConflictSide`](crate::write::ConflictSide); the interface words it).
  */
 export type Kept_Deserialize = {
+	/**  What kind of thing it is, from the library's name for it. */
 	kind: KeptKind,
 	/**
 	 *  The name from the file (repository text: shown only through the interface's rule
 	 *  for names). Empty for [`KeptKind::File`].
 	 */
 	name: string,
+	/**  The side it came from (for a removal, the side that removed it), or `Both`. */
 	side: KeptSide,
 	/**  The side removed it. */
 	removed: boolean,
@@ -2837,12 +3037,14 @@ export type Kept_Deserialize = {
  *  [`ConflictSide`](crate::write::ConflictSide); the interface words it).
  */
 export type Kept_Serialize = {
+	/**  What kind of thing it is, from the library's name for it. */
 	kind: KeptKind,
 	/**
 	 *  The name from the file (repository text: shown only through the interface's rule
 	 *  for names). Empty for [`KeptKind::File`].
 	 */
 	name: string,
+	/**  The side it came from (for a removal, the side that removed it), or `Both`. */
 	side: KeptSide,
 	/**  The side removed it. */
 	removed: boolean,
@@ -2870,8 +3072,10 @@ export type Label_Serialize = {
 };
 
 /**
- *  Why a file was left as Git wrote it: one value per rule of the design's "When a
- *  result is taken", and the reasons a file is not tried at all.
+ *  Why a file was left as Git wrote it: a value for each rule in this file's header (two
+ *  for rule 7), and the reasons a file is not tried at all. Some are given only by the run
+ *  on the repository (`ops`), which sees Git's attributes, the working file and Git's
+ *  version; some by both.
  */
 export type LeftReason = 
 /**  A version is larger than [`MAX_SIDE_BYTES`]; the library was not called. */
@@ -2888,16 +3092,23 @@ export type LeftReason =
 "MarkerLine" | 
 /**
  *  Rule 3: the output's line endings or final newline cannot be made those of the
- *  working tree's side.
+ *  working tree's side, or (seen by the run on the repository) its byte-order mark or
+ *  final line break is not the working file's.
  */
 "LineEndings" | 
 /**  Rule 4: a side or the output does not parse. */
 "DoesNotParse" | 
 /**  Rule 5: a side changed only whitespace. */
 "WhitespaceOnly" | 
-/**  Rule 6: an enum changed on both sides, or a type with a layout attribute. */
+/**
+ *  Rule 6: an enum changed differently on both sides, or, in a file with a layout
+ *  attribute, a struct, union, enum or class so changed.
+ */
 "EnumOrLayout" | 
-/**  Rule 7: the library panicked (caught). */
+/**
+ *  Rule 7: the library, or a check run on its thread, panicked (caught), or that thread
+ *  could not be started.
+ */
 "Panicked" | 
 /**  Rule 7: the run's time limit was reached before or during the merge. */
 "OutOfTime" | 
@@ -2917,7 +3128,7 @@ export type LeftReason =
  */
 "ChangedAfterConflict" | 
 /**
- *  Rule 8: the result would not keep every line change of both sides (counted line
+ *  Rule 9: the result would not keep every line change of both sides (counted line
  *  by line, without trusting the library).
  */
 "LinesLost" | 
@@ -2985,6 +3196,7 @@ export type ListState =
 "Loading" | 
 /**  All listed; `truncated` when it stopped at [`LIMIT`] with more on GitHub. */
 ({ Done: {
+	/**  The listing holds `LIMIT` repositories and GitHub had more past them. */
 	truncated: boolean,
 } }) & { Failed?: never } | 
 /**  Ended, for this reason, with the sentence to show. */
@@ -3324,15 +3536,25 @@ export type OpProgress_Serialize = {
 export type Open = 
 /**  Remote `remote`'s repository. */
 ({ Repo: {
+	/**
+	 *  The remote's name; refused unless it is one of the configured remotes' names
+	 *  and its address is a GitHub repository's.
+	 */
 	remote: string,
 } }) & { Branch?: never; Commit?: never } | 
 /**  Branch `name` of remote `remote`'s repository. */
 ({ Branch: {
+	/**
+	 *  The remote's name; refused unless it is one of the configured remotes' names
+	 *  and its address is a GitHub repository's.
+	 */
 	remote: string,
+	/**  The branch's name on that repository; refused unless it is a valid branch name. */
 	name: string,
 } }) & { Commit?: never; Repo?: never } | 
 /**  Commit `oid` in the active remote's repository. */
 ({ Commit: {
+	/**  The commit's full id; refused unless it is 40 or 64 hexadecimal digits. */
 	oid: string,
 } }) & { Branch?: never; Repo?: never };
 
@@ -3923,12 +4145,28 @@ export type PreviewTemplate = {
 /**  Where the asking Git run works. */
 export type PromptAsker = 
 /**  An open repository: the id its tab has and the name the tab shows. */
-{ kind: "Repository"; id: number; name: string } | 
+{ kind: "Repository"; 
+/**  The id of the repository's tab. */
+id: number; 
+/**  The working tree folder's name, as the tab shows it. */
+name: string } | 
 /**
- *  A clone, which has no repository yet: the name of the folder it creates and the
- *  address with no user name or password (`https://host/team/app.git`).
+ *  A Git run with no open repository: a clone (the name of the folder it creates and
+ *  the address with no user name or password, `https://host/team/app.git`), or a
+ *  `git init` (the existing folder's name and an empty address).
  */
-{ kind: "Clone"; folder: string; address: string };
+{ kind: "Clone"; 
+/**
+ *  The last part of the folder's path: the folder a clone creates (its Git run
+ *  works in the parent), or the one `git init` runs in; empty when that path has
+ *  no last part.
+ */
+folder: string; 
+/**
+ *  The clone's address as `CloneUrl::display` gives it (no user name, password,
+ *  query or fragment); empty for `git init`.
+ */
+address: string };
 
 /**
  *  Which Git run a prompt comes from. Attached by the core when it issues the run's
@@ -4939,8 +5177,17 @@ export type RepoInfo = RepoInfo_Serialize | RepoInfo_Deserialize;
 
 /**  An open repository as the tab bar shows it. */
 export type RepoInfo_Deserialize = {
+	/**  The tab's handle, issued when the tab opened. */
 	id: RepoId,
+	/**
+	 *  The tab's title: the last part of the tab's folder path (the whole path when it has
+	 *  none), as the person's disk names it (a part that is not UTF-8 becomes U+FFFD).
+	 */
 	name: string,
+	/**
+	 *  The working tree's root, as the settings save it (a part that is not UTF-8
+	 *  becomes U+FFFD).
+	 */
 	path: string,
 	/**
 	 *  `None` when HEAD has never been read: a tab whose folder could not be reached at
@@ -4951,8 +5198,17 @@ export type RepoInfo_Deserialize = {
 
 /**  An open repository as the tab bar shows it. */
 export type RepoInfo_Serialize = {
+	/**  The tab's handle, issued when the tab opened. */
 	id: RepoId,
+	/**
+	 *  The tab's title: the last part of the tab's folder path (the whole path when it has
+	 *  none), as the person's disk names it (a part that is not UTF-8 becomes U+FFFD).
+	 */
 	name: string,
+	/**
+	 *  The working tree's root, as the settings save it (a part that is not UTF-8
+	 *  becomes U+FFFD).
+	 */
 	path: string,
 	/**
 	 *  `None` when HEAD has never been read: a tab whose folder could not be reached at
@@ -5060,9 +5316,11 @@ export type SessionState = SessionState_Serialize | SessionState_Deserialize;
 
 /**  The open tabs, as `session_restore` answers. */
 export type SessionState_Deserialize = {
+	/**  The tabs in tab order, gone ones included. */
 	tabs: RepoInfo_Deserialize[],
 	/**  Index into `tabs`; 0 when there are none. `u32`: the bindings refuse `usize`. */
 	active: number,
+	/**  The recent repositories' working tree paths, most recently opened first. */
 	recent: string[],
 	/**
 	 *  Saved tab paths that exist and are no longer repositories: their tabs were
@@ -5085,9 +5343,11 @@ export type SessionState_Deserialize = {
 
 /**  The open tabs, as `session_restore` answers. */
 export type SessionState_Serialize = {
+	/**  The tabs in tab order, gone ones included. */
 	tabs: RepoInfo_Serialize[],
 	/**  Index into `tabs`; 0 when there are none. `u32`: the bindings refuse `usize`. */
 	active: number,
+	/**  The recent repositories' working tree paths, most recently opened first. */
 	recent: string[],
 	/**
 	 *  Saved tab paths that exist and are no longer repositories: their tabs were
@@ -5110,6 +5370,7 @@ export type SessionState_Serialize = {
 
 /**  The settings the interface shows and changes. */
 export type Settings = {
+	/**  The interface's colours: light, dark, or following the system. */
 	theme: Theme,
 	/**  The most commits each repository's graph loads, newest first (100 to 100,000). */
 	graph_commit_limit: number,
@@ -5479,7 +5740,13 @@ export type StepsChanged = {
 };
 
 /**  The interface's colours: light, dark, or following the system. */
-export type Theme = "System" | "Light" | "Dark";
+export type Theme = 
+/**  The system's appearance, followed as it changes (the default). */
+"System" | 
+/**  Light, whatever the system's appearance. */
+"Light" | 
+/**  Dark, whatever the system's appearance. */
+"Dark";
 
 /**
  *  The upstream of the branch HEAD is on when it has no commits yet: see
@@ -5713,7 +5980,9 @@ export type Upstream =
  *  name on that remote (without `refs/heads/`).
  */
 ({ Remote: {
+	/**  The remote's name, one of the configured remotes' names. */
 	remote: string,
+	/**  The branch's name on that remote, without `refs/heads/`. */
 	branch: string,
 } }) & { Local?: never } | 
 /**
@@ -5721,6 +5990,7 @@ export type Upstream =
  *  name.
  */
 ({ Local: {
+	/**  The local branch's short name. */
 	branch: string,
 } }) & { Remote?: never };
 
