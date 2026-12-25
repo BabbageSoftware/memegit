@@ -13,9 +13,13 @@ use memegit_core::read::refs::{self, Refs};
 use memegit_core::read::status::{self, Status};
 use memegit_core::{CoreError, ErrorKind, Repo};
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
+use super::off_thread;
 use crate::state::{AppState, Graph, RepoId};
+
+/// A read whose thread stops before it answers.
+const READ_STOPPED: &str = "A repository read stopped unexpectedly.";
 
 /// How much of a repository's commit graph is known, and which graph that is.
 #[derive(Serialize, specta::Type, Clone, Debug)]
@@ -210,7 +214,7 @@ async fn graph_rows_in(
     end: u32,
 ) -> Result<GraphPage, CoreError> {
     let graph = live_graph(state, id)?;
-    off_runtime(move || Ok(page(&graph, start, end))).await
+    off_thread(READ_STOPPED, move || Ok(page(&graph, start, end))).await
 }
 
 /// The row of commit `oid` (a full 40-character id) in the current graph, if it is known yet.
@@ -229,7 +233,7 @@ async fn graph_index_of_in(
     oid: String,
 ) -> Result<GraphIndex, CoreError> {
     let graph = live_graph(state, id)?;
-    off_runtime(move || Ok(index_of(&graph, &oid))).await
+    off_thread(READ_STOPPED, move || Ok(index_of(&graph, &oid))).await
 }
 
 /// The commits of the run from commit `anchor` toward `to` in the current graph (full
@@ -253,14 +257,15 @@ async fn graph_run_in(
     // `live_graph`'s order: the repository (refused when gone), then its graph.
     let repo = state.repo(id)?;
     let graph = state.graph(id)?;
-    off_runtime(move || run_of(&graph, &repo, &anchor, &to)).await
+    off_thread(READ_STOPPED, move || run_of(&graph, &repo, &anchor, &to)).await
 }
 
 /// Whether repository `id`'s folder has disappeared. A tab whose folder is gone shows
 /// only that, whenever it is shown: the `RepoGone` event comes once.
+// Async, so it waits for the session and gone locks off the main (interface) thread.
 #[tauri::command]
-pub fn repo_gone(state: State<'_, AppState>, id: RepoId) -> Result<bool, CoreError> {
-    repo_gone_in(&state, id)
+pub async fn repo_gone(app: AppHandle, id: RepoId) -> Result<bool, CoreError> {
+    repo_gone_in(&app.state::<AppState>(), id)
 }
 
 fn repo_gone_in(state: &AppState, id: RepoId) -> Result<bool, CoreError> {
@@ -401,7 +406,7 @@ async fn graph_search_in(
     query: String,
 ) -> Result<GraphMatches, CoreError> {
     let graph = live_graph(state, id)?;
-    off_runtime(move || Ok(matches(&graph, &query))).await
+    off_thread(READ_STOPPED, move || Ok(matches(&graph, &query))).await
 }
 
 /// One file's diff in commit `oid` against its first parent. `path` is repo-relative.
@@ -582,21 +587,7 @@ pub(crate) async fn blocking<T: Send + 'static>(
     repo: Repo,
     read: impl FnOnce(Repo) -> Result<T, CoreError> + Send + 'static,
 ) -> Result<T, CoreError> {
-    off_runtime(move || read(repo)).await
-}
-
-/// Runs `read` on a blocking thread.
-async fn off_runtime<T: Send + 'static>(
-    read: impl FnOnce() -> Result<T, CoreError> + Send + 'static,
-) -> Result<T, CoreError> {
-    tauri::async_runtime::spawn_blocking(read)
-        .await
-        .map_err(|e| CoreError {
-            kind: ErrorKind::Internal,
-            message: "A repository read stopped unexpectedly.".into(),
-            detail: Some(e.to_string()),
-            log_entry: None,
-        })?
+    off_thread(READ_STOPPED, move || read(repo)).await
 }
 
 #[cfg(test)]

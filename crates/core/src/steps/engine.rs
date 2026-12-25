@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use crate::read::status::{OpKind, in_progress};
+use crate::read::status::{GitStatus, OpKind, in_progress};
 use crate::steps::record::{HeadRecord, Record, unsupported};
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::steps::{
@@ -13,7 +13,6 @@ use crate::steps::{
     UndoDone, UndoLine, UndoPlan, UndoState, UndoTarget, files, mixed, refs, scope,
 };
 use crate::write::history_ops::op_name;
-use crate::write::preview::PreviewKey;
 use crate::write::runner::display_command;
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, Repo, Result};
@@ -84,12 +83,10 @@ impl From<CoreError> for WorkFailed {
 
 /// How an action runs.
 #[derive(Clone)]
-#[allow(dead_code)] // built by the planners of Tasks 3–5
 pub(crate) enum ActionRun {
     /// A Git command, run and logged like every other; `literal` reads every pathspec as
     /// a literal path (`GIT_LITERAL_PATHSPECS=1`).
     Git {
-        key: PreviewKey,
         args: Vec<String>,
         stdin: Option<Vec<u8>>,
         literal: bool,
@@ -129,7 +126,6 @@ impl Action {
 }
 
 /// Why an undo cannot go ahead.
-#[allow(dead_code)] // `Moved` is built by the planners of Tasks 3–5
 pub(crate) enum Refusal {
     /// Something moved since the step: the sentence says what.
     Moved(String),
@@ -139,7 +135,6 @@ pub(crate) enum Refusal {
 
 /// What a planner answers: the lines the dialog shows, the actions in order, the saved
 /// data the undo uses (logged before the first action), and an undone commit's message.
-#[allow(dead_code)] // built by the planners of Tasks 3–5
 pub(crate) struct Planned {
     pub lines: Vec<UndoLine>,
     pub actions: Vec<Action>,
@@ -148,10 +143,11 @@ pub(crate) struct Planned {
 }
 
 /// What a planner gets: the step to undo, as recorded.
-#[allow(dead_code)] // read by the planners of Tasks 3–5
 pub(crate) struct PlanCtx<'a> {
     pub repo: &'a Repo,
-    pub number: u32,
+    /// How a check that reads the status runs `git status` when it may not read
+    /// in-process: the writer's Git and environment, as the status panel's read.
+    pub git: &'a GitStatus,
     pub spec: &'a StepSpec,
     pub title: &'a str,
     pub before: &'a Record,
@@ -215,6 +211,7 @@ pub(crate) fn planner(kind: StepKind) -> Option<Planner> {
 
 /// Every kind, in declaration order; a new kind is added here, at its place. A kind left
 /// out fails the test `every_kind_is_listed_once_in_declaration_order`.
+#[cfg(any(test, feature = "test-support"))]
 const ALL_KINDS: &[StepKind] = {
     use StepKind as K;
     &[
@@ -271,6 +268,7 @@ const ALL_KINDS: &[StepKind] = {
 };
 
 /// Every kind that has a planner, for the test that each kind has one or a reason not to.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn kinds_with_a_planner() -> Vec<StepKind> {
     ALL_KINDS
@@ -281,7 +279,6 @@ pub fn kinds_with_a_planner() -> Vec<StepKind> {
 }
 
 /// `paths` joined with `, `; more than five: the first five, then `and 12 more`.
-#[allow(dead_code)] // used by the planners of Tasks 3–5
 pub(crate) fn cut_list(paths: &[String]) -> String {
     const SHOWN: usize = 5;
     if paths.len() <= SHOWN {
@@ -423,6 +420,7 @@ struct Targeted {
     before: Arc<Record>,
     after: Arc<Record>,
     remaining: Option<Arc<Remaining>>,
+    git: GitStatus,
 }
 
 impl Targeted {
@@ -436,7 +434,7 @@ impl Targeted {
     fn ctx<'a>(&'a self, repo: &'a Repo) -> PlanCtx<'a> {
         PlanCtx {
             repo,
-            number: self.number,
+            git: &self.git,
             spec: &self.spec,
             title: &self.title,
             before: &self.before,
@@ -776,6 +774,7 @@ impl RepoWriter {
             before: step.before.clone(),
             after: step.after.clone(),
             remaining: step.remaining.clone(),
+            git: self.git_status(),
         })
     }
 
@@ -1262,6 +1261,10 @@ mod tests {
                 uncaptured: Vec::new(),
                 commit_message: None,
             })),
+            git: GitStatus {
+                git: crate::platform::locate_git().unwrap(),
+                env: crate::write::EnvSource::fixed(std::collections::HashMap::new()),
+            },
         };
         assert!(generic_checks(&repo, &t).is_ok());
 

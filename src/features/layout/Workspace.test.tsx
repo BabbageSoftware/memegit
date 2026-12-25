@@ -87,11 +87,14 @@ import { forgetPriority } from "../priority/priority";
 import { Workspace } from "./Workspace";
 import { forgetOpenedForTests } from "../working/useWorkingRow";
 import { loadEditor } from "../diff/editorChunk";
+import { loadDialogs } from "./lazyDialog";
 import { resetAccountForTests } from "../github/account";
 
 // The editor chunk loads once before the tests: a test's first `diff-editor` then does not
 // wait on its import within the default second.
 beforeAll(() => loadEditor());
+// The dialogs' chunks too, as the app loads them after its first frame.
+beforeAll(() => loadDialogs());
 
 const VIEWPORT = 600;
 const oidOf = (i: number) => String(i).padStart(40, "0");
@@ -866,6 +869,25 @@ test("the running band shows a write's label on one line, its Cancel named the s
   expect(within(band.parentElement!).getByRole("button", { name: "Cancel Switching to a[U+202E]b" })).toBeTruthy();
   await act(async () => resolve(null));
   await result;
+});
+
+test("the palette's Cancel of a local write says Cancelling… once the band's Cancel is pressed", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByText("feat/x");
+  let rejectCommit!: (e: unknown) => void;
+  commands.commit.mockReturnValue(new Promise((_, reject) => (rejectCommit = reject)));
+  commands.opCancel.mockResolvedValue(null);
+  act(() => {
+    void gatedWrite(5, "Committing", (opId) => commands.commit(5, "message", false, opId));
+  });
+  const cancel = () => paletteActions(null, workspaceContext()).find((e) => e.id === "write.cancel");
+  expect([cancel()?.label, cancel()?.disabled]).toEqual(["Cancel Committing", null]);
+  const band = screen.getByText(/Committing…/).closest("[role=status]") as HTMLElement;
+  fireEvent.click(within(band.parentElement!).getByRole("button", { name: "Cancel Committing" }));
+  expect([cancel()?.label, cancel()?.disabled]).toEqual(["Cancel Committing", "Cancelling…"]);
+  await act(async () => rejectCommit({ kind: "Cancelled", message: "The Git command was cancelled.", detail: null }));
+  await act(async () => {});
+  expect(cancel()).toBeUndefined();
 });
 
 test("a branch dragged from the list onto the working row opens the drop menu, runs nothing, and goes with the branch", async () => {

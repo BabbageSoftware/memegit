@@ -17,7 +17,7 @@ use std::sync::Arc;
 use gix::ObjectId;
 use gix::bstr::{BStr, ByteSlice};
 
-use crate::read::status::{StatusRoute, status_route, status_with_git, status_with_gix};
+use crate::read::status::GitStatus;
 use crate::read::{lossy, read_error};
 use crate::steps::engine::{
     Action, ActionRun, Check, Late, PlanCtx, Planned, Reads, Refusal, cut_list,
@@ -26,7 +26,6 @@ use crate::steps::record::{HeadRecord, Recorded};
 use crate::steps::spec::{StepArgs, StepSpec, rev};
 use crate::steps::{CannotUndo, StepKind, UndoLine};
 use crate::write::branch_ops::local_name_for_remote;
-use crate::write::preview::PreviewKey;
 use crate::write::remote_ops::{
     ACTIVE_REMOTE_KEY, CheckedOut, checked_out, choose_active_remote, is_remote_name,
 };
@@ -126,6 +125,7 @@ pub(crate) fn record(
     spec: &StepSpec,
     head: &HeadRecord,
     repo: &Repo,
+    gix: &gix::Repository,
 ) -> Result<Recorded<RefsRecord>> {
     use StepKind as K;
     let mut record = RefsRecord::default();
@@ -134,7 +134,8 @@ pub(crate) fn record(
         HeadRecord::Detached(_) => None,
     };
     let mut names: Vec<String> = Vec::new();
-    let mut opened = None;
+    // A kind that reads configuration or lists references, beyond the named ones.
+    let mut looked = false;
     let mut cannot = None;
     match (spec.kind, &spec.args) {
         (
@@ -149,9 +150,8 @@ pub(crate) fn record(
             _,
         ) => names.extend(branch.map(|b| format!("refs/heads/{b}"))),
         (K::Rebase | K::Pull, _) => {
-            let gix = repo.gix_for_read()?;
-            record.refs = local_branches(&gix)?;
-            opened = Some(gix);
+            record.refs = local_branches(gix)?;
+            looked = true;
         }
         (K::PullBranch, StepArgs::Branch(name)) if !name.is_empty() => {
             names.push(format!("refs/heads/{name}"));
@@ -178,23 +178,20 @@ pub(crate) fn record(
         }
         (K::BranchDelete, StepArgs::Delete { name, .. }) => {
             names.push(format!("refs/heads/{name}"));
-            let gix = repo.gix_for_read()?;
             (record.branch_config, record.upstream_left_out) =
-                kept_branch_config(name, branch_config(&gix, name)?);
-            opened = Some(gix);
+                kept_branch_config(name, branch_config(gix, name)?);
+            looked = true;
         }
         (K::RemoteAdd, StepArgs::RemoteAdd { name, .. }) => {
-            let gix = repo.gix_for_read()?;
-            record.remote_config = section_config(&gix, "remote", name)?;
+            record.remote_config = section_config(gix, "remote", name)?;
             // The add may also keep the active remote where it was, in the key.
-            record.active_remote = active_remote_values(&gix)?;
-            opened = Some(gix);
+            record.active_remote = active_remote_values(gix)?;
+            looked = true;
         }
         (K::WorktreeAdd, StepArgs::WorktreeAdd { folder, branch, .. }) => {
             names.push(format!("refs/heads/{branch}"));
-            let gix = repo.gix_for_read()?;
-            record.worktree = super::worktrees::listed(&gix, folder);
-            opened = Some(gix);
+            record.worktree = super::worktrees::listed(gix, folder);
+            looked = true;
         }
         (
             K::WorktreeRemove,
@@ -205,61 +202,51 @@ pub(crate) fn record(
                 ..
             },
         ) => {
-            let gix = repo.gix_for_read()?;
             if let Some(branch) = branch {
                 names.push(format!("refs/heads/{branch}"));
                 if *delete_branch {
                     (record.branch_config, record.upstream_left_out) =
-                        kept_branch_config(branch, branch_config(&gix, branch)?);
+                        kept_branch_config(branch, branch_config(gix, branch)?);
                 }
             }
-            record.worktree = super::worktrees::listed(&gix, path);
-            opened = Some(gix);
+            record.worktree = super::worktrees::listed(gix, path);
+            looked = true;
         }
         (K::RemoteSetActive, _) => {
-            let gix = repo.gix_for_read()?;
-            record.active_remote = active_remote_values(&gix)?;
-            opened = Some(gix);
+            record.active_remote = active_remote_values(gix)?;
+            looked = true;
         }
         (K::SetUpstream, StepArgs::Upstream { branch: name, .. })
         | (K::UnsetUpstream, StepArgs::Branch(name))
             if !name.is_empty() =>
         {
-            let gix = repo.gix_for_read()?;
-            match upstream_config(&gix, name)? {
+            match upstream_config(gix, name)? {
                 Ok(settings) => record.branch_config = settings,
                 Err(reason) => cannot = Some(reason),
             }
-            opened = Some(gix);
+            looked = true;
         }
         (K::MatchUpstreams, _) => {
-            let gix = repo.gix_for_read()?;
-            record.branch_config = super::upstreams::upstream_entries(&gix)?;
-            opened = Some(gix);
+            record.branch_config = super::upstreams::upstream_entries(gix)?;
+            looked = true;
         }
         (K::RemoteRename | K::RemoteSetAddress | K::RemoteRemove, _) => {
-            let gix = repo.gix_for_read()?;
-            cannot = super::remotes::record(spec, &gix, &mut record)?;
-            opened = Some(gix);
+            cannot = super::remotes::record(spec, gix, &mut record)?;
+            looked = true;
         }
         (K::StashSave | K::StashApply | K::StashPop | K::StashDrop, _) => {
             names.push(STASH.into());
-            let gix = repo.gix_for_read()?;
-            record.stash = stash_list(repo, &gix)?;
-            opened = Some(gix);
+            record.stash = stash_list(repo, gix)?;
+            looked = true;
         }
         _ => {}
     }
-    if names.is_empty() && opened.is_none() {
+    if names.is_empty() && !looked {
         return Ok(recorded(spec.kind, record));
     }
-    let gix = match opened {
-        Some(gix) => gix,
-        None => repo.gix_for_read()?,
-    };
     if publishes(spec.kind)
         && let Some(b) = branch
-        && let Some(upstream) = upstream_of(&gix, b)
+        && let Some(upstream) = upstream_of(gix, b)
     {
         let known = names.contains(&upstream) || record.refs.iter().any(|(n, _)| *n == upstream);
         if !known {
@@ -268,7 +255,7 @@ pub(crate) fn record(
         record.upstream = Some(upstream);
     }
     for name in names {
-        let value = ref_value(&gix, &name)?;
+        let value = ref_value(gix, &name)?;
         record.refs.push((name, value));
     }
     Ok(Recorded {
@@ -613,9 +600,8 @@ pub(super) fn action(run: ActionRun, check: Shared) -> Action {
     }
 }
 
-pub(super) fn git(key: PreviewKey, args: &[&str]) -> ActionRun {
+pub(super) fn git(args: &[&str]) -> ActionRun {
     ActionRun::Git {
-        key,
         args: args.iter().map(|a| a.to_string()).collect(),
         stdin: None,
         literal: false,
@@ -1134,7 +1120,7 @@ fn fast_forwarded(repo: &Repo, was: ObjectId, made: ObjectId) -> bool {
 
 /// The tracked paths a stash holds are as the step left them (no staged or unstaged
 /// change now), and its untracked paths are absent on disk.
-fn stash_paths_as_left(made: ObjectId) -> Shared {
+fn stash_paths_as_left(made: ObjectId, git: GitStatus) -> Shared {
     Arc::new(move |repo: &Repo| {
         let gix = repo.gix_for_read().map_err(failed)?;
         let commit = gix.find_commit(made).map_err(unreadable)?;
@@ -1160,7 +1146,7 @@ fn stash_paths_as_left(made: ObjectId) -> Shared {
             None => BTreeSet::new(),
         };
 
-        let status = current_status(repo)?;
+        let status = current_status(repo, &git)?;
         let touched = |path: &str| {
             status
                 .staged
@@ -1219,18 +1205,14 @@ fn changed_paths(
         .collect())
 }
 
-/// The status as memegit reads it: in-process, or through `git status` when the
-/// repository configures a filter driver.
+/// The status as memegit reads it, by the status panel's own read: in-process, or
+/// through `git status` when the repository configures a filter driver, run with `git`:
+/// the writer's Git and environment.
 pub(super) fn current_status(
     repo: &Repo,
+    git: &GitStatus,
 ) -> std::result::Result<crate::read::status::Status, Refusal> {
-    match status_route(repo).map_err(failed)? {
-        StatusRoute::InProcess => status_with_gix(repo).map_err(failed),
-        StatusRoute::Git => {
-            let git = crate::platform::locate_git().map_err(failed)?;
-            status_with_git(repo, &git).map_err(failed)
-        }
-    }
+    crate::read::status::status(repo, git).map_err(failed)
 }
 
 // ----- actions that Task 5's planners share -----
@@ -1246,42 +1228,33 @@ fn move_head(ctx: &PlanCtx<'_>) -> std::result::Result<(ActionRun, Shared), Refu
     match (&ctx.before.head, &ctx.after.head) {
         (HeadRecord::Unborn(was), HeadRecord::Branch { name, id }) if was == name => {
             let full = format!("refs/heads/{name}");
-            let run = git(
-                PreviewKey::UndoDeleteFirstCommit,
-                &["update-ref", "-m", &reason, "-d", &full, &id.to_string()],
-            );
+            let run = git(&["update-ref", "-m", &reason, "-d", &full, &id.to_string()]);
             Ok((run, ref_at(full, Some(*id))))
         }
         (HeadRecord::Branch { name: was, id: old }, HeadRecord::Branch { name, id: new })
             if was == name =>
         {
             let full = format!("refs/heads/{name}");
-            let run = git(
-                PreviewKey::UndoMoveBranch,
-                &[
-                    "update-ref",
-                    "-m",
-                    &reason,
-                    &full,
-                    &old.to_string(),
-                    &new.to_string(),
-                ],
-            );
+            let run = git(&[
+                "update-ref",
+                "-m",
+                &reason,
+                &full,
+                &old.to_string(),
+                &new.to_string(),
+            ]);
             Ok((run, all(vec![ref_at(full, Some(*new)), data(vec![*old])])))
         }
         (HeadRecord::Detached(old), HeadRecord::Detached(new)) => {
-            let run = git(
-                PreviewKey::UndoMoveDetached,
-                &[
-                    "update-ref",
-                    "--no-deref",
-                    "-m",
-                    &reason,
-                    "HEAD",
-                    &old.to_string(),
-                    &new.to_string(),
-                ],
-            );
+            let run = git(&[
+                "update-ref",
+                "--no-deref",
+                "-m",
+                &reason,
+                "HEAD",
+                &old.to_string(),
+                &new.to_string(),
+            ]);
             Ok((run, all(vec![head_at(*new), data(vec![*old])])))
         }
         _ => Err(Refusal::Cannot(CannotUndo::NotSupported)),
@@ -1291,7 +1264,6 @@ fn move_head(ctx: &PlanCtx<'_>) -> std::result::Result<(ActionRun, Shared), Refu
 /// HEAD's branch (or detached HEAD) back from `after` to `before` with `update-ref` (`-d`
 /// when `before` is unborn); its check: the reference is at after, and the commit it goes
 /// back to exists. Reason `memegit: undo <title>`.
-#[allow(dead_code)] // used by Task 5 (`mixed.rs`)
 pub(crate) fn move_head_back(ctx: &PlanCtx<'_>) -> std::result::Result<Action, Refusal> {
     move_head(ctx).map(|(run, check)| action(run, check))
 }
@@ -1307,17 +1279,14 @@ fn reset_keep(ctx: &PlanCtx<'_>) -> std::result::Result<(ActionRun, Shared), Ref
         (HeadRecord::Detached(old), HeadRecord::Detached(new)) => (*old, head_at(*new)),
         _ => return Err(Refusal::Cannot(CannotUndo::NotSupported)),
     };
-    let run = git(
-        PreviewKey::UndoResetKeep,
-        &[
-            "reset",
-            "--quiet",
-            "--keep",
-            "--end-of-options",
-            &target.to_string(),
-            "--",
-        ],
-    );
+    let run = git(&[
+        "reset",
+        "--quiet",
+        "--keep",
+        "--end-of-options",
+        &target.to_string(),
+        "--",
+    ]);
     let check = all(vec![
         at,
         data(vec![target]),
@@ -1329,7 +1298,6 @@ fn reset_keep(ctx: &PlanCtx<'_>) -> std::result::Result<(ActionRun, Shared), Ref
 /// `git reset --quiet --keep --end-of-options <before> --`; checks: HEAD's branch at
 /// after, the commit exists, nothing in the way (paths the move would create, untracked
 /// or ignored on disk).
-#[allow(dead_code)] // used by Task 5 (`mixed.rs`)
 pub(crate) fn reset_keep_back(ctx: &PlanCtx<'_>) -> std::result::Result<Action, Refusal> {
     reset_keep(ctx).map(|(run, check)| action(run, check))
 }
@@ -1337,15 +1305,12 @@ pub(crate) fn reset_keep_back(ctx: &PlanCtx<'_>) -> std::result::Result<Action, 
 /// `git stash store --message=<message> <commit>`; check: `refs/stash` is at `expected`
 /// (None: absent); data exists (the commit, its parents and their trees).
 pub(crate) fn stash_store(commit: ObjectId, message: &str, expected: Option<ObjectId>) -> Action {
-    let run = git(
-        PreviewKey::UndoStashStore,
-        &[
-            "stash",
-            "store",
-            &format!("--message={message}"),
-            &commit.to_string(),
-        ],
-    );
+    let run = git(&[
+        "stash",
+        "store",
+        &format!("--message={message}"),
+        &commit.to_string(),
+    ]);
     action(run, all(vec![stash_at(expected), stash_data(commit)]))
 }
 
@@ -1482,17 +1447,14 @@ fn undo_operation(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
             if was == now {
                 continue;
             }
-            let run = git(
-                PreviewKey::UndoMoveBranch,
-                &[
-                    "update-ref",
-                    "-m",
-                    &reason,
-                    full,
-                    &was.to_string(),
-                    &now.to_string(),
-                ],
-            );
+            let run = git(&[
+                "update-ref",
+                "-m",
+                &reason,
+                full,
+                &was.to_string(),
+                &now.to_string(),
+            ]);
             actions.push(action(
                 run,
                 all(vec![ref_at(full.clone(), Some(now)), data(vec![was])]),
@@ -1528,18 +1490,15 @@ fn undo_pull_branch(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> 
         return not_supported();
     }
     // `--no-deref`: never the branch a symbolic reference names.
-    let run = git(
-        PreviewKey::PullBranchMove,
-        &[
-            "update-ref",
-            "--no-deref",
-            "-m",
-            &reason(ctx),
-            &full,
-            &was.to_string(),
-            &now.to_string(),
-        ],
-    );
+    let run = git(&[
+        "update-ref",
+        "--no-deref",
+        "-m",
+        &reason(ctx),
+        &full,
+        &was.to_string(),
+        &now.to_string(),
+    ]);
     let check = all(vec![
         not_symbolic(full.clone()),
         ref_at(full.clone(), Some(now)),
@@ -1599,16 +1558,13 @@ fn not_checked_out(full: String) -> Shared {
 fn switch_back(ctx: &PlanCtx<'_>) -> std::result::Result<(Action, UndoLine), Refusal> {
     match &ctx.before.head {
         HeadRecord::Branch { name, .. } => {
-            let run = git(
-                PreviewKey::UndoSwitch,
-                &[
-                    "switch",
-                    "--no-overwrite-ignore",
-                    "--no-guess",
-                    "--end-of-options",
-                    name,
-                ],
-            );
+            let run = git(&[
+                "switch",
+                "--no-overwrite-ignore",
+                "--no-guess",
+                "--end-of-options",
+                name,
+            ]);
             let check = nothing_in_the_way(Goal::Branch(format!("refs/heads/{name}")));
             Ok((
                 action(run, check),
@@ -1616,16 +1572,13 @@ fn switch_back(ctx: &PlanCtx<'_>) -> std::result::Result<(Action, UndoLine), Ref
             ))
         }
         HeadRecord::Detached(id) => {
-            let run = git(
-                PreviewKey::UndoSwitchDetach,
-                &[
-                    "switch",
-                    "--no-overwrite-ignore",
-                    "--detach",
-                    "--end-of-options",
-                    &id.to_string(),
-                ],
-            );
+            let run = git(&[
+                "switch",
+                "--no-overwrite-ignore",
+                "--detach",
+                "--end-of-options",
+                &id.to_string(),
+            ]);
             let check = all(vec![data(vec![*id]), nothing_in_the_way(Goal::Commit(*id))]);
             Ok((
                 action(run, check),
@@ -1638,10 +1591,7 @@ fn switch_back(ctx: &PlanCtx<'_>) -> std::result::Result<(Action, UndoLine), Ref
 
 /// `git branch -D <name>`, checked at the value the step left.
 fn delete_branch(name: &str, expected: ObjectId) -> Action {
-    let run = git(
-        PreviewKey::BranchDeleteForce,
-        &["branch", "-D", "--end-of-options", name],
-    );
+    let run = git(&["branch", "-D", "--end-of-options", name]);
     action(run, ref_at(format!("refs/heads/{name}"), Some(expected)))
 }
 
@@ -1676,10 +1626,7 @@ fn undo_tag(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         return not_supported();
     };
     let reason = reason(ctx);
-    let run = git(
-        PreviewKey::UndoTagDelete,
-        &["update-ref", "-m", &reason, "-d", &full, &made.to_string()],
-    );
+    let run = git(&["update-ref", "-m", &reason, "-d", &full, &made.to_string()]);
     let actions = vec![action(run, ref_at(full, Some(made)))];
     Ok(planned(
         vec![line(format!("Deletes the tag {name}."))],
@@ -1719,10 +1666,7 @@ fn undo_rename(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         ref_at(new_full.clone(), ctx.after.refs.value(&new_full)),
         ref_at(format!("refs/heads/{old}"), None),
     ]);
-    let run = git(
-        PreviewKey::BranchRename,
-        &["branch", "--move", "--end-of-options", new, old],
-    );
+    let run = git(&["branch", "--move", "--end-of-options", new, old]);
     Ok(planned(
         vec![line(format!("Renames {new} back to {old}."))],
         vec![action(run, check)],
@@ -1738,10 +1682,7 @@ fn undo_delete(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     let Some(id) = ctx.before.refs.value(&full) else {
         return not_supported();
     };
-    let run = git(
-        PreviewKey::BranchCreate,
-        &["branch", "--end-of-options", name, &id.to_string()],
-    );
+    let run = git(&["branch", "--end-of-options", name, &id.to_string()]);
     let mut checks = vec![ref_at(full, None), data(vec![id])];
     if !ctx.before.refs.branch_config.is_empty() {
         checks.push(no_branch_settings(name.clone()));
@@ -1750,7 +1691,7 @@ fn undo_delete(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     for (key, value) in &ctx.before.refs.branch_config {
         // A setting written without a value means `true`.
         let value = value.as_deref().unwrap_or("true");
-        let run = git(PreviewKey::UndoConfigAdd, &["config", "--add", key, value]);
+        let run = git(&["config", "--add", key, value]);
         actions.push(action(run, nothing_to_check()));
     }
     Ok(Planned {
@@ -1814,20 +1755,14 @@ fn undo_remote_add(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         [Some(kept)] if before != after && kept != name => Some(kept.clone()),
         _ => None,
     };
-    let remove = git(
-        PreviewKey::UndoRemoteRemove,
-        &["remote", "remove", "--", name],
-    );
+    let remove = git(&["remote", "remove", "--", name]);
     let remove_checks = vec![
         remote_settings_at(name.clone(), ctx.after.refs.remote_config.clone()),
         no_remote_branches(name.clone()),
         not_an_upstream(name.clone()),
     ];
     if let Some(kept) = kept {
-        let unset = git(
-            PreviewKey::UndoActiveRemoteUnset,
-            &["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY],
-        );
+        let unset = git(&["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY]);
         actions.push(action(unset, active_remote_at(after.clone())));
         lines.push(line(format!("{kept} stays the active remote.")));
     } else {
@@ -1838,10 +1773,7 @@ fn undo_remote_add(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         // naming the removed remote. The remote's own checks first: a remote gone since
         // says so, not the key.
         if before != after && after.as_slice() == [Some(name.clone())] {
-            let unset = git(
-                PreviewKey::UndoActiveRemoteUnset,
-                &["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY],
-            );
+            let unset = git(&["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY]);
             let mut checks = remove_checks.clone();
             checks.push(active_remote_at(after.clone()));
             actions.push(action(unset, all(checks)));
@@ -1898,10 +1830,7 @@ fn undo_remote_set_active(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
     ];
     let (run, text) = match ctx.before.refs.active_remote.as_slice() {
         [] => (
-            git(
-                PreviewKey::UndoActiveRemoteUnset,
-                &["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY],
-            ),
+            git(&["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY]),
             "Removes the choice of active remote: the active remote is then origin, or the \
              first remote by name."
                 .to_string(),
@@ -1914,17 +1843,14 @@ fn undo_remote_set_active(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
                 )
             }));
             (
-                git(
-                    PreviewKey::RemoteSetActive,
-                    &[
-                        "config",
-                        "--local",
-                        "--replace-all",
-                        "--",
-                        ACTIVE_REMOTE_KEY,
-                        earlier,
-                    ],
-                ),
+                git(&[
+                    "config",
+                    "--local",
+                    "--replace-all",
+                    "--",
+                    ACTIVE_REMOTE_KEY,
+                    earlier,
+                ]),
                 format!("Makes {earlier} the active remote again."),
             )
         }
@@ -1954,18 +1880,12 @@ fn undo_upstream(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     for (key, _) in after {
         if !unset.contains(&key.as_str()) {
             unset.push(key);
-            runs.push(git(
-                PreviewKey::UndoConfigUnset,
-                &["config", "--local", "--unset-all", "--", key],
-            ));
+            runs.push(git(&["config", "--local", "--unset-all", "--", key]));
         }
     }
     for (key, value) in before {
         let value = value.as_deref().unwrap_or_default();
-        runs.push(git(
-            PreviewKey::UndoRemoteConfigAdd,
-            &["config", "--local", "--add", "--", key, value],
-        ));
+        runs.push(git(&["config", "--local", "--add", "--", key, value]));
     }
     let mut actions = Vec::new();
     for (i, run) in runs.into_iter().enumerate() {
@@ -2022,12 +1942,9 @@ fn undo_stash(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     let check = all(vec![
         stash_at(Some(made)),
         stash_data(made),
-        stash_paths_as_left(made),
+        stash_paths_as_left(made, ctx.git.clone()),
     ]);
-    let run = git(
-        PreviewKey::UndoStashPop,
-        &["stash", "pop", "--index", "stash@{0}"],
-    );
+    let run = git(&["stash", "pop", "--index", "stash@{0}"]);
     Ok(planned(
         vec![line(
             "Puts the stashed changes back and removes the stash entry.",
@@ -2066,6 +1983,7 @@ mod tests {
     use std::sync::Arc;
 
     use crate::oplog::OpLog;
+    use crate::read::status::GitStatus;
     use crate::steps::UndoTarget;
     use crate::write::remote_ops::PullMode;
     use crate::write::{CancelToken, EnvSource, GitRunner, OpOutcome, RepoWriter};
@@ -2083,6 +2001,9 @@ mod tests {
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            // No file of the developer's: `~/.config/git/ignore` and `attributes` too.
+            .env("HOME", dir)
+            .env("XDG_CONFIG_HOME", dir.join(".no-config"))
             .env("GIT_ALLOW_PROTOCOL", "file")
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
@@ -2144,5 +2065,108 @@ mod tests {
         assert_eq!(WALKS.with(Cell::get), 0, "the list read walked history");
         // The plan still asks, on the blocking pool (undo_refs.rs covers its answer).
         assert_eq!(writer.undo_plan().await.unwrap().refusal, None);
+    }
+
+    /// CORE-5: the undo checks' status read opens one repository handle, for the route
+    /// and the read.
+    #[test]
+    fn an_undo_check_status_read_opens_one_handle() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        let repo = Repo::open_isolated(&dir).unwrap();
+        let opened = || crate::repo::HANDLES_OPENED.with(|n| n.get());
+        let before = opened();
+        let status = super::current_status(&repo, &plain_git_status())
+            .ok()
+            .unwrap();
+        assert_eq!(status.unstaged.len(), 1);
+        assert_eq!(opened() - before, 1);
+    }
+
+    /// The runner's Git, with no environment but the isolation variables.
+    fn plain_git_status() -> GitStatus {
+        let env: std::collections::HashMap<String, String> = [
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        GitStatus {
+            git: platform::locate_git().unwrap(),
+            env: EnvSource::fixed(env),
+        }
+    }
+
+    /// OD-1: the undo checks' status runs `git status` as the status panel's read does:
+    /// the runner's Git with the runner's environment. A clean filter found only on the
+    /// runner's `PATH` reads the file as clean in both.
+    #[test]
+    fn the_undo_checks_status_runs_git_as_the_status_panel_does() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let (dir, bin) = (root.join("repo"), root.join("bin"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        // A clean filter only the runner's PATH holds: it stores text upper-cased.
+        let filter = bin.join("memegit-test-upper");
+        std::fs::write(&filter, "#!/bin/sh\nexec tr a-z A-Z\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&filter, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let mut env: std::collections::HashMap<String, String> = [
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("HOME", root.to_str().unwrap()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        env.insert("PATH".into(), path.clone());
+        let with_filter = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .env_clear()
+                .envs(env.iter())
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        with_filter(&["init", "-q", "-b", "main"]);
+        with_filter(&["config", "filter.upper.clean", "memegit-test-upper"]);
+        std::fs::write(dir.join(".gitattributes"), "*.txt filter=upper\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "hello\n").unwrap();
+        with_filter(&["add", "."]);
+        with_filter(&["commit", "-q", "-m", "base"]);
+        // The file's times no longer match the index: `git status` must clean it again.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("a.txt"))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+
+        let repo = Repo::open_isolated(&dir).unwrap();
+        let git = GitStatus {
+            git: platform::locate_git().unwrap(),
+            env: EnvSource::fixed(env.clone()),
+        };
+        let panel = crate::read::status::status(&repo, &git).unwrap();
+        assert!(panel.unstaged.is_empty(), "the panel reads {panel:?}");
+        let check = super::current_status(&repo, &git).ok().unwrap();
+        assert_eq!(check, panel);
     }
 }

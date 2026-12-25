@@ -3,7 +3,7 @@
  * only after a frame has really been presented; the core records the time and, when
  * not in measurement mode, ignores the mark.
  */
-import { commands, type MeasureMark, type RepoId, type ScrollStats } from "../ipc/bindings";
+import { commands, type MeasureConfig, type MeasureMark, type RepoId, type ScrollStats } from "../ipc/bindings";
 
 /** One frame slot at 60 frames per second: the budget, whatever the display's refresh rate. */
 export const FRAME_SLOT_MS = 1000 / 60;
@@ -43,7 +43,28 @@ export function markFirstFrame(): Promise<void> {
 
 /** Call after the first render that draws real graph rows has committed. */
 export function markFirstGraphRows(): Promise<void> {
-  return markAfterPaint("FirstGraphRows");
+  const marked = markAfterPaint("FirstGraphRows");
+  marked.then(() => {
+    graphRowsSent = true;
+    for (const w of graphRowsWaiters.splice(0)) w();
+  });
+  return marked;
+}
+
+let graphRowsSent = false;
+const graphRowsWaiters: (() => void)[] = [];
+
+/**
+ * Resolves once the first graph rows have been marked, or after `ms` without them (no
+ * repository is shown, or its graph is slow): work that may wait starts after the timing
+ * measurement mode takes of the first rows, never inside it.
+ */
+export function afterFirstGraphRows(ms: number): Promise<void> {
+  if (graphRowsSent) return Promise.resolve();
+  return new Promise((resolve) => {
+    graphRowsWaiters.push(resolve);
+    setTimeout(resolve, ms);
+  });
 }
 
 /**
@@ -188,7 +209,25 @@ export async function runDiffScript(id: RepoId, select: (oid: string) => void): 
   return times;
 }
 
-let scrollRequested: Promise<boolean> | null = null;
+let configRequested: Promise<MeasureConfig | null> | null = null;
+
+/**
+ * The measurement config, asked of the core once per session and shared by
+ * {@link scrollIfMeasuring} and {@link stageIfMeasuring}. A failed read is logged once and
+ * answers `null`, which runs neither script.
+ */
+function measureConfigOnce(): Promise<MeasureConfig | null> {
+  configRequested ??= commands.measureConfig().then(
+    (config) => config,
+    (e) => {
+      console.error("measure_config failed", e);
+      return null;
+    },
+  );
+  return configRequested;
+}
+
+let scrollRequested = false;
 
 /**
  * In measurement mode with `--scroll`, runs {@link runScrollScript} on `el` once; call it
@@ -197,15 +236,9 @@ let scrollRequested: Promise<boolean> | null = null;
  */
 export function scrollIfMeasuring(el: HTMLElement): void {
   if (scrollRequested) return;
-  scrollRequested = commands.measureConfig().then(
-    (config) => config.scroll,
-    (e) => {
-      console.error("measure_config failed", e);
-      return false;
-    },
-  );
-  scrollRequested.then((scroll) => {
-    if (scroll) runScrollScript(el).then(undefined, (e) => console.error("scroll script failed", e));
+  scrollRequested = true;
+  measureConfigOnce().then((config) => {
+    if (config?.scroll) runScrollScript(el).then(undefined, (e) => console.error("scroll script failed", e));
   });
 }
 
@@ -249,7 +282,7 @@ export async function runStageScript(): Promise<number> {
   return ms;
 }
 
-let stageRequested: Promise<boolean> | null = null;
+let stageRequested = false;
 
 /**
  * In measurement mode with `--stage`, runs {@link runStageScript} once; call it when the
@@ -258,14 +291,8 @@ let stageRequested: Promise<boolean> | null = null;
  */
 export function stageIfMeasuring(): void {
   if (stageRequested) return;
-  stageRequested = commands.measureConfig().then(
-    (config) => config.stage,
-    (e) => {
-      console.error("measure_config failed", e);
-      return false;
-    },
-  );
-  stageRequested.then((stage) => {
-    if (stage) runStageScript().then(undefined, (e) => console.error("stage script failed", e));
+  stageRequested = true;
+  measureConfigOnce().then((config) => {
+    if (config?.stage) runStageScript().then(undefined, (e) => console.error("stage script failed", e));
   });
 }

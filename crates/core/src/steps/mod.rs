@@ -32,7 +32,9 @@ mod upstreams;
 mod worktrees;
 mod wrap;
 
+#[cfg(any(test, feature = "test-support"))]
 pub use engine::kinds_with_a_planner;
+#[cfg(any(test, feature = "test-support"))]
 pub use spec::step_lists;
 
 use engine::Remaining;
@@ -675,6 +677,7 @@ impl Steps {
         *self.last_cost.lock().unwrap_or_else(|e| e.into_inner()) = Some(cost);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn last_cost(&self) -> Option<Duration> {
         *self.last_cost.lock().unwrap_or_else(|e| e.into_inner())
     }

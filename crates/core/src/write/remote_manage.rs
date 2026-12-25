@@ -276,9 +276,10 @@ async fn configured(turn: &WriteTurn<'_>, name: &str) -> Result<Vec<String>> {
     configured_in(&turn.repo().gix_for_read()?, remotes, name)
 }
 
-/// [`configured`], given the configured `remotes` (from `git remote`) and reading the
-/// settings through the handle `gix`.
-fn configured_in(gix: &gix::Repository, remotes: Vec<String>, name: &str) -> Result<Vec<String>> {
+/// Refuses unless `name` is, byte for byte, one of the configured `remotes` (from `git
+/// remote`), and when it starts with `-` (configured, but Git could read it as an option).
+/// A name that could hold a secret ([`may_hold_a_secret`]) is not quoted in the refusal.
+pub(crate) fn refuse_unconfigured(remotes: &[String], name: &str) -> Result<()> {
     let secret = may_hold_a_secret(name);
     if !remotes.iter().any(|r| r == name) {
         return Err(refused(if secret {
@@ -294,6 +295,13 @@ fn configured_in(gix: &gix::Repository, remotes: Vec<String>, name: &str) -> Res
             format!("The remote {name:?} cannot be used: its name starts with \"-\".")
         }));
     }
+    Ok(())
+}
+
+/// [`configured`], given the configured `remotes` (from `git remote`) and reading the
+/// settings through the handle `gix`.
+fn configured_in(gix: &gix::Repository, remotes: Vec<String>, name: &str) -> Result<Vec<String>> {
+    refuse_unconfigured(&remotes, name)?;
     let config = gix.config_snapshot();
     let (mut own, mut elsewhere) = (false, false);
     if let Some(sections) = config
@@ -313,7 +321,7 @@ fn configured_in(gix: &gix::Repository, remotes: Vec<String>, name: &str) -> Res
         }
     }
     if !own || elsewhere {
-        return Err(refused(if secret {
+        return Err(refused(if may_hold_a_secret(name) {
             "That remote is set up outside this repository's own settings; memegit changes \
              only this repository's."
                 .into()

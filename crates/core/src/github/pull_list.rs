@@ -24,6 +24,7 @@ use super::pulls::{GithubRepo, PullProblem, failure, number, refusal};
 use super::repos::MAX_PAGE_BODY;
 use super::{Secret, is_login, is_repo_name};
 use crate::is_branch_name;
+use crate::write::remote_ops::is_object_id;
 
 /// The most characters of a title kept, after trimming.
 pub const MAX_TITLE_CHARS: usize = 256;
@@ -273,11 +274,6 @@ fn item(node: &Value, listed: &dyn Fn(&str) -> bool) -> Option<PullItem> {
         head_oid: head_oid.to_string(),
         base: listed(base).then(|| base.to_string()),
     })
-}
-
-/// A commit id as kept: 40 or 64 lower-case hex digits.
-fn is_object_id(text: &str) -> bool {
-    matches!(text.len(), 40 | 64) && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// What the checks of the head commit say: `Some(None)` when there are none (the rollup

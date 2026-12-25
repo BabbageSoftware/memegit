@@ -8,6 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::github::pulls::MAX_NUMBER;
 use crate::prompt::PromptOperation;
 use crate::steps::StepKind;
 use crate::steps::spec::{StepArgs, StepSpec};
@@ -22,9 +23,6 @@ use crate::write::remote_ops::{
 use crate::write::worktree_ops::checked_out_elsewhere;
 use crate::write::{CancelToken, GitCmd, RepoWriter};
 use crate::{CoreError, HeadState, Result};
-
-/// The largest pull request number: nine digits.
-const MAX_NUMBER: u32 = 999_999_999;
 
 /// What [`RepoWriter::pr_fetch`] fetches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,7 +87,7 @@ impl RepoWriter {
                     args.extend(["fetch", "--prune", "--progress", "--", remote]);
                 }
                 PrFetch::Head(number) => {
-                    if !(1..=MAX_NUMBER).contains(&number) {
+                    if !(1..=MAX_NUMBER).contains(&u64::from(number)) {
                         return Err(refused("This is not a pull request's number."));
                     }
                     let branch = pr_branch(number);

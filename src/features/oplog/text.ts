@@ -41,6 +41,17 @@ export function oneLine(name: string): string {
   return name.replace(INVISIBLE, mark).replace(/[\n\r\t]/g, mark);
 }
 
+/** Whether `name` shows as it is (`oneLine` leaves it alone): only such a name is offered or put into a field. */
+export function showsAsIs(name: string): boolean {
+  return oneLine(name) === name;
+}
+
+/** `at` (milliseconds) as the interface writes a time of day: hours and minutes, 24-hour (`16:26`). */
+export function clockTime(at: number): string {
+  const d = new Date(at);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
 /** An operation log entry's status: its time, its exit code, or that it did not finish. */
 export function entryStatus(e: Pick<OpLogEntry, "exit_code" | "duration_ms">): string {
   if (e.exit_code === null || e.exit_code === undefined) return "did not finish";

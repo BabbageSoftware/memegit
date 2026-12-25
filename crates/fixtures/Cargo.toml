@@ -8,3 +8,5 @@ publish.workspace = true
 [[bin]]
 name = "memegit-fixtures"
 path = "src/main.rs"
+# No unit tests in the binary; the tests in tests/ still build it (CARGO_BIN_EXE_*).
+test = false

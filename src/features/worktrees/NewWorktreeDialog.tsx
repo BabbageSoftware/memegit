@@ -12,7 +12,7 @@
  * worktree opens in a tab.
  */
 import { useId, useRef, useState, type FormEvent } from "react";
-import { commands, type CoreError, type Refs_Serialize } from "../../ipc/bindings";
+import { commands, type Refs_Serialize } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
@@ -21,6 +21,7 @@ import { notifyError } from "../oplog/Notice";
 import { oneLine, visibleText } from "../oplog/text";
 import { short, write, type Workbench } from "../refs/actions";
 import { insideRepository, openWorktree, suggestedFolder } from "./worktrees";
+import { isRefusal } from "../actions/refusal";
 
 type Props = {
   bench: Workbench;
@@ -28,9 +29,6 @@ type Props = {
   branch?: string;
   onClose: () => void;
 };
-
-/** A refusal made before any Git command ran: `GitFailed` with no log entry. */
-const isRefusal = (e: CoreError) => e.kind === "GitFailed" && e.log_entry == null;
 
 /** The core's refusals of the folder, by their endings; every other refusal is the branch's. */
 const FOLDER_REFUSAL = /(is not a full path\.|exists and is not empty\.|Choose a folder outside the repository\.)$/;

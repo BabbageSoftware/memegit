@@ -20,11 +20,7 @@ import { useWriteInFlight } from "../layout/writeGate";
 import { oneLine, visibleText } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
 import { shownName } from "./shownName";
-
-/** A refusal by the core, made before any Git command whose failure is logged. */
-function isRefusal(e: CoreError): boolean {
-  return e.kind === "GitFailed" && e.log_entry == null;
-}
+import { isRefusal } from "../actions/refusal";
 
 /** The write's label: names only inside the rule, else none. */
 export function renameLabel(old: string, next: string): string {

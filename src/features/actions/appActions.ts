@@ -3,7 +3,7 @@
  * a tab (the tab bar's buttons), showing the notifications (the bell), and the view's: the bottom panel's members, collapsing
  * or expanding it, commit search, the graph's scope and going back to the working changes.
  */
-import type { GraphScope, RepoId } from "../../ipc/bindings";
+import type { RepoId } from "../../ipc/bindings";
 import { NO_EMAIL, SCOPES } from "../graph/limitText";
 import { MEMBERS } from "../layout/BottomPanel";
 import { bottomPanelState, chooseMember, setCollapsed } from "../layout/panelState";
@@ -63,22 +63,15 @@ export function backAction(back: () => void): Action {
   };
 }
 
-/** Each scope's action: its id and the palette's label. */
-const SCOPE_ACTIONS: Record<GraphScope, { id: string; label: string }> = {
-  All: { id: "view.scope.all", label: "Graph: show all commits" },
-  CurrentBranch: { id: "view.scope.branch", label: "Graph: show current branch" },
-  Mine: { id: "view.scope.mine", label: "Graph: show my commits" },
-};
-
 /**
  * Showing the graph in each scope, in the chips' order: disabled for the scope shown, for
  * Mine when Git has no `user.email`, and for all three before the graph has reported.
  */
 function scopeActions(ws: WorkspaceContext): Action[] {
   const info = ws.graphInfo?.() ?? null;
-  return SCOPES.map(({ scope }) => ({
+  return SCOPES.map(({ scope, action }) => ({
     kind: "run",
-    ...SCOPE_ACTIONS[scope],
+    ...action,
     disabled:
       info === null
         ? "The history is still loading."

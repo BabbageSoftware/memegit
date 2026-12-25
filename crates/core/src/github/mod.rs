@@ -105,6 +105,7 @@ pub trait SecretStore: Send + Sync {
 }
 
 /// A [`SecretStore`] in memory, for tests.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub struct MemoryStore {
     value: std::sync::Mutex<Option<String>>,
@@ -112,6 +113,7 @@ pub struct MemoryStore {
     pub loads: std::sync::atomic::AtomicU32,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl SecretStore for MemoryStore {
     fn load(&self) -> crate::Result<Option<String>> {
         self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

@@ -484,14 +484,19 @@ impl GitRunner {
             extra_env.insert(0, ssh);
         }
         // What the child inherits: the source, less what the command removes.
-        let inherited = without_removed(&env, &env_remove);
         let mut command = tokio::process::Command::new(&self.git.path);
         command
             .args(&args)
             .current_dir(cwd)
             .env_clear()
             .envs(child_env(
-                &inherited, askpass, prompt_env, extra_env, hold_gc, config,
+                &env,
+                &env_remove,
+                askpass,
+                prompt_env,
+                extra_env,
+                hold_gc,
+                config,
             ))
             .stdin(if stdin.is_some() {
                 Stdio::piped()
@@ -534,17 +539,25 @@ impl GitRunner {
         };
         child.disarm();
 
-        let mut stdout_text = String::from_utf8_lossy(&stdout).into_owned();
         // Git prints a commit's summary on stdout, and on stderr when a step fails.
         let stderr = if hide_subjects {
-            stdout_text = without_subjects(&stdout_text);
             without_subjects(&stderr)
         } else {
             stderr
         };
         let entry = match &log_output_as {
             Some(words) => log(exit_code, words),
-            None => log(exit_code, &format!("{stdout_text}{stderr}")),
+            // The output's text is built only when it is logged.
+            None if !unlogged => {
+                let stdout_text = String::from_utf8_lossy(&stdout);
+                let output = if hide_subjects {
+                    format!("{}{stderr}", without_subjects(&stdout_text))
+                } else {
+                    format!("{stdout_text}{stderr}")
+                };
+                log(exit_code, &output)
+            }
+            None => None,
         };
         // GitHub refused the token the run was answered with, or the run's first question
         // was refused or not the expected one (a later question refused after an answer is
@@ -589,14 +602,14 @@ impl GitRunner {
         env_remove: &[String],
     ) -> Option<(i32, Vec<u8>)> {
         let env = self.env.get().await;
-        let inherited = without_removed(&env, env_remove);
         let no_answer = platform::no_answer_program();
         let out = tokio::process::Command::new(&self.git.path)
             .args(args)
             .current_dir(cwd)
             .env_clear()
             .envs(child_env(
-                &inherited,
+                &env,
+                env_remove,
                 &no_answer,
                 Vec::new(),
                 Vec::new(),
@@ -720,6 +733,7 @@ impl GitRunner {
             .env_clear()
             .envs(child_env(
                 env,
+                &[],
                 &self.askpass,
                 Vec::new(),
                 Vec::new(),
@@ -834,14 +848,6 @@ impl GitRunner {
     }
 }
 
-/// `env` less each variable `remove` names (an exact name, or a prefix ending in `*`).
-fn without_removed(env: &HashMap<String, String>, remove: &[String]) -> HashMap<String, String> {
-    env.iter()
-        .filter(|(k, _)| !is_removed(k, remove))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
-}
-
 /// Whether `name` is one of `remove`: equal to an entry, or starting with an entry's text
 /// before its final `*`.
 fn is_removed(name: &str, remove: &[String]) -> bool {
@@ -851,13 +857,15 @@ fn is_removed(name: &str, remove: &[String]) -> bool {
     })
 }
 
-/// The child's environment: the source minus redirecting variables and any
+/// The child's environment: the source less each variable `remove` names (an exact name,
+/// or a prefix ending in `*`: [`is_removed`]), redirecting variables and any
 /// inherited prompt variables, then the required variables, then (with `hold_gc`)
 /// `gc.auto=0` and `maintenance.auto=false` appended to the source's
 /// `GIT_CONFIG_COUNT` settings, then `config` after them, then `prompt` (the socket and
 /// token), then `extra`.
 fn child_env(
     base: &HashMap<String, String>,
+    remove: &[String],
     askpass: &Path,
     prompt: Vec<(String, String)>,
     extra: Vec<(String, String)>,
@@ -873,11 +881,14 @@ fn child_env(
                 && k != "LC_ALL"
                 && k != ASKPASS_SOCK
                 && k != ASKPASS_TOKEN
+                && !is_removed(k, remove)
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    // What the child inherits of `name`: nothing when the command removes it.
+    let inherited = |name: &str| base.get(name).filter(|_| !is_removed(name, remove));
     // LC_ALL would override LC_MESSAGES; keep its choice for everything else.
-    if let Some(all) = base.get("LC_ALL") {
+    if let Some(all) = inherited("LC_ALL") {
         env.push(("LANG".into(), all.clone()));
     }
     let askpass = askpass.to_string_lossy().into_owned();
@@ -901,8 +912,7 @@ fn child_env(
     settings.extend(config);
     if !settings.is_empty() {
         // Settings the source already passes this way keep their numbers.
-        let n: u32 = base
-            .get("GIT_CONFIG_COUNT")
+        let n: u32 = inherited("GIT_CONFIG_COUNT")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
         env.retain(|(k, _)| k != "GIT_CONFIG_COUNT");
@@ -1789,9 +1799,10 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-        let env: HashMap<_, _> = child_env(&base, Path::new("/ask"), vec![], vec![], false, vec![])
-            .into_iter()
-            .collect();
+        let env: HashMap<_, _> =
+            child_env(&base, &[], Path::new("/ask"), vec![], vec![], false, vec![])
+                .into_iter()
+                .collect();
         assert!(!env.contains_key("GIT_DIR"));
         assert!(!env.contains_key("GIT_COMMON_DIR"));
         for var in GIT_CHILD_VARS {
@@ -1806,6 +1817,111 @@ mod tests {
         assert!(!env.contains_key(ASKPASS_SOCK) && !env.contains_key(ASKPASS_TOKEN));
     }
 
+    /// CORE-14: the child's environment with variables removed is exactly what it was when
+    /// the source was first copied without them and then copied again: the removed ones
+    /// (an exact name and a prefix) are gone, a removed `LC_ALL` sets no `LANG`, and a
+    /// removed `GIT_CONFIG_COUNT` does not number the settings (as a sign-in run removes it).
+    #[test]
+    fn removed_variables_never_reach_the_child_and_nothing_else_changes() {
+        let run = |base: &HashMap<String, String>, remove: &[String], config| {
+            let mut env = child_env(
+                base,
+                remove,
+                Path::new("/ask"),
+                vec![("P".into(), "p".into())],
+                vec![("X".into(), "x".into())],
+                true,
+                config,
+            );
+            env.sort();
+            env
+        };
+        let base: HashMap<String, String> = [
+            ("HOME", "/home/me"),
+            ("PATH", "/bin"),
+            ("GIT_TRACE", "1"),
+            ("GIT_TRACE_PACKET", "1"),
+            ("GIT_SSL_NO_VERIFY", "1"),
+            ("GIT_CONFIG_COUNT", "2"),
+            ("LC_ALL", "de_DE.UTF-8"),
+            ("GIT_DIR", "/elsewhere"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            let mut v: Vec<_> = list
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            v.sort();
+            v
+        };
+        let fixed = [
+            ("GIT_ASKPASS", "/ask"),
+            ("GIT_EDITOR", "true"),
+            ("GIT_MERGE_AUTOEDIT", "no"),
+            ("GIT_SEQUENCE_EDITOR", "true"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("LC_MESSAGES", "C"),
+            ("SSH_ASKPASS", "/ask"),
+            ("SSH_ASKPASS_REQUIRE", "force"),
+            ("HOME", "/home/me"),
+            ("PATH", "/bin"),
+            ("P", "p"),
+            ("X", "x"),
+        ];
+        // Nothing removed: the source's count numbers the settings, LC_ALL becomes LANG.
+        let mut all = fixed.to_vec();
+        all.extend([
+            ("GIT_TRACE", "1"),
+            ("GIT_TRACE_PACKET", "1"),
+            ("GIT_SSL_NO_VERIFY", "1"),
+            ("LANG", "de_DE.UTF-8"),
+            ("GIT_CONFIG_KEY_2", "gc.auto"),
+            ("GIT_CONFIG_VALUE_2", "0"),
+            ("GIT_CONFIG_KEY_3", "maintenance.auto"),
+            ("GIT_CONFIG_VALUE_3", "false"),
+            ("GIT_CONFIG_KEY_4", "commit.cleanup"),
+            ("GIT_CONFIG_VALUE_4", "verbatim"),
+            ("GIT_CONFIG_COUNT", "5"),
+        ]);
+        let config = || vec![("commit.cleanup".to_string(), "verbatim".to_string())];
+        assert_eq!(run(&base, &[], config()), pairs(&all));
+        // Removed: a prefix, an exact name, the count and LC_ALL.
+        let remove = strings(&[
+            "GIT_TRACE*",
+            "GIT_SSL_NO_VERIFY",
+            "GIT_CONFIG_COUNT",
+            "LC_ALL",
+        ]);
+        let mut less = fixed.to_vec();
+        less.extend([
+            ("GIT_CONFIG_KEY_0", "gc.auto"),
+            ("GIT_CONFIG_VALUE_0", "0"),
+            ("GIT_CONFIG_KEY_1", "maintenance.auto"),
+            ("GIT_CONFIG_VALUE_1", "false"),
+            ("GIT_CONFIG_KEY_2", "commit.cleanup"),
+            ("GIT_CONFIG_VALUE_2", "verbatim"),
+            ("GIT_CONFIG_COUNT", "3"),
+        ]);
+        assert_eq!(run(&base, &remove, config()), pairs(&less));
+        // No settings at all and the count removed: no count is added.
+        let mut plain = child_env(
+            &base,
+            &remove,
+            Path::new("/ask"),
+            vec![],
+            vec![],
+            false,
+            vec![],
+        );
+        plain.sort();
+        let mut bare = fixed.to_vec();
+        bare.retain(|(k, _)| *k != "P" && *k != "X");
+        assert_eq!(plain, pairs(&bare));
+    }
+
     #[test]
     fn settings_for_one_command_follow_the_sources_and_held_gc_ones() {
         let base: HashMap<String, String> = [("GIT_CONFIG_COUNT", "1")]
@@ -1813,9 +1929,10 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         let config = vec![("commit.cleanup".to_string(), "verbatim".to_string())];
-        let env: HashMap<_, _> = child_env(&base, Path::new("/ask"), vec![], vec![], true, config)
-            .into_iter()
-            .collect();
+        let env: HashMap<_, _> =
+            child_env(&base, &[], Path::new("/ask"), vec![], vec![], true, config)
+                .into_iter()
+                .collect();
         assert_eq!(env["GIT_CONFIG_KEY_3"], "commit.cleanup");
         assert_eq!(env["GIT_CONFIG_VALUE_3"], "verbatim");
         assert_eq!(env["GIT_CONFIG_COUNT"], "4");
@@ -2104,9 +2221,10 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-        let env: HashMap<_, _> = child_env(&base, Path::new("/ask"), vec![], vec![], true, vec![])
-            .into_iter()
-            .collect();
+        let env: HashMap<_, _> =
+            child_env(&base, &[], Path::new("/ask"), vec![], vec![], true, vec![])
+                .into_iter()
+                .collect();
         assert_eq!(env["GIT_CONFIG_KEY_0"], "user.name");
         assert_eq!(env["GIT_CONFIG_VALUE_0"], "x");
         assert_eq!(env["GIT_CONFIG_KEY_1"], "gc.auto");

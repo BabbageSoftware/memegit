@@ -13,15 +13,15 @@ import { forgetView } from "./features/layout/viewState";
 import { confirm } from "./features/confirm/confirm";
 import { discardAll, draftPaths } from "./features/conflicts/drafts";
 import { writeInFlight } from "./features/layout/writeGate";
-import { CloneDialog, type CloneRequest } from "./features/remotes/CloneDialog";
+import type { CloneRequest } from "./features/remotes/CloneDialog";
 import { cancelRepoOps, remoteOps } from "./features/remotes/ops";
 import { forgetFetchState } from "./features/remotes/autoFetch";
 import { dropPulls } from "./features/pulls/store";
 import { ProgressToast } from "./features/remotes/ProgressToast";
-import { PromptLayer } from "./features/remotes/PromptDialog";
+import { PromptLayer } from "./features/remotes/prompts";
 import { closeTerminal, terminalRunning } from "./features/terminal/sessions";
-import { StatusBar } from "./features/status/StatusBar";
-import { useActiveRefs } from "./features/status/activeRefs";
+import { ActiveStatusBar } from "./features/status/StatusBar";
+import { forgetActiveRefs, takeActiveRefs } from "./features/status/activeRefs";
 import { useProvideApp } from "./features/actions/context";
 import { installContextGuard } from "./features/menu/contextGuard";
 import { installSelectionGuard } from "./features/selection/guard";
@@ -29,7 +29,7 @@ import { Palette } from "./features/palette/Palette";
 import { installPaletteShortcut } from "./features/palette/shortcut";
 import { openPalette } from "./features/palette/store";
 import { installUndoShortcut } from "./features/undo/shortcut";
-import { UndoDialog } from "./features/undo/UndoDialog";
+import { UndoLayer } from "./features/undo/undoRequests";
 import { forgetSteps } from "./features/steps/store";
 import { forgetPriority } from "./features/priority/priority";
 import { forgetFolds } from "./features/refs/folds";
@@ -38,9 +38,12 @@ import { Inbox } from "./features/notify/Inbox";
 import { setActiveRepo, setRepoNames } from "./features/notify/store";
 import { Toasts } from "./features/notify/Toasts";
 import { SignInLayer } from "./features/github/SignInLayer";
+import { lazyDialog } from "./features/layout/lazyDialog";
 
 const SettingsDialog = lazy(() => import("./features/settings/SettingsDialog"));
-const NewRepositoryDialog = lazy(() => import("./features/github/NewRepositoryDialog"));
+// Each in its own chunk, loaded in the background after the first frame (`lazyDialog.tsx`).
+const NewRepositoryDialog = lazyDialog(() => import("./features/github/NewRepositoryDialog").then((m) => m.default));
+const CloneDialog = lazyDialog(() => import("./features/remotes/CloneDialog").then((m) => m.CloneDialog));
 
 type Startup = { state: "checking" } | { state: "ready" } | { state: "failed"; error: CoreError };
 
@@ -83,6 +86,8 @@ export default function App() {
   useEffect(() => installUndoShortcut(() => activeRef.current), []);
   useEffect(() => installContextGuard(), []);
   useEffect(() => installSelectionGuard(), []);
+  // The references read the status bar shows goes with the app.
+  useEffect(() => forgetActiveRefs, []);
 
   // The `seq` of the session answer shown. Answers can arrive out of order (the core
   // answers session reads concurrently); one older than this is dropped, so a late read
@@ -238,7 +243,6 @@ export default function App() {
     }, report);
   }
 
-  const { refs: activeRefs, take: takeActiveRefs } = useActiveRefs(activeId);
 
   if (startup.state === "failed") {
     const { kind, message, detail } = startup.error;
@@ -285,7 +289,7 @@ export default function App() {
       <SignInLayer />
       <ProgressToast />
       <Palette />
-      <UndoDialog activeId={activeId} />
+      <UndoLayer activeId={activeId} />
       {cloning && (
         <CloneDialog
           // A retry opens a fresh dialog with what the failed clone was asked for.
@@ -301,18 +305,14 @@ export default function App() {
           <SettingsDialog onClose={() => setSettings(false)} />
         </Suspense>
       )}
-      {creating && (
-        <Suspense fallback={null}>
-          <NewRepositoryDialog onClose={() => setCreating(false)} onLocal={initLocal} onCreated={() => refresh()} />
-        </Suspense>
-      )}
+      {creating && <NewRepositoryDialog onClose={() => setCreating(false)} onLocal={initLocal} onCreated={() => refresh()} />}
       {active ? (
         <main className="flex min-h-0 flex-1 flex-col">
           <Workspace
             key={active.id}
             repoId={active.id}
             name={active.name}
-            head={activeRefs?.id === active.id ? activeRefs.refs.head : active.head}
+            head={active.head}
             onError={report}
             onRefs={(refs) => takeActiveRefs(active.id, refs)}
           />
@@ -338,11 +338,7 @@ export default function App() {
         </main>
       )}
       {!active && <BottomPanel />}
-      <StatusBar
-        repoId={active?.id ?? null}
-        head={active && (activeRefs?.id === active.id ? activeRefs.refs.head : active.head)}
-        refs={active && activeRefs?.id === active.id ? activeRefs.refs : null}
-      />
+      <ActiveStatusBar repoId={active?.id ?? null} head={active ? active.head : null} />
     </div>
   );
 }

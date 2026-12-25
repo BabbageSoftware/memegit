@@ -26,7 +26,8 @@ import { runWrite, writeInFlight } from "../layout/writeGate";
 import type { CommitTarget, Workbench } from "../refs/actions";
 import type { DragSource } from "../drag/drag";
 import { pairEntries } from "./pairActions";
-import { busyTitle, type Action } from "./types";
+import { busyTitle } from "./busyTitle";
+import type { Action } from "./types";
 
 const oid = (c: string) => c.repeat(40);
 const REFS: Refs_Serialize = {

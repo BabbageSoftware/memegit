@@ -28,7 +28,6 @@ use crate::steps::refs::{
 };
 use crate::steps::spec::{StepArgs, StepSpec, rev};
 use crate::steps::{CannotUndo, UndoLine};
-use crate::write::preview::PreviewKey;
 use crate::write::remote_address::{cut, setting_holds_secret};
 use crate::write::remote_manage::{
     RefTarget, branches_follow_a_rename, has_branches_under, removed_refs,
@@ -327,14 +326,13 @@ fn settings_absent(keys: Vec<String>) -> Shared {
 
 /// `git <args> <value>`, shown and logged as `git <args> <value>` with the placeholder in
 /// place of the stored value (see [`kept_settings`]).
-fn put_back(key: PreviewKey, args: &[&str], value: &str) -> ActionRun {
-    let ActionRun::Git { args: mut all, .. } = git(key, args) else {
+fn put_back(args: &[&str], value: &str) -> ActionRun {
+    let ActionRun::Git { args: mut all, .. } = git(args) else {
         unreachable!("git() makes a Git action")
     };
     let logged_as = format!("{} <value>", display_command(&all));
     all.push(value.to_string());
     ActionRun::Git {
-        key,
         args: all,
         stdin: None,
         literal: false,
@@ -365,26 +363,20 @@ fn choice_back(
                 }));
             }
             (
-                git(
-                    PreviewKey::RemoteSetActive,
-                    &[
-                        "config",
-                        "--local",
-                        "--replace-all",
-                        "--",
-                        ACTIVE_REMOTE_KEY,
-                        earlier,
-                    ],
-                ),
+                git(&[
+                    "config",
+                    "--local",
+                    "--replace-all",
+                    "--",
+                    ACTIVE_REMOTE_KEY,
+                    earlier,
+                ]),
                 checks,
             )
         }
         // Unset before: unset again, leaving the active remote to the usual rule.
         [] => (
-            git(
-                PreviewKey::UndoActiveRemoteUnset,
-                &["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY],
-            ),
+            git(&["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY]),
             Vec::new(),
         ),
         // Several values, or one naming no configured remote: memegit gives back to Git
@@ -422,10 +414,7 @@ pub(crate) fn undo_rename(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
         no_branches_under(old.clone(), new.clone()),
         branches_follow(new.clone()),
     ];
-    let run = git(
-        PreviewKey::RemoteRename,
-        &["remote", "rename", "--", new, old],
-    );
+    let run = git(&["remote", "rename", "--", new, old]);
     let mut actions = vec![action(run, all(checks))];
     let mut lines = vec![line(format!("Renames {new} back to {old}."))];
     if let Some((back, said)) = choice_back(
@@ -473,11 +462,7 @@ pub(crate) fn undo_set_address(ctx: &PlanCtx<'_>) -> std::result::Result<Planned
         }),
         urls_at(name.clone(), ctx.after.refs.remote.urls.clone()),
     ]);
-    let run = put_back(
-        PreviewKey::RemoteSetAddress,
-        &["remote", "set-url", "--", name],
-        old,
-    );
+    let run = put_back(&["remote", "set-url", "--", name], old);
     Ok(planned(
         vec![line(format!(
             "Changes the address of {name} back to {}.",
@@ -500,11 +485,7 @@ pub(crate) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
     let add = |key: &str, value: &Option<String>| {
         // A setting written without a value means `true`.
         let value = value.as_deref().unwrap_or("true");
-        put_back(
-            PreviewKey::UndoRemoteConfigAdd,
-            &["config", "--local", "--add", "--", key],
-            value,
-        )
+        put_back(&["config", "--local", "--add", "--", key], value)
     };
     // The settings Git removed with the remote go back only where nothing took their
     // place: a branch's, while the branch exists and has no upstream of its own now; the
@@ -545,7 +526,6 @@ pub(crate) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
             }
         }
         runs.push(ActionRun::Git {
-            key: PreviewKey::UndoRefsCreate,
             args: ["update-ref", "-m", &reason(ctx), "-z", "--stdin"]
                 .map(String::from)
                 .to_vec(),
@@ -556,10 +536,7 @@ pub(crate) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
     }
     for (full, target) in &kept.refs {
         if let RefTarget::Symbolic(to) = target {
-            runs.push(git(
-                PreviewKey::UndoSymbolicRef,
-                &["symbolic-ref", "-m", &reason(ctx), "--", full, to],
-            ));
+            runs.push(git(&["symbolic-ref", "-m", &reason(ctx), "--", full, to]));
         }
     }
     runs.extend(upstreams.iter().map(|(k, v)| add(k, v)));

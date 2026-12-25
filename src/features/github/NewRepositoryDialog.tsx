@@ -34,6 +34,9 @@ import { newOpId } from "../remotes/ops";
 import { tellAccount } from "./account";
 import { ConnectDialog } from "./ConnectDialog";
 import { NOT_SET_UP } from "./sentences";
+import { originTaken, remoteNameProblem } from "./remoteName";
+
+export { originTaken, REMOTE_EMPTY, REMOTE_INVALID, remoteNameProblem, remoteTaken } from "./remoteName";
 
 export const NAME_EMPTY = "Give the repository a name.";
 export const NAME_CHARS = 'Use only letters, digits, ".", "-" and "_".';
@@ -42,9 +45,6 @@ export const NAME_RESERVED = 'A name cannot be ".", ".." or ".git".';
 export const NAME_DASH = 'A name cannot start with "-".';
 export const DESCRIPTION_LONG = "A description is at most 350 characters.";
 export const DESCRIPTION_LINE = "A description is one line of plain text.";
-export const REMOTE_EMPTY = "Give the remote a name.";
-export const REMOTE_INVALID = 'That is not a valid remote name: use letters, digits, ".", "_" and "-".';
-export const remoteTaken = (name: string) => `A remote named ${oneLine(name)} already exists.`;
 export const NOT_CONNECTED = "Connect to GitHub to create repositories there.";
 export const NO_FOLDER = "No folder chosen";
 
@@ -66,31 +66,6 @@ export function descriptionProblem(text: string): string | null {
   if ([...text].length > 350) return DESCRIPTION_LONG;
   if (NOT_PLAIN.test(text)) return DESCRIPTION_LINE;
   return null;
-}
-
-/**
- * What is wrong with `name` as a new remote's name, given the remotes `taken`: the names
- * memegit adds (letters, digits, `.`, `_`, `-`; not starting with `.` or `-`; not ending
- * with `.` or `.lock`; no `..`; not `HEAD`), and none taken, letter case aside.
- */
-export function remoteNameProblem(name: string, taken: readonly string[]): string | null {
-  if (name === "") return REMOTE_EMPTY;
-  const shaped =
-    name.length <= 255 &&
-    /^[A-Za-z0-9._-]+$/.test(name) &&
-    !/^[.-]/.test(name) &&
-    !name.endsWith(".") &&
-    !name.endsWith(".lock") &&
-    !name.includes("..") &&
-    name.toUpperCase() !== "HEAD";
-  if (!shaped) return REMOTE_INVALID;
-  const clash = taken.find((t) => t.toLowerCase() === name.toLowerCase());
-  return clash === undefined ? null : remoteTaken(clash);
-}
-
-/** Whether `origin` is taken among `remotes`, letter case aside, as the core decides. */
-export function originTaken(remotes: readonly string[]): boolean {
-  return remotes.some((r) => r.toLowerCase() === "origin");
 }
 
 /** The last part of folder `path`. */

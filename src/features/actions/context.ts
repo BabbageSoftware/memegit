@@ -1,11 +1,12 @@
 /**
  * What actions need from the app and from the active workspace, published while they
  * are mounted, so something mounted by the app (the palette) can act on the workspace
- * shown. The app provides its context on every render; the workspace provides one
+ * shown. The app provides its context on every render (published when its tabs, active
+ * tab or recent list change); the workspace provides one
  * object per repository while its main view is shown, and its unmount withdraws only
  * that object, never one a newer workspace provided meanwhile.
  */
-import { useEffect, useLayoutEffect, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import type { RepoId, RepoInfo, Status } from "../../ipc/bindings";
 import type { GraphHandle, GraphInfo } from "../graph/GraphCanvas";
 import type { Run } from "../graph/run";
@@ -87,10 +88,36 @@ export function workspaceContext(): WorkspaceContext | null {
   return snapshot.workspace;
 }
 
-/** The app's context, provided on every render of the app. */
+/** Which provider published the app's context held: its actions read that provider's newest. */
+let appFrom: { current: AppContext } | null = null;
+
+/**
+ * The app's context, provided on every render of the app; published again only when its
+ * tabs, active tab or recent list change. Its actions call the newest ones the app rendered
+ * with, so a context published earlier never acts on stale state.
+ */
 export function useProvideApp(ctx: AppContext): void {
+  const newest = useRef(ctx);
   useLayoutEffect(() => {
-    set({ app: ctx });
+    newest.current = ctx;
+    const held = snapshot.app;
+    if (held && appFrom === newest && held.tabs === ctx.tabs && held.activeId === ctx.activeId && held.recent === ctx.recent) return;
+    appFrom = newest;
+    const now = () => newest.current;
+    set({
+      app: {
+        tabs: ctx.tabs,
+        activeId: ctx.activeId,
+        recent: ctx.recent,
+        openRepo: () => now().openRepo(),
+        initRepo: () => now().initRepo(),
+        cloneRepo: () => now().cloneRepo(),
+        openSettings: () => now().openSettings(),
+        activateTab: (id) => now().activateTab(id),
+        closeTab: (id) => now().closeTab(id),
+        openRecent: (index) => now().openRecent(index),
+      },
+    });
   });
   useEffect(
     () => () => {

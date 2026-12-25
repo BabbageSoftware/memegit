@@ -9,7 +9,7 @@
  * which the core gave the window's saved appearance at launch.
  */
 import { useSyncExternalStore } from "react";
-import { commands, type Theme } from "../../ipc/bindings";
+import { commands, type Settings, type Theme } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 
 const DARK_QUERY = "(prefers-color-scheme: dark)";
@@ -31,15 +31,18 @@ function set(next: Theme) {
   for (const l of [...listeners]) l();
 }
 
-/** Applies the system theme now, follows the OS, then the saved choice once read. */
-export function startTheme(report: (e: unknown) => void): void {
+/**
+ * Applies the system theme now, follows the OS, then the saved choice once `read` (a
+ * settings read; by default one of its own) answers. A failed read is reported.
+ */
+export function startTheme(report: (e: unknown) => void, read: Promise<Settings> = commands.settingsGet()): void {
   if (!query) {
     query = window.matchMedia(DARK_QUERY);
     query.addEventListener("change", apply);
   }
   apply();
   const asked = chosen;
-  commands.settingsGet().then(
+  read.then(
     (s) => asked === chosen && set(s.theme),
     (e) => report(toCoreError(e)),
   );

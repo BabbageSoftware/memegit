@@ -27,18 +27,16 @@
  * `Prefixes` (`section`).
  */
 import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type ReactNode, type Ref, type RefObject } from "react";
-import { commands, type CoreError, type FlowSettings, type Refs_Serialize } from "../../ipc/bindings";
+import { commands, type FlowSettings, type Refs_Serialize } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { busyText } from "../actions/types";
 import { useWriteInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
-import { oneLine, visibleText } from "../oplog/text";
+import { oneLine, showsAsIs, visibleText } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
 import { Row, RowGroup } from "../settings/Row";
 import { EMPTY_PREFIX, SAME_BRANCH, defaultProduction, developmentStart, flowOf, missingBranch, ready } from "./flow";
-
-/** A refusal made before any Git command ran: `GitFailed` with no log entry. */
-const isRefusal = (e: CoreError) => e.kind === "GitFailed" && e.log_entry == null;
+import { isRefusal } from "../actions/refusal";
 
 const PREFIXES = [
   { key: "feature", label: "Feature" },
@@ -50,9 +48,6 @@ const PREFIXES = [
 export const KEPT_TAG = "A saved prefix that cannot be shown here is kept until you type a new one.";
 export const CLEAR_TAG = "Clear it";
 
-/** Whether `name` shows as it is: only such a name is offered or put into a field. */
-const shows = (name: string) => oneLine(name) === name;
-
 /**
  * What the form starts from: the repository's own settings, else `main` (or `master`, or the
  * current branch), `develop` and the usual prefixes. A saved name that would not show as it
@@ -60,10 +55,10 @@ const shows = (name: string) => oneLine(name) === name;
  */
 function startValues(refs: Refs_Serialize | null): FlowSettings {
   const flow = flowOf(refs);
-  const kept = (saved: string | undefined, usual: string) => (saved ? (shows(saved) ? saved : "") : usual);
+  const kept = (saved: string | undefined, usual: string) => (saved ? (showsAsIs(saved) ? saved : "") : usual);
   const production = flow?.production || defaultProduction(refs);
   return {
-    production: shows(production) ? production : "",
+    production: showsAsIs(production) ? production : "",
     development: kept(flow?.development, "develop"),
     feature: kept(flow?.feature, "feature/"),
     release: kept(flow?.release, "release/"),
@@ -108,7 +103,7 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
   const [edits, setEdits] = useState<Partial<FlowSettings>>({});
   const form: FlowSettings = { ...startValues(refs), ...edits };
   const savedTag = flowOf(refs)?.version_tag;
-  const hiddenTag = savedTag && !shows(savedTag) ? savedTag : null;
+  const hiddenTag = savedTag && !showsAsIs(savedTag) ? savedTag : null;
   const [refusal, setRefusal] = useState<{ sent: string; text: string } | null>(null);
   const [sending, setSending] = useState(false);
   const noteId = useId();
@@ -137,7 +132,7 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
     version_tag: edits.version_tag === undefined && hiddenTag !== null ? hiddenTag : form.version_tag.trim(),
   };
   // Only a branch whose name shows as it is can be chosen.
-  const branches = (refs?.locals ?? []).map((b) => b.name).filter(shows);
+  const branches = (refs?.locals ?? []).map((b) => b.name).filter(showsAsIs);
   if (form.production !== "" && !branches.includes(form.production)) branches.push(form.production);
   const created = settings.development === "" ? null : developmentStart(refs, settings.development, settings.production);
   const sameBranch = settings.development !== "" && settings.development === settings.production ? SAME_BRANCH : null;

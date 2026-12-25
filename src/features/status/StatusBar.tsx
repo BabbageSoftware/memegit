@@ -28,6 +28,7 @@ import { useFetchState } from "../remotes/autoFetch";
 import { oneLine, shortCommand, visibleText } from "../oplog/text";
 import type { HeadState, RepoId, Refs_Serialize } from "../../ipc/bindings";
 import { useSteps, type StepInfo } from "../steps/store";
+import { useActiveRefs } from "./activeRefs";
 import { branchSpoken, branchText } from "./head";
 import { middleCut, RECEIPT_MAX_CHARS, stepReceipt } from "./receipt";
 
@@ -62,6 +63,15 @@ function failureOf(all: readonly Notification[], step: StepInfo, repoId: RepoId)
         n.at <= end + FAILURE_RAISED_MS,
     ) ?? null
   );
+}
+
+/**
+ * The status bar of the active tab: its references as the workspace last read them (see
+ * `activeRefs.ts`), else `head` as the tab was listed. A read renders this alone.
+ */
+export function ActiveStatusBar({ repoId, head }: { repoId: RepoId | null; head: HeadState | null | undefined }) {
+  const shown = useActiveRefs(repoId);
+  return <StatusBar repoId={repoId} head={shown ? shown.refs.head : head} refs={shown?.refs ?? null} />;
 }
 
 export function StatusBar({ repoId, head, refs }: { repoId: RepoId | null; head: HeadState | null | undefined; refs: Refs_Serialize | null }) {

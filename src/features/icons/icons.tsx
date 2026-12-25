@@ -236,14 +236,6 @@ export function ArrowDownIcon({ className }: IconProps) {
   );
 }
 
-export function CheckIcon({ className }: IconProps) {
-  return (
-    <Svg className={className}>
-      <path d="M3 8.5 6.5 12 13 4.5" />
-    </Svg>
-  );
-}
-
 export function CloseIcon({ className }: IconProps) {
   return (
     <Svg className={className}>

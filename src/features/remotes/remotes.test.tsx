@@ -1,7 +1,7 @@
 import { headOidFromRefs } from "../../test/headOid";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { PromptRequest, Refs_Serialize } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
@@ -76,6 +76,10 @@ import { fetchRepo, pushRepo, resetOpsForTests } from "./ops";
 import { ProgressToast } from "./ProgressToast";
 import { KEYBOARD_CLOSE_QUIET_MS, PromptLayer, resetPromptsForTests } from "./PromptDialog";
 import { Toolbar } from "./Toolbar";
+import { loadDialogs } from "../layout/lazyDialog";
+
+// The dialogs' chunks load once before the tests, as the app loads them after its first frame.
+beforeAll(() => loadDialogs());
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const LOCAL = "a".repeat(40);

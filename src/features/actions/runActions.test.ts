@@ -22,7 +22,8 @@ import type { Run } from "../graph/run";
 import type { Workbench } from "../refs/actions";
 import { DETACHED, HOLDS_MERGE } from "../rebase/open";
 import { newestOfBranch, RUN_HOLDS_MERGE, runMenuEntries } from "./runActions";
-import { busyTitle, type Action, type Entry } from "./types";
+import { busyTitle } from "./busyTitle";
+import type { Action, Entry } from "./types";
 
 const oid = (c: string) => c.repeat(40);
 const local = (name: string, at: string) => ({

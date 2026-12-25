@@ -15,6 +15,7 @@ import { DETACHED, detached, HOLDS_MERGE } from "../rebase/open";
 import { holdsMerge, idsOf, oldest, type Run } from "../graph/run";
 import { copyText } from "../clipboard/copy";
 import { oneLine } from "../oplog/text";
+import { isUnborn } from "../status/head";
 import type { RebasePreset } from "../rebase/plan";
 import { NO_HEAD } from "./commitActions";
 import type { Action, Entry } from "./types";
@@ -33,7 +34,7 @@ export function runMenuEntries(bench: Workbench, run: Run, busy: string | null):
   // In titles and sentences, shown as repository text.
   const shown = oneLine(branch);
   const n = run.commits.length;
-  const unborn = head !== undefined && "Unborn" in head && head.Unborn !== undefined;
+  const unborn = isUnborn(head);
   const noHead = unborn ? NO_HEAD : null;
   const merge = holdsMerge(run);
   const ids = idsOf(run);

@@ -11,18 +11,16 @@
  * refusal of the write it sent is shown as the usual notice.
  */
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { commands, type CoreError, type FlowKind } from "../../ipc/bindings";
+import { commands, type FlowKind } from "../../ipc/bindings";
 import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
 import { visibleText } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
 import { KIND_WORD, behindNote, flowOf, prefixOf, ready, startRefusal } from "./flow";
+import { isRefusal } from "../actions/refusal";
 
 type Props = { bench: Workbench; flow: FlowKind; onClose: () => void };
-
-/** A refusal made before any Git command ran: `GitFailed` with no log entry. */
-const isRefusal = (e: CoreError) => e.kind === "GitFailed" && e.log_entry == null;
 
 export function FlowStartDialog({ bench, flow: kind, onClose }: Props) {
   const refs = bench.refs();

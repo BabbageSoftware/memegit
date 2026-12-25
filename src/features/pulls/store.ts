@@ -289,11 +289,6 @@ export function useHeldPulls(repoId: RepoId): HeldPulls {
   return useSyncExternalStore(sub, () => heldPulls(repoId));
 }
 
-/** The open pull requests held for `repoId`, lowest number first. */
-export function usePulls(repoId: RepoId): readonly OpenPull[] {
-  return useHeldPulls(repoId).pulls;
-}
-
 // ---- The ends of fetches, pulls and pushes ----
 
 /** The fetches, pulls and pushes running, by operation id. */

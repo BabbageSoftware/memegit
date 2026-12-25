@@ -73,6 +73,7 @@ impl RepoWriter {
     /// Tests: the most content one step copies, in place of [`MAX_COPY_BYTES`].
     ///
     /// [`MAX_COPY_BYTES`]: crate::steps::MAX_COPY_BYTES
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn set_copy_limit(&self, bytes: u64) {
         self.steps.store.set_limit(bytes);
@@ -81,6 +82,7 @@ impl RepoWriter {
     /// Tests: the most files one step copies, in place of [`MAX_COPY_FILES`].
     ///
     /// [`MAX_COPY_FILES`]: crate::steps::MAX_COPY_FILES
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn set_copy_file_limit(&self, files: u32) {
         self.steps.store.set_file_limit(files);
@@ -101,6 +103,7 @@ impl RepoWriter {
     }
 
     /// Tests: the folder where this writer keeps its index copies.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn undo_folder(&self) -> std::path::PathBuf {
         self.steps.store.dir().to_path_buf()
@@ -108,6 +111,7 @@ impl RepoWriter {
 
     /// Tests: step `number`'s before and after records, as `Debug` prints them; `None`
     /// when the step is not kept.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn step_records(&self, number: u32) -> Option<String> {
         let timeline = self.steps.timeline();
@@ -116,6 +120,7 @@ impl RepoWriter {
     }
 
     /// Bench: the time the newest step's before and after records took.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn last_record_cost(&self) -> Option<Duration> {
         self.steps.last_cost()
