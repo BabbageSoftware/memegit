@@ -358,6 +358,35 @@ test("typed input is sent in order, one write at a time", async () => {
   expect(commands.termResize).toHaveBeenCalledWith(51, 100, 30);
 });
 
+test("sizes told while a resize is on its way are joined: one at a time, ending at the last size (B268)", async () => {
+  restoring([tab(16, "nu")]);
+  commands.termOpen.mockResolvedValue(161);
+  render(<App />);
+  await screen.findByRole("tab", { name: "nu" });
+  fireEvent.click(toggle());
+  await waitFor(() => expect(commands.termOpen).toHaveBeenCalledTimes(1));
+  await act(async () => {});
+  commands.termResize.mockClear();
+
+  let finish = () => {};
+  commands.termResize.mockImplementationOnce(() => new Promise<boolean>((r) => (finish = () => r(true))));
+  const io = xterm.io!;
+  // A drag of the panel's edge: a new size every frame.
+  for (let rows = 25; rows <= 40; rows++) io.resize(100, rows);
+  expect(commands.termResize.mock.calls).toEqual([[161, 100, 25]]);
+  await act(async () => finish());
+  // The sizes in between are never sent; the last one is.
+  expect(commands.termResize.mock.calls).toEqual([
+    [161, 100, 25],
+    [161, 100, 40],
+  ]);
+  await act(async () => {});
+  expect(commands.termResize).toHaveBeenCalledTimes(2);
+  // Alone, a resize goes at once.
+  io.resize(90, 40);
+  expect(commands.termResize).toHaveBeenLastCalledWith(161, 90, 40);
+});
+
 test("a session that cannot start is reported, and can be tried again", async () => {
   restoring([tab(6, "zeta")]);
   commands.termOpen

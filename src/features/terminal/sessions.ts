@@ -220,15 +220,38 @@ function flush(repoId: RepoId) {
   );
 }
 
+/**
+ * The repositories whose terminal has a resize on its way to the core: a size told
+ * meanwhile waits for it, so a drag of the panel's edge sends one resize at a time (not
+ * one a frame), and the last size is always sent.
+ */
+const resizing = new Set<RepoId>();
+
 /** The panel's terminal now has `cols` × `rows`. */
 export function resizeTerminal(repoId: RepoId, cols: number, rows: number): void {
   const e = entries.get(repoId);
   if (!e) return;
   e.size = { cols, rows };
-  if (e.term === null) return;
-  commands.termResize(e.term, cols, rows).then(undefined, (err) => {
-    if (entries.get(repoId)?.status === "open") report(err);
-  });
+  sendSize(repoId);
+}
+
+/** Sends the terminal's size, unless a resize is on its way: then once it is answered, if the size changed. */
+function sendSize(repoId: RepoId) {
+  const e = entries.get(repoId);
+  if (!e || e.term === null || resizing.has(repoId)) return;
+  const term = e.term;
+  const { cols, rows } = e.size;
+  resizing.add(repoId);
+  commands
+    .termResize(term, cols, rows)
+    .then(undefined, (err) => {
+      if (entries.get(repoId)?.status === "open") report(err);
+    })
+    .then(() => {
+      resizing.delete(repoId);
+      const now = entries.get(repoId);
+      if (now && now.term === term && (now.size.cols !== cols || now.size.rows !== rows)) sendSize(repoId);
+    });
 }
 
 /**
@@ -239,6 +262,7 @@ export function closeTerminal(repoId: RepoId): void {
   const e = entries.get(repoId);
   if (!e) return;
   entries.delete(repoId);
+  resizing.delete(repoId);
   for (const l of [...listeners]) l();
   // Its only refusal is "no longer open": the core ended the session already (the shell
   // exited, or the repository went), which is what was asked.
