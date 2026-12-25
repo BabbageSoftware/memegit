@@ -14,7 +14,7 @@ use gix::index::entry::{Mode, Stage};
 use gix::objs::tree::{EntryKind, EntryMode};
 use serde::{Deserialize, Serialize};
 
-use super::commits::{ChangeKind, parse_oid};
+use super::commits::{ChangeKind, commit_and_parent, parse_oid};
 use super::{lossy, read_error, renames};
 use crate::{CoreError, ErrorKind, Repo, Result, platform};
 
@@ -116,45 +116,16 @@ pub enum WorktreeSide {
     Staged,
 }
 
-/// The diff of `path` in commit `oid` against its first parent; for a root commit the file
-/// is all added. `oid` must be a full 40-character hexadecimal object id. When `path` is
-/// new in the commit, its rename source is found as `read::commits::details` finds it.
+/// The diff of `path` in commit `oid` against its first parent; for a root commit, or the
+/// boundary commit of a shallow clone, the file is all added. A missing parent anywhere
+/// else is an error, as in `read::commits::details`. `oid` must be a full 40-character
+/// hexadecimal object id. When `path` is new in the commit, its rename source is found as
+/// `read::commits::details` finds it.
 pub fn commit_file(repo: &Repo, oid: &str, path: &str) -> Result<FileDiff> {
     let id = parse_oid(oid)?;
     repo.check_relative(path)?;
     let gix = repo.gix_for_read()?;
-    let not_a_commit = || {
-        CoreError::new(
-            ErrorKind::Internal,
-            format!("{oid} is not a commit in this repository."),
-        )
-    };
-    let commit = gix
-        .try_find_object(id)
-        .map_err(|e| read_error("Could not read the commit.", e))?
-        .ok_or_else(not_a_commit)?
-        .try_into_commit()
-        .map_err(|_| not_a_commit())?;
-    let bad = |e: gix::Error| read_error(format!("Commit {oid} could not be read."), e);
-    let tree = commit.tree().map_err(bad)?;
-    // The boundary commit of a shallow clone names a parent that is not in the object
-    // store: it is shown like a root commit, as in `read::commits::details`.
-    let parent_tree = match commit.parent_ids().next() {
-        Some(parent) => match gix
-            .try_find_object(parent.detach())
-            .map_err(|e| read_error(format!("Commit {oid} could not be read."), e))?
-        {
-            Some(object) => Some(
-                object
-                    .try_into_commit()
-                    .map_err(|e| read_error(format!("Commit {oid} could not be read."), e))?
-                    .tree()
-                    .map_err(bad)?,
-            ),
-            None => None,
-        },
-        None => None,
-    };
+    let (_, tree, parent_tree) = commit_and_parent(&gix, id, oid)?;
 
     let new = tree_entry(&tree, path)?;
     let mut old = match &parent_tree {
@@ -902,5 +873,96 @@ mod tests {
     #[test]
     fn identical_content_has_no_hunks() {
         assert_eq!(text_hunks(b"a\nb\n", b"a\nb\n"), (Vec::new(), false));
+    }
+
+    /// `git args` in `dir` with no user or system config; returns trimmed stdout.
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("HOME", dir)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    }
+
+    /// A repository with a root commit (`a.txt`) and a child that adds `b.txt`; returns
+    /// the folder and both ids.
+    fn two_commits(root: &tempfile::TempDir) -> (std::path::PathBuf, String, String) {
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-q", "-m", "root"]);
+        let parent = git(&dir, &["rev-parse", "HEAD"]);
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        git(&dir, &["add", "b.txt"]);
+        git(&dir, &["commit", "-q", "-m", "child"]);
+        let child = git(&dir, &["rev-parse", "HEAD"]);
+        (dir, parent, child)
+    }
+
+    /// Removes commit `id`'s loose object.
+    fn lose_object(dir: &Path, id: &str) {
+        std::fs::remove_file(dir.join(".git/objects").join(&id[..2]).join(&id[2..])).unwrap();
+    }
+
+    /// OD-2: a missing first parent that is not a shallow boundary is damage, in the
+    /// file diff as in the file list, with the same sentence.
+    #[test]
+    fn a_missing_parent_is_refused_by_the_file_list_and_the_file_diff() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, parent, child) = two_commits(&root);
+        lose_object(&dir, &parent);
+        let repo = Repo::open(&dir).unwrap();
+        let sentence = format!(
+            "The parent of commit {child} is missing from the repository: it may be damaged."
+        );
+        let listed = crate::read::commits::details(&repo, &child).unwrap_err();
+        assert_eq!(listed.message, sentence);
+        let diffed = commit_file(&repo, &child, "b.txt").unwrap_err();
+        assert_eq!(diffed.message, sentence);
+    }
+
+    /// A shallow boundary and a root commit still show every file as added, in both.
+    #[test]
+    fn a_shallow_boundary_and_a_root_commit_show_everything_added() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, parent, child) = two_commits(&root);
+        lose_object(&dir, &parent);
+        std::fs::write(dir.join(".git/shallow"), format!("{child}\n")).unwrap();
+        let repo = Repo::open(&dir).unwrap();
+        let listed = crate::read::commits::details(&repo, &child).unwrap();
+        let paths: Vec<(&str, ChangeKind)> = listed
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.kind))
+            .collect();
+        assert_eq!(
+            paths,
+            [("a.txt", ChangeKind::Added), ("b.txt", ChangeKind::Added)]
+        );
+        assert_eq!(
+            commit_file(&repo, &child, "a.txt").unwrap().kind,
+            ChangeKind::Added
+        );
+
+        let root2 = tempfile::tempdir().unwrap();
+        let (dir, parent, _) = two_commits(&root2);
+        let repo = Repo::open(&dir).unwrap();
+        let listed = crate::read::commits::details(&repo, &parent).unwrap();
+        assert_eq!(listed.files.len(), 1);
+        assert_eq!(listed.files[0].kind, ChangeKind::Added);
+        assert_eq!(
+            commit_file(&repo, &parent, "a.txt").unwrap().kind,
+            ChangeKind::Added
+        );
     }
 }
