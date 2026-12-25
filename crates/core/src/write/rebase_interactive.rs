@@ -904,6 +904,34 @@ pub(crate) fn stop(repo: &Repo) -> Stop {
     }
 }
 
+/// [`stop`], and whether HEAD moved since the stop was recorded: the same line stopped,
+/// but HEAD is another commit (a commit made by hand at the stop, say). One read of the
+/// record and of HEAD; false when there is no record.
+pub(crate) fn stop_and_head_moved(repo: &Repo) -> (Stop, bool) {
+    let rebase = repo.git_dir().join("rebase-merge");
+    let Ok(text) = std::fs::read_to_string(rebase.join(KEPT).join(STOP_RECORD)) else {
+        return (Stop::Other, false);
+    };
+    let mut words = text.split_whitespace();
+    let (Some(kind), Some(line), Some(head)) = (words.next(), words.next(), words.next()) else {
+        return (Stop::Other, false);
+    };
+    let now_line = current_line(&rebase.join("done")).map(|(_, id)| id.to_string());
+    if now_line.as_deref() != Some(line) {
+        return (Stop::Other, false);
+    }
+    let now_head = head_id(repo).map(|id| id.to_string());
+    if now_head.as_deref() != Some(head) {
+        return (Stop::Other, now_head.is_some());
+    }
+    let stop = match kind {
+        "conflict" => Stop::Unmade,
+        "refused" => Stop::MessageRefused,
+        _ => Stop::Other,
+    };
+    (stop, false)
+}
+
 /// HEAD's commit id, through the repository library (a reftable repository's `HEAD` file
 /// is a stub).
 fn head_id(repo: &Repo) -> Option<ObjectId> {

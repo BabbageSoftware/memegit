@@ -71,6 +71,13 @@ pub struct RebaseStep {
     /// message (a Reword or a Squash target of an interactive rebase the app started):
     /// Continue tries the message again; Skip keeps the commit with its old message.
     pub message_refused: bool,
+    /// Whether HEAD moved since the stop (a commit made by hand at it, say; an
+    /// interactive rebase the app started only): Skip then leaves out the commit the
+    /// rebase stopped at, not the one made since. Optional to the interface's type only,
+    /// and sent only when true.
+    #[specta(optional)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub head_moved: bool,
 }
 
 /// How long `git status` may run before it is stopped and the read fails.
@@ -696,14 +703,15 @@ pub(crate) fn rebase_step(repo: &Repo) -> Option<RebaseStep> {
     if number < 1 || number > total {
         return None;
     }
-    use crate::write::rebase_interactive::{Stop, joined_after, stop};
+    use crate::write::rebase_interactive::{Stop, joined_after, stop_and_head_moved};
     // Read once: with the app's record there, it opens the repository and resolves HEAD.
-    let stop = stop(repo);
+    let (stop, head_moved) = stop_and_head_moved(repo);
     Some(RebaseStep {
         number,
         total,
         drops_joined: joined_after(repo, stop),
         message_refused: stop == Stop::MessageRefused,
+        head_moved,
     })
 }
 

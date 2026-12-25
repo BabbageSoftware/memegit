@@ -126,6 +126,8 @@ function describe(status: Status, op: OpKind | null): string {
   if (n > 0) return `${conflictedFiles(n)} left: resolve each one in the working changes, then continue.`;
   if (status.rebase_step?.message_refused)
     return "A hook or signing refused the message you typed for this commit, which Git made with its old message: Continue to try the message again, Skip to keep the commit with its old message, or Abort to end the rebase.";
+  if (status.rebase_step?.head_moved)
+    return `Nothing is conflicted. A commit was made at this stop. Skip leaves out the commit the rebase stopped at, not yours. Continue to go on, or Abort to end the ${name}.`;
   const skip = SKIPPABLE.has(op) ? ", Skip to leave out the commit it stopped at," : "";
   return `Nothing is conflicted. Git may have stopped because the commit became empty or a hook failed: Continue to commit what is staged${skip} or Abort to end the ${name}.`;
 }

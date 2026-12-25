@@ -222,6 +222,20 @@ test("the conflict banner says how far a rebase is", async () => {
   expect(screen.queryByText(/Rebasing:/)).toBeNull();
 });
 
+test("a stop where a commit was made by hand says Skip leaves out the stopped commit, not that one", async () => {
+  const { ConflictBanner } = await import("../conflicts/ConflictBanner");
+  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: [], in_progress: "Rebase", rebase_step: { number: 2, total: 4, drops_joined: false, message_refused: false, head_moved: true } });
+  refreshStatus(1);
+  render(<ConflictBanner repoId={1} />);
+  await settle();
+  expect(
+    screen.getByText(
+      /Nothing is conflicted\. A commit was made at this stop\. Skip leaves out the commit the rebase stopped at, not yours\. Continue to go on, or Abort to end the rebase\./,
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByText(/Skip to leave out the commit it stopped at/)).toBeNull();
+});
+
 test("a stop where a hook or signing refused the typed message says so, and so does Skip's confirmation", async () => {
   const { ConflictBanner } = await import("../conflicts/ConflictBanner");
   const { skip, attachFinish } = await import("../conflicts/finish");

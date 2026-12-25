@@ -3313,7 +3313,14 @@ export type RebaseStart = {
  *  interactive rebase the app started, these count the dialog's lines from the oldest,
  *  each line once (a joined or dropped one too).
  */
-export type RebaseStep = {
+export type RebaseStep = RebaseStep_Serialize | RebaseStep_Deserialize;
+
+/**
+ *  How far a stopped rebase has come: it stopped at commit `number` of `total`. For an
+ *  interactive rebase the app started, these count the dialog's lines from the oldest,
+ *  each line once (a joined or dropped one too).
+ */
+export type RebaseStep_Deserialize = {
 	number: number,
 	total: number,
 	/**
@@ -3327,6 +3334,41 @@ export type RebaseStep = {
 	 *  Continue tries the message again; Skip keeps the commit with its old message.
 	 */
 	message_refused: boolean,
+	/**
+	 *  Whether HEAD moved since the stop (a commit made by hand at it, say; an
+	 *  interactive rebase the app started only): Skip then leaves out the commit the
+	 *  rebase stopped at, not the one made since. Optional to the interface's type only,
+	 *  and sent only when true.
+	 */
+	head_moved?: boolean,
+};
+
+/**
+ *  How far a stopped rebase has come: it stopped at commit `number` of `total`. For an
+ *  interactive rebase the app started, these count the dialog's lines from the oldest,
+ *  each line once (a joined or dropped one too).
+ */
+export type RebaseStep_Serialize = {
+	number: number,
+	total: number,
+	/**
+	 *  Whether skipping the commit it stopped at also drops the commits joined into it
+	 *  (an interactive rebase the app started only).
+	 */
+	drops_joined: boolean,
+	/**
+	 *  Whether Git made the commit it stopped at but a hook or signing refused its new
+	 *  message (a Reword or a Squash target of an interactive rebase the app started):
+	 *  Continue tries the message again; Skip keeps the commit with its old message.
+	 */
+	message_refused: boolean,
+	/**
+	 *  Whether HEAD moved since the stop (a commit made by hand at it, say; an
+	 *  interactive rebase the app started only): Skip then leaves out the commit the
+	 *  rebase stopped at, not the one made since. Optional to the interface's type only,
+	 *  and sent only when true.
+	 */
+	head_moved?: boolean,
 };
 
 /**  What a reference label stands for. */
@@ -3860,7 +3902,7 @@ export type Status_Deserialize = {
 	 *  Git's own files say; `None` otherwise. Optional to the interface's type only, so a
 	 *  status built by hand may leave it out.
 	 */
-	rebase_step?: RebaseStep | null,
+	rebase_step?: RebaseStep_Deserialize | null,
 };
 
 /**
@@ -3883,7 +3925,7 @@ export type Status_Serialize = {
 	 *  Git's own files say; `None` otherwise. Optional to the interface's type only, so a
 	 *  status built by hand may leave it out.
 	 */
-	rebase_step?: RebaseStep,
+	rebase_step?: RebaseStep_Serialize,
 };
 
 /**  One step, as the interface shows it. */
