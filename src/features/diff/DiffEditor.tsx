@@ -172,7 +172,31 @@ function signGutter(lineMeta: LineMeta[]) {
 
 const lineDecorationCache = new Map<string, Decoration>();
 
-/** One line decoration per added, deleted, hunk-starting or unterminated line. */
+/**
+ * What a screen reader is told at the start of an added or deleted line: the gutters' signs
+ * and the lines' colours do not reach it. Not part of the document, so a selection or a copy
+ * leaves it out.
+ */
+class SpokenKind extends WidgetType {
+  constructor(readonly text: string) {
+    super();
+  }
+  eq(other: SpokenKind) {
+    return other.text === this.text;
+  }
+  toDOM() {
+    const span = document.createElement("span");
+    span.className = "sr-only";
+    span.textContent = this.text;
+    return span;
+  }
+}
+const SPOKEN: Partial<Record<LineMeta["kind"], Decoration>> = {
+  Add: Decoration.widget({ widget: new SpokenKind("Added line: "), side: -1 }),
+  Del: Decoration.widget({ widget: new SpokenKind("Deleted line: "), side: -1 }),
+};
+
+/** One line decoration per added, deleted, hunk-starting or unterminated line; an added or deleted one is also spoken. */
 function lineDecorations(doc: Text, lineMeta: LineMeta[]): DecorationSet {
   const builder = new RangeSetBuilder<Decoration>();
   lineMeta.forEach((m, i) => {
@@ -188,6 +212,8 @@ function lineDecorations(doc: Text, lineMeta: LineMeta[]): DecorationSet {
     if (!deco) lineDecorationCache.set(classes, (deco = Decoration.line({ class: classes })));
     const from = doc.line(i + 1).from;
     builder.add(from, from, deco);
+    const spoken = SPOKEN[m.kind];
+    if (spoken) builder.add(from, from, spoken);
   });
   return builder.finish();
 }

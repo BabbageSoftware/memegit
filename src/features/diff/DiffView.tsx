@@ -86,6 +86,7 @@ export function DiffView({ diff, mode = "view", onApply, busy = false }: Props) 
             <span aria-hidden="true" className="text-fg-muted">
               →
             </span>
+            <span className="sr-only"> renamed to </span>
           </>
         )}
         <span className="truncate font-medium">{diff.path}</span>

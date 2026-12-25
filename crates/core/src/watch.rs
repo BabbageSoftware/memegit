@@ -6,12 +6,14 @@
 //! the repository's ignore rules (`.gitignore` files, `.git/info/exclude`, `core.excludesFile`),
 //! and the answer for each folder is remembered, so a burst inside `node_modules/` costs
 //! one lookup per event after the first. The remembered answers are forgotten when an
-//! ignore file changes. Unlike `git status`, a change to a tracked file inside an ignored
-//! folder does not wake the interface.
+//! ignore file changes. As in `git status`, a change to a tracked file inside an ignored
+//! folder still counts: a dropped path is looked up in the index (read once, again after
+//! the index changes).
 //!
 //! A linked worktree keeps its branches, tags and `packed-refs` in the main repository's
 //! git directory (the common directory), so that is watched as well; only `refs/`,
-//! `packed-refs` and `config` there count, decided from the first path component.
+//! `packed-refs` and `config` there count, decided from the first path component, and
+//! `info/exclude`, whose rules apply to every worktree.
 //!
 //! The records of the repository's worktrees (`worktrees/` in the common directory) count
 //! as references: a worktree added, removed, locked, or its HEAD moved. The files of
@@ -150,6 +152,7 @@ fn report(
     // Kept while watching. Ignore rules come from files only, so it never maps a pack.
     let gix = repo.gix_for_read().ok();
     let mut ignores = Ignores::new(gix.as_ref());
+    let mut tracked = Tracked::new(gix.as_ref());
     let mut nested = nested_worktrees(gix.as_ref(), repo);
     let mut pending: Vec<ChangeScope> = Vec::new();
     // When the current burst started and when its last event arrived.
@@ -174,10 +177,14 @@ fn report(
                     if scope == Some(ChangeScope::Refs) && is_worktree_record(repo, common, path) {
                         nested = nested_worktrees(gix.as_ref(), repo);
                     }
+                    if scope == Some(ChangeScope::Index) {
+                        tracked.forget();
+                    }
                     let scope = match scope {
                         Some(ChangeScope::Worktree)
                             if nested.iter().any(|folder| path.starts_with(folder))
-                                || ignores.is_ignored(repo.workdir(), path) =>
+                                || (ignores.is_ignored(repo.workdir(), path)
+                                    && !tracked.holds(repo.workdir(), path)) =>
                         {
                             None
                         }
@@ -259,6 +266,10 @@ fn classify_common(common: &Path, changed: &Path) -> Option<ChangeScope> {
     let first = parts.next()?.as_os_str();
     if first == "worktrees" {
         return worktree_record(rel);
+    }
+    // Its ignore rules apply to every worktree.
+    if rel == Path::new("info/exclude") {
+        return Some(ChangeScope::Worktree);
     }
     let only = parts.next().is_none();
     (first == "refs" || only && (first == "packed-refs" || first == "config"))
@@ -396,6 +407,46 @@ impl<'repo> Ignores<'repo> {
         stack
             .at_path(rel, mode)
             .is_ok_and(|platform| platform.is_excluded())
+    }
+}
+
+/// Answers "does the index track this working tree path, or a file inside it?" for a path
+/// the ignore rules drop: Git still shows a change to a tracked file there. The index is
+/// read on the first question and kept until [`Tracked::forget`].
+struct Tracked<'repo> {
+    /// `None` when the repository could not be opened: then nothing counts as tracked.
+    gix: Option<&'repo gix::Repository>,
+    index: Option<gix::worktree::Index>,
+}
+
+impl<'repo> Tracked<'repo> {
+    fn new(gix: Option<&'repo gix::Repository>) -> Self {
+        Self { gix, index: None }
+    }
+
+    /// Drops the index read, after the index changed.
+    fn forget(&mut self) {
+        self.index = None;
+    }
+
+    fn holds(&mut self, workdir: &Path, path: &Path) -> bool {
+        let Ok(rel) = path.strip_prefix(workdir) else {
+            return false;
+        };
+        let Some(rel) = rel.to_str().filter(|r| !r.is_empty()) else {
+            return false;
+        };
+        if self.index.is_none() {
+            self.index = self.gix.and_then(|gix| gix.index_or_empty().ok());
+        }
+        let Some(index) = &self.index else {
+            return false;
+        };
+        use gix::bstr::ByteSlice;
+        index.entry_by_path(rel.as_bytes().as_bstr()).is_some()
+            || index
+                .prefixed_entries_range(format!("{rel}/").as_bytes().as_bstr())
+                .is_some_and(|range| !range.is_empty())
     }
 }
 

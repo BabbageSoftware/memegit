@@ -719,6 +719,108 @@ test("commit search waits for the pause, needs three characters, and drops stale
   expect(within(commits).getAllByRole("option").map(labelOf)).toEqual(["commit 3"]);
 });
 
+test("the Commits section is searched again when the graph completes or is replaced, with no key (B110)", async () => {
+  vi.useFakeTimers();
+  const answers: { query: string; resolve: (m: unknown) => void }[] = [];
+  commands.graphSearch.mockImplementation((_id: number, query: string) => new Promise((resolve) => answers.push({ query, resolve })));
+  let generation = 4;
+  commands.graphRows.mockImplementation((_id: number, start: number) =>
+    Promise.resolve({
+      generation,
+      rows: [{ oid: oid("e"), lane: 0, color: 0, edges: [], is_merge: false, summary: `commit ${start}`, author: "a", time: 0, refs: [] }],
+    }),
+  );
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10);
+  });
+  pressK();
+  type("abc");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  await act(async () => {
+    answers[0].resolve({ generation: 4, complete: false, truncated: false, searched: 10, rows: [1] });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(screen.getByText("commit 1")).toBeTruthy();
+  // The walk completes: the rows it added are searched too.
+  await act(async () => {
+    await emit("graphProgress", { id: 1, generation: 4, known: 50, complete: true, truncated: false });
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  expect(answers).toHaveLength(2);
+  expect(answers[1].query).toBe("abc");
+  await act(async () => {
+    answers[1].resolve({ generation: 4, complete: true, truncated: false, searched: 50, rows: [1, 40] });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(screen.getByText("commit 40")).toBeTruthy();
+  // A completed answer is not asked again on a later report of the same graph.
+  await act(async () => {
+    await emit("graphProgress", { id: 1, generation: 4, known: 50, complete: true, truncated: false });
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  expect(answers).toHaveLength(2);
+  // The graph is replaced: searched again in the new one.
+  generation = 5;
+  await act(async () => {
+    await emit("graphProgress", { id: 1, generation: 5, known: 10, complete: true, truncated: false });
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  expect(answers).toHaveLength(3);
+  await act(async () => {
+    answers[2].resolve({ generation: 5, complete: true, truncated: false, searched: 10, rows: [3] });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(screen.getByText("commit 3")).toBeTruthy();
+  expect(screen.queryByText("commit 40")).toBeNull();
+});
+
+test("a walk that completes while the search is on its way is searched again once its incomplete answer lands (B110)", async () => {
+  vi.useFakeTimers();
+  const answers: { query: string; resolve: (m: unknown) => void }[] = [];
+  commands.graphSearch.mockImplementation((_id: number, query: string) => new Promise((resolve) => answers.push({ query, resolve })));
+  commands.graphRows.mockImplementation((_id: number, start: number) =>
+    Promise.resolve({
+      generation: 4,
+      rows: [{ oid: oid("e"), lane: 0, color: 0, edges: [], is_merge: false, summary: `commit ${start}`, author: "a", time: 0, refs: [] }],
+    }),
+  );
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10);
+  });
+  pressK();
+  await act(async () => {
+    await emit("graphProgress", { id: 1, generation: 4, known: 10, complete: false, truncated: false });
+  });
+  type("abc");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  expect(answers).toHaveLength(1);
+  // The walk completes before the answer, given while it still ran, lands.
+  await act(async () => {
+    await emit("graphProgress", { id: 1, generation: 4, known: 50, complete: true, truncated: false });
+  });
+  await act(async () => {
+    answers[0].resolve({ generation: 4, complete: false, truncated: false, searched: 10, rows: [1] });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  expect(answers).toHaveLength(2);
+  expect(answers[1].query).toBe("abc");
+});
+
 test("the commit heading names the scope when it is not All, and where a cut history stopped in every scope", async () => {
   commands.graphRows.mockResolvedValue({
     generation: 0,
@@ -866,6 +968,54 @@ test("the palette closes when the active workspace changes", async () => {
   rerender(<Harness app={app} ws={workspace({ name: "beta" })} />);
   await settle();
   expect(screen.queryByRole("combobox")).toBeNull();
+});
+
+test("a palette opened while the tab's workspace is checking stays open when its context arrives (B61)", async () => {
+  const app = makeApp();
+  const { rerender } = render(<Harness app={app} ws={null} />);
+  await settle();
+  pressK();
+  expect(combobox()).toBeTruthy();
+  rerender(<Harness app={app} ws={workspace()} />);
+  await settle();
+  expect(screen.getByRole("combobox")).toBeTruthy();
+  // The rows are the workspace's now.
+  type("feat");
+  expect(labels()).toContain("feat");
+  // Another tab's workspace arriving closes it.
+  closePalette();
+  rerender(<Harness app={app} ws={null} />);
+  await settle();
+  pressK();
+  const beta = makeApp({ activeId: 2 });
+  rerender(<Harness app={beta} ws={workspace({ bench: { ...bench, repoId: 2 }, name: "beta" })} />);
+  await settle();
+  expect(screen.queryByRole("combobox")).toBeNull();
+});
+
+test("rows follow references read while the palette is open: a branch deleted elsewhere is no longer offered (B60)", async () => {
+  const stills: ((r: Refs_Serialize) => boolean)[] = [];
+  const watching: Workbench = {
+    ...bench,
+    watch: (still) => {
+      stills.push(still);
+      return { signal: new AbortController().signal, stop: () => stills.splice(stills.indexOf(still), 1) };
+    },
+  };
+  render(<Harness app={makeApp()} ws={workspace({ bench: watching })} />);
+  await settle();
+  pressK();
+  type("feat");
+  expect(labels()).toContain("feat");
+  // Deleted in a terminal: the next references read no longer has it.
+  act(() => {
+    refsNow = { ...REFS, locals: REFS.locals.filter((b) => b.name !== "feat") };
+    for (const still of [...stills]) still(refsNow);
+  });
+  expect(labels()).not.toContain("feat");
+  closePalette();
+  await settle();
+  expect(stills).toHaveLength(0);
 });
 
 test("repository text in rows is shown with its marks", async () => {
@@ -1218,6 +1368,27 @@ test("the active disabled row shows why at the right, and Enter on it says why",
   // Not active: the command again.
   key("ArrowDown");
   expect(optionNamed("Fetch")!.querySelector(".font-mono")!.textContent).toBe("git -c … fetch --all --prune --progress");
+});
+
+test("Enter twice on the same disabled row says why twice: the live region changes each time (B205)", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  act(() => {
+    runWrite(1, "Pushing alpha", () => new Promise<void>((r) => (release = r)));
+  });
+  const region = document.querySelector("[aria-live=polite]")!;
+  key("Enter");
+  expect(live()).toBe("Wait for “Pushing alpha” to finish");
+  const seen: MutationRecord[] = [];
+  const watcher = new MutationObserver((records) => seen.push(...records));
+  watcher.observe(region, { childList: true, characterData: true, subtree: true });
+  key("Enter");
+  await act(async () => {});
+  watcher.disconnect();
+  // The text was taken out and put back.
+  expect(seen.some((r) => r.removedNodes.length > 0 || r.type === "characterData")).toBe(true);
+  expect(live()).toBe("Wait for “Pushing alpha” to finish");
 });
 
 test("the ranking is not run again for arrow keys, the pointer or the count announcement", async () => {

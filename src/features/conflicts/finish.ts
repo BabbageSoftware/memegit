@@ -17,7 +17,7 @@ import { currentStatus } from "../changes/statusStore";
 import { gatedWrite } from "../layout/gatedWrite";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
-import { discardAll, draftPaths } from "./drafts";
+import { discardAll, draftPaths, operationSeen } from "./drafts";
 import { OP_NAME } from "./labels";
 
 /** The operations Git can skip a commit of. */
@@ -52,6 +52,8 @@ export function attachFinish(repoId: RepoId): () => void {
 
 /** A confirmation about an operation that has ended or changed is withdrawn. */
 export function followOp(repoId: RepoId, status: Status | null): void {
+  // An operation that ended outside the app takes its saved edits with it (`drafts.ts`).
+  if (status) operationSeen(repoId, status.in_progress ?? null);
   const pending = attached.get(repoId)?.pending;
   if (!pending) return;
   for (const p of pending) {

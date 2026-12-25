@@ -3,7 +3,8 @@
  * gate) with the reporting every caller needs.
  *
  * - Refused because another write of the repository runs: nothing is sent, and a notice
- *   says which write is running, so a confirmed action never ends in silence.
+ *   says which write is running, so a confirmed action never ends in silence. The same
+ *   write again (its label: a fast double click) is refused with no notice: it runs.
  * - Failed: the core's error is shown, unless `handled` takes it. A cancellation the
  *   person asked for is a result, not a failure: it is not shown.
  * - In every case the status is read again (unless `refresh` is false: the caller reads
@@ -40,8 +41,10 @@ export function notifyBusy(repoId: RepoId, running: string | null = null): void 
 export function gatedWrite<T>(repoId: RepoId, label: string, op: (opId: string) => Promise<T>, options: GatedOptions = {}): Promise<WriteResult<T> | null> {
   const running = writeInFlight(repoId);
   return runWrite(repoId, label, op, options.hold).then((r) => {
-    if (r === null) notifyBusy(repoId, running);
-    else if (!r.ok && r.error.kind !== "Cancelled" && !options.handled?.(r.error)) notifyError(r.error);
+    // The same action again (a fast double click) is already running, as the band shows.
+    if (r === null) {
+      if (running !== label) notifyBusy(repoId, running);
+    } else if (!r.ok && r.error.kind !== "Cancelled" && !options.handled?.(r.error)) notifyError(r.error);
     if (options.refresh !== false) refreshStatus(repoId);
     return r;
   });

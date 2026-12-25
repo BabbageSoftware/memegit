@@ -132,6 +132,21 @@ pub(crate) fn build_with_mode(
     Ok(out)
 }
 
+/// Whether `selection` chooses every added and removed line of every hunk of `diff`. A
+/// selection [`build`] refuses is never every change.
+pub(crate) fn selects_every_change(diff: &FileDiff, selection: &[LineSelection]) -> bool {
+    let (Ok(chosen), DiffBody::Text(hunks)) = (choose(diff, selection), &diff.body) else {
+        return false;
+    };
+    chosen.len() == hunks.len()
+        && chosen.iter().all(|(hunk, picked)| {
+            hunk.lines
+                .iter()
+                .enumerate()
+                .all(|(i, line)| line.kind == LineKind::Context || picked.contains(&i))
+        })
+}
+
 /// Proves `patch` (from [`build_with_mode`]) exact before Git sees it, and returns the
 /// bytes the index entry must hold once it is applied.
 ///

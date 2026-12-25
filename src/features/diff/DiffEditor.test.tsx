@@ -105,3 +105,15 @@ test("each hunk gets a visible header, and its button acts on that hunk", () => 
   rerender(<DiffEditor text={"a\nb\nc"} lineMeta={meta} hunks={{ headers: ["first", "second"], action: "Stage hunk", onHunk, busy: true }} />);
   expect((getAllByRole("button", { name: /Stage hunk/ })[0] as HTMLButtonElement).disabled).toBe(true);
 });
+
+test("each added and deleted line says so to a screen reader, in text the selection and a copy leave out (B200)", () => {
+  const lines = ["kept", "gone", "new"];
+  const kinds: LineMeta["kind"][] = ["Context", "Del", "Add"];
+  const meta: LineMeta[] = lines.map((_, i) => ({ kind: kinds[i], oldNo: i + 1, newNo: i + 1, hunkStart: false, noNewline: false, hunk: 0, line: i }));
+  const { container } = render(<DiffEditor text={lines.join("\n")} lineMeta={meta} />);
+  const rows = [...container.querySelectorAll(".cm-line")];
+  expect(rows.map((r) => r.querySelector(".sr-only")?.textContent ?? null)).toEqual([null, "Deleted line: ", "Added line: "]);
+  // The document is the diff's text alone.
+  const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+  expect(view.state.doc.toString()).toBe(lines.join("\n"));
+});

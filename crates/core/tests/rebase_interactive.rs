@@ -13,7 +13,7 @@ use memegit_core::read::rebase_list::{
 };
 use memegit_core::read::status::{OpKind, RebaseStep};
 use memegit_core::steps::{StepKind, UndoState};
-use memegit_core::write::conflict_ops::UNSTAGED;
+use memegit_core::write::conflict_ops::{STAGED_AT_REFUSED_MESSAGE, UNSTAGED};
 use memegit_core::write::rebase_interactive::MESSAGE_REFUSED;
 use memegit_core::write::rebase_interactive::{
     CHANGED, EMPTY_MESSAGE, NOTHING_LEFT, RebaseAction, RebaseLine, RebasePlan, UNCOMMITTED,
@@ -1622,10 +1622,10 @@ async fn git_refusing_over_unstaged_changes_with_a_drop_pending_puts_the_todo_ba
     repo.git(&["add", "two.txt"]);
     repo.write("base.txt", b"changed, not staged\n");
     let todo = todo_of(&repo);
-    assert_eq!(
-        writer.op_continue(false).await.unwrap_err().kind,
-        ErrorKind::ConfirmDrop
-    );
+    // Git would refuse: that is said first, not the drop question (B83).
+    let first = writer.op_continue(false).await.unwrap_err();
+    assert_eq!(first.message, UNSTAGED, "{first:?}");
+    assert_eq!(todo_of(&repo), todo);
     let error = writer.op_continue(true).await.unwrap_err();
     assert_eq!(error.message, UNSTAGED);
     assert_eq!(todo_of(&repo), todo, "the dropped lines are put back");
@@ -1755,18 +1755,25 @@ async fn s3_continue_with_rerere_s_resolution_staged_makes_the_commit_and_drops_
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn the_amend_of_a_refused_message_commits_the_message_only() {
+async fn b8_continue_at_a_refused_message_with_a_staged_change_is_refused() {
     let (repo, _) = four();
     let (writer, _) = repo.writer();
     refused_not_fast_forwarded(&repo, &writer).await;
+    let head = repo.git(&["rev-parse", "HEAD"]);
     let before = repo.git(&["rev-parse", "HEAD^{tree}"]);
     let base = repo.git(&["rev-parse", "HEAD~2"]);
     repo.write("extra.txt", b"staged at the stop\n");
     repo.git(&["add", "extra.txt"]);
     std::fs::write(repo.path().join(".git/accept"), "").unwrap();
+    // A second commit carrying the typed message would differ from the dialog: nothing runs.
+    let error = writer.op_continue(false).await.unwrap_err();
+    assert_eq!(error.message, STAGED_AT_REFUSED_MESSAGE);
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(status_of(&repo).staged.len(), 1);
+    assert!(status_of(&repo).rebase_step.unwrap().message_refused);
+    // Stashed, the message alone is committed again, and the amended commit keeps its tree.
+    writer.stash_save(None).await.unwrap();
     assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
-    // The amended commit keeps its tree; the staged file stayed staged, and Git's own
-    // Continue made a commit of its own for it, as Git does.
     let amended = repo.git(&["rev-list", "--reverse", &format!("{base}..HEAD")]);
     let amended = amended.lines().nth(1).unwrap().to_string();
     assert_eq!(message(&repo, &amended), b"two typed\n");
@@ -1774,6 +1781,119 @@ async fn the_amend_of_a_refused_message_commits_the_message_only() {
         repo.git(&["rev-parse", &format!("{amended}^{{tree}}")]),
         before
     );
-    assert_eq!(commits_with(&repo, &base, "extra.txt").len(), 1);
-    assert!(!files_at(&repo, &amended).contains(&"extra.txt".to_string()));
+    assert_eq!(
+        commits_with(&repo, &base, "extra.txt"),
+        Vec::<String>::new()
+    );
+}
+
+// ----- backlog: the order of the stop's checks, a staged change at a refused stop -----
+
+/// `conflicting()`, except that `one` and `two` share their message (`wip`) and their
+/// author, date included.
+fn wip_conflicting() -> (TestRepo, String) {
+    let repo = TestRepo::new();
+    repo.write("base.txt", b"base\n");
+    let base = repo.commit("base");
+    for name in ["one", "two"] {
+        repo.write(&format!("{name}.txt"), format!("{name}\n").as_bytes());
+        repo.git(&["add", "-A"]);
+        repo.commit_at("wip", 1_700_000_000);
+    }
+    for name in ["three", "four"] {
+        repo.write(&format!("{name}.txt"), format!("{name}\n").as_bytes());
+        repo.commit(name);
+    }
+    repo.git(&["switch", "-q", "-c", "other", &base]);
+    repo.write("two.txt", b"other two\n");
+    repo.write("four.txt", b"other four\n");
+    let other = repo.commit("other");
+    repo.git(&["switch", "-q", "main"]);
+    (repo, other)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn b7_an_unmade_stop_after_a_commit_with_the_same_message_and_author_is_a_conflict() {
+    let (repo, other) = wip_conflicting();
+    let (writer, _) = repo.writer();
+    let _ = stopped_where_rerere_resolved(&repo, &writer).await;
+    let record =
+        std::fs::read_to_string(repo.path().join(".git/rebase-merge/memegit/stop")).unwrap();
+    assert!(record.starts_with("conflict "), "{record}");
+    assert!(!status_of(&repo).rebase_step.unwrap().message_refused);
+    assert_eq!(
+        writer.op_continue(false).await.unwrap(),
+        OpOutcome::Conflicts
+    );
+    repo.write("four.txt", b"four resolved\n");
+    writer.conflict_mark_resolved("four.txt").await.unwrap();
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
+    // The commit before keeps its own message.
+    assert_eq!(subjects(&repo, &other), ["four", "two and three", "wip"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn b81_a_killed_start_s_folder_is_not_taken_into_a_rebase_begun_in_a_terminal() {
+    let (repo, _, _) = conflicting();
+    // A start killed before Git began: the app's folder for commits of another branch.
+    let git = repo.path().join(".git");
+    let staging = git.join("memegit-rebase");
+    std::fs::create_dir(&staging).unwrap();
+    let other_id = "a".repeat(40);
+    std::fs::write(staging.join("todo"), format!("reword {other_id}\n")).unwrap();
+    std::fs::write(staging.join(&other_id), b"typed for another branch\n").unwrap();
+    // A plain rebase begun in a terminal stops at `two`.
+    assert!(!repo.try_git(&["rebase", "other"]));
+    repo.write("two.txt", b"two resolved\n");
+    repo.git(&["add", "two.txt"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer.op_continue(false).await.unwrap(),
+        OpOutcome::Conflicts
+    );
+    assert!(leftovers(&repo).is_empty(), "{:?}", leftovers(&repo));
+    writer.op_abort().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn b86_a_typed_message_is_labelled_utf8_whatever_the_repository_says() {
+    let (repo, ids) = four();
+    repo.git(&["config", "i18n.commitEncoding", "ISO-8859-1"]);
+    let from = RebaseFrom::Commit(ids[1].clone());
+    let l = list(&repo, from.clone());
+    let mut p = plan(&l, from, &[Pick, Pick, Reword, Pick]);
+    p.lines[2].message = Some("deux \u{e9}t\u{e9}\n".into());
+    let (writer, _) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Done);
+    let raw = repo.git_bytes(&["cat-file", "commit", "HEAD~2"]);
+    let headers = &raw[..raw.windows(2).position(|w| w == b"\n\n").unwrap()];
+    assert!(
+        !String::from_utf8_lossy(headers).contains("\nencoding "),
+        "{}",
+        String::from_utf8_lossy(&raw)
+    );
+    assert_eq!(message(&repo, "HEAD~2"), "deux \u{e9}t\u{e9}\n".as_bytes());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn b81_a_killed_start_s_folder_is_not_taken_into_a_terminal_rebase_of_the_same_commits() {
+    let (repo, _, _) = conflicting();
+    let two = repo.git(&["rev-parse", "HEAD~2"]);
+    // A start killed before Git began, that would have reworded `two`.
+    let git = repo.path().join(".git");
+    let staging = git.join("memegit-rebase");
+    std::fs::create_dir(&staging).unwrap();
+    std::fs::write(staging.join("todo"), format!("reword {two}\n")).unwrap();
+    std::fs::write(staging.join(&two), b"stale typed message\n").unwrap();
+    // A plain rebase of the same commits begun in a terminal: `two` is a pick there.
+    assert!(!repo.try_git(&["rebase", "other"]));
+    repo.write("two.txt", b"two resolved\n");
+    repo.git(&["add", "two.txt"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer.op_continue(false).await.unwrap(),
+        OpOutcome::Conflicts
+    );
+    assert!(leftovers(&repo).is_empty(), "{:?}", leftovers(&repo));
+    writer.op_abort().await.unwrap();
 }

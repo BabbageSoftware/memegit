@@ -10,6 +10,7 @@ const commands = vi.hoisted(() => ({
   undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   status: vi.fn(),
   merge: vi.fn(),
+  branchSwitch: vi.fn(),
   // A menu asks for the forecast of the item with the focus.
   forecast: vi.fn(() => Promise.resolve("Unknown")),
   // The core's own templates of the remote commands (`preview.rs`), as it gives them.
@@ -42,7 +43,7 @@ import { commitMenuEntries } from "./commitActions";
 import { useProvideWorkspace, workspaceContext, type AppContext, type WorkspaceContext } from "./context";
 import { paletteActions } from "./paletteActions";
 import { closeInbox, inboxOpen } from "../notify/Inbox";
-import { refMenuEntries, refPickers } from "./refActions";
+import { refMenuEntries, refPickers, switchOnDoubleClick } from "./refActions";
 import { viewActions } from "./appActions";
 import { toolbarActions } from "./repoActions";
 import { loadPreviews, resetPreviewsForTests } from "../palette/previews";
@@ -158,6 +159,30 @@ test("refMenuEntries names the variant of its target", () => {
   const hard = actionsOf(commitMenuEntries(bench, commit, null)).find((a) => a.id === "commit.reset.hard")!;
   expect(hard.preview).toBe("ResetHard");
   expect(hard.label).toBe("Reset main here: hard…");
+});
+
+test("a remote named with a slash: the switch's local branch is the part after the longest remote name, as the core takes it", async () => {
+  // Remotes `team` and `team/alice`: `team/alice/x` is `team/alice`'s branch `x`, not `team`'s `alice/x`.
+  const refs: Refs_Serialize = {
+    ...REFS,
+    head: { Branch: "x" },
+    remotes: [
+      { name: "team/alice/x", oid: oid("e") },
+      { name: "team/alice/y", oid: oid("e") },
+    ],
+    remote_names: ["team", "team/alice"],
+    active_remote: "team",
+  };
+  const slashBench: Workbench = { ...bench, refs: () => refs };
+  const switchOf = (name: string) =>
+    actionsOf(refMenuEntries(slashBench, { kind: "Remote", name, oid: oid("e") }, null)).find((a) => a.id === "ref.switch")!;
+  expect(switchOf("team/alice/x").preview).toBe("SwitchLocal");
+  expect(switchOf("team/alice/y").preview).toBe("SwitchTrack");
+  // A double-click on the current branch's remote branch does nothing.
+  commands.branchSwitch.mockResolvedValue("Done");
+  switchOnDoubleClick(slashBench, { kind: "Remote", name: "team/alice/x", oid: oid("e") });
+  await settle();
+  expect(commands.branchSwitch).not.toHaveBeenCalled();
 });
 
 test("pickers accept what the menus act on and run the menu's item", async () => {

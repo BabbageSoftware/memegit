@@ -174,9 +174,10 @@ test("a search answer for a replaced graph is dropped and the search runs again"
   await act(async () => progress.listeners.forEach((l) => l({ payload: { id: 3, generation: 1, known: 99, complete: true, truncated: false, scope: "All", limit: 1000, email: null } })));
   expect(commands.graphSearch).toHaveBeenCalledTimes(4);
   await act(async () => answers[3]({ generation: 1, complete: true, rows: [3, 50] }));
-  expect(count()).toBe("2 matches");
+  // The same graph searched again: the match reached is still the one reached.
+  expect(count()).toBe("1 of 2");
   fireEvent.keyDown(input, { key: "Enter" });
-  expect(shown).toEqual([[3, 1]]);
+  expect(shown).toEqual([[50, 1]]);
 });
 
 test("Enter and Shift+Enter move to the next and previous match and scroll it into view", async () => {

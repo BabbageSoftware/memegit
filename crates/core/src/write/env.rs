@@ -67,10 +67,13 @@ impl EnvSource {
     pub fn get_blocking(&self) -> Arc<HashMap<String, String>> {
         let mut rx = self.rx.clone();
         loop {
+            // Closed first, then the value: a lookup that sent its answer and ended between
+            // the two looks is still seen (B133).
+            let closed = rx.has_changed().is_err();
             if let Some(resolved) = rx.borrow_and_update().as_ref() {
                 return resolved.env.clone();
             }
-            if rx.has_changed().is_err() {
+            if closed {
                 return Arc::new(inherited());
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -127,4 +130,29 @@ fn inherited() -> HashMap<String, String> {
     std::env::vars_os()
         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// B133: an answer sent just before the lookup ended is used, never the inherited
+    /// environment, however the blocking wait interleaves with it.
+    #[test]
+    fn get_blocking_sees_an_answer_sent_as_the_lookup_ends() {
+        for _ in 0..50 {
+            let (tx, rx) = watch::channel(None);
+            let source = EnvSource { rx };
+            let lookup = std::thread::spawn(move || {
+                let env = HashMap::from([("B133".to_string(), "1".to_string())]);
+                let _ = tx.send(Some(Resolved {
+                    env: Arc::new(env),
+                    fallback: None,
+                }));
+            });
+            let env = source.get_blocking();
+            lookup.join().unwrap();
+            assert_eq!(env.get("B133").map(String::as_str), Some("1"));
+        }
+    }
 }

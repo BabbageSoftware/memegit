@@ -258,6 +258,27 @@ describe("the hover card", () => {
     expect(card()).toBeNull();
   });
 
+  test("a references read that changes the marks under a resting pointer: the next move on the row looks again", async () => {
+    rowsAt = (i) => (i === 3 ? row(3, [local("feature"), local("main")]) : row(i));
+    let refs = refsOf(true);
+    const view = await show(() => refs);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const y = 3 * ROW_HEIGHT + 10;
+    move(20, y);
+    // `main` is no longer pushed: its pill carries no mark now.
+    refs = refsOf(false);
+    view.rerender(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refs={() => refs} refsWidth={360} />);
+    move(75, y);
+    await wait(500);
+    expect(card()).toBeNull();
+    // Pushed again, with the pointer resting on `main`: moving on it shows its card.
+    refs = refsOf(true);
+    view.rerender(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refs={() => refs} refsWidth={360} />);
+    move(80, y);
+    await wait(120);
+    expect(card()).not.toBeNull();
+  });
+
   test("a row whose only branch is not pushed, with nothing cut, shows none", async () => {
     await show(() => refsOf(true));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -276,6 +297,19 @@ test("the selected row's spoken description says which remotes its pushed branch
   view.rerender(<GraphCanvas repoId={3} selectedOid={row(5).oid} onSelect={() => {}} refs={() => refsOf(true)} refsWidth={360} />);
   await frame();
   expect(live()).toBe("summary 5");
+});
+
+test("a push while the row stays selected is said again", async () => {
+  const live = () => document.getElementById(screen.getByLabelText("Commit graph").getAttribute("aria-describedby")!)!.textContent;
+  let refs = refsOf(false);
+  const view = await show(() => refs);
+  view.rerender(<GraphCanvas repoId={3} selectedOid={row(3).oid} onSelect={() => {}} refs={() => refs} refsWidth={360} />);
+  await frame();
+  expect(live()).toBe("summary 3");
+  refs = refsOf(true);
+  view.rerender(<GraphCanvas repoId={3} selectedOid={row(3).oid} onSelect={() => {}} refs={() => refs} refsWidth={360} />);
+  await frame();
+  expect(live()).toBe("summary 3; main, on origin");
 });
 
 describe("two remotes on the same server, one behind: drawing, hit test, hidden count, card and spoken text agree", () => {

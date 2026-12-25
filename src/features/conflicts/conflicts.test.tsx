@@ -21,6 +21,7 @@ const commands = vi.hoisted(() => ({
   conflictMarkResolved: vi.fn(),
   conflictTake: vi.fn(),
   diffWorktreeFile: vi.fn(),
+  opCancel: vi.fn(() => Promise.resolve(null)),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const { listeners, event } = vi.hoisted(() => {
@@ -83,7 +84,7 @@ import { clearNotices, Notices } from "../oplog/Notice";
 import { ConflictBanner } from "./ConflictBanner";
 import { ConflictEditor } from "./ConflictEditor";
 import { clearDrafts, setDraft } from "./drafts";
-import { runWrite } from "../layout/writeGate";
+import { cancelWrite, runWrite } from "../layout/writeGate";
 import { sideLabels } from "./labels";
 import { loadEditor } from "../diff/editorChunk";
 
@@ -457,6 +458,64 @@ test("after an abort and a new conflict, taking a side does not claim earlier ed
   expect(commands.conflictTake).toHaveBeenCalledWith(1, "a.txt", "Ours", expect.any(String));
 });
 
+test("after an abort and a restart done in a terminal, taking a side does not claim earlier edits are lost (B102)", async () => {
+  await showEditor("conflicted\n");
+  fireEvent.change(box(), { target: { value: "saved here\n" } });
+  commands.fileRead.mockResolvedValue("conflicted\n");
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await settle();
+  await settle();
+  expect(commands.fileWrite).toHaveBeenCalled();
+  // In a terminal: the merge is aborted and started again; the file has a new conflict.
+  const again = "<<<<<<< HEAD\nmine again\n=======\ntheirs again\n>>>>>>> feat\n";
+  commands.fileRead.mockResolvedValue(again);
+  await emitChanged(["Worktree", "Index"]);
+  expect(box().value).toBe(again);
+  commands.conflictTake.mockResolvedValue(null);
+  fireEvent.click(screen.getByRole("button", { name: "Take Current branch" }));
+  await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(commands.conflictTake).toHaveBeenCalledWith(1, "a.txt", "Ours", expect.any(String));
+});
+
+test("a hand resolution saved here and changed further elsewhere: taking a side still asks first", async () => {
+  await showEditor("conflicted\n");
+  fireEvent.change(box(), { target: { value: "saved here\n" } });
+  commands.fileRead.mockResolvedValue("conflicted\n");
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await settle();
+  await settle();
+  // Finished in another editor: the file changes further; the editor, unedited, reads it.
+  commands.fileRead.mockResolvedValue("saved here, finished elsewhere\n");
+  await emitChanged(["Worktree"]);
+  expect(box().value).toBe("saved here, finished elsewhere\n");
+  commands.conflictTake.mockResolvedValue(null);
+  fireEvent.click(screen.getByRole("button", { name: "Take Current branch" }));
+  await settle();
+  expect(screen.getByRole("alertdialog").textContent).toContain("The edits you made to it are lost.");
+  expect(commands.conflictTake).not.toHaveBeenCalled();
+});
+
+test("an operation that ends outside the app takes its saved edits with it: a new one's Take does not ask about them", async () => {
+  await showResolving("Merge", "conflicted\n");
+  fireEvent.change(box(), { target: { value: "saved here\n" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await settle();
+  await settle();
+  expect(commands.fileWrite).toHaveBeenCalled();
+  // Aborted in a terminal: the status shows no operation.
+  commands.status.mockResolvedValue(status());
+  await emitChanged(["Refs", "Index", "Worktree"]);
+  cleanup();
+  // Started again, the file conflicted with no marker lines (one side deleted it, say).
+  commands.conflictTake.mockResolvedValue(null);
+  await showResolving("Merge", "saved here\n");
+  fireEvent.click(screen.getByRole("button", { name: "Take Current branch" }));
+  await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(commands.conflictTake).toHaveBeenCalledWith(1, "a.txt", "Ours", expect.any(String));
+});
+
 /** A promise settled by the test. */
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -550,6 +609,28 @@ test("with no reload, Save writes the editor's text once, then marks it resolved
   expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "resolved\n", "plain\n", expect.any(String));
   expect(commands.conflictMarkResolved).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("Cancel after the write and before the mark keeps the save as not resolved: taking a side later asks first", async () => {
+  await showEditor("plain\n");
+  fireEvent.change(box(), { target: { value: "by hand\n" } });
+  const write = deferred<null>();
+  commands.fileWrite.mockReturnValueOnce(write.promise);
+  fireEvent.click(screen.getByRole("button", { name: "Save and mark resolved" }));
+  await settle();
+  await settle();
+  expect(commands.fileWrite).toHaveBeenCalledTimes(1);
+  cancelWrite(1);
+  await act(async () => write.resolve(null));
+  await settle();
+  expect(commands.conflictMarkResolved).not.toHaveBeenCalled();
+  // The file on disk is the hand resolution, as written.
+  commands.fileRead.mockResolvedValue("by hand\n");
+  commands.conflictTake.mockResolvedValue(null);
+  fireEvent.click(screen.getByRole("button", { name: "Take Current branch" }));
+  await settle();
+  expect(screen.getByRole("alertdialog").textContent).toContain("The edits you made to it are lost.");
+  expect(commands.conflictTake).not.toHaveBeenCalled();
 });
 
 test("a confirmed Abort that meets another write says which write is running", async () => {

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{
     PROMPT_TIMEOUT, PromptContext, PromptEvent, PromptRequest, SIGN_IN_QUESTION, SignInNotice,
@@ -106,6 +106,8 @@ struct Pending {
     request: PromptRequest,
     token_key: u64,
     shown: bool,
+    /// When it was shown: its time to be answered counts from then.
+    shown_at: Option<Instant>,
     refused: Arc<AtomicBool>,
     /// `Some(answer)` or `None` (refused). Dropped unsent: the prompt is withdrawn.
     reply: mpsc::Sender<Option<String>>,
@@ -284,6 +286,8 @@ impl PromptHub {
             None => {
                 pending.refused.store(true, Ordering::SeqCst);
                 let _ = pending.reply.send(None);
+                // The operation gets no further prompts: those it queued go too.
+                state.withdraw_queued(pending.token_key);
             }
         }
         state.show_next();
@@ -428,6 +432,7 @@ impl Inner {
             },
             token_key,
             shown: false,
+            shown_at: None,
             refused,
             reply,
         });
@@ -435,23 +440,32 @@ impl Inner {
         Asked::Queued(prompt_id, answer)
     }
 
-    /// Cancels prompt `prompt_id` because nobody answered in time. False when it is
-    /// no longer pending (an answer may have just arrived).
-    fn expire(&self, prompt_id: u64) -> bool {
+    /// Cancels prompt `prompt_id` if it has been shown for the whole timeout: nobody
+    /// answered in time. A prompt not shown yet, or shown more recently, waits on.
+    fn expire(&self, prompt_id: u64) -> Expiry {
         let mut state = self.state();
         let Some(index) = state
             .queue
             .iter()
             .position(|p| p.request.prompt_id == prompt_id)
         else {
-            return false;
+            return Expiry::Gone;
         };
+        let shown_for = state.queue[index].shown_at.map(|at| at.elapsed());
+        match shown_for {
+            None => return Expiry::NotYet(self.timeout),
+            Some(shown_for) if shown_for < self.timeout => {
+                return Expiry::NotYet(self.timeout - shown_for);
+            }
+            Some(_) => {}
+        }
         let pending = state.queue.remove(index).expect("index is in range");
         pending.refused.store(true, Ordering::SeqCst);
         // Also when not shown yet: `PromptHub::pending` may have listed it.
         state.emit(PromptEvent::Withdrawn { prompt_id });
+        state.withdraw_queued(pending.token_key);
         state.show_next();
-        true
+        Expiry::Expired
     }
 
     /// Ends token `key`: it is refused from now on, and its prompts are withdrawn.
@@ -497,7 +511,34 @@ impl Inner {
     }
 }
 
+/// What [`Inner::expire`] did with a prompt whose wait ran out.
+enum Expiry {
+    /// Cancelled: shown for the whole timeout.
+    Expired,
+    /// Not due yet: wait this much longer.
+    NotYet(Duration),
+    /// No longer pending (an answer may have just arrived).
+    Gone,
+}
+
 impl State {
+    /// Withdraws every queued prompt of token `key`: its operation was refused (the person
+    /// cancelled, or a prompt timed out) and gets no further prompts. Their helpers get
+    /// no answer.
+    fn withdraw_queued(&mut self, key: u64) {
+        let mut withdrawn = Vec::new();
+        self.queue.retain(|p| {
+            let keep = p.token_key != key;
+            if !keep {
+                withdrawn.push(p.request.prompt_id);
+            }
+            keep
+        });
+        for prompt_id in withdrawn {
+            self.emit(PromptEvent::Withdrawn { prompt_id });
+        }
+    }
+
     /// Shows the front prompt if it is not shown yet.
     fn show_next(&mut self) {
         let Some(front) = self.queue.front_mut() else {
@@ -507,6 +548,7 @@ impl State {
             return;
         }
         front.shown = true;
+        front.shown_at = Some(Instant::now());
         let request = front.request.clone();
         self.emit(PromptEvent::Requested(request));
     }
@@ -555,16 +597,18 @@ fn serve(inner: &Inner, mut stream: PromptStream) {
         Asked::SignIn(mark) => return answer_sign_in(inner, &mark, &text, &mut stream),
         Asked::Queued(prompt_id, answer) => (prompt_id, answer),
     };
-    let answer = match answer.recv_timeout(inner.timeout) {
-        Ok(answer) => answer,
-        Err(RecvTimeoutError::Disconnected) => None,
-        Err(RecvTimeoutError::Timeout) => {
-            if inner.expire(prompt_id) {
-                None
-            } else {
+    // The time to answer counts from when the prompt is shown (see `Inner::expire`).
+    let mut wait = inner.timeout;
+    let answer = loop {
+        match answer.recv_timeout(wait) {
+            Ok(answer) => break answer,
+            Err(RecvTimeoutError::Disconnected) => break None,
+            Err(RecvTimeoutError::Timeout) => match inner.expire(prompt_id) {
+                Expiry::Expired => break None,
+                Expiry::NotYet(left) => wait = left,
                 // Answered just as the time ran out.
-                answer.try_recv().ok().flatten()
-            }
+                Expiry::Gone => break answer.try_recv().ok().flatten(),
+            },
         }
     };
     if let Some(answer) = answer {

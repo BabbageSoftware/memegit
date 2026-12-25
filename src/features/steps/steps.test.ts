@@ -7,7 +7,7 @@ vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).
 import type { StepInfo, StepList } from "./store";
 import { commands, emit, resetBindings } from "../../test/bindings";
 import { clearNotices, Notices } from "../oplog/Notice";
-import { forgetSteps, onUndoRequest, requestUndo, resetStepsForTests, stepsOf, subscribeSteps, useSteps } from "./store";
+import { forgetSteps, onUndoRequest, requestUndo, resetStepsForTests, stepsOf, STEPS_RETRY_MS, subscribeSteps, useSteps } from "./store";
 import { blockedText, cannotText, coverText, failedText, stateText, targetLabel, waitText } from "./words";
 
 const settle = async () => {
@@ -243,4 +243,49 @@ test("target labels and blocked texts", () => {
   expect(blockedText({ Blocked: { number: 4, block: { Operation: "CherryPick" } } })).toBe(
     "A cherry-pick is in progress. Abort it to go back to where it started, or finish it.",
   );
+});
+
+test("a failed read is tried again once, after a moment, so the timeline does not stay stale (B98)", async () => {
+  vi.useFakeTimers();
+  try {
+    commands.stepsList.mockRejectedValueOnce({ kind: "Io", message: "No answer.", detail: null }).mockResolvedValue(listOf("Stage a.txt"));
+    const { result } = renderHook(() => useSteps(1));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STEPS_RETRY_MS);
+    });
+    expect(commands.stepsList).toHaveBeenCalledTimes(2);
+    expect(result.current).toEqual(listOf("Stage a.txt"));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a StepsChanged sent before the listener is in place is not lost: the first read waits for it (B98)", async () => {
+  // A store that has not listened yet; the bindings it sees.
+  vi.resetModules();
+  const store = await import("./store");
+  const ipc = await import("../../ipc/bindings");
+  let place!: () => void;
+  const placed = new Promise<void>((r) => (place = r));
+  const listen = ipc.events.stepsChanged.listen;
+  (ipc.events.stepsChanged as { listen: unknown }).listen = (cb: Parameters<typeof listen>[0]) => placed.then(() => listen(cb));
+  try {
+    // What the core holds now.
+    let core = listOf("Stage a.txt");
+    commands.stepsList.mockImplementation(() => Promise.resolve(core));
+    renderHook(() => store.useSteps(1));
+    await settle();
+    // A step is recorded and announced before the listener is in place.
+    core = listOf("Commit");
+    await emit("stepsChanged", { id: 1 });
+    await act(async () => place());
+    await settle();
+    expect(store.stepsOf(1)).toEqual(listOf("Commit"));
+  } finally {
+    (ipc.events.stepsChanged as { listen: unknown }).listen = listen;
+  }
 });
