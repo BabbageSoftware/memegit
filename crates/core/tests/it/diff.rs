@@ -773,8 +773,24 @@ fn adversarial(count: usize, order: impl Fn(usize) -> usize) -> String {
     (0..count).map(|i| format!("t{}\n", order(i))).collect()
 }
 
+/// CPU time the calling thread has used. The diff reads run on the calling thread, so the
+/// CPU time they add is their own work: unlike the wall clock it does not count the time
+/// the thread waits for a core while the rest of the test program runs beside it.
+fn thread_cpu_time() -> Duration {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: a valid pointer to a `timespec` of this function's own.
+    let ok = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+    assert_eq!(ok, 0, "clock_gettime");
+    Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+}
+
 /// Two files just under 8 MiB of about 1.7 million such lines took about 5 s to line-diff
-/// in a release build; past `MAX_DIFF_INPUT_LINES` they are not line-diffed at all.
+/// in a release build; past `MAX_DIFF_INPUT_LINES` they are not line-diffed at all. Timed
+/// in the thread's CPU time ([`thread_cpu_time`]): in one test program with a thousand
+/// others the wall clock reached 506 and 792 ms in a debug build on a busy machine.
 #[test]
 fn adversarial_files_past_the_line_ceiling_are_too_large_quickly() {
     let old = adversarial(1_700_000, |i| i % 1000);
@@ -793,18 +809,18 @@ fn adversarial_files_past_the_line_ceiling_are_too_large_quickly() {
         Duration::from_millis(100)
     };
 
-    let started = Instant::now();
+    let started = thread_cpu_time();
     let d = diff::worktree_file(&repo, "w.txt", WorktreeSide::Unstaged).unwrap();
-    let elapsed = started.elapsed();
+    let elapsed = thread_cpu_time() - started;
     let larger = old.len().max(new.len()) as u64;
     assert_eq!(d.body, DiffBody::TooLarge { bytes: larger });
     assert!(elapsed < quick, "took {elapsed:?}");
 
     let oid = t.commit("new");
     assert_ne!(oid, oid_old);
-    let started = Instant::now();
+    let started = thread_cpu_time();
     let d = diff::commit_file(&repo, &oid, "w.txt").unwrap();
-    let elapsed = started.elapsed();
+    let elapsed = thread_cpu_time() - started;
     assert_eq!(d.body, DiffBody::TooLarge { bytes: larger });
     assert!(elapsed < quick, "took {elapsed:?}");
     t.git(&["add", "w.txt"]);
