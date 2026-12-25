@@ -113,6 +113,7 @@ export function revealBlock(view: EditorView, index: number, select: boolean): v
 
 /** The line of actions above a block. */
 class ActionLine extends WidgetType {
+  /** The action line of block `index` of `count`, with the side names its buttons say. */
   constructor(
     readonly index: number,
     readonly count: number,
@@ -120,9 +121,11 @@ class ActionLine extends WidgetType {
   ) {
     super();
   }
+  /** Equal for the same place, count and names: CodeMirror then keeps the drawn line. */
   eq(other: WidgetType) {
     return other instanceof ActionLine && other.index === this.index && other.count === this.count && other.labels === this.labels;
   }
+  /** The line's group of buttons; a press finds its block from where the line is drawn then. */
   toDOM(view: EditorView) {
     const row = document.createElement("div");
     row.className = "mg-block-actions";
@@ -145,6 +148,7 @@ class ActionLine extends WidgetType {
     });
     return row;
   }
+  /** The editor ignores every event inside the line: they are its buttons'. */
   ignoreEvent() {
     return true;
   }

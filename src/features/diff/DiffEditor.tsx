@@ -139,12 +139,15 @@ function selectionReporter(report: (fromLine: number, toLine: number) => void) {
 
 /** A gutter marker that is only text (a line number or a sign); equal markers are not redrawn. */
 class TextMarker extends GutterMarker {
+  /** A marker showing `text`. */
   constructor(readonly text: string) {
     super();
   }
+  /** Equal when the text is: CodeMirror then keeps the drawn marker. */
   eq(other: GutterMarker) {
     return other instanceof TextMarker && other.text === this.text;
   }
+  /** The marker's text node. */
   toDOM() {
     return document.createTextNode(this.text);
   }
@@ -193,12 +196,15 @@ const lineDecorationCache = new Map<string, Decoration>();
  * leaves it out.
  */
 class SpokenKind extends WidgetType {
+  /** The words said before the line's text. */
   constructor(readonly text: string) {
     super();
   }
+  /** Equal when the words are: CodeMirror then keeps the drawn widget. */
   eq(other: SpokenKind) {
     return other.text === this.text;
   }
+  /** A visually hidden span holding the words. */
   toDOM() {
     const span = document.createElement("span");
     span.className = "sr-only";
@@ -236,6 +242,7 @@ function lineDecorations(doc: Text, lineMeta: LineMeta[]): DecorationSet {
 
 /** One hunk's header: its text and a button acting on the whole hunk. */
 class HunkHeader extends WidgetType {
+  /** The header of hunk `hunk`: its words, its button's label, and the hunks' state read when the button is pressed. */
   constructor(
     readonly hunk: number,
     readonly text: string,
@@ -244,9 +251,11 @@ class HunkHeader extends WidgetType {
   ) {
     super();
   }
+  /** Equal for the same hunk, words and label: CodeMirror then keeps the drawn header (its button reads `state` when pressed). */
   eq(other: WidgetType) {
     return other instanceof HunkHeader && other.hunk === this.hunk && other.text === this.text && other.action === this.action;
   }
+  /** The header's row: its words, then its button, disabled while `busy`. */
   toDOM() {
     const row = document.createElement("div");
     row.className = "mg-hunk-header";
@@ -266,6 +275,7 @@ class HunkHeader extends WidgetType {
     row.append(text, button);
     return row;
   }
+  /** The editor ignores every event inside the header: they are its button's. */
   ignoreEvent() {
     return true;
   }

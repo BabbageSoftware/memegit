@@ -181,6 +181,7 @@ export default function SidePane({ text, side, labels, blocks, lines, revision, 
 
 /** The `Take` line above each located block. */
 class TakeLine extends WidgetType {
+  /** The `Take` line of located block `index`: the button's text, its accessible name, and what a press does. */
   constructor(
     readonly index: number,
     readonly take: string,
@@ -189,9 +190,11 @@ class TakeLine extends WidgetType {
   ) {
     super();
   }
+  /** Equal for the same block, text and name: CodeMirror then keeps the drawn line. */
   eq(other: WidgetType) {
     return other instanceof TakeLine && other.index === this.index && other.take === this.take && other.name === this.name;
   }
+  /** The line with its one button. */
   toDOM() {
     const row = document.createElement("div");
     row.className = "mg-take-line";
@@ -205,6 +208,7 @@ class TakeLine extends WidgetType {
     row.append(button);
     return row;
   }
+  /** The editor ignores every event inside the line: they are its button's. */
   ignoreEvent() {
     return true;
   }
