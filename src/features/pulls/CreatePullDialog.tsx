@@ -86,7 +86,7 @@ type Props = {
   prepare: PrPrepare;
   /** The branch the entry named, preset in Into when the remote has it. */
   target: string | null;
-  /** Closes the dialog: after a create, or Cancel while idle. */
+  /** Closes the dialog: after a create, or Cancel or Escape while idle (Escape with a picker's list open closes only the list). */
   onClose: () => void;
 };
 

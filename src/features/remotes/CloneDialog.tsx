@@ -31,7 +31,8 @@ type Props = {
   /**
    * What to start with: empty by default; for a retry, the folder and the address with its
    * user part taken out by `withoutPassword` (so no password, or token written as the user
-   * name); a query or fragment is kept as typed.
+   * name); a query or fragment, and a plain sign-in name outside HTTP(S) and FTP(S), are
+   * kept as typed.
    */
   initial?: CloneRequest;
   /** The clone failed and the person asked to try again with `request`. */

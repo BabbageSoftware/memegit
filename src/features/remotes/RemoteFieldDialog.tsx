@@ -5,8 +5,8 @@
  * The core decides: a refusal (an unchanged value, a name in use or outside the rule, an
  * address that is not GitHub's) keeps the dialog open and is shown under the field, in the
  * core's words; any other failure is the usual notice, and the dialog stays open. The
- * address shown and prefilled is the one the core gives, with any user, password or token
- * cut out; a separate push address is said in one line and left alone. `Choose from
+ * address shown and prefilled is the one the core gives, with any password or token cut out,
+ * and any user name except the `git` of an SSH address; a separate push address is said in one line and left alone. `Choose from
  * GitHub…` (when connected with the permission) fills the address as typing would and
  * changes nothing else. Escape or Cancel
  * closes it; focus returns to what had it before.
@@ -58,8 +58,8 @@ type Props = {
 /**
  * The dialog for remote `name`. The name sent is the core's own listing, byte for byte; the
  * value typed is checked by the core. The address prefilled is the core's, from which the
- * core has already cut any user, password or token (`cut`); `visibleText` only makes
- * invisible characters visible.
+ * core has already cut any password or token, and any user name except the `git` of an
+ * SSH address (`cut`); `visibleText` only makes invisible characters visible.
  */
 export function RemoteFieldDialog({ bench, name, what, onClose }: Props) {
   const [seen, setSeen] = useState(() => bench.refs()?.remote_addresses?.find((a) => a.name === name) ?? null);
