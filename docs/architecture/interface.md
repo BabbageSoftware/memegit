@@ -327,9 +327,9 @@ How to run the whole check is in [../develop/index.md](../develop/index.md).
   notice (`notifyBusy`, `layout/gatedWrite.ts`), the two notices of the drop menu's two-step entries
   (`actions/pairActions.ts`) and the dropped-tab notice (`App.tsx`) put a name in raw, so only the
   card's `visibleText` cleans it, and it keeps line breaks. An error's `message` arrives one line
-  already: the core writes it through `one_line` when it is serialized
-  ([security.md](security.md#text-from-git-or-a-repository-on-screen)); its `detail` does not, and
-  keeps its line breaks. No repository text is rendered as markup.
+  already: when it is serialized the core writes it through `one_line`, which escapes the same set
+  `oneLine` marks ([security.md](security.md#text-from-git-or-a-repository-on-screen)); its
+  `detail` does not, and keeps its line breaks. No repository text is rendered as markup.
 - A rarely used dialog is a lazy dialog. CodeMirror and xterm.js are imported only behind their
   chunk modules. The initial bundle stays under the limit `scripts/check-bundle.sh` checks.
 - Every colour comes from a theme variable.

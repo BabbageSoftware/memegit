@@ -4,11 +4,12 @@
 ///
 /// Every error reaches the interface by being serialized (a command's `Err`, or a field of
 /// an event or an answer), and serializing writes `message` through [`one_line`]: the
-/// interface never receives a message with a line break or a raw invisible or
-/// direction-changing character, whatever the sentence names. Only `message` is cleaned,
-/// and only on its way out: the value the core holds, its `Display` (what is printed or
-/// logged) and what code compares stay as written; `detail`, `kind` and `log_entry` cross
-/// as they are.
+/// interface never receives a message with a line break, a control character or a raw
+/// character of the hidden set the interface's `oneLine` marks (invisible and
+/// direction-changing ones), whatever the sentence names; other characters, combining
+/// marks included, cross as they are. Only `message` is cleaned, and only on its way out:
+/// the value the core holds, its `Display` (what is printed or logged) and what code
+/// compares stay as written; `detail`, `kind` and `log_entry` cross as they are.
 #[derive(Debug, Clone, serde::Serialize, specta::Type, thiserror::Error)]
 #[error("{message}")]
 pub struct CoreError {
@@ -113,18 +114,38 @@ pub enum ErrorKind {
     GithubRateLimited,
 }
 
-/// `text` made one line for a sentence shown to the person: every character Rust's
-/// `char::escape_debug` escapes (a line break, a tab, a control character, an invisible or
-/// direction-changing one) is written as that escape, as `{:?}` writes it; quotes and
-/// backslashes are kept as they are. Text that has none (ordinary words, or a path already
-/// quoted with `{:?}`) is returned unchanged.
+/// `text` made one line for a sentence shown to the person: each character of the hidden
+/// set is written as its escape, as `{:?}` writes it (`\n`, `\t`, `\u{202e}`); every other
+/// character, combining marks, quotes and backslashes included, is kept as it is. The hidden
+/// set is the one the interface's `oneLine` (`src/features/oplog/text.ts`) shows as code
+/// points, and the two are kept the same: U+0000–U+001F (tab, line feed and carriage
+/// return included), U+007F–U+009F, U+061C, U+200B–U+200F, U+2028, U+2029, U+202A–U+202E,
+/// U+2060–U+2064, U+2066–U+2069 and U+FEFF. Text with none of them is returned unchanged.
 pub fn one_line(text: &str) -> String {
     text.chars()
-        .map(|c| match c {
-            '"' | '\'' | '\\' => c.to_string(),
-            _ => c.escape_debug().to_string(),
+        .map(|c| {
+            if is_hidden(c) {
+                c.escape_debug().to_string()
+            } else {
+                c.to_string()
+            }
         })
         .collect()
+}
+
+/// Whether `c` is in [`one_line`]'s hidden set.
+fn is_hidden(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0}'..='\u{1F}'
+            | '\u{7F}'..='\u{9F}'
+            | '\u{61C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
 }
 
 /// Serializes `message` as [`one_line`] makes it.
@@ -195,6 +216,44 @@ mod tests {
         ] {
             let err = CoreError::new(ErrorKind::NotARepo, message.clone());
             assert_eq!(sent(&err)["message"], message.as_str());
+        }
+    }
+
+    /// Combining marks stay as they are: a decomposed accent, a Devanagari virama.
+    #[test]
+    fn one_line_keeps_combining_marks() {
+        for text in [
+            "\u{915}\u{94D}\u{937}",
+            "e\u{301}",
+            "\u{5E9}\u{5C1}",
+            "\u{E01}\u{E35}",
+        ] {
+            assert_eq!(one_line(text), text, "{text:?}");
+        }
+    }
+
+    /// `one_line` escapes exactly the set the interface's `oneLine`
+    /// (`src/features/oplog/text.ts`) shows as code points, checked at each range's ends
+    /// and just outside them.
+    #[test]
+    fn one_line_escapes_exactly_the_interfaces_hidden_set() {
+        let escaped = [
+            '\u{0}', '\t', '\n', '\r', '\u{1F}', '\u{7F}', '\u{9F}', '\u{61C}', '\u{200B}',
+            '\u{200D}', '\u{200F}', '\u{2028}', '\u{2029}', '\u{202A}', '\u{202E}', '\u{2060}',
+            '\u{2064}', '\u{2066}', '\u{2069}', '\u{FEFF}',
+        ];
+        for c in escaped {
+            let out = one_line(&c.to_string());
+            assert_eq!(out, c.escape_debug().to_string(), "{c:?}");
+            assert_ne!(out, c.to_string(), "{c:?}");
+        }
+        let kept = [
+            ' ', '~', '\u{A0}', '\u{61B}', '\u{61D}', '\u{200A}', '\u{2010}', '\u{2027}',
+            '\u{202F}', '\u{205F}', '\u{2065}', '\u{206A}', '\u{FEFE}', '\u{FF00}', '\u{301}',
+            '\u{94D}', '"', '\'', '\\',
+        ];
+        for c in kept {
+            assert_eq!(one_line(&c.to_string()), c.to_string(), "{c:?}");
         }
     }
 

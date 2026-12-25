@@ -232,6 +232,15 @@ test("a notice's message shows invisible characters as code points, and is bound
   expect(oneLine("a\nb\tc\u2066d")).toBe("a[U+000A]b[U+0009]c[U+2066]d");
 });
 
+// The same boundary values as `one_line_escapes_exactly_the_interfaces_hidden_set` in
+// `crates/core/src/error.rs`: the core's `one_line` and `oneLine` hide the same set.
+test("oneLine marks exactly its hidden set, checked at each range's ends and just outside them", () => {
+  const marked = [0x0, 0x9, 0xa, 0xd, 0x1f, 0x7f, 0x9f, 0x61c, 0x200b, 0x200d, 0x200f, 0x2028, 0x2029, 0x202a, 0x202e, 0x2060, 0x2064, 0x2066, 0x2069, 0xfeff];
+  for (const c of marked) expect(oneLine(String.fromCodePoint(c)), c.toString(16)).toBe(`[U+${c.toString(16).toUpperCase().padStart(4, "0")}]`);
+  const kept = [0x20, 0x7e, 0xa0, 0x61b, 0x61d, 0x200a, 0x2010, 0x2027, 0x202f, 0x205f, 0x2065, 0x206a, 0xfefe, 0xff00, 0x301, 0x94d];
+  for (const c of kept) expect(oneLine(String.fromCodePoint(c)), c.toString(16)).toBe(String.fromCodePoint(c));
+});
+
 test("oneLine is idempotent: a name already made one line is unchanged by a second pass", () => {
   for (const name of ["a\nb\tc\u2066d", "feat\u202Eevil", "\u0000\u200b\u2028\ufeffx", "[U+202E] plain", "main"]) {
     expect(oneLine(oneLine(name))).toBe(oneLine(name));
