@@ -746,7 +746,13 @@ fn put_index_back_checked(
     });
     let (b, p) = (before.clone(), passed.clone());
     let guard: Guard = Arc::new(move |repo: &Repo| {
-        let captured = Arc::new(index_now(repo)?);
+        // The entries the check passed on, when the work compares them under the lock: a
+        // stage made between that check and the lock is not taken as the baseline (B9).
+        let held = p.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let captured = match held {
+            Some(entries) => entries,
+            None => Arc::new(index_now(repo)?),
+        };
         let (b, p) = (b.clone(), p.clone());
         let check: Check = Box::new(move |repo: &Repo| {
             let now = index_now(repo).map_err(Refusal::Failed)?;
@@ -2589,6 +2595,47 @@ mod tests {
             writer.steps.timeline().get(1).unwrap().undo,
             crate::steps::UndoState::Undone
         );
+    }
+
+    /// I1: a `git add` between a later put-back's check and its lock stops the undo
+    /// half-way; the finish then refuses too, and the terminal's staging stays.
+    #[tokio::test]
+    async fn a_stage_made_before_a_later_put_back_takes_the_lock_survives_the_finish() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, writer) = discarded(&root).await;
+        write(&dir, "a.txt", b"mine\n");
+        write(&dir, "x.txt", b"x\n");
+        let planned = planned(&writer, 1);
+        let mut rest: Vec<Action> = planned.actions.into_iter().skip(1).collect();
+        // The removal runs, then a terminal stages x.txt.
+        let removal = rest.remove(0);
+        let ActionRun::InProcess { words, work } = removal.run.clone() else {
+            panic!("in-process");
+        };
+        let terminal = dir.clone();
+        let work: crate::steps::engine::Work = Arc::new(move |repo: &Repo| {
+            let done = work(repo);
+            git(&terminal, &["add", "x.txt"]);
+            done
+        });
+        rest.insert(
+            0,
+            Action {
+                run: ActionRun::InProcess { words, work },
+                ..removal
+            },
+        );
+        stopped(&writer, 1, planned.lines, rest, false);
+
+        let first = writer.undo_run(1).await.unwrap_err().message;
+        assert!(first.starts_with("The undo stopped half-way"), "{first}");
+        let plan = writer.undo_plan().await.unwrap();
+        assert_eq!(plan.refusal.as_deref(), Some(STAGING_CHANGED_SINCE_STOP));
+        assert_eq!(
+            writer.undo_run(1).await.unwrap_err().message,
+            STAGING_CHANGED_SINCE_STOP
+        );
+        assert_eq!(git(&dir, &["diff", "--cached", "--name-only"]), "x.txt");
     }
 
     /// B9: a `git add` in a terminal between the check and the work taking `index.lock` is
