@@ -310,13 +310,12 @@ impl AutoFetch {
                     }
                 }
                 BackgroundFetch::Failed(error) => {
-                    let (first, before) = (!streak.status.failing, streak.status);
+                    let first = !streak.status.failing;
                     streak.status.failing = true;
                     streak.status.log_entry = error.log_entry;
                     Report::Failure {
                         first: first.then_some(error),
-                        // Told only when it changed (a failure's new log line changes it).
-                        status: (streak.status != before).then_some(streak.status),
+                        status: streak.status,
                     }
                 }
                 // No remote left: nothing can be failing any more.
@@ -341,9 +340,7 @@ impl AutoFetch {
                 if let Some(error) = first {
                     host.failed(id, error);
                 }
-                if let Some(status) = status {
-                    host.status(id, status);
-                }
+                host.status(id, status);
             }
             Report::Status(status) => host.status(id, status),
             Report::Nothing => {}
@@ -379,11 +376,10 @@ enum Report {
         changed: bool,
         status: FetchStatus,
     },
-    /// A failure: `first` holds the error of a streak's first one, which is notified;
-    /// `status`, the status when it changed.
+    /// A failure: `first` holds the error of a streak's first one, which is notified.
     Failure {
         first: Option<CoreError>,
-        status: Option<FetchStatus>,
+        status: FetchStatus,
     },
 }
 
@@ -1072,35 +1068,6 @@ mod tests {
         pass(61).await;
         assert_eq!(host.seen(), [Seen::Fetch(RepoId(1), None, 60)]);
         assert_eq!(timer.status(RepoId(1)), FetchStatus::default());
-    }
-
-    /// A failure whose log line does not change the status (none was logged) tells no
-    /// status again: the status bar is not redrawn for nothing.
-    #[tokio::test(start_paused = true)]
-    async fn a_failure_that_changes_nothing_sends_no_status() {
-        let host = Fake::new(&[1]);
-        let unlogged = || {
-            Script::Ends(BackgroundFetch::Failed(CoreError::new(
-                ErrorKind::GitFailed,
-                "git fetch failed",
-            )))
-        };
-        host.then(unlogged());
-        host.then(unlogged());
-        host.then(unlogged());
-        let _timer = start(60, &host);
-        let id = RepoId(1);
-        pass(181).await;
-        assert_eq!(
-            host.seen(),
-            [
-                Seen::Fetch(id, None, 60),
-                Seen::Failed(id, None),
-                Seen::Status(id, true, None),
-                Seen::Fetch(id, None, 120),
-                Seen::Fetch(id, None, 180),
-            ]
-        );
     }
 
     #[test]
