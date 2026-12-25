@@ -41,12 +41,14 @@ argument of `branchRename` and `remoteRename` is `_new` in TypeScript and is sen
 
 **Arguments.** `id` is a `RepoId`, the handle of an open tab. `opId` is a `string`. An argument
 shown without a type is a `string`. `?` after an argument marks a type that is `T | null` in the
-bindings. A type with a `_Serialize` or `_Deserialize` suffix in the bindings is named here as the
-bindings name it.
+bindings. A type that has `_Serialize` and `_Deserialize` forms in the bindings is named here
+without the suffix: the bindings' union type of that name. `githubOwners` is the one command whose
+`id` is not a `RepoId` (see [GitHub](#github)).
 
 **Kind.** One of:
 
-- `read`: changes nothing in a repository and takes no write turn.
+- `read`: takes no write turn and changes nothing in a repository, except the leftover folder
+  `status` may remove (see [Reading](#reading)).
 - `step`: a write. It takes the repository's write turn (`RepoWriter`, see
   [writes.md](../architecture/writes.md)) and is filed as a step that undo can take back, subject
   to the checks on [undo.md](../architecture/undo.md).
@@ -54,6 +56,8 @@ bindings name it.
   given under the table.
 - `turn`: a write that takes the write turn and files no step.
 - `app`: changes the app's own state (the session, the settings file, memory), not a repository.
+  `repoInitDialog` also creates a repository with `git init`, outside any write turn.
+- `no turn`: a write with no repository and no write turn (`clone`).
 - `GitHub`: sends a request to GitHub. Requests run outside every write turn
   ([github.md](../architecture/github.md)).
 
@@ -73,8 +77,11 @@ longer open.` and a tab whose folder disappeared with `The folder PATH is missin
 restore the folder and open it again.` Words in capitals in a quoted sentence on this page stand
 for a value the code puts in.
 
-**Cancelling.** A write with an `opId` argument can be stopped with `opCancel`; it then fails as
-`Cancelled` ([writes.md](../architecture/writes.md#progress-and-cancelling)).
+**Cancelling.** A write with an `opId` argument can be stopped with `opCancel` while it waits for
+the write turn or runs a Git command; it then fails as `Cancelled`
+([writes.md](../architecture/writes.md#progress-and-cancelling)). A cancel after its last Git
+command has nothing left to stop. A merge tool stopped after Git staged the file answers
+`Resolved`.
 
 - `opId?` (optional): the write runs as an operation only when an id is given
   (`AppState::run_as_op`). Without one it cannot be cancelled.
@@ -89,8 +96,19 @@ undo modules call `events::repo_changed` with the scopes they may have changed a
 returns, whether it succeeded or failed. That sends `RepoChanged` and, for a `Refs` scope, replaces
 the tab's graph, whose progress follows as `GraphProgress`
 ([state-and-events.md](../architecture/state-and-events.md#from-a-change-on-disk-to-the-screen)).
-The scopes are given per group below, with the commands that do otherwise. A write that files a
-step leads to `StepsChanged`. A Git command the runner logs leads to `OpLogAdded`.
+The scopes are given per group below. A write that files a step leads to `StepsChanged`. A Git
+command the runner logs leads to `OpLogAdded`.
+
+These writes do not report their change themselves:
+
+- `prCheckout`: neither the command nor the core calls `events::repo_changed`. The file watcher
+  reports the fetch and the switch (changes under `refs/`, to `HEAD` and to `config` count as
+  `Refs`), after its 100 ms quiet time.
+- `undoDrop`: nothing on disk changes; the timeline change arrives as `StepsChanged`.
+- `githubFork` that failed or was cancelled: the remote is added last, so nothing changed.
+- `githubCreate` publishing an open repository that stops before its push: the remote added (and
+  any upstream set) reaches the screen through the watcher, which counts `config` as `Refs`.
+- `prMerge`, and `prCreate` without a push: nothing local changes.
 
 ## Repository and tabs
 
@@ -116,9 +134,9 @@ finds gone.
 Refusals: `repoOpenRecent` refuses an index past the list with `That recent repository is no longer
 listed.` A folder from a picker that is not a local path is refused with `The chosen folder is not a
 local path.` `repoInitDialog` runs `git init` through `Repo::init`, before the repository has a tab
-or a write queue, so it takes no write turn ([layers.md](../architecture/layers.md)).
-`repoClose` and `tabActivate` refuse an id that is not a tab with `That repository is no longer
-open.`
+or a write queue, so it takes no write turn ([layers.md](../architecture/layers.md)). A failed
+picker is `The folder dialog failed.` `repoClose` and `tabActivate` refuse an id that is not a tab
+with `That repository is no longer open.`
 
 ## Reading
 
@@ -147,8 +165,10 @@ not a full commit id.` (`parse_oid`). A `path` is checked by its text with `Repo
 before anything is read: empty, absolute, a NUL byte, or a component that is empty, `.`, `..` or
 `.git` is refused as `PathOutsideRepo` with `"PATH" is outside the repository.` `forecast` takes a
 full reference name or a full commit id and uses the merge fast-forward setting held by the app
-(`AppState::fast_forward`). `rebaseList` reads at most 200 commits (`MAX_COMMITS`) and refuses a
-merge in the range, a detached HEAD, a commit not on the current branch and an operation in progress
+(`AppState::fast_forward`). `rebaseList` refuses a range of more than 200 commits (`MAX_COMMITS`:
+`That is more than 200 commits. memegit rebases up to 200 interactively.`), a merge in the range, a
+detached HEAD, a commit not on the current branch (`That commit is not on the current branch.`) and
+an operation in progress
 ([reads.md](../architecture/reads.md#the-other-reads)).
 
 ## The graph
@@ -164,7 +184,7 @@ it; rows of an older generation are stale.
 | `graphSearch` | `id`, `query` | `GraphMatches` | read | Rows whose message or author contains `query` (ignoring case), or whose id starts with it (4 or more hexadecimal digits). At most 10,000 matches (`MAX_MATCHES`). |
 | `graphIndexOf` | `id`, `oid` | `GraphIndex` | read | The row of commit `oid`, if it is known yet, and why it has none (past the limit, outside the scope, or the graph is being replaced by the exact walk). |
 | `graphRun` | `id`, `anchor`, `to: RunTo` | `GraphRun` | read | The commits of the run from `anchor` toward `to`, newest first; `capped` when it stopped at 200 commits (`MAX_RUN`). |
-| `graphSetScope` | `id`, `scope: GraphScope` | `GraphLength` | app | Makes `scope` the scope of the tab's graph: a new graph one generation later, unless the scope and `user.email` are as the graph has them. |
+| `graphSetScope` | `id`, `scope: GraphScope` | `GraphLength` | app | Makes `scope` the scope of the tab's graph: a new graph one generation later, unless `scope` is the one last asked for and `user.email` (read again for Mine, and when the graph has none) is as the graph has it. |
 
 `graphSetScope` answers with the new graph before any of its rows are known; its progress follows as
 `GraphProgress`. Mine without an e-mail changes nothing. `graphIndexOf` answers "not found" for text
@@ -184,15 +204,18 @@ that is not a known id rather than refusing it
 | `discard` | `id`, `paths: string[]`, `opId?` | `null` | step | Throws away working-tree changes: tracked files return to their staged content; untracked files and folders named in `paths` are deleted. The interface confirms first. |
 
 Reported scopes: `Index` for the four staging commands; `Worktree` and `Index` for `discard`. A
-`stage` or `unstage` with no paths returns at once and files no step.
+`stage`, `unstage` or `discard` with no paths returns at once and files no step.
 
 Checks: `stage` and `unstage` check each path by its text with `Repo::check_relative` before any Git
 command runs. Paths reach Git as literal paths on standard input, so a file named `*.txt` is that
 one file ([writes.md](../architecture/writes.md#index_ops-and-patch)). Line staging reads the
 file's diff again inside the turn and refuses when it is no longer the one the lines were chosen
-from: `The file changed. Refresh and select again.` `discard` checks every path first and discards
-nothing when one is outside the repository, reached through a symbolic link or a file, neither
-tracked nor present, a tracked file that is now a folder, or a separate repository
+from: `The file changed. Refresh and select again.` It also refuses a symbolic link or submodule
+(`"PATH" is a symbolic link or submodule; stage the whole file instead.`), a file under a filter
+such as Git LFS, and, for unstaging, a file staged for deletion. `discard` checks every path first
+and discards nothing when one is outside the repository, reached through a symbolic link or a file,
+neither tracked nor present, a tracked file that is now a folder, a tracked submodule that is now a
+file or symbolic link, a separate repository, or a path it could not look at
 ([security.md](../architecture/security.md#what-a-removal-may-take)). A discard whose confirmation
 promised undo is refused when what undo needs cannot be kept
 ([undo.md](../architecture/undo.md#confirmations-and-promises)).
@@ -218,15 +241,17 @@ Refusals: `commit` refuses an empty or whitespace-only message with `The commit 
 write a message first.`, and says `Nothing is staged to commit; stage changes first.` when Git
 committed nothing ([writes.md](../architecture/writes.md#commit_ops)). `oid` must be a full commit
 id (`"OID" is not a full commit id.`) of a commit in the repository (`There is no commit ID in this
-repository.`). A cherry-pick or revert of a merge commit is refused with `Commit ID is a merge
-commit. memegit cannot ACTION a merge commit, because that needs a choice of which parent to compare
-it with.` Cherry-pick, revert, merge and rebase are refused while an operation is stopped: `A
-OPERATION is in progress. Continue or abort it first.` or `Some files have unresolved conflicts.
-Resolve them first.` `cherryPickRun` needs at least two commits (`A cherry-pick of a run needs at
-least two commits.`), holds at most 200 (`A selection holds at most 200 commits.`) and refuses an
-id given twice (`Commit ID is given twice.`). A hard reset is refused when a tracked file was
-replaced on disk by a folder: `"PATH" is tracked as a file but is now a folder; a hard reset would
-delete the files inside it. Move them away first. Nothing was changed.`
+repository.`). A cherry-pick or revert of a merge commit is refused, ID being its first 10 digits:
+`Commit ID is a merge commit. memegit cannot ACTION a merge commit, because that needs a choice of
+which parent to compare it with.` These are refused while an operation is stopped: `cherryPick`,
+`cherryPickRun`, `revert`, `merge`, `flowMerge`, `rebase`, `rebaseInteractive`, `stashApply`,
+`stashPop`, and `pull` (with `pullBranch` of the current branch). The refusal is `A OPERATION is in
+progress. Continue or abort it first.` or `Some files have unresolved conflicts. Resolve them
+first.` `cherryPickRun` needs at least two commits (`A cherry-pick of a run needs at least two
+commits.`), holds at most 200 (`A selection holds at most 200 commits.`) and refuses an id given
+twice (`Commit ID is given twice.`). A hard reset is refused when a tracked file was replaced on
+disk by a folder: `"PATH" is tracked as a file but is now a folder; a hard reset would delete the
+files inside it. Move them away first. Nothing was changed.`
 
 ## Branches and tags
 
@@ -256,17 +281,19 @@ list changed, so each graph is rebuilt with the list.
 Checks: a branch name is refused unless `git check-ref-format --branch` accepts it unchanged and it
 does not start with `-`: `"NAME" is not a valid branch name.` A new branch may not be `HEAD` or
 start with `refs/`. Missing branches are refused with `There is no branch named "NAME".` or `There
-is no remote branch named "NAME".` A switch to a branch checked out in another worktree is refused
-with `NAME is checked out in the worktree at PATH.` `branchDelete` refuses the branch checked out
-(`"NAME" is the branch checked out. Switch to another branch before deleting it.`) and a branch
-checked out in another worktree; without `force`, Git's refusal of an unmerged branch becomes
-`NotMerged`: `The branch "NAME" is not fully merged. Deleting it may lose commits.`
+is no remote branch named "NAME".` A switch to a remote branch whose local name would be `HEAD`
+(`remoteBranchSwitch`, or `branchSwitch` given a remote name) is refused with `"NAME" only names the
+remote's default branch. Switch to that branch instead.` A switch to a branch checked out in another
+worktree is refused with `NAME is checked out in the worktree at PATH.` `branchDelete` refuses the
+branch checked out (`"NAME" is the branch checked out. Switch to another branch before deleting
+it.`) and a branch checked out in another worktree; without `force`, Git's refusal of an unmerged
+branch becomes `NotMerged`: `The branch "NAME" is not fully merged. Deleting it may lose commits.`
 `setUpstream` refuses before anything is written unless `branch` is a local branch, `remote` is,
-byte for byte, one of the names `git remote` lists in the same turn (`listed_remote`), and `name`
-is a branch name. `unsetUpstream` refuses a branch with none: `NAME has no upstream to remove.`
-`tagCreate` checks the name with `is_tag_name` before any Git command sees it, and refuses `Tag
-NAME exists already.` and `A tag needs a message.` `priorityBranchesSet` refuses a name that is not
-a branch name (`“NAME” is not a branch name.`) and more than 16 names (`The priority list holds at
+byte for byte, one of the names `git remote` lists in the same turn (`listed_remote`), and `name` is
+a branch name. `unsetUpstream` refuses a branch with none: `NAME has no upstream to remove.`
+`tagCreate` checks the name with `is_tag_name` before any Git command sees it, and refuses `Tag NAME
+exists already.` and `A tag needs a message.` `priorityBranchesSet` refuses a name that is not a
+branch name (`“NAME” is not a branch name.`) and more than 16 names (`The priority list holds at
 most 16 branches.`), and then changes nothing.
 
 ## Stashes
@@ -285,7 +312,9 @@ Reported scopes: `Refs` for `stashDrop`; `Worktree`, `Index` and `Refs` for the 
 Checks: an entry is named by its index and its commit id as last listed. Inside the turn
 `stash@{index}` must still be that commit, else `There is no stash entry N.` or `The stash list
 changed. Refresh and try again.` `stashSave` says `There are no local changes to stash.` when Git
-saved nothing ([writes.md](../architecture/writes.md#stash_ops)).
+saved nothing ([writes.md](../architecture/writes.md#stash_ops)). `stashApply` and `stashPop` are
+refused while an operation is stopped, as the history commands are (see
+[Commits and history](#commits-and-history)).
 
 ## Merging, rebase and conflicts
 
@@ -321,15 +350,25 @@ for `conflictMarkResolved`; `Worktree` for `fileWrite`. The three reads report n
 Refusals and checks:
 
 - `merge` and `rebase` resolve `rev` and `onto` with `gix` and pass a reference name or commit id
-  after `--end-of-options`; an unknown one is `There is no branch, tag or commit named "REV".`
-  Both refuse while an operation is stopped, as the history commands do.
+  after `--end-of-options`. An unknown name is `There is no branch, tag or commit named "REV".`, a
+  full commit id not in the repository `There is no commit ID in this repository.`, and a name
+  that leads to no commit `"REV" does not point at a commit.` The same applies to `branchCreate`'s
+  `start`, `tagCreate`'s `target` and `worktreeAdd`'s `start`. Both refuse while an operation is
+  stopped, as the history commands do.
 - `rebaseInteractive` refuses `The branch changed since you opened this. Open it again.`, `Commit or
   stash your changes first.`, `Nothing would be left.` and `A reworded or squashed commit needs a
-  message.` ([writes.md](../architecture/writes.md#rebase_interactive)).
+  message.`, among them; it also refuses what `rebaseList` refuses, a message that is not stored
+  as UTF-8 for a reworded or joined commit, and a plan that does not fit its rules
+  ([writes.md](../architecture/writes.md#rebase_interactive)).
 - `opContinue`, `opSkip` and `opAbort` refuse when nothing is in progress: `No merge, rebase,
   cherry-pick or revert is in progress, so there is nothing to ACTION.` `opContinue` refuses while
   files are conflicted (`N file still has conflicts. Resolve each one before continuing the
-  OPERATION.`, plural `files still have`). `opSkip` refuses a merge: `A merge has no commit to
+  OPERATION.`, plural `files still have`), changes Git was not given (`Stage your changes or
+  discard them, then continue.`) and, after a refused message, staged changes (`Continue tries
+  again only the message you typed, not the changes you staged. Stash them first, then
+  continue.`). With nothing in progress but conflicted files left, the "nothing to ACTION"
+  sentence adds `The conflicted files (from applying a stash, say) are finished by resolving each
+  one.` `opSkip` refuses a merge: `A merge has no commit to
   skip. Continue it or abort it.` At a stop of a rebase the app started where squashed commits
   would be dropped, both answer with the error kind `ConfirmDrop` until called with
   `dropSquashed: true`.
@@ -342,14 +381,16 @@ Refusals and checks:
   ([reads.md](../architecture/reads.md#files)).
 - `fileWrite` refuses a path outside the working tree or inside a git directory, a path through a
   symbolic link, anything not an existing regular file, and text over 8 MiB (`"PATH" was not saved:
-  the text is larger than the 8 MiB limit.`). With `expected`, it writes nothing and fails as
+  the text is larger than the 8 MiB limit.`), and a read-only file (`"PATH" was not saved: it is
+  read-only. Make it writable, then save again.`). With `expected`, it writes nothing and fails as
   `FileChanged` when the file on disk is no longer exactly that text.
 - `conflictSides` acts on `path` only when it is, byte for byte, a path the index lists as
   conflicted when read now.
 - `conflictMergeTool` acts on `path` only when it is, byte for byte, a path the index lists as
   conflicted now. It refuses a path that starts with `-`, holds a line break, a double quote, a
   backslash or a control character, a side that deleted the file, a symbolic link or submodule on
-  a side, a tool that runs in a terminal, and no tool set: `No merge tool is set in your Git
+  a side, a tool that runs in a terminal, a tool whose program is certainly not there, and no tool
+  set: `No merge tool is set in your Git
   settings (merge.tool), or its name is not one memegit accepts.` The tool's name comes from the
   settings, read by the core; `tool` is only compared with it: `Your Git settings now name TOOL as
   the merge tool. Open the file in TOOL to use it.`
@@ -366,10 +407,10 @@ Refusals and checks:
 | `pickDirectory` | | `string` or `null` | app | Shows the picker titled `Choose Where to Clone`. The folder returned is the one `clone` accepts until the next pick. |
 | `fetchAll` | `id`, `opId` | `null` | step, no undo | Fetches every remote: one `git fetch --prune -- NAME` each, in the order `git remote` lists them. One failing does not stop the others; the error names those that failed. |
 | `fetchRemote` | `id`, `remote`, `opId` | `null` | step, no undo | `git fetch --prune -- REMOTE` for one remote. |
-| `fetchAddedRemote` | `id`, `remote`, `opId` | `AddedFetch` | step, no undo; step | Fetches a remote just added; when the fetch ended well and it is still the only remote, its branches are matched by name (`matchUpstreams`, an undoable step). Returns the number matched. |
+| `fetchAddedRemote` | `id`, `remote`, `opId` | `AddedFetch` | step, no undo; step | Fetches a remote just added; when the fetch ended well and it is still the only remote, its branches are matched by name (`matchUpstreams`, an undoable step). Returns the number matched and, when the match failed after a fetch that ended well, its error (`Fetched NAME, but could not match its branches by name.`). |
 | `pull` | `id`, `mode: PullMode?`, `opId` | `OpOutcome` | step | Pulls the current branch from its upstream: a fetch, then a merge or rebase as `mode` says (`null`: the saved `pull_mode` setting). |
 | `pullBranch` | `id`, `branch`, `mode: PullMode?`, `opId` | `OpOutcome` | step | Pulls local branch `branch`: the current branch as `pull` does; any other by a fast-forward only, with no checkout. |
-| `pushBranch` | `id`, `branch?`, `to: PushTo?`, `forced: ForcedPush?`, `opId` | `CoreError` or `null` | step, no undo | Pushes `branch` (`null`: the current branch) to its upstream, or to `to`. `forced` pushes with `--force-with-lease`. Returns a notice when the push went through but setting the upstream did not. |
+| `pushBranch` | `id`, `branch?`, `to: PushTo?`, `forced: ForcedPush?`, `opId` | `CoreError` or `null` | step, no undo | Pushes `branch` (`null`: the current branch) to its upstream, or to `to`. `forced` pushes with `--force-with-lease`. Returns a notice when a forced push went through but writing the upstream after it did not (a push that is not forced sets the upstream through Git's `--set-upstream`). |
 | `pushTarget` | `id`, `branch?`, `to: PushTo?` | `PushTarget` | read | Where a push would go and where its remote branch was at the last fetch: what a force push confirmation shows and leases on. |
 | `pushTag` | `id`, `name`, `opId` | `null` | step, no undo | Pushes tag `name` to the active remote, not forced. |
 | `deleteRemoteBranch` | `id`, `remote`, `name`, `seenOid`, `opId` | `null` | step, no undo | Deletes branch `name` on `remote` with a lease on `seenOid`, the commit the interface showed for `REMOTE/NAME`. |
@@ -395,8 +436,9 @@ How these run ([writes.md](../architecture/writes.md#remote_ops)):
   `steps/spec.rs`). It sends `OpProgress`, and `ClonePasswordIgnored` before Git runs when the
   address held a password.
 - `pushTarget` reads in-process and takes no write turn (`RepoWriter::push_target`).
-- A push, a deleted remote branch and a pushed tag cannot be undone, and a push ends undo for the
-  steps before it. A fetch is filed as a step with nothing to undo.
+- A push, a deleted remote branch and a pushed tag cannot be undone. A push that went through (a
+  branch or a tag) ends undo for the steps before it. A fetch is filed as a step with nothing to
+  undo.
 - A pull is undone by taking the branch back; what was fetched stays.
 
 Reported scopes: `Refs` for the fetches, the pushes, `deleteRemoteBranch`, the upstream and remote
@@ -415,9 +457,18 @@ Refusals and checks:
 - A remote name from the interface must be, byte for byte, one `git remote` lists, or it is refused
   before Git runs: `There is no remote named "NAME".` (`There is no remote with that name.` for a
   name that may hold a secret). This holds for `fetchRemote`, `fetchAddedRemote`, `setUpstream`,
-  `deleteRemoteBranch`, `remoteSetActive` and a push's `to.remote`. `remoteRename`,
-  `remoteSetAddress`, `remoteRemove` and `remoteLook` take a remote set up in the repository's own
-  configuration ([writes.md](../architecture/writes.md#remote_manage)).
+  `deleteRemoteBranch`, `remoteSetActive` and a push's `to.remote` (`pushTarget` compares
+  `to.remote` with the configuration's list, read in-process). A listed name is also refused when it
+  starts with `-` (`The remote "NAME" cannot be used: its name starts with "-".`) or is `.` (`The
+  remote "." cannot be used: Git reads "." as this repository.`).
+- `remoteRename`, `remoteSetAddress` and `remoteRemove` refuse, inside their turn, a name that is
+  not one `git remote` lists, a name that starts with `-`, and a remote set up outside the
+  repository's own configuration file (`The remote "NAME" is set up outside this repository's own
+  settings; memegit changes only this repository's.`)
+  ([writes.md](../architecture/writes.md#remote_manage)). `remoteLook` checks nothing and runs no
+  Git: it reads in-process, and a name that is not a remote gets an empty look.
+- Several remote-name refusals have a second form without the name, used for a name that may hold
+  a secret (`There is no remote with that name.`, `That remote cannot be used: …`).
 - `pull` refuses a detached HEAD, a branch with no valid upstream (`NAME has no upstream. Set one
   from its menu.`) and an operation in progress. `pullBranch` finds `refs/heads/BRANCH` before any
   Git command sees the name and refuses a branch checked out in another worktree, and a branch that
@@ -429,20 +480,27 @@ Refusals and checks:
   send another commit: `The push changed since you confirmed it. Push again to see what it does
   now.` A push that is not forced and that the remote refuses because its branch has commits this
   one lacks fails as `PushRejected`, read from Git's `--porcelain` status line.
-- `deleteRemoteBranch` refuses `HEAD` (`HEAD only points at the remote's default branch, so it is
-  not deleted.`), a name that is not a branch name or not present here, and a `seenOid` that is not
-  where this repository's copy is now (`REMOTE/NAME has moved since you looked at it …`).
+- `deleteRemoteBranch` refuses `HEAD` (`REMOTE/HEAD only points at the remote's default branch, so
+  it is not deleted.`, without `REMOTE/` for a remote name that may hold a secret), a name that is
+  not a branch name or not present here, and a `seenOid` that is not where this repository's copy is
+  now (`REMOTE/NAME has moved since you looked at it …`).
 - `remoteAdd` and `remoteSetAddress` accept an address only when `GithubRemote::parse` accepts it:
   `https://github.com/OWNER/REPO`, `git@github.com:OWNER/REPO` or `ssh://git@github.com/OWNER/REPO`,
   with an optional `.git` and trailing `/`. Each refusal begins `This address cannot be added: ` and
   does not repeat the address
   ([security.md](../architecture/security.md#which-addresses-are-accepted)). `remoteAdd` refuses a
-  name outside the rule (`That is not a valid remote name: use letters, digits, ".", "_" and "-".`)
-  and a name in use (`A remote named "NAME" already exists.`). `remoteRename` refuses `The name is
-  unchanged.` and `remoteSetAddress` `The address is unchanged.`
+  name outside the rule (`"NAME" is not a valid remote name: use letters, digits, ".", "_" and
+  "-".`, or `That is not a valid remote name: …` for a name that may hold a secret) and a name in
+  use, in any letter case (`A remote named "NAME" already exists.`). `remoteRename` refuses `The
+  name is unchanged.`, a new name that differs only in letter case, a fetch setting written by hand,
+  and branches already under `refs/remotes/NEW/`. `remoteSetAddress` refuses `The address is
+  unchanged.` and a remote with more than one address.
 - `remoteRemove` takes the look again in the turn and refuses when it differs: `The remote changed
-  since you confirmed. Open the dialog again.`
-- `pushTag` refuses a tag that does not exist (`There is no tag named “NAME”.`); a tag the remote
+  since you confirmed. Open the dialog again.` It also refuses when a branch tracking the remote has
+  more than one upstream setting.
+- `clone` also refuses a `dest` that does not exist (`The folder PATH does not exist.`).
+- `pushTag` refuses a tag that does not exist (`There is no tag named “NAME”.`) and a repository
+  with no remote to push to (`There is no remote to push to. Add a remote first.`); a tag the remote
   refuses fails as `The remote refused tag NAME: ` followed by Git's words from its status line.
 
 ## GitHub
@@ -466,7 +524,7 @@ fingerprint.
 | `githubReposStart` | `refresh: boolean` | `number` | app; GitHub | Starts listing the person's repositories for the picker in a thread of its own and returns the listing's id. Unless `refresh`, the list loading or loaded this session is the answer, with no request. |
 | `githubReposRead` | `from: number` | `RepoPage` | read | The session's list from position `from` on, and how the listing stands. Reads memory only. |
 | `githubReposCancel` | `listing: number` | `void` | app | The picker closed: the listing stops if still loading and its part-list is dropped. |
-| `githubOwners` | `id: number?` | `string[]` | read | The owners a repository can be created for: the account's login, then the organisations seen in the listing. Empty when no account is signed in. No request. |
+| `githubOwners` | `id: number?` | `string[]` | read | The owners a repository can be created for: the account's login, then the organisations seen in repository listing `id`, a listing id from `githubReposStart` (`null`: the current listing). Empty when no account is signed in. No request. |
 | `githubPickFolder` | | `string` or `null` | app | Shows the picker titled `Create Repository on GitHub in Folder`. The folder returned is the one `githubCreate` accepts until the next pick. |
 | `githubCreate` | `input: NewRepo`, `opId` | `GithubCreated` | GitHub; step | Creates a repository on GitHub, either from a new folder (`git init` there first, then `origin` added) or by publishing the open repository (a remote added, the current branch's upstream set, then pushed). |
 | `githubFork` | `id`, `remote`, `name`, `opId` | `GithubForked` | GitHub; step | Forks the remote's GitHub repository into the account, waits for it (up to 30 s) and adds it as remote `name`. The active remote does not change. |
@@ -484,20 +542,23 @@ OWNER/NAME on GitHub`). Once something was made, a failure of `githubCreate` com
 `notice`, the sentence saying what exists. The one exception is a publish's push the sign-in could
 not answer, returned as an error of kind `SignInFailed` whose message says what exists.
 
-Cancelling: `githubCreate` stops before the request or during the push; a request already sent is
+Cancelling: `githubCreate` stops before or during `git init`, before the request, or during the
+push; a request already sent is
 not taken back. `githubFork` stops before the request or while it waits for the fork (`Stopped
 waiting. The fork is still being made on GitHub: add it from "Add a remote" in a minute.`).
 
 Reported changes: `githubCreate` sends `RepoChanged` with `Refs` for the new tab when a folder was
-given, and a publish's push reports as a push does. `githubFork` sends `RepoChanged` with `Refs`
-only when it ended well, since a failure or a cancel adds no remote.
+given, and a publish's push reports as a push does. A publish that stops before its push sends no
+`RepoChanged` itself (see [Shared rules](#shared-rules)). `githubFork` sends `RepoChanged` with
+`Refs` only when it ended well, since a failure or a cancel adds no remote.
 
 Refusals and checks:
 
 - `githubCreate` and `githubFork` refuse, before anything is made, no sign-in (`Sign in to GitHub
   again.`) and a sign-in without the `repo` permission.
 - `githubCreate` checks the name (1 to 100 letters, digits, `.`, `-` and `_`; not `.`, `..`,
-  `.git`, or starting with `-`) and the description (no control or format character), and refuses
+  `.git`, or starting with `-`) and the description (`A description is at most 350 characters, on
+  one line.`; no control or format character), and refuses
   an owner `githubOwners` did not give: `Choose an owner from the list.` A folder must be the one
   `githubPickFolder` returned last, else `PathOutsideRepo` with `Choose the folder with the folder
   picker, then create the repository again.`; it must exist and must not be a Git repository
@@ -506,9 +567,13 @@ Refusals and checks:
   repository from.`
 - `githubFork` takes the source only from remote `remote`'s address, when `remote` is, byte for
   byte, a configured remote and its address passes the address check: else `That remote is not a
-  GitHub repository.` The new remote's name must pass the remote-name rule and not be taken.
-- `githubOpen` builds the page address in the core: a remote must be a GitHub repository by the
-  same check, a branch must be a valid branch name, a commit 40 or 64 hexadecimal digits; else
+  GitHub repository.` The new remote's name must pass the remote-name rule and not be taken. A
+  fork GitHub has not finished within 30 s fails with `The fork is still being made. Add it from
+  "Add a remote" in a minute.`
+- `githubOpen` builds the page address in the core. A repository or branch page needs a remote that
+  is a configured GitHub remote, else `That remote is not a GitHub repository.` A commit opens in
+  the active remote's repository, else `The active remote is not a GitHub repository.` A branch
+  name that is not valid, or a commit id that is not 40 or 64 hexadecimal digits, is refused with
   `This cannot be opened on GitHub.`
 - `githubGenerateKey` refuses with no sign-in (`Connect to GitHub first.`), while a key is being
   made (`An SSH key is already being made.`), and in measurement mode (`This run of memegit keeps no
@@ -525,7 +590,7 @@ compared with what the core has just read or holds, or checked by shape, and is 
 | `prEntry` | `id` | `PrEntry` | read | What the entry to create a pull request offers now: the dialog with its preset, disabled with a reason, sign in, or connect again. No request. |
 | `prPeople` | `id` | `PickList<string>` | GitHub | The people who can be assigned in the repository's GitHub repository, for Reviewers and Assignees. At most 1,000; `capped` when there were more. |
 | `prLabels` | `id` | `PickList<Label>` | GitHub | The labels of the repository's GitHub repository. At most 1,000. |
-| `prCreate` | `id`, `input: PrInput`, `opId` | `PrOutcome` | GitHub | Creates the pull request from the current branch, pushing it first when `input.push`. |
+| `prCreate` | `id`, `input: PrInput`, `opId` | `PrOutcome` | GitHub; step, no undo | Creates the pull request from the current branch, pushing it first when `input.push`. |
 | `prRefresh` | `id` | `PrRefresh` | GitHub | The open pull requests from the current branch, held for opening, the branch and active remote they are for, and how the account stands. |
 | `prOpen` | `id`, `number: number` | `null` | app | Opens pull request `number` in the browser: only a number the core holds for the repository as it is now. |
 | `prList` | `id`, `filter: PrFilter` | `PrList` | GitHub | The open pull requests of the repository's GitHub repository, the first 100, newest first, filtered in the core. One request. |
@@ -534,21 +599,26 @@ compared with what the core has just read or holds, or checked by shape, and is 
 | `prOpenList` | `id` | `null` | app | Opens the repository's pull request page on GitHub in the browser. |
 
 `prCreate` takes the write turn for a fresh look at the branch and the remote, then pushes through
-the ordinary push, then makes its requests outside the turn. It sends `PrCreateSending` once the
-push has ended (or there is none) and the first request is about to be made. It is logged as one
-action, `Create pull request BRANCH into TARGET`; the title, description, labels and logins reach no
-log entry. `opCancel` stops it while it pushes, and before the first request.
+the ordinary push (a push step that cannot be undone), then makes its requests outside the turn. It
+sends `PrCreateSending` once the push has ended (or there is none) and the first request is about to
+be made. It is logged as one action, `Create pull request BRANCH into TARGET`; the title,
+description, labels and logins reach no log entry. `opCancel` stops it while it pushes, and before
+the first request.
 
 `prCheckout` files a fetch step when it fetches: a fork's head fetched into `pr/N` cannot be undone
 (`delete that branch if you no longer want it`), the remote's fetch has nothing to undo. The switch
-that follows is an undoable step. `opCancel` stops the fetch.
+that follows is an undoable step. `opCancel` stops the fetch. Its fetch does not update the fetch
+status or restart the auto fetch interval.
 
 `prMerge` sends its request outside the turn. Its step, `PullRequestMerge`, is recorded afterwards
-through a queue per repository and cannot be undone (`Cannot be undone: it was done on GitHub.`).
+through a queue per repository. A merge GitHub made cannot be undone (`Cannot be undone: it was
+done on GitHub.`); a request GitHub refused is filed as a step with nothing to undo; a refusal
+before the request files no step.
 When a merge GitHub made could not be recorded, `MergeNotRecorded` is sent. `opCancel` stops it only
 before the request (`Cancelled. Nothing was merged.`).
 
-Neither `prCheckout` nor `prMerge` calls `events::repo_changed` itself.
+Neither `prCheckout` nor `prMerge` calls `events::repo_changed` itself (see
+[Shared rules](#shared-rules)).
 
 Refusals and checks:
 
@@ -558,7 +628,10 @@ Refusals and checks:
   description over 65,536 characters, more than 15 reviewers, 10 assignees or 20 labels, and a login
   or label that cannot be sent to GitHub. Its fresh look must find the same branch, remote, remote
   branch and owner and repository the dialog opened with, and a listed target; else `The branch or
-  the remote changed. Open the dialog again.` The look is taken again after the push.
+  the remote changed. Open the dialog again.` The look is taken again after the push. With
+  `input.intoParent`, the target must be the parent's default branch as held, else the same
+  sentence; with no parent held: `The repository this one was forked from is not known. Refresh the
+  pull requests, then try again.`
 - `prCheckout` and `prMerge` act on `number` only when the held list has it for the repository,
   remote and account as they are now: `This pull request is not in the list memegit holds. Refresh
   and look again.` The head, its commit and the base used are the held ones.
@@ -587,13 +660,15 @@ of a linked worktree listed now, not the main one's: else `That worktree is no l
 `worktreeOpen` acts on a path only when the worktree list gives it, byte for byte, and refuses
 otherwise with the same sentence. A new worktree's folder must be a full path (`"FOLDER" is not a
 full path.`), outside the repository (`Choose a folder outside the repository.`), and missing or
-empty (`FOLDER exists and is not empty.`); `worktreeAdd` refuses `A branch named BRANCH exists.`
-for a new branch and `There is no branch named "BRANCH".` for an existing one. `worktreeRemove`
-refuses the worktree this tab shows (`This tab shows this worktree. Remove it from another tab.`), a
-locked one, and one that differs from `confirmed`: `The worktree changed since you confirmed. Open
-the dialog again.` It deletes only the branch `confirmed` named
-([writes.md](../architecture/writes.md#worktree_ops)). A picked folder whose path is not valid UTF-8
-is refused with `The chosen folder's path cannot be used: it is not valid UTF-8.`
+empty (`FOLDER exists and is not empty.`); `worktreeAdd` refuses `A branch named BRANCH exists.` for
+a new branch, and for an existing one `There is no branch named "BRANCH".` or `BRANCH is checked out
+in the worktree at PATH.` `worktreeRemove` refuses the worktree this tab shows (`This tab shows this
+worktree. Remove it from another tab.`), a locked one (`NAME is locked. Unlock it with git worktree
+unlock, then remove it.`), and one that differs from `confirmed`: `The worktree changed since you
+confirmed. Open the dialog again.` It deletes only the branch `confirmed` named
+([writes.md](../architecture/writes.md#worktree_ops)). `worktreePickFolder`, `pickDirectory` and
+`githubPickFolder` refuse a picked folder whose path is not valid UTF-8 with `The chosen folder's
+path cannot be used: it is not valid UTF-8.`
 
 ## Git flow
 
@@ -602,7 +677,7 @@ flow's own `gitflow.*` keys in the repository's configuration ([git-config.md](g
 
 | Command | Arguments | Returns | Kind | What it does |
 | --- | --- | --- | --- | --- |
-| `flowSetup` | `id`, `settings: FlowSettings`, `opId?` | `null` | step, no undo | Writes the git flow settings, one `git config` per key, as one step. Then adds the production and development branches at the end of the priority list, each when it is not on it and was not named by settings ready before. |
+| `flowSetup` | `id`, `settings: FlowSettings`, `opId?` | `null` | step, no undo | Writes the git flow settings, one `git config` per key, as one step. Then adds the production and development branches at the end of the priority list, each when it is not on it and was not named by settings ready before, while the list holds fewer than 16. |
 | `flowSetupCheck` | `id`, `settings: FlowSettings` | `null` | read | What `flowSetup` would refuse, except that the development branch exists yet, before the interface creates it. |
 | `flowFinishPlan` | `id`, `branch` | `FinishPlan` | read | The plan for finishing a feature, release or hotfix branch: what is left, what is done, why nothing can run now and what to say. |
 | `flowMerge` | `id`, `rev`, `into`, `opId?` | `OpOutcome` | step | Merges `rev` into `into` as a finish does: a merge commit whatever the fast-forward setting says. |
@@ -611,11 +686,13 @@ flow's own `gitflow.*` keys in the repository's configuration ([git-config.md](g
 `flowSetup` cannot be undone: once a `git config` ran, its settings are changed again in the Git
 flow settings dialog (`Cannot be undone here: change it in Git flow settings.`). Reported scopes:
 `Refs` for `flowSetup` (and each other tab of the repository when the priority list changed),
-`flowBranchDelete`; `Worktree`, `Index` and `Refs` for `flowMerge`.
+`flowBranchDelete`; `Worktree`, `Index` and `Refs` for `flowMerge`. On success `flowSetup` reports
+after it has updated the priority list.
 
 Refusals, before any Git command runs: `Make a first commit before setting up git flow.`, `The
 production and development branches must be two different branches.`, `There is no branch named
-“NAME”.`, overlapping prefixes, a branch that begins with a prefix, and a version tag prefix that
+“NAME”.`, an empty or invalid prefix (`“PREFIX” cannot be the prefix of KIND branches.`),
+overlapping prefixes, a branch that begins with a prefix, and a version tag prefix that
 cannot begin a tag name. `flowMerge` refuses, inside its turn, unless HEAD is the local branch
 `into`: `INTO is not the current branch any more. Finish again: it carries on from where things
 are.` `flowBranchDelete` refuses, inside its turn, a branch that is no flow branch and one a target
@@ -640,6 +717,7 @@ An undo is itself a step, of kind `Undo`, which cannot be undone (`An undo canno
 the branch its place on the priority list back under its old name. `undoDrop` takes no `opId` and
 reports no `RepoChanged`; the timeline change arrives as `StepsChanged`. `stepsList` and `undoPlan`
 may first close the steps of an operation that ended outside the app, which sends `StepsChanged`.
+`undoPlan` also sends it when it finds that Git removed a step's saved data.
 
 Refusals: `undoRun` refuses a target that changed: `The newest step changed. Press ⌘Z again.`
 `undoDrop` refuses a step whose undo is not stuck (`Nothing was dropped: this step's undo is not
@@ -701,5 +779,5 @@ or a `cfg` attribute.
 
 | Command | Arguments | Returns | Kind | What it does |
 | --- | --- | --- | --- | --- |
-| `measureMark` | `name: MeasureMark`, `extra: ScrollStats?`, `durationMs: number?` | `void` | app | Records a measurement mark (`FirstFrame`, `FirstGraphRows`, `ScrollDone`, `DiffShown`, `StageShown`). Outside measurement mode it does nothing. In measurement mode the mark that completes the run writes the results file and ends the app, unless `--stay-open` was given. |
+| `measureMark` | `name: MeasureMark`, `extra: ScrollStats?`, `durationMs: number?` | `void` | app | Records a measurement mark (`FirstFrame`, `FirstGraphRows`, `ScrollDone`, `DiffShown`, `StageShown`). Outside measurement mode it does nothing. In measurement mode each mark rewrites the results file; the mark that completes the run, or one that arrives without its data (an error), ends the app with code 0 or 1, unless `--stay-open` was given. |
 | `measureConfig` | | `MeasureConfig` | read | What measurement mode asks of the interface: `active`, `scroll` and `stage`, each false outside measurement mode. |
