@@ -1119,6 +1119,21 @@ impl Drop for MessageFile {
 mod tests {
     use super::*;
 
+    /// Pin for B173: the interface (`src/features/actions/pairActions.ts`) knows that an
+    /// operation is still in progress by the END of the core's sentence. Every sentence
+    /// that can reach that notice must end exactly so; reword the start only.
+    #[test]
+    fn every_still_in_progress_sentence_ends_as_the_interface_reads_it() {
+        const ENDING: &str = "still in progress: continue or abort it.";
+        let wrapped = crate::write::history_ops::still_in_progress(
+            crate::CoreError::new(crate::ErrorKind::GitFailed, "Git could not apply it."),
+            OpKind::Rebase,
+        );
+        for sentence in [wrapped.message.as_str(), STOPPED, NOT_APPLIED] {
+            assert!(sentence.ends_with(ENDING), "{sentence}");
+        }
+    }
+
     #[test]
     fn the_editor_commands_hold_no_path_but_the_programs_quoted() {
         assert_eq!(sequence_editor(), "'/bin/cp' -- \"$MEMEGIT_REBASE_TODO\"");
