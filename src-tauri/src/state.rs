@@ -695,6 +695,12 @@ impl AppState {
         self.sync_watchers();
     }
 
+    /// Whether tab `id` has a file watcher running: a change on disk there is reported
+    /// by it. Takes only `watchers`.
+    pub fn is_watched(&self, id: RepoId) -> bool {
+        lock(&self.watchers).contains_key(&id)
+    }
+
     /// Records that tab `id`'s folder disappeared: its commands fail from now on, and
     /// its terminal is ended. The mark is ignored for an id that is not an open tab (a
     /// late report from a closed or replaced tab's watcher). Takes `session`, then
@@ -2439,8 +2445,10 @@ pub(crate) mod tests {
         assert_eq!(watched(&state), [a], "tabs already open are watched");
         let b = state.open(&f.repo("b")).unwrap().id;
         assert_eq!(watched(&state), [a, b]);
+        assert!(state.is_watched(a) && state.is_watched(b));
         state.close(a).unwrap();
         assert_eq!(watched(&state), [b]);
+        assert!(!state.is_watched(a));
     }
 
     #[test]

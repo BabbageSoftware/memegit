@@ -310,12 +310,13 @@ impl AutoFetch {
                     }
                 }
                 BackgroundFetch::Failed(error) => {
-                    let first = !streak.status.failing;
+                    let (first, before) = (!streak.status.failing, streak.status);
                     streak.status.failing = true;
                     streak.status.log_entry = error.log_entry;
                     Report::Failure {
                         first: first.then_some(error),
-                        status: streak.status,
+                        // Told only when it changed (a failure's new log line changes it).
+                        status: (streak.status != before).then_some(streak.status),
                     }
                 }
                 // No remote left: nothing can be failing any more.
@@ -340,7 +341,9 @@ impl AutoFetch {
                 if let Some(error) = first {
                     host.failed(id, error);
                 }
-                host.status(id, status);
+                if let Some(status) = status {
+                    host.status(id, status);
+                }
             }
             Report::Status(status) => host.status(id, status),
             Report::Nothing => {}
@@ -376,10 +379,11 @@ enum Report {
         changed: bool,
         status: FetchStatus,
     },
-    /// A failure: `first` holds the error of a streak's first one, which is notified.
+    /// A failure: `first` holds the error of a streak's first one, which is notified;
+    /// `status`, the status when it changed.
     Failure {
         first: Option<CoreError>,
-        status: FetchStatus,
+        status: Option<FetchStatus>,
     },
 }
 
@@ -407,10 +411,33 @@ fn epoch_ms() -> i64 {
 
 /// Repository `id`'s fetch status changed: re-show the Fetch button's tip and the status
 /// bar's words.
-#[derive(Serialize, specta::Type, tauri_specta::Event, Clone, Debug)]
+#[derive(Serialize, specta::Type, tauri_specta::Event, Clone, Debug, PartialEq)]
 pub struct FetchStatusChanged {
     pub id: RepoId,
     pub status: FetchStatus,
+    /// The change comes from a fetch or push the person started (true), or from the
+    /// automatic fetch (false).
+    pub by_hand: bool,
+}
+
+impl FetchStatusChanged {
+    /// The status after a fetch or push the person started.
+    pub fn after_hand(id: RepoId, status: FetchStatus) -> Self {
+        FetchStatusChanged {
+            id,
+            status,
+            by_hand: true,
+        }
+    }
+
+    /// The status after the automatic fetch.
+    pub fn after_auto(id: RepoId, status: FetchStatus) -> Self {
+        FetchStatusChanged {
+            id,
+            status,
+            by_hand: false,
+        }
+    }
 }
 
 /// A background fetch of repository `id` failed after one that succeeded (or after none):
@@ -429,7 +456,7 @@ pub fn by_hand(app: &AppHandle, id: RepoId, by_hand: ByHand) {
         return;
     };
     if let Some(status) = timer.by_hand(id, by_hand)
-        && let Err(e) = (FetchStatusChanged { id, status }).emit(app)
+        && let Err(e) = FetchStatusChanged::after_hand(id, status).emit(app)
     {
         eprintln!("memegit: could not send FetchStatusChanged: {e}");
     }
@@ -449,6 +476,14 @@ fn fetch_with(
             None => BackgroundFetch::NoRemote,
         }
     })
+}
+
+/// Whether a background fetch that changed tab `id`'s references sends the change
+/// itself: only when no file watcher runs for the tab. Otherwise the watcher reports the
+/// same change (the fetch writes `refs/` and `packed-refs`), and a second report would
+/// read the references and replace the graph twice.
+fn refresh_after_fetch(state: &AppState, id: RepoId) -> bool {
+    !state.is_watched(id)
 }
 
 /// The app as the timer's [`Host`].
@@ -481,11 +516,15 @@ impl Host for AppHost {
     }
 
     fn changed(&self, id: RepoId) {
-        crate::events::repo_changed(&self.0, id, vec![memegit_core::watch::ChangeScope::Refs]);
+        if let Some(state) = self.0.try_state::<AppState>()
+            && refresh_after_fetch(&state, id)
+        {
+            crate::events::repo_changed(&self.0, id, vec![memegit_core::watch::ChangeScope::Refs]);
+        }
     }
 
     fn status(&self, id: RepoId, status: FetchStatus) {
-        if let Err(e) = (FetchStatusChanged { id, status }).emit(&self.0) {
+        if let Err(e) = FetchStatusChanged::after_auto(id, status).emit(&self.0) {
             eprintln!("memegit: could not send FetchStatusChanged: {e}");
         }
     }
@@ -1033,5 +1072,79 @@ mod tests {
         pass(61).await;
         assert_eq!(host.seen(), [Seen::Fetch(RepoId(1), None, 60)]);
         assert_eq!(timer.status(RepoId(1)), FetchStatus::default());
+    }
+
+    /// A failure whose log line does not change the status (none was logged) tells no
+    /// status again: the status bar is not redrawn for nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_failure_that_changes_nothing_sends_no_status() {
+        let host = Fake::new(&[1]);
+        let unlogged = || {
+            Script::Ends(BackgroundFetch::Failed(CoreError::new(
+                ErrorKind::GitFailed,
+                "git fetch failed",
+            )))
+        };
+        host.then(unlogged());
+        host.then(unlogged());
+        host.then(unlogged());
+        let _timer = start(60, &host);
+        let id = RepoId(1);
+        pass(181).await;
+        assert_eq!(
+            host.seen(),
+            [
+                Seen::Fetch(id, None, 60),
+                Seen::Failed(id, None),
+                Seen::Status(id, true, None),
+                Seen::Fetch(id, None, 120),
+                Seen::Fetch(id, None, 180),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_status_event_says_whether_the_person_started_it() {
+        let status = FetchStatus {
+            failing: false,
+            last_fetched_ms: Some(5),
+            log_entry: None,
+        };
+        let hand = FetchStatusChanged::after_hand(RepoId(3), status);
+        let auto = FetchStatusChanged::after_auto(RepoId(3), status);
+        assert!(hand.by_hand && !auto.by_hand);
+        assert_eq!((hand.id, hand.status), (auto.id, auto.status));
+        let sent = serde_json::to_value(&hand).unwrap();
+        assert_eq!(sent["by_hand"], serde_json::Value::Bool(true));
+    }
+
+    /// A background fetch that changed the references leaves the report to the tab's
+    /// watcher; without one it reports itself.
+    #[test]
+    fn a_changed_background_fetch_is_reported_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&root)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .status()
+                .unwrap()
+                .success()
+        );
+        let state = AppState::new(
+            dir.path().join("config"),
+            memegit_core::platform::locate_git(),
+        );
+        let id = state.open(&root).unwrap().id;
+        assert!(refresh_after_fetch(&state, id), "no watcher: reported here");
+        state.set_watcher(|_, repo| memegit_core::watch::watch(repo, |_| {}));
+        assert!(
+            !refresh_after_fetch(&state, id),
+            "watched: the watcher reports it"
+        );
     }
 }

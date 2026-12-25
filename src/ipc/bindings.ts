@@ -1306,6 +1306,11 @@ export type FetchStatusChanged = FetchStatusChanged_Serialize | FetchStatusChang
 export type FetchStatusChanged_Deserialize = {
 	id: RepoId,
 	status: FetchStatus_Deserialize,
+	/**
+	 *  The change comes from a fetch or push the person started (true), or from the
+	 *  automatic fetch (false).
+	 */
+	by_hand: boolean,
 };
 
 /**
@@ -1315,6 +1320,11 @@ export type FetchStatusChanged_Deserialize = {
 export type FetchStatusChanged_Serialize = {
 	id: RepoId,
 	status: FetchStatus_Serialize,
+	/**
+	 *  The change comes from a fetch or push the person started (true), or from the
+	 *  automatic fetch (false).
+	 */
+	by_hand: boolean,
 };
 
 /**  What the interface shows of a repository's fetches. */
