@@ -45,13 +45,13 @@ import { KIND_LETTER, KIND_LETTER_CLASS } from "../commit/CommitDetails";
 import { confirm } from "../confirm/confirm";
 import { askCover } from "../confirm/cover";
 import { useAutoResolved } from "../conflicts/autoState";
-import { ConflictEditor } from "../conflicts/ConflictEditor";
 import { dropDraft, getDraft, storedDraftPaths, useStopNumber } from "../conflicts/drafts";
 import { closeOnEscape, DiffBar, type CentreShown } from "../diff/DiffBar";
 import { DiffView } from "../diff/DiffView";
 import { FIRST_BAR, SECOND_BAR } from "../layout/bars";
 import { saveView, viewOf } from "../layout/viewState";
 import { gatedWrite } from "../layout/gatedWrite";
+import { lazyDialog } from "../layout/lazyDialog";
 import { useWriteInFlight, writeInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
@@ -62,6 +62,13 @@ import { CommitBox } from "./CommitBox";
 import { FileList } from "./FileList";
 import { onChangesRequest } from "./requests";
 import { refreshStatus, subscribeStatus, type FileWrite } from "./statusStore";
+
+// The conflict editor (with its view switch and merge tool button) in its own chunk, loaded in
+// the background after the first frame (`lazyDialog.tsx`); its drafts stay in the launch chunk.
+// A failed load is told in the editor's own words for its code not loading (`ConflictEditor.tsx`).
+const ConflictEditor = lazyDialog(() => import("../conflicts/ConflictEditor").then((m) => m.ConflictEditor), {
+  failed: "The editor could not be loaded.",
+});
 
 type Props = {
   repoId: RepoId;

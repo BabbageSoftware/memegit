@@ -4,7 +4,7 @@
  */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FinishPlan_Serialize, Flow, Refs_Serialize, RepoId, Status } from "../../ipc/bindings";
 
 vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
@@ -26,6 +26,7 @@ import { Toolbar } from "../remotes/Toolbar";
 import { resetStepsForTests } from "../steps/store";
 import { askFinish, finishBlocked, forgetFinish, runFinish, stepLabel } from "./finish";
 import { FlowFinishDialog } from "./FlowFinishDialog";
+import { loadDialogs } from "../layout/lazyDialog";
 
 const oid = (c: string) => c.repeat(40);
 const settle = async () => {
@@ -148,6 +149,10 @@ function calls(): unknown[][] {
 }
 
 let stopStatus = () => {};
+
+// The palette and the conflict editor are each their own chunk (`lazyDialog`), loaded in the
+// app after the first frame: in before any test, so a first open shows them at once.
+beforeAll(() => loadDialogs());
 
 beforeEach(() => {
   resetBindings();

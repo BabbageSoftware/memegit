@@ -6,7 +6,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, expect, test, vi } from "vitest";
-import { parseBlocks, splitText } from "../conflicts/blocks";
+import { parseConflicts, splitText } from "../conflicts/blocks";
 import { sideLabels } from "../conflicts/labels";
 import SidePane from "./SidePane";
 
@@ -23,7 +23,7 @@ function show(result = RESULT) {
       text={"one\nmine\nmid\nmine 2\nend\n"}
       side="ours"
       labels={sideLabels("Merge")}
-      blocks={parseBlocks(lines)}
+      blocks={parseConflicts(lines).blocks}
       lines={() => lines}
       revision={0}
       take="Take ▸"

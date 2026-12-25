@@ -10,7 +10,7 @@
 import { EditorState } from "@codemirror/state";
 import { expect, test } from "vitest";
 import { conflictsField } from "../diff/conflictBlocks";
-import { parseBlocks } from "./blocks";
+import { parseConflicts } from "./blocks";
 
 function bigFile() {
   const lines: string[] = [];
@@ -34,16 +34,16 @@ const median = (times: number[]) => [...times].sort((a, b) => a - b)[Math.floor(
 test("a file at the size limit has the blocks it was made with", () => {
   const { lines, blocks } = bigFile();
   expect(blocks).toBeGreaterThan(500);
-  expect(parseBlocks(lines)).toHaveLength(blocks);
+  expect(parseConflicts(lines).blocks).toHaveLength(blocks);
 });
 
 test.skipIf(!process.env.MEMEGIT_PERF)("measure: the parse, and one keystroke in the editor", () => {
   const { lines, blocks } = bigFile();
-  parseBlocks(lines); // warm up
+  parseConflicts(lines).blocks; // warm up
   const parse: number[] = [];
   for (let i = 0; i < 7; i++) {
     const t = performance.now();
-    parseBlocks(lines);
+    parseConflicts(lines).blocks;
     parse.push(performance.now() - t);
   }
   let state = EditorState.create({ doc: lines.join("\n"), extensions: [conflictsField] });

@@ -1,6 +1,6 @@
 import { headOidFromRefs } from "./test/headOid";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { resetViews } from "./features/layout/viewState";
 
 const commands = vi.hoisted(() => ({
@@ -85,6 +85,7 @@ import { priorityOf } from "./features/priority/priority";
 import { foldsOf, toggleFold } from "./features/refs/folds";
 import { heldPulls } from "./features/pulls/store";
 import { passArming } from "./test/clock";
+import { loadDialogs } from "./features/layout/lazyDialog";
 
 afterEach(() => {
   resetViews();
@@ -93,6 +94,10 @@ afterEach(() => {
 });
 
 commands.headOid.mockImplementation(headOidFromRefs(commands.refsList));
+
+// The palette and the conflict editor are each their own chunk (`lazyDialog`), loaded in the
+// app after the first frame: in before any test, so a first open shows them at once.
+beforeAll(() => loadDialogs());
 
 beforeEach(() => {
   vi.clearAllMocks();

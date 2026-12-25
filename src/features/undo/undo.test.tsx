@@ -4,7 +4,7 @@
  */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useEffect, useRef, type ReactNode } from "react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 
 vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
 
@@ -28,6 +28,7 @@ import { deleteBranch, reset, stashDrop, type Workbench } from "../refs/actions"
 import { resetStepsForTests, useSteps, type StepList } from "../steps/store";
 import { installUndoShortcut, isUndoShortcut } from "./shortcut";
 import { UndoDialog } from "./UndoDialog";
+import { loadDialogs } from "../layout/lazyDialog";
 
 const oid = (c: string) => c.repeat(40);
 
@@ -70,6 +71,10 @@ function Harness({ activeId, children }: { activeId: RepoId | null; children?: R
 }
 
 const cmdZ = (el: Element = document.body, extra: Record<string, unknown> = {}) => fireEvent.keyDown(el, { key: "z", metaKey: true, ...extra });
+
+// The palette and the conflict editor are each their own chunk (`lazyDialog`), loaded in the
+// app after the first frame: in before any test, so a first open shows them at once.
+beforeAll(() => loadDialogs());
 
 beforeEach(() => {
   resetBindings();

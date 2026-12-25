@@ -131,11 +131,6 @@ export function parseConflicts(lines: Iterable<string>): Conflicts {
   return { blocks: found, unread };
 }
 
-/** The blocks of `lines`, in order. */
-export function parseBlocks(lines: Iterable<string>): Block[] {
-  return parseConflicts(lines).blocks;
-}
-
 /** The blocks made of marker lines of one length (`list`, in line order). */
 function blocksOfOneLength(list: Marker[]): Block[] {
   const blocks: Block[] = [];
@@ -187,7 +182,7 @@ export type BlockEdit = { from: number; to: number; insert: string[] };
  * Replacing block `block` with a choice: the chosen sides' lines (the ancestor's part
  * never) in place of the block's lines. With nothing chosen, the block's lines go with
  * the line ending after them, or, at the end of a file without a final newline, the one
- * before them. Nothing outside the block changes. Used by the editor and by `applyToText`.
+ * before them. Nothing outside the block changes. Used by the editor (`diff/conflictBlocks.ts`).
  */
 export function blockEdit(doc: LineDoc, block: Block, action: BlockAction): BlockEdit {
   const part = (from: number, to: number) => {
@@ -202,26 +197,6 @@ export function blockEdit(doc: LineDoc, block: Block, action: BlockAction): Bloc
   if (block.end + 1 < doc.lines) return { from: doc.start(block.start), to: doc.start(block.end + 1), insert };
   if (block.start > 0) return { from: doc.end(block.start - 1), to: doc.end(block.end), insert };
   return { from: 0, to: doc.length, insert };
-}
-
-/** `text` with `block` resolved by `action`, through `blockEdit`. */
-export function applyToText(text: string, block: Block, action: BlockAction): string {
-  const { separator, lines } = splitText(text);
-  const starts: number[] = [];
-  let at = 0;
-  for (const line of lines) {
-    starts.push(at);
-    at += line.length + separator.length;
-  }
-  const doc: LineDoc = {
-    lines: lines.length,
-    line: (n) => lines[n],
-    start: (n) => starts[n],
-    end: (n) => starts[n] + lines[n].length,
-    length: text.length,
-  };
-  const edit = blockEdit(doc, block, action);
-  return text.slice(0, edit.from) + edit.insert.join(separator) + text.slice(edit.to);
 }
 
 /** One side's lines without a `\r` at their end, and where each line is (in order). */

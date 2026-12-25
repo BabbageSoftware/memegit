@@ -22,6 +22,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { commands } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
+import { commitCount } from "../graph/limitText";
 import { chooseFastForward, fastForwardChoices, readFastForward, useFastForward } from "./fastForward";
 import { choosePullMode, PULL_MODES, pullModeChoices, readPullMode, usePullMode } from "./pullMode";
 import { HELP, Row } from "./Row";
@@ -29,7 +30,8 @@ import { HELP, Row } from "./Row";
 /** The commit limits the core accepts. */
 const MIN_COMMITS = 100;
 const MAX_COMMITS = 100_000;
-const RANGE = `${MIN_COMMITS.toLocaleString()} to ${MAX_COMMITS.toLocaleString()}`;
+/** The limits as the help and the refusal say them, written as the graph writes a limit (`commitCount`). */
+const RANGE = `${commitCount(MIN_COMMITS)} to ${commitCount(MAX_COMMITS)}`;
 
 /** The longest auto fetch interval the core keeps, in seconds. */
 const MAX_AUTO_FETCH = 3600;
