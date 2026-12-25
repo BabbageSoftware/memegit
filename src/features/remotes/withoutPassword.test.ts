@@ -14,9 +14,14 @@ test.each([
   // A query or fragment ends the host too: an "@" after it is not the user part's.
   ["https://u:pw@host?q=a@b", "https://u@host?q=a@b"],
   ["https://u:pw@host#a@b", "https://u@host#a@b"],
-  // A user part read either way with a password in it: dropped whole, the password with it.
-  ["https://u:p?w@host/x", "https://host/x"],
-  ["https://u:p#w@host?q=a@b", "https://b"],
+  // An "@" in the query or fragment is never the user part's end: the host stays.
+  ["https://host?q=u:p@x", "https://host?q=u:p@x"],
+  ["https://host/x#u:p@y", "https://host/x#u:p@y"],
+  // As a URL parser reads these, there is no user part ("u" is the host, "p" its port, the
+  // rest a query or fragment): kept as typed. The core refuses both ("?" or "#" before the
+  // first "/"), so neither reaches Git.
+  ["https://u:p?w@host/x", "https://u:p?w@host/x"],
+  ["https://u:p#w@host?q=a@b", "https://u:p#w@host?q=a@b"],
   ["git@host:team/app.git", "git@host:team/app.git"],
   ["u:pw@host:team/app.git", "host:team/app.git"],
 ])("%s is retried as %s", (address, retried) => {
@@ -25,5 +30,6 @@ test.each([
 
 test("what an http(s) address carries before the host", () => {
   expect(userInfoShape("https://u:pw@host?q=a@b")).toBe("password");
+  expect(userInfoShape("https://host?q=u:p@x")).toBe("none");
   expect(userInfoShape("https://host/app.git")).toBe("none");
 });
