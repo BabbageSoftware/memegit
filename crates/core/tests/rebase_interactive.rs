@@ -1854,3 +1854,23 @@ async fn b81_a_killed_start_s_folder_is_not_taken_into_a_rebase_begun_in_a_termi
     assert!(leftovers(&repo).is_empty(), "{:?}", leftovers(&repo));
     writer.op_abort().await.unwrap();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn b86_a_typed_message_is_labelled_utf8_whatever_the_repository_says() {
+    let (repo, ids) = four();
+    repo.git(&["config", "i18n.commitEncoding", "ISO-8859-1"]);
+    let from = RebaseFrom::Commit(ids[1].clone());
+    let l = list(&repo, from.clone());
+    let mut p = plan(&l, from, &[Pick, Pick, Reword, Pick]);
+    p.lines[2].message = Some("deux \u{e9}t\u{e9}\n".into());
+    let (writer, _) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Done);
+    let raw = repo.git_bytes(&["cat-file", "commit", "HEAD~2"]);
+    let headers = &raw[..raw.windows(2).position(|w| w == b"\n\n").unwrap()];
+    assert!(
+        !String::from_utf8_lossy(headers).contains("\nencoding "),
+        "{}",
+        String::from_utf8_lossy(&raw)
+    );
+    assert_eq!(message(&repo, "HEAD~2"), "deux \u{e9}t\u{e9}\n".as_bytes());
+}

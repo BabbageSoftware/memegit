@@ -157,10 +157,12 @@ pub fn message_editor() -> String {
 }
 
 /// What every run of an interactive rebase the app started is given: Git keeps each
-/// message's bytes as they are, and moves no other branch.
+/// message's bytes as they are and labels them as the UTF-8 they are (whatever
+/// `i18n.commitEncoding` the repository sets), and moves no other branch.
 fn steering_config() -> Vec<(String, String)> {
     vec![
         ("commit.cleanup".into(), "verbatim".into()),
+        ("i18n.commitEncoding".into(), "UTF-8".into()),
         ("rebase.updateRefs".into(), "false".into()),
         ("rebase.rebaseMerges".into(), "false".into()),
     ]
