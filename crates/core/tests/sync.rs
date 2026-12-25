@@ -300,6 +300,74 @@ async fn force_with_lease_works_against_a_chosen_target() {
     assert_eq!(tip(&origin, "other"), made);
 }
 
+/// A commit made from outside after the forced push's checks and before `git push` runs
+/// is not force-pushed: the push sends the commit the person confirmed. A forced push that
+/// sets the upstream still sets it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_forced_push_sends_the_confirmed_commit_not_one_made_since() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    push_from_elsewhere(&origin, "other", "o.txt", b"o\n");
+    local.git(&["fetch", "-q", "origin"]);
+    local.git(&["switch", "-q", "-c", "mine"]);
+    local.write("m.txt", b"m\n");
+    let made = local.commit("m");
+    // Just before Git pushes: a commit on `mine` from outside.
+    let sneak = r#"case " $* " in *" push "*)
+        tree=$(/usr/bin/env -i PATH="$PATH" "$REALGIT" rev-parse 'refs/heads/mine^{tree}')
+        new=$(echo sneaked | /usr/bin/env -i PATH="$PATH" GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@x GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@x "$REALGIT" commit-tree "$tree" -p refs/heads/mine)
+        /usr/bin/env -i PATH="$PATH" "$REALGIT" update-ref refs/heads/mine "$new";;
+    esac"#;
+    let real = memegit_core::platform::locate_git().unwrap();
+    let script = format!("REALGIT='{}'\n{sneak}", real.path.display());
+    let (writer, oplog, _dir) = writer_with_git(&local, &script);
+    for set_upstream in [false, true] {
+        let target = to("origin", "other", set_upstream);
+        let planned = writer
+            .push_target(Some("mine"), Some(&target), &CancelToken::new())
+            .await
+            .unwrap();
+        let forced = ForcedPush {
+            lease: planned.tracking_oid.clone().unwrap(),
+            remote: planned.remote.clone(),
+            branch: planned.branch.clone(),
+            source: planned.source.clone(),
+            source_oid: planned.source_oid.clone(),
+        };
+        writer
+            .push(
+                None,
+                Some("mine"),
+                Some(&target),
+                Some(&forced),
+                ignore(),
+                &CancelToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tip(&origin, "other"), planned.source_oid, "{set_upstream}");
+        assert_ne!(tip(&local, "mine"), planned.source_oid, "the commit was made");
+        if !set_upstream {
+            assert_eq!(planned.source_oid, made);
+        }
+    }
+    assert_eq!(
+        config(&local, "branch.mine.remote").as_deref(),
+        Some("origin")
+    );
+    assert_eq!(
+        config(&local, "branch.mine.merge").as_deref(),
+        Some("refs/heads/other")
+    );
+    assert!(
+        commands(&oplog)
+            .iter()
+            .any(|c| c.contains(&format!(" -- origin {made}:refs/heads/other"))),
+        "{:?}",
+        commands(&oplog)
+    );
+}
+
 // ---- pull ----
 
 /// `main` is behind, ahead and behind, or in conflict with `origin/main`, for each mode.

@@ -30,7 +30,7 @@ use crate::platform::{self, DirIdentity};
 use crate::prompt::{PromptAsker, PromptContext, PromptOperation};
 use crate::read::upstream::{Upstream, validated as upstream_in};
 use crate::read::worktrees;
-use crate::write::branch_ops::check_new_branch_name;
+use crate::write::branch_ops::{check_new_branch_name, write_upstream};
 pub use crate::write::clone_url::{CloneUrl, check_clone_url, clone_folder_name};
 pub use crate::write::github_remote::GithubRemote;
 use crate::write::history_ops::{
@@ -579,9 +579,12 @@ impl RepoWriter {
     /// local branch and its commit: the push is planned afresh (with the same `to`) and
     /// refused, with nothing pushed, when the plan's remote, branch, local branch or that
     /// branch's commit is not those (`The push changed since you confirmed it. Push again to
-    /// see what it does now.`). Those four are only compared: never passed to Git, logged or
-    /// shown. The lease and the confirmed commit are refused before Git runs unless both are
-    /// object ids. A forced push the remote refuses because its branch moved fails as
+    /// see what it does now.`). The remote, the branch and the local branch are only
+    /// compared: never passed to Git, logged or shown. The confirmed commit is what Git is
+    /// told to send (`<commit>:refs/heads/<branch>`), so a commit made from outside after the
+    /// check is not forced over the remote branch; when the push sets the upstream, it is
+    /// written after the push succeeded, as [`RepoWriter::set_upstream`] writes it. The lease
+    /// and the confirmed commit are refused before Git runs unless both are object ids. A forced push the remote refuses because its branch moved fails as
     /// `GitFailed`, never `PushRejected`, so it is not offered again as is.
     ///
     /// `PushRejected` when a push that is not forced is refused because the remote
@@ -634,22 +637,34 @@ impl RepoWriter {
             if let Some(lease) = lease {
                 args.push(format!("--force-with-lease={}:{lease}", plan.target));
             }
+            // A forced push sends the commit the person confirmed (checked against the
+            // branch above), never what the branch holds when Git runs: a commit made from
+            // outside in between is not forced over the remote branch. Git sets no upstream
+            // for a commit id: the branch's upstream is written once the push succeeded.
+            let source = match forced {
+                Some(forced) => forced.source_oid.as_str(),
+                None => plan.source.as_str(),
+            };
             args.extend([
                 "--".to_string(),
                 plan.remote.clone(),
-                format!("{}:{}", plan.source, plan.target),
+                format!("{source}:{}", plan.target),
             ]);
             let Some(PushRefused { err, line }) = run_push(
                 turn,
                 args,
                 &plan.remote,
-                (&plan.source, &plan.target),
+                (source, &plan.target),
                 op_id,
                 on_progress,
                 cancel,
             )
             .await?
             else {
+                if forced.is_some() && plan.sets_upstream {
+                    write_upstream(turn, plan.source_branch(), &plan.remote, plan.branch())
+                        .await?;
+                }
                 return Ok(());
             };
             let remote_branch = format!(
@@ -1170,7 +1185,8 @@ pub struct ForcedPush {
     pub branch: String,
     /// The confirmed [`PushTarget::source`]; only compared with what the push sends now.
     pub source: String,
-    /// The confirmed [`PushTarget::source_oid`]; only compared with what the push sends now.
+    /// The confirmed [`PushTarget::source_oid`]: compared with the branch's commit now, then
+    /// the commit the push sends.
     pub source_oid: String,
 }
 

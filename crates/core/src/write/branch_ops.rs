@@ -323,7 +323,7 @@ async fn check_upstream(
 /// Makes `remote/name` the upstream of `branch`, checked by [`check_upstream`]: `git branch
 /// --set-upstream-to=REMOTE/NAME -- BRANCH` when this repository has that remote branch,
 /// else the two settings written with `git config`. See [`RepoWriter::set_upstream`].
-async fn write_upstream(
+pub(crate) async fn write_upstream(
     turn: &WriteTurn<'_>,
     branch: &str,
     remote: &str,

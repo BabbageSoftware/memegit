@@ -1748,7 +1748,8 @@ async fn the_tracking_copy_of_a_chosen_destination_follows_its_fetch_refspec() {
     assert!(
         last_command(&oplog, " push ").ends_with(&format!(
             " push --progress --porcelain --no-follow-tags \
-             --force-with-lease=refs/heads/main:{seen} -- fork refs/heads/main:refs/heads/main"
+             --force-with-lease=refs/heads/main:{seen} -- fork {}:refs/heads/main",
+            rev(&local, "HEAD")
         )),
         "{}",
         logged(&oplog)
@@ -2010,7 +2011,8 @@ async fn a_forced_push_to_a_destination_that_is_not_the_upstream() {
     assert!(
         last_command(&oplog, " push ").ends_with(&format!(
             " push --progress --porcelain --no-follow-tags \
-             --force-with-lease=refs/heads/main:{seen} -- fork refs/heads/main:refs/heads/main"
+             --force-with-lease=refs/heads/main:{seen} -- fork {}:refs/heads/main",
+            rev(&local, "HEAD")
         )),
         "{}",
         logged(&oplog)
@@ -2157,8 +2159,8 @@ async fn a_confirmed_source_commit_is_validated_then_only_compared() {
     assert_nowhere(other, &oplog, &writer, PUSH_CHANGED);
 }
 
-/// A forced push with the source confirmed still goes, from that branch, with the lease;
-/// a push without one is the same command as before.
+/// A forced push with the source confirmed still goes, the confirmed commit with the
+/// lease; a push without one is the same command as before.
 #[tokio::test(flavor = "current_thread")]
 async fn a_forced_push_with_the_source_confirmed_still_goes() {
     let (origin, _fork, local, forced) = rewritten(|_| {}).await;
@@ -2179,7 +2181,8 @@ async fn a_forced_push_with_the_source_confirmed_still_goes() {
     assert!(
         last_command(&oplog, " push ").ends_with(&format!(
             " push --progress --porcelain --no-follow-tags \
-             --force-with-lease=refs/heads/main:{seen} -- origin refs/heads/main:refs/heads/main"
+             --force-with-lease=refs/heads/main:{seen} -- origin {}:refs/heads/main",
+            forced.source_oid
         )),
         "{}",
         logged(&oplog)
