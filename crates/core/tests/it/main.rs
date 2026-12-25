@@ -17,6 +17,7 @@ mod branch_ops;
 mod branch_push_pull;
 mod conflict_ops;
 mod conflict_sides;
+mod cpu_time;
 mod diff;
 mod first_remote;
 mod flow_ops;

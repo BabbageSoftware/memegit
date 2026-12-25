@@ -745,9 +745,11 @@ fn details_bounds_the_rename_search_on_huge_files() {
     let oid = t.commit("near-copy");
     let repo = t.repo();
 
-    let started = Instant::now();
+    // Timed in the thread's CPU time: the read and its rename search run on the calling
+    // thread.
+    let started = crate::cpu_time::thread_cpu_time();
     let d = commits::details(&repo, &oid).unwrap();
-    let elapsed = started.elapsed();
+    let elapsed = crate::cpu_time::thread_cpu_time() - started;
     assert!(elapsed < Duration::from_millis(100), "took {elapsed:?}");
     // Each is larger than the diff size limit, so they are not compared.
     assert_eq!(
