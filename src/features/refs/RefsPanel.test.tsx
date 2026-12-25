@@ -566,11 +566,21 @@ describe("the Remote heading's plus and a remote with no branches", () => {
     expect(screen.queryByText("no branches yet")).toBeNull();
   });
 
+  test("a remote's line says its branch count in words to a screen reader", async () => {
+    commands.refsList.mockResolvedValue({ ...refs, remotes: [...refs.remotes, { name: "upstream/a", oid: oid("a") }, { name: "upstream/b", oid: oid("a") }], remote_names: ["origin", "upstream"], active_remote: "origin" });
+    render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);
+    const group = await screen.findByRole("group", { name: "Remote (3)" });
+    expect(within(group).getByText("origin").parentElement!.textContent).toBe("originactive1 branch");
+    expect(within(group).getByText("upstream").parentElement!.textContent).toBe("upstream2 branches");
+    // The words are for a screen reader; the line shows the number alone.
+    expect(within(group).getAllByText(/^branch(es)?$/, { selector: ".sr-only" })).toHaveLength(2);
+  });
+
   test("among two remotes, each has a line above its branches; only the one with no branch says so", async () => {
     commands.refsList.mockResolvedValue({ ...refs, remote_names: ["origin", "upstream"], active_remote: "origin" });
     render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);
     const group = await screen.findByRole("group", { name: "Remote (1)" });
-    expect(group.textContent).toBe("Remote 1originactive1trunkupstreamno branches yet");
+    expect(group.textContent).toBe("Remote 1originactive1 branchtrunkupstreamno branches yet");
   });
 
   test("the filter keeps or drops the line by the remote's name", async () => {
@@ -962,7 +972,7 @@ describe("a line per remote", () => {
     await show();
     const group = screen.getByRole("group", { name: "Remote (4)" });
     // Each remote's branches without its name; one of no remote with its full name.
-    expect(group.textContent).toBe("Remote 4emptyno branches yetupactive1mainupstream2mainup/xstale/old");
+    expect(group.textContent).toBe("Remote 4emptyno branches yetupactive1 branchmainupstream2 branchesmainup/xstale/old");
     // 0 Local, 1 feat/x, 2 main, 3 Remote, 4 empty, 5 up, 6 up/main, 7 upstream, 8 upstream/main, 9 upstream/up/x, 10 stale/old, 11 Tags.
     expect([...["empty", "up", "upstream"].map(top), ...["up/main", "upstream/main", "upstream/up/x"].map(topOf), top("stale/old"), top("v1.0")]).toEqual(
       [4, 5, 7, 6, 8, 9, 10, 12].map((i) => `${i * 26}px`),
@@ -1022,7 +1032,7 @@ describe("a line per remote", () => {
     await show();
     // `x`: feat/x, and upstream/up/x under upstream, whose name does not match.
     type("x");
-    expect(screen.getByRole("group", { name: "Remote (1)" }).textContent).toBe("Remote 1upstream1up/x");
+    expect(screen.getByRole("group", { name: "Remote (1)" }).textContent).toBe("Remote 1upstream1 branchup/x");
     // 0 Local, 1 feat/x, 2 Remote, 3 upstream, 4 upstream/up/x, 5 Tags.
     expect([top("upstream"), topOf("upstream/up/x")]).toEqual([`${3 * 26}px`, `${4 * 26}px`]);
     nav().getBoundingClientRect = () => new DOMRect(0, TOP, 200, 800);
@@ -1031,7 +1041,7 @@ describe("a line per remote", () => {
     for (const i of [2, 3, 5]) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toBeNull();
     // `main`: up/main under up, upstream/main under upstream, and the local main.
     type("main");
-    expect(screen.getByRole("group", { name: "Remote (2)" }).textContent).toBe("Remote 2upactive1mainupstream1main");
+    expect(screen.getByRole("group", { name: "Remote (2)" }).textContent).toBe("Remote 2upactive1 branchmainupstream1 branchmain");
     expect(dropAt(2, 50, lineY(1))).toEqual({ kind: "Branch", name: "main", current: true });
     expect([4, 6].map((i) => dropAt(2, 50, lineY(i)))).toEqual([
       { kind: "RemoteBranch", name: "up/main" },
@@ -1084,7 +1094,7 @@ describe("a line per remote", () => {
     const r050 = await screen.findByText("r050", { exact: true });
     expect(r050.closest<HTMLElement>("div.absolute")!.style.top).toBe(`${(4 + 3 * 50) * 26}px`);
     expect(topOf("r050/a")).toBe(`${(5 + 3 * 50) * 26}px`);
-    expect(r050.parentElement!.textContent).toBe("r050active2");
+    expect(r050.parentElement!.textContent).toBe("r050active2 branches");
     expect(screen.getAllByText("active", { exact: true })).toHaveLength(1);
     expect(screen.queryByText("r000", { exact: true })).toBeNull();
     expect(screen.getByRole("group", { name: "Remote (200)" }).childElementCount).toBeLessThan(100);
@@ -1291,8 +1301,8 @@ describe("remote branches nest under their remote", () => {
     const line = screen.getByText("origin", { exact: true }).parentElement!;
     expect(line.firstElementChild).toBe(arrow());
     expect(arrow().getAttribute("aria-expanded")).toBe("true");
-    expect(line.textContent).toBe("originactive3");
-    expect(line.lastElementChild!.textContent).toBe("3");
+    expect(line.textContent).toBe("originactive3 branches");
+    expect(line.lastElementChild!.firstChild!.textContent).toBe("3");
     const empty = screen.getByText("upstream", { exact: true }).parentElement!;
     expect(empty.textContent).toBe("upstreamno branches yet");
     expect(within(empty).queryByRole("button")).toBeNull();
@@ -1373,7 +1383,7 @@ describe("remote branches nest under their remote", () => {
     fireEvent.blur(window);
     fireEvent.pointerDown(document.body);
     // A remote's branches follow the folder rules; a branch of no remote stays flat, full name, last.
-    expect(remote().textContent!.replaceAll("⋯", "")).toBe("Remote 4originactive3features2loginsearchmainupstreamno branches yetstale/old");
+    expect(remote().textContent!.replaceAll("⋯", "")).toBe("Remote 4originactive3 branchesfeatures2loginsearchmainupstreamno branches yetstale/old");
     const login = within(remote()).getByRole("button", { name: "login" });
     expect(login.getAttribute("title")).toBe("origin/features/login");
     expect(within(remote()).getByRole("button", { name: "Actions for origin/features/login" })).toBeTruthy();
@@ -1391,7 +1401,7 @@ describe("remote branches nest under their remote", () => {
   test("with the filter a remote's branches are flat and still without the remote's name", async () => {
     await show();
     fireEvent.change(screen.getByRole("searchbox", { name: "Filter references" }), { target: { value: "s" } });
-    expect(remote().textContent!.replaceAll("⋯", "")).toBe("Remote 3originactive2features/loginfeatures/searchupstreamno branches yetstale/old");
+    expect(remote().textContent!.replaceAll("⋯", "")).toBe("Remote 3originactive2 branchesfeatures/loginfeatures/searchupstreamno branches yetstale/old");
   });
 });
 

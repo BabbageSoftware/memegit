@@ -941,7 +941,7 @@ function remoteLines(
           {said !== null && <span className="sr-only">, on {said}</span>}
           {count === 0 && <span className="shrink-0 text-xs text-fg-muted">no branches yet</span>}
           {active && <ActiveMark />}
-          {count > 0 && <span className={`${active ? "" : "ml-auto"} shrink-0 text-xs text-fg-muted tabular-nums`}>{count}</span>}
+          {count > 0 && <span className={`${active ? "" : "ml-auto"} shrink-0 text-xs text-fg-muted tabular-nums`}>{count}<span className="sr-only">{count === 1 ? " branch" : " branches"}</span></span>}
         </Item>
       ),
     });
