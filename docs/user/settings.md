@@ -6,7 +6,8 @@ For every setting, its default and its range, see [All settings](../reference/se
 
 ## Open settings
 
-1. Choose the gear in the tab bar.
+1. Choose the gear in the tab bar, or choose "Settings" in the
+   [command palette](command-palette.md).
    The settings fill the window.
 2. Choose a section on the left.
 3. Choose **Close**, or press Escape, to go back.
@@ -28,6 +29,7 @@ There is no **Save** button for the whole screen.
 
 The row reads "every [60] seconds".
 memegit fetches in the background at that interval.
+Only the repository of the active tab is fetched.
 
 1. Type a number of seconds.
 2. Press Enter, or leave the field.
@@ -97,11 +99,18 @@ See [Git flow](git-flow.md).
 
 ## Where settings are kept
 
-memegit keeps your settings, open tabs and recent repositories in a file named `settings.json` in
-its application settings folder.
+memegit keeps your settings, open tabs, recent repositories and each repository's priority branches
+in one file:
 
-If that file cannot be read as settings, memegit renames it `settings.json.bad`, starts with the
-defaults, and keeps the renamed file for you.
+`~/Library/Application Support/com.memegit.app/settings.json`
+
+This is your own data file.
+memegit rewrites it as you change settings, open or close tabs, or change priority branches.
+For the priority branches, see [Priority branches](branches.md#priority-branches).
+
+If that file cannot be read as settings, memegit renames it `settings.json.bad` in the same folder,
+starts with the defaults, and keeps the renamed file for you.
+A number outside its range in the file is brought into range, and the rest of the file is kept.
 
 If the file cannot be read for another reason, you see "Settings could not be read, so this run uses
 the defaults and saves nothing. Your settings file is unchanged."

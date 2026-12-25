@@ -9,7 +9,8 @@ Each row is one commit, 28 pixels high.
 From left to right it shows:
 
 - the branch and tag labels at that commit;
-- the graph: a coloured lane per line of history, with a dot for the commit;
+- the graph: a coloured lane per line of history, with a dot for the commit (priority branches take
+  the leftmost lanes; see [Priority branches](branches.md#priority-branches));
 - a bar in the lane's colour;
 - the commit message's summary;
 - the author;
@@ -61,17 +62,30 @@ HEAD points at.
 
 The chips above the graph choose the commits shown:
 
-- **All**: every branch.
+- **All**: HEAD, every branch, remote branch and tag.
 - **Current branch**: the commits of HEAD and of the current branch's upstream.
-- **Mine**: among all commits, those whose author email is the one set in Git as `user.email`.
+- **Mine**: your commits among the commits loaded (the newest 1,000 by default): those whose author
+  email is the one set in Git as `user.email`.
+  Your older commits do not show.
+
+The [command palette](command-palette.md) has the same choices: "Graph: show all commits",
+"Graph: show current branch" and "Graph: show my commits".
 
 **Mine** needs your email in Git.
 Without one, the chip is disabled and says "Set user.email in Git to see your commits."
-When none of the loaded commits are yours, the graph says so and names the email Git knows you by.
+When none of your commits are among those loaded, the graph says "None of the newest 1,000 commits
+are yours. Git knows you as <email>."
+When the whole history is loaded and none of it is yours, it says "No commits here are yours. Git
+knows you as <email>."
 
-The graph loads the newest 1000 commits by default.
-At the end of the list you see, for example, "Showing the newest 1000 commits. Change the limit in
-Settings."
+The graph loads the newest 1,000 commits by default.
+The number is written the way your Mac writes numbers.
+When the history is longer, the end of the list says one of:
+
+- "Showing the newest 1,000 commits. Change the limit in Settings."
+- "Showing the newest 1,000 commits of this branch. Change the limit in Settings."
+- "Showing your commits among the newest 1,000. Change the limit in Settings."
+
 To load more, change **Commits loaded per repository** in [Settings](settings.md).
 
 ## Search commits
@@ -89,8 +103,14 @@ It matches, without regard to case:
 - the start of a commit id, from 4 to 40 hexadecimal characters.
 
 It searches only the commits the graph shows.
-The count ends with "+" while the search is still running, or when it stopped at 10,000 matches.
-With no match it says "No matches".
+The count ends with "+" while the graph is still loading, or when the search stopped at 10,000
+matches.
+With no match it says "No matches", or "No matches yet" while the graph is still loading.
+
+The count says which commits it searched when that is not all of them:
+"in this branch" or "in your commits" for the other chips, and "in the newest 1,000 commits" when
+the history is longer than the commits loaded.
+For example: "3 of 12 in the newest 1,000 commits of this branch".
 
 ## Select commits
 
@@ -104,6 +124,9 @@ To select several commits in a row (a run):
 - Shift-click a second row; or
 - press on a row and drag over the others; or
 - hold Shift and press Up or Down.
+
+A run follows one line of history: each commit is the first parent of the one above it.
+A commit off that line does not join the run.
 
 Press Escape to go back to one commit.
 A run holds at most 200 commits.
@@ -151,6 +174,8 @@ On another local branch, every action switches to that branch first, for example
 Each of these says "Two steps: the switch and the action. Each can be undone on its own."
 If the switch works and the second step does not, you see
 "You are on <branch> now: the switch ran, “<action>” did not. Undo (⌘Z) switches back."
+If the second step stopped and is still in progress, you see "You are on <branch> now: the switch
+ran, “<action>” stopped and is still in progress. Abort it, then Undo (⌘Z) switches back."
 
 A local branch dropped on a remote branch offers "Push <branch> to <remote>/<name>".
 Its upstream stays as it is.

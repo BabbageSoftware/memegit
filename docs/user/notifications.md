@@ -54,7 +54,7 @@ While background fetches are failing, "Auto fetch failing" shows in red before t
 1. Choose the bell in the tab bar.
    Its badge shows how many notifications you have not read, up to "99+".
 2. Read the list, newest first.
-   Each row shows the time and the repository it came from.
+   Each row shows the time and, when it has one, the repository it came from.
 3. Close the inbox with Escape, a click outside it, or the bell.
 
 Opening the inbox marks everything read.
@@ -72,13 +72,21 @@ Notifications are not saved: they are gone when you quit memegit.
 
 ## Notices at startup
 
-Two notices can appear when memegit starts.
-Each stays until you dismiss it.
+These notices can appear when memegit starts.
+The first two stay until you dismiss them:
 
 - "memegit could not read your login shell’s environment, so Git commands run with the environment
   memegit was started with. Hooks, credential helpers and signing programs may not find their
   tools."
 - "Git cannot ask you for a password or passphrase in this run, so a command that needs one fails. A
   credential helper or an SSH agent that already holds the key still works."
+
+These two leave by themselves, like other information:
+
+- "Settings could not be read, so this run uses the defaults and saves nothing. Your settings file
+  is unchanged."
+  See [Where settings are kept](settings.md#where-settings-are-kept).
+- "<path> is no longer a repository, so its tab was removed."
+  See [Tabs](getting-started.md#tabs).
 
 See [Troubleshooting](troubleshooting.md).

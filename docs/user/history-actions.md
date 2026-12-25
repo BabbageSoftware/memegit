@@ -44,6 +44,7 @@ The menu offers three kinds:
 Soft and mixed run at once, without a question.
 
 A hard reset asks first.
+memegit first checks whether the reset can be undone; pressing again during that check does nothing.
 The question is "Reset main to abc1234 and discard all uncommitted changes?", and the button is
 **Reset hard**.
 The body explains:

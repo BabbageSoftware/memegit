@@ -1,7 +1,7 @@
 # Getting started
 
 memegit needs Git 2.35 or newer on your Mac.
-It runs your own Git for every write, so what it does is what Git does.
+It runs your own Git for its writes, so what it does is what Git does.
 
 ## When memegit cannot start
 
@@ -83,9 +83,13 @@ The question is "Close <name>?", the body starts "Closing this tab loses:", and 
 **Close tab**.
 It lists what is lost:
 
-- unsaved edits in the conflict editor;
+- "unsaved edits in the conflict editor:" and the files;
 - "the terminal's shell, and any program running in it, is ended";
-- a command that is still running.
+- for a running fetch, pull, push or other remote command: "“<name>” is cancelled";
+- for any other running write: "“<name>” has not finished; its result will not be shown".
+
+When the running write finishes a merge, rebase, cherry-pick or revert, the line adds "The finish
+stops there."
 
 Your open tabs come back the next time you start memegit.
 A tab whose folder is no longer a repository is dropped, and you see
@@ -100,6 +104,8 @@ Click one to open it.
 The tab bar runs across the top.
 At its right are the **⌘K** button (the [command palette](command-palette.md)), the bell
 ([notifications](notifications.md)) and the gear ([settings](settings.md)).
+The GitHub profile button at the right of the toolbar opens settings at **GitHub**, or the GitHub
+sign-in; see [GitHub](github.md).
 
 Under it, the toolbar shows the repository and branch names, and buttons for **Undo**, **Fetch**,
 **Pull**, **Push**, **Branch**, **Git flow**, **Stash**, **Pop** and **Terminal**.

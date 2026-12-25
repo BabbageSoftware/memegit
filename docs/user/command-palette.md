@@ -34,8 +34,10 @@ Each section shows at most 8 results, and the palette at most 50.
 With no match you see "No results".
 
 The commits section needs at least 3 characters.
-It searches the commits the graph has loaded, and its heading says which ones, for example
-"Commits in this branch" or "Your commits".
+It searches the commits the graph has loaded, and its heading says which ones:
+"Commits", "Commits in this branch" or "Your commits".
+When the history is longer than the commits loaded, the heading names the limit, for example
+"Commits in the newest 1,000 commits" or "Your commits among the newest 1,000".
 
 ## What Enter does
 
@@ -55,6 +57,7 @@ It searches the commits the graph has loaded, and its heading says which ones, f
 
 Some actions need a choice first, such as "Apply a stash…" or "Rebase main interactively from…".
 Enter shows a second list with the choices, and the field says "Type to filter".
+The list's title says what to choose, for example "Apply: choose a stash".
 
 To open the menu of a branch or tag, press Tab on it, or right-click it.
 The list's title then reads "<name>: choose an action".

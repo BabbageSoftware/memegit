@@ -64,6 +64,9 @@ See [Undo](undo.md).
 
 - "There is no stash entry N."
   The stash is gone.
+- "A <operation> is in progress. Continue or abort it first."
+  Apply and pop wait until the merge, rebase, cherry-pick or revert is finished or aborted.
+- "Some files have unresolved conflicts. Resolve them first."
 - "The stash list changed. Refresh and try again."
   Another stash was saved or dropped since the list was read, so memegit did nothing.
   memegit never acts on a different stash than the one you chose.

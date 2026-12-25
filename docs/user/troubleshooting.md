@@ -1,7 +1,8 @@
 # Troubleshooting
 
 This page lists the messages you are most likely to meet, what they mean and what to do.
-For the full output of a failed command, choose **Show in operation log** on its card.
+For the full output of a failed command, choose **Show in operation log** on its card, when the
+card has it.
 
 ## memegit does not start
 
@@ -87,8 +88,21 @@ The most common:
 
 ## Lines cannot be staged
 
-Each refusal ends by asking you to stage the whole file.
-See [Working changes](working-changes.md#when-lines-cannot-be-chosen).
+Most refusals ask you to stage (or unstage) the whole file instead.
+A file with conflicts must be resolved first.
+When the diff changed under your selection, memegit asks you to refresh and select again: click the
+file again.
+See [Working changes](working-changes.md#when-lines-cannot-be-chosen) for each sentence.
+
+## "Staging went wrong"
+
+"Staging went wrong: Git's result for "<file>" differed from the expected content, and its index
+entry could not be restored. Check what is staged for "<file>" before committing."
+
+Do not commit yet.
+Read the file's diff in the **Staged** list.
+If it is wrong, unstage the whole file with **−**, then stage it again.
+See [When Git's result differs](working-changes.md#when-gits-result-differs).
 
 ## A diff shows no lines
 
@@ -96,7 +110,7 @@ See [Viewing changes](viewing-changes.md#when-the-diff-cannot-show-lines).
 
 ## A commit is not in the graph
 
-- The graph loads only the newest commits, 1000 by default.
+- The graph loads only the newest commits, 1,000 by default.
   Raise **Commits loaded per repository** in [Settings](settings.md).
 - The **Current branch** and **Mine** chips hide other commits.
   Choose **All**.

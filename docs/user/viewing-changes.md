@@ -38,10 +38,10 @@ The diff is one column, with the old and new text interleaved.
 
 - The first gutter holds the old line numbers, the second the new ones.
 - A third gutter marks added lines with "+" and removed lines with "−".
-- Each group of changes (a hunk) shows 3 unchanged lines around it.
+- Each group of changes (a hunk) shows up to 3 unchanged lines before and after it.
 - A last line with no line break after it is marked "no newline at end of file".
 
-In your working changes, each hunk starts with a header such as
+In your working changes, when lines can be staged, each hunk starts with a header such as
 "Hunk 2 of 5 · was lines 10–14, now lines 10–16",
 and a **Stage hunk** or **Unstage hunk** button.
 See [Working changes](working-changes.md#stage-and-unstage-lines).
@@ -54,10 +54,11 @@ To select the whole diff, press ⌘A with the diff focused.
   The file holds binary data.
 - "This file is too large to compare (<size>)."
   One side is larger than 8 MiB, or has more than 200,000 lines.
+  The size is shown in decimal megabytes, so a file just over the limit shows "(8.4 MB)".
 - "No changes to the content."
   The two sides hold the same lines.
 - "Only the first <n> lines of this diff are shown."
-  More than 20,000 lines changed.
+  The diff has more than 20,000 lines, counting the unchanged lines around each change.
 - "The diff editor could not be loaded. Choose the file again to retry."
 - "Could not read this diff."
   memegit could not read the file's changes.
@@ -77,6 +78,7 @@ Selecting a commit shows its details on the right:
 - **Changed files**, with the number of files and a kind letter for each.
 
 While it loads you see "Loading commit…".
+While a file's diff loads you see "Loading diff…".
 If it cannot be read you see "Could not read this commit."
 
 When the active remote is on GitHub, the commit's menu has **Open on GitHub**.

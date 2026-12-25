@@ -30,6 +30,7 @@ No key makes the commit: you always choose **Commit**.
 
 A counter beside the summary shows how many of 72 characters are left.
 Past 72 it goes below zero and turns red.
+An emoji, and some other characters, count as two.
 memegit never refuses a long summary.
 72 characters is the length Git's tools show in full.
 

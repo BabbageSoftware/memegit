@@ -16,12 +16,14 @@ It starts as a login shell, in the repository's folder.
 
 ## Use it
 
-While the terminal has the focus, every key goes to the shell, including Control-C, Escape, Tab
-and the arrows.
-⌘ key combinations never reach the shell:
+While the terminal has the focus, the keys go to the shell, including Control-C, Escape, Tab and
+the arrows.
+memegit takes two ⌘ combinations for itself:
 
 - ⌘ Esc leaves the terminal and moves the focus to its panel.
 - ⌘K opens the [command palette](command-palette.md).
+
+⌘A selects everything in the terminal.
 
 The terminal keeps 2000 lines above the screen.
 Links the shell prints open nothing.
@@ -42,7 +44,7 @@ When you leave the shell, for example with `exit`, the panel says "The shell has
 Choose **Start a new session** for a new shell.
 memegit never starts a new shell by itself.
 
-Closing a tab ends its shell, with every program running in it.
+Closing a tab ends its shell and the jobs running in it.
 If the shell is still running, closing the tab asks first: "the terminal's shell, and any program
 running in it, is ended".
 Quitting memegit ends every shell.

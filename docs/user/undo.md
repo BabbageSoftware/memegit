@@ -2,7 +2,7 @@
 
 Every write you start in a repository is one step.
 ⌘Z undoes the newest step that can be undone, after showing you what it will do.
-The operation log lists every step and every Git command memegit ran.
+The operation log lists the recent steps and the Git commands memegit ran.
 
 ## Undo the last step
 
@@ -15,10 +15,19 @@ The operation log lists every step and every Git command memegit ran.
    Under **Commands** it lists the Git commands the undo will run.
 3. Choose **Undo**, or **Cancel**.
 
-The focus starts on **Undo**.
+The focus starts on **Undo**, so ⌘Z then Enter undoes.
+While the undo runs, the band under the toolbar says "Undoing <step>…".
 When the undo finishes, you see "Undone: <step>".
 
-To undo more, press ⌘Z again: each press undoes the next older step.
+If memegit cannot undo the step, the dialog says why and offers only **Close**.
+The focus is then on **Close**.
+The sentences are listed below, under each case.
+
+If another step was filed after the dialog opened, choosing **Undo** gives "The newest step
+changed. Press ⌘Z again."
+Nothing is undone; press ⌘Z again to see the new plan.
+
+To undo more, press ⌘Z again: each press offers the newest step left that can be undone.
 There is no redo, and ⌘⇧Z does nothing.
 An undo is itself a step, but "An undo cannot be undone."
 
@@ -38,15 +47,30 @@ cherry-picks, reverts, resets, discards, stashes and changes to remotes.
 
 memegit keeps only the newest 30 steps of each repository.
 Steps end when you close the repository's tab.
-With nothing left, ⌘Z says "Nothing to undo in this repository." or "Nothing to undo in this
-repository: older steps are not kept (only the newest 30)."
+With nothing left, the dialog says "Nothing to undo in this repository." or "Nothing to undo in
+this repository: older steps are not kept (only the newest 30)."
 
-Undo stops at a push.
+### Undo stops at a push
+
 A push has left your machine, so it cannot be taken back, and neither can anything before it:
 "Everything before the push is published; undo stops here."
+When the step below the push only changed a setting, such as an upstream, a remote or git flow,
+the sentence is "A push came after this setting; undo stops at the push."
 
-Undo also waits while a merge, rebase, cherry-pick or revert is in progress:
-"A <operation> is in progress. Abort it to go back to where it started, or finish it."
+### Undo waits for an operation
+
+While a merge, rebase, cherry-pick or revert is in progress, the dialog says "A <operation> is in
+progress. Abort it to go back to where it started, or finish it."
+
+### Undo checks that nothing changed since
+
+Before it puts anything back, the undo checks that the files and the staging area are as the step
+left them.
+If something changed since, it refuses and names what changed, for example "These files changed
+after this step: <files>." or "The staging area changed after this step."
+Put those files back as they were, or keep the step as it is.
+
+### Limits on files
 
 To undo a discard, a hard reset or a conflict resolution, memegit keeps a copy of the files it
 changes.
@@ -54,48 +78,95 @@ It keeps at most 5,000 files and 256 MiB per step.
 A bigger step cannot be undone.
 The question before a discard or a hard reset says so, for example "This cannot be undone: the
 changes are too many files to keep a copy (<n> files)."
+The size in these sentences is in MiB rounded up, so a step just over the limit shows "(257 MB)".
 
 If the files grow past that limit after the question promised undo, memegit changes nothing.
 You see "What undo needs is <n> files, more than the 5000 it keeps a copy of." or "What undo
 needs is larger than it keeps."
 
-While a step can still be undone, memegit keeps Git's automatic garbage collection off in that
-repository, so the data the undo needs is not removed.
+### Git's garbage collection
+
+While a step can still be undone, the Git commands memegit runs do not start Git's automatic
+garbage collection, so they do not remove the data the undo needs.
+A Git command you run yourself, in the terminal panel or outside memegit, can still remove it.
+The undo then refuses with "Cannot be undone: the data is gone (Git removed it)."
+
+## What a step's row says
+
+In the operation log, a step's row says where it stands:
+
+- nothing: this is the step ⌘Z undoes now, and it has an **Undo** button;
+- "undone";
+- "partly undone": an undo stopped half-way; the button says **Finish undo**;
+- "in progress": the step started an operation that has not finished;
+- "Failed": the step's command failed.
+
+A step that can be undone, but not yet, says why:
+
+- "undo the step above first";
+- "finish or abort the <operation> first";
+- "everything before the push is published; undo stops here";
+- "a push came after this setting; undo stops at the push".
 
 ## Steps that cannot be undone
 
-The operation log shows why a step cannot be undone.
-These are the reasons:
+A step that cannot be undone says "cannot be undone:" and the reason.
+Two say it in their own words: "nothing to undo" (a fetch, or a step that failed and changed
+nothing) and "aborted: nothing to undo" (the operation was aborted).
+
+The reasons:
 
 - "left this machine": a push, or a branch deleted on a remote.
-- "nothing to undo": a fetch, or a step that failed and changed nothing.
 - "an undo cannot be undone": the step was an undo.
 - "there were uncommitted changes": a stash was applied or popped over uncommitted changes.
 - "the data is gone (Git removed it)": Git removed something the undo needs.
 - "not supported here": for example, the repository uses a sparse checkout or a split index.
 - "memegit could not keep a copy": memegit could not save what the undo needs.
+- "too many files to keep a copy (<n> files)" or "too large to keep a copy (<n> MB)": see
+  [Limits on files](#limits-on-files).
 - "it was done on GitHub": a pull request merged on GitHub.
 - "change it in Git flow settings": git flow was set up; change it in
   [Settings](settings.md#git-flow).
-- "made while a <operation> was in progress": the step ran during a merge, rebase, cherry-pick or
-  revert.
-- "part of the finished <operation>": the operation it belonged to has finished.
-- "aborted: nothing to undo": the operation was aborted.
-- "too many files to keep a copy" or "too large to keep a copy": see the limits above.
 
-Changes to remotes have reasons of their own.
-A remote whose settings held a password: "a setting of the remote held a password, so memegit did
-not keep it".
-A pull request fetched into its own branch: "it fetched the pull request into a branch of its own;
-delete that branch if you no longer want it".
+Reasons that come from an operation (a merge, rebase, cherry-pick or revert):
+
+- "made while a <operation> was in progress": the step ran during the operation.
+  Staging, unstaging and resolving files during the operation can still be undone.
+- "part of the finished <operation>": the operation it belonged to has finished.
+- "the <operation> was not started here": a continue, skip or abort of an operation that was not
+  started in memegit.
+- The row "ended by <step>: cannot be undone": another step, or another program, ended the
+  operation this step started.
+
+Reasons that come from remotes:
+
+- "a setting of the remote held a password, so memegit did not keep it".
+- "the remote's name is outside memegit's name rule, so memegit kept nothing to undo it by".
+- "a setting of the remote is not text, so memegit could not keep it as it is".
+- "the earlier upstream was not one memegit can put back".
+- "it fetched the pull request into a branch of its own; delete that branch if you no longer want
+  it".
 
 ## When an undo stops half-way
 
 If an undo cannot finish, the step shows "partly undone".
-Press ⌘Z again to finish it: the dialog's title then starts with "Finish undo:".
+Press ⌘Z again to finish it: the dialog's title then starts with "Finish undo:", and the band says
+"Finishing undo of <step>…".
 
-If memegit cannot finish it, the dialog shows why, with **Close** and, when possible,
-**Drop step**.
+Finishing is refused while things are not as the undo left them:
+
+- "The undo stopped half-way, so it can be finished only once that is again as the step or the
+  undo left it; or drop the step."
+  The sentence starts with what changed.
+- "The staging area changed after the undo stopped half-way. Put it back as it was then (unstage
+  what you staged since), and press ⌘Z again."
+- "memegit could not look at the files where the undo stopped, so it cannot finish it yet. Press
+  ⌘Z again once they can be read, or drop the step."
+- "memegit could not look at the staging area where the undo stopped, so it cannot finish it yet.
+  Press ⌘Z again once it can be read, or drop the step."
+- "memegit could not look at the files where the undo stopped, so it does not finish it."
+
+When memegit cannot check the finish, the dialog offers **Drop step** next to **Close**.
 Dropping a step gives up what it had saved, so it can no longer be undone.
 The question is "Drop the step “<step>”?", the button is **Drop step**, and it can say:
 
@@ -103,7 +174,15 @@ The question is "Drop the step “<step>”?", the button is **Drop step**, and 
 - "It also gives up the staging area this step had saved: what was staged then cannot be put back."
 - "This step can then no longer be undone. Nothing in the repository changes."
 
+While the drop runs the button says "Dropping…".
 Afterwards you see "Dropped: <step>. It can no longer be undone."
+The step's row then says "cannot be undone: its undo stopped half-way and the step was dropped".
+
+A drop can be refused:
+
+- "This step changed while you were asked. Look again."
+  The dialog then shows the plan as it is now.
+- "Nothing was dropped: this step's undo is not stuck."
 
 ## Read the operation log
 
@@ -113,8 +192,6 @@ Afterwards you see "Dropped: <step>. It can no longer be undone."
 
 Each step row shows its time, its title, how long it took and its state.
 An undone step's title is struck through.
-A failed step says "Failed".
-The step that ⌘Z would undo has an **Undo** button, or **Finish undo** when it is partly undone.
 
 Click a step to see the Git commands it ran.
 Commands that belong to no step, such as background fetches, show as rows of their own.
@@ -135,3 +212,4 @@ With no Git command run yet, the log says "No Git command has run yet."
 - Control and direction characters are shown as their code, such as `[U+202E]`.
 
 The log lasts while memegit runs.
+Commands you type in the terminal are not in it.

@@ -10,6 +10,9 @@ Select the working row at the top of the [commit graph](commit-graph.md).
 The right side of the window then shows the working changes.
 When a commit is selected, **← Working changes** also takes you back.
 
+While the list is read the first time you see "Reading changes…".
+If it cannot be read you see "Could not read the working changes."
+
 The top line says how many files changed and on which branch, for example "3 changed files on" and
 the branch name.
 With nothing changed it says "No changes".
@@ -82,22 +85,50 @@ In these cases the diff offers no line staging, and says why, ending with ": use
 - "This file has unresolved conflicts"
 - "This file is staged for deletion"
 
-memegit also refuses line staging for:
+While no changed line is selected, **Stage selected lines** is disabled, and its tooltip says
+"Select changed lines first".
 
-- a binary file;
-- a symbolic link or a submodule;
-- a file managed by a filter, such as Git LFS;
-- a diff too large to stage line by line;
-- a file whose line endings or characters cannot be reproduced exactly.
+memegit can also refuse once you choose the lines.
+Most of these refusals end by asking you to stage (or unstage) the whole file instead:
 
-Each refusal ends by asking you to stage the whole file instead.
-If the file changed since you selected the lines, you see "The file changed. Refresh and select
-again."
+- "<file> is a binary file; stage the whole file instead."
+- "<file> is a symbolic link or submodule; stage the whole file instead."
+- "<file> is managed by a filter (such as Git LFS); stage the whole file instead."
+  When unstaging, it ends "unstage the whole file instead."
+- "<file> is staged for deletion; unstage the whole file instead."
+- "<file> changed name or type; stage the whole file instead."
+- "The diff of <file> is too large to stage line by line; stage the whole file instead."
+- "The selected lines of <file> could not be staged individually (its line endings or characters
+  cannot be reproduced exactly); stage the whole file instead."
+
+The others have their own endings:
+
+- "<file> has unresolved conflicts; resolve them before staging lines."
+  Resolve the conflicts first; see [Conflicts](conflicts.md).
+- "The file changed. Refresh and select again."
+- "There is no hunk <n> in the diff of <file>; refresh and select again."
+- "Hunk <n> of <file> has no line <n>; refresh and select again."
+  For these three, the diff changed under your selection: click the file again and select anew.
+- "Line <n> of hunk <n> of <file> is unchanged; only added or removed lines can be staged."
+- "No lines of <file> were selected."
+
+In these sentences the file's path is shown between straight double quotes.
+
+### When Git's result differs
 
 memegit checks what Git staged against what you chose.
 If they differ, it puts the file's staging back as it was and says "Nothing was staged: Git's
 result for "<file>" differed from the expected content, so its index entry was put back. Stage
 the whole file instead."
+
+If memegit cannot put the staging back either, it says "Staging went wrong: Git's result for
+"<file>" differed from the expected content, and its index entry could not be restored. Check what
+is staged for "<file>" before committing."
+Before you commit:
+
+1. Click the file in the **Staged** list and read its diff.
+2. If it is not what you want, choose **−** to unstage the whole file.
+3. Stage it again, as a whole file or line by line.
 
 ## Discard changes
 
@@ -105,6 +136,7 @@ Discarding throws away changes in the working tree.
 memegit always asks first.
 
 1. Choose **↺** on the file's row in **Unstaged**.
+   Only **Unstaged** rows have **↺**: to discard a change that is only staged, unstage it first.
 2. Read the question.
 3. Choose **Discard**, or **Cancel**.
 
@@ -143,9 +175,10 @@ memegit refuses to discard, and changes nothing, when:
 - a tracked file is now a folder;
 - a submodule is now a file or a symbolic link;
 - the path is inside something that is no longer a folder;
-- memegit cannot read the path (no permission, or a disk error).
+- memegit cannot read the path (no permission, or a disk error);
+- the path is neither a tracked file nor in the working tree any more.
 
-Each refusal ends with "Nothing was discarded."
+Every refusal says that nothing was discarded.
 
 ## Conflicted files
 
@@ -153,6 +186,8 @@ While a merge, rebase, cherry-pick or revert has stopped on conflicts, the **Con
 "Choose a file to resolve it. Resolve them all before committing."
 Click a file to open it in the conflict editor.
 A file with edits you have not saved shows "unsaved edits".
+If such a file no longer has a conflict, its edits are dropped and you see "Your unsaved edits to
+<file> were dropped: it no longer has a conflict to resolve."
 See [Conflicts](conflicts.md).
 
 ## One write at a time
