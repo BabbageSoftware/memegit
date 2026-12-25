@@ -632,6 +632,27 @@ test("the force confirmation is withdrawn when HEAD, the branch or the remote-tr
   expect(commands.pushBranch.mock.calls.every((c) => c[3] === null)).toBe(true);
 });
 
+test("a references change while the force offer reads where the push goes withdraws the confirmation", async () => {
+  render(<Repo />);
+  await settle();
+  commands.refsList.mockResolvedValue(REFS);
+  const notice = await rejectPush();
+  let target = (_: unknown) => {};
+  commands.pushTarget.mockReturnValueOnce(new Promise((r) => (target = r)));
+  fireEvent.click(within(notice).getByRole("button", { name: "Force push…" }));
+  await settle();
+  // The branch moves before the push target answers; the offer's own read saw it before.
+  const plan = { source: "main", source_oid: LOCAL, remote: "origin", branch: "main", tracking: "origin/main", tracking_oid: TRACKING, sets_upstream: false };
+  commands.pushTarget.mockResolvedValue(plan);
+  await refsChange({ ...REFS, locals: [{ ...REFS.locals[0], oid: "d".repeat(40) }] });
+  await act(async () => target(plan));
+  await settle();
+  // Read again: the branch is not where the push would take it from; nothing is asked.
+  expect(commands.pushTarget).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(commands.pushBranch).toHaveBeenCalledTimes(1);
+});
+
 test("the force confirmation names and sends the source the push target gives, and is withdrawn when the current branch is no longer it", async () => {
   render(<Repo />);
   await settle();
