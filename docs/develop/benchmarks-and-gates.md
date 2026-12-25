@@ -2,8 +2,9 @@
 
 memegit's speed is held to numbers at two levels. The core's bench programs time the core's
 functions on the benchmark repositories. The measurement scripts start the built app and time what
-the person would see. Both read the fixtures that `npm run fixtures` writes (see
-[fixtures.md](fixtures.md)).
+the person would see. Most of them read the fixtures that `npm run fixtures` writes (see
+[fixtures.md](fixtures.md)); the `runner` and `watch` benches, `measure-launch.sh` and
+`measure-memory.sh` do not.
 
 ## The core's bench programs
 
@@ -54,9 +55,21 @@ new number, change the constant in the bench program and say why in the commit.
 - `graph` makes a second repository once at `target/fixtures-upstreams`, which borrows the
   fixture's objects and adds branches with upstreams. It records which fixture it was made from
   and is made again when that differs.
-- Per their headers, `diff`, `refs`, `runner`, `undo` and `watch` give the Git they start a `HOME`
-  of its own; `refs`, `runner`, `undo` and `watch` also give it no global or system configuration
-  (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`).
+- `diff`, `refs`, `runner`, `undo` and `watch` give the Git they start no global or system
+  configuration (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`); `refs`, `runner`, `undo`
+  and `watch` also give it a `HOME` of its own.
+
+**The benches are not isolated as the tests are.** No bench clears the environment: each starts
+Git with your shell's environment plus the variables above, so a `GIT_DIR`, `GIT_WORK_TREE`,
+`GIT_INDEX_FILE`, `GIT_TRACE` or `GIT_SSH_COMMAND` set in the shell reaches it (`diff.rs`,
+`refs.rs`, `watch.rs`, `undo.rs` and `runner.rs` add their variables to the inherited ones;
+`runner.rs` and `undo.rs` start from `std::env::vars()`). `status` runs the shipped status with
+`EnvSource::fixed(std::env::vars().collect())`. `status`, `graph`, `forecast` and the
+`watch_memory` example open the fixture with `Repo::open`, which reads your global Git
+configuration, and `graph` and `forecast` also run plain `git` with no isolation at all
+(`forecast`'s `git` helper, `graph`'s `priority_branches` and the `rev-parse` in
+`make_upstream_fixture`). Run them from a shell with no `GIT_DIR`, `GIT_WORK_TREE`,
+`GIT_INDEX_FILE` or `GIT_TRACE` set, and know that your `~/.gitconfig` is read.
 
 ### The memory example
 
@@ -75,16 +88,20 @@ The scripts in `scripts/` start the release app in measurement mode and judge wh
 
 - A built app. Each script runs `target/release/memegit`, or the binary `MEMEGIT_BIN` names, and
   stops with "run npm run tauri build first" when it is not there.
-- A screen the app can draw on. The README: "The measure scripts start the release app and need an
-  unlocked screen (windows appear briefly)." The marks are sent only once a frame has been
-  presented.
+- An unlocked screen. This is stated in the README only: "The measure scripts start the release
+  app and need an unlocked screen (windows appear briefly)." `measure-launch.sh` says "Windows
+  appear briefly"; the other three scripts say neither. The marks are sent only once a frame has
+  been presented.
 - `node` on `PATH`: each script judges the app's output file with an inline Node.js program.
 - `measure-scroll.sh` and `measure-stage.sh` also need the fixtures ("run npm run fixtures
   first").
 
-Each script stops every process it started, by process ID, on exit, on failure and on Ctrl-C
-(`scripts/lib/proc.sh`). Each run has a watchdog of 45 s (`WATCHDOG_S`) in case the app cannot end
-the run itself.
+Each script stops every process it started, by process ID, on exit, on failure and on Ctrl-C:
+`measure-launch.sh`, `measure-scroll.sh` and `measure-stage.sh` through `scripts/lib/proc.sh`,
+`measure-memory.sh` through its own `stop_started` (it uses `proc.sh` only for `descendants`).
+`measure-launch.sh`, `measure-scroll.sh` and `measure-stage.sh` give each run a watchdog of 45 s
+(`WATCHDOG_S`) in case the app cannot end the run itself. `measure-memory.sh` has none: it waits
+30 s (`WAIT_S`) and then stops the app itself.
 
 ### The scripts
 
@@ -104,10 +121,14 @@ slots the run lasted and `over_budget` the slots missed, "so a 300 ms stall coun
 slots".
 
 `measure-stage.sh` never writes the shared fixture: "The shared fixture is never written." It
-makes the copy with `cp -cR` (a copy-on-write clone) where the volume can, else `cp -R`.
+makes the copy with `cp -cR` (a copy-on-write clone) where the volume can, else `cp -R`. Its index
+refresh (`git -C "$copy" update-index -q --refresh`) runs with your shell's environment: a
+`GIT_INDEX_FILE` set there would make it write that file, not the copy's index.
 
-`measure-memory.sh`, `measure-scroll.sh` and `measure-stage.sh` take `--self-test`, which checks
-their pass and fail rules on sample data with no app. `scripts/measure-scripts.test.ts` runs those
+`measure-memory.sh`, `measure-scroll.sh` and `measure-stage.sh` take `--self-test`, with no app:
+for `measure-scroll.sh` and `measure-stage.sh` it checks their pass and fail rules on sample files;
+for `measure-memory.sh` it checks its counting (the sum, the helper names, the walk of a process
+tree), not the 250 MB rule. `scripts/measure-scripts.test.ts` runs those
 self-tests in `npm test`.
 
 ## Measurement mode

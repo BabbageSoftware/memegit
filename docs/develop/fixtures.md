@@ -26,8 +26,10 @@ memegit-fixtures history <dir> [--commits 100000] [--merge-ratio 0.2] [--max-liv
 memegit-fixtures tree <dir> [--files 50000] [--depth 6] [--modified 200] [--seed 1]
 ```
 
-An option may be given once. An unknown option, a missing value or a value out of range is an
-error, printed after `memegit-fixtures: `, with exit status 1.
+These are errors, printed after `memegit-fixtures: `, with exit status 1: a kind other than
+`history` or `tree` or a missing `<dir>` (the usage text), an unknown option, an option given twice,
+an option with no value, a value that does not parse (`--<name>: invalid value …`), and a value
+out of range.
 
 ## The two repositories
 
@@ -36,8 +38,8 @@ error, printed after `memegit-fixtures: `, with exit status 1.
 With the defaults it holds:
 
 - 100,000 commits (`--commits`, at least 2). The first, "Initial commit", adds every file.
-- 400 source files, 16 modules of 25 files each, at `src/<module>/part_NN.rs`, each 40 lines, plus
-  the text file `data/big.txt` of 1,000 lines.
+- 400 source files, 16 modules of 25 files each, at `src/<module>/part_NN.rs`, each a line with its
+  path and 40 lines of constants, plus the text file `data/big.txt` of 1,000 lines.
 - Branches that fork and merge: `--merge-ratio` is the share of commits that are merges (0.2; at
   most 0.45), with at most 30 branches open at once, `main` included (`--max-live`, at least 2).
   Feature branches are named `feature/<topic>-<n>`. A merge never takes `main` as its source.
@@ -68,9 +70,10 @@ With the defaults it holds:
 - After the checkout, 200 files (`--modified`, at most `--files`) are changed on disk: the line
   "modified by memegit-fixtures" is appended. They are not staged.
 
-What it is for: the status bench, the undo bench and `scripts/measure-stage.sh` (each on a private
-copy, for the writes), the diff bench's unstaged worktree line, the `watch_memory` example, and the
-timing test in `crates/core/tests/it/index_ops.rs`.
+What it is for: the status bench (on the shared fixture, read only), the undo bench and
+`scripts/measure-stage.sh` (each on a private copy, for the writes), the diff bench's unstaged
+worktree line, the `watch_memory` example, and the timing test in
+`crates/core/tests/it/index_ops.rs`.
 
 The disk size of each repository is not written anywhere in the code.
 
@@ -115,9 +118,9 @@ dates and seeded content, so a seed always yields the same hashes."
 
 ## Nobody writes inside them
 
-The fixtures are shared by every bench, gate and timing test, and their numbers assume the
-repositories as the tool wrote them. Run no Git command that writes (`add`, `commit`, `checkout`,
-`reset`, `stash`, `gc` and the like) inside `target/fixtures/*` by hand.
+The fixtures are shared by the benches, gates and timing tests that read them, and their numbers
+assume the repositories as the tool wrote them. Run no Git command that writes (`add`, `commit`,
+`checkout`, `reset`, `stash`, `gc` and the like) inside `target/fixtures/*` by hand.
 
 The code keeps to this:
 

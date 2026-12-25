@@ -20,7 +20,8 @@ The workspace (root `Cargo.toml`) uses `resolver = "3"` and `edition = "2024"`. 
 `src-tauri` and `crates/*`. Every crate has `version = "0.1.0"`, `license = "UNLICENSED"` and
 `publish = false`.
 
-The shared dependencies, as `[workspace.dependencies]` in the root `Cargo.toml` pins them:
+The shared dependencies, as `[workspace.dependencies]` in the root `Cargo.toml` pins them (it also
+names `memegit-core` by path, `crates/core`, for the crates that use it):
 
 | Crate | Version | Features |
 | --- | --- | --- |
@@ -114,7 +115,9 @@ the binary at `target/release/memegit`, which they say `npm run tauri build` mak
 cargo build --release --locked -p memegit-askpass --target <target> --target-dir <OUT_DIR>/askpass
 ```
 
-It builds in a target folder of its own because the outer build holds the lock on the usual one.
+It builds in a target folder of its own because the outer build holds the lock on the usual one,
+and it removes `RUSTC_WORKSPACE_WRAPPER` from the inner build: "Clippy and coverage wrappers are for
+the outer build only".
 It copies the result into `src-tauri/binaries/` only when the bytes changed, so the build script
 does not make itself run again. Because of `--locked`, this step fails when `Cargo.lock` is not
 up to date with the manifests.

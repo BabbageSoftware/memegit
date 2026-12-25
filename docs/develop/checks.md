@@ -39,8 +39,9 @@ so neither half reads what the other writes." The rust half runs its steps one a
 - Each step prints one line as it ends: its half, `ok` or `FAILED`, its wall time, its command.
 - Each half writes its output to its own log, in a folder made under `$TMPDIR` (or `/tmp`) named
   `memegit-check.XXXXXX`. A passing run removes the folder. A failing run keeps it.
-- Every run prints the test counts it found: Vitest's `Test Files` and `Tests` lines, every cargo
-  `test result:` line, and a total of passed, failed and ignored.
+- A run that ends (not one that is interrupted) prints the test counts it found: Vitest's
+  `Test Files` and `Tests` lines, each cargo `test result:` line, and a total of the cargo lines'
+  passed, failed and ignored.
 - When a half failed, its whole log is printed, then the failed steps by name, last.
 - Exit status 0 means every step passed.
 - Ctrl-C or TERM stops every process the check started, at any depth, starts no further step, and
@@ -98,7 +99,7 @@ stand-ins").
 
 ## Rust tests
 
-`cargo test --workspace` runs them all. The parts:
+`cargo test --workspace` runs them, except those marked `#[ignore]` (below). The parts:
 
 ### The core's integration tests: one program
 
@@ -142,8 +143,10 @@ branch `main` with a test identity and commit signing off. `repo()` opens it thr
 `writer()` and `runner()` give the repository's `RepoWriter` and `GitRunner`. The file also holds
 helpers for bare repositories and clones, hooks, and local HTTP listeners on 127.0.0.1.
 
-The rule for the core's tests, the askpass tests and the fixtures tool: every Git they start gets
-an environment built from nothing, never from the test process's environment. The list is in
+The rule for the core's integration tests, the askpass tests and the fixtures tool itself: each
+Git they start gets an environment built from nothing, not from the test process's environment.
+The fixtures tool's own test does not keep it today: `crates/fixtures/tests/generate.rs` runs its
+read-only `git` checks with the test process's whole environment. The list is in
 `crates/core/tests/common/clean_git_env.rs`, one function, `clean_git_env(home, global_config)`:
 
 | Variable | Value |
@@ -192,14 +195,16 @@ Some tests are marked `#[ignore]` and do not run in `cargo test --workspace`:
   `tests/it/index_ops.rs`, `read_refs.rs`, `diff.rs`, `refs_timing.rs`); `refs_timing.rs` says to
   run it "on demand with --ignored --nocapture";
 - tests a parent test runs in a child process of its own; their reason names the parent ("run by
-  … in an isolated child", "… in a clean child", "… in a child"). The parent finds the child's
-  name with `common::test_name`. They are meant to run under their parent, not alone.
+  … in an isolated child", "… in a clean child", "… in a child", or "run only by …"). In the
+  integration tests the parent finds the child's name with `common::test_name`. They are meant to
+  run under their parent, not alone.
 
 ### The feature `test-support`
 
 `crates/core/Cargo.toml` declares `test-support = []`. Code under
 `#[cfg(any(test, feature = "test-support"))]` or `#[cfg(feature = "test-support")]` is compiled
-only into test and bench builds: the local GitHub test server and `Endpoints::local`, test-only
+only into builds that use the dev-dependencies (tests, benches, examples): the local GitHub test
+server and `Endpoints::local`, test-only
 counters (the watcher's, for example), and seams such as `GitRunner::force_sign_in_for_tests`.
 It is turned on as a dev-dependency by the app crate, by the askpass crate ("The test seams
 (forced eligibility, an expected question for a local listener)"), and by the core for its own
@@ -209,7 +214,9 @@ build of the app".
 ### Unit tests and the other crates
 
 - The core's unit tests are `#[cfg(test)] mod tests` blocks inside `crates/core/src/`. Their Git
-  gets the same clean list through `crates/core/src/test_env.rs`.
+  gets an environment built from nothing, in almost every case the same list through
+  `crates/core/src/test_env.rs`; one unit test in `steps/refs.rs` builds a shorter list of its own
+  with `env_clear`.
 - The app crate's tests are `#[cfg(test)]` modules in `src-tauri/src/` (`lib.rs`, `measure.rs`,
   `settings.rs`, `state.rs`, `prompts.rs`, `auto_fetch.rs` and several of `commands/`). Run them
   with `cargo test -p memegit --lib`. The binary has no tests (`test = false`).

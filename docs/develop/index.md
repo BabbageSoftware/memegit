@@ -1,9 +1,10 @@
 # Developing memegit
 
 These pages are for a developer who builds, tests, measures or changes memegit. They say which
-commands to run, what each one checks, and the rules a change must keep. Every command is given
-as `package.json` or the script defines it. How the app is built inside, layer by layer, is in
-[../architecture/index.md](../architecture/index.md); these pages link there and do not repeat it.
+commands to run, what each one checks, and the rules a change must keep. Commands are given as
+`package.json`, the scripts or the code's own comments write them. How the app is built inside,
+layer by layer, is in [../architecture/index.md](../architecture/index.md); these pages link there
+and do not repeat it.
 
 ## Pages
 
@@ -32,7 +33,7 @@ The top level of the checkout:
 | `crates/fixtures/` | `memegit-fixtures`, the tool that writes the benchmark repositories; `src/main.rs` and `tests/generate.rs`. |
 | `scripts/` | `check.sh` (`npm run check`), `check-bundle.sh`, the four `measure-*.sh` scripts, `lib/proc.sh` (process helpers they share), and the Vitest tests of the scripts. |
 | `public/` | Files served as they are: `theme-boot.js`. |
-| `docs/` | This documentation: `user/`, `architecture/`, `develop/`, `reference/`, and the manual smoke checklists in `smoke/`. |
+| `docs/` | This documentation: `user/`, `architecture/`, `develop/`, `reference/`, the manual smoke checklists in `smoke/`, and planning notes. |
 | `index.html` | The page the web view loads: it runs `/theme-boot.js`, then `/src/main.tsx`. |
 | `package.json`, `package-lock.json` | The npm scripts and the interface's dependencies, pinned to exact versions. |
 | `Cargo.toml`, `Cargo.lock` | The Rust workspace (members `src-tauri` and `crates/*`), its shared dependencies and its build profiles. |
