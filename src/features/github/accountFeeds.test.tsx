@@ -3,7 +3,7 @@
  * already learns how the account stands, with no call of its own to the core: the pull
  * request panel's answer `SignIn`, and the GitHub dialogs' status reads.
  */
-import { act, cleanup, render, renderHook } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 const commands = vi.hoisted(() => ({
@@ -66,11 +66,19 @@ test("ConnectAgain keeps the account: it is connected, with too few permissions"
 });
 
 test("the repository picker's status read tells the account store, with no other call", async () => {
-  commands.githubStatus.mockResolvedValue(status("hubot"));
+  // Since B265 the button reads nothing when it is drawn; pressed while the account is not
+  // known, it reads the status once. This account cannot list, so the picker stays shut and
+  // the read is the only call.
+  commands.githubStatus.mockResolvedValue({ ...status("hubot"), can_list: false });
   render(<ChooseFromGithub onPick={() => {}} />);
+  await settle();
+  expect(commands.githubStatus).not.toHaveBeenCalled();
+  expect(knownAccount()).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
   await settle();
   expect(commands.githubStatus).toHaveBeenCalledTimes(1);
   expect(knownAccount()).toEqual({ setUp: true, connected: true, login: "hubot" });
+  for (const [name, fn] of Object.entries(commands)) if (name !== "githubStatus") expect(fn, name).not.toHaveBeenCalled();
 });
 
 test("the new repository and fork dialogs' status read tells the account store", async () => {
