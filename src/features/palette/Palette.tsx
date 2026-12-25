@@ -6,9 +6,10 @@
  * next open loads again.
  *
  * Opened before its code is in, the palette's layer is held at once, empty (`Waiting`), so its
- * rules already apply: everything behind it is inert, no key reaches a handler behind it,
- * Escape closes it, and Cmd+K closes it as it does the open palette. Keys typed while it waits
- * are dropped, not kept for the palette: its input starts empty when the code arrives. Closed
+ * rules already apply: everything behind it is inert, no key but one of an input method's
+ * composition reaches a handler behind it, Escape (outside a composition) closes it, and
+ * Cmd+K closes it as it does the open palette. Other keys typed while it waits are dropped,
+ * not kept for the palette: its input starts empty when the code arrives. Closed
  * while waiting, the code arriving later shows nothing.
  */
 import { useRef } from "react";
@@ -22,11 +23,13 @@ type Props = { onClose: () => void };
 
 /**
  * The palette's layer while its code is on the way: an empty box with the palette's name,
- * which holds the focus. Every key is taken: Escape and Cmd+K close it, the rest are dropped.
+ * which holds the focus. It takes every key aimed at it or the page but two kinds: Cmd+K
+ * closes it and the rest are dropped; Escape is left to the layer, which closes it
+ * (`onEscape`), and a key of an input method's composition is left to the input method.
  */
 function Waiting({ onClose }: Props) {
   const box = useRef<HTMLDivElement>(null);
-  /** Takes every key aimed at the layer or the page; Escape is left to `onEscape`. */
+  /** Takes every key aimed at the layer or the page, except Escape (left to `onEscape`) and a composition's keys. */
   function onKey(e: KeyboardEvent): boolean {
     if (isComposing(e) || e.key === "Escape") return false;
     e.preventDefault();

@@ -14,7 +14,7 @@
  * `Merging` is whether a merge fast-forwards; `Default pull` is the pull the Pull button
  * runs (the three pulls of its menu).
  *
- * `Conflicts` is whether an operation the app ran that stops with conflicts has them
+ * `Conflicts` is whether, when a write of the app stops with conflicts, they are
  * resolved automatically where that is safe (on unless turned off). The interface reads the
  * setting at each such stop; the switch shows what the core saved, and a read answered
  * after a choice never undoes it.
@@ -29,6 +29,7 @@ import { HELP, Row } from "./Row";
 
 /** The commit limits the core accepts. */
 const MIN_COMMITS = 100;
+/** The largest commit limit the core accepts (the smallest is `MIN_COMMITS`). */
 const MAX_COMMITS = 100_000;
 /** The limits as the help and the refusal say them, written as the graph writes a limit (`commitCount`). */
 const RANGE = `${commitCount(MIN_COMMITS)} to ${commitCount(MAX_COMMITS)}`;
@@ -49,15 +50,24 @@ function parseLimit(text: string): number | null {
   return n >= MIN_COMMITS && n <= MAX_COMMITS ? n : null;
 }
 
+/** The classes of the section's text fields. */
 const field = "rounded border border-border bg-bg px-2 py-0.5 outline-none focus:border-accent";
 
+/** What the settings dialog gives the section. */
 type Props = {
   /** Whether the settings are the top layer: only then does a control act. */
   top: boolean;
-  /** Where a failure to save goes. */
+  /** Where a failure to read or save goes. */
   fail: (e: unknown) => void;
 };
 
+/**
+ * The `General` rows, as the file's opening comment describes: it reads the settings when
+ * it mounts (`settings_get`) and saves each choice with its own command (among them
+ * `settings_set_graph_commit_limit`, `settings_set_auto_fetch_seconds` and
+ * `settings_set_auto_resolve_conflicts`). While the settings are not the top layer
+ * (`top`), its controls act on nothing.
+ */
 export function GeneralSection({ top, fail }: Props) {
   const limitId = useId();
   const fastForwardHelp = useId();

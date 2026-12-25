@@ -31,27 +31,7 @@ import { API } from "typescript/sync";
 // Files the comment pass has not reached yet, as paths under the root. Each entry is
 // removed when its file is documented: an entry whose file has no finding left, or does not
 // exist, is itself a finding.
-const notYetDocumented = [
-  "src/features/changes/ChangesPanel.tsx",
-  "src/features/conflicts/ConflictBanner.tsx",
-  "src/features/conflicts/ConflictEditor.tsx",
-  "src/features/conflicts/ConflictWorkbench.tsx",
-  "src/features/conflicts/MergeToolButton.tsx",
-  "src/features/conflicts/blocks.test.ts",
-  "src/features/conflicts/blocks.ts",
-  "src/features/conflicts/conflictView.ts",
-  "src/features/conflicts/conflicts.test.tsx",
-  "src/features/conflicts/drafts.ts",
-  "src/features/conflicts/finish.ts",
-  "src/features/conflicts/labels.ts",
-  "src/features/layout/Workspace.tsx",
-  "src/features/layout/WorkspaceDialogs.tsx",
-  "src/features/layout/gatedWrite.ts",
-  "src/features/settings/GeneralSection.tsx",
-  "src/App.test.tsx",
-  "src/features/layout/Workspace.test.tsx",
-  "src/features/settings/settings.test.tsx",
-];
+const notYetDocumented = [];
 
 /** The one generated file under `src/` (written from the Rust types): never checked. */
 const GENERATED = "src/ipc/bindings.ts";

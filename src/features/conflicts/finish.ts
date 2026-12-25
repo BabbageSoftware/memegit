@@ -23,6 +23,7 @@ import { OP_NAME } from "./labels";
 /** The operations Git can skip a commit of. */
 export const SKIPPABLE: ReadonlySet<OpKind> = new Set(["Rebase", "CherryPick", "Revert"]);
 
+/** "1 conflicted file" or "N conflicted files", for the banner and Continue's disabled reason. */
 export const conflictedFiles = (n: number) => (n === 1 ? "1 conflicted file" : `${n} conflicted files`);
 
 /** A Skip or Abort confirmation that is open: the operation it asked about. */
@@ -31,8 +32,11 @@ type Pending = { op: OpKind; withdraw: AbortController };
 /** One mount of a repository's banner; its answers count only while it is the one mounted. */
 type Attachment = { pending: Set<Pending> };
 
+/** The banner mounted now for each repository; a repository with none mounted has no entry. */
 const attached = new Map<RepoId, Attachment>();
+/** The line saying where HEAD is after an abort, per repository, until dismissed or cleared. */
 const afterAbort = new Map<RepoId, string>();
+/** The components following the after-abort lines (`useAfterAbort`). */
 const listeners = new Set<() => void>();
 
 /**
@@ -74,6 +78,7 @@ export function useAfterAbort(repoId: RepoId): string | null {
   );
 }
 
+/** Sets or clears (`null`) `repoId`'s after-abort line, telling the followers when it changes. */
 export function setAfterAbort(repoId: RepoId, text: string | null): void {
   if ((afterAbort.get(repoId) ?? null) === text) return;
   if (text === null) afterAbort.delete(repoId);
@@ -81,6 +86,12 @@ export function setAfterAbort(repoId: RepoId, text: string | null): void {
   for (const l of [...listeners]) l();
 }
 
+/**
+ * Asks a danger confirmation about `op`, bound to the banner mounted now: it is withdrawn
+ * when that banner goes or the operation ends or changes (`followOp`), and with no banner
+ * mounted it is withdrawn at once. True only when the person chose the action and the
+ * same banner is still mounted.
+ */
 function ask(repoId: RepoId, op: OpKind, options: { title: string; body: string; action: string }): Promise<boolean> {
   const mount = attached.get(repoId);
   const p: Pending = { op, withdraw: new AbortController() };
@@ -93,8 +104,9 @@ function ask(repoId: RepoId, op: OpKind, options: { title: string; body: string;
 }
 
 /**
- * Runs `call`; when it succeeds, the stop has ended: its editor edits go (they were
- * named in the confirmation, or none can exist after a Continue) and a new stop begins.
+ * Runs `call` through the write gate as the write `label`; when it succeeds, the stop has
+ * ended: its editor edits go (a Skip or Abort named them in its confirmation; a Continue
+ * is enabled only once no file is conflicted) and a new stop begins.
  */
 function run<T>(repoId: RepoId, label: string, call: (opId: string) => Promise<T>, handled?: (e: CoreError) => boolean) {
   return gatedWrite(repoId, label, call, { handled }).then((r) => {
@@ -126,6 +138,10 @@ function runAgreeing(
   });
 }
 
+/**
+ * Continue: clears the after-abort line and sends `op_continue`, with no question unless
+ * the core answers `ConfirmDrop`: then `Continue the …?` is asked, and on yes it is sent again.
+ */
 export function cont(repoId: RepoId, op: OpKind): void {
   setAfterAbort(repoId, null);
   // Git decides what it continues over; the core asks first, through `ConfirmDrop`, when
@@ -137,6 +153,11 @@ export function cont(repoId: RepoId, op: OpKind): void {
   });
 }
 
+/**
+ * Skip: asks first (the sentence depends on the rebase step the status last showed: a
+ * message refused by a hook or signing, or commits squashed into the stopped one), naming
+ * any unsaved editor edits, then sends `op_skip`.
+ */
 export function skip(repoId: RepoId, op: OpKind): void {
   const name = OP_NAME[op];
   const step = currentStatus(repoId)?.rebase_step;
@@ -162,8 +183,14 @@ export function skip(repoId: RepoId, op: OpKind): void {
   });
 }
 
+/** The sentence added when skipping also drops the commits squashed into the stopped commit. */
 const SKIP_DROPS = "Skipping this commit also drops the commits squashed into it.";
 
+/**
+ * Abort: asks first, naming any unsaved editor edits, then sends `op_abort`; once it
+ * succeeds, reads the references (`refs_list`) and, if the same banner is still mounted,
+ * shows where HEAD is now. The branch name in that line is not passed through `oneLine`.
+ */
 export function abort(repoId: RepoId, op: OpKind): void {
   const name = OP_NAME[op];
   ask(repoId, op, {

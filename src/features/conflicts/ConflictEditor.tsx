@@ -10,10 +10,12 @@
  * the person confirms it (Git allows it). Every write goes through the repository's
  * write gate.
  *
- * Unsaved edits are never written without the person's action and never lost silently:
- * Close asks before dropping them; anything else that closes the editor (choosing
- * another file or a commit, switching tab) keeps them as a draft, restored when the file
- * is opened again. Taking a side over edits asks first. While the editor has unsaved
+ * Unsaved edits are never written without the person's action. Close asks before dropping
+ * them; anything else that closes the editor (choosing another file or a commit, switching
+ * tab) keeps them as a draft, restored when the file is opened again, unless the editor's
+ * stop has ended (they go with it: a Skip or Abort confirmation names them) or the file is
+ * no longer conflicted (they are dropped, and a notice says so). Taking a side over edits
+ * asks first. While the editor has unsaved
  * edits they are registered in `drafts.ts`, so a Skip or Abort confirmation names them.
  *
  * The editor belongs to one stop of one operation: the working changes key it by the
@@ -23,9 +25,9 @@
  * change: an unedited editor shows the new content; one with unsaved edits keeps them,
  * says the file changed on disk, and Save asks before replacing the newer content.
  * Every save reads the file first and asks the same when it is not the text the editor
- * was loaded from. That narrows the window but cannot close it: `file_write` replaces
- * the file atomically, not conditionally, so a change made between that read and the
- * write is overwritten.
+ * was loaded from. The write then carries the text of that read (`expected`): the core
+ * writes nothing and answers `FileChanged` when the file is no longer exactly that, and
+ * the editor keeps its text, says the file changed on disk and reads it again.
  *
  * A file the editor cannot show (binary, too large, not UTF-8, absent from the working
  * tree) still offers taking a side, and marking it resolved as the working tree has it.
@@ -64,12 +66,15 @@ import { conflictLabels } from "./labels";
 import { MergeToolButton } from "./MergeToolButton";
 import { ViewSwitch } from "./ViewSwitch";
 
+/** What the working changes give the editor of one conflicted file. */
 type Props = {
+  /** The repository the file is in. */
   repoId: RepoId;
   /** The conflicted file, repo-relative. */
   path: string;
   /** The operation in progress; null for conflicts from applying a stash. */
   op: OpKind | null;
+  /** Closes the editor; called by Close (after its question when there are unsaved edits). */
   onClose: () => void;
   /**
    * Whether `path` is still conflicted, as last read. Asked when the editor goes away:
@@ -78,12 +83,33 @@ type Props = {
   isConflicted?: () => boolean;
 };
 
+/**
+ * Where the editor is with the file: being read, read as text (`base`: the text on disk;
+ * `initial`: what the editor starts with, a restored draft or `base`; `note`: a line for
+ * the bar's note), or not shown here, with the core's reason.
+ */
 type Phase =
   | { k: "reading" }
   /** `version` changes when the file is shown afresh, so the editor starts over. */
   | { k: "text"; base: string; initial: string; note: string | null; version: number }
   | { k: "unreadable"; reason: string };
 
+/**
+ * The editor of `path`: its bar (the file's name, `unsaved edits`, `changed on disk`, the
+ * view switch, disabled, while the workbench is not shown (the file being read or
+ * unreadable, the editor's code loading or failed), `Open in TOOL`, the take buttons, Save,
+ * `Save and mark resolved` or `Mark resolved as it is`, Close), automatic resolution's part
+ * for a file resolved automatically, a note on the sides, and the text or side-by-side view
+ * (`ConflictWorkbench.tsx`, once its code is in). It reads the file with `file_read` and
+ * writes with `file_write`, `conflict_mark_resolved` and `conflict_take`, each through the
+ * write gate (the merge tool button and automatic resolution's part send their own writes,
+ * through the gate too). The file's path is shown as it is in the bar and its title, the
+ * section's label and the `Reading …` line and tip. The notice of dropped edits shows it
+ * through `visibleText` (line breaks kept). The write labels hold it as it is and are shown
+ * through `oneLine` (among them the disabled reasons, the running line and its Cancel
+ * button), through `visibleText` in the busy notice, and as they are in the merge tool
+ * button's tip. Confirmations show it through `oneLine`.
+ */
 export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Props) {
   const [phase, setPhase] = useState<Phase>({ k: "reading" });
   const [editorCode, setEditorCode] = useState<"loading" | "ready" | "failed">(loadedEditor() ? "ready" : "loading");

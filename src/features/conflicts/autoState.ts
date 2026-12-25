@@ -1,25 +1,33 @@
 /**
  * Automatic conflict resolution, the part on the first screen: kept small, since the
- * work and the views are in `autoResolve.tsx`, loaded on first use (when an operation
- * the app ran stops with conflicts, or the conflict view is shown).
+ * work and the views are in `autoResolve.tsx`, loaded on first use (when a write of the
+ * app answers `Conflicts`, or the conflict banner shows a stop with conflicts, or the
+ * conflict editor opens a file resolved automatically).
  *
  * - The files of each repository resolved automatically and not yet accepted, as the
- *   core last said (`conflict_auto_resolved`, read by the conflict view), so the
+ *   core last said (`conflict_auto_resolved`, read by `autoResolve.tsx`), so the
  *   conflict list can mark them and the conflict editor can show what was kept.
- * - `afterStop`: the one place an operation the app ran tells that it stopped with
- *   conflicts (`gatedWrite`, on a write that answered `Conflicts`, through `onConflictStop`). Never at launch, never
- *   when a repository opens in a conflicted state, never for an operation started outside
- *   the app: those only show the button `Resolve automatically`.
+ * - `afterStop`: the one place a write of the app tells that it stopped with conflicts
+ *   (`gatedWrite`, on a write that answered `Conflicts`, through `onConflictStop`). Not at
+ *   launch, not when a repository opens in a conflicted state, not when an operation run
+ *   in a terminal stops (a Continue or Skip of it from the app that stops again does
+ *   tell): those only show the button `Resolve automatically`. A stash applied with
+ *   conflicts tells too; a run started then is refused by the core, and that refusal is
+ *   not shown.
  */
 import { Suspense, createElement, lazy, useState, useSyncExternalStore, type ComponentType } from "react";
 import type { AutoResolved_Serialize, RepoId } from "../../ipc/bindings";
 import { onConflictStop } from "../layout/gatedWrite";
 import { notifyError } from "../oplog/Notice";
 
+/** A repository's files resolved automatically and not accepted, as the core listed them. */
 export type AutoFiles = readonly AutoResolved_Serialize[];
 
+/** The one empty list, so a repository with none gives the same value on every read. */
 const NONE: AutoFiles = [];
+/** Each repository's list; a repository with none has no entry. */
 const files = new Map<RepoId, AutoFiles>();
+/** The components following any repository's list (`useAutoResolved`). */
 const listeners = new Set<() => void>();
 
 /** The files of `repoId` resolved automatically and not accepted, as last read. */
@@ -27,6 +35,7 @@ export function autoResolvedNow(repoId: RepoId): AutoFiles {
   return files.get(repoId) ?? NONE;
 }
 
+/** Keeps `next` as `repoId`'s list (an empty one drops the entry) and tells the followers. */
 export function setAutoResolved(repoId: RepoId, next: AutoFiles): void {
   if (next.length === 0 && !files.has(repoId)) return;
   if (next.length === 0) files.delete(repoId);
@@ -45,11 +54,13 @@ export function useAutoResolved(repoId: RepoId): AutoFiles {
   );
 }
 
+/** What `autoResolve.tsx` exports, as the lazy load gives it. */
 type AutoModule = typeof import("./autoResolve");
 
 /** The words of a failed load of the work and the views. */
 const LOAD_FAILED = "The conflict tools could not be loaded.";
 
+/** How the module is loaded: a dynamic import, replaced by tests. */
 let importer: () => Promise<AutoModule> = () => import("./autoResolve");
 /** The load under way or done; cleared when it fails, so the next need loads again. */
 let loading: Promise<AutoModule> | null = null;
@@ -99,11 +110,12 @@ function part<P extends object>(pick: (m: AutoModule) => ComponentType<P>): Comp
   };
 }
 
-/** The banner's part and the conflict editor's part. */
+/** The banner's part (`AutoBanner`), rendered by `ConflictBanner.tsx`. */
 export const LazyAutoBanner = part((m) => m.AutoBanner);
+/** The conflict editor's part (`AutoPanel`), rendered by `ConflictEditor.tsx` for a file resolved automatically. */
 export const LazyAutoPanel = part((m) => m.AutoPanel);
 
-/** An operation the app ran in `repoId` stopped with conflicts. A failed load is told by `loadAuto`. */
+/** A write of the app in `repoId` answered `Conflicts`. A failed load is told by `loadAuto`. */
 export function afterStop(repoId: RepoId): void {
   loadAuto().then(
     (m) => m.afterStop(repoId),

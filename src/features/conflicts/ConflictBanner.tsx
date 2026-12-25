@@ -16,7 +16,8 @@
  * it (`autoResolve.tsx`, loaded then): how many files were resolved automatically,
  * `Accept all`, or `Resolve automatically`.
  *
- * Nothing is rendered while nothing is stopped.
+ * While nothing is stopped, only its live region is rendered: empty, or holding the line on
+ * where HEAD is after an abort.
  */
 import { Suspense, useEffect, type ReactNode } from "react";
 import type { OpKind, RepoId, Status } from "../../ipc/bindings";
@@ -28,8 +29,15 @@ import { LazyAutoBanner } from "./autoState";
 import { attachFinish, conflictedFiles, followOp, setAfterAbort, SKIPPABLE, useAfterAbort } from "./finish";
 import { conflictLabels, OP_NAME } from "./labels";
 
+/** `repoId`: the repository whose status the banner follows. */
 type Props = { repoId: RepoId };
 
+/**
+ * The banner of `repoId`, from its status (`useStatus`): the stop's sentence, the sides'
+ * names, Continue, Skip and Abort (`finishActions`, disabled while a write runs, saying
+ * which), automatic resolution's line, or, once nothing is stopped, the after-abort line
+ * with `Dismiss`. That line holds the branch name as `refs_list` gave it, not cleaned.
+ */
 export function ConflictBanner({ repoId }: Props) {
   const status = useStatus(repoId);
   const running = useWriteInFlight(repoId);
@@ -133,6 +141,7 @@ export function ConflictBanner({ repoId }: Props) {
   );
 }
 
+/** The sentence after the banner's first words: what is left and what to do, by what the status shows. */
 function describe(status: Status, op: OpKind | null): string {
   const n = status.conflicted.length;
   if (!op) return `Resolve ${n === 1 ? "the conflicted file" : `each of the ${n} conflicted files`} in the working changes; the stash was kept.`;

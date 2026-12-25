@@ -1,3 +1,6 @@
+// The reading of conflict blocks (`blocks.ts`): which marker lines make a block and which
+// are counted as in none, replacing a block with a choice (through the editor's
+// `applyBlock`), locating each block's part in a side, and the actions' words.
 import { EditorState } from "@codemirror/state";
 import { expect, test } from "vitest";
 import { applyBlock, conflictsField } from "../diff/conflictBlocks";
@@ -275,7 +278,7 @@ test("the actions read with the editor's side names, so a rebase reads different
   ]);
 });
 
-/** `locateBlocks` as it was before B267: every place tried by a scan outward over the side. */
+/** `locateBlocks` as it was before the side's lines were indexed: every place tried by a scan outward over the side. */
 function locateByScan(sideLines: readonly string[], lines: readonly string[], blocks: readonly Block[], side: "ours" | "theirs") {
   const bareLine = (l: string) => (l.endsWith("\r") ? l.slice(0, -1) : l);
   const plain = sideLines.map(bareLine);
