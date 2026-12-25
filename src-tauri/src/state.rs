@@ -1056,10 +1056,23 @@ impl AppState {
     ///
     /// "Last asked for" is the tab's scope, not the current graph's: while a graph for
     /// one scope starts, asking for the scope before it starts another, which wins.
+    ///
+    /// `user.email` is read again when Mine is asked for, and when the graph in place has
+    /// none (set since, perhaps, as the tip asked): a new one replaces the graph even in
+    /// the same scope. Mine is never built without one: asked then, nothing changes.
     pub fn set_graph_scope(&self, id: RepoId, scope: GraphScope) -> Result<Arc<Graph>> {
+        let current = self.graph(id)?;
+        let email = match scope == GraphScope::Mine || current.email.is_none() {
+            true => Some(self.repo(id)?.user_email()),
+            false => None,
+        };
+        if scope == GraphScope::Mine && email == Some(None) {
+            return Ok(current);
+        }
         let mut graphs = self.lock_graphs();
         let slot = graphs.slots.get_mut(&id).ok_or_else(closed)?;
-        if slot.scope != scope {
+        let email_moved = email.is_some_and(|email| email != slot.graph.email);
+        if slot.scope != scope || email_moved {
             slot.scope = scope;
             // This graph reads the references as they are now: nothing is left to refresh.
             slot.refresh = Refresh::default();
@@ -3581,6 +3594,14 @@ pub(crate) mod tests {
     fn all_mine_all_asked_quickly_ends_in_all() {
         let f = Fixture::new();
         let (dir, _) = branched(&f, "a");
+        // Mine is chosen only with an e-mail; this repository's own, whatever the machine's.
+        let ok = Command::new("git")
+            .args(["config", "user.email", "me@example.com"])
+            .current_dir(&dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
         let state = f.state();
         // Holds the Mine graph (generation 1) after its store started and before it is
         // put in place, until All has been asked for and answered.
@@ -3766,6 +3787,62 @@ pub(crate) mod tests {
             (graph.generation, graph.scope, graph.email.as_deref()),
             (2, GraphScope::Mine, Some("other@example.com"))
         );
+    }
+
+    /// B73: `user.email` is read again when Mine is asked for, and when the graph in place
+    /// has none (the interface asks for its scope again when the window comes back after
+    /// the tip said to set it). Mine is never built without one.
+    #[test]
+    fn user_email_is_read_again_when_mine_is_asked_for_or_the_graph_has_none() {
+        let f = Fixture::new();
+        let (dir, _) = branched(&f, "a");
+        let config = |email: &str| {
+            let ok = Command::new("git")
+                .args(["config", "user.email", email])
+                .current_dir(&dir)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok);
+        };
+        // An empty e-mail of the repository's own: none, whatever the machine's is.
+        config("");
+        let state = f.state();
+        let id = state.open(&dir).unwrap().id;
+        let shown = |g: &Graph| (g.generation, g.scope, g.email.clone());
+        assert_eq!(shown(&state.graph(id).unwrap()), (0, GraphScope::All, None));
+        // Mine without an e-mail: nothing starts, the scope stays.
+        let g = state.set_graph_scope(id, GraphScope::Mine).unwrap();
+        assert_eq!(shown(&g), (0, GraphScope::All, None));
+        let g = state.set_graph_scope(id, GraphScope::All).unwrap();
+        assert_eq!(shown(&g), (0, GraphScope::All, None), "nothing new to read");
+
+        // Set meanwhile: the same scope asked again reads it, and the graph follows.
+        config("me@example.com");
+        let g = state.set_graph_scope(id, GraphScope::All).unwrap();
+        assert_eq!(
+            shown(&g),
+            (1, GraphScope::All, Some("me@example.com".into()))
+        );
+        let g = state.set_graph_scope(id, GraphScope::All).unwrap();
+        assert_eq!(
+            g.generation, 1,
+            "an e-mail in place is not read again for All"
+        );
+        let g = state.set_graph_scope(id, GraphScope::Mine).unwrap();
+        assert_eq!(
+            shown(&g),
+            (2, GraphScope::Mine, Some("me@example.com".into()))
+        );
+        // Mine asked again reads it again.
+        config("other@example.com");
+        let g = state.set_graph_scope(id, GraphScope::Mine).unwrap();
+        assert_eq!(
+            shown(&g),
+            (3, GraphScope::Mine, Some("other@example.com".into()))
+        );
+        let g = state.set_graph_scope(id, GraphScope::Mine).unwrap();
+        assert_eq!(g.generation, 3, "the same e-mail starts nothing");
     }
 
     #[test]

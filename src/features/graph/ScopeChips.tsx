@@ -10,9 +10,12 @@
  * Mine is unavailable while Git has no `user.email`, and says why in its `title` and, for
  * assistive technology, through `aria-describedby` to a visually hidden element (not
  * `aria-description`, which is not yet in a published ARIA standard); before the graph
- * reports, none is checked and none can be chosen.
+ * reports, none is checked and none can be chosen. The arrows skip it, but a click on it
+ * still asks: the core reads `user.email` again and builds Mine only with one. Once its
+ * tip has been shown, coming back to the window asks for the graph's scope again, so the
+ * core reads `user.email` again (never on a timer).
  */
-import { useId, useRef, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, type KeyboardEvent } from "react";
 import type { GraphScope } from "../../ipc/bindings";
 import type { GraphInfo } from "./GraphCanvas";
 import { NO_EMAIL, SCOPES } from "./limitText";
@@ -33,11 +36,29 @@ export function ScopeChips({ info, onChoose }: Props) {
   const whyId = useId();
   const available = (scope: GraphScope) => info !== null && !(scope === "Mine" && info.email === null);
   const checkedAt = SCOPES.findIndex((c) => c.scope === info?.scope);
+  // Mine's tip, which says to set user.email, has been shown since the graph had none.
+  const told = useRef(false);
+  const ask = useRef(onChoose);
+  ask.current = onChoose;
+  const scope = info?.scope ?? null;
+  const noEmail = info !== null && info.email === null;
+  useEffect(() => {
+    if (!noEmail || scope === null) {
+      told.current = false;
+      return;
+    }
+    const back = () => {
+      if (told.current) ask.current(scope);
+    };
+    window.addEventListener("focus", back);
+    return () => window.removeEventListener("focus", back);
+  }, [noEmail, scope]);
 
   // The checked chip asks too: the core judges against the scope last asked for, which
   // may not be the graph on screen yet, and starts nothing when it is the same.
+  // Mine without an e-mail asks too: the core reads it again.
   function choose(scope: GraphScope) {
-    if (available(scope)) onChoose(scope);
+    if (available(scope) || (scope === "Mine" && info !== null)) onChoose(scope);
   }
 
   function onKeyDown(e: KeyboardEvent, at: number) {
@@ -76,6 +97,7 @@ export function ScopeChips({ info, onChoose }: Props) {
               tabIndex={on || (checkedAt < 0 && i === 0) ? 0 : -1}
               className={`${CHIP} ${on ? ON : OFF}`}
               onClick={() => choose(scope)}
+              onMouseEnter={why ? () => void (told.current = true) : undefined}
               onKeyDown={(e) => onKeyDown(e, i)}
             >
               {label}

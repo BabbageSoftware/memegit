@@ -68,8 +68,10 @@ export const commands = {
 	graphRun: (id: RepoId, anchor: string, to: RunTo, options?: InvokeOptions) => __TAURI_INVOKE<GraphRun>("graph_run", { id, anchor, to }, options),
 	/**
 	 * Makes `scope` the scope of tab `id`'s graph: a new graph, one generation later, unless
-	 * `scope` is the one last asked for. Answers with the graph now in place, before any of
-	 * its rows are known; its progress follows as `GraphProgress` events.
+	 * `scope` is the one last asked for and `user.email` is as the graph has it (read again
+	 * for Mine, and when the graph has none). Mine without an e-mail changes nothing. Answers
+	 * with the graph now in place, before any of its rows are known; its progress follows as
+	 * `GraphProgress` events.
 	 */
 	graphSetScope: (id: RepoId, scope: GraphScope, options?: InvokeOptions) => __TAURI_INVOKE<GraphLength_Serialize>("graph_set_scope", { id, scope }, options),
 	/**

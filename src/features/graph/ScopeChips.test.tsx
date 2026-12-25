@@ -95,7 +95,7 @@ const description = (el: HTMLElement) =>
     .map((id) => document.getElementById(id)?.textContent ?? "")
     .join(" ");
 
-test("without user.email Mine is unavailable, says why, and is never chosen", () => {
+test("without user.email Mine is unavailable, says why, and only a click on it asks (the core reads user.email again)", () => {
   const onChoose = vi.fn();
   render(<ScopeChips info={info("All", null)} onChoose={onChoose} />);
   const mine = chip("Mine");
@@ -106,8 +106,12 @@ test("without user.email Mine is unavailable, says why, and is never chosen", ()
   expect(document.getElementById(mine.getAttribute("aria-describedby")!)!.className).toContain("sr-only");
   expect(description(chip("All"))).toBe("");
   expect(chip("All").getAttribute("aria-disabled")).not.toBe("true");
+  // B73: choosing Mine asks the core, which reads user.email again; it builds Mine only
+  // with one.
   fireEvent.click(mine);
-  expect(onChoose).not.toHaveBeenCalled();
+  expect(onChoose).toHaveBeenCalledTimes(1);
+  expect(onChoose).toHaveBeenLastCalledWith("Mine");
+  onChoose.mockClear();
   chip("All").focus();
   fireEvent.keyDown(chip("All"), { key: "ArrowLeft" });
   // Mine is skipped: wrapping left from All lands on Current branch.
@@ -116,6 +120,26 @@ test("without user.email Mine is unavailable, says why, and is never chosen", ()
   fireEvent.keyDown(chip("Current branch"), { key: "ArrowRight" });
   expect(document.activeElement).toBe(chip("All"));
   expect(onChoose).not.toHaveBeenCalledWith("Mine");
+});
+
+test("B73: back in the window after Mine's tip said to set user.email, the graph's scope is asked for again", () => {
+  const onChoose = vi.fn();
+  const { rerender } = render(<ScopeChips info={info("CurrentBranch", null)} onChoose={onChoose} />);
+  // Not told yet: coming back asks nothing.
+  fireEvent.focus(window);
+  expect(onChoose).not.toHaveBeenCalled();
+  fireEvent.mouseEnter(chip("Mine"));
+  expect(onChoose).not.toHaveBeenCalled();
+  fireEvent.focus(window);
+  expect(onChoose).toHaveBeenCalledTimes(1);
+  expect(onChoose).toHaveBeenLastCalledWith("CurrentBranch");
+  // Still none: the next return asks again.
+  fireEvent.focus(window);
+  expect(onChoose).toHaveBeenCalledTimes(2);
+  // Set: nothing more to read.
+  rerender(<ScopeChips info={info("CurrentBranch")} onChoose={onChoose} />);
+  fireEvent.focus(window);
+  expect(onChoose).toHaveBeenCalledTimes(2);
 });
 
 test("before the graph reports, no chip is checked and none can be chosen", () => {
