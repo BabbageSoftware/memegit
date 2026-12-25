@@ -4648,6 +4648,176 @@ pub(crate) mod tests {
         assert!(!pid_written(&f), "nothing ran");
     }
 
+    /// The operation id of the commit that holds the write turn in the tests below.
+    const HOLD: &str = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+
+    /// A state with writes started and repository `a` open: one commit on its current
+    /// branch (the name returned), a remote `origin` (an address never reached) with a
+    /// fetched `origin/main`, and a `pre-commit` hook that writes its process id to
+    /// `hook.pid` and then hangs.
+    fn held_repo(f: &Fixture) -> (AppState, RepoId, PathBuf, String) {
+        let a = f.repo("a");
+        let env = test_git::git_env_with(&f.base(), Path::new("/dev/null"), &test_git::IDENTITY);
+        let git = |args: &[&str]| {
+            let out = test_git::git_with(&a, &env).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["commit", "--allow-empty", "-qm", "one"]);
+        git(&["remote", "add", "origin", "/nowhere/origin.git"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let branch = git(&["symbolic-ref", "--short", "HEAD"]);
+        let (state, id, pid) = {
+            let pid = a.join("hook.pid");
+            let hook = a.join(".git/hooks/pre-commit");
+            std::fs::write(
+                &hook,
+                format!("#!/bin/sh\necho $$ > '{}'\nsleep 60\n", pid.display()),
+            )
+            .unwrap();
+            let ok = Command::new("chmod").arg("+x").arg(&hook).status().unwrap();
+            assert!(ok.success());
+            let state = AppState::without_settings(memegit_core::platform::locate_git());
+            state.start_writes(EnvSource::fixed(env.clone()), |_| {});
+            let id = state.open(&a).unwrap().id;
+            (state, id, pid)
+        };
+        (state, id, pid, branch)
+    }
+
+    /// Runs `write` as operation `OP` while a hung commit (operation `HOLD`) holds the
+    /// write turn, cancels `OP` once it is registered, then cancels the commit; returns
+    /// `write`'s result.
+    fn cancelled_while_waiting<T>(
+        state: &AppState,
+        id: RepoId,
+        pid: &Path,
+        write: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let writer = state.writer(id).unwrap();
+        // Boxed: the writes' futures together are too large for a test thread's stack.
+        rt.block_on(Box::pin(async {
+            let held = Box::pin(state.run_as_op(Some(HOLD), writer.commit("held", false)));
+            let waiting = async {
+                while !pid.exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                let cancel = async {
+                    while state.running_ops() < 2 {
+                        tokio::task::yield_now().await;
+                    }
+                    state.op_cancel(OP);
+                };
+                let write = Box::pin(state.run_as_op(Some(OP), write));
+                let (result, ()) = tokio::join!(write, cancel);
+                state.op_cancel(HOLD);
+                result
+            };
+            let (held, result) = tokio::join!(held, waiting);
+            assert_eq!(held.unwrap_err().kind, ErrorKind::Cancelled);
+            result
+        }))
+    }
+
+    /// `branch.<branch>.remote` in repository `id`'s own configuration, if set.
+    fn upstream_remote(state: &AppState, id: RepoId, branch: &str) -> Option<String> {
+        let dir = state.writer(id).unwrap().repo().workdir().to_path_buf();
+        let out = test_git::git(&dir)
+            .args(["config", "--local", &format!("branch.{branch}.remote")])
+            .output()
+            .unwrap();
+        out.status
+            .success()
+            .then(|| String::from_utf8(out.stdout).unwrap().trim().to_string())
+    }
+
+    /// Setting an upstream as an operation is cancelled while it waits for the write turn:
+    /// nothing is written. The same write uncancelled sets it.
+    #[test]
+    fn setting_an_upstream_as_an_operation_can_be_cancelled() {
+        let f = Fixture::new();
+        let (state, id, pid, branch) = held_repo(&f);
+        let writer = state.writer(id).unwrap();
+        let err = cancelled_while_waiting(
+            &state,
+            id,
+            &pid,
+            writer.set_upstream(&branch, "origin", "main"),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Cancelled);
+        assert_eq!(state.running_ops(), 0, "both ids are free again");
+        assert_eq!(upstream_remote(&state, id, &branch), None);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(Box::pin(state.run_as_op(
+            Some(OP),
+            writer.set_upstream(&branch, "origin", "main"),
+        )))
+        .unwrap();
+        assert_eq!(
+            upstream_remote(&state, id, &branch).as_deref(),
+            Some("origin")
+        );
+    }
+
+    /// Removing an upstream as an operation is cancelled while it waits for the write
+    /// turn: the upstream stays.
+    #[test]
+    fn removing_an_upstream_as_an_operation_can_be_cancelled() {
+        let f = Fixture::new();
+        let (state, id, pid, branch) = held_repo(&f);
+        let writer = state.writer(id).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(Box::pin(writer.set_upstream(&branch, "origin", "main")))
+            .unwrap();
+        drop(rt);
+        let err =
+            cancelled_while_waiting(&state, id, &pid, writer.unset_upstream(&branch)).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Cancelled);
+        assert_eq!(state.running_ops(), 0, "both ids are free again");
+        assert_eq!(
+            upstream_remote(&state, id, &branch).as_deref(),
+            Some("origin")
+        );
+    }
+
+    /// Dropping an undo step as an operation is cancelled while it waits for the write
+    /// turn: it ends as `Cancelled`, not with the drop's own answer (here a refusal: no
+    /// step is stuck), which it gives uncancelled.
+    #[test]
+    fn dropping_an_undo_step_as_an_operation_can_be_cancelled_before_it_starts() {
+        let f = Fixture::new();
+        let (state, id, pid, _) = held_repo(&f);
+        let writer = state.writer(id).unwrap();
+        let err =
+            cancelled_while_waiting(&state, id, &pid, writer.undo_drop(1, &[], false)).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Cancelled);
+        assert_eq!(state.running_ops(), 0, "both ids are free again");
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = rt
+            .block_on(Box::pin(
+                state.run_as_op(Some(OP), writer.undo_drop(1, &[], false)),
+            ))
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::GitFailed);
+        assert!(err.message.contains("not stuck"), "{}", err.message);
+    }
+
     fn pid_written(f: &Fixture) -> bool {
         f.base().join("a/hook.pid").exists()
     }

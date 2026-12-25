@@ -217,10 +217,10 @@ repository's write gate (`layout/writeGate.ts`):
 - `useWriteInFlight` gives every component the running write's label, so they disable their write
   actions. The disabled reason reads `Wait for “…” to finish` (`busyText` in `actions/types.ts`).
 - Every write gets a fresh operation id (`crypto.randomUUID`). A write whose command takes it can
-  be asked to stop (`cancelWrite` sends `op_cancel`). Setting and removing an upstream and
-  dropping an undo step send commands that take no id (`set_upstream`, `unset_upstream` in
-  `commands/remote.rs`, `undo_drop` in `commands/steps.rs`): for them Cancel stops nothing, and
-  the write ends as it would have. Cancel is not a write and stays available.
+  be asked to stop (`cancelWrite` sends `op_cancel`). The core stops it only while it waits for the
+  write turn or runs a Git command: dropping an undo step (`undo_drop` in `commands/steps.rs`)
+  runs no Git command, so once it has the turn Cancel stops nothing and the drop ends as it would
+  have. Cancel is not a write and stays available.
 - Three creations have no gate because no tab exists for them yet: the clone (`remotes/ops.ts`,
   through `track`), `git init` (`New repository`'s `Local only`, which calls `repoInitDialog`
   directly, `initLocal` in `App.tsx`) and `On GitHub`'s create from a folder

@@ -101,7 +101,7 @@ export function UpstreamDialog({ bench, branch, onClose }: Props) {
     if (blocked) return;
     setSending(true);
     setError(null);
-    write(bench, `Setting the upstream of ${branch}`, () => commands.setUpstream(bench.repoId, branch, remote, trimmed), refused).then((r) => {
+    write(bench, `Setting the upstream of ${branch}`, (opId) => commands.setUpstream(bench.repoId, branch, remote, trimmed, opId), refused).then((r) => {
       if (!alive.current) return;
       setSending(false);
       if (r?.ok) onClose();

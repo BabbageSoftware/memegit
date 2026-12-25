@@ -419,8 +419,10 @@ pub async fn push_target(
 /// `git remote` lists, and `name` is a branch name.
 ///
 /// Checks the tab id; the remote list is the one `git remote` gives inside the write turn.
-/// Takes no operation id, so it cannot be cancelled. Sends `RepoChanged` with `Refs`
-/// whatever the outcome.
+/// An operation, which can be cancelled, only when `op_id` is given
+/// (`AppState::run_as_op`, which checks it): a cancel stops the wait for the write turn
+/// and the Git command running (`git remote`, the name check, or the write itself). Sends
+/// `RepoChanged` with `Refs` whatever the outcome.
 #[tauri::command]
 pub async fn set_upstream(
     app: AppHandle,
@@ -429,9 +431,15 @@ pub async fn set_upstream(
     branch: String,
     remote: String,
     name: String,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.set_upstream(&branch, &remote, &name).await;
+    let result = state
+        .run_as_op(
+            op_id.as_deref(),
+            writer.set_upstream(&branch, &remote, &name),
+        )
+        .await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
     result
 }
@@ -441,17 +449,22 @@ pub async fn set_upstream(
 ///
 /// Checks the tab id. Among the refusals `RepoWriter::unset_upstream` lists, inside the
 /// write turn: `branch` must be a local branch (not a symbolic reference, not starting
-/// with `-`). Takes no operation id, so it cannot
-/// be cancelled. Sends `RepoChanged` with `Refs` whatever the outcome.
+/// with `-`). An operation, which can be cancelled, only when `op_id` is given
+/// (`AppState::run_as_op`, which checks it): a cancel stops the wait for the write turn and
+/// `git branch --unset-upstream` while it runs. Sends `RepoChanged` with `Refs` whatever
+/// the outcome.
 #[tauri::command]
 pub async fn unset_upstream(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
     branch: String,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.unset_upstream(&branch).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.unset_upstream(&branch))
+        .await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
     result
 }

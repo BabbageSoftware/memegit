@@ -269,10 +269,12 @@ export const commands = {
 	 * the confirmation named; the core refuses when the drop would give up more. The paths in
 	 * `gives_up` are only compared, never acted on. The step's saved copies in the app's
 	 * step store are deleted; the repository's files, index and references do not change, so
-	 * no `RepoChanged` is sent. The timeline change arrives as `StepsChanged`. Takes no
-	 * `op_id` and cannot be cancelled.
+	 * no `RepoChanged` is sent. The timeline change arrives as `StepsChanged`. An operation
+	 * only when `op_id` is given (`AppState::run_as_op`, which checks it); the drop runs no Git
+	 * command, so a cancel stops it only while it waits for the write turn: once it has the
+	 * turn it ends as it would have.
 	 */
-	undoDrop: (id: RepoId, step: number, givesUp: string[], givesUpStaging: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("undo_drop", { id, step, givesUp, givesUpStaging }, options),
+	undoDrop: (id: RepoId, step: number, givesUp: string[], givesUpStaging: boolean, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("undo_drop", { id, step, givesUp, givesUpStaging, opId }, options),
 	/**
 	 * Whether the write a confirmation asks about (a discard, a hard reset, a change of
 	 * references) will be undoable. A yes is kept as a promise for that write.
@@ -536,20 +538,24 @@ export const commands = {
 	 * `git remote` lists, and `name` is a branch name.
 	 * 
 	 * Checks the tab id; the remote list is the one `git remote` gives inside the write turn.
-	 * Takes no operation id, so it cannot be cancelled. Sends `RepoChanged` with `Refs`
-	 * whatever the outcome.
+	 * An operation, which can be cancelled, only when `op_id` is given
+	 * (`AppState::run_as_op`, which checks it): a cancel stops the wait for the write turn
+	 * and the Git command running (`git remote`, the name check, or the write itself). Sends
+	 * `RepoChanged` with `Refs` whatever the outcome.
 	 */
-	setUpstream: (id: RepoId, branch: string, remote: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_upstream", { id, branch, remote, name }, options),
+	setUpstream: (id: RepoId, branch: string, remote: string, name: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_upstream", { id, branch, remote, name, opId }, options),
 	/**
 	 * Removes the upstream of local branch `branch` of repository `id`, as a step that can be
 	 * undone. Refused when it has none.
 	 * 
 	 * Checks the tab id. Among the refusals `RepoWriter::unset_upstream` lists, inside the
 	 * write turn: `branch` must be a local branch (not a symbolic reference, not starting
-	 * with `-`). Takes no operation id, so it cannot
-	 * be cancelled. Sends `RepoChanged` with `Refs` whatever the outcome.
+	 * with `-`). An operation, which can be cancelled, only when `op_id` is given
+	 * (`AppState::run_as_op`, which checks it): a cancel stops the wait for the write turn and
+	 * `git branch --unset-upstream` while it runs. Sends `RepoChanged` with `Refs` whatever
+	 * the outcome.
 	 */
-	unsetUpstream: (id: RepoId, branch: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("unset_upstream", { id, branch }, options),
+	unsetUpstream: (id: RepoId, branch: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("unset_upstream", { id, branch, opId }, options),
 	/**
 	 * Deletes branch `name` on remote `remote` of repository `id`, with a lease on
 	 * `seen_oid`, the commit the interface showed for `REMOTE/NAME`: refused as stale when this

@@ -12,8 +12,9 @@
  * graph column's width there as `--mg-graph-col` itself, with no render. Above them: the toolbar, the banner of a stopped merge, rebase,
  * cherry-pick or revert, and, while a write of this repository runs, a line saying what
  * is running (its label through `oneLine`), with Cancel. Cancel is offered for every write,
- * but stops only one whose command takes an operation id; those that take none (among them
- * setting or removing an upstream and dropping an undo step) end as they would have.
+ * but stops one only while the core can: while it waits for the repository's write turn or
+ * runs a Git command, when its command took the write's operation id. A write past those
+ * points (dropping an undo step once it has the turn, say) ends as it would have.
  *
  * What it shows (the selected commit, the graph's scroll position, the pane widths, the
  * search and the open diff) is kept per tab in `viewState.ts`, so switching tabs and
