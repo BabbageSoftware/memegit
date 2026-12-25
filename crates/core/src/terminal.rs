@@ -79,6 +79,32 @@ pub struct TermSession {
     /// Wakes the reader when the session ends while it waits for room in the hand-off
     /// queue.
     room: Arc<Room>,
+    /// Set by the exit watch once the shell has exited.
+    exit: Arc<ExitSeen>,
+}
+
+/// Whether the session's exit watch saw the shell exit. Set before the watch wakes the
+/// reader, so the reader always sees it: [`TermProcess::exited`] alone can answer false
+/// for a moment while another thread holds the child (it does not wait for it), and the
+/// watch wakes the reader only once.
+#[derive(Default)]
+struct ExitSeen {
+    seen: AtomicBool,
+    /// Tests only: the reader then ignores [`TermProcess::exited`], as when another
+    /// thread holds the child at each look.
+    #[cfg(test)]
+    blind: AtomicBool,
+}
+
+impl ExitSeen {
+    /// The shell has exited by itself: the exit watch saw it, or the process says so.
+    fn shell_exited(&self, process: &TermProcess) -> bool {
+        #[cfg(test)]
+        if self.blind.load(Ordering::SeqCst) {
+            return self.seen.load(Ordering::SeqCst);
+        }
+        self.seen.load(Ordering::SeqCst) || process.exited()
+    }
 }
 
 impl TermSession {
@@ -177,10 +203,12 @@ impl TermSession {
         let waker = Arc::new(waker);
         let ended = Arc::new(AtomicBool::new(false));
         let room = Arc::new(Room::default());
+        let exit = Arc::new(ExitSeen::default());
         let stop = Stop {
             ended: ended.clone(),
             process: process.clone(),
             room: room.clone(),
+            exit: exit.clone(),
         };
         let (tx, rx) = std::sync::mpsc::sync_channel(HANDOFF_CHUNKS);
         let deliver_stop = stop.clone();
@@ -206,11 +234,13 @@ impl TermSession {
         }
         // The shell's exit wakes the reader: a job it left may hold the terminal open, so
         // no hang-up comes, and the reader waits on no timer.
-        let (exit_process, exit_waker) = (process.clone(), waker.clone());
+        let (exit_process, exit_waker, exit_seen) = (process.clone(), waker.clone(), exit.clone());
         let exit_watch = std::thread::Builder::new()
             .name("memegit-term-exit".into())
             .spawn(move || {
                 exit_process.wait_exited();
+                // Before the wake: the reader looks at it once woken.
+                exit_seen.seen.store(true, Ordering::SeqCst);
                 exit_waker.wake();
             });
         if let Err(e) = exit_watch {
@@ -225,6 +255,7 @@ impl TermSession {
             ended,
             waker,
             room,
+            exit,
         })
     }
 
@@ -277,7 +308,7 @@ impl TermSession {
     /// True once the shell has exited by itself (the session may still hold it unreaped
     /// until it is ended).
     pub fn exited(&self) -> bool {
-        self.process.exited()
+        self.exit.shell_exited(&self.process)
     }
 
     /// Ends the session now: the shell and everything it started are ended (see
@@ -293,6 +324,11 @@ impl TermSession {
 
     /// How many times the reader has woken so far: each wait for output that returned,
     /// and each wait for room in the hand-off queue that returned.
+    #[cfg(test)]
+    fn blind_to_process_exited(&self) {
+        self.exit.blind.store(true, Ordering::SeqCst);
+    }
+
     #[cfg(test)]
     fn reader_wakes(&self) -> usize {
         self.room.wakes.load(Ordering::SeqCst)
@@ -335,6 +371,8 @@ struct Stop {
     process: TermProcess,
     /// Room in the hand-off queue, and the session's end, as the reader waits for them.
     room: Arc<Room>,
+    /// Whether the exit watch saw the shell exit.
+    exit: Arc<ExitSeen>,
 }
 
 impl Stop {
@@ -455,7 +493,7 @@ impl Reader {
             }
             // Asked after every read, not only when output pauses: a job the shell left
             // may keep printing after the shell exits.
-            if !more || self.stop.process.exited() {
+            if !more || self.stop.exit.shell_exited(&self.stop.process) {
                 for _ in 0..DRAIN_READS {
                     match self.reader.read_within(&mut buf, Duration::ZERO) {
                         Ok(Some(n)) if n > 0 => {
@@ -715,6 +753,36 @@ mod tests {
             "the exit was missed"
         );
         assert!(started.elapsed() < Duration::from_secs(5));
+        session.end();
+    }
+
+    /// M2: the reader does not depend on `TermProcess::exited` answering true at the one
+    /// moment it is woken (it answers false while another thread holds the child): the
+    /// exit watch's own record is enough.
+    #[test]
+    fn an_exit_is_seen_even_when_the_process_cannot_be_asked_at_that_moment() {
+        let dir = tempfile::tempdir().unwrap();
+        let exits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = exits.clone();
+        let session = TermSession::open_shell(
+            Path::new("/bin/sh"),
+            &["-c", "sleep 30 & sleep 0.5; exit 0"],
+            dir.path(),
+            &env(),
+            80,
+            24,
+            |_| {},
+            move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            },
+        )
+        .unwrap();
+        session.blind_to_process_exited();
+        assert!(
+            within(|| exits.load(Ordering::SeqCst) == 1),
+            "the exit was missed"
+        );
+        assert!(session.exited());
         session.end();
     }
 }
