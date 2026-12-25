@@ -6,6 +6,9 @@
 //! A fixture is built in `<dir>.partial` and renamed into place when done;
 //! an existing repository at `<dir>` is kept as it is.
 
+// Every item here is documented; this keeps it so (test code is exempt).
+#![cfg_attr(not(test), deny(missing_docs, clippy::missing_docs_in_private_items))]
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{self, BufWriter, Write};
