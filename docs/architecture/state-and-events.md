@@ -23,8 +23,9 @@ and the last HEAD read of each tab.
   be reached at launch. An unreachable tab is gone from the start: every command for it fails, and
   it stays until the person closes it or opens its folder again, which replaces it in place.
 - `RepoId(u32)` is the interface's handle for an open repository. It is issued on open and never
-  reused. Commands about an open repository take its `RepoId`; a path is passed only to open or
-  make one.
+  reused. Commands about an open repository take its `RepoId`. A path from the interface names a
+  file in its working tree, a folder to open or make a repository in, or another of its worktrees
+  (the list is in [layers.md](layers.md)).
 - `gone: Mutex<HashSet<RepoId>>` holds open tabs whose folder disappeared (`mark_gone`). A gone
   tab's commands fail with "The folder … is missing. Close its tab, or restore the folder and open
   it again." A closed tab's commands fail with "That repository is no longer open."
@@ -106,9 +107,14 @@ Reading (`settings::read`):
 - A missing file gives the defaults.
 - A file that is not JSON is kept as `settings.json.bad` and the defaults are used, so a bad file
   never stops launch.
-- Each field is read on its own, and a missing or unknown field gives its default. A commit limit
-  outside its range is brought to the nearest end and an auto fetch interval into its range (0
-  stays off); a value of the wrong kind gives the default. The rest of the file is kept.
+- A missing field gives its default; an extra field is ignored.
+- A theme, commit limit, merge switch, pull mode, auto fetch interval or priority list of the wrong
+  kind or out of range gives its default or nearest allowed value, and the rest of the file is
+  kept. A commit limit outside its range is brought to the nearest end and an auto fetch interval
+  into its range (0 stays off). A priority list keeps only its branch names, the first of repeats,
+  at most 16.
+- A wrong kind in `recent`, `open_tabs` or `active_tab` makes the whole file unreadable as
+  settings: it is kept as `settings.json.bad` and every setting falls back to its default.
 - Any other error (no permission, an I/O error) leaves the file alone. The run uses the defaults,
   saves nothing (`settings_dir` is `None`), and says once: "Settings could not be read, so this run
   uses the defaults and saves nothing. Your settings file is unchanged."

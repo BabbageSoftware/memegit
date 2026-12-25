@@ -62,11 +62,13 @@ mounted only while shown.
 
 ### Lazy dialogs
 
-Dialogs opened rarely are each in a chunk of their own, out of the launch bundle
-(`layout/lazyDialog.tsx`, listed in `layout/WorkspaceDialogs.tsx`).
+Dialogs opened rarely are each in a chunk of their own, out of the launch bundle. Most are made
+with `lazyDialog` (`layout/lazyDialog.tsx`, used in `App.tsx` and `layout/WorkspaceDialogs.tsx`).
+The settings dialog is a plain `React.lazy` chunk (`App.tsx`): it loads when first opened and is
+not fetched in the background.
 
-- `prefetchDialogs()` loads every one in the background after the first frame and the first graph
-  rows (`Root.tsx`), one per idle callback, so no first open waits on its code.
+- `prefetchDialogs()` loads every `lazyDialog` in the background after the first frame and the first
+  graph rows (`Root.tsx`), one per idle callback, so no first open waits on its code.
 - A dialog whose code is in renders at once and never suspends. One opened before its code is in
   shows when it arrives.
 - A load that fails is not kept; the next open tries again. A failed open says
@@ -102,9 +104,11 @@ the dialogs.
 - A layer is armed `ARMING_MS` = 400 ms after it comes on top. Its danger action or Send does
   nothing before then, "so a key or click meant for something else never acts on it".
 
-`confirm/confirm.ts` is the one confirmation the destructive actions ask for: discard, hard reset,
-force delete of an unmerged branch, stash drop, force push. `confirm` resolves `true` only when the
-person chooses the action.
+`confirm/confirm.ts` is the one confirmation the destructive actions ask for, among them discard,
+hard reset, force delete of an unmerged branch, stash drop and force push. Closing a tab that would
+lose something, dropping an undo step, the conflict editor, the finish of a conflicted operation
+(`conflicts/finish.ts`) and the rebase dialog ask through it too. `confirm` resolves `true` only
+when the person chooses the action.
 
 - Confirmations show one at a time, in the order asked; the open one says how many are waiting.
 - One whose subject went (its panel closed, its repository went away, its file changed) is
@@ -139,8 +143,8 @@ the forecast shown while it is about to be chosen (`ghost/ghostStore.ts`).
   `contextmenu` is cancelled, whether or not a component opens a menu of its own there.
 - Outside text entry a secondary press, and a Control-press (which macOS turns into a right-click),
   has its `mousedown` default cancelled, so it does not move the focus. A Control-click's `click`
-  and `dblclick` are stopped too, and so is the `dblclick` of a click series a secondary press
-  began, until the next plain primary press that starts a new series.
+  and `dblclick` are stopped too, and so is the `dblclick` of a click series a secondary or
+  Control-press began, until the next plain primary press that starts a new series.
 
 `selection/guard.ts` is the one guard on text selection. One `selectstart` listener cancels every
 selection that does not start in text entry, a CodeMirror view (`.cm-editor`), the terminal
@@ -180,8 +184,8 @@ branch's name (a local branch also onto a remote branch's, to push it there).
 
 ## Writing through the gate
 
-Every part of the interface that changes a repository sends its command through the repository's
-write gate (`layout/writeGate.ts`):
+Every part of the interface that changes an open repository sends its command through the
+repository's write gate (`layout/writeGate.ts`):
 
 - `runWrite` refuses a second write of the same repository while one runs, resolving `null` and
   sending nothing. Two writes of one repository are never in flight at once from the interface.
@@ -189,6 +193,9 @@ write gate (`layout/writeGate.ts`):
   actions. The disabled reason reads `Wait for “…” to finish` (`busyText` in `actions/types.ts`).
 - Every write gets a fresh operation id (`crypto.randomUUID`), so any write can be cancelled
   (`cancelWrite` sends `op_cancel`). Cancel is not a write and stays available.
+- Two writes have no gate because no tab exists for them yet: the clone (`remotes/ops.ts`, through
+  `track`) and `On GitHub`'s create from a folder (`github/NewRepositoryDialog.tsx`, which calls
+  `githubCreate` itself). Each still carries an operation id and can be cancelled with `op_cancel`.
 - A chain that must not be split (the steps of a git flow finish) takes one hold of the gate
   (`holdWrites`) for all its writes.
 - The gate lives outside React, keyed by repository, so it holds across a tab switch. It has no
@@ -270,16 +277,18 @@ The shared stand-ins are in `src/test/`:
   `…Once` variant is not seen.
 
 Performance tests measure only when asked: `MEMEGIT_PERF=1` turns on the timing of
-`graph/draw.perf.test.ts` and `graph/remoteMarks.perf.test.ts`. Their other checks always run: a
-frame drawn again over the same rows draws the same texts, and a frame with remote marks makes no
-`Path2D` after the first and allocates no map, set or array.
+`graph/draw.perf.test.ts` and `graph/remoteMarks.perf.test.ts`. Their other checks always run. A
+frame drawn again over the same rows draws the same texts. With remote marks, a frame makes no
+`Path2D` after the first and works out no marks; with 1,000 rows of labels in view, a frame, the
+hit test and the hidden count allocate no map, set or array and work out no marks.
 
 How to run the whole check is in [../develop/index.md](../develop/index.md).
 
 ## Rules a change must keep
 
-- Every write to a repository goes through the repository's write gate: `gatedWrite`, or
-  `runWrite` for a caller that reports itself (today `pulls/create.ts`).
+- Every write to an open repository goes through the repository's write gate: `gatedWrite`, or
+  `runWrite` for a caller that reports itself (today `pulls/create.ts`). Only the clone and
+  `On GitHub`'s create, which come before a tab, go without it.
 - After a write the interface reads the real state; it predicts nothing but the status store's early
   move.
 - Every name from a repository put in a sentence goes through `oneLine`; every multi-line text

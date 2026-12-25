@@ -84,8 +84,8 @@ It has two routes (`StatusRoute`), chosen on one handle that reads the configura
   written. The search for untracked files runs as directory walks at once, while `STAT_THREADS` = 8
   threads compare tracked files with the index (`walk_groups`):
   - The top-level folders are put in at most `WALKERS` = 6 groups of similar size (counted in
-    tracked files), each walked with literal pathspecs; the loose files of folders that were split
-    form one more group.
+    tracked files), each walked with literal pathspecs; the loose files (at the top level and in
+    split folders) form one more group.
   - A folder holding more than twice its share is split into its own entries, largest first.
   - The pathspec lists hold at most `MAX_PATTERNS` = 256 entries in all, because every pathspec is
     matched against every entry a walk visits. A top level with more entries is walked whole by

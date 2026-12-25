@@ -100,8 +100,9 @@ Elsewhere:
 Keychain, and contacts no host. In measurement mode with `--repo`, `setup` opens that one repository
 itself. Git is looked up while the window is made. The GitHub sign-in is made the first time the
 interface asks about it, "so the Keychain is not read before the first window". The background fetch
-waits for the first frame. Rarely used dialogs load their code in the background after the first
-frame and the first graph rows, or when first opened. The diff editor and the terminal load their
+waits for the first frame. Rarely used dialogs made with `lazyDialog` load their code in the
+background after the first frame and the first graph rows, or when first opened; the settings dialog
+loads its code when first opened. The diff editor and the terminal load their
 code only when first shown. See [layers.md](layers.md).
 
 **Nothing per frame that a change could compute once.** The graph draws one canvas the size of the
@@ -112,8 +113,7 @@ only for the range asked for. See [graph.md](graph.md).
 **Nothing per keystroke or per event that a pause could coalesce.** The commit search waits for a
 pause in typing, and only the newest answer counts. The watcher turns a storm of file events into at
 most a few callbacks. Status reads of one repository never overlap, in the interface or in the
-core. A burst of
-reference changes starts at most two graphs. See [watcher.md](watcher.md) and
+core. A burst of reference changes starts at most two graphs. See [watcher.md](watcher.md) and
 [state-and-events.md](state-and-events.md).
 
 **Git writes, through the queue, through the gate.** Reads are in-process and change no index,
@@ -121,10 +121,14 @@ reference or object. The one file a read removes is the app's own leftover inter
 in the git directory (`forget_leftover`, after a status read). A change a command asks for runs as
 real `git` through the core's `GitRunner`, inside that repository's write queue, one at a time; a
 clone and `git init` run before the repository has a queue. Inside its write turn the core also
-writes some files itself: an edited conflict file saved to the working tree, the interactive
-rebase's own folder in the git directory, and undo, which writes saved content back as blobs and
-puts an index copy in place through `index.lock`. In the interface, every write to a repository
-passes that repository's write gate, so two never run at once from the interface, and every one can
-be cancelled. After a write the interface reads the real state; the one prediction is the status
-store's early move of a whole-file stage or unstage. See [writes.md](writes.md) and
-[interface.md](interface.md).
+writes some files itself: an edited conflict file saved to the working tree; the interactive
+rebase's own files in the git directory; when a step is recorded, index copies in
+`<git dir>/memegit/undo` and the content of the files it may change, saved as unreachable blobs;
+when a step is undone, those bytes written back to the working tree (folders, files, links, the
+executable bit) and an index copy put in place through `index.lock`; and the clean-up after a merge
+tool run. A failed clone removes what it made. In the interface, every write to an open repository
+passes that repository's write gate, so two never run at once from the interface. The two writes
+that come before a tab exists, a clone and `On GitHub`'s create from a folder, have no gate. Every
+write, those two included, carries an operation id and can be cancelled. After a write the interface
+reads the real state; the one prediction is the status store's early move of a whole-file stage or
+unstage. See [layers.md](layers.md), [writes.md](writes.md) and [interface.md](interface.md).

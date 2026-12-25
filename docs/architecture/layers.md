@@ -22,9 +22,19 @@ The Rust workspace is the root `Cargo.toml`, with members `src-tauri` and `crate
 
 ### `src/`: the interface
 
-Everything the person sees. Commands about an open repository take its `RepoId`. A path is passed
-only to open or make one: `clone`'s destination, `worktree_add`'s folder and `worktree_open`'s path.
-Every command is in `src/ipc/bindings.ts`.
+Everything the person sees. Commands about an open repository take its `RepoId`. Every command is
+in `src/ipc/bindings.ts`, and its signatures there say which take a path:
+
+- a file in the open repository's working tree: `diff_commit_file`, `diff_worktree_file`, `stage`,
+  `unstage`, `stage_lines`, `unstage_lines`, `discard`, `file_read`, `file_write`,
+  `conflict_sides`, `conflict_take`, `conflict_mark_resolved` and `conflict_merge_tool`;
+- a folder to open or make a repository in: `clone`'s `dest`, `worktree_add`'s `folder`,
+  `worktree_open`'s `path` and `github_create`'s `NewRepo.folder`;
+- another worktree of the open repository: `worktree_look`'s and `worktree_remove`'s `path`.
+
+The folder pickers (`repo_open_dialog`, `repo_init_dialog`, `pick_directory`,
+`worktree_pick_folder`, `github_pick_folder`) take no path, and `repo_open_recent` takes an index
+into the recent list.
 
 It may:
 
@@ -102,13 +112,25 @@ without a window.
 It may:
 
 - read repositories in-process with `gix`;
-- run `git` as a child. A write's commands go through `GitRunner::run` (`write/runner.rs`): an
-  explicit argument vector and working directory, never a shell, a fixed environment so no prompt
-  or editor opens, cancellable, logged. Four other places start `git`, each with an argument
-  vector and no shell, none logged: `git --version` at launch (`platform::locate_git`),
-  `git init` for a new repository before it has a tab or a queue (`Repo::init`), `git status` for
-  a repository with a filter driver (`read/status.rs`), and `GitRunner::probe`, which asks Git
-  for a configuration value the way a run would read it;
+- run `git` as a child, always with an argument vector and never through a shell. These are the
+  places that start one:
+  - `GitRunner::run` (`write/runner.rs`): every Git command of a write, a clone, and the `git init`
+    of `On GitHub`'s create from a folder. An explicit working directory, a fixed environment so no
+    prompt or editor opens, cancellable, logged. A caller can mark a command `unlogged`: the
+    `git --exec-path` and the tool check before a merge tool run (`write/merge_tool_ops.rs`), the
+    background fetch's `git remote` and `git fetch` (`write/background_fetch.rs`, which then
+    records the fetch itself as an automatic entry with `log_automatic`), and a step command the
+    log shows in other words (`steps/engine.rs`, which then logs it as shown);
+  - `ssh_command`, inside `GitRunner::run`, before a command that contacts a remote: one
+    `git config --get core.sshCommand`, not logged. Git's answer decides whether the app sets
+    `GIT_SSH_COMMAND`;
+  - `GitRunner::probe` (`write/runner.rs`), not logged: the configuration reads of the sign-in plan
+    (`write/net.rs`: `git config --show-scope --get-regexp` and `git rev-parse --git-path hooks`)
+    and the check whether a new clone has a commit (`git rev-parse --verify --quiet HEAD`);
+  - `platform::locate_git`, not logged: `--version` of each candidate Git at launch;
+  - `Repo::init`, not logged: `git init` for `repo_init_dialog`, before the repository has a tab or
+    a queue;
+  - `read/status.rs`, not logged: `git status` for a repository with a filter driver;
 - talk to GitHub's two fixed hosts, only in `github/`.
 
 It may not:
@@ -117,14 +139,35 @@ It may not:
 - change a repository's references, index or configuration in-process. Such a change runs real `git`
   through the repository's write queue (`RepoWriter`, `write/queue.rs`: one at a time, in the order
   they arrived). The exceptions are the writes that make a repository, which has no queue yet:
-  `clone` (`write/remote_ops.rs`) and `git init` (`Repo::init`). Inside a write turn the core writes
-  these files itself: an edited conflict file saved to the working tree (`write/conflict_ops.rs`),
-  the interactive rebase's folder in the git directory (`write/rebase_interactive.rs`), and undo's
-  saved content and index copy (`steps/files.rs`: blobs written to the object store, the index put
-  in place through `index.lock`; see [undo.md](undo.md)). A status read removes the interactive
-  rebase's leftover folder (`forget_leftover`; see [reads.md](reads.md)).
+  `clone` (`write/remote_ops.rs`), `git init` (`Repo::init`) and `On GitHub`'s `git init`
+  (`commands/github_repos.rs`, through `GitRunner::run`).
 - start a program a repository's configuration names while reading (no filters, no text conversion
   in reads; see [reads.md](reads.md)).
+
+The core writes these files in a repository itself:
+
+- an edited conflict file saved to the working tree, through a temporary file renamed over it
+  (`write/conflict_ops.rs`);
+- the interactive rebase's files in the git directory (`write/rebase_interactive.rs`): its folder
+  `memegit-rebase` with the todo list and messages, moved to `rebase-merge/memegit` while the
+  rebase is stopped and removed otherwise, the message and stop record files there, and Git's own
+  `rebase-merge/git-rebase-todo` rewritten and put back as it was;
+- when a step is recorded (`steps/files.rs`, `steps/record.rs`): index copies in
+  `<git dir>/memegit/undo`, one folder per running app, and the content of the files the step may
+  change, saved as unreachable blobs in the object store;
+- when a step is undone (`steps/files.rs`; see [undo.md](undo.md)): working-tree files written back
+  from those blobs (folders made and removed, files and links removed and written, the executable
+  bit set) and an index copy put in place through `index.lock`;
+- after a merge tool run (`write/merge_tool_ops.rs`): the copies `git mergetool` made beside the
+  file removed, and its backup put back, or the kept text written back, when the file is missing or
+  cut short;
+- after a failed clone (`write/remote_ops.rs`): what the clone made in the destination removed;
+- after a status read: the interactive rebase's leftover folder removed (`forget_leftover`; see
+  [reads.md](reads.md)).
+
+All but the last two happen inside a write turn. Outside repositories the core writes the app's
+own files: the app's SSH key pair (`github/key.rs`), the prompt socket (`prompt/`), and the
+private folders and files of `platform/`.
 
 ### `crates/askpass/`: the prompt helper
 
@@ -175,7 +218,9 @@ The Rust doc comments become the TypeScript doc comments, so a command's contrac
 
 ### Types that cross
 
-- `RepoId` is a number. The interface never names a repository by path after opening it.
+- `RepoId` is a number. An open repository is named by it; a path from the interface names a file
+  in its working tree, a folder to open or make a repository in, or another of its worktrees (the
+  list is under `src/` above).
 - Commit ids are full 40-character hexadecimal strings. The reads and writes that take one refuse
   any other text (`parse_oid` in `read/commits.rs`). The graph store's lookups (`graph_index_of`)
   answer "not found" instead.
@@ -304,9 +349,10 @@ prompt service.
 - The core has no Tauri dependency. Anything about tabs, settings or windows stays in the command
   layer.
 - Every write a command asks for runs inside the repository's write queue, its Git commands
-  through `GitRunner::run`. The core's own file writes (named above) happen inside a write turn.
-  The writes that make a repository run before it has a queue: `clone` (through `GitRunner`, with
-  no queue) and `git init` (`Repo::init`).
+  through `GitRunner::run`. The core's own file writes in a repository (named above) happen inside
+  a write turn, except a failed clone's clean-up and the status read's `forget_leftover`. The
+  writes that make a repository run before it has a queue: `clone` (through `GitRunner`, with no
+  queue), `git init` (`Repo::init`) and `On GitHub`'s `git init` (through `GitRunner`).
 - No command touches a repository on the main thread. Reads and session or settings work run on a
   blocking thread; writes run as async tasks.
 - A new command or event is listed in `specta_builder`; the bindings are regenerated with
