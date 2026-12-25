@@ -272,16 +272,13 @@ pub(crate) fn shown(name: &str) -> String {
 /// (byte for byte), does not start with `-`, and is set up in this repository's own
 /// configuration file and nowhere else; the configured remotes, from `git remote`.
 async fn configured(turn: &WriteTurn<'_>, name: &str) -> Result<Vec<String>> {
-    configured_in(turn, &turn.repo().gix_for_read()?, name).await
+    let remotes = remote_names(turn, &CancelToken::new()).await?;
+    configured_in(&turn.repo().gix_for_read()?, remotes, name)
 }
 
-/// [`configured`], reading the settings through the handle `gix`.
-async fn configured_in(
-    turn: &WriteTurn<'_>,
-    gix: &gix::Repository,
-    name: &str,
-) -> Result<Vec<String>> {
-    let remotes = remote_names(turn, &CancelToken::new()).await?;
+/// [`configured`], given the configured `remotes` (from `git remote`) and reading the
+/// settings through the handle `gix`.
+fn configured_in(gix: &gix::Repository, remotes: Vec<String>, name: &str) -> Result<Vec<String>> {
     let secret = may_hold_a_secret(name);
     if !remotes.iter().any(|r| r == name) {
         return Err(refused(if secret {
@@ -475,9 +472,10 @@ impl RepoWriter {
             },
         };
         self.step(spec, async |turn| {
+            let remotes = remote_names(turn, &CancelToken::new()).await?;
             // One handle for every check in this turn (B262).
             let gix = crate::write::history_ops::check_handle(turn.repo())?;
-            configured_in(turn, &gix, name).await?;
+            configured_in(&gix, remotes, name)?;
             if look_at(turn.repo(), &gix, name)? != *confirmed {
                 return Err(refused(STALE));
             }
