@@ -1,37 +1,55 @@
 /**
  * The one stack of modal layers (`Modal`): the credential prompt and its withdrawn
- * notice, the confirmation, and the settings, clone and name dialogs. It is the single
- * source of truth for which layer is on top:
+ * notice (rank prompt), the confirmation (rank confirm), and the dialogs (rank dialog: among
+ * them settings, clone, the branch name dialog, the remote, worktree, rebase, pull request
+ * and git flow dialogs, and the palette). It is the single source of truth for which layer
+ * is on top:
  *
  * - The top layer is the open layer of the highest rank (prompt > confirmation >
  *   dialog); among layers of one rank, the one opened last.
  * - Everything else in the page is inert while any layer is open: every child of
  *   `document.body` that is not the top layer (the app root with its terminal, menus and
  *   panes, and every lower layer). An element marked `data-mg-above-layers` (the progress
- *   display, whose Cancel must stay reachable) is left alone.
- * - Keys are handled at document level while a layer is open, before anything else
- *   sees them, so Escape and the Tab trap work even when focus has fallen to the page.
- *   A key aimed at anything outside the top layer is swallowed.
- * - When a layer closes, focus goes back to what had it when the layer opened (if that
- *   is still in the page and not inert); a layer that comes back on top with focus
- *   outside it takes it again. A layer may forbid returning focus into a text field
- *   (the credential prompt, closed without the person's answer).
+ *   display, whose Cancel must stay reachable, and the notification cards) is left alone,
+ *   and so is a child another module made inert.
+ * - Keys are handled on the document in the capture phase while a layer is open, before
+ *   any listener on an element sees them (a capture listener on the window, such as the
+ *   drag's or the hover card's, sees them first), so Escape and the Tab trap work even when
+ *   focus has fallen to the page. A key aimed at anything outside the top layer is
+ *   swallowed. Escape calls the top layer's `onEscape`, if it has one: a layer without one
+ *   ignores it. Tab and Shift+Tab move round the layer's own stops. A key during an input
+ *   method's composition is left to the input method.
+ * - A press outside the dialog box, on the scrim, closes nothing (`Modal` keeps focus where
+ *   it was).
+ * - When a layer closes with focus inside it or nowhere (on the page, gone, or inert),
+ *   focus goes back to what had it when the layer opened (if that is still in the page and
+ *   not inert); failing that, the layer now on top, if any, takes it at its `initialFocus`.
+ *   Focus already on something live outside the layer (a notification card, say) stays.
+ *   A layer may forbid returning focus into a text field (the credential prompt, closed
+ *   without the person's answer).
  *
- * Each layer is armed `ARMING_MS` after it comes on top: its danger action or Send does
- * nothing before then, so a key or click meant for something else never acts on it.
+ * Each layer is armed `ARMING_MS` after it comes on top (`armed`). The layers that check it
+ * (the confirmation's danger action, the credential prompt's Send, the pull request merge)
+ * do nothing before then, so a key or click meant for something else never acts on them.
  */
 
+/** A layer's rank: a prompt is above a confirmation, which is above a dialog. */
 export type Rank = "dialog" | "confirm" | "prompt";
 
+/** Each rank's height; a higher number is on top. */
 const RANK: Record<Rank, number> = { dialog: 1, confirm: 2, prompt: 3 };
 
-/** How long a layer that has come on top ignores its danger action or Send. */
+/** How long a layer that has come on top stays unarmed (`armed` false), for the layers that check it. */
 export const ARMING_MS = 400;
 
+/** What a layer gives the stack: its element and its focus and key handling. */
 export type LayerHooks = {
   /** The element that holds the layer (its scrim); a direct child of `document.body`. */
   element: () => HTMLElement | null;
-  /** Where focus starts, and goes back to when the layer is on top again. */
+  /**
+   * Where focus starts, and where it goes when the layer is on top again and the closed layer's
+   * focus could not go back.
+   */
   initialFocus: () => HTMLElement | null;
   /** Escape while on top. */
   onEscape?: () => void;
@@ -43,17 +61,28 @@ export type LayerHooks = {
   mayReturnToEditable?: () => boolean;
 };
 
+/**
+ * An open layer: its rank, the element focused before it opened, its hooks, and when it came on
+ * top (null while below).
+ */
 type Layer = { id: number; rank: number; before: HTMLElement | null; hooks: LayerHooks; topSince: number | null };
 
+/** The open layers, in the order they opened. */
 let stack: Layer[] = [];
+/** The id the next layer gets. */
 let nextId = 1;
+/** The layer on top as last published; null when none is open. */
 let topId: number | null = null;
+/** Who follows the top layer (`subscribeLayers`): told when it changes. */
 const listeners = new Set<() => void>();
 /** Elements this module made inert; only these are ever made live again. */
 const marked = new Set<Element>();
+/** Re-applies inertness when `document.body` gains or loses a child while a layer is open. */
 let observer: MutationObserver | null = null;
+/** The document's key listener and the observer are in place. */
 let watching = false;
 
+/** The open layer of the highest rank; within a rank, the one opened last. */
 function computeTop(): Layer | null {
   let top: Layer | null = null;
   for (const l of stack) if (!top || l.rank >= top.rank) top = l;
@@ -71,6 +100,10 @@ export function reachable(el: HTMLElement | null): el is HTMLElement {
   return el !== null && el.isConnected && el.closest("[inert]") === null;
 }
 
+/**
+ * Makes every child of `document.body` but the top layer's element and those marked above layers
+ * inert, and makes live again what it made inert before and no longer should be.
+ */
 function applyInert() {
   const top = stack.length > 0 ? topLayerRecord() : null;
   const topEl = top?.hooks.element() ?? null;
@@ -96,10 +129,15 @@ function applyInert() {
   }
 }
 
+/** The record of the layer on top as published. */
 function topLayerRecord(): Layer | null {
   return stack.find((l) => l.id === topId) ?? null;
 }
 
+/**
+ * Works out the top layer after the stack changed: stamps when a new one came on top, applies
+ * inertness, and tells the followers when the top changed.
+ */
 function publish() {
   const top = computeTop();
   const changed = (top?.id ?? null) !== topId;
@@ -110,6 +148,10 @@ function publish() {
   if (changed) for (const l of [...listeners]) l();
 }
 
+/**
+ * Adds (or removes) the document's capture key listener and the body observer, while any layer is
+ * open.
+ */
 function watch(on: boolean) {
   if (typeof document === "undefined") return;
   if (on === watching) return;
@@ -145,6 +187,7 @@ function tabStops(root: HTMLElement): HTMLElement[] {
   });
 }
 
+/** The keys while a layer is open: see the file's comment. */
 function onKeyDown(e: KeyboardEvent) {
   const top = topLayerRecord();
   const root = top?.hooks.element();
@@ -196,6 +239,10 @@ export function openLayer(rank: Rank, hooks: LayerHooks): { id: number; close: (
   return { id: layer.id, close: () => closeLayer(layer) };
 }
 
+/**
+ * Focuses `layer`'s `initialFocus`, unless focus is inside it already, or the target is
+ * unreachable or (not allowed) a text field.
+ */
 function focusInside(layer: Layer, allowEditable: boolean) {
   const root = layer.hooks.element();
   if (root && document.activeElement && root.contains(document.activeElement) && document.activeElement !== root) return;
@@ -203,6 +250,10 @@ function focusInside(layer: Layer, allowEditable: boolean) {
   if (reachable(first) && (allowEditable || !editable(first))) first.focus();
 }
 
+/**
+ * Takes `layer` off the stack and places the focus as the file's comment says; nothing if it is
+ * closed already.
+ */
 function closeLayer(layer: Layer) {
   if (!stack.includes(layer)) return;
   const root = layer.hooks.element();
@@ -234,6 +285,7 @@ export function armed(id: number): boolean {
   return layer !== undefined && layer.id === topId && layer.topSince !== null && Date.now() - layer.topSince >= ARMING_MS;
 }
 
+/** Follows the top layer; returns the function that stops. */
 export function subscribeLayers(cb: () => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);

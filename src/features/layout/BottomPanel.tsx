@@ -1,5 +1,5 @@
 /**
- * The collapsible panel along the bottom of the window (§7.8). A strip of buttons
+ * The collapsible panel along the bottom of the window. A strip of buttons
  * chooses its member; {@link MEMBERS} is the one list of them. Choosing the member
  * already shown collapses the panel; choosing any member expands it. Until a member is
  * chosen in a tab (or a log link followed), the panel shows only its strip, without the
@@ -22,6 +22,7 @@ import type { RepoId } from "../../ipc/bindings";
 import { TerminalPanel } from "../terminal/TerminalPanel";
 import { chooseMember, memberOf, setCollapsed, useBottomPanel, type Member } from "./panelState";
 
+/** The operation log, in a chunk of its own, loaded when first shown. */
 const OpLogPanel = lazy(() => import("../oplog/OpLogPanel").then((m) => ({ default: m.OpLogPanel })));
 
 /** Every member, in the order the strip shows them; the first needs a repository. */
@@ -30,11 +31,18 @@ export const MEMBERS: { id: Member; label: string; perRepo: boolean }[] = [
   { id: "oplog", label: "Operation log", perRepo: false },
 ];
 
+/** The panel's props. */
 type Props = {
   /** The tab whose panel this is; absent when no repository is open. */
   repoId?: RepoId;
 };
 
+/**
+ * The strip of members (and, once one is chosen, the collapse toggle) and the member shown:
+ * the terminal of `repoId`, or the operation log (of `repoId`, or with none, the log of no
+ * step). Rendered by the workspace (without `repoId` once its repository is gone) and, with
+ * no tab active, by the app.
+ */
 export function BottomPanel({ repoId }: Props) {
   const panel = useBottomPanel();
   const tab = repoId ?? null;
