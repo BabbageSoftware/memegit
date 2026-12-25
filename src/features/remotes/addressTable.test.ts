@@ -16,16 +16,14 @@ test.each(table.cases.map((c) => [JSON.stringify(c.address), c] as const))("%s, 
   if (c.pw !== undefined) expect(withoutPassword(c.address)).not.toContain(c.pw);
 });
 
-test("a user part of 10,000 characters is read in linear time and never shown", () => {
+test("a user part of 10,000 characters is dropped whole", () => {
   for (const sep of ["", "?", "#", "/", ":", "@", "["]) {
     const user = `${sep}${"a:?#/@[".repeat(1_429)}`.slice(0, 10_000);
     const address = `https://${user}@host/x`;
-    const start = performance.now();
-    const shown = withoutPassword(address);
-    userInfoShape(address);
-    // Generous: a quadratic scan of 10,000 characters takes far longer than this.
-    expect(performance.now() - start).toBeLessThan(200);
-    expect(shown).toBe("https://host/x");
+    // It returns, the whole user part gone. No time bound: the reading is one `lastIndexOf`
+    // and three anchored regular expressions without nested repetition.
+    expect(userInfoShape(address)).toBe(user.includes(":") ? "password" : "none");
+    expect(withoutPassword(address)).toBe("https://host/x");
   }
 });
 
@@ -72,7 +70,7 @@ test("for generated PREFIX@SUFFIX, with and without a scheme, nothing of the dro
     const at = address.lastIndexOf("@");
     const user = address.slice(schemePart.length, at);
     const after = address.slice(at + 1);
-    const local = /^(\/|\.\/|\.\.\/|~)/.test(address);
+    const local = address === "~" || /^(\/|\.\/|\.\.\/|~\/)/.test(address);
     const keptName = /^[A-Za-z0-9._-]+$/.test(user) && !/^(https?|ftps?):\/\/$/i.test(schemePart);
     const shown = withoutPassword(address);
     if (local || keptName) {

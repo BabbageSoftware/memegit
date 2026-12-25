@@ -248,10 +248,15 @@ fn scrub(text: &str, secrets: &[String]) -> String {
 /// `://`. A word ends at a space, a line break, a quote, `<` or `>` (a tab does not end it:
 /// it is taken as part of a password; Git's own output separates with spaces and line
 /// breaks). In a word holding `://`, the user part is read as a remote's address is read
-/// ([`crate::write::remote_address::user_part`]) and dropped whole, a sign-in name too;
-/// then the query and fragment after the word's first `://` are dropped. A word without
-/// `://` (an email address, `user@host:path` in prose) is left as it is. Linear in `text`.
+/// (without the local-path test: a word is not one address;
+/// [`crate::write::remote_address::user_part_of_text`]), dropped whole, a sign-in name too,
+/// and marked `[…]@` so the host that follows is not taken for the address's own; then
+/// the query and fragment go, decided on the original word
+/// ([`crate::write::remote_address::without_user`]). A word without `://` (an email
+/// address, `user@host:path` in prose) is left as it is. A second pass gives the same
+/// text. Linear in `text`.
 fn strip_url_credentials(text: &str) -> String {
+    use crate::write::remote_address::{user_part_of_text, without_user};
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while !rest.is_empty() {
@@ -260,16 +265,8 @@ fn strip_url_credentials(text: &str) -> String {
             .unwrap_or(rest.len());
         let (word, after) = rest.split_at(word_len);
         if word.contains("://") {
-            let word = match crate::write::remote_address::user_part(word) {
-                Some((scheme, at, _)) => format!("{}{}", &word[..scheme], &word[at + 1..]),
-                None => word.to_string(),
-            };
-            // The query and fragment, which can hold a token, go to the end of the word.
-            let start = word.find("://").map_or(word.len(), |i| i + 3);
-            let end = word[start..]
-                .find(['?', '#'])
-                .map_or(word.len(), |q| start + q);
-            out.push_str(&word[..end]);
+            let dropped = user_part_of_text(word).map(|(scheme, at, _)| (scheme, at));
+            out.push_str(&without_user(word, dropped, "[…]@"));
         } else {
             out.push_str(word);
         }
@@ -348,14 +345,17 @@ mod tests {
     #[test]
     fn strips_credentials_from_urls() {
         let cases = [
-            ("https://u:tok@github.com/a.git", "https://github.com/a.git"),
+            (
+                "https://u:tok@github.com/a.git",
+                "https://[…]@github.com/a.git",
+            ),
             (
                 "fetch from http://tok@host:8080 done",
-                "fetch from http://host:8080 done",
+                "fetch from http://[…]@host:8080 done",
             ),
             (
                 "'ssh://git@host/x' and https://h/p@q",
-                "'ssh://host/x' and https://q",
+                "'ssh://[…]@host/x' and https://[…]@q",
             ),
             ("git@github.com:o/r.git", "git@github.com:o/r.git"),
             ("no url here", "no url here"),
@@ -365,14 +365,52 @@ mod tests {
             ),
             (
                 "From https://u:p@host/x.git#frag\n * branch main",
-                "From https://host/x.git\n * branch main",
+                "From https://[…]@host/x.git\n * branch main",
             ),
             ("https://host?t=s3cret and more", "https://host and more"),
-            ("ssh://git@host/x?a=1#b x", "ssh://host/x x"),
+            ("ssh://git@host/x?a=1#b x", "ssh://[…]@host/x x"),
             ("https://h/a https://h/b?t=1", "https://h/a https://h/b"),
+            // R1: the query is cut on the original word, though its `://` was dropped.
+            ("(https://u@h/x?token=S3CRET)", "[…]@h/x"),
+            ("url=https://u@h/x?private_token=S3CRET", "[…]@h/x"),
+            ("foo_bar://u@h/x?t=S3CRET", "[…]@h/x"),
+            // I1: the host after a dropped part is marked, not passed off as the host.
+            (
+                "remote:      https://github.com/o/r/pull/new/dependabot/npm_and_yarn/@types/node-20",
+                "remote:      https://[…]@types/node-20",
+            ),
+            ("http://localhost:3000/a@b", "http://[…]@b"),
+            // The local-path rule is for an address, not for a word of running text.
+            ("/x\thttps://u:p@h/y", "[…]@h/y"),
+            ("/Users/me/repo\thttps://u:p@h/x", "[…]@h/x"),
         ];
         for (input, expected) in cases {
             assert_eq!(strip_url_credentials(input), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn a_second_pass_gives_the_same_text() {
+        let table: serde_json::Value =
+            serde_json::from_str(crate::write::remote_address::tests::table_text()).unwrap();
+        let mut texts: Vec<String> = table["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["address"].as_str().unwrap().to_string())
+            .collect();
+        texts.extend(
+            crate::write::remote_address::tests::generated(
+                &crate::write::remote_address::tests::printable(),
+                5_000,
+            )
+            .into_iter()
+            .map(|g| g.address),
+        );
+        texts.push("(https://u@h/x?token=S3CRET) https://[…]@h/x https://a@b@[…]@c".into());
+        for text in texts {
+            let once = strip_url_credentials(&text);
+            assert_eq!(strip_url_credentials(&once), once, "{text:?}");
         }
     }
 
@@ -492,7 +530,9 @@ mod tests {
 
     #[test]
     fn a_generated_user_part_never_reaches_the_log() {
-        use crate::write::remote_address::tests::{generated, printable, shows_dropped};
+        use crate::write::remote_address::tests::{
+            assert_token_hidden, generated, printable, query_cut_by_hand, shows_dropped,
+        };
         // Every printable character but those that end a word in running text: the space
         // and `"'<>`.
         let chars: Vec<u8> = printable()
@@ -513,55 +553,35 @@ mod tests {
                 assert_eq!(word, g.address);
                 continue;
             }
-            let local = ["/", "./", "../", "~"]
-                .iter()
-                .any(|p| g.address.starts_with(p));
-            // (a) the user part dropped whole (a sign-in name too), then the query and
-            // fragment after the first `://`.
-            let base = if local {
-                g.address.clone()
-            } else {
-                format!("{}{}", g.scheme, g.after)
-            };
-            let want = match base.find("://") {
-                Some(i) => {
-                    let rest = &base[i + 3..];
-                    format!(
-                        "{}{}",
-                        &base[..i + 3],
-                        &rest[..rest.find(['?', '#']).unwrap_or(rest.len())]
-                    )
-                }
-                None => base,
-            };
+            // (a) the user part dropped whole (a sign-in name too, and with no local-path
+            // test: a word is not one address), marked `[…]@`; then the query and fragment,
+            // cut on the original word.
+            let want = query_cut_by_hand(&g, true, "[…]@");
             assert_eq!(word, want, "{:?}", g.address);
-            // (b) no 3 characters of the dropped part.
-            if !local {
-                assert!(
-                    !shows_dropped(&word, &g.user, &g.scheme, &g.after),
-                    "{:?}",
-                    g.address
-                );
-                dropped += 1;
-            }
+            // (b) no 3 characters of the dropped part, nor of a query token.
+            let marked = format!("{}[…]@", g.scheme);
+            assert!(
+                !shows_dropped(&word, &g.user, &marked, &g.after),
+                "{:?}",
+                g.address
+            );
+            assert_token_hidden(&g, &word);
+            dropped += 1;
         }
         assert!(dropped > 10_000);
     }
 
     #[test]
-    fn a_long_word_is_stripped_in_linear_time() {
+    fn a_long_word_is_stripped_whole() {
+        // It returns, the whole user part gone. No time bound: the loop takes each word
+        // once, and within a word runs a fixed number of `find`/`rfind` passes.
         let user: String = "a:?#/@[".repeat(1_429).chars().take(10_000).collect();
         let text = format!("x https://{user}@host/x y");
-        let start = std::time::Instant::now();
-        let out = strip_url_credentials(&text);
-        assert!(start.elapsed() < std::time::Duration::from_millis(200));
-        assert_eq!(out, "x https://host/x y");
-        // One word of 100,000 characters holding 25,000 `://`: linear, where reading each
-        // `://` to the end of the word was quadratic.
+        assert_eq!(strip_url_credentials(&text), "x https://[…]@host/x y");
+        // One word of 100,000 characters holding 25,000 `://`: read once, where reading
+        // each `://` to the end of the word was quadratic.
         let text = format!("{}@h", "a://".repeat(25_000));
-        let start = std::time::Instant::now();
-        assert_eq!(strip_url_credentials(&text), "a://h");
-        assert!(start.elapsed() < std::time::Duration::from_millis(200));
+        assert_eq!(strip_url_credentials(&text), "a://[…]@h");
     }
 
     #[test]

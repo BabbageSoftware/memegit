@@ -31,7 +31,9 @@ test("userInfoShape reads the user part the same way", () => {
   expect(userInfoShape("https://a@b:c@host/x")).toBe("password");
   expect(userInfoShape("https://alice@host/x")).toBe("user");
   expect(userInfoShape("https://al@ice@host/x")).toBe("user");
-  expect(userInfoShape("https://host/x@y")).toBe("user");
+  // An @ in the path is no user name: no hint.
+  expect(userInfoShape("https://host/x@y")).toBe("none");
+  expect(userInfoShape("https://@host/x")).toBe("none");
   expect(userInfoShape("https://host/x:y@z")).toBe("password");
   expect(userInfoShape("https://host/x")).toBe("none");
   expect(userInfoShape("https://alice:pw@host/x")).toBe("password");

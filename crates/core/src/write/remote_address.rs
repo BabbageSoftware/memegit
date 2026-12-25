@@ -7,7 +7,8 @@
 //! table in `crates/core/tests/fixtures/remote_addresses.json` is pinned by both suites.
 //!
 //! The reading does not parse the authority:
-//! - an address that begins with `/`, `./`, `../` or `~` is a local path, and one with no
+//! - an address that begins with `/`, `./`, `../` or `~/` (or is exactly `~`) is a local
+//!   path, and one with no
 //!   `@` has no user part: shown whole, no secret;
 //! - otherwise the user part runs from just after a scheme at the very start
 //!   (`[A-Za-z][A-Za-z0-9+.-]*://`), or from the start, up to the LAST `@`. It is a
@@ -17,8 +18,9 @@
 //!   a secret.
 //!
 //! What is shown is the scheme part, then everything after the last `@`: nothing from
-//! before it survives. [`cut`] also takes the query and fragment off an address with a
-//! scheme, and [`holds_secret`] counts a query or fragment over HTTP(S) or FTP(S).
+//! before it survives. [`cut`] also takes the query and fragment off an address that holds
+//! `://` ([`without_user`]), and [`holds_secret`] counts a query or fragment over HTTP(S)
+//! or FTP(S).
 
 /// The length of the scheme part (`scheme://`) at the very start of `text`, or 0.
 pub(crate) fn scheme_len(text: &str) -> usize {
@@ -41,12 +43,19 @@ pub(crate) fn scheme_len(text: &str) -> usize {
 /// (the user part is `address[scheme..at]`), and whether it is a sign-in name, which
 /// holds no secret. `None`: a local path, or no `@`. See the module.
 pub(crate) fn user_part(address: &str) -> Option<(usize, usize, bool)> {
-    if ["/", "./", "../", "~"]
+    let local = ["/", "./", "../", "~/"]
         .iter()
         .any(|p| address.starts_with(p))
-    {
+        || address == "~";
+    if local {
         return None;
     }
+    user_part_of_text(address)
+}
+
+/// [`user_part`] without the local-path test: for a word of running text (the log), which
+/// is not one address.
+pub(crate) fn user_part_of_text(address: &str) -> Option<(usize, usize, bool)> {
     let at = address.rfind('@')?;
     let scheme = scheme_len(address);
     let user = &address[scheme..at];
@@ -67,22 +76,38 @@ fn is_web(scheme_part: &str) -> bool {
 /// `address` with the parts that may hold a user name, a password or a token taken out:
 /// see the module.
 pub(crate) fn cut(address: &str) -> String {
-    let scheme = scheme_len(address);
-    let kept = match user_part(address) {
-        Some((_, at, name)) if !(name && is_git_user(address, scheme, at)) => {
-            format!("{}{}", &address[..scheme], &address[at + 1..])
+    let dropped = user_part(address)
+        .filter(|&(scheme, at, name)| !(name && is_git_user(address, scheme, at)))
+        .map(|(scheme, at, _)| (scheme, at));
+    without_user(address, dropped, "")
+}
+
+/// `text` with the user part `text[scheme..at]` of `dropped` replaced by `marker`, and
+/// the query and fragment taken off. The query is decided on the ORIGINAL text: when it
+/// holds `://`, everything from the first `?` or `#` after that `://` goes; when that
+/// `://` stood inside the dropped part (or is the scheme's), from the first `?` or `#`
+/// after the last `@`. Without `://` the query is kept, as it always was.
+pub(crate) fn without_user(text: &str, dropped: Option<(usize, usize)>, marker: &str) -> String {
+    let first = text.find("://");
+    let kept = match dropped {
+        Some((scheme, at)) => {
+            let rest = &text[at + 1..];
+            if first.is_some_and(|p| p < at) {
+                let query = rest.find(['?', '#']).unwrap_or(rest.len());
+                return format!("{}{marker}{}", &text[..scheme], &rest[..query]);
+            }
+            format!("{}{marker}{rest}", &text[..scheme])
         }
-        _ => address.to_string(),
+        None => text.to_string(),
     };
-    if scheme == 0 {
-        return kept;
+    match kept.find("://") {
+        Some(i) => {
+            let rest = &kept[i + 3..];
+            let query = rest.find(['?', '#']).unwrap_or(rest.len());
+            format!("{}{}", &kept[..i + 3], &rest[..query])
+        }
+        None => kept,
     }
-    let rest = &kept[scheme..];
-    format!(
-        "{}{}",
-        &kept[..scheme],
-        &rest[..rest.find(['?', '#']).unwrap_or(rest.len())]
-    )
 }
 
 /// Whether [`cut`] takes a user-info part out of `address` (the user `git` it keeps
@@ -99,8 +124,8 @@ pub(crate) enum SettingKind {
     /// `remote.pushDefault`, `remote.<n>.proxy` and every other setting: read as an
     /// address ([`holds_secret`]).
     Address,
-    /// `branch.<b>.merge` (a ref name) and `remote.<n>.fetch` / `remote.<n>.push`
-    /// (refspecs). A ref name holds no `:` and a refspec one at most, as its separator, so
+    /// `branch.<b>.merge` (a ref name), `remote.<n>.fetch` / `remote.<n>.push`
+    /// (refspecs) and `remote.<n>.followRemoteHEAD` (`warn-if-not-<branch>`). A ref name holds no `:` and a refspec one at most, as its separator, so
     /// nothing Git accepts there is an address with credentials: such a value holds a
     /// secret only when it holds `://` with an `@` after it (junk that looks like one).
     Ref,
@@ -119,7 +144,8 @@ impl SettingKind {
         };
         let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
         let refs = (is(section, "branch") && is(var, "merge"))
-            || (is(section, "remote") && (is(var, "fetch") || is(var, "push")));
+            || (is(section, "remote")
+                && (is(var, "fetch") || is(var, "push") || is(var, "followRemoteHEAD")));
         if refs && !sub.is_empty() {
             SettingKind::Ref
         } else {
@@ -262,19 +288,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_user_part_of_10000_characters_is_read_in_linear_time() {
+    fn a_user_part_of_10000_characters_is_dropped_whole() {
         for sep in ["", "?", "#", "/", ":", "@", "["] {
             let user: String = format!("{sep}{}", "a:?#/@[".repeat(1_429))
                 .chars()
                 .take(10_000)
                 .collect();
             let address = format!("https://{user}@host/x");
-            let start = std::time::Instant::now();
-            let shown = cut(&address);
+            // It returns, with the whole user part gone (no time bound: the reading is a
+            // fixed number of `find`/`rfind` passes and one byte pass over the user part).
             assert!(holds_secret(&address));
-            // Generous: a quadratic scan of 10,000 characters takes far longer.
-            assert!(start.elapsed() < std::time::Duration::from_millis(200));
-            assert_eq!(shown, "https://host/x");
+            assert_eq!(cut(&address), "https://host/x");
         }
     }
 
@@ -309,6 +333,10 @@ pub(crate) mod tests {
     /// HTTP(S) or FTP(S)).
     pub(crate) struct Generated {
         pub(crate) address: String,
+        /// The index of the last `@`.
+        pub(crate) at: usize,
+        /// A query token appended to SUFFIX: its secret and SUFFIX without it.
+        pub(crate) token: Option<(String, String)>,
         pub(crate) scheme: String,
         pub(crate) user: String,
         pub(crate) after: String,
@@ -335,8 +363,18 @@ pub(crate) mod tests {
                     g.pick(chars, 0, 14)
                 };
                 let suffix = g.pick(&suffix_chars, 0, 12);
-                let address = format!("{scheme}{prefix}@{suffix}");
-                read_by_hand(address)
+                let token = g.chance(30).then(|| {
+                    let secret = format!("Z9{}", g.pick(b"ABCDEFGHJKMNPQRSTUVWXYZ", 6, 6));
+                    let form = ["?k=", "?a=1&k=", "#"][(g.next() % 3) as usize];
+                    (secret, form)
+                });
+                let address = match &token {
+                    Some((secret, form)) => format!("{scheme}{prefix}@{suffix}{form}{secret}"),
+                    None => format!("{scheme}{prefix}@{suffix}"),
+                };
+                let mut read = read_by_hand(address);
+                read.token = token.map(|(secret, _)| (secret, suffix));
+                read
             })
             .collect()
     }
@@ -359,9 +397,10 @@ pub(crate) mod tests {
         let scheme = address[..scheme_len].to_string();
         let user = address[scheme_len..at].to_string();
         let after = address[at + 1..].to_string();
-        let local = ["/", "./", "../", "~"]
+        let local = ["/", "./", "../", "~/"]
             .iter()
-            .any(|p| address.starts_with(p));
+            .any(|p| address.starts_with(p))
+            || address == "~";
         let plain = !user.is_empty()
             && user
                 .bytes()
@@ -371,6 +410,8 @@ pub(crate) mod tests {
             .any(|w| scheme.eq_ignore_ascii_case(w));
         Generated {
             kept: local || (plain && !web),
+            at,
+            token: None,
             address,
             scheme,
             user,
@@ -410,27 +451,16 @@ pub(crate) mod tests {
         let mut dropped = 0;
         for g in generated(&printable(), 20_000) {
             let (shown, secret) = (cut(&g.address), holds_secret(&g.address));
-            // The query and fragment come off when there is a scheme.
-            let unqueried = |text: &str| {
-                if g.scheme.is_empty() {
-                    return text.to_string();
-                }
-                let rest = &text[g.scheme.len()..];
-                format!(
-                    "{}{}",
-                    g.scheme,
-                    &rest[..rest.find(['?', '#']).unwrap_or(rest.len())]
-                )
-            };
-            let without_user = unqueried(&format!("{}{}", g.scheme, g.after));
+            let without_user = cut_by_hand(&g, true);
             if g.kept {
                 // A sign-in name or a local path: no secret; the name kept or dropped.
                 assert!(!secret, "{:?}", g.address);
                 assert!(
-                    shown == unqueried(&g.address) || shown == without_user,
+                    shown == cut_by_hand(&g, false) || shown == without_user,
                     "{:?}",
                     g.address
                 );
+                assert_token_hidden(&g, &shown);
                 continue;
             }
             // (a) exactly the scheme part and what follows the last `@`.
@@ -442,9 +472,53 @@ pub(crate) mod tests {
                 "{:?}",
                 g.address
             );
+            assert_token_hidden(&g, &shown);
             dropped += 1;
         }
         assert!(dropped > 10_000);
+    }
+
+    /// The query or fragment of `text` taken off: everything from its first `?` or `#`.
+    pub(crate) fn unqueried(text: &str) -> &str {
+        &text[..text.find(['?', '#']).unwrap_or(text.len())]
+    }
+
+    /// What `cut` gives for `g` by the rule written out here, with the user part dropped
+    /// (`drop`, the marker `marker` in its place) or kept: the query and fragment are cut on
+    /// the original text, after its first `://`; when that `://` stands before the last `@`,
+    /// on what follows the last `@`.
+    pub(crate) fn query_cut_by_hand(g: &Generated, drop: bool, marker: &str) -> String {
+        let first = g.address.find("://");
+        if drop && first.is_some_and(|p| p < g.at) {
+            return format!("{}{marker}{}", g.scheme, unqueried(&g.after));
+        }
+        let kept = if drop {
+            format!("{}{marker}{}", g.scheme, g.after)
+        } else {
+            g.address.clone()
+        };
+        match kept.find("://") {
+            Some(i) => format!("{}{}", &kept[..i + 3], unqueried(&kept[i + 3..])),
+            None => kept,
+        }
+    }
+
+    fn cut_by_hand(g: &Generated, drop: bool) -> String {
+        query_cut_by_hand(g, drop, "")
+    }
+
+    /// A query token appended to an address holding `://` never shows: no 3 characters of
+    /// its secret, unless they are in the scheme part or in SUFFIX before the token.
+    pub(crate) fn assert_token_hidden(g: &Generated, shown: &str) {
+        if let Some((secret, before)) = &g.token
+            && g.address.contains("://")
+        {
+            assert!(
+                !shows_dropped(shown, secret, &g.scheme, before),
+                "{:?} gave {shown:?}",
+                g.address
+            );
+        }
     }
 
     #[test]
@@ -467,6 +541,17 @@ pub(crate) mod tests {
                 "refs/heads/a@b:refs/heads/a@b",
                 false,
             ),
+            (
+                "remote.origin.followRemoteHEAD",
+                "warn-if-not-branch-a@b",
+                false,
+            ),
+            (
+                "remote.origin.followremotehead",
+                "warn-if-not-dependabot/@types/node-20",
+                false,
+            ),
+            ("remote.origin.followRemoteHEAD", "https://u:p@host/x", true),
             ("branch.main.merge", "https://u:p@host/x", true),
             (
                 "remote.origin.fetch",

@@ -35,7 +35,7 @@ type Props = {
  * An address split around its user part, read as the core reads it (`user_part` in
  * `crates/core/src/write/remote_address.rs`; both test suites pin the table in
  * `crates/core/tests/fixtures/remote_addresses.json`). The authority is not parsed. An
- * address that begins with `/`, `./`, `../` or `~` (a local path), or that has no `@`, has no
+ * address that begins with `/`, `./`, `../` or `~/`, or is exactly `~` (a local path), or that has no `@`, has no
  * user part (`info` null). Otherwise the user part runs from just after a scheme at the very
  * start (`scheme://`), or from the start, up to the LAST `@`. It is a sign-in name (`name`)
  * only when it is a plain name (`[A-Za-z0-9._-]+`) and the scheme is not HTTP(S) or FTP(S),
@@ -43,19 +43,24 @@ type Props = {
  */
 function splitUserInfo(address: string): { head: string; info: string | null; tail: string; name: boolean } {
   const at = address.lastIndexOf("@");
-  if (at < 0 || /^(\/|\.\/|\.\.\/|~)/.test(address)) return { head: address, info: null, tail: "", name: false };
+  if (at < 0 || address === "~" || /^(\/|\.\/|\.\.\/|~\/)/.test(address)) return { head: address, info: null, tail: "", name: false };
   const head = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.exec(address)?.[0] ?? "";
   const info = address.slice(head.length, at);
   const name = /^[A-Za-z0-9._-]+$/.test(info) && !/^(https?|ftps?):\/\/$/i.test(head);
   return { head, info, tail: address.slice(at + 1), name };
 }
 
-/** What the address carries before the last `@` of an `http(s)://` address, if anything. */
+/**
+ * What the address carries before the last `@` of an `http(s)://` address, if anything: a
+ * password when that part holds a `:`, a user name only when it is not empty and holds no
+ * `/`, `?` or `#` (`https://host/a@b` has an `@` in its path, not a user name: no hint).
+ */
 export function userInfoShape(address: string): "none" | "user" | "password" {
   if (!/^https?:\/\//i.test(address)) return "none";
   const { info } = splitUserInfo(address);
   if (info === null) return "none";
-  return info.includes(":") ? "password" : "user";
+  if (info.includes(":")) return "password";
+  return info === "" || /[/?#]/.test(info) ? "none" : "user";
 }
 
 /**
