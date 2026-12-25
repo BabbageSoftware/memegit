@@ -13,8 +13,8 @@ use crate::steps::refs::{LocalSetting, local_config};
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::write::history_ops::{commit_id, refused, revision_arg};
 use crate::write::remote_ops::{
-    find_branch, kept_branch, kept_remote, listed_remote, may_hold_a_secret, remote_names,
-    tracking_ref,
+    find_branch, is_usable_remote, kept_branch, kept_remote, listed_remote, may_hold_a_secret,
+    remote_names, tracking_ref,
 };
 use crate::write::worktree_ops::checked_out_elsewhere;
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
@@ -368,20 +368,32 @@ pub(crate) async fn write_upstream(
     Ok(())
 }
 
-/// Writes setting `key` of the repository's own configuration back to `before` (its
-/// entries in file order, read before a write replaced them): unset when there were none;
-/// else each value again, logged as `<value>` (an upstream value is untrusted and may hold
-/// a secret). A setting with an entry that has no value or is not text cannot be written
-/// back exactly and is left as it is. Best effort: the failure that called for it is the
-/// one reported, and the step's after-record holds what is left.
+/// Writes `branch.<b>.remote` (`key`) of the repository's own configuration back to
+/// `before` (its entries in file order, read before a write replaced them). An upstream
+/// value is untrusted: it is written back only when every entry is `.` or, byte for byte,
+/// a configured remote's name that may reach Git (as [`carried_remote`] carries it), each
+/// logged as `<value>`. Otherwise (no entry; an entry with no value, not text, or naming no
+/// usable remote, an address with a password for one) the setting is unset: such a value
+/// already meant "no upstream", which unsetting keeps, and it never reaches Git's command
+/// line. Best effort: the failure that called for it is the one reported, and the step's
+/// after-record holds what is left.
+///
+/// [`carried_remote`]: crate::read::refs::carried_remote
 async fn put_back(turn: &WriteTurn<'_>, key: &str, before: &[LocalSetting]) {
-    if before.is_empty() {
+    let remotes = match turn.repo().gix_for_read() {
+        Ok(gix) => crate::read::refs::remote_names(&gix),
+        Err(_) => Vec::new(),
+    };
+    let usable = |s: &LocalSetting| {
+        s.text
+            && s.value.as_deref().is_some_and(|v| {
+                v == "." || remotes.iter().any(|r| r == v && is_usable_remote(r))
+            })
+    };
+    if before.is_empty() || !before.iter().all(usable) {
         let _ = turn
             .run(GitCmd::new(["config", "--local", "--unset-all", "--", key]))
             .await;
-        return;
-    }
-    if before.iter().any(|s| s.value.is_none() || !s.text) {
         return;
     }
     for (i, setting) in before.iter().enumerate() {

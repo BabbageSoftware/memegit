@@ -314,12 +314,20 @@ async fn a_forced_push_sends_the_confirmed_commit_not_one_made_since() {
     let made = local.commit("m");
     // Just before Git pushes: a commit on `mine` from outside.
     let sneak = r#"case " $* " in *" push "*)
-        tree=$(/usr/bin/env -i PATH="$PATH" "$REALGIT" rev-parse 'refs/heads/mine^{tree}')
-        new=$(echo sneaked | /usr/bin/env -i PATH="$PATH" GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@x GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@x "$REALGIT" commit-tree "$tree" -p refs/heads/mine)
-        /usr/bin/env -i PATH="$PATH" "$REALGIT" update-ref refs/heads/mine "$new";;
+        tree=$(/usr/bin/env -i PATH="$PATH" HOME="$ISOHOME" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$ISOGLOBAL" "$REALGIT" rev-parse 'refs/heads/mine^{tree}')
+        new=$(echo sneaked | /usr/bin/env -i PATH="$PATH" HOME="$ISOHOME" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$ISOGLOBAL" GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@x GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@x "$REALGIT" commit-tree "$tree" -p refs/heads/mine)
+        /usr/bin/env -i PATH="$PATH" HOME="$ISOHOME" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$ISOGLOBAL" "$REALGIT" update-ref refs/heads/mine "$new";;
     esac"#;
     let real = memegit_core::platform::locate_git().unwrap();
-    let script = format!("REALGIT='{}'\n{sneak}", real.path.display());
+    // The commit from outside runs Git with nothing of the push's environment but the
+    // test's isolation: an empty HOME, no system config, the test's own global config.
+    let env = local.clean_env();
+    let script = format!(
+        "REALGIT='{}'\nISOHOME='{}'\nISOGLOBAL='{}'\n{sneak}",
+        real.path.display(),
+        env["HOME"],
+        env["GIT_CONFIG_GLOBAL"]
+    );
     let (writer, oplog, _dir) = writer_with_git(&local, &script);
     for set_upstream in [false, true] {
         let target = to("origin", "other", set_upstream);
@@ -1008,6 +1016,70 @@ async fn a_failed_second_write_of_the_config_route_puts_the_first_back() {
         "{:?}",
         commands(&oplog)
     );
+}
+
+/// An earlier `branch.<b>.remote` the config route cannot carry (an address with a
+/// password, a setting with no value, one that is not text) is never written back: it
+/// already meant "no upstream", so the setting is unset, and the value reaches no command
+/// line, no log line and no step's record.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_config_route_never_writes_back_an_earlier_remote_outside_the_rule() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["branch", "feat", "main"]);
+    let record = tempfile::tempdir().unwrap();
+    let args = record.path().join("args");
+    let script = format!(
+        r#"printf '%s\n' "$*" >> '{}'
+case "$*" in *"-- branch.feat.merge "*) echo "error: could not lock config file" >&2; exit 255;; esac"#,
+        args.display()
+    );
+    let (writer, oplog, _dir) = writer_with_git(&local, &script);
+    let config_file = local.path().join(".git/config");
+    let append = |text: &[u8]| {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&config_file)
+            .unwrap()
+            .write_all(text)
+            .unwrap();
+    };
+    let cases: [(&str, &[u8]); 2] = [
+        (
+            "an address with a password",
+            b"[branch \"feat\"]\n\tremote = https://u:s3cret@host/r\n\tmerge = refs/heads/main\n",
+        ),
+        ("not text", b"[branch \"feat\"]\n\tremote = or\xffigin\n\tmerge = refs/heads/main\n"),
+    ];
+    for (case, setting) in cases {
+        let _ = local.try_git(&["config", "--remove-section", "branch.feat"]);
+        append(setting);
+        let err = writer
+            .set_upstream("feat", "origin", "later")
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("could not lock"), "{case}: {err:?}");
+        assert_eq!(config(&local, "branch.feat.remote"), None, "{case}");
+        assert_eq!(
+            config(&local, "branch.feat.merge").as_deref(),
+            Some("refs/heads/main"),
+            "{case}"
+        );
+    }
+    // A setting with no value: Git refuses the configuration before anything is written.
+    let _ = local.try_git(&["config", "--remove-section", "branch.feat"]);
+    append(b"[branch \"feat\"]\n\tremote\n\tmerge = refs/heads/main\n");
+    let err = writer
+        .set_upstream("feat", "origin", "later")
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("missing value"), "{err:?}");
+    let ran_args = std::fs::read_to_string(&args).unwrap();
+    assert!(ran_args.contains("--unset-all -- branch.feat.remote"), "{ran_args}");
+    assert!(!ran_args.contains("--add"), "{ran_args}");
+    let shown = format!("{ran_args}\n{:?}\n{:?}", oplog.list(), writer.steps());
+    assert!(!shown.contains("s3cret"), "{shown}");
 }
 
 /// An upstream to a branch the remote does not have yet: the two settings are written,
