@@ -28,7 +28,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type KeyboardEvent } from "react";
 import { toCoreError } from "../../ipc/errors";
 import { subscribeContext, workspaceContext } from "../actions/context";
-import { settingsSectionAsked, settingsSectionOpened, type SettingsSection } from "../github/account";
+import { accountAsked, settingsSectionAsked, settingsSectionOpened, type SettingsSection } from "../github/account";
 import { GithubSection } from "../github/GithubSection";
 import { AppearanceIcon, CloudIcon, ExitIcon, FlowIcon, SlidersIcon } from "../icons/icons";
 import { Modal } from "../layout/Modal";
@@ -76,6 +76,10 @@ export function SettingsDialog({ onClose, onError }: Props) {
   const [chosen, setChosen] = useState<SettingsSection>(() => settingsSectionAsked() ?? "General");
   useEffect(() => settingsSectionOpened(), []);
   const shown: SettingsSection = chosen === "GitFlow" && workspace === null ? "General" : chosen;
+  // The person looks at the GitHub section: a failed read of the account is said again.
+  useEffect(() => {
+    if (shown === "GitHub") accountAsked();
+  }, [shown]);
 
   const current = () => box.current?.querySelector<HTMLElement>('nav [aria-current="page"]') ?? null;
 
