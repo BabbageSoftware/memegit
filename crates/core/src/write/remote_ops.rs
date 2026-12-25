@@ -240,6 +240,12 @@ impl Claim {
     /// Also holds the identity of the folder at `dest`, which exists now; refused when
     /// another clone holds it, and when `dest` is no longer a folder (replaced since it
     /// was prepared). Holds nothing more where the platform gives no identity.
+    ///
+    /// A known limit (B192): an identity is a device and inode, held while that clone
+    /// runs. Should its folder be deleted meanwhile and the volume give the same inode to
+    /// a new folder, a clone into that new folder is refused as "already running" until
+    /// the first clone ends. That takes a deletion during a clone and an inode reused at
+    /// once; nothing is lost, and the refusal ends with the first clone.
     fn claim_identity(&mut self) -> Result<()> {
         let entry = match platform::dir_identity(&self.dest) {
             DirIdentity::Folder(device, inode) => Held::Dir(device, inode),
@@ -2077,7 +2083,7 @@ fn prepare_destination(dest: &Path) -> Result<Made> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // Fails when the parent is missing, or when something appeared meanwhile.
             std::fs::create_dir(dest).map_err(|e| match e.kind() {
-                std::io::ErrorKind::AlreadyExists => not_free(dest),
+                std::io::ErrorKind::AlreadyExists => already_there(dest),
                 _ => io(
                     format!("Could not create the folder {}.", dest.display()),
                     e,
@@ -2115,6 +2121,18 @@ fn not_free(dest: &Path) -> CoreError {
     ))
 }
 
+/// The refusal for a destination that could not be made because something is there that
+/// the look before did not find: made meanwhile, or a name the volume takes as the same
+/// one (differing only in letter case or accents). Whether it is empty is not known, so
+/// it does not say "not empty" (B192).
+fn already_there(dest: &Path) -> CoreError {
+    refused(format!(
+        "{} cannot be made: something with that name, or a name that differs only in letter \
+         case or accents, is already there. Choose another folder.",
+        dest.display()
+    ))
+}
+
 /// Removes what a failed clone into `dest` left, as recorded by `made`. Does nothing
 /// when `dest` is no longer a real folder (replaced by a link, for example).
 fn remove_created(dest: &Path, made: Made) -> std::io::Result<()> {
@@ -2145,6 +2163,19 @@ mod tests {
     use super::*;
 
     use crate::oplog::OpLog;
+
+    /// B192 (c): a folder that could not be made because something the look did not find
+    /// is there is not said to be "not empty".
+    #[test]
+    fn a_destination_found_taken_at_creation_is_not_said_to_be_not_empty() {
+        let said = already_there(Path::new("/x/Repo")).message;
+        assert!(!said.contains("not empty"), "{said}");
+        assert_eq!(
+            said,
+            "/x/Repo cannot be made: something with that name, or a name that differs only \
+             in letter case or accents, is already there. Choose another folder."
+        );
+    }
     use crate::write::EnvSource;
 
     /// `git args` in `dir` with no user or system config.

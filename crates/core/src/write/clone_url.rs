@@ -114,6 +114,19 @@ impl CloneUrl {
                 password_removed: false,
             });
         }
+        // `git:repo` is an SSH host alias to Git, but this gate reads `git`, `ssh` and
+        // `file` before `:` as a mistyped URL: say how to write such an alias (B192).
+        if let Some((head, path)) = input.split_once(':')
+            && ["git", "ssh", "file"]
+                .iter()
+                .any(|s| head.eq_ignore_ascii_case(s))
+            && !path.starts_with('/')
+        {
+            return Err(bad(
+                "an SSH host alias named git, ssh or file reads as the start of a URL in the \
+                 form host:path. Write it as ssh://ALIAS/path.",
+            ));
+        }
         Err(bad(
             "use an https://, http://, ssh://, git:// or file:// address, or [user@]host:path.",
         ))
@@ -154,7 +167,9 @@ impl CloneUrl {
     /// The name of the folder a clone goes into, as Git chooses it: the last part of
     /// the address's path, without a query or fragment, a trailing `/`, a trailing
     /// `/.git`, or a `.git` ending (`https://host/team/app.git` → `app`, `git@host:app`
-    /// → `app`). Refused when that is empty, `.`, `..` or `.git`, or contains `/` or `\`.
+    /// → `app`); with no path left, the host without a user name or port
+    /// (`https://host` → `host`, B192). Refused when that is empty, `.`, `..` or `.git`,
+    /// or contains `/`, `\` or `:`.
     pub fn folder_name(&self) -> Result<String> {
         let path = &self.url[self.path_start..];
         let path = &path[..path.find(['?', '#']).unwrap_or(path.len())];
@@ -164,7 +179,22 @@ impl CloneUrl {
             .unwrap_or(path)
             .trim_end_matches('/');
         let last = path.rsplit('/').next().unwrap_or("");
-        let name = last.strip_suffix(".git").unwrap_or(last);
+        let mut name = last.strip_suffix(".git").unwrap_or(last);
+        let scheme_len = SCHEMES
+            .iter()
+            .find(|s| self.url.starts_with(**s))
+            .map_or(0, |s| s.len());
+        if path.is_empty() && scheme_len > 0 {
+            let authority = &self.url[scheme_len..self.path_start];
+            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            name = match host.rsplit_once(':') {
+                Some((h, port)) if port.bytes().all(|b| b.is_ascii_digit()) => h,
+                _ => host,
+            };
+        }
+        if name.contains(':') {
+            name = "";
+        }
         if matches!(name, "" | "." | ".." | ".git") || name.contains(['/', '\\']) {
             return Err(refused(
                 "Could not choose a folder name from the address: its path must end in a \
