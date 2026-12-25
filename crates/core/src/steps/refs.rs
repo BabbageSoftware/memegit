@@ -1074,40 +1074,48 @@ fn not_published(
 }
 
 /// The published check of a step that made commits on HEAD's branch. Reads nothing: the
-/// upstream is looked up when the check runs.
+/// upstream is looked up when the check runs, and so is whether a pull fast-forwarded,
+/// so a read of the steps list (which plans the target) walks no history.
 fn published_check(ctx: &PlanCtx<'_>, merges_only: bool) -> Option<Shared> {
     let HeadRecord::Branch { name, id: made } = &ctx.after.head else {
         return None;
     };
-    if ctx.spec.kind == StepKind::Pull && fast_forwarded(ctx, *made) {
-        return None;
-    }
     let recorded = ctx.after.refs.upstream.clone().map(|upstream| {
         let tip = ctx.after.refs.value(&upstream);
         (upstream, tip)
     });
-    Some(not_published(name.clone(), recorded, *made, merges_only))
+    let check = not_published(name.clone(), recorded, *made, merges_only);
+    let (StepKind::Pull, HeadRecord::Branch { id: was, .. }) = (ctx.spec.kind, &ctx.before.head)
+    else {
+        return Some(check);
+    };
+    let (was, made) = (*was, *made);
+    Some(Arc::new(move |repo: &Repo| {
+        match fast_forwarded(repo, was, made) {
+            true => Ok(()),
+            false => check(repo),
+        }
+    }))
 }
 
-/// Whether a pull moved its branch to `made` without making a commit: the branch's commit
-/// before the step is an ancestor of `made`, and `made` is not a merge whose first parent
-/// is that commit (the merge the pull made). Its undo then unpublishes nothing, whatever
-/// the upstream holds. When it cannot be told, it is taken as having made commits.
-fn fast_forwarded(ctx: &PlanCtx<'_>, made: ObjectId) -> bool {
-    let HeadRecord::Branch { id: was, .. } = &ctx.before.head else {
-        return false;
-    };
-    let Ok(gix) = ctx.repo.gix_for_read() else {
+/// Whether a pull moved its branch from `was` to `made` without making a commit: `was`
+/// is an ancestor of `made`, and `made` is not a merge whose first parent is `was` (the
+/// merge the pull made). Its undo then unpublishes nothing, whatever the upstream holds.
+/// When it cannot be told, it is taken as having made commits.
+fn fast_forwarded(repo: &Repo, was: ObjectId, made: ObjectId) -> bool {
+    #[cfg(test)]
+    tests::WALKS.with(|walks| walks.set(walks.get() + 1));
+    let Ok(gix) = repo.gix_for_read() else {
         return false;
     };
     let Ok(commit) = gix.find_commit(made) else {
         return false;
     };
     let parents: Vec<ObjectId> = commit.parent_ids().map(|id| id.detach()).collect();
-    if parents.len() >= 2 && parents[0] == *was {
+    if parents.len() >= 2 && parents[0] == was {
         return false;
     }
-    reaches(&gix, made, *was).unwrap_or(false)
+    reaches(&gix, made, was).unwrap_or(false)
 }
 
 /// The tracked paths a stash holds are as the step left them (no staged or unstaged
@@ -2004,4 +2012,92 @@ fn undo_drop(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
             vec![store],
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use crate::oplog::OpLog;
+    use crate::steps::UndoTarget;
+    use crate::write::remote_ops::PullMode;
+    use crate::write::{CancelToken, EnvSource, GitRunner, OpOutcome, RepoWriter};
+    use crate::{Repo, platform};
+
+    thread_local! {
+        /// How many times this thread asked whether a pull fast-forwarded.
+        pub(super) static WALKS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// `git args` in `dir` with no user or system config; returns trimmed stdout.
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    }
+
+    /// M4: reading the steps list plans the target but walks no history for a pull.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_steps_list_read_runs_no_fast_forward_walk() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let (remote, ours, theirs) = (root.join("remote"), root.join("ours"), root.join("theirs"));
+        std::fs::create_dir(&remote).unwrap();
+        git(&remote, &["init", "-q", "--bare", "-b", "main"]);
+        let url = remote.to_str().unwrap();
+        git(&root, &["clone", "-q", url, "theirs"]);
+        std::fs::write(theirs.join("a.txt"), "a\n").unwrap();
+        git(&theirs, &["add", "a.txt"]);
+        git(&theirs, &["commit", "-q", "-m", "base"]);
+        git(&theirs, &["push", "-q", "origin", "main"]);
+        git(&root, &["clone", "-q", url, "ours"]);
+        std::fs::write(theirs.join("b.txt"), "b\n").unwrap();
+        git(&theirs, &["add", "b.txt"]);
+        git(&theirs, &["commit", "-q", "-m", "theirs"]);
+        git(&theirs, &["push", "-q", "origin", "main"]);
+
+        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
+        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
+        let runner = GitRunner::new(
+            platform::locate_git().unwrap(),
+            EnvSource::fixed(env),
+            Arc::new(OpLog::new(|_| {})),
+            None,
+            None,
+        );
+        let writer = RepoWriter::new(Repo::open(&ours).unwrap(), Arc::new(runner), 1);
+        let pulled = writer
+            .pull(None, PullMode::FfIfPossible, |_| {}, &CancelToken::new())
+            .await
+            .unwrap();
+        assert_eq!(pulled, OpOutcome::Done);
+
+        WALKS.with(|walks| walks.set(0));
+        let list = writer.steps();
+        assert!(matches!(
+            list.target,
+            UndoTarget::Step {
+                first_command: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(WALKS.with(Cell::get), 0, "the list read walked history");
+        // The plan still asks, on the blocking pool (undo_refs.rs covers its answer).
+        assert_eq!(writer.undo_plan().await.unwrap().refusal, None);
+    }
 }
