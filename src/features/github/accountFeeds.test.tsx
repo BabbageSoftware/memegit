@@ -16,9 +16,10 @@ const commands = vi.hoisted(() => ({
   prList: vi.fn(),
 }));
 vi.mock("../../ipc/bindings", () => ({ commands }));
-vi.mock("../oplog/Notice", () => ({ notifyError: () => {} }));
+const notices = vi.hoisted(() => ({ notifyError: vi.fn() }));
+vi.mock("../oplog/Notice", () => notices);
 
-import { knownAccount, readAccount, resetAccountForTests, tellAccount } from "./account";
+import { accountAsked, accountSignedOut, knownAccount, readAccount, resetAccountForTests, tellAccount } from "./account";
 import { accountSaid, resetPullsForTests } from "../pulls/store";
 import { ChooseFromGithub } from "./ChooseFromGithub";
 import { useGithubAccount } from "./NewRepositoryDialog";
@@ -111,4 +112,32 @@ test("the pull requests store's first Ready answer while the account is unknown 
   accountSaid("ConnectAgain");
   await settle();
   expect(commands.githubStatus).toHaveBeenCalledTimes(1);
+});
+
+test("a read that keeps failing raises one notice per streak: again only after a read succeeded or the person asked", async () => {
+  commands.githubStatus.mockRejectedValue({ kind: "Io", message: "Could not read the sign-in.", detail: null });
+  const ready = async () => {
+    accountSaid("Ready");
+    await settle();
+  };
+  await ready();
+  await ready();
+  await ready();
+  // Each automatic Ready answer while the account is unknown reads again; one notice.
+  expect(commands.githubStatus).toHaveBeenCalledTimes(3);
+  expect(notices.notifyError).toHaveBeenCalledTimes(1);
+  // The person opened Settings → GitHub: the next failure is said.
+  accountAsked();
+  await ready();
+  await ready();
+  expect(notices.notifyError).toHaveBeenCalledTimes(2);
+  // A read that succeeded in between ends the streak.
+  tellAccount(status("octocat"));
+  accountSignedOut();
+  await ready();
+  await ready();
+  expect(notices.notifyError).toHaveBeenCalledTimes(3);
+  // A read the person asked for (a connect approved) is always said.
+  await act(async () => readAccount());
+  expect(notices.notifyError).toHaveBeenCalledTimes(4);
 });

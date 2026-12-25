@@ -522,6 +522,27 @@ test("the refusal in place of the list and the one under it are marked `select-t
   expect(screen.getByText("The branch changed since you opened this. Open it again.").classList.contains("select-text")).toBe(true);
 });
 
+test("a drag stays right when the list scrolls under it", async () => {
+  await open(LIST, "main");
+  const order = () => rows().map((r) => within(r).getByText(/^[a-d]{7}$/).textContent);
+  // Four lines of 30 px from the top of the window: their middles at 15, 45, 75 and 105.
+  const boxes = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const i = rows().indexOf(this as HTMLElement);
+    return { top: i * 30, height: 30, bottom: i * 30 + 30, left: 0, right: 100, width: 100, x: 0, y: i * 30, toJSON: () => ({}) } as DOMRect;
+  });
+  // The newest line, held and moved down.
+  fireEvent.pointerDown(rows()[0].querySelector("[title='Drag to move']")!, { pointerId: 1, clientY: 10 });
+  // A wheel scrolls the list two lines down under the held line: the pointer at 20 is now
+  // over the fourth line's top half (80 in the list), not the second's.
+  theList().scrollTop = 60;
+  fireEvent.scroll(theList());
+  fireEvent.pointerMove(theList(), { pointerId: 1, clientY: 20 });
+  fireEvent.pointerUp(theList(), { pointerId: 1 });
+  await settle();
+  boxes.mockRestore();
+  expect(order()).toEqual(["ccccccc", "bbbbbbb", "ddddddd", "aaaaaaa"]);
+});
+
 test("a drag in progress when Rebase is pressed moves nothing on release, and a refusal gives the focus back to Rebase", async () => {
   let answer: (v: unknown) => void = () => {};
   commands.rebaseInteractive.mockImplementation(() => new Promise((_, reject) => (answer = reject)));

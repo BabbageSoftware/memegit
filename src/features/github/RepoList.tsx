@@ -31,7 +31,8 @@
  * is first shown, for the repositories related to it (`githubRelated`: the one it was forked
  * from, marked `parent`, then its forks), shown first under `Related`, the filter narrowing
  * them too. With none the group is absent; a failure is a notice, and the list works on
- * without the group. A listing that ends failed is told to `onFailed`.
+ * without the group. A listing that ends failed is told to `onFailed`; its failure replaces
+ * the person's own lines, under the Related group, which stays.
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { commands, type ListedRepo, type ListState, type RepoId } from "../../ipc/bindings";
@@ -181,13 +182,16 @@ export function RepoList({ take, onTake, related, heading, footer, filterRef, on
     };
   }, [asked]);
 
+  const failed = typeof state === "object" ? (state.Failed ?? null) : null;
   // The repositories that can be chosen, in order (the related ones first), with their
   // lines' keys, and the lines drawn: with related ones, their heading first and a gap
-  // before the person's own.
+  // before the person's own. The person's own listing failed: the related ones only, above
+  // the failure.
+  const failedNow = failed !== null;
   const { shown, keys, rows } = useMemo(() => {
     const matches = (r: ListedRepo) => filterMatches(r, filter);
     const near = relatedRepos.filter((r) => matches(r.repo));
-    const own = repos.filter(matches);
+    const own = failedNow ? [] : repos.filter(matches);
     const rows: Row[] = [];
     if (near.length > 0) {
       rows.push({ kind: "heading", key: "heading" });
@@ -197,7 +201,7 @@ export function RepoList({ take, onTake, related, heading, footer, filterRef, on
     own.forEach((repo, i) => rows.push({ kind: "repo", key: `${repo.owner}/${repo.name}`, repo, parent: false, at: near.length + i }));
     const repoRows = rows.filter((r) => r.kind === "repo");
     return { shown: repoRows.map((r) => r.repo), keys: repoRows.map((r) => r.key), rows };
-  }, [repos, relatedRepos, filter]);
+  }, [repos, relatedRepos, filter, failedNow]);
   const found = chosen === null ? -1 : keys.indexOf(chosen.key);
   // The chosen line among those shown; -1 for none.
   const at = found >= 0 ? found : take === "pick" && shown.length > 0 ? 0 : -1;
@@ -228,8 +232,8 @@ export function RepoList({ take, onTake, related, heading, footer, filterRef, on
     // In the picker, a layer of its own, React passes keys on to the dialog that opened
     // it (Enter there would send that dialog): none goes past here.
     if (take === "pick") e.stopPropagation();
-    // With the list replaced by its failure, no line is shown: nothing to move to or pick.
-    if (failed !== null) {
+    // With the list replaced by its failure and no related line, nothing to move to or pick.
+    if (failed !== null && shown.length === 0) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp" || (take === "pick" && e.key === "Enter")) e.preventDefault();
       return;
     }
@@ -242,7 +246,6 @@ export function RepoList({ take, onTake, related, heading, footer, filterRef, on
     e.preventDefault();
   }
 
-  const failed = typeof state === "object" ? (state.Failed ?? null) : null;
   const loading = state === "Loading";
   const truncated = typeof state === "object" && state.Done?.truncated === true;
   const button = "rounded border border-border px-3 py-1 hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent";
@@ -278,7 +281,38 @@ export function RepoList({ take, onTake, related, heading, footer, filterRef, on
         className="rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent"
       />
       <div ref={scroller} className={`relative ${height} overflow-y-auto rounded border border-border`}>
-        {failed ? (
+        <FileList
+          label="Repositories"
+          items={rows}
+          itemKey={(row) => row.key}
+          scroller={scroller}
+          row={(row) => {
+            if (row.kind === "heading")
+              return (
+                // Named as a heading, so a screen reader says the lines under it are the related ones.
+                <div data-testid="github-group" role="heading" aria-level={3} className="flex h-full items-end px-2 text-xs font-semibold text-fg-muted">
+                  Related
+                </div>
+              );
+            if (row.kind === "gap") return <div aria-hidden="true" className="h-full border-b border-line" />;
+            const { repo: r, at: i } = row;
+            return (
+              <div
+                data-testid="github-repo"
+                aria-current={i === at ? "true" : undefined}
+                onClick={() => choose(i)}
+                onDoubleClick={() => (take === "pick" ? takeRepo(r) : choose(i))}
+                className={`flex h-full cursor-default items-center gap-2 px-2 font-mono text-xs ${i === at ? "bg-surface" : ""}`}
+              >
+                <span className="min-w-0 flex-1 truncate">{oneLine(`${r.owner}/${r.name}`)}</span>
+                {row.parent && <span className="text-fg-muted">parent</span>}
+                {r.private && <span className="text-fg-muted">private</span>}
+              </div>
+            );
+          }}
+        />
+        {note && <p className="absolute inset-x-0 top-0 p-2 text-xs text-fg-muted">{note}</p>}
+        {failed && (
           <div className="flex flex-col items-start gap-2 p-2">
             <p role="alert" className="select-text text-xs break-words text-danger">
               {failed.message}
@@ -289,39 +323,6 @@ export function RepoList({ take, onTake, related, heading, footer, filterRef, on
               </button>
             )}
           </div>
-        ) : (
-          <>
-            <FileList
-              label="Repositories"
-              items={rows}
-              itemKey={(row) => row.key}
-              scroller={scroller}
-              row={(row) => {
-                if (row.kind === "heading")
-                  return (
-                    <div data-testid="github-group" className="flex h-full items-end px-2 text-xs font-semibold text-fg-muted">
-                      Related
-                    </div>
-                  );
-                if (row.kind === "gap") return <div aria-hidden="true" className="h-full border-b border-line" />;
-                const { repo: r, at: i } = row;
-                return (
-                  <div
-                    data-testid="github-repo"
-                    aria-current={i === at ? "true" : undefined}
-                    onClick={() => choose(i)}
-                    onDoubleClick={() => (take === "pick" ? takeRepo(r) : choose(i))}
-                    className={`flex h-full cursor-default items-center gap-2 px-2 font-mono text-xs ${i === at ? "bg-surface" : ""}`}
-                  >
-                    <span className="min-w-0 flex-1 truncate">{oneLine(`${r.owner}/${r.name}`)}</span>
-                    {row.parent && <span className="text-fg-muted">parent</span>}
-                    {r.private && <span className="text-fg-muted">private</span>}
-                  </div>
-                );
-              }}
-            />
-            {note && <p className="absolute inset-x-0 top-0 p-2 text-xs text-fg-muted">{note}</p>}
-          </>
         )}
       </div>
       {loading && repos.length > 0 && <p className="text-xs text-fg-muted">Loading more…</p>}

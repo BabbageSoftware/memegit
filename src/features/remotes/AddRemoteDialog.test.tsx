@@ -420,6 +420,55 @@ test("Enter before the check has answered is remembered and sent when the answer
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
+test("a remembered Enter waits while another write runs, and is sent once it ends", async () => {
+  const answers = heldChecks();
+  commands.remoteAdd.mockResolvedValue(null);
+  const onClose = vi.fn();
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={onClose} onFork={() => {}} />);
+  fireEvent.change(addressField(), { target: { value: "https://github.com/o/r.git" } });
+  fireEvent.keyDown(addressField(), { key: "Enter" });
+  await act(async () => vi.advanceTimersByTime(150));
+  let finish = () => {};
+  act(() => void runWrite(REPO, "Fetching app", () => new Promise<void>((r) => (finish = r))));
+  await act(async () => answers["https://github.com/o/r.git"].accept());
+  await flush();
+  expect(commands.remoteAdd).not.toHaveBeenCalled();
+  expect(screen.getByText("Wait for “Fetching app” to finish.")).toBeTruthy();
+  await act(async () => finish());
+  await flush();
+  await flush();
+  expect(commands.remoteAdd).toHaveBeenCalledTimes(1);
+  expect(commands.remoteAdd).toHaveBeenCalledWith(REPO, "origin", "https://github.com/o/r.git", expect.any(String));
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("a remembered Enter waiting for another write is dropped when the GitHub tab is shown or a field changes", async () => {
+  for (const change of ["tab", "name", "address"] as const) {
+    const answers = heldChecks();
+    commands.remoteAdd.mockResolvedValue(null);
+    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
+    fireEvent.change(addressField(), { target: { value: "https://github.com/o/r.git" } });
+    fireEvent.keyDown(addressField(), { key: "Enter" });
+    await act(async () => vi.advanceTimersByTime(150));
+    let finish = () => {};
+    act(() => void runWrite(REPO, "Fetching app", () => new Promise<void>((r) => (finish = r))));
+    await act(async () => answers["https://github.com/o/r.git"].accept());
+    await flush();
+    if (change === "tab") fireEvent.click(screen.getByRole("tab", { name: "GitHub" }));
+    else if (change === "name") fireEvent.change(nameField(), { target: { value: "up" } });
+    else {
+      // Changed and changed back: still a change since Enter.
+      fireEvent.change(addressField(), { target: { value: "https://github.com/o/r2.git" } });
+      fireEvent.change(addressField(), { target: { value: "https://github.com/o/r.git" } });
+    }
+    await act(async () => finish());
+    await flush();
+    await flush();
+    expect(commands.remoteAdd).not.toHaveBeenCalled();
+    cleanup();
+  }
+});
+
 test("a remembered Enter is dropped when the address changes, and when the answer is a refusal, which is shown", async () => {
   const answers = heldChecks();
   render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
@@ -619,6 +668,49 @@ describe("the GitHub tab", () => {
     expect(screen.queryByRole("dialog", { name: "Connect to GitHub" })).toBeNull();
     expect(commands.githubStatus).toHaveBeenCalledTimes(2);
     expect(lines().map((l) => l.textContent)).toEqual(["octocat/appprivate", "octocat/dotfiles", "some-org/service"]);
+  });
+
+  test("connected while the tab shows: no list until the status read again says the account can list", async () => {
+    commands.githubStatus.mockResolvedValue({ ...CONNECTED, connected: false, login: null, can_list: false });
+    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
+    fireEvent.click(tab("GitHub"));
+    await flush();
+    await flush();
+    expect(screen.getByText("Connect to GitHub to choose from your repositories.")).toBeTruthy();
+    // Connected (from Settings, or the connect dialog's own read of the account) without the permission to list.
+    let answer = (_: unknown) => {};
+    commands.githubStatus.mockImplementation(() => new Promise((r) => (answer = r)));
+    act(() => tellAccount({ ...CONNECTED, can_list: false }));
+    await flush();
+    expect(commands.githubStatus).toHaveBeenCalledTimes(2);
+    expect(commands.githubReposStart).not.toHaveBeenCalled();
+    expect(screen.queryByRole("textbox", { name: "Filter repositories" })).toBeNull();
+    await act(async () => answer({ ...CONNECTED, can_list: false }));
+    await flush();
+    expect(screen.getByText("memegit cannot list your repositories yet.")).toBeTruthy();
+    expect(commands.githubReposStart).not.toHaveBeenCalled();
+  });
+
+  test("two status reads answering out of order: the one started last is taken", async () => {
+    // Each failed listing reads the status again.
+    commands.githubReposRead.mockResolvedValue(page([], { Failed: { problem: "Network", message: "No network." } }));
+    await openGithub();
+    expect(commands.githubStatus).toHaveBeenCalledTimes(2);
+    const answers: ((s: unknown) => void)[] = [];
+    commands.githubStatus.mockImplementation(() => new Promise((r) => answers.push(r)));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await flush();
+    await flush();
+    expect(answers).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await flush();
+    await flush();
+    expect(answers).toHaveLength(2);
+    // The later read says the account cannot list; the earlier one, answering after it, said it could.
+    await act(async () => answers[1]({ ...CONNECTED, can_list: false }));
+    await act(async () => answers[0](CONNECTED));
+    await flush();
+    expect(screen.getByText("memegit cannot list your repositories yet.")).toBeTruthy();
   });
 
   test("connected: Repository, the filter and the list; asked once, and kept while the tabs change", async () => {
@@ -877,6 +969,18 @@ describe("the GitHub tab", () => {
       expect(onFork).toHaveBeenLastCalledWith("c");
       cleanup();
       await openGithub({ b: benchWith(remotes, "a"), taken: ["a", "b", "c"], onFork });
+      expect(screen.getByText("Fork bee/app on GitHub and add your fork as a remote.")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Fork and add remote…" }));
+      expect(onFork).toHaveBeenLastCalledWith("b");
+    });
+
+    test("when the remote it would be for names no repository the app can read, the next GitHub remote that does", async () => {
+      const onFork = vi.fn();
+      const remotes = [
+        { name: "a", address: "https://github.com/only-owner" },
+        { name: "b", address: "https://github.com/bee/app.git" },
+      ];
+      await openGithub({ b: benchWith(remotes, "a"), taken: ["a", "b"], onFork });
       expect(screen.getByText("Fork bee/app on GitHub and add your fork as a remote.")).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Fork and add remote…" }));
       expect(onFork).toHaveBeenLastCalledWith("b");

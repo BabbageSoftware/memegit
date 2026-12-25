@@ -361,6 +361,31 @@ test("the fast-forward checkbox is checked when the saved setting is on", async 
   expect((screen.getByRole("checkbox", { name: "Fast-forward merges when possible" }) as HTMLInputElement).checked).toBe(true);
 });
 
+test("until the launch read of the setting has answered, and when it failed, a merge's preview claims no kind of merge", async () => {
+  // As at launch: nothing read, nothing chosen.
+  resetFastForwardForTests(null);
+  const launch = await import("./fastForward");
+  expect(launch.mergePreview()).toBeNull();
+  commands.settingsGet.mockRejectedValueOnce({ kind: "Io", message: "Could not read settings.", detail: null });
+  const report = vi.fn();
+  launch.startFastForward(report);
+  await settle();
+  expect(report).toHaveBeenCalledOnce();
+  expect(launch.mergePreview()).toBeNull();
+  // Read once known (the General section's own read, say): what will run.
+  commands.settingsGet.mockResolvedValueOnce({ theme: "System", graph_commit_limit: 1000, merge_fast_forward: true });
+  launch.startFastForward(report);
+  await settle();
+  expect(launch.mergePreview()).toBe("MergeFastForward");
+  resetFastForwardForTests(null);
+  const again = launch;
+  commands.settingsGet.mockResolvedValueOnce({ theme: "System", graph_commit_limit: 1000, merge_fast_forward: false });
+  again.startFastForward(report);
+  expect(again.mergePreview()).toBeNull();
+  await settle();
+  expect(again.mergePreview()).toBe("Merge");
+});
+
 test("the fast-forward setting read at launch is held; a choice made before the read answers wins", async () => {
   let seen: boolean[] = [];
   function Probe() {
@@ -658,6 +683,32 @@ test("the repository group follows the active tab: its name, through oneLine, an
   expect(screen.queryByRole("button", { name: "Git flow" })).toBeNull();
   expect(entry("General").getAttribute("aria-current")).toBe("page");
   expect(screen.getByRole("heading", { level: 2, name: "General" })).toBeTruthy();
+});
+
+test("a tab renamed while the settings are open: the name under This repository follows", async () => {
+  // As the app has it: the dialog drawn before the workspace, whose context reads the name
+  // the workspace was last drawn with.
+  const ctx = { ...workspace(1, "app") };
+  let nameNow = "app";
+  Object.defineProperty(ctx, "name", { get: () => nameNow });
+  function Tab({ name }: { name: string }) {
+    nameNow = name;
+    return null;
+  }
+  const app = (name: string) => (
+    <>
+      <Active ctx={ctx} />
+      <SettingsDialog onClose={() => {}} />
+      <Tab name={name} />
+    </>
+  );
+  const { rerender } = render(app("app"));
+  await settle();
+  expect(within(navigation()).getByText("app")).toBeTruthy();
+  rerender(app("renamed\tapp"));
+  await settle();
+  expect(within(navigation()).queryByText("app")).toBeNull();
+  expect(within(navigation()).getByText("renamed[U+0009]app")).toBeTruthy();
 });
 
 test("the repository group gone while its entry or its form has the focus: General is shown and its entry has the focus", async () => {

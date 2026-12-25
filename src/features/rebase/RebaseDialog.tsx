@@ -217,10 +217,13 @@ export function RebaseDialog({ bench, from, ontoName, preset, onClose }: Props) 
   const onAction = useCallback((i: number, a: RebaseAction) => edit((ls) => setAction(ls, i, a)), [edit]);
   const onMessage = useCallback((i: number, text: string) => edit((ls) => setMessage(ls, i, text)), [edit]);
 
-  // Dragging a line by its handle. The lines' middles are measured once, when it starts
-  // (the list does not scroll under a captured pointer), not on every move.
+  // Dragging a line by its handle. The lines' middles are measured once, when it starts,
+  // not on every move; how far the list has scrolled since (a wheel under the held line),
+  // heard from its scroll events, is added to the pointer, so a middle is still compared
+  // with the point of the list under it.
   const [drag, setDrag] = useState<{ from: number; to: number } | null>(null);
   const middles = useRef<number[]>([]);
+  const scrolled = useRef({ atStart: 0, now: 0 });
   const dragStart = useCallback((i: number, e: PointerEvent<HTMLElement>) => {
     e.preventDefault();
     if (lockedRef.current) return;
@@ -229,11 +232,14 @@ export function RebaseDialog({ bench, from, ontoName, preset, onClose }: Props) 
       const r = o.getBoundingClientRect();
       return r.top + r.height / 2;
     });
+    const top = listRef.current?.scrollTop ?? 0;
+    scrolled.current = { atStart: top, now: top };
     setDrag({ from: i, to: i });
   }, []);
   function dragMove(e: PointerEvent<HTMLElement>) {
     if (!drag) return;
-    let to = middles.current.findIndex((middle) => e.clientY < middle);
+    const y = e.clientY + scrolled.current.now - scrolled.current.atStart;
+    let to = middles.current.findIndex((middle) => y < middle);
     if (to < 0) to = middles.current.length - 1;
     else if (to > drag.from) to -= 1;
     if (to !== drag.to) setDrag({ ...drag, to });
@@ -279,6 +285,7 @@ export function RebaseDialog({ bench, from, ontoName, preset, onClose }: Props) 
               onPointerMove={dragMove}
               onPointerUp={dragEnd}
               onPointerCancel={() => setDrag(null)}
+              onScroll={drag ? (e) => (scrolled.current.now = e.currentTarget.scrollTop) : undefined}
             >
               {lines.map((line, i) => (
                 <Row
