@@ -572,8 +572,19 @@ fn copy_index(
 ) -> Result<IndexCopy> {
     let index = gix.index_path();
     let copy = store.copy_path(number, phase);
+    // The time is read before the bytes: an index Git renames in between gives the copy
+    // an older time than its bytes, so Git re-reads entries rather than trust them.
+    let written = match std::fs::metadata(&index).and_then(|meta| meta.modified()) {
+        Ok(written) => written,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(IndexCopy::Absent),
+        Err(e) => {
+            return Err(io_error(
+                format!("Could not copy the index to {}.", copy.display()),
+                e,
+            ));
+        }
+    };
     let copied = std::fs::copy(&index, &copy).and_then(|_| {
-        let written = std::fs::metadata(&index)?.modified()?;
         std::fs::File::options()
             .write(true)
             .open(&copy)?
@@ -581,7 +592,9 @@ fn copy_index(
     });
     match copied {
         Ok(()) => Ok(IndexCopy::File(copy)),
+        // The index went between the two reads: no copy is left behind.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !index.exists() => {
+            let _ = std::fs::remove_file(&copy);
             Ok(IndexCopy::Absent)
         }
         Err(e) => {
