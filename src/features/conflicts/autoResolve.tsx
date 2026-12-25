@@ -491,7 +491,7 @@ const KIND: Record<KeptKind, string> = {
   Import: "import",
   Module: "module",
   Member: "member",
-  File: "the keys of the file",
+  File: "the whole file",
   Item: "item",
 };
 
