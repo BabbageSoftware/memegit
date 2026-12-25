@@ -20,9 +20,12 @@ use crate::steps::scope;
 use crate::write::env::EnvSource;
 use crate::{CoreError, ErrorKind, Result};
 
-/// Variables that would point Git at another repository, index or object store.
+/// Variables that would point Git at another repository, index, object store or
+/// configuration file (`GIT_CONFIG`: `git config` with no location option would read and
+/// write only that file, while every other command reads the repository's own).
 /// Removed from the inherited environment; [`GitCmd::extra_env`] may set them.
-pub(crate) const REDIRECT_VARS: [&str; 7] = [
+pub(crate) const REDIRECT_VARS: [&str; 8] = [
+    "GIT_CONFIG",
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -42,6 +45,21 @@ pub(crate) const GIT_CHILD_VARS: [&str; 5] = [
     "GIT_PREFIX",
     "GIT_REFLOG_ACTION",
 ];
+
+/// Git's own tracing, removed from every run's inherited environment (never from what the
+/// app sets, [`GitCmd::extra_env`]): every `GIT_TRACE*` (`GIT_TRACE`, `GIT_TRACE_PACKET`,
+/// `GIT_TRACE_CURL`, `GIT_TRACE2*` among them) and `GIT_CURL_VERBOSE`. A trace writes the
+/// command's whole argument list, and for a sign-in run the request's `Authorization`
+/// header, to standard error, which the log keeps as the command's output and an error
+/// shows as its detail: a value an undo puts back as `<value>`, or the token, would be
+/// there in full. An entry ending in `*` is a prefix ([`is_removed`]).
+pub(crate) const TRACE_VARS: [&str; 2] = ["GIT_TRACE*", "GIT_CURL_VERBOSE"];
+
+/// Trace2's targets, set to `0` for every run (after [`TRACE_VARS`] removed the inherited
+/// ones): a value in the environment wins over a `trace2.normalTarget`, `eventTarget` or
+/// `perfTarget` in the person's global or system configuration, which could name standard
+/// error too.
+const TRACE2_OFF: [&str; 3] = ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"];
 
 /// Where the askpass helper finds the prompt socket, and the token it presents.
 const ASKPASS_SOCK: &str = "MEMEGIT_ASKPASS_SOCK";
@@ -874,16 +892,17 @@ impl GitRunner {
 
 /// Whether `name` is one of `remove`: equal to an entry, or starting with an entry's text
 /// before its final `*`.
-fn is_removed(name: &str, remove: &[String]) -> bool {
-    remove.iter().any(|r| match r.strip_suffix('*') {
+fn is_removed(name: &str, remove: &[impl AsRef<str>]) -> bool {
+    remove.iter().any(|r| match r.as_ref().strip_suffix('*') {
         Some(prefix) => name.starts_with(prefix),
-        None => name == r,
+        None => name == r.as_ref(),
     })
 }
 
 /// The child's environment: the source less each variable `remove` names (an exact name,
-/// or a prefix ending in `*`: [`is_removed`]), redirecting variables and any
-/// inherited prompt variables, then the required variables, then (with `hold_gc`)
+/// or a prefix ending in `*`: [`is_removed`]), redirecting variables, Git's tracing
+/// ([`TRACE_VARS`]) and any inherited prompt variables, then the required variables (trace2
+/// off among them, [`TRACE2_OFF`]), then (with `hold_gc`)
 /// `gc.auto=0` and `maintenance.auto=false` appended to the source's
 /// `GIT_CONFIG_COUNT` settings, then `config` after them, then `prompt` (the socket and
 /// token), then `extra`.
@@ -905,6 +924,7 @@ fn child_env(
                 && k != "LC_ALL"
                 && k != ASKPASS_SOCK
                 && k != ASKPASS_TOKEN
+                && !is_removed(k, &TRACE_VARS)
                 && !is_removed(k, remove)
         })
         .map(|(k, v)| (k.clone(), v.clone()))
@@ -927,6 +947,9 @@ fn child_env(
         ("LC_MESSAGES", "C"),
     ] {
         env.push((k.into(), v.into()));
+    }
+    for k in TRACE2_OFF {
+        env.push((k.into(), "0".into()));
     }
     let mut settings: Vec<(String, String)> = Vec::new();
     if hold_gc {
@@ -1841,7 +1864,7 @@ mod tests {
     }
 
     #[test]
-    fn redirecting_variables_and_lc_all_are_replaced() {
+    fn redirecting_variables_tracing_and_lc_all_are_replaced() {
         let base: HashMap<String, String> = [
             ("GIT_DIR", "/x"),
             ("GIT_COMMON_DIR", "/x"),
@@ -1856,6 +1879,14 @@ mod tests {
             ("HOME", "/home/me"),
             ("MEMEGIT_ASKPASS_SOCK", "/elsewhere"),
             ("MEMEGIT_ASKPASS_TOKEN", "inherited"),
+            ("GIT_CONFIG", "/elsewhere/config"),
+            ("GIT_TRACE", "1"),
+            ("GIT_TRACE_PACKET", "1"),
+            ("GIT_TRACE_CURL", "1"),
+            ("GIT_TRACE2", "1"),
+            ("GIT_TRACE2_EVENT", "/tmp/event"),
+            ("GIT_TRACE2_PERF", "2"),
+            ("GIT_CURL_VERBOSE", "1"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -1864,6 +1895,18 @@ mod tests {
             child_env(&base, &[], Path::new("/ask"), vec![], vec![], false, vec![])
                 .into_iter()
                 .collect();
+        assert!(!env.contains_key("GIT_CONFIG"));
+        for var in [
+            "GIT_TRACE",
+            "GIT_TRACE_PACKET",
+            "GIT_TRACE_CURL",
+            "GIT_CURL_VERBOSE",
+        ] {
+            assert!(!env.contains_key(var), "{var}");
+        }
+        for var in TRACE2_OFF {
+            assert_eq!(env[var], "0", "{var}");
+        }
         assert!(!env.contains_key("GIT_DIR"));
         assert!(!env.contains_key("GIT_COMMON_DIR"));
         for var in GIT_CHILD_VARS {
@@ -1902,6 +1945,8 @@ mod tests {
             ("PATH", "/bin"),
             ("GIT_TRACE", "1"),
             ("GIT_TRACE_PACKET", "1"),
+            ("HTTP_ONE", "1"),
+            ("HTTP_TWO", "1"),
             ("GIT_SSL_NO_VERIFY", "1"),
             ("GIT_CONFIG_COUNT", "2"),
             ("LC_ALL", "de_DE.UTF-8"),
@@ -1927,16 +1972,20 @@ mod tests {
             ("LC_MESSAGES", "C"),
             ("SSH_ASKPASS", "/ask"),
             ("SSH_ASKPASS_REQUIRE", "force"),
+            ("GIT_TRACE2", "0"),
+            ("GIT_TRACE2_EVENT", "0"),
+            ("GIT_TRACE2_PERF", "0"),
             ("HOME", "/home/me"),
             ("PATH", "/bin"),
             ("P", "p"),
             ("X", "x"),
         ];
-        // Nothing removed: the source's count numbers the settings, LC_ALL becomes LANG.
+        // Nothing removed: the source's count numbers the settings, LC_ALL becomes LANG;
+        // Git's tracing is never inherited.
         let mut all = fixed.to_vec();
         all.extend([
-            ("GIT_TRACE", "1"),
-            ("GIT_TRACE_PACKET", "1"),
+            ("HTTP_ONE", "1"),
+            ("HTTP_TWO", "1"),
             ("GIT_SSL_NO_VERIFY", "1"),
             ("LANG", "de_DE.UTF-8"),
             ("GIT_CONFIG_KEY_2", "gc.auto"),
@@ -1950,12 +1999,7 @@ mod tests {
         let config = || vec![("commit.cleanup".to_string(), "verbatim".to_string())];
         assert_eq!(run(&base, &[], config()), pairs(&all));
         // Removed: a prefix, an exact name, the count and LC_ALL.
-        let remove = strings(&[
-            "GIT_TRACE*",
-            "GIT_SSL_NO_VERIFY",
-            "GIT_CONFIG_COUNT",
-            "LC_ALL",
-        ]);
+        let remove = strings(&["HTTP_*", "GIT_SSL_NO_VERIFY", "GIT_CONFIG_COUNT", "LC_ALL"]);
         let mut less = fixed.to_vec();
         less.extend([
             ("GIT_CONFIG_KEY_0", "gc.auto"),

@@ -219,8 +219,6 @@ async fn an_eligible_run_carries_every_listed_setting_and_its_kinds_extras() {
     assert_eq!(
         SIGN_IN_ENV_REMOVE,
         [
-            "GIT_TRACE*",
-            "GIT_CURL_VERBOSE",
             "GIT_SSL_NO_VERIFY",
             "SSLKEYLOGFILE",
             "GIT_CONFIG_COUNT",

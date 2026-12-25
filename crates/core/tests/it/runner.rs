@@ -139,8 +139,8 @@ async fn sets_every_required_environment_variable() {
 async fn variables_a_command_names_to_remove_are_not_inherited_but_its_own_are_kept() {
     let repo = TestRepo::new();
     let mut env = isolated_env(&repo);
-    env.insert("GIT_TRACE_CURL".into(), "1".into());
-    env.insert("GIT_TRACE".into(), "1".into());
+    env.insert("MEMEGIT_TEST_GONE".into(), "1".into());
+    env.insert("MEMEGIT_TEST_KEPT".into(), "1".into());
     // Inherited too, but the runner and the command set their own values.
     env.insert("GIT_TERMINAL_PROMPT".into(), "1".into());
     env.insert("GIT_ASKPASS".into(), "/inherited/askpass".into());
@@ -153,7 +153,7 @@ async fn variables_a_command_names_to_remove_are_not_inherited_but_its_own_are_k
     let mut removing = cmd(&["-c", "alias.e=!env", "e"]);
     removing.extra_env = vec![("MEMEGIT_TEST_OWN".into(), "set".into())];
     removing.env_remove = [
-        "GIT_TRACE_CURL",
+        "MEMEGIT_TEST_GONE",
         "GIT_TERMINAL_PROMPT",
         "GIT_ASKPASS",
         "MEMEGIT_TEST_OWN",
@@ -162,8 +162,8 @@ async fn variables_a_command_names_to_remove_are_not_inherited_but_its_own_are_k
     .to_vec();
     let out = s.writer.run(removing).await.unwrap();
     let env = parse_env(&out.stdout);
-    assert!(!env.contains_key("GIT_TRACE_CURL"));
-    assert_eq!(env["GIT_TRACE"], "1");
+    assert!(!env.contains_key("MEMEGIT_TEST_GONE"));
+    assert_eq!(env["MEMEGIT_TEST_KEPT"], "1");
     // What the app sets for the run survives a removal of the same name.
     assert_eq!(env["GIT_TERMINAL_PROMPT"], "0");
     assert_eq!(env["GIT_ASKPASS"], "/opt/askpass-helper");
