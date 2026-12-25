@@ -32,6 +32,9 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(5 * 60 + 30);
 /// How long sending the token and prompt may take.
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Prints the answer with a newline, for Git or SSH to read, then overwrites it. The answer
+/// is a secret (a password, a passphrase, or for a sign-in run the GitHub token): it goes to
+/// standard output only, never to standard error.
 fn main() -> ExitCode {
     let Some(answer) = ask() else {
         return ExitCode::from(1);
@@ -69,6 +72,8 @@ fn ask() -> Option<Vec<u8>> {
     Some(answer)
 }
 
+/// Sends one frame: the 4-byte big-endian length, then `bytes`. The caller keeps `bytes`
+/// within `MAX_FRAME`.
 fn write_frame(stream: &mut UnixStream, bytes: &[u8]) -> io::Result<()> {
     let mut frame = Vec::with_capacity(4 + bytes.len());
     frame.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
@@ -93,6 +98,8 @@ fn read_frame(stream: &mut UnixStream, deadline: Instant) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// Fills `buf` from `stream` before `deadline`; `None` when the app closes the connection
+/// first (its way of refusing), on any error, or when the deadline passes.
 fn read_exact_by(stream: &mut UnixStream, mut buf: &mut [u8], deadline: Instant) -> Option<()> {
     while !buf.is_empty() {
         let left = deadline.checked_duration_since(Instant::now())?;
