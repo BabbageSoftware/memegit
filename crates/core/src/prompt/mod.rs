@@ -1,4 +1,4 @@
-//! Credential prompts (§7.5). When Git or SSH needs a username, password or
+//! Credential prompts. When Git or SSH needs a username, password or
 //! passphrase it runs the askpass helper, which asks the [`PromptHub`] over a
 //! private local socket; the hub raises the prompt in the interface and sends the
 //! answer back.
@@ -84,16 +84,22 @@ pub struct PromptContext {
     /// The `op_id` of the clone, fetch, pull or push this run belongs to; `None` for a
     /// run that has none.
     pub op_id: Option<String>,
+    /// What the run is doing.
     pub operation: PromptOperation,
+    /// The repository or clone the run works in.
     pub asker: PromptAsker,
 }
 
 /// What the asking Git run is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, specta::Type)]
 pub enum PromptOperation {
+    /// A fetch.
     Fetch,
+    /// A pull.
     Pull,
+    /// A push.
     Push,
+    /// A clone.
     Clone,
     /// Any other Git command (for example one whose hook contacts a server).
     OtherGitCommand,
@@ -116,13 +122,16 @@ pub enum PromptEvent {
     /// Show this prompt. Only one is shown at a time.
     Requested(PromptRequest),
     /// The prompt shown is no longer wanted (its Git command ended, or it timed
-    /// out): close it without answering.
+    /// out): close it without answering. `prompt_id` names the prompt to close.
     Withdrawn { prompt_id: u64 },
     /// Show this notice about the GitHub sign-in (see [`SignInNotice`]) for repository
     /// `repo` (its tab's id; `None` for a clone) and operation `op_id`.
     SignIn {
+        /// Which notice to show.
         notice: SignInNotice,
+        /// The repository's tab id; `None` for a clone.
         repo: Option<u32>,
+        /// The `op_id` of the run the notice is about, when it has one.
         op_id: Option<String>,
     },
 }
