@@ -112,7 +112,7 @@ afterAll(() => {
 
 /** The report's findings for one file; fails when the run did not end with its count. */
 const of = (path: string) => {
-  expect(report.lines.at(-1)).toMatch(/^check-comments: \d+ declarations without a comment$/);
+  expect(report.lines.at(-1)).toMatch(/^check-comments: \d+ declarations? without a comment$/);
   return report.lines.filter((l) => l.startsWith(`${path}:`));
 };
 
@@ -201,6 +201,16 @@ test(
     const r = run(tree({ "src/ok.ts": "/** The file. */\n\n/** For a. */\nexport const a = 1;\n" }));
     expect(r.lines).toEqual(["check-comments: 0 declarations without a comment"]);
     expect(r.status).toBe(0);
+  },
+  TIMEOUT_MS,
+);
+
+test(
+  "one finding is counted in the singular",
+  () => {
+    const r = run(tree({ "src/one.ts": "/** The file. */\n\nexport const a = 1;\n" }));
+    expect(r.lines).toEqual(["src/one.ts:3: const a has no comment", "check-comments: 1 declaration without a comment"]);
+    expect(r.status).toBe(1);
   },
   TIMEOUT_MS,
 );

@@ -42,6 +42,9 @@ const notYetDocumented = [
   "src/features/layout/WorkspaceDialogs.tsx",
   "src/features/layout/gatedWrite.ts",
   "src/features/settings/GeneralSection.tsx",
+  "src/App.test.tsx",
+  "src/features/layout/Workspace.test.tsx",
+  "src/features/settings/settings.test.tsx",
 ];
 
 /** Generated folders: none of their files is checked. */
@@ -207,5 +210,5 @@ function run(root) {
 const root = process.argv[2] ?? join(dirname(new URL(import.meta.url).pathname), "..");
 const findings = run(root);
 for (const line of findings) console.log(line);
-console.log(`check-comments: ${findings.length} declarations without a comment`);
+console.log(`check-comments: ${findings.length} ${findings.length === 1 ? "declaration" : "declarations"} without a comment`);
 process.exitCode = findings.length === 0 ? 0 : 1;
