@@ -2928,6 +2928,23 @@ describe("hovering the branch column", () => {
     }
   });
 
+  test("a double-click on a card's pill whose switch the owner says ran nothing keeps the card; one it says ran hides it", async () => {
+    for (const ran of [false, true]) {
+      core.rowAt = (i) => (i === 3 ? { ...row(i), refs: many } : row(i));
+      const { unmount } = render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} onSwitch={() => ran} refs={() => refsOf("main")} refsWidth={160} />);
+      await frame();
+      await frame();
+      await frame();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      move(40, at(3));
+      await wait(120);
+      fireEvent.doubleClick(pills().find((p) => p.dataset.name === LONG)!);
+      expect(card() === null, String(ran)).toBe(ran);
+      vi.useRealTimers();
+      unmount();
+    }
+  });
+
   test("the card does not show while the graph is inert or a menu is open, asked when it would show", async () => {
     await show();
     move(40, at(3));

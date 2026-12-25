@@ -208,8 +208,12 @@ type Props = {
    * (first: after the first frame); never called per frame otherwise.
    */
   onGraphWidth?: (width: number, meta: boolean, scrollbar: number) => void;
-  /** A local or a remote branch's pill was double-clicked: switch to it if possible. */
-  onSwitch?: (target: RefTarget) => void;
+  /**
+   * A local or a remote branch's pill was double-clicked: switch to it if possible. True when
+   * something ran, false when nothing did (the hover card stays); with no answer, the view
+   * judges by the branch alone.
+   */
+  onSwitch?: (target: RefTarget) => boolean | void;
   /**
    * The selected run, as the owner holds it (anchored at `selectedOid`); null when one
    * commit or none is selected. Optional in the type only so tests that select no run need
@@ -1841,8 +1845,8 @@ class GraphView {
   }
 
   /**
-   * Hands `label`'s branch on `row` to the owner to switch to; true when the owner will run
-   * something for it (the card hides then): not with no `onSwitch`, nor for the current
+   * Hands `label`'s branch on `row` to the owner to switch to; true when the owner ran
+   * something for it (the card hides then), as it answers; when it does not answer: not with no `onSwitch`, nor for the current
    * branch, a remote branch whose local branch is the current one, or a worktree that is this
    * tab's own or whose folder is gone, on which a switch does nothing.
    */
@@ -1854,18 +1858,16 @@ class GraphView {
     // Another worktree's pill opens its tab.
     if (kind === "Worktree") {
       const target = this.refTarget(row, label);
-      if (target) onSwitch(target);
-      return target !== null && target.kind === "Worktree" && !target.isCurrent && !target.missing;
+      if (target === null) return false;
+      return onSwitch(target) ?? (target.kind === "Worktree" && !target.isCurrent && !target.missing);
     }
     if (kind === "Local") {
       const isHead = name === this.headBranch();
-      onSwitch({ kind, name, oid, isHead });
-      return !isHead;
+      return onSwitch({ kind, name, oid, isHead }) ?? !isHead;
     }
     if (kind !== "Remote") return false;
-    onSwitch({ kind, name, oid });
     // The local branch a remote branch switches to is the part after the remote's name.
-    return name.slice(name.indexOf("/") + 1) !== this.headBranch();
+    return onSwitch({ kind, name, oid }) ?? name.slice(name.indexOf("/") + 1) !== this.headBranch();
   }
 
   /** A wheel turned over the card scrolls the graph by as much (lines are rows). */
