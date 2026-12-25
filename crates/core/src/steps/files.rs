@@ -100,7 +100,8 @@ pub(crate) struct Saved {
 pub(crate) enum PathState {
     /// Nothing; in a record, also what is neither a file nor a link (see [`recorded`]).
     Absent,
-    /// A file or link, its raw bytes saved as a blob (a link: its target text).
+    /// A file or link of kind `kind`, its raw bytes saved as blob `id` (a link: its
+    /// target text).
     Present { kind: SavedKind, id: ObjectId },
 }
 
@@ -2370,6 +2371,7 @@ pub fn content_copies(git_dir: &Path) -> usize {
     counted("copies", git_dir)
 }
 
+/// How many `what` were counted for the repository at `git_dir`.
 #[cfg(any(test, feature = "test-support"))]
 fn counted(what: &str, git_dir: &Path) -> usize {
     let key = git_dir

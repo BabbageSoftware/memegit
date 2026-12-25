@@ -186,14 +186,16 @@ pub enum CannotUndo {
     /// The operation was aborted.
     Aborted(OpKind),
     /// The operation the step started was ended by another step (or another program).
+    /// `title`: that step's title, or `another program`.
     EndedBy { title: String },
     /// Made while an operation was in progress.
     MadeDuringOperation(OpKind),
     /// A continue, skip or abort of an operation that was not started in the app.
     NotStartedHere(OpKind),
-    /// The content to copy was larger than [`MAX_COPY_BYTES`].
+    /// The content to copy was larger than [`MAX_COPY_BYTES`]. `megabytes`: its size,
+    /// rounded up to whole MiB.
     TooLarge { megabytes: u32 },
-    /// The content to copy was more files than [`MAX_COPY_FILES`].
+    /// The content to copy was more files than [`MAX_COPY_FILES`]. `files`: how many.
     TooManyFiles { files: u32 },
     /// Apply or pop on top of uncommitted changes.
     UncommittedChanges,
