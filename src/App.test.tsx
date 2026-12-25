@@ -495,6 +495,12 @@ test("an older session answer arriving late still has its notices shown, but not
   expect(screen.getByRole("tab", { name: "alpha", selected: true })).toBeTruthy();
 });
 
+test("a dropped tab's path is named in one line, its hidden characters shown as code points", async () => {
+  commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: ["/work/a\nb\u202Ec"], notices: [], seq: 1 });
+  render(<App />);
+  expect(await screen.findByText("/work/a[U+000A]b[U+202E]c is no longer a repository, so its tab was removed.")).toBeTruthy();
+});
+
 test("tab switches show the tab once the core takes it; the session reads after them run one at a time, and a late one keeps the active tab (B252)", async () => {
   const tabs = [1, 2, 3].map((id) => ({ id, name: `t${id}`, path: `/work/t${id}`, head: { Branch: "main" } }));
   const session = (active: number, seq: number) => ({ tabs, active, recent: [], dropped: [], notices: [], seq });

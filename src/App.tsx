@@ -136,8 +136,10 @@ export default function App() {
   function applySession(s: SessionState, keepActive = false) {
     // The first answer of a run reports dropped tabs and the core's notices. They are
     // shown from whichever answer carries them, even one too old for its tabs (two
-    // reads can overlap at launch), kept across later reads, and each said once.
-    const added = [...s.dropped.map((p) => `${p} is no longer a repository, so its tab was removed.`), ...(s.notices ?? [])];
+    // reads can overlap at launch), kept across later reads, and each said once. A dropped
+    // path goes through `oneLine`; the core's notices come as finished sentences, each name
+    // in them already made one line by the core.
+    const added = [...s.dropped.map((p) => `${oneLine(p)} is no longer a repository, so its tab was removed.`), ...(s.notices ?? [])];
     for (const n of added) {
       if (said.current.has(n)) continue;
       said.current.add(n);

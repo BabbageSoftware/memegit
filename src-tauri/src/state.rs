@@ -2323,7 +2323,8 @@ fn tab_info(id: RepoId, tab: &Tab, head: Option<HeadState>) -> RepoInfo {
     }
 }
 
-/// Opens saved tab path `path` at launch and says what becomes of its tab.
+/// Opens saved tab path `path` at launch and says what becomes of its tab; a notice names
+/// the path quoted as `{:?}` quotes it.
 fn open_saved(path: &str) -> Saved {
     let dir = Path::new(path);
     let error = match Repo::open(dir) {
@@ -2332,9 +2333,11 @@ fn open_saved(path: &str) -> Saved {
         Ok(_) => None,
         Err(e) => Some(e),
     };
+    // The path quoted as the core quotes one (`{:?}`), and the core's reason made one
+    // line: neither can add a line to the notice or reorder it.
     let cannot = |why: String| {
         Saved::Unreachable(format!(
-            "{path} {why}. Its tab stays, unavailable, until you close it; open the folder \
+            "{path:?} {why}. Its tab stays, unavailable, until you close it; open the folder \
              again once it is back."
         ))
     };
@@ -2346,7 +2349,10 @@ fn open_saved(path: &str) -> Saved {
         ),
         Ok(true) if !dir.join(".git").exists() => Saved::NotARepo,
         Ok(true) => cannot(match error {
-            Some(e) => format!("could not be opened: {}", e.message.trim_end_matches('.')),
+            Some(e) => format!(
+                "could not be opened: {}",
+                one_line(e.message.trim_end_matches('.'))
+            ),
             None => "could not be opened as a Git repository".into(),
         }),
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -2354,6 +2360,19 @@ fn open_saved(path: &str) -> Saved {
         }
         Err(_) => cannot("cannot be reached".into()),
     }
+}
+
+/// `text` (a sentence of the core's that may hold a path or a name from the disk) made one
+/// line for a sentence of the app's: every character Rust's `{:?}` escapes (a line break, a
+/// tab, a control character, an invisible or direction-changing one) is written as that
+/// escape, as `{:?}` writes it; quotes and backslashes are kept as they are.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '"' | '\'' | '\\' => c.to_string(),
+            _ => c.escape_debug().to_string(),
+        })
+        .collect()
 }
 
 /// `path` as text, for the settings and the interface; a part that is not UTF-8 becomes
@@ -4248,9 +4267,11 @@ pub(crate) mod tests {
         assert_eq!(s.dropped, std::slice::from_ref(&d_path));
         assert_eq!(s.notices.len(), 1, "{:?}", s.notices);
         assert!(
-            s.notices.iter().any(|n| n.starts_with(&c_path)
-                && n.contains("cannot be found")
-                && n.contains("not mounted")),
+            s.notices
+                .iter()
+                .any(|n| n.starts_with(&format!("{c_path:?}"))
+                    && n.contains("cannot be found")
+                    && n.contains("not mounted")),
             "{:?}",
             s.notices
         );
@@ -4342,24 +4363,83 @@ pub(crate) mod tests {
         let said = |path: &str| {
             s.notices
                 .iter()
-                .find(|n| n.starts_with(&format!("{path} ")))
+                .find(|n| n.starts_with(&format!("{path:?} ")))
                 .cloned()
                 .unwrap_or_else(|| panic!("{path}: {:?}", s.notices))
         };
         assert_eq!(
             said(&inner),
             format!(
-                "{inner} could not be opened as a Git repository. Its tab stays, unavailable, \
+                "{inner:?} could not be opened as a Git repository. Its tab stays, unavailable, \
                  until you close it; open the folder again once it is back."
             )
         );
         assert_eq!(
             said(&hidden),
             format!(
-                "{hidden} cannot be reached: memegit is not allowed to look into its folder. \
+                "{hidden:?} cannot be reached: memegit is not allowed to look into its folder. \
                  Its tab stays, unavailable, until you close it; open the folder again once \
                  it is back."
             )
+        );
+    }
+
+    /// What Rust's `{:?}` makes of the characters a name may hide: each is escaped, so a
+    /// path quoted that way in a sentence keeps it on one line and in its order.
+    #[test]
+    fn debug_quoting_escapes_line_breaks_and_hidden_characters() {
+        assert_eq!(
+            format!("{:?}", "a\nb\u{202E}c\u{200B}d\te\u{7}"),
+            r#""a\nb\u{202e}c\u{200b}d\te\u{7}""#
+        );
+        assert_eq!(
+            one_line("a\nb\u{202E}\u{200B} \"x\" \\"),
+            r#"a\nb\u{202e}\u{200b} "x" \"#
+        );
+    }
+
+    /// A saved tab whose path holds a line break or a hidden character is told in one
+    /// line with no raw hidden character: the path is quoted as `{:?}` quotes it, and the
+    /// core's reason, which may hold the path too, is made one line.
+    #[test]
+    fn a_saved_tab_with_a_hidden_character_in_its_path_is_told_in_one_line() {
+        let f = Fixture::new();
+        let missing = f.repo("m\nn\u{202E}o");
+        let broken = f.repo("b\nc\u{200B}d");
+        {
+            let state = f.state();
+            state.open(&missing).unwrap();
+            state.open(&broken).unwrap();
+        }
+        std::fs::remove_dir_all(&missing).unwrap();
+        // A `.git` that is not a gitdir line: opening fails with the core's reason, which
+        // names the path.
+        std::fs::remove_dir_all(broken.join(".git")).unwrap();
+        std::fs::write(broken.join(".git"), "not a gitdir line\n").unwrap();
+
+        let s = f.state().restore().unwrap();
+        assert_eq!(s.notices.len(), 2, "{:?}", s.notices);
+        for n in &s.notices {
+            assert!(
+                !n.chars()
+                    .any(|c| matches!(c, '\n' | '\r' | '\u{202E}' | '\u{200B}')),
+                "{n:?}"
+            );
+        }
+        let missing = missing.to_string_lossy().into_owned();
+        assert_eq!(
+            s.notices[0],
+            format!(
+                "{missing:?} cannot be found: it was moved or deleted, or it is on a volume \
+                 that is not mounted. Its tab stays, unavailable, until you close it; open the \
+                 folder again once it is back."
+            )
+        );
+        let broken = broken.to_string_lossy().into_owned();
+        assert!(
+            s.notices[1].starts_with(&format!("{broken:?} could not be opened")),
+            "{:?}",
+            s.notices[1]
         );
     }
 
