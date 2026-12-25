@@ -5,8 +5,10 @@
 //! Each can be cancelled through its [`CancelToken`], and a credential prompt that is
 //! refused ends it as `PromptRefused` (the runner decides that).
 //!
-//! Every command here runs with `-c protocol.ext.allow=never -c protocol.fd.allow=never`,
-//! so neither a pasted address nor one stored in a repository's configuration (or a
+//! Every command here that talks to a server (clone, fetch, the fetch of a pull, push,
+//! deleting a remote branch) runs with `-c protocol.ext.allow=never -c
+//! protocol.fd.allow=never` (`NO_PROGRAM_TRANSPORTS`), so neither a pasted address nor
+//! one stored in a repository's configuration (or a
 //! submodule's) can reach Git's program-running transports. Names read from the
 //! repository (branches, remotes) are passed after `--` or inside full refspecs, so
 //! none can be read as an option.
@@ -116,7 +118,9 @@ pub async fn clone_with_start(
 /// claim on its own say `No`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ClaimName {
+    /// Claim the name as well as the folder's identity: every clone the app runs.
     Yes,
+    /// Claim only the folder's identity, so a test can reach the identity claim alone.
     #[cfg_attr(not(test), allow(dead_code))]
     No,
 }
@@ -216,7 +220,10 @@ async fn clone_claiming(
 /// Removes what a clone made in `dest` ([`remove_created`]) when dropped while armed
 /// (`made` set): for a clone whose future is dropped before it ends.
 struct Cleanup {
+    /// The clone's destination, as claimed.
     dest: PathBuf,
+    /// What this clone made there; `None` once the clone finished or its own removal took
+    /// over, so nothing is removed twice.
     made: Option<Made>,
 }
 
@@ -241,7 +248,7 @@ impl Claim {
     /// another clone holds it, and when `dest` is no longer a folder (replaced since it
     /// was prepared). Holds nothing more where the platform gives no identity.
     ///
-    /// A known limit (B192): an identity is a device and inode, held while that clone
+    /// A known limit: an identity is a device and inode, held while that clone
     /// runs. Should its folder be deleted meanwhile and the volume give the same inode to
     /// a new folder, a clone into that new folder is refused as "already running" until
     /// the first clone ends. That takes a deletion during a clone and an inode reused at
@@ -648,7 +655,7 @@ impl RepoWriter {
             },
         };
         self.step_cancellable(spec, cancel, async |turn| {
-            // One handle for the branch and the destination, in this turn (B262).
+            // One handle for the branch and the destination, in this turn.
             let gix = crate::write::history_ops::check_handle(turn.repo())?;
             let branch = push_branch(&gix, branch)?;
             let remotes = remote_names(turn, cancel).await?;
@@ -770,7 +777,7 @@ impl RepoWriter {
         _cancel: &CancelToken,
     ) -> Result<PushTarget> {
         let repo = self.repo();
-        // One handle for every read the choice makes (B262).
+        // One handle for every read the choice makes.
         let gix = crate::write::history_ops::check_handle(repo)?;
         let branch = push_branch(&gix, branch)?;
         let remotes = crate::read::refs::remote_names(&gix);
@@ -1063,7 +1070,7 @@ impl RepoWriter {
     }
 }
 
-// Moved to the read side (B276); re-exported here so callers keep their paths.
+// Moved to the read side; re-exported here so callers keep their paths.
 pub use crate::read::refs::ACTIVE_REMOTE_KEY;
 pub(crate) use crate::read::refs::{choose_active_remote, is_usable_remote};
 
@@ -1230,6 +1237,8 @@ pub struct ForcedPush {
 
 /// What [`push_plan`] decided.
 struct PushPlan {
+    /// The remote pushed to: byte for byte one `git remote` listed in this turn (or, for
+    /// `push_target`, one the configuration lists).
     remote: String,
     /// `refs/heads/<branch>`.
     source: String,
@@ -1239,6 +1248,7 @@ struct PushPlan {
     target: String,
     /// The full name of the remote-tracking branch for `target`.
     tracking: String,
+    /// The push also sets the upstream: only when `PushTo::set_upstream` asked for it.
     sets_upstream: bool,
 }
 
@@ -1728,7 +1738,7 @@ fn no_upstream(branch: &str) -> CoreError {
 }
 
 /// The refusal for a local branch `name` whose reference could not be read (a damaged
-/// file, a read error): a read failure, not a missing branch or one with no commits (B151).
+/// file, a read error): a read failure, not a missing branch or one with no commits.
 pub(crate) fn branch_unreadable(name: &str) -> CoreError {
     refused(format!(
         "The branch {name:?} could not be read, so nothing was done. Try again."
@@ -2086,7 +2096,7 @@ fn not_free(dest: &Path) -> CoreError {
 /// The refusal for a destination that could not be made because something is there that
 /// the look before did not find: made meanwhile, or a name the volume takes as the same
 /// one (differing only in letter case or accents). Whether it is empty is not known, so
-/// it does not say "not empty" (B192).
+/// it does not say "not empty".
 fn already_there(dest: &Path) -> CoreError {
     refused(format!(
         "{} cannot be made: something with that name, or a name that differs only in letter \
