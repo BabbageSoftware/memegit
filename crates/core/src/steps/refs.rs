@@ -1770,7 +1770,17 @@ fn undo_remote_add(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     if ctx.after.refs.remote_config.is_empty() {
         return not_supported();
     }
-    let mut lines = vec![line(format!("Removes the remote {name}."))];
+    // The repository's only remote: said plainly.
+    let alone = ctx.repo.gix_for_read().is_ok_and(|gix| {
+        crate::read::refs::remote_names(&gix)
+            .iter()
+            .all(|n| n == name)
+    });
+    let mut lines = vec![line(if alone {
+        format!("Removes the remote {name}; the repository then has no remote.")
+    } else {
+        format!("Removes the remote {name}.")
+    })];
     let mut actions = Vec::new();
     // What the add wrote: the key changed, to one remote's name that is not the one added.
     let (before, after) = (
@@ -1798,9 +1808,13 @@ fn undo_remote_add(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         actions.push(action(unset, active_remote_at(after.clone())));
         lines.push(line(format!("{kept} stays the active remote.")));
     } else {
-        // The first remote, recorded as the active one by the add.
-        // The remote's own checks first: a remote gone since says so, not the key.
-        if before.is_empty() && after.as_slice() == [Some(name.clone())] {
+        // The first remote, recorded as the active one by the add. Before it, the key was
+        // unset or named no listed remote (a removal made outside the app: recorded as
+        // `None`); a value naming a listed remote would have meant remotes before the add,
+        // and the add would not have written the key. So the key is unset, never left
+        // naming the removed remote. The remote's own checks first: a remote gone since
+        // says so, not the key.
+        if before != after && after.as_slice() == [Some(name.clone())] {
             let unset = git(
                 PreviewKey::UndoActiveRemoteUnset,
                 &["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY],
@@ -1809,7 +1823,7 @@ fn undo_remote_add(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
             checks.push(active_remote_at(after.clone()));
             actions.push(action(unset, all(checks)));
         }
-        if let Some(next) = removes_the_chosen_remote(ctx.repo, name) {
+        if !alone && let Some(next) = removes_the_chosen_remote(ctx.repo, name) {
             lines.push(line(next));
         }
     }
@@ -1834,7 +1848,8 @@ fn removes_the_chosen_remote(repo: &Repo, name: &str) -> Option<String> {
             "{name} is the active remote now; once it is removed, {next} is the active remote."
         ),
         None => {
-            format!("{name} is the active remote now; once it is removed, there is no remote.")
+            // Other remotes, none of which can be the active one.
+            format!("{name} is the active remote now; once it is removed, no remote is active.")
         }
     })
 }

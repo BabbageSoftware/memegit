@@ -1293,10 +1293,7 @@ async fn undo_of_add_remote_removes_it() {
     // choice with it.
     assert_eq!(
         plan_lines(&writer).await,
-        [
-            "Removes the remote origin.",
-            "origin is the active remote now; once it is removed, there is no remote.",
-        ]
+        ["Removes the remote origin; the repository then has no remote."]
     );
     assert_eq!(
         writer.undo_plan().await.unwrap().commands,
