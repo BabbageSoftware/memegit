@@ -1605,7 +1605,7 @@ async fn the_listener_hears_once_outside_the_turn_and_reads_do_not_replan() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let repo = based();
-    let (writer, _) = repo.writer();
+    let (writer, _) = repo.clean_writer();
     let writer = Arc::new(writer);
     writer.branch_create("kept", "main", false).await.unwrap();
     repo.write("a.txt", b"stashed\n");

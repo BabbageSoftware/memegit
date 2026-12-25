@@ -221,6 +221,23 @@ fn writer_with_path(repo: &TestRepo, path: &str) -> (RepoWriter, Arc<OpLog>) {
     (RepoWriter::new(repo.repo(), runner, 1), oplog)
 }
 
+/// [`writer_with_path`] with nothing of the developer's environment: `PATH` set to
+/// `path`, the test's own `HOME` and the isolation variables.
+fn clean_writer_with_path(repo: &TestRepo, path: &str) -> (RepoWriter, Arc<OpLog>) {
+    let mut env = repo.clean_env();
+    env.insert("PATH".into(), path.into());
+    let oplog = Arc::new(OpLog::new(|_| {}));
+    let git = memegit_core::platform::locate_git().expect("locate git");
+    let runner = memegit_core::write::GitRunner::new(
+        git,
+        memegit_core::write::EnvSource::fixed(env),
+        oplog.clone(),
+        None,
+        None,
+    );
+    (RepoWriter::new(repo.repo(), Arc::new(runner), 1), oplog)
+}
+
 /// The commands logged with `mergetool` in them.
 fn mergetool_runs(oplog: &OpLog) -> usize {
     oplog
@@ -362,7 +379,7 @@ async fn git_mergetool_ended_by_a_hangup_is_a_signal_death_not_a_refusal() {
         "#!/bin/sh\ncase \"$2\" in *_BACKUP_*) kill -HUP $PPID; exit 1;; esac\nexec /bin/cp \"$@\"\n",
     );
     let before = repo.read("a.txt");
-    let (writer, _) = writer_with_path(&repo, &format!("{}:/usr/bin:/bin", bin.display()));
+    let (writer, _) = clean_writer_with_path(&repo, &format!("{}:/usr/bin:/bin", bin.display()));
     let e = writer
         .conflict_merge_tool("a.txt", "fake")
         .await
@@ -380,7 +397,7 @@ async fn with_write_to_temp_a_missing_program_is_could_not_be_started() {
     repo.git(&["config", "mergetool.writeToTemp", "true"]);
     repo.git(&["config", "merge.tool", "xxdiff"]);
     let before = repo.read("a.txt");
-    let (writer, oplog) = writer_with_path(&repo, "/usr/bin:/bin");
+    let (writer, oplog) = clean_writer_with_path(&repo, "/usr/bin:/bin");
     let e = writer
         .conflict_merge_tool("a.txt", "xxdiff")
         .await
@@ -823,8 +840,7 @@ async fn the_exec_path_is_read_once_per_runner_not_per_open() {
             real.path.display()
         ),
     );
-    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-    env.extend(repo.isolation_env());
+    let env = repo.clean_env();
     let git = memegit_core::platform::GitLocation {
         path: wrapper,
         version: real.version,

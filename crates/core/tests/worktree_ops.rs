@@ -938,7 +938,7 @@ async fn the_removal_reads_the_worktree_list_off_the_async_thread() {
     let t = based();
     let folder = beside(&t, "wt-off");
     add_linked(&t, "off", &folder);
-    let w = writer(&t).await;
+    let w = t.clean_writer().0;
     let here = std::thread::current().id();
     w.worktree_remove(&text(&folder), false, &look(&t, &folder))
         .await

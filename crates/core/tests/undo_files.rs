@@ -1617,7 +1617,7 @@ async fn the_apps_own_status_sees_the_index_an_undo_put_back() {
 #[tokio::test]
 async fn a_discard_during_a_stopped_operation_keeps_no_copy() {
     let repo = diverged();
-    let (writer, _) = repo.writer();
+    let (writer, _) = repo.clean_writer();
     let outcome = writer
         .merge("other", memegit_core::write::FastForward::Never)
         .await
@@ -1650,7 +1650,7 @@ async fn a_discard_during_a_stopped_operation_keeps_no_copy() {
 async fn a_hard_reset_reads_the_changes_once_in_its_turn() {
     let repo = diverged();
     repo.write("a.txt", b"changed\n");
-    let (writer, _) = repo.writer();
+    let (writer, _) = repo.clean_writer();
     let target = repo.git(&["rev-parse", "HEAD~1"]);
     let before = memegit_core::steps::files::changes_reads(&repo.path().join(".git"));
     writer

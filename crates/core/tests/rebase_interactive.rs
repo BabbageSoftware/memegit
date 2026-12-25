@@ -1688,7 +1688,7 @@ async fn an_amend_failing_for_another_reason_is_told_as_that() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_signing_failure_on_the_amend_is_told_in_the_apps_sentence() {
     let (repo, _) = four();
-    let (writer, _) = repo.writer();
+    let (writer, _) = repo.clean_writer();
     refused_not_fast_forwarded(&repo, &writer).await;
     std::fs::write(repo.path().join(".git/accept"), "").unwrap();
     let gpg = repo.path().join(".git/no-gpg");

@@ -1808,7 +1808,7 @@ async fn a_branch_that_cannot_be_read_is_a_read_failure_not_no_commits() {
         b"not a reference\n",
     )
     .unwrap();
-    let (writer, oplog) = local.writer();
+    let (writer, oplog) = local.clean_writer();
     let to = PushTo {
         remote: "origin".into(),
         name: "side".into(),

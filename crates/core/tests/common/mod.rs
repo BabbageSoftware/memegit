@@ -215,6 +215,16 @@ impl TestRepo {
         self.writer_with_env(&[])
     }
 
+    /// [`TestRepo::writer`] whose children see only [`TestRepo::clean_env`]: `PATH`, a
+    /// `HOME` of the test's own and the isolation variables, nothing of the developer's.
+    pub fn clean_writer(&self) -> (RepoWriter, Arc<OpLog>) {
+        let oplog = Arc::new(OpLog::new(|_| {}));
+        let git = memegit_core::platform::locate_git().expect("locate git");
+        let env = EnvSource::fixed(self.clean_env());
+        let runner = GitRunner::new(git, env, oplog.clone(), None, None);
+        (RepoWriter::new(self.repo(), Arc::new(runner), 1), oplog)
+    }
+
     /// [`TestRepo::writer`] whose children also see `extra` (after the isolation, so an
     /// opt-out such as [`ALLOW_LOCAL_HTTP`] wins).
     pub fn writer_with_env(&self, extra: &[(&str, &str)]) -> (RepoWriter, Arc<OpLog>) {
