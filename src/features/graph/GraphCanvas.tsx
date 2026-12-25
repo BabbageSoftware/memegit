@@ -1995,14 +1995,32 @@ class GraphView {
       return;
     }
     const index = this.selectedIndex;
-    const row = index >= 0 ? this.cache.get(index) : undefined;
+    if (index < 0 || !this.hooks.current.onMenu) return;
+    const row = this.cache.get(index);
+    if (row) return this.menuBelow(index, row);
+    // Its page is not in memory (the view was scrolled far from it): the row is asked for, and
+    // the menu opens when it comes, unless the graph or the selection changed meanwhile.
+    const generation = this.generation;
+    const from = this.selectedOid;
+    commands.graphRows(this.id, index, index + 1).then(
+      (page) => {
+        const r = page.rows[0];
+        if (!this.disposed && r && page.generation === generation && this.generation === generation && this.selectedOid === from && this.selectedIndex === index) this.menuBelow(index, r);
+      },
+      (e) => this.report(e),
+    );
+  }
+
+  /** Opens the menu of `row`, the selected commit's at `index`, below it, scrolled into view. */
+  private menuBelow(index: number, row: GraphRow) {
+    const onMenu = this.hooks.current.onMenu;
     // The row at that number must be the selected commit: the cache may already hold a newer
     // graph the view has not followed yet, where the number is another commit.
-    if (!row || row.oid !== this.selectedOid || !this.hooks.current.onMenu) return;
+    if (!onMenu || row.oid !== this.selectedOid) return;
     this.scrollIntoView(index);
     const box = this.scroller.getBoundingClientRect();
     const y = box.top + (index + 1) * ROW_HEIGHT - this.scroller.scrollTop;
-    this.hooks.current.onMenu({ oid: row.oid, summary: row.summary, isMerge: row.is_merge }, box.left + this.refsWidth + 48, y);
+    onMenu({ oid: row.oid, summary: row.summary, isMerge: row.is_merge }, box.left + this.refsWidth + 48, y);
   }
 
   /** Handles a key (`shift`: with Shift held); true when it was used. */

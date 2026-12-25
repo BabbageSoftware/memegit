@@ -1928,6 +1928,28 @@ test("the menu by keyboard opens right of the branch column", async () => {
   expect(onMenu.mock.calls[0][1]).toBe(200 + 48);
 });
 
+test("the menu by keyboard, with the selected row's page no longer in memory, asks for the row and opens on it", async () => {
+  const onMenu = vi.fn();
+  render(<GraphCanvas repoId={3} selectedOid={row(4).oid} onSelect={() => {}} onMenu={onMenu} />);
+  await frame();
+  await frame();
+  await frame();
+  const scroller = screen.getByLabelText("Commit graph");
+  for (const at of [FAR, FAR / 2]) {
+    scroller.scrollTop = at * ROW_HEIGHT;
+    fireEvent.scroll(scroller);
+    await frame();
+    await frame();
+  }
+  commands.graphRows.mockClear();
+  fireEvent.keyDown(scroller, { key: "ContextMenu" });
+  await act(async () => {});
+  expect(commands.graphRows).toHaveBeenCalledWith(3, 4, 5);
+  expect(onMenu).toHaveBeenCalledTimes(1);
+  expect(onMenu.mock.calls[0][0]).toEqual({ oid: row(4).oid, summary: "summary 4", isMerge: false });
+  expect(scroller.scrollTop).toBe(4 * ROW_HEIGHT);
+});
+
 test("the menu by keyboard never opens on another commit at the selected row's number, while the view has not yet followed a newer graph", async () => {
   const onMenu = vi.fn();
   render(<GraphCanvas repoId={3} selectedOid={row(2).oid} onSelect={() => {}} onMenu={onMenu} />);
