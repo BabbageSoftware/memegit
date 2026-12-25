@@ -849,14 +849,11 @@ async fn undo_run_refuses_a_step_that_is_not_the_target() {
     writer.stage(&paths(&["a.txt"])).await.unwrap();
     let err = writer.undo_run(2).await.unwrap_err();
     assert_eq!(err.message, "The newest step changed. Press ⌘Z again.");
+    // The refused undo changed nothing, so it files no step (B92).
     let list = writer.steps();
-    assert_eq!(list.steps[0].kind, StepKind::Undo);
-    assert_eq!(list.steps[0].number, 2);
-    assert_eq!(
-        list.steps[0].undo,
-        UndoState::Cannot(CannotUndo::UndoOfUndo)
-    );
-    assert_eq!(list.steps[1].undo, UndoState::CanBeUndone);
+    assert_eq!(list.steps.len(), 1);
+    assert_eq!(list.steps[0].number, 1);
+    assert_eq!(list.steps[0].undo, UndoState::CanBeUndone);
     assert!(matches!(list.target, UndoTarget::Step { number: 1, .. }));
 }
 
