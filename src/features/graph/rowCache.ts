@@ -25,6 +25,12 @@ export const MAX_PAGES = 6;
  * wanted when a slot frees are asked for, the visible ones first.
  */
 export const MAX_IN_FLIGHT = 4;
+/**
+ * Requests for pages the view has left that may give up their slots to a page in view at
+ * once: the core cannot stop a read on its way, so its answer still comes (and is taken if
+ * the page is wanted again); this bounds how many such reads are out beside the slots.
+ */
+export const MAX_LEFT = 2;
 /** After a page fails, it is not asked for again for this long. */
 export const RETRY_MS = 1000;
 /**
@@ -67,7 +73,8 @@ export type RowCache = {
   view(first: number, last: number, currentLast?: number): RowView;
   /**
    * Plans rows `start..end` and one page either side: the visible pages first, then the
-   * look-ahead. Pages planned earlier and no longer wanted are not asked for.
+   * look-ahead. Pages planned earlier and no longer wanted are not asked for, and a request
+   * still on its way for one gives its slot to a page in view (`MAX_LEFT`).
    */
   ensure(start: number, end: number): void;
   /** The newest generation seen; -1 before any. */
@@ -96,6 +103,8 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
   /** The previous generation's pages, while they may still be drawn. */
   let stale: Map<number, Page> | null = null;
   const inFlight = new Set<number>();
+  /** Pages the view left while their request was on its way, which gave up its slot (`MAX_LEFT`). */
+  const left = new Set<number>();
   /** Pages asked for again at once in this epoch after an answer from an older graph. */
   const askedAgain = new Set<number>();
   /** Pages that failed, until they may be asked for again. */
@@ -109,6 +118,8 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
   let clock = 0;
   /** The pages wanted now, in the order to ask for them. */
   let plan: number[] = [];
+  /** How many of `plan`'s first pages are in view (the rest is the look-ahead). */
+  let inView = 0;
   let lastRange: [number, number] | null = null;
   /** A failure has been reported and no page has arrived since. */
   let reported = false;
@@ -118,17 +129,34 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
   }
 
   function needs(page: number) {
-    if (inFlight.has(page) || resting.has(page)) return false;
+    if (inFlight.has(page) || left.has(page) || resting.has(page)) return false;
     const have = pages.get(page);
     return !have || !isComplete(page, have);
   }
 
-  /** Asks for planned pages while a slot is free. */
+  /**
+   * Asks for planned pages while a slot is free; a page in view may also take the slot of a
+   * request for a page the view has left (at most `MAX_LEFT` such out at once).
+   */
   function pump() {
-    for (const page of plan) {
-      if (inFlight.size >= MAX_IN_FLIGHT) return;
-      if (needs(page)) request(page);
+    for (let k = 0; k < plan.length; k++) {
+      const page = plan[k];
+      if (!needs(page)) continue;
+      if (inFlight.size >= MAX_IN_FLIGHT && !(k < inView && leaveOne())) return;
+      request(page);
     }
+  }
+
+  /** Gives back the slot of one request whose page is no longer planned, if `MAX_LEFT` allows. */
+  function leaveOne(): boolean {
+    if (left.size >= MAX_LEFT) return false;
+    for (const page of inFlight) {
+      if (plan.includes(page)) continue;
+      inFlight.delete(page);
+      left.add(page);
+      return true;
+    }
+    return false;
   }
 
   /** The page rests: not asked for again for {@link RETRY_MS}, then the owner may redraw. */
@@ -149,7 +177,10 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
     const start = page * PAGE_SIZE;
     // One timer per request, none per frame: no answer in time gives the slot back.
     const late = setTimeout(() => {
-      if (disposed || asked !== epoch || !inFlight.has(page)) return;
+      if (disposed || asked !== epoch) return;
+      // A left request stops counting; its page may be asked for again.
+      if (left.delete(page)) return pump();
+      if (!inFlight.has(page)) return;
       inFlight.delete(page);
       if (!resting.has(page)) rest(page);
       pump();
@@ -158,7 +189,10 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
       (reply) => {
         clearTimeout(late);
         if (disposed) return;
-        if (asked === epoch) inFlight.delete(page);
+        if (asked === epoch) {
+          inFlight.delete(page);
+          left.delete(page);
+        }
         // Rows of a replaced graph. A request sent before the cache moved held no slot of this
         // epoch, and the move asked for its page again. One sent after: the core answered from a
         // graph older than the one it said is in place (its progress came before the graph was
@@ -191,6 +225,7 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
         clearTimeout(late);
         if (disposed || asked !== epoch) return;
         inFlight.delete(page);
+        left.delete(page);
         if (!resting.has(page)) rest(page);
         if (!reported) {
           reported = true;
@@ -217,11 +252,13 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
     lastRange = [start, end];
     const end_ = Math.min(end, known);
     plan = [];
+    inView = 0;
     if (end_ <= start) return;
     const lastPage = Math.floor((known - 1) / PAGE_SIZE);
     const first = Math.floor(start / PAGE_SIZE);
     const last = Math.floor((end_ - 1) / PAGE_SIZE);
     for (let page = first; page <= last; page++) plan.push(page);
+    inView = plan.length;
     for (let k = 1; k <= LOOK_AHEAD_PAGES; k++) {
       if (last + k <= lastPage) plan.push(last + k);
       if (first - k >= 0) plan.push(first - k);
@@ -259,6 +296,7 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
   function restart() {
     epoch++;
     inFlight.clear();
+    left.clear();
     askedAgain.clear();
     clearResting();
     reported = false;

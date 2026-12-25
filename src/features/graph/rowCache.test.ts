@@ -420,3 +420,25 @@ test("a view kept after the cache moves to a newer generation still answers with
   expect(cache.get(3)?.oid).toBe("new3");
   expect(drawn.row(3)?.oid).toBe("old3");
 });
+
+test("pages the view has left give their slots to the page in view: it is asked for at once, never twice (B268)", async () => {
+  const { fetch, pending, flush } = manualFetch();
+  const cache = createRowCache(1, fetch);
+  cache.setKnown(100_000);
+  cache.setGeneration(0);
+  // Every slot taken by pages 0..3, their replies held.
+  cache.ensure(0, 3 * PAGE_SIZE);
+  expect(fetch).toHaveBeenCalledTimes(MAX_IN_FLIGHT);
+  fetch.mockClear();
+  // A jump far away: the page in view goes out now, not after a reply of a page left behind.
+  cache.ensure(50 * PAGE_SIZE + 10, 50 * PAGE_SIZE + 40);
+  expect(ranges(fetch)).toEqual([[50 * PAGE_SIZE, 51 * PAGE_SIZE]]);
+  // Back over a page left but still on its way: not asked again; its reply serves it.
+  fetch.mockClear();
+  cache.ensure(10, 40);
+  expect(ranges(fetch).some(([s]) => s === 0)).toBe(false);
+  await flush();
+  expect(cache.get(20)).toBeDefined();
+  expect(ranges(fetch)).toEqual([]);
+  expect(pending).toHaveLength(0);
+});
