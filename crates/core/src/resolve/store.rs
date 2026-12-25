@@ -8,8 +8,13 @@
 //! byte, a conflicted path the core has just listed (the callers check). The names of the
 //! saved files come from a hash of the path, never from the record.
 //!
-//! Undo of a resolution is these saved bytes, not the undo timeline: a stopped operation
-//! files its steps as not undoable.
+//! The saved bytes are what puts a file's conflict back before it is accepted
+//! (`RepoWriter::auto_put_back`). The run that writes the files, and putting a conflict
+//! back, take the write turn without filing a step, so neither is on the undo timeline.
+//! Accepting a file files a mark resolved step, which stays undoable while the operation
+//! is stopped; accepting also drops the file's entry in the record and its saved bytes.
+//! Undo of that step puts the staging area back, not the working file: the file is
+//! conflicted again, holds the resolved text, and has nothing saved here to put back.
 
 use std::path::{Path, PathBuf};
 
