@@ -155,6 +155,10 @@ pub struct GitCmd {
     /// command whose output is not Git's own (a merge tool's) and must not be logged raw.
     /// [`GitOutput`] still holds what it printed.
     pub log_output_as: Option<String>,
+    /// What the log records as the command, in place of its arguments: for a command one
+    /// of whose arguments could hold a secret the scrub does not know (`<name>` in its
+    /// place). The step's main command is matched against it. `None` by default.
+    pub log_command_as: Option<String>,
     /// Inherited variables the command's environment does not get (see
     /// [`NetPlan`](crate::write::net::NetPlan)): removed from the source environment only,
     /// so a variable the runner or the command sets itself (`GIT_ASKPASS`,
@@ -209,6 +213,7 @@ impl GitCmd {
             unlogged: false,
             remote_addresses: Vec::new(),
             log_output_as: None,
+            log_command_as: None,
             env_remove: Vec::new(),
             sign_in: false,
             sign_in_notice: None,
@@ -383,11 +388,12 @@ impl GitRunner {
             unlogged,
             remote_addresses,
             log_output_as,
+            log_command_as,
             env_remove,
             sign_in,
             sign_in_notice,
         } = cmd;
-        let display = display_command(&args);
+        let display = log_command_as.unwrap_or_else(|| display_command(&args));
         let started_ms = epoch_ms();
         let clock = Instant::now();
         let repo = match &context.asker {

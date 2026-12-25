@@ -290,6 +290,67 @@ async fn a_token_shaped_name_reaches_no_log_no_step_and_no_error() {
     }
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_configured_remote_whose_name_could_hold_a_secret_is_logged_by_its_key_only() {
+    // Configured by hand (Git's `remote add` refuses neither): names a secret could hide in.
+    let names = ["team/ghp_abc123", "u:s3cret", "x\ttoken s3cret"];
+    let repo = with_remotes(&["origin"]);
+    for name in names {
+        repo.git(&[
+            "config",
+            &format!("remote.{name}.url"),
+            "https://github.com/o/r.git",
+        ]);
+    }
+    for name in names {
+        let (writer, oplog) = repo.writer();
+        writer.remote_set_active(name).await.unwrap();
+        assert_eq!(key(&repo).as_deref(), Some(name));
+        let step = newest(&writer);
+        assert!(step.ok, "{name}");
+        assert_eq!(
+            step.main_command.as_deref(),
+            Some("git config --local --replace-all -- memegit.activeRemote <name>"),
+            "{name}"
+        );
+        // The write (`git remote`'s own listing names every configured remote, as it does
+        // in every step that lists them).
+        let written: String = oplog
+            .list()
+            .iter()
+            .filter(|e| e.command.contains(" config "))
+            .map(|e| format!("{}\n{}\n", e.command, e.output))
+            .collect();
+        let shown = format!("{written}\n{:?}", writer.steps());
+        assert!(!shown.contains(name), "{name} in {shown}");
+        for secret in ["ghp_abc123", "s3cret"] {
+            assert!(!shown.contains(secret), "{name}: {secret} in {shown}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_add_that_keeps_a_hand_configured_active_remote_logs_the_key_only() {
+    let repo = with_remotes(&[]);
+    repo.git(&[
+        "config",
+        "remote.team/ghp_abc123.url",
+        "https://github.com/o/r.git",
+    ]);
+    let (writer, oplog) = repo.writer();
+    // `origin` would be active after the add: the remote active before is written.
+    writer
+        .remote_add("origin", "https://github.com/o/origin.git")
+        .await
+        .unwrap();
+    assert_eq!(key(&repo).as_deref(), Some("team/ghp_abc123"));
+    let written = last_command(&oplog, " config ");
+    assert_eq!(
+        written,
+        "git config --local --replace-all -- memegit.activeRemote <name>"
+    );
+}
+
 // ---- undoing the choice ----
 
 #[tokio::test(flavor = "current_thread")]

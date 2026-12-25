@@ -906,15 +906,21 @@ impl RepoWriter {
             // The first remote: recorded as the active one.
             let active = kept.or_else(|| remotes.is_empty().then(|| name.to_string()));
             if let Some(active) = active {
-                turn.run(GitCmd::new([
+                let mut cmd = GitCmd::new([
                     "config",
                     "--local",
                     "--replace-all",
                     "--",
                     ACTIVE_REMOTE_KEY,
                     active.as_str(),
-                ]))
-                .await?;
+                ]);
+                // A remote configured by hand, outside the name rule: the key only.
+                if !is_remote_name(&active) {
+                    cmd.log_command_as = Some(format!(
+                        "git config --local --replace-all -- {ACTIVE_REMOTE_KEY} <name>"
+                    ));
+                }
+                turn.run(cmd).await?;
             }
             Ok(())
         })
@@ -927,8 +933,9 @@ impl RepoWriter {
     /// remote` lists (`There is no remote named "NAME".`), and when it starts with `-`
     /// (`The remote "NAME" cannot be used: its name starts with "-".`), and for `.`, which
     /// [`is_usable_remote`] leaves out. A name outside [`is_remote_name`] is not
-    /// kept in the step (whose title is then `Change the active remote`) and, when it
-    /// could hold a secret ([`may_hold_a_secret`]), not quoted in the refusal.
+    /// kept in the step (whose title is then `Change the active remote`) nor in the log
+    /// (`<name>` in its place) and, when it could hold a secret ([`may_hold_a_secret`]),
+    /// not quoted in the refusal.
     pub async fn remote_set_active(&self, name: &str) -> Result<()> {
         let spec = StepSpec {
             kind: StepKind::RemoteSetActive,
@@ -959,16 +966,22 @@ impl RepoWriter {
                     "The remote \".\" cannot be used: Git reads \".\" as this repository.",
                 ));
             }
-            turn.run(GitCmd::new([
+            let mut cmd = GitCmd::new([
                 "config",
                 "--local",
                 "--replace-all",
                 "--",
                 ACTIVE_REMOTE_KEY,
                 name,
-            ]))
-            .await
-            .map(|_| ())
+            ]);
+            // A name configured by hand that the step does not keep ([`kept_remote`]), so
+            // could hold a secret the scrub does not know: the log names the key only.
+            if !is_remote_name(name) {
+                cmd.log_command_as = Some(format!(
+                    "git config --local --replace-all -- {ACTIVE_REMOTE_KEY} <name>"
+                ));
+            }
+            turn.run(cmd).await.map(|_| ())
         })
         .await
     }
