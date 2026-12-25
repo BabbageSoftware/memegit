@@ -88,8 +88,9 @@ It lists what is lost:
 - for a running fetch, pull, push or other remote command: "“<name>” is cancelled";
 - for any other running write: "“<name>” has not finished; its result will not be shown".
 
-When the running write finishes a merge, rebase, cherry-pick or revert, the line adds "The finish
-stops there."
+When the running write is a step of finishing a git flow feature, release or hotfix, the line adds
+"The finish stops there."
+See [Git flow](git-flow.md).
 
 Your open tabs come back the next time you start memegit.
 A tab whose folder is no longer a repository is dropped, and you see

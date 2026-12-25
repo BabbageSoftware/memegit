@@ -108,7 +108,8 @@ The others have their own endings:
 - "The file changed. Refresh and select again."
 - "There is no hunk <n> in the diff of <file>; refresh and select again."
 - "Hunk <n> of <file> has no line <n>; refresh and select again."
-  For these three, the diff changed under your selection: click the file again and select anew.
+  For these three, the diff changed under your selection: memegit reads the diff again; select the
+  lines anew.
 - "Line <n> of hunk <n> of <file> is unchanged; only added or removed lines can be staged."
 - "No lines of <file> were selected."
 

@@ -22,6 +22,9 @@ When the undo finishes, you see "Undone: <step>".
 If memegit cannot undo the step, the dialog says why and offers only **Close**.
 The focus is then on **Close**.
 The sentences are listed below, under each case.
+When a check finds the step cannot be undone, the dialog says "Cannot be undone:" and the reason,
+as a sentence, for example "Cannot be undone: it left this machine." or "Cannot be undone: part of
+the finished rebase."
 
 If another step was filed after the dialog opened, choosing **Undo** gives "The newest step
 changed. Press ⌘Z again."
@@ -90,6 +93,8 @@ While a step can still be undone, the Git commands memegit runs do not start Git
 garbage collection, so they do not remove the data the undo needs.
 A Git command you run yourself, in the terminal panel or outside memegit, can still remove it.
 The undo then refuses with "Cannot be undone: the data is gone (Git removed it)."
+The operation log's line "memegit keeps Git's automatic gc off in this repository while this step
+can be undone" means this same thing: the commands memegit runs leave gc off.
 
 ## What a step's row says
 
@@ -157,7 +162,7 @@ Finishing is refused while things are not as the undo left them:
 
 - "The undo stopped half-way, so it can be finished only once that is again as the step or the
   undo left it; or drop the step."
-  The sentence starts with what changed.
+  A sentence saying what changed comes before it.
 - "The staging area changed after the undo stopped half-way. Put it back as it was then (unstage
   what you staged since), and press ⌘Z again."
 - "memegit could not look at the files where the undo stopped, so it cannot finish it yet. Press
