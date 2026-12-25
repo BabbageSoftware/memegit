@@ -54,11 +54,13 @@ export function pushPlan(refs: Refs_Serialize | null | undefined, branch: string
 
 /**
  * Push of `branch` (null: the current branch), run under `name`: at once to its upstream on
- * a remote, else through the `Push NAME` dialog, which asks where.
+ * a remote, else through the `Push NAME` dialog, which asks where. A branch with no commits
+ * yet has nothing to push: no dialog is asked first, the core refuses at once in its words.
  */
 export function pushOrAsk(bench: Workbench, name: string, branch: string | null = null): Promise<void> {
-  const plan = pushPlan(bench.refs(), branch);
-  if (plan.kind === "Ask") {
+  const refs = bench.refs();
+  const plan = pushPlan(refs, branch);
+  if (plan.kind === "Ask" && tracked(refs, branch)?.info !== null) {
     bench.openDialog({ kind: "Push", branch, local: plan.local, label: name });
     return Promise.resolve();
   }

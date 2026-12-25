@@ -27,6 +27,7 @@ import { readPullMode, resetPullModeForTests } from "../settings/pullMode";
 import { DeleteRemoteBranchDialog } from "./DeleteRemoteBranchDialog";
 import { pullsRemote } from "./upstream";
 import { cancelOp, remoteOps, resetOpsForTests } from "./ops";
+import { pushOrAsk } from "./push";
 import { NAME_NOT_SHOWN, PushDialog } from "./PushDialog";
 import { Toolbar } from "./Toolbar";
 import { UpstreamDialog } from "./UpstreamDialog";
@@ -167,6 +168,21 @@ describe("Push", () => {
     expect(pushOf("side").label).toBe("Push side");
     // A local upstream: the dialog asks where, keeping it.
     expect(pushOf("dev").label).toBe("Push dev…");
+  });
+
+  test("on a branch with no commits yet, Push opens no dialog: the core refuses at once, in its words (B169)", async () => {
+    const unborn: Refs_Serialize = { ...REFS, head: { Unborn: "fresh" }, locals: [] };
+    const { button } = showToolbar(unborn);
+    fireEvent.click(button("Push"));
+    await settle();
+    expect(opened).toEqual([]);
+    expect(commands.pushBranch).toHaveBeenCalledExactlyOnceWith(1, null, null, null, UUID);
+    // The branch's own Push NAME: the same.
+    commands.pushBranch.mockClear();
+    await act(async () => pushOrAsk(bench, "fresh", "fresh"));
+    await settle();
+    expect(opened).toEqual([]);
+    expect(commands.pushBranch).toHaveBeenCalledExactlyOnceWith(1, "fresh", null, null, UUID);
   });
 
   test("with no remote at all it stays disabled", () => {
