@@ -1,5 +1,8 @@
 //! One write queue per open repository: commands run one at a time, in the order
-//! they arrived (§7.2).
+//! they arrived. A write is never one command: it is checks, a command and the reading of
+//! the result, so it takes the turn once, makes every check that decides what it does
+//! inside that turn, and only then runs Git. A check made before the turn may be repeated
+//! inside it, never replaced by it.
 //!
 //! Any write can be cancelled: run it inside [`cancellable`] and cancel the token. The
 //! token stops the write while it waits for its turn and ends the `git` command it is
@@ -36,7 +39,10 @@ fn current_cancel() -> CancelToken {
 
 /// Runs `git` commands in one repository, one at a time.
 pub struct RepoWriter {
+    /// The repository every command of this queue runs in (its working tree is the
+    /// command's working directory).
     repo: Repo,
+    /// The runner shared by every repository's queue: it starts, logs and redacts.
     runner: Arc<GitRunner>,
     /// The id of the tab this repository is open in, given to the prompts it raises.
     repo_id: u32,
@@ -53,7 +59,7 @@ pub struct RepoWriter {
     background: std::sync::Mutex<Background>,
     /// The failure lines the last background fetch logged, each with the remote it was
     /// for (`None`: the whole fetch, before any remote's): a failure replaces the line
-    /// before it only when that line was not another remote's (B172).
+    /// before it only when that line was not another remote's.
     pub(super) fetch_lines: std::sync::Mutex<Vec<(u64, Option<String>)>>,
     /// The repository's timeline of steps, the folder for undo's copies, and the
     /// listener told when the timeline changes. Lives exactly as long as the tab.
@@ -68,9 +74,12 @@ pub struct RepoWriter {
 /// [`RepoWriter::run`] or [`RepoWriter::turn`] from the task that holds a turn waits for
 /// that same turn and never finishes; debug builds panic instead.
 pub struct WriteTurn<'a> {
+    /// The queue whose turn this is.
     writer: &'a RepoWriter,
     /// Stops the commands [`WriteTurn::run`] runs: the token the turn was taken with.
     cancel: CancelToken,
+    /// The turn itself: the queue is free again only when this guard is dropped, after
+    /// `Drop for WriteTurn` has cleared the holder.
     _turn: tokio::sync::MutexGuard<'a, ()>,
     /// Taken by [`RepoWriter::try_background_turn`]: dropping it clears
     /// [`Background::running`].
@@ -184,10 +193,15 @@ impl RepoWriter {
         Wanting(self)
     }
 
+    /// The waiting count and the background fetch's token, locked. A panic while it was
+    /// held does not poison it: the counts stay usable.
     fn background(&self) -> std::sync::MutexGuard<'_, Background> {
         self.background.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Wraps a turn just won: records the calling task as its holder (for
+    /// `assert_not_holding`) and keeps `cancel` for the turn's commands. `background`: the
+    /// turn is a background fetch's, so dropping it clears `Background::running`.
     fn take<'a>(
         &'a self,
         guard: tokio::sync::MutexGuard<'a, ()>,

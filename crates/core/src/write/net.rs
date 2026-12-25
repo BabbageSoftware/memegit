@@ -4,7 +4,7 @@
 //! prompt token is marked for the GitHub sign-in. Every such run is built as
 //! `net_plan(…).await.apply(cmd)`.
 //!
-//! A run is eligible for the sign-in (design, Part 2) only when all of these hold, else its
+//! A run is eligible for the sign-in only when all of these hold, else its
 //! plan is plain and it starts exactly as before, with the person's own credential helpers
 //! and prompts and no token:
 //!
@@ -72,8 +72,11 @@ const PUSH_HOOKS: [&str; 2] = ["pre-push", "reference-transaction"];
 /// The kind of run that talks to a server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetRun {
+    /// A fetch from one listed remote (also the fetch inside a pull): its one `url`.
     Fetch,
+    /// A push to one listed remote: each `pushurl` when there is one, else its `url`.
     Push,
+    /// A clone of a checked address, with no repository yet.
     Clone,
 }
 
@@ -91,7 +94,9 @@ pub enum NetTarget<'a> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NetPlan {
     /// Settings (`key`, `value`) placed on the command line after every setting the command
-    /// already carries, so they win: Git takes the last value of a key.
+    /// already carries, so they win: Git takes the last value of a key. Never a secret: the
+    /// token reaches Git only as the answer to its password question, through the prompt
+    /// helper, never on a command line.
     pub config: Vec<(String, String)>,
     /// Arguments the run's kind needs, placed before the command's `--`.
     pub args: Vec<String>,
@@ -397,8 +402,12 @@ pub fn is_eligible_address(address: &str) -> bool {
 /// its key (section and name lowercased) and its value (`None` for a bare key).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry {
+    /// Where Git found it, as `--show-scope` names it; only `local` and `worktree` are the
+    /// repository's own (condition 3).
     scope: String,
+    /// The key with section and name lowercased by Git; a subsection keeps its case.
     key: String,
+    /// The value, `None` for a key set with no `=`.
     value: Option<String>,
 }
 

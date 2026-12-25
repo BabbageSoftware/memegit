@@ -76,6 +76,7 @@ pub fn parse_line(line: &str) -> Option<Progress> {
 /// timer thread per throttle, started at the first update held back and ended when the
 /// throttle is dropped.
 pub struct Throttle<F: Fn(Progress)> {
+    /// The pacing state, shared with the timer thread when there is one.
     paced: Shared<F>,
     /// Starts the timer thread; `None` without one.
     arm: Option<StartTimer<F>>,
@@ -92,8 +93,12 @@ type Shared<F> = Arc<(Mutex<Paced<F>>, Condvar)>;
 
 /// A throttle's state, shared with its timer.
 struct Paced<F> {
+    /// Hands an update on to the interface; called with the state locked, so two
+    /// deliveries never overlap.
     deliver: F,
+    /// When the last update was delivered; `None` before the first, which goes at once.
     last_sent: Option<Instant>,
+    /// The newest update held back, replacing any older one: only the latest counts.
     pending: Option<Progress>,
     /// The throttle was dropped: the timer ends.
     closed: bool,
@@ -105,6 +110,8 @@ impl<F: Fn(Progress)> Throttle<F> {
     /// The shortest time between two deliveries: at most 10 per second.
     pub const INTERVAL: Duration = Duration::from_millis(100);
 
+    /// A throttle that calls `deliver` with each update it lets through, and with no
+    /// timer: an update held back waits for the next one or for [`Throttle::flush`].
     pub fn new(deliver: F) -> Self {
         Self {
             paced: Arc::new((
@@ -232,6 +239,7 @@ fn start_timer<F: Fn(Progress) + Send + 'static>(
         .ok()
 }
 
+/// `mutex` locked, also when a panic poisoned it.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // Every change leaves the state consistent, so one left by a panic is usable.
     mutex.lock().unwrap_or_else(|e| e.into_inner())
