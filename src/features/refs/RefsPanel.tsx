@@ -90,28 +90,15 @@ import { byPriority, ranked } from "../priority/priority";
 import { openConnect } from "../github/connect";
 import { openCreatePull } from "../pulls/entry";
 import { followHome, startList, useHeldList, type ListShown } from "../pulls/listStore";
-import {
-  checkOut,
-  CONNECT_LINE,
-  DRAFT_CHIP,
-  FilterControl,
-  MORE_LINE,
-  numberOf,
-  openList,
-  pullKept,
-  pullsCount,
-  pullsHome,
-  PullsLayer,
-  pullTip,
-  StateMark,
-  type PullsHost,
-  type PullsOverlay,
-} from "../pulls/PullsSection";
+import type { PullsHost, PullsOverlay } from "../pulls/PullsSection";
+import { notifyError } from "../oplog/Notice";
 import { CREATE_ENTRY } from "../pulls/pullText";
 import { checkedOutAt, worktreeTarget } from "../worktrees/worktrees";
 import { forgetFolds, foldsOf, toggleFold, useFolds } from "./folds";
 import type { RefTarget } from "./RefMenu";
 import { remoteOf } from "./remoteOf";
+import { loadedPulls, loadPulls, PULLS_NOT_LOADED } from "./pullsChunk";
+import { pullsHome } from "./pullsHome";
 import { folderExists, foldersOf, foldKey, type FoldKey, type TreeLine } from "./tree";
 
 /** Height of one line of the panel; only the lines in view are in the document. */
@@ -375,21 +362,37 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
   // The pull requests' section: where its list lives, and whether it is shown at all.
   const held = useHeldList(repoId);
   const home = pulls ? pullsHome(refs) : null;
-  const pullsShown = home !== null && held.shown.kind !== "hidden";
+  // The section's code, loaded the first time it has a home (`pullsChunk.ts`): not at launch.
+  const [part, setPart] = useState(loadedPulls);
+  useEffect(() => {
+    if (home === null || part !== null) return;
+    let current = true;
+    loadPulls().then(
+      (m) => current && setPart(m),
+      // Told, never swallowed; the next home tries again.
+      (e) => notifyError({ kind: "Internal", message: PULLS_NOT_LOADED, detail: String(e) }),
+    );
+    return () => {
+      current = false;
+    };
+  }, [home, part]);
+  // The list is asked for without waiting for the code; the section shows once both are in.
+  const pullsWanted = home !== null && held.shown.kind !== "hidden";
+  const pullsShown = pullsWanted && part !== null;
   const [overlay, setOverlay] = useState<PullsOverlay | null>(null);
   const pullActs = useRef<PullActs>(null!);
   pullActs.current = {
     onJump,
     open: (o) => setOverlay(o),
-    checkOut: (n) => pulls && checkOut(pulls.bench, n),
+    checkOut: (n) => pulls && part?.checkOut(pulls.bench, n),
     connect: () => openConnect(),
-    more: () => openList(repoId),
+    more: () => part?.openList(repoId),
   };
-  const pullItems = useMemo(() => pullLines(held.shown, text, pullActs), [held.shown, text]);
+  const pullItems = useMemo(() => (part ? pullLines(part, held.shown, text, pullActs) : []), [part, held.shown, text]);
   const sections = useMemo(() => (built ? { ...built.sections, [PULLS]: pullItems } : null), [built, pullItems]);
   const absent = pullsShown ? NO_SECTIONS : WITHOUT_PULLS;
   const { placed, total } = layout(sections, folded, absent);
-  const pullsOpen = pullsShown && !folded.has(PULLS);
+  const pullsOpen = pullsWanted && !folded.has(PULLS);
   // The section's home is told before it asks: a new home asks again, the first does not.
   const hasPulls = pulls !== undefined;
   const known = refs !== null;
@@ -451,7 +454,7 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
     const count =
       name === "Remote" ? (kept?.remotes.length ?? 0)
       : name === "Local" && built ? built.heads + kept!.locals.length
-      : name === PULLS ? pullsCount(held.shown)
+      : name === PULLS ? (part?.pullsCount(held.shown) ?? 0)
       : items.length;
     const end = top + 1 + (open ? items.length : 0);
     if (!sections || end <= first || top >= last) continue;
@@ -460,9 +463,9 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
       const Icon = ICONS[name];
       const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
       const heading: SectionHeading | undefined =
-        name === PULLS ?
+        name === PULLS && part ?
           {
-            control: <FilterControl filter={held.filter} open={overlay?.kind === "Filter"} onOpen={(x, y) => setOverlay({ kind: "Filter", x, y })} />,
+            control: <part.FilterControl filter={held.filter} open={overlay?.kind === "Filter"} onOpen={(x, y) => setOverlay({ kind: "Filter", x, y })} />,
             onMenu: (x, y) => setOverlay({ kind: "Heading", x, y }),
           }
         : headings?.[name];
@@ -599,8 +602,8 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
         </div>
         {nothing && <p className="px-3 py-2 text-fg-muted">No reference matches.</p>}
       </nav>
-      {pulls && pullsShown && (
-        <PullsLayer
+      {pulls && pullsShown && part && (
+        <part.PullsLayer
           host={pulls}
           overlay={overlay}
           onClose={(o) => setOverlay((now) => (now === o ? null : now))}
@@ -959,6 +962,9 @@ function remoteLines(
   return out;
 }
 
+/** The pull requests' section code, once loaded. */
+type PullsPart = NonNullable<ReturnType<typeof loadedPulls>>;
+
 /** What the pull requests' lines hand on, read when they are used: the newest handlers. */
 type PullActs = {
   onJump: (oid: string) => void;
@@ -979,7 +985,8 @@ const WITHOUT_PULLS: ReadonlySet<SectionName> = new Set([PULLS]);
  * not have), its double-click checks it out; its menu is the section's. Nothing here calls
  * the core.
  */
-function pullLines(shown: ListShown, text: string, acts: { current: PullActs }): Line[] {
+function pullLines(part: PullsPart, shown: ListShown, text: string, acts: { current: PullActs }): Line[] {
+  const { CONNECT_LINE, DRAFT_CHIP, MORE_LINE, numberOf, pullKept, pullTip, StateMark } = part;
   if (shown.kind === "connect") {
     return [
       {
