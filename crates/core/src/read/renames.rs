@@ -251,10 +251,10 @@ fn similar_pairs(
 type Chunk<'a> = (&'a [u8], bool);
 
 /// How many bytes of each distinct chunk `data` holds. In text (no NUL in the first 8000
-/// bytes, Git's test), a CR right before a LF is not counted and not part of the chunk, as
-/// Git does, so a file whose line endings changed still matches.
+/// bytes, Git's test, `diff::is_binary`), a CR right before a LF is not counted and not
+/// part of the chunk, as Git does, so a file whose line endings changed still matches.
 fn chunks(data: &[u8]) -> HashMap<Chunk<'_>, u64> {
-    let text = !data[..data.len().min(8000)].contains(&0);
+    let text = !super::diff::is_binary(data);
     let mut out: HashMap<Chunk<'_>, u64> = HashMap::new();
     let mut rest = data;
     while !rest.is_empty() {
