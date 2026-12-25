@@ -360,12 +360,12 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
           if (written) {
             baseNow.current = text;
             markDiskChanged(false);
-            setSavedEdits(repoId, path, true);
+            setSavedEdits(repoId, path, text);
             if (alive.current) editor.current?.saved(text);
           }
           // A mark skipped by a Cancel leaves the file saved and not resolved.
           if (r?.ok && marked) {
-            setSavedEdits(repoId, path, false);
+            setSavedEdits(repoId, path, null);
             dropDraft(repoId, path);
           }
           // Refused because the file changed after the check: the text stays in the editor
@@ -386,7 +386,9 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
    */
   function take(side: ConflictSide) {
     const name = side === "Ours" ? labels.ours : labels.theirs;
-    const edited = dirtyNow.current || hasSavedEdits(repoId, path);
+    // Saved edits count while the file is what was saved: the text the editor holds as read
+    // (when it shows the file), else any.
+    const edited = dirtyNow.current || hasSavedEdits(repoId, path, phase.k === "text" ? baseNow.current : undefined);
     const base = baseNow.current;
     const disk: Promise<"same" | "changed" | "failed"> =
       phase.k !== "text"
@@ -423,7 +425,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
         if (!r?.ok) return;
         dirtyNow.current = false;
         setLiveEdits(repoId, path, false);
-        setSavedEdits(repoId, path, false);
+        setSavedEdits(repoId, path, null);
         dropDraft(repoId, path);
       });
     });

@@ -8,8 +8,9 @@
  *   edits were made, so a reopened editor can tell whether the file changed under them.
  * - live edits: the paths whose editor is open now with unsaved edits, so a Skip or
  *   Abort confirmation can name them too.
- * - saved edits: paths saved from the editor and not yet resolved, so taking a side
- *   over them asks first.
+ * - saved edits: paths saved from the editor and not yet resolved, with the text saved,
+ *   so taking a side over them asks first while the file still holds that text (not after
+ *   the operation was aborted and started again in a terminal, say).
  * - the stop: a number that changes whenever the person ends or moves on from a stop
  *   (Continue, Skip, Abort) or the repository's conflict state is forgotten. An editor
  *   belongs to the stop it was opened in: the working changes key it by this number
@@ -23,7 +24,7 @@ export type Draft = { base: string; text: string };
 
 const drafts = new Map<string, Draft>();
 const live = new Set<string>();
-const saved = new Set<string>();
+const saved = new Map<string, string>();
 const stops = new Map<RepoId, number>();
 const listeners = new Set<() => void>();
 
@@ -49,14 +50,16 @@ export function setLiveEdits(repoId: RepoId, path: string, dirty: boolean): void
   else live.delete(key(repoId, path));
 }
 
-/** Records that `path` was saved from the editor (`true`) or resolved (`false`). */
-export function setSavedEdits(repoId: RepoId, path: string, on: boolean): void {
-  if (on) saved.add(key(repoId, path));
+/** Records that `path` was saved from the editor with `text`, or resolved (`null`). */
+export function setSavedEdits(repoId: RepoId, path: string, text: string | null): void {
+  if (text !== null) saved.set(key(repoId, path), text);
   else saved.delete(key(repoId, path));
 }
 
-export function hasSavedEdits(repoId: RepoId, path: string): boolean {
-  return saved.has(key(repoId, path));
+/** Whether `path` holds edits saved from the editor: the file is `onDisk` now (not known: any saved). */
+export function hasSavedEdits(repoId: RepoId, path: string, onDisk?: string): boolean {
+  const text = saved.get(key(repoId, path));
+  return text !== undefined && (onDisk === undefined || text === onDisk);
 }
 
 /** The paths of `repoId` with unsaved edits: kept drafts and open editors, sorted. */
@@ -92,7 +95,8 @@ export function useStopNumber(repoId: RepoId): number {
  * when the repository's tab closes or its folder goes away.
  */
 export function discardAll(repoId: RepoId): void {
-  for (const set of [live, saved]) for (const k of ofRepo(set, repoId)) set.delete(k);
+  for (const k of ofRepo(live, repoId)) live.delete(k);
+  for (const k of ofRepo(saved.keys(), repoId)) saved.delete(k);
   for (const k of ofRepo(drafts.keys(), repoId)) drafts.delete(k);
   stops.set(repoId, stopNumber(repoId) + 1);
   for (const l of [...listeners]) l();

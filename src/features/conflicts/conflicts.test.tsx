@@ -458,6 +458,25 @@ test("after an abort and a new conflict, taking a side does not claim earlier ed
   expect(commands.conflictTake).toHaveBeenCalledWith(1, "a.txt", "Ours", expect.any(String));
 });
 
+test("after an abort and a restart done in a terminal, taking a side does not claim earlier edits are lost (B102)", async () => {
+  await showEditor("conflicted\n");
+  fireEvent.change(box(), { target: { value: "saved here\n" } });
+  commands.fileRead.mockResolvedValue("conflicted\n");
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await settle();
+  await settle();
+  expect(commands.fileWrite).toHaveBeenCalled();
+  // In a terminal: the merge is aborted and started again; the file has a new conflict.
+  commands.fileRead.mockResolvedValue("conflicted again\n");
+  await emitChanged(["Worktree", "Index"]);
+  expect(box().value).toBe("conflicted again\n");
+  commands.conflictTake.mockResolvedValue(null);
+  fireEvent.click(screen.getByRole("button", { name: "Take Current branch" }));
+  await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(commands.conflictTake).toHaveBeenCalledWith(1, "a.txt", "Ours", expect.any(String));
+});
+
 /** A promise settled by the test. */
 function deferred<T>() {
   let resolve!: (v: T) => void;
