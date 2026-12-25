@@ -24,7 +24,7 @@ type Props = {
   id: number;
   /** The status bar's button, where focus goes back. */
   anchor: () => HTMLElement | null;
-  /** Called when it closes, for any reason; the status bar then stops drawing it. */
+  /** Called when it closes, for any reason; the owner then stops drawing it. */
   onClose: () => void;
 };
 

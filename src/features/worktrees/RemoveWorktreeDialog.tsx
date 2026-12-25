@@ -10,8 +10,8 @@
  * core refuses, deleting nothing, when the worktree changed since. A locked worktree is
  * refused in words, with nothing to press. Cancel has the focus when it opens; the danger
  * button is never the default (Enter presses it only when it has the focus), and it has no
- * arming delay. Once the removal succeeds, a tab that
- * shows the worktree is closed. Paths and names are shown as text only.
+ * arming delay. Once the removal succeeds, a tab that shows the worktree is closed. Paths
+ * and names are shown as text only.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { commands, type WorktreeLook_Serialize as WorktreeLook } from "../../ipc/bindings";

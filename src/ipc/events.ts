@@ -4,7 +4,7 @@
  */
 import { events, type ChangeScope, type GraphProgress, type RepoId } from "./bindings";
 
-/** Stops a listener; calling it again, or before the listener is in place, is harmless. */
+/** Stops a listener; called before the listener is in place, it removes it as soon as it is. */
 export type Unlisten = () => void;
 
 /** Calls `cb` with every graph progress report for repository `id`. */
