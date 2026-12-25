@@ -1361,6 +1361,12 @@ impl AppState {
     /// folder disappeared and is back): that tab is replaced in its place by a new one.
     pub fn open(&self, path: &Path) -> Result<RepoInfo> {
         let repo = Repo::open(path)?;
+        // A ticket as a restore's read has: an older read never replaces a newer HEAD.
+        let ticket = {
+            let mut session = self.lock();
+            session.head_reads += 1;
+            session.head_reads
+        };
         let head = repo.head()?;
         let mut replaced = None;
         let info = self.change(|s| {
@@ -1391,7 +1397,10 @@ impl AppState {
             s.settings.recent.insert(0, workdir);
             s.settings.recent.truncate(RECENT_LIMIT);
             let id = s.tabs[index].0;
-            s.heads.insert(id, head);
+            if s.head_tickets.get(&id).is_none_or(|t| *t < ticket) {
+                s.heads.insert(id, head);
+                s.head_tickets.insert(id, ticket);
+            }
             Ok(tab_info(id, &s.tabs[index].1, s.heads.get(&id).cloned()))
         })?;
         if let Some(old) = replaced {
