@@ -421,16 +421,7 @@ pub(crate) fn plan(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
             actions.push(put_index_back(ctx)?);
             let mut lines = Vec::new();
             lines.extend(content_line(ctx));
-            let created = created_paths(ctx);
-            if !created.is_empty() {
-                lines.push(UndoLine {
-                    text: format!(
-                        "Deletes again the {} the discard brought back:",
-                        files(created.len())
-                    ),
-                    paths: created,
-                });
-            }
+            lines.extend(created_line(ctx, "discard"));
             lines.push(staging_line());
             Ok(Planned {
                 lines,
@@ -470,6 +461,19 @@ pub(crate) fn content_line(ctx: &PlanCtx<'_>) -> Option<UndoLine> {
     (!paths.is_empty()).then(|| UndoLine {
         text: format!("Puts back the content of {}:", files(paths.len())),
         paths,
+    })
+}
+
+/// "Deletes again the 2 files the discard brought back:" with the paths the step created
+/// (`what`: the step, as a noun), which the undo removes; `None` when none.
+pub(crate) fn created_line(ctx: &PlanCtx<'_>, what: &str) -> Option<UndoLine> {
+    let created = created_paths(ctx);
+    (!created.is_empty()).then(|| UndoLine {
+        text: format!(
+            "Deletes again the {} the {what} brought back:",
+            files(created.len())
+        ),
+        paths: created,
     })
 }
 

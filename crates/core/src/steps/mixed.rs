@@ -56,6 +56,7 @@ fn undo_reset_hard(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     actions.extend(files::remove_created(ctx)?);
     let mut lines = vec![refs::moved_line(ctx), files::staging_line()];
     lines.extend(files::content_line(ctx));
+    lines.extend(files::created_line(ctx, "reset"));
     Ok(Planned {
         lines,
         actions,
@@ -104,8 +105,13 @@ fn undo_apply(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
             &message,
             ctx.after.refs.value(STASH),
         ));
+        // `git stash store` puts the entry back at the top of the list.
+        let text = match ctx.spec.args {
+            StepArgs::Stash { index: 0, .. } => format!("Brings back the stash “{message}”."),
+            _ => format!("Brings back the stash “{message}”, as stash@{{0}}."),
+        };
         lines.push(UndoLine {
-            text: format!("Brings back the stash “{message}”."),
+            text,
             paths: Vec::new(),
         });
         notes.push(format!("stash: {commit} {message}"));

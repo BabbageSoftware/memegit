@@ -139,6 +139,11 @@ async fn undo_of_reset_hard_puts_back_branch_staging_area_and_uncommitted_change
             line(&format!("Moves main back to {}.", short(&tip)), &[]),
             line(STAGING, &[]),
             line("Puts back the content of 2 files:", &["a.txt", "s.txt"]),
+            // B176: the removal is said.
+            line(
+                "Deletes again the 2 files the reset brought back:",
+                &["dir/deep.txt", "gone.txt"]
+            ),
         ]
     );
     assert_eq!(
@@ -390,6 +395,27 @@ async fn undo_of_apply_from_a_clean_tree_puts_the_files_back_and_keeps_the_entry
         "the folder it made is gone"
     );
     assert_undone(&writer, step.number);
+}
+
+/// B176: a pop of an entry below the top comes back at the top, and the dialog says so.
+#[tokio::test]
+async fn undo_of_a_pop_below_the_top_says_where_the_entry_comes_back() {
+    let repo = stashed();
+    repo.write("b.txt", b"stashed on top\n");
+    repo.git(&["add", "b.txt"]);
+    repo.git(&["stash", "push", "-q"]);
+    let oid = repo.git(&["rev-parse", "stash@{1}"]);
+    let message = repo.git(&["log", "-g", "-1", "--skip=1", "--format=%gs", "refs/stash"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.stash_pop(1, &oid).await.unwrap(), OpOutcome::Done);
+    let plan = plan(&writer).await;
+    assert_eq!(
+        plan.lines.last().unwrap(),
+        &line(
+            &format!("Brings back the stash “{message}”, as stash@{{0}}."),
+            &[]
+        )
+    );
 }
 
 #[tokio::test]
