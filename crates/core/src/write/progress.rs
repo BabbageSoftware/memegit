@@ -111,7 +111,7 @@ impl<F: Fn(Progress)> Throttle<F> {
     pub const INTERVAL: Duration = Duration::from_millis(100);
 
     /// A throttle that calls `deliver` with each update it lets through, and with no
-    /// timer: an update held back waits for the next one or for [`Throttle::flush`].
+    /// timer: an update held back waits for the next one or for `Throttle::flush`.
     pub fn new(deliver: F) -> Self {
         Self {
             paced: Arc::new((

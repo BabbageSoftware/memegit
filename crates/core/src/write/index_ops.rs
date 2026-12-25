@@ -593,7 +593,7 @@ fn from_stdin(args: &[&str], paths: &[String]) -> GitCmd {
     cmd
 }
 
-/// `cmd` with every pathspec read as a literal path ([`LITERAL`]).
+/// `cmd` with every pathspec read as a literal path (`LITERAL`).
 fn literal(mut cmd: GitCmd) -> GitCmd {
     cmd.extra_env.push((LITERAL.0.into(), LITERAL.1.into()));
     cmd

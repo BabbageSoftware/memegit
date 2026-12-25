@@ -414,7 +414,7 @@ fn position(start: u32, count: u32) -> i64 {
 }
 
 /// The start number a hunk header writes for a side at 0-based `position` with `count`
-/// lines: the inverse of [`position`].
+/// lines: the inverse of `position`.
 fn header_start(position: i64, count: i64) -> i64 {
     position + i64::from(count > 0)
 }

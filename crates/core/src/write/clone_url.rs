@@ -75,7 +75,7 @@ const SCP_NOT_HOSTS: [&str; 7] = ["http", "https", "ssh", "git", "file", "ftp", 
 pub struct CloneUrl {
     /// The address exactly as Git gets it: scheme in lower case, password removed. It may
     /// still hold a user name (a token pasted as one included), so it is shown only
-    /// through [`CloneUrl::display`].
+    /// through `CloneUrl::display`.
     url: String,
     /// Where the path starts in `url` (for `user@host:path`, after the `:`).
     path_start: usize,

@@ -120,7 +120,7 @@ const MAX_LINE_BYTES: usize = 64 * 1024;
 /// How much of standard error is kept for [`GitOutput::stderr`] and the log: the first
 /// [`STDERR_HEAD_BYTES`] and the last [`STDERR_TAIL_BYTES`], where Git puts its verdict.
 const STDERR_HEAD_BYTES: usize = 256 * 1024;
-/// How much of the end of standard error is kept; see [`STDERR_HEAD_BYTES`].
+/// How much of the end of standard error is kept; see `STDERR_HEAD_BYTES`.
 const STDERR_TAIL_BYTES: usize = 768 * 1024;
 
 /// Called with each line of a command's standard error.
@@ -136,7 +136,7 @@ pub struct GitCmd {
     pub ok_codes: Vec<i32>,
     /// Called with each line of standard error as it arrives; `\r` also ends a line,
     /// so progress updates arrive one by one. Each line is redacted before the callback
-    /// sees it. A line of 64 KiB or more ([`MAX_LINE_BYTES`]) is not delivered at all.
+    /// sees it. A line of 64 KiB or more (`MAX_LINE_BYTES`) is not delivered at all.
     pub on_stderr_line: Option<LineCallback>,
     /// Set last, over the required variables.
     pub extra_env: Vec<(String, String)>,
@@ -271,17 +271,17 @@ pub struct GitOutput {
 #[derive(Clone, Default)]
 pub struct CancelToken(Arc<CancelState>);
 
-/// What the clones of one [`CancelToken`] share.
+/// What the clones of one `CancelToken` share.
 #[derive(Default)]
 struct CancelState {
-    /// Set once by [`CancelToken::cancel`] and never cleared: a token fires only once.
+    /// Set once by `CancelToken::cancel` and never cleared: a token fires only once.
     cancelled: AtomicBool,
-    /// Wakes every [`CancelToken::cancelled`] waiting when the token fires.
+    /// Wakes every `CancelToken::cancelled` waiting when the token fires.
     notify: Notify,
 }
 
 impl CancelToken {
-    /// A token that has not fired; it fires only when [`CancelToken::cancel`] is called.
+    /// A token that has not fired; it fires only when `CancelToken::cancel` is called.
     pub fn new() -> Self {
         Self::default()
     }
@@ -293,7 +293,7 @@ impl CancelToken {
         self.0.notify.notify_waiters();
     }
 
-    /// Whether [`CancelToken::cancel`] has been called on this token or a clone of it.
+    /// Whether `CancelToken::cancel` has been called on this token or a clone of it.
     pub fn is_cancelled(&self) -> bool {
         self.0.cancelled.load(Ordering::SeqCst)
     }
@@ -315,7 +315,7 @@ impl CancelToken {
 pub struct GitRunner {
     /// The Git program every child runs, and its version, as found at launch.
     git: GitLocation,
-    /// The environment every child starts from (see [`child_env`] for what is removed and
+    /// The environment every child starts from (see `child_env` for what is removed and
     /// set on top of it).
     env: EnvSource,
     /// The operation log: every command not marked `unlogged` is recorded here, and its
@@ -712,10 +712,10 @@ impl GitRunner {
     /// from `cwd` with the environment `env`: `ssh`, then `-o BatchMode=yes` when `batch`
     /// (its prompts are refused, see [`Prompts::Refuse`]), then the app's own key when the
     /// key's path is a regular file (`symlink_metadata`: a symbolic link is not one) that
-    /// [`identity_option`] can quote, and at least one address is a `github.com` SSH address
+    /// `identity_option` can quote, and at least one address is a `github.com` SSH address
     /// by [`GithubRemote::parse`]. The option then holds for every host the command
-    /// contacts, not only that address's. `None` when neither applies, or when the person has chosen
-    /// an SSH command of their own (`GIT_SSH_COMMAND` or `GIT_SSH` in the environment,
+    /// contacts, not only that address's. `None` when neither applies, or when the person
+    /// has chosen an SSH command of their own (`GIT_SSH_COMMAND` or `GIT_SSH` in the environment,
     /// `core.sshCommand` in the configuration Git reads there or in `args`): the
     /// environment is then exactly what it was without the app. `None` at once, with no
     /// process started, for a command that contacts no remote (`addresses` empty).
@@ -1320,7 +1320,7 @@ struct ChildIo {
     stdin: Option<(ChildStdin, Vec<u8>)>,
     /// Standard output, read whole: callers parse it.
     stdout: ChildStdout,
-    /// Standard error, kept capped ([`CappedBytes`]) and cut into lines for the callback.
+    /// Standard error, kept capped (`CappedBytes`) and cut into lines for the callback.
     stderr: ChildStderr,
 }
 
@@ -1399,7 +1399,7 @@ struct LineSplitter {
     /// The command's line callback, already wrapped in redaction; `None`: nothing is
     /// collected.
     on_line: Option<LineCallback>,
-    /// The bytes of the line not yet ended, always fewer than [`MAX_LINE_BYTES`].
+    /// The bytes of the line not yet ended, always fewer than `MAX_LINE_BYTES`.
     pending: Vec<u8>,
     /// True while the rest of a line longer than [`MAX_LINE_BYTES`] is skipped.
     skipping: bool,
@@ -1417,7 +1417,7 @@ impl LineSplitter {
 
     /// Takes the next bytes of standard error, delivering every line they end (at `\n`
     /// or `\r`, empty lines skipped) and dropping a line once it reaches
-    /// [`MAX_LINE_BYTES`].
+    /// `MAX_LINE_BYTES`.
     fn push(&mut self, bytes: &[u8]) {
         let Some(on_line) = &self.on_line else {
             return;
@@ -1456,7 +1456,7 @@ impl LineSplitter {
 /// of the cut go too, so a secret or a URL (neither holds a line end) is kept whole or not
 /// at all, and redaction, which runs on the kept text, sees the whole of it.
 struct CappedBytes {
-    /// The first [`STDERR_HEAD_BYTES`] bytes, as they came.
+    /// The first `STDERR_HEAD_BYTES` bytes, as they came.
     head: Vec<u8>,
     /// Trimmed to its last [`STDERR_TAIL_BYTES`] whenever it grows to twice that.
     tail: Vec<u8>,
@@ -1479,7 +1479,7 @@ impl CappedBytes {
     }
 
     /// Takes the next bytes: into `head` until it is full, then into `tail`, which is
-    /// trimmed when it reaches twice [`STDERR_TAIL_BYTES`], so memory stays bounded.
+    /// trimmed when it reaches twice `STDERR_TAIL_BYTES`, so memory stays bounded.
     fn push(&mut self, mut bytes: &[u8]) {
         if self.head.len() < STDERR_HEAD_BYTES {
             let take = bytes.len().min(STDERR_HEAD_BYTES - self.head.len());
@@ -1492,7 +1492,7 @@ impl CappedBytes {
         }
     }
 
-    /// Drops the front of `tail` beyond its last [`STDERR_TAIL_BYTES`], counting the
+    /// Drops the front of `tail` beyond its last `STDERR_TAIL_BYTES`, counting the
     /// bytes in `dropped` and remembering the dropped run's first and last byte.
     fn trim(&mut self) {
         let excess = self.tail.len().saturating_sub(STDERR_TAIL_BYTES);
@@ -1571,8 +1571,8 @@ struct ChildGuard {
     group: Option<platform::ChildGroup>,
     /// The running `git` process.
     child: Child,
-    /// True until the child is known to be over ([`ChildGuard::disarm`] or
-    /// [`ChildGuard::end_and_reap`]): while true, dropping the guard kills the group.
+    /// True until the child is known to be over (`ChildGuard::disarm` or
+    /// `ChildGuard::end_and_reap`): while true, dropping the guard kills the group.
     armed: bool,
 }
 

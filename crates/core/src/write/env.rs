@@ -33,7 +33,7 @@ pub struct EnvSource {
 /// one, when it is.
 #[derive(Clone)]
 struct Resolved {
-    /// The login shell's environment less [`SHELL_SESSION_VARS`], or the inherited one.
+    /// The login shell's environment less `SHELL_SESSION_VARS`, or the inherited one.
     env: Arc<HashMap<String, String>>,
     /// Why the inherited environment is used, if it is.
     fallback: Option<String>,
@@ -100,7 +100,7 @@ impl EnvSource {
     }
 
     /// Runs `lookup` on a thread of its own and publishes its result: the environment it
-    /// gave less [`SHELL_SESSION_VARS`], or on failure the inherited one with the error's
+    /// gave less `SHELL_SESSION_VARS`, or on failure the inherited one with the error's
     /// message as the reason.
     fn spawn(
         lookup: impl FnOnce() -> crate::Result<HashMap<String, String>> + Send + 'static,
