@@ -19,7 +19,7 @@ import { Menu } from "../menu/Menu";
 import type { Workbench } from "../refs/actions";
 import { Toolbar } from "../remotes/Toolbar";
 import { resetStepsForTests } from "../steps/store";
-import { flowBranches, flowOf, kindOf, ready } from "./flow";
+import { flowBranches, flowOf, kindOf, ready, startRefusal } from "./flow";
 import { FlowSetupDialog } from "./FlowSetupDialog";
 import { flowMenuEntries } from "./flowActions";
 import { FlowStartDialog } from "./FlowStartDialog";
@@ -925,4 +925,16 @@ describe("the Git flow section of the settings", () => {
     // The section is the second repository's.
     expect(within(section()).getByRole("button", { name: "Save" })).toBeTruthy();
   });
+});
+
+it("a refusal to start names branches and tags with hidden characters as code points", () => {
+  const branch = "feature/lo\u202Egin";
+  const refs: Refs_Serialize = {
+    ...READY,
+    locals: [...READY.locals, local(branch), local("release/1\u202E.3", { oid: oid("e") })],
+    tags: [{ name: "v1\u202E.4", oid: oid("c") }],
+  };
+  expect(startRefusal(refs, FLOW, "Feature", branch, "lo\u202Egin")).toBe("A branch named feature/lo[U+202E]gin exists.");
+  expect(startRefusal(refs, FLOW, "Release", "release/1.5", "1.5")).toBe("Finish release/1[U+202E].3 first: git flow keeps one release open at a time.");
+  expect(startRefusal({ ...refs, locals: READY.locals }, { ...FLOW, version_tag: "v" }, "Release", "release/1\u202E.4", "1\u202E.4")).toBe("Tag v1[U+202E].4 exists already.");
 });

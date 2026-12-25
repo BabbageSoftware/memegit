@@ -16,7 +16,7 @@ import { busyText } from "../actions/types";
 import { useStatus } from "../changes/statusStore";
 import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
-import { visibleText } from "../oplog/text";
+import { oneLine, visibleText } from "../oplog/text";
 import type { Workbench } from "../refs/actions";
 import { finishBlocked, runFinish, stepLabel } from "./finish";
 import { KIND_WORD, flowOf, kindOf } from "./flow";
@@ -39,8 +39,8 @@ type Read = { kind: "reading" } | { kind: "plan"; plan: FinishPlan } | { kind: "
 /**
  * The finish dialog for `branch`. It reads the plan (`flow_finish_plan`) and runs no write
  * itself: `Finish …` hands the plan to `runFinish`. Its title, steps, notes and refusals
- * pass through `visibleText`; the tag message field's accessible name holds the tag's name
- * as the plan gives it, without `visibleText`.
+ * pass through `visibleText`, with the names in the steps and in `Already done` through
+ * `oneLine`; the tag message field's accessible name holds the tag's name through `oneLine`.
  */
 export function FlowFinishDialog({ bench, branch, refs, onClose }: Props) {
   const [read, setRead] = useState<Read>({ kind: "reading" });
@@ -138,7 +138,7 @@ export function FlowFinishDialog({ bench, branch, refs, onClose }: Props) {
                           <textarea
                             ref={messageField}
                             rows={2}
-                            aria-label={`Message for tag ${step.Tag.name}`}
+                            aria-label={`Message for tag ${oneLine(step.Tag.name)}`}
                             aria-invalid={noMessage || undefined}
                             aria-describedby={noMessage ? messageNoteId : undefined}
                             value={message}
@@ -157,7 +157,7 @@ export function FlowFinishDialog({ bench, branch, refs, onClose }: Props) {
                   </li>
                 ))}
               </ol>
-              {plan.done.length > 0 && <p className="text-xs break-words text-fg-muted">{visibleText(`Already done: ${plan.done.join("; ")}.`)}</p>}
+              {plan.done.length > 0 && <p className="text-xs break-words text-fg-muted">{visibleText(`Already done: ${plan.done.map(oneLine).join("; ")}.`)}</p>}
               <p className="text-xs text-fg-muted">
                 Each is a step of its own and can be undone on its own. Every merge here makes a merge commit. Nothing is pushed.
               </p>
