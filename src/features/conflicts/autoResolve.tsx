@@ -5,9 +5,9 @@
  * - The run (`conflict_auto_resolve`), through the write gate: when a write of the app
  *   answers `Conflicts` and the setting `Resolve conflicts automatically` is on
  *   (`afterStop`; not while another write holds the gate), or when the person presses
- *   `Resolve automatically` in the conflict banner (shown while no run has been made at
- *   this stop or the last one was cancelled, the list of files resolved was read, and none
- *   of its files is still conflicted). Files with unsaved edits in the conflict editor, or saved from it and not resolved, are not sent: an automatic
+ *   `Resolve automatically` in the conflict banner (shown, once the list of files resolved
+ *   was read, while no run has been made at this stop and none of its files is still
+ *   conflicted, or whenever the last run at this stop was cancelled). Files with unsaved edits in the conflict editor, or saved from it and not resolved, are not sent: an automatic
  *   resolution is never written over them. Files that failed are told once, and a run that
  *   was cancelled is told as cancelled; the files left, and why, are listed under the banner.
  * - The list of files resolved and not accepted (`conflict_auto_resolved`), read when the
@@ -135,7 +135,7 @@ const NOT_TRIED: Record<NotTried, string | null> = {
   Changed: "It changed while it was being resolved.",
   OverLimit: "The run reached its limit of files.",
   ReadOnly: "The file is read-only.",
-  Cancelled: "Cancelled before this file was tried.",
+  Cancelled: "Cancelled before this file was resolved.",
 };
 
 /** "2 of 5 files were resolved automatically.", the banner's count, also in a cancelled run's notice. */
@@ -445,7 +445,11 @@ const MOST_LEFT = 20;
  */
 type BannerProps = { repoId: RepoId; status: Status; op: OpKind };
 
-/** The banner's part: the count, `Accept all`, and `Resolve automatically` while no run was made at this stop. */
+/**
+ * The banner's part: the count, `Accept all`, and, once the list was read, `Resolve
+ * automatically` while no run was made at this stop and no file is listed as resolved, or
+ * whenever the last run at this stop was cancelled.
+ */
 export function AutoBanner({ repoId, status }: BannerProps) {
   const files = useAutoResolved(repoId);
   const lastRun = useStore(() => ran.get(repoId) ?? null);
@@ -515,7 +519,7 @@ export function AutoBanner({ repoId, status }: BannerProps) {
               onPress={andKeepFocus(() => acceptAll(repoId, shown))}
             />
           )}
-          {(ranHere === null || ranHere.cancelled) && n === 0 && (
+          {((ranHere === null && n === 0) || ranHere?.cancelled) && (
             <GateButton
               label="Resolve automatically"
               running={running}

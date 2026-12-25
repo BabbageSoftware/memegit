@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use crate::common::{self, TestRepo};
 use memegit_core::resolve::ops::auto_resolved;
 use memegit_core::resolve::ops::hooks::{self, CancelAt};
-use memegit_core::resolve::{AutoOutcome, AutoResolveRun, LeftReason, NotTried};
+use memegit_core::resolve::{
+    AutoAccept, AutoOutcome, AutoResolveRun, LeftReason, NotTried, PutBack,
+};
 use memegit_core::write::{CancelToken, FastForward, OpOutcome, cancellable};
 
 fn fixture(case: &str, file: &str) -> Vec<u8> {
@@ -165,4 +167,80 @@ async fn a_cancel_between_two_files_stops_the_run() {
           is accepted yet."
         ]
     );
+}
+
+/// After a cancelled run, a new run leaves the file resolved before the cancel as it is and
+/// tries the files the cancel stopped.
+#[tokio::test(flavor = "current_thread")]
+async fn a_run_after_a_cancelled_run_tries_the_files_it_did_not_reach() {
+    let repo = merged(&["src/a.rs", "src/b.xyz", "src/c.rs"]).await;
+    // The cancel comes after `b.xyz`, which is left by its name; resolved by hand below, it is
+    // not reached again, so the second run is not cancelled.
+    hooks::set_cancel(repo.repo().git_dir(), "src/b.xyz", CancelAt::AfterFile);
+    let (first, _) = run(&repo).await;
+    let got = outcomes(&first);
+    assert!(matches!(got[0].1, AutoOutcome::Resolved { .. }), "{got:?}");
+    assert_eq!(got[2], ("src/c.rs", CANCELLED));
+    let (writer, _) = repo.writer();
+    writer.conflict_mark_resolved("src/b.xyz").await.unwrap();
+    let again = writer.auto_resolve(None).await.unwrap();
+    let got = outcomes(&again);
+    assert_eq!(
+        got[0],
+        (
+            "src/a.rs",
+            AutoOutcome::NotTried {
+                why: NotTried::AlreadyResolved
+            }
+        )
+    );
+    assert!(
+        matches!(got[1], ("src/c.rs", AutoOutcome::Resolved { .. })),
+        "{got:?}"
+    );
+    assert_eq!(again.resolved, 1);
+    assert_eq!(repo.read("src/c.rs"), fixture("a_rust_add_fns", "weave"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_file_resolved_before_a_cancel_can_be_accepted() {
+    let repo = merged(&["src/a.rs", "src/b.rs"]).await;
+    hooks::set_cancel(repo.repo().git_dir(), "src/b.rs", CancelAt::BeforeGit);
+    run(&repo).await;
+    let (writer, _) = repo.writer();
+    let answer = writer
+        .auto_accept(vec!["src/a.rs".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(
+        answer,
+        AutoAccept {
+            accepted: vec!["src/a.rs".to_owned()],
+            ..AutoAccept::default()
+        }
+    );
+    assert_eq!(
+        common::status(&repo.repo()).unwrap().conflicted,
+        ["src/b.rs"]
+    );
+    assert_eq!(
+        repo.index_content("src/a.rs"),
+        fixture("a_rust_add_fns", "weave")
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_file_resolved_before_a_cancel_can_be_put_back() {
+    let repo = merged(&["src/a.rs", "src/b.rs"]).await;
+    let before = repo.read("src/a.rs");
+    hooks::set_cancel(repo.repo().git_dir(), "src/b.rs", CancelAt::BeforeGit);
+    run(&repo).await;
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer.auto_put_back("src/a.rs", false).await.unwrap(),
+        PutBack::Done
+    );
+    assert_eq!(repo.read("src/a.rs"), before);
+    assert!(auto_resolved(&repo.repo()).unwrap().is_empty());
+    assert!(!store(&repo).exists());
 }

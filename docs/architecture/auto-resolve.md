@@ -435,8 +435,11 @@ sending `even_if_changed: true`.
   followed, when files were resolved, by the banner's count sentence (`resolvedCount`), never as
   `Automatic resolution failed for …`; files that failed before the cancel are in that notice's
   details (an error notice then, an information notice otherwise). Each cancelled file is listed
-  with `Cancelled before this file was tried.` After a cancelled run, the banner offers
-  **Resolve automatically** again and does not say that none could be resolved.
+  with `Cancelled before this file was resolved.` After a cancelled run, the banner offers
+  **Resolve automatically** again, also while files it resolved are listed (`AutoBanner`:
+  `(ranHere === null && n === 0) || ranHere?.cancelled`), and does not say that none could be
+  resolved. A new run answers those files `NotTried::AlreadyResolved` while they still hold what
+  was written, and tries the others.
 - During an accept, each later path's turn or `git update-index` is cancelled and lands in
   `failed`.
 

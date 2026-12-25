@@ -20,7 +20,8 @@ Resolving conflicts by hand is described on [Conflicts](conflicts.md).
   can; nothing is accepted until you press Accept`.
 - It runs once per stop.
   After a run that finished, **Resolve automatically** is no longer offered at that stop.
-  After a run that was cancelled, it is offered again (see "Cancelling a run").
+  After a run that was cancelled, it is offered again, also while files that run resolved are
+  listed (see "Cancelling a run").
 - Conflicts left by applying a stash are not resolved automatically: no operation is stopped,
   and the banner offers nothing for them.
 
@@ -56,8 +57,8 @@ A line under the operation's banner says what the run did:
 - `None of the conflicted files could be resolved automatically.` (not after a run that was
   cancelled)
 - **Accept all**, when at least one file can be accepted with it (see below).
-- **Resolve automatically**, while no run was made at this stop, or the last run was cancelled,
-  and nothing is listed as resolved.
+- **Resolve automatically**, while no run was made at this stop and nothing is listed as
+  resolved, and after a run that was cancelled.
 - A folded list, `Why 1 file was left` or `Why 3 files were left`.
   Open it to see each file left and why, one line each, for example
   `src/app.ts: Files of this kind are not merged here.`
@@ -287,7 +288,7 @@ The list under the banner gives one of these sentences for each file left:
 | `It changed while it was being resolved.` | Something else wrote the file during the run; it is left as it is. |
 | `The run reached its limit of files.` | A run tries at most 200 files. |
 | `The file is read-only.` | The file is not replaced. |
-| `Cancelled before this file was tried.` | The run was cancelled before this file was resolved; it is left as it is. See "Cancelling a run". |
+| `Cancelled before this file was resolved.` | The run was cancelled before this file was written; it is left as it is. See "Cancelling a run". |
 | `Something failed; it is left as Git wrote it.` | See "If something goes wrong". |
 
 Two of these, `Git’s attributes file is in conflict. Resolve it first.` and `Automatic
@@ -301,12 +302,15 @@ Pressing it ends the run:
 
 - The files resolved before the cancel stay written and listed, as after any run.
 - The file the run was on and every file after it are not written; each is listed with
-  `Cancelled before this file was tried.`
+  `Cancelled before this file was resolved.`
 - A notice says `Automatic resolution was cancelled.`
   When files were resolved before the cancel, it adds the count, for example
   `Automatic resolution was cancelled. 1 of 3 files was resolved automatically.`
   A file that failed before the cancel is named in the notice's details, with what failed.
-- **Resolve automatically** is offered again at that stop.
+- **Resolve automatically** is offered again at that stop, also while files resolved before the
+  cancel are listed.
+  A new run leaves those files as they are, while they still hold what was written, and tries
+  the others.
 
 A cancel that comes after the last file has nothing left to stop: the run is told as one that
 finished.

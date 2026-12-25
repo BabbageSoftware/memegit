@@ -16,6 +16,7 @@ import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { resetConfirmsForTests } from "../confirm/confirm";
 import { gatedWrite } from "../layout/gatedWrite";
 import { clearNotices } from "../oplog/Notice";
+import { notifications } from "../notify/store";
 import { AutoBanner, AutoPanel, afterStop, clearAutoRuns, keptLine, resolveAutomatically } from "./autoResolve";
 import { autoResolvedNow, clearAutoResolved } from "./autoState";
 import { clearDrafts, setDraft, setSavedEdits } from "./drafts";
@@ -486,8 +487,39 @@ test("a cancelled run is told as cancelled with the count resolved before it, ne
   expect(screen.getByText("Automatic resolution was cancelled. 1 of 3 files was resolved automatically.")).toBeTruthy();
   expect(screen.queryByText(/failed for/)).toBeNull();
   expect(screen.getByText("Why 2 files were left")).toBeTruthy();
-  expect(screen.getByText("b.json: Cancelled before this file was tried.")).toBeTruthy();
-  expect(screen.getByText("c.md: Cancelled before this file was tried.")).toBeTruthy();
+  expect(screen.getByText("b.json: Cancelled before this file was resolved.")).toBeTruthy();
+  expect(screen.getByText("c.md: Cancelled before this file was resolved.")).toBeTruthy();
+});
+
+test("after a cancelled run with a file still listed as resolved, the banner offers Resolve automatically, and pressing it runs again", async () => {
+  commands.conflictAutoResolve.mockResolvedValue({
+    files: [
+      { path: "a.ts", outcome: { Resolved: { kept: [], check: [] } } },
+      { path: "b.json", outcome: { NotTried: { why: "Cancelled" } } },
+      { path: "c.md", outcome: { NotTried: { why: "Cancelled" } } },
+    ],
+    resolved: 1,
+  });
+  commands.conflictAutoResolved.mockResolvedValue([A]);
+  render(<AutoBanner repoId={REPO} status={status()} op="Merge" />);
+  await settle();
+  await act(() => resolveAutomatically(REPO));
+  await settle();
+  expect(screen.getByText("1 of 3 files was resolved automatically. Look at it, then accept.")).toBeTruthy();
+  const again = screen.getByRole("button", { name: "Resolve automatically" });
+  commands.conflictAutoResolve.mockResolvedValue({
+    files: [
+      { path: "a.ts", outcome: { NotTried: { why: "AlreadyResolved" } } },
+      { path: "b.json", outcome: { Resolved: { kept: [], check: [] } } },
+      { path: "c.md", outcome: { Resolved: { kept: [], check: [] } } },
+    ],
+    resolved: 2,
+  });
+  fireEvent.click(again);
+  await settle();
+  expect(commands.conflictAutoResolve).toHaveBeenCalledTimes(2);
+  // That run finished: the button is not offered again.
+  expect(screen.queryByRole("button", { name: "Resolve automatically" })).toBeNull();
 });
 
 test("a run cancelled before any file was resolved says so alone, does not say none could be, and offers the run again", async () => {
@@ -511,6 +543,11 @@ test("a run cancelled before any file was resolved says so alone, does not say n
   await settle();
   expect(screen.getByText("Automatic resolution was cancelled.")).toBeTruthy();
   expect(screen.queryByText(/failed for/)).toBeNull();
+  // The failure before the cancel makes it an error notice whose details name the file.
+  const notice = notifications().find((x) => x.message === "Automatic resolution was cancelled.");
+  expect(notice?.kind).toBe("error");
+  expect(notice?.detail).toBe("a.ts: Could not keep the content.");
+  expect(screen.getByText("a.ts: Could not keep the content.")).toBeTruthy();
   expect(screen.queryByText("None of the conflicted files could be resolved automatically.")).toBeNull();
   expect(screen.getByRole("button", { name: "Resolve automatically" })).toBeTruthy();
 });
