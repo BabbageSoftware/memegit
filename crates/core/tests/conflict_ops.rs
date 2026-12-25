@@ -189,6 +189,23 @@ async fn rebase_skip_drops_the_conflicting_commit() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn b104_a_skip_that_did_nothing_is_a_failure_not_a_new_stop() {
+    for kind in [OpKind::Rebase, OpKind::CherryPick] {
+        let s = stopped(kind).await;
+        let (writer, _) = s.repo.writer();
+        let lock = s.repo.path().join(".git/index.lock");
+        std::fs::write(&lock, "").unwrap();
+        let outcome = writer.op_skip(false).await;
+        assert!(outcome.is_err(), "{kind:?}: {outcome:?}");
+        std::fs::remove_file(&lock).unwrap();
+        let status = status_of(&s.repo);
+        assert_eq!(status.in_progress, Some(kind));
+        assert_eq!(status.conflicted, ["a.txt"]);
+        writer.op_abort().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn skip_during_merge_is_refused() {
     let s = stopped(OpKind::Merge).await;
     let (writer, oplog) = s.repo.writer();
@@ -366,6 +383,28 @@ fn merge_conflicting_in(files: &[&str]) -> TestRepo {
     repo.commit("ours");
     assert!(!repo.try_git(&["merge", "other"]));
     repo
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn b105_a_side_taken_under_a_clean_filter_is_not_left_modified() {
+    let repo = merge_conflicting_in(&["a.txt"]);
+    // A clean filter that changes what it reads: Git stages what it would store.
+    repo.git(&["config", "filter.upper.clean", "tr e E"]);
+    repo.git(&["config", "filter.upper.smudge", "cat"]);
+    std::fs::write(
+        repo.path().join(".git/info/attributes"),
+        "*.txt filter=upper\n",
+    )
+    .unwrap();
+    let (writer, _) = repo.writer();
+    writer
+        .conflict_take("a.txt", ConflictSide::Theirs)
+        .await
+        .unwrap();
+    assert_eq!(read_file(&repo, "a.txt"), b"theirs a.txt\n");
+    let status = status_of(&repo);
+    assert!(status.conflicted.is_empty(), "{status:?}");
+    assert!(status.unstaged.is_empty(), "{status:?}");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -830,6 +869,94 @@ async fn file_write_replaces_the_bytes_and_keeps_the_mode() {
     assert!(!is_executable(&repo.path().join("dir/plain.txt")));
     assert_eq!(listing(&repo, ""), ["dir", "run.sh"]);
     assert_eq!(listing(&repo, "dir"), ["plain.txt"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn b16_file_write_refuses_a_read_only_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = TestRepo::new();
+    repo.write("locked.txt", b"old\n");
+    let path = repo.path().join("locked.txt");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let (writer, _) = repo.writer();
+    let err = writer
+        .file_write("locked.txt", "new\n", None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.message,
+        "\"locked.txt\" was not saved: it is read-only. Make it writable, then save again."
+    );
+    assert_eq!(read_file(&repo, "locked.txt"), b"old\n");
+    assert_eq!(listing(&repo, ""), ["locked.txt"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn b16_file_write_refuses_a_file_an_acl_denies_writing() {
+    let repo = TestRepo::new();
+    repo.write("denied.txt", b"old\n");
+    let path = repo.path().join("denied.txt");
+    let user = String::from_utf8(
+        std::process::Command::new("/usr/bin/id")
+            .arg("-un")
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let rule = format!("{} deny write", user.trim());
+    let chmod = |args: &[&std::ffi::OsStr]| {
+        let out = std::process::Command::new("/bin/chmod")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    // The mode bits still say the owner may write.
+    chmod(&["+a".as_ref(), rule.as_ref(), path.as_os_str()]);
+    let (writer, _) = repo.writer();
+    let err = writer
+        .file_write("denied.txt", "new\n", None)
+        .await
+        .unwrap_err();
+    chmod(&["-a".as_ref(), rule.as_ref(), path.as_os_str()]);
+    assert_eq!(
+        err.message,
+        "\"denied.txt\" was not saved: it is read-only. Make it writable, then save again."
+    );
+    assert_eq!(read_file(&repo, "denied.txt"), b"old\n");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn b16_file_write_keeps_the_extended_attributes() {
+    let repo = TestRepo::new();
+    repo.write("tagged.txt", b"old\n");
+    let path = repo.path().join("tagged.txt");
+    let xattr = |args: &[&std::ffi::OsStr]| {
+        std::process::Command::new("/usr/bin/xattr")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let set = xattr(&[
+        "-w".as_ref(),
+        "com.memegit.test".as_ref(),
+        "kept".as_ref(),
+        path.as_os_str(),
+    ]);
+    assert!(set.status.success(), "{set:?}");
+    let (writer, _) = repo.writer();
+    writer
+        .file_write("tagged.txt", "new\n", None)
+        .await
+        .unwrap();
+    assert_eq!(read_file(&repo, "tagged.txt"), b"new\n");
+    let read = xattr(&["-p".as_ref(), "com.memegit.test".as_ref(), path.as_os_str()]);
+    assert_eq!(
+        String::from_utf8_lossy(&read.stdout).trim(),
+        "kept",
+        "{read:?}"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
