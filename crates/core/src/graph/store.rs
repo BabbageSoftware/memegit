@@ -105,6 +105,9 @@ pub(super) struct Data {
     labels: HashMap<ObjectId, Vec<RefLabel>>,
     pub len: GraphLen,
     error: Option<CoreError>,
+    /// `error` ended the walk (the rows after it were never placed); false for a problem
+    /// the walk went on past (a reference to a missing commit, skipped).
+    ended_by_error: bool,
     /// The streaming walk met a parent placed before its child.
     needs_exact: bool,
     /// Commits reached and not loaded when the walk stopped at its limit, sorted.
@@ -243,6 +246,24 @@ impl GraphStore {
         options: GraphOptions,
         on_progress: impl Fn(GraphLen) + Send + 'static,
     ) -> Self {
+        Self::spawn_with(repo, mode, options, on_progress, |walk| {
+            std::thread::Builder::new()
+                .name("memegit-graph".into())
+                .spawn(walk)
+                .map(|handle| handle.thread().clone())
+        })
+    }
+
+    /// [`GraphStore::spawn`], the walk started by `start` (which may fail). When it cannot
+    /// start, the store is complete with its error, and `on_progress` is told so once, as a
+    /// walk's last call would be.
+    fn spawn_with<F: Fn(GraphLen) + Send + 'static>(
+        repo: &Repo,
+        mode: Mode,
+        options: GraphOptions,
+        on_progress: F,
+        start: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<std::thread::Thread>,
+    ) -> Self {
         let scope = options.scope;
         let shared = Arc::new(Shared {
             data: RwLock::new(Data::default()),
@@ -250,15 +271,34 @@ impl GraphStore {
         });
         let walk_shared = shared.clone();
         let repo = repo.clone();
-        let spawned = std::thread::Builder::new()
-            .name("memegit-graph".into())
-            .spawn(move || run(&repo, &walk_shared, mode, &options, on_progress));
+        // Handed to the walk, or back here when it cannot start.
+        let progress = Arc::new(std::sync::Mutex::new(Some(on_progress)));
+        let take = |slot: &std::sync::Mutex<Option<F>>| {
+            slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+        };
+        let walk_progress = progress.clone();
+        let spawned = start(Box::new(move || {
+            let taken = walk_progress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some(on_progress) = taken {
+                run(&repo, &walk_shared, mode, &options, on_progress);
+            }
+        }));
         let walker = match spawned {
-            Ok(handle) => Some(handle.thread().clone()),
+            Ok(thread) => Some(thread),
             Err(e) => {
-                let mut data = write(&shared);
-                data.len.complete = true;
-                data.error = Some(read_error("Could not start reading the history.", e));
+                let len = {
+                    let mut data = write(&shared);
+                    data.len.complete = true;
+                    data.error = Some(read_error("Could not start reading the history.", e));
+                    data.ended_by_error = true;
+                    data.len
+                };
+                if let Some(on_progress) = take(&progress) {
+                    on_progress(len);
+                }
                 None
             }
         };
@@ -328,9 +368,9 @@ impl GraphStore {
 
     /// Whether commit `oid` (a full 40-character id) has no row because of the scope.
     /// Always `false` in scope `All`, for a commit that has a row, for one `past_limit` is
-    /// true for, and whenever the walk did not finish: before it is complete, when it
-    /// ended on an error, or when it stopped because it [needs the exact
-    /// order](GraphStore::needs_exact).
+    /// true for, and whenever the walk did not finish: before it is complete, when an
+    /// error ended it (a problem it went on past does not count), or when it stopped
+    /// because it [needs the exact order](GraphStore::needs_exact).
     ///
     /// In `CurrentBranch`: a commit a reference points at that the walk never reached
     /// (another branch, or a tag off this branch's history). A commit no reference points
@@ -345,7 +385,7 @@ impl GraphStore {
             return false;
         };
         let data = read(&self.shared);
-        if !data.len.complete || data.error.is_some() || data.needs_exact {
+        if !data.len.complete || data.ended_by_error || data.needs_exact {
             return false;
         }
         match self.scope {
@@ -471,12 +511,13 @@ fn run_with(
         // unmapped (and leave resident memory) when it ends.
         let gix = match repo.gix_for_read() {
             Ok(gix) => gix,
-            Err(e) => return (Err(e), false, false, Vec::new(), Vec::new()),
+            Err(e) => return (Err(e), true, false, false, Vec::new(), Vec::new()),
         };
         let mut walk = Walk::new(gix, shared, mode, options);
         walk.lanes = lanes;
         let result = walk.run(&mut reporter);
         walk.publish(&mut reporter, false);
+        let ended = result.is_err();
         let result = match walk.problem.take() {
             Some(problem) if result.is_ok() => Err(problem),
             _ => result,
@@ -485,17 +526,25 @@ fn run_with(
         let mut hidden = std::mem::take(&mut walk.hidden);
         hidden.sort_unstable();
         hidden.shrink_to_fit();
-        (result, walk.inexact, walk.truncated, unloaded, hidden)
+        (
+            result,
+            ended,
+            walk.inexact,
+            walk.truncated,
+            unloaded,
+            hidden,
+        )
     }));
-    let (error, needs_exact, truncated, unloaded, hidden) = match outcome {
-        Ok((result, inexact, truncated, unloaded, hidden)) => {
-            (result.err(), inexact, truncated, unloaded, hidden)
+    let (error, ended_by_error, needs_exact, truncated, unloaded, hidden) = match outcome {
+        Ok((result, ended, inexact, truncated, unloaded, hidden)) => {
+            (result.err(), ended, inexact, truncated, unloaded, hidden)
         }
         Err(_) => (
             Some(CoreError::new(
                 ErrorKind::Internal,
                 "Reading the history stopped unexpectedly.",
             )),
+            true,
             false,
             false,
             Vec::new(),
@@ -523,6 +572,7 @@ fn run_with(
             truncated,
         };
         data.error = error;
+        data.ended_by_error = ended_by_error;
         data.needs_exact = needs_exact;
         data.unloaded = unloaded;
         data.hidden = hidden;
@@ -1294,28 +1344,28 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// The commit the upstream of local branch `branch` points at: the reference
-/// `branch.<name>.merge` names when `branch.<name>.remote` is `.` (a local branch),
-/// otherwise its remote-tracking reference. `None` when no upstream is configured, the
-/// remote or the reference does not exist, or anything on the way fails, and when
-/// `branch.<name>.remote` is not UTF-8 (gix's lookups panic on it; it counts as unset).
+/// The commit the upstream of local branch `branch` points at, as push and pull read the
+/// upstream (validated, design constraint 3: [`validated`](crate::read::upstream::validated)):
+/// `refs/heads/NAME` for an upstream in this repository (`branch.<name>.remote` is `.`),
+/// otherwise the remote branch's remote-tracking reference ([`tracking_ref`]). `None` when
+/// no valid upstream is configured (a short or repeated `merge` value, a remote not
+/// listed, a value that is not UTF-8), the reference does not exist, or anything on the
+/// way fails.
+///
+/// [`tracking_ref`]: crate::write::remote_ops::tracking_ref
 pub(super) fn upstream_of(
     gix: &gix::Repository,
     branch: &gix::refs::FullNameRef,
 ) -> Option<ObjectId> {
-    use gix::remote::Direction;
-    let settings = crate::read::refs::upstream_settings(gix, branch.shorten());
-    if !settings.remote_is_text {
-        return None;
-    }
-    let local = settings.remote_is(".");
-    let name = if local {
-        gix.branch_remote_ref_name(branch, Direction::Fetch)?.ok()?
-    } else {
-        gix.branch_remote_tracking_ref_name(branch, Direction::Fetch)?
-            .ok()?
+    use crate::read::upstream::Upstream;
+    let short = branch.shorten().to_str().ok()?;
+    let name = match crate::read::upstream::validated(gix, short)? {
+        Upstream::Local { branch } => format!("refs/heads/{branch}"),
+        Upstream::Remote { remote, branch } => {
+            crate::write::remote_ops::tracking_ref(gix, &remote, &format!("refs/heads/{branch}"))
+        }
     };
-    let mut reference = gix.try_find_reference(name.as_ref()).ok()??;
+    let mut reference = gix.try_find_reference(name.as_str()).ok()??;
     Some(reference.peel_to_id().ok()?.detach())
 }
 
@@ -1467,6 +1517,33 @@ fn intern(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A walk that cannot start: the store is complete with its error, and the listener is
+    /// told so once, as a walk's last call would be (a Refs refresh waits for that call).
+    #[test]
+    fn a_walk_that_cannot_start_reports_complete_once() {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q"], 1_700_000_000);
+        git(
+            dir.path(),
+            &["commit", "-q", "--allow-empty", "-m", "a"],
+            1_700_000_000,
+        );
+        let repo = Repo::open(dir.path()).unwrap();
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let store = GraphStore::spawn_with(
+            &repo,
+            Mode::Streaming,
+            GraphOptions::all(100),
+            move |len| seen.lock().unwrap().push(len),
+            |_walk| Err(std::io::Error::other("no threads")),
+        );
+        assert!(store.len().complete);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].complete);
+    }
 
     /// Runs `git args` in `dir` with a fixed identity and both dates at `seconds`.
     fn git(dir: &std::path::Path, args: &[&str], seconds: i64) {

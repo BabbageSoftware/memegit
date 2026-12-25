@@ -1100,7 +1100,7 @@ class GraphView {
     // An answer of no row given while the walk ran says nothing once it has ended.
     const walking = !this.complete;
     commands.graphIndexOf(this.id, oid).then(
-      ({ generation, index, past_limit, outside_scope }) => {
+      ({ generation, index, past_limit, outside_scope, needs_exact }) => {
         this.locating = false;
         if (this.disposed) return;
         if (generation > this.generation) return this.refresh();
@@ -1143,6 +1143,9 @@ class GraphView {
             // leaves the commit out (another scope was chosen meanwhile): the reveal ends.
             this.endWidenedReveal(oid);
           }
+        } else if (needs_exact) {
+          // This graph is being replaced by the exact walk, which may hold the commit: the
+          // reveal and the selection wait for it (its progress asks again).
         } else if (this.complete && walking) {
           // Asked while the walk ran, answered after the view heard it end: the answer may
           // predate the end. Asked again; the next answer decides.

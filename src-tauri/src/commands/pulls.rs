@@ -348,6 +348,9 @@ fn refresh(state: &AppState, id: RepoId, now: &PrHead) -> Result<Vec<OpenPull>> 
         return Ok(Vec::new());
     }
     let (repo, head) = (&now.repo, &now.remote_branch);
+    // The numbers held when the request starts: any other held when its answer comes was
+    // held meanwhile (one just created), and the answer may predate it.
+    let before: Vec<u32>;
     {
         let mut held = state.pulls();
         match held.get_mut(&id) {
@@ -356,6 +359,7 @@ fn refresh(state: &AppState, id: RepoId, now: &PrHead) -> Result<Vec<OpenPull>> 
                     return Ok(p.open.clone());
                 }
                 p.asking = true;
+                before = p.open.iter().map(|o| o.number).collect();
             }
             _ => {
                 // Checked under the lock `forget` takes after the tab is gone, so nothing
@@ -370,6 +374,7 @@ fn refresh(state: &AppState, id: RepoId, now: &PrHead) -> Result<Vec<OpenPull>> 
                         asking: true,
                     },
                 );
+                before = Vec::new();
             }
         }
     }
@@ -390,7 +395,14 @@ fn refresh(state: &AppState, id: RepoId, now: &PrHead) -> Result<Vec<OpenPull>> 
     p.asking = false;
     let same = matches!(&latest, Ok(Ok(h)) if h.repo == *repo && h.remote_branch == *head);
     match got {
-        Ok(open) if same => {
+        Ok(mut open) if same => {
+            // Held while it was asked: kept.
+            for o in std::mem::take(&mut p.open) {
+                if !before.contains(&o.number) && !open.iter().any(|a| a.number == o.number) {
+                    open.push(o);
+                }
+            }
+            open.sort_by_key(|o| o.number);
             p.open = open.clone();
             Ok(open)
         }
@@ -2080,6 +2092,41 @@ mod tests {
         assert_eq!(first.join().unwrap().unwrap(), []);
         assert!(a.state.pulls()[&a.id].open.is_empty());
         assert!(open(&a.state, a.id, 21).is_err());
+    }
+
+    #[test]
+    fn a_number_held_while_a_refresh_is_in_flight_is_kept_by_its_answer() {
+        let repos = Repos::new();
+        let (base, asked, release) = gated(json_reply(200, json!([pull(21, "main")])));
+        let a = Arc::new(app(&repos, Account::Signed, &base));
+        let first = {
+            let a = a.clone();
+            std::thread::spawn(move || refresh(&a.state, a.id))
+        };
+        asked.recv().unwrap();
+        // A pull request created here while the list is asked: the answer may predate it.
+        let now = head(&a.state, a.id).unwrap().unwrap();
+        let made = OpenPull {
+            number: 5,
+            draft: false,
+            base: None,
+        };
+        hold(&a.state, a.id, &now.repo, &now.remote_branch, made);
+        release.send(()).unwrap();
+        let open: Vec<u32> = first
+            .join()
+            .unwrap()
+            .unwrap()
+            .iter()
+            .map(|o| o.number)
+            .collect();
+        assert_eq!(open, [5, 21]);
+        let held: Vec<u32> = a.state.pulls()[&a.id]
+            .open
+            .iter()
+            .map(|o| o.number)
+            .collect();
+        assert_eq!(held, [5, 21]);
     }
 
     #[test]

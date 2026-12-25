@@ -376,7 +376,7 @@ pub(crate) async fn create(
         .await;
     after_push(id, pushed.is_ok());
     match pushed {
-        Ok(()) => outcome.pushed = true,
+        Ok(_) => outcome.pushed = true,
         // The one failure returned as an error, so that the interface can offer `Connect…`:
         // the sign-in could not answer the push. What exists, then why; nothing of Git's,
         // and the push's log entry, as every sign-in failure carries.
@@ -885,6 +885,7 @@ mod tests {
             |_| {},
             &CancelToken::default(),
         ))
+        .map(|_| ())
     }
 
     /// The validated upstream of `branch`, as the references read gives the interface.

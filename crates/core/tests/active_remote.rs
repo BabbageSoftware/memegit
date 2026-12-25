@@ -290,6 +290,135 @@ async fn a_token_shaped_name_reaches_no_log_no_step_and_no_error() {
     }
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_configured_remote_whose_name_could_hold_a_secret_is_logged_by_its_key_only() {
+    // Configured by hand (Git's `remote add` refuses neither): names a secret could hide in.
+    let names = ["team/ghp_abc123", "u:s3cret", "x\ttoken s3cret"];
+    let repo = with_remotes(&["origin"]);
+    for name in names {
+        repo.git(&[
+            "config",
+            &format!("remote.{name}.url"),
+            "https://github.com/o/r.git",
+        ]);
+    }
+    for name in names {
+        let (writer, oplog) = repo.writer();
+        writer.remote_set_active(name).await.unwrap();
+        assert_eq!(key(&repo).as_deref(), Some(name));
+        let step = newest(&writer);
+        assert!(step.ok, "{name}");
+        assert_eq!(
+            step.main_command.as_deref(),
+            Some("git config --local --replace-all -- memegit.activeRemote <name>"),
+            "{name}"
+        );
+        // The write (`git remote`'s own listing names every configured remote, as it does
+        // in every step that lists them).
+        let written: String = oplog
+            .list()
+            .iter()
+            .filter(|e| e.command.contains(" config "))
+            .map(|e| format!("{}\n{}\n", e.command, e.output))
+            .collect();
+        let shown = format!("{written}\n{:?}", writer.steps());
+        assert!(!shown.contains(name), "{name} in {shown}");
+        for secret in ["ghp_abc123", "s3cret"] {
+            assert!(!shown.contains(secret), "{name}: {secret} in {shown}");
+        }
+    }
+}
+
+/// No remote name is registered as a secret: with hand-written remotes named `/`, `-`,
+/// `HEAD` and `git@`, no text of the log is masked for them, and a later log line holding
+/// an address with a password is logged without it by the usual pass.
+#[tokio::test(flavor = "current_thread")]
+async fn no_hand_written_remote_name_is_registered_as_a_secret() {
+    let repo = with_remotes(&["origin"]);
+    for name in ["/", "-", "HEAD", "git@"] {
+        repo.git(&[
+            "config",
+            &format!("remote.{name}.url"),
+            "https://github.com/o/r.git",
+        ]);
+    }
+    let (writer, oplog) = repo.writer();
+    writer.remote_set_active("origin").await.unwrap();
+    let listing = oplog
+        .list()
+        .into_iter()
+        .find(|e| e.command == "git remote")
+        .expect("git remote ran");
+    for name in ["-", "HEAD", "git@"] {
+        assert!(
+            listing.output.lines().any(|l| l == name),
+            "{name:?} in {:?}",
+            listing.output
+        );
+    }
+    let plain = "- HEAD / git@";
+    assert_eq!(oplog.redact(plain), plain, "nothing registered");
+    writer
+        .run(memegit_core::write::GitCmd::new([
+            "config",
+            "--local",
+            "memegit.test",
+            "https://u:pass@host/r",
+        ]))
+        .await
+        .unwrap();
+    let written = last_command(&oplog, " config ");
+    assert_eq!(written, "git config --local memegit.test https://host/r");
+}
+
+/// A remote named by hand in an address's form shows in the log as Git prints it, its
+/// user and password stripped by the pass every log line goes through.
+#[tokio::test(flavor = "current_thread")]
+async fn a_remote_named_like_an_address_shows_without_its_credentials() {
+    let repo = with_remotes(&["origin"]);
+    repo.git(&[
+        "config",
+        "remote.https://u:s3cret@host/r.url",
+        "https://github.com/o/r.git",
+    ]);
+    let (writer, oplog) = repo.writer();
+    writer.remote_set_active("origin").await.unwrap();
+    let listing = oplog
+        .list()
+        .into_iter()
+        .find(|e| e.command == "git remote")
+        .expect("git remote ran");
+    assert!(
+        listing.output.lines().any(|l| l == "https://host/r"),
+        "{:?}",
+        listing.output
+    );
+    let shown = format!("{:?}", oplog.list());
+    assert!(!shown.contains("s3cret"), "{shown}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_add_that_keeps_a_hand_configured_active_remote_logs_the_key_only() {
+    let repo = with_remotes(&[]);
+    repo.git(&[
+        "config",
+        "remote.team/ghp_abc123.url",
+        "https://github.com/o/r.git",
+    ]);
+    let (writer, oplog) = repo.writer();
+    // `origin` would be active after the add: the remote active before is written.
+    writer
+        .remote_add("origin", "https://github.com/o/origin.git")
+        .await
+        .unwrap();
+    assert_eq!(key(&repo).as_deref(), Some("team/ghp_abc123"));
+    let written = last_command(&oplog, " config ");
+    assert_eq!(
+        written,
+        "git config --local --replace-all -- memegit.activeRemote <name>"
+    );
+}
+
 // ---- undoing the choice ----
 
 #[tokio::test(flavor = "current_thread")]
@@ -585,7 +714,8 @@ async fn a_token_in_the_key_reaches_no_log_line_no_step_and_no_error() {
         note(
             writer
                 .push(None, None, None, None, ignore(), &CancelToken::new())
-                .await,
+                .await
+                .map(|_| ()),
         );
         // A choice made over the token, its undo refused (the token was not kept), and a
         // choice made over that undone with the token back by hand.
@@ -1033,7 +1163,8 @@ async fn an_invalid_merge_is_no_upstream_and_never_reaches_git_or_the_log() {
             .push(None, None, Some(&to), None, ignore(), &CancelToken::new())
             .await
         {
-            Ok(()) => assert_eq!(rev(&origin, "refs/heads/main"), tip, "{merge:?}"),
+            Ok(None) => assert_eq!(rev(&origin, "refs/heads/main"), tip, "{merge:?}"),
+            Ok(Some(notice)) => panic!("{merge:?}: {notice:?}"),
             Err(e) => panic!("{merge:?}: {e:?}"),
         }
         let push = last_command(&oplog, " push ");
@@ -1687,12 +1818,64 @@ async fn the_tracking_copy_of_a_chosen_destination_follows_its_fetch_refspec() {
     assert!(
         last_command(&oplog, " push ").ends_with(&format!(
             " push --progress --porcelain --no-follow-tags \
-             --force-with-lease=refs/heads/main:{seen} -- fork refs/heads/main:refs/heads/main"
+             --force-with-lease=refs/heads/main:{seen} -- fork {}:refs/heads/main",
+            rev(&local, "HEAD")
         )),
         "{}",
         logged(&oplog)
     );
     assert_eq!(main_settings(&local), settings);
+}
+
+/// Where a push would go is read in-process, without the write turn: a fetch or push
+/// running meanwhile does not hold up the Force push… confirmation, and no Git command
+/// runs for it.
+#[tokio::test(flavor = "current_thread")]
+async fn the_push_target_is_read_without_waiting_for_a_running_write() {
+    let (_origin, fork, local) = two_remotes();
+    let (writer, oplog) = local.writer();
+    let before = oplog.list().len();
+    let held = writer.turn().await.unwrap();
+    let never = CancelToken::new();
+    let target = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        writer.push_target(None, None, &never),
+    )
+    .await
+    .expect("not held up by the running write")
+    .unwrap();
+    assert_eq!(
+        (target.remote.as_str(), target.branch.as_str()),
+        ("origin", "main")
+    );
+    assert_eq!(
+        target.tracking_oid.as_deref(),
+        Some(rev(&local, "refs/remotes/origin/main").as_str())
+    );
+    let to = PushTo {
+        remote: "fork".into(),
+        name: "side".into(),
+        set_upstream: true,
+    };
+    let target = writer.push_target(None, Some(&to), &never).await.unwrap();
+    assert_eq!(
+        (target.remote.as_str(), target.branch.as_str()),
+        ("fork", "side")
+    );
+    assert_eq!(target.tracking_oid, None);
+    assert!(target.sets_upstream);
+    let bad = PushTo {
+        name: "a..b".into(),
+        ..to.clone()
+    };
+    let err = writer
+        .push_target(None, Some(&bad), &never)
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, r#""a..b" is not a valid branch name."#);
+    drop(held);
+    assert_eq!(oplog.list().len(), before, "{}", logged(&oplog));
+    let _ = fork;
 }
 
 // ---- a remote named `.` ----
@@ -1713,6 +1896,11 @@ async fn a_remote_named_dot_is_never_the_active_remote() {
         .as_bytes(),
     );
     assert_eq!(remote_list(&local), [".", "fork"]);
+    // Not listed as a remote: nothing can be done with it ("Set as active" was offered,
+    // then refused).
+    let read = refs::list(&local.repo()).unwrap();
+    assert_eq!(read.remote_names, ["fork"]);
+    assert_eq!(read.remote_addresses.len(), 1);
     local.git(&["switch", "-q", "-c", "side"]);
     local.git(&["switch", "-q", "main"]);
     local.git(&["config", "branch.main.remote", "."]);
@@ -1949,7 +2137,8 @@ async fn a_forced_push_to_a_destination_that_is_not_the_upstream() {
     assert!(
         last_command(&oplog, " push ").ends_with(&format!(
             " push --progress --porcelain --no-follow-tags \
-             --force-with-lease=refs/heads/main:{seen} -- fork refs/heads/main:refs/heads/main"
+             --force-with-lease=refs/heads/main:{seen} -- fork {}:refs/heads/main",
+            rev(&local, "HEAD")
         )),
         "{}",
         logged(&oplog)
@@ -2096,8 +2285,8 @@ async fn a_confirmed_source_commit_is_validated_then_only_compared() {
     assert_nowhere(other, &oplog, &writer, PUSH_CHANGED);
 }
 
-/// A forced push with the source confirmed still goes, from that branch, with the lease;
-/// a push without one is the same command as before.
+/// A forced push with the source confirmed still goes, the confirmed commit with the
+/// lease; a push without one is the same command as before.
 #[tokio::test(flavor = "current_thread")]
 async fn a_forced_push_with_the_source_confirmed_still_goes() {
     let (origin, _fork, local, forced) = rewritten(|_| {}).await;
@@ -2118,7 +2307,8 @@ async fn a_forced_push_with_the_source_confirmed_still_goes() {
     assert!(
         last_command(&oplog, " push ").ends_with(&format!(
             " push --progress --porcelain --no-follow-tags \
-             --force-with-lease=refs/heads/main:{seen} -- origin refs/heads/main:refs/heads/main"
+             --force-with-lease=refs/heads/main:{seen} -- origin {}:refs/heads/main",
+            forced.source_oid
         )),
         "{}",
         logged(&oplog)

@@ -9,11 +9,12 @@
 
 use crate::read::refs::upstream_settings;
 use crate::steps::StepKind;
+use crate::steps::refs::{LocalSetting, local_config};
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::write::history_ops::{commit_id, refused, revision_arg};
 use crate::write::remote_ops::{
-    find_branch, kept_branch, kept_remote, listed_remote, may_hold_a_secret, remote_names,
-    tracking_ref,
+    find_branch, is_usable_remote, kept_branch, kept_remote, listed_remote, may_hold_a_secret,
+    remote_names, tracking_ref,
 };
 use crate::write::worktree_ops::checked_out_elsewhere;
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
@@ -59,34 +60,32 @@ impl RepoWriter {
         };
         self.step(spec, async |turn| {
             check_branch_name(turn, name).await?;
-            let repo = turn.repo();
-            if has_ref(repo, &format!("refs/heads/{name}")) {
+            if has_ref(turn.repo(), &format!("refs/heads/{name}")) {
                 return switch_to_local(turn, name).await;
             }
-            let remote_ref = format!("refs/remotes/{name}");
-            if !has_ref(repo, &remote_ref) {
-                return Err(refused(format!("There is no branch named {name:?}.")));
-            }
-            let local = local_name_for_remote(repo, name);
-            if local == "HEAD" {
-                return Err(refused(format!(
-                    "{name:?} only names the remote's default branch. Switch to that branch instead."
-                )));
-            }
-            check_new_branch_name(turn, local).await?;
-            if has_ref(repo, &format!("refs/heads/{local}")) {
-                return switch_to_local(turn, local).await;
-            }
-            turn.run(GitCmd::new([
-                "switch",
-                "--create",
-                local,
-                "--track",
-                "--end-of-options",
-                remote_ref.as_str(),
-            ]))
+            switch_for_remote(turn, name, || {
+                refused(format!("There is no branch named {name:?}."))
+            })
             .await
-            .map(|_| ())
+        })
+        .await
+    }
+
+    /// Switches to the local branch for remote branch `name` (`origin/x`), as
+    /// [`RepoWriter::branch_switch`] does when there is no local branch `name`; a local branch
+    /// literally named `name` is never taken for it. Refused when `refs/remotes/<name>` does
+    /// not exist (`There is no remote branch named "NAME".`).
+    pub async fn remote_branch_switch(&self, name: &str) -> Result<()> {
+        let spec = StepSpec {
+            kind: StepKind::Switch,
+            args: StepArgs::Switch { name: name.into() },
+        };
+        self.step(spec, async |turn| {
+            check_branch_name(turn, name).await?;
+            switch_for_remote(turn, name, || {
+                refused(format!("There is no remote branch named {name:?}."))
+            })
+            .await
         })
         .await
     }
@@ -297,10 +296,12 @@ pub fn match_failed(remote: &str, e: CoreError) -> CoreError {
 }
 
 /// Whether `e`, from [`check_upstream`], is a refusal (the name or remote fails a rule, or
-/// Git said no to the name) rather than a failure to check at all (Git could not be run,
-/// the run was cancelled, a read failed): refusals are `GitFailed`.
+/// Git answered no about the name) rather than a failure to check at all (Git could not be
+/// run, was ended by a signal or exited with a code that is no answer, the run was
+/// cancelled, a read failed): refusals are `GitFailed` and name no log entry, as a failing
+/// Git run's error always does.
 fn is_refusal(e: &CoreError) -> bool {
-    e.kind == ErrorKind::GitFailed
+    e.kind == ErrorKind::GitFailed && e.log_entry.is_none()
 }
 
 /// Refuses making `remote/name` the upstream of local branch `branch` unless `branch` is a
@@ -322,7 +323,7 @@ async fn check_upstream(
 /// Makes `remote/name` the upstream of `branch`, checked by [`check_upstream`]: `git branch
 /// --set-upstream-to=REMOTE/NAME -- BRANCH` when this repository has that remote branch,
 /// else the two settings written with `git config`. See [`RepoWriter::set_upstream`].
-async fn write_upstream(
+pub(crate) async fn write_upstream(
     turn: &WriteTurn<'_>,
     branch: &str,
     remote: &str,
@@ -346,19 +347,64 @@ async fn write_upstream(
             .map(|_| ());
     }
     let merge = format!("refs/heads/{name}");
-    for (var, value) in [("remote", remote), ("merge", merge.as_str())] {
-        let key = format!("branch.{branch}.{var}");
-        turn.run(GitCmd::new([
-            "config",
-            "--local",
-            "--replace-all",
-            "--",
-            key.as_str(),
-            value,
-        ]))
-        .await?;
+    let remote_key = format!("branch.{branch}.remote");
+    let merge_key = format!("branch.{branch}.merge");
+    // What the first write replaces, put back when the second fails: the branch never keeps
+    // the new remote with its old merge value.
+    let before: Vec<LocalSetting> = local_config(&turn.repo().gix_for_read()?, |section, sub| {
+        section.eq_ignore_ascii_case(b"branch") && sub == Some(branch.as_bytes())
+    })?
+    .into_iter()
+    .filter(|s| s.var.eq_ignore_ascii_case("remote"))
+    .collect();
+    let write = |key: &str, value: &str| {
+        GitCmd::new(["config", "--local", "--replace-all", "--", key, value])
+    };
+    turn.run(write(&remote_key, remote)).await?;
+    if let Err(e) = turn.run(write(&merge_key, &merge)).await {
+        put_back(turn, &remote_key, &before).await;
+        return Err(e);
     }
     Ok(())
+}
+
+/// Writes `branch.<b>.remote` (`key`) of the repository's own configuration back to
+/// `before` (its entries in file order, read before a write replaced them). An upstream
+/// value is untrusted: it is written back only when every entry is `.` or, byte for byte,
+/// a configured remote's name that may reach Git (as [`carried_remote`] carries it), each
+/// logged as `<value>`. Otherwise (no entry; an entry with no value, not text, or naming no
+/// usable remote, an address with a password for one) the setting is unset: such a value
+/// already meant "no upstream", which unsetting keeps, and it never reaches Git's command
+/// line. Best effort: the failure that called for it is the one reported, and the step's
+/// after-record holds what is left.
+///
+/// [`carried_remote`]: crate::read::refs::carried_remote
+async fn put_back(turn: &WriteTurn<'_>, key: &str, before: &[LocalSetting]) {
+    let remotes = match turn.repo().gix_for_read() {
+        Ok(gix) => crate::read::refs::remote_names(&gix),
+        Err(_) => Vec::new(),
+    };
+    let usable = |s: &LocalSetting| {
+        s.text
+            && s.value
+                .as_deref()
+                .is_some_and(|v| v == "." || remotes.iter().any(|r| r == v && is_usable_remote(r)))
+    };
+    if before.is_empty() || !before.iter().all(usable) {
+        let _ = turn
+            .run(GitCmd::new(["config", "--local", "--unset-all", "--", key]))
+            .await;
+        return;
+    }
+    for (i, setting) in before.iter().enumerate() {
+        let how = if i == 0 { "--replace-all" } else { "--add" };
+        let value = setting.value.as_deref().unwrap_or_default();
+        let mut cmd = GitCmd::new(["config", "--local", how, "--", key, value]);
+        cmd.log_command_as = Some(format!("git config --local {how} -- {key} <value>"));
+        if turn.run(cmd).await.is_err() {
+            return;
+        }
+    }
 }
 
 /// The local branches [`RepoWriter::match_upstreams`] would give `remote`'s same-named
@@ -481,6 +527,41 @@ async fn switch_to_local(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
     .map(|_| ())
 }
 
+/// Switches to the local branch for remote branch `name`: local `x` for `origin/x` if it
+/// exists (wherever it points), else `x` made tracking it. `missing` when there is no
+/// `refs/remotes/<name>`.
+async fn switch_for_remote(
+    turn: &WriteTurn<'_>,
+    name: &str,
+    missing: impl FnOnce() -> CoreError,
+) -> Result<()> {
+    let repo = turn.repo();
+    let remote_ref = format!("refs/remotes/{name}");
+    if !has_ref(repo, &remote_ref) {
+        return Err(missing());
+    }
+    let local = local_name_for_remote(repo, name);
+    if local == "HEAD" {
+        return Err(refused(format!(
+            "{name:?} only names the remote's default branch. Switch to that branch instead."
+        )));
+    }
+    check_new_branch_name(turn, local).await?;
+    if has_ref(repo, &format!("refs/heads/{local}")) {
+        return switch_to_local(turn, local).await;
+    }
+    turn.run(GitCmd::new([
+        "switch",
+        "--create",
+        local,
+        "--track",
+        "--end-of-options",
+        remote_ref.as_str(),
+    ]))
+    .await
+    .map(|_| ())
+}
+
 /// Refuses a name for a branch about to be made: [`check_branch_name`], and not `HEAD`
 /// or a name that starts with `refs/`.
 pub(crate) async fn check_new_branch_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
@@ -490,23 +571,35 @@ pub(crate) async fn check_new_branch_name(turn: &WriteTurn<'_>, name: &str) -> R
     check_branch_name(turn, name).await
 }
 
+/// The exit code of `git check-ref-format --branch` for a name it refuses (`fatal:`).
+const REFUSED_NAME: i32 = 128;
+
 /// Refuses `name` unless `git check-ref-format --branch` accepts it unchanged (it
-/// expands `@{-1}` and the like, which are refused) and it does not start with `-`.
+/// expands `@{-1}` and the like, which are refused) and it does not start with `-`. Only
+/// Git's answer about the name (exit code 128, or 1) is a refusal; Git ended by a signal or
+/// with another code fails as the run's own failure.
 pub(crate) async fn check_branch_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
     if name.is_empty() || name.starts_with('-') {
         return Err(invalid_name(name, None));
     }
-    let out = turn
-        .run(GitCmd::new(["check-ref-format", "--branch", name]))
-        .await
-        // Git ran and refused the name; Git not running at all (or a cancel) is said as itself.
-        .map_err(|e| {
-            if e.kind == ErrorKind::GitFailed {
-                invalid_name(name, e.detail)
-            } else {
-                e
-            }
-        })?;
+    let mut cmd = GitCmd::new(["check-ref-format", "--branch", name]);
+    cmd.ok_codes = (0..=255).collect();
+    // Git not running at all (or a cancel) is said as itself.
+    let out = turn.run(cmd).await?;
+    match out.code {
+        0 => {}
+        // Git's answer about the name: it refused it.
+        REFUSED_NAME | 1 => {
+            let detail = turn.runner().redact(&out.stderr);
+            return Err(invalid_name(name, Some(detail)));
+        }
+        // Ended by a signal (-1) or with a code that is no answer about the name: a failure
+        // to check, with its log entry, never a refusal (see `is_refusal`).
+        _ => {
+            let args = ["check-ref-format", "--branch", name].map(String::from);
+            return Err(turn.failure(&out, &args));
+        }
+    }
     let normalized = String::from_utf8_lossy(&out.stdout);
     if normalized.trim_end_matches('\n') != name {
         return Err(invalid_name(name, None));
@@ -543,7 +636,7 @@ pub(crate) fn local_name_for_remote<'a>(repo: &Repo, name: &'a str) -> &'a str {
     }
 }
 
-fn invalid_name(name: &str, detail: Option<String>) -> CoreError {
+pub(crate) fn invalid_name(name: &str, detail: Option<String>) -> CoreError {
     CoreError {
         kind: ErrorKind::GitFailed,
         message: format!("{name:?} is not a valid branch name."),
