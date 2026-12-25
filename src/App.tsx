@@ -238,7 +238,7 @@ export default function App() {
     }, report);
   }
 
-  const activeRefs = useActiveRefs(activeId, report);
+  const { refs: activeRefs, take: takeActiveRefs } = useActiveRefs(activeId);
 
   if (startup.state === "failed") {
     const { kind, message, detail } = startup.error;
@@ -314,6 +314,7 @@ export default function App() {
             name={active.name}
             head={activeRefs?.id === active.id ? activeRefs.refs.head : active.head}
             onError={report}
+            onRefs={(refs) => takeActiveRefs(active.id, refs)}
           />
         </main>
       ) : (

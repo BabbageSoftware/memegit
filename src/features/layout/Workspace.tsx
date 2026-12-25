@@ -150,9 +150,11 @@ type Props = {
   /** HEAD as the tab knows it, for the toolbar until the references arrive. */
   head?: HeadState | null;
   onError: (e: unknown) => void;
+  /** Each references read, as it is taken: the app's header and status bar show it, reading nothing of their own. */
+  onRefs?: (refs: Refs_Serialize) => void;
 };
 
-export function Workspace({ repoId, name = "this repository", head = null, onError }: Props) {
+export function Workspace({ repoId, name = "this repository", head = null, onError, onRefs }: Props) {
   // As this tab was left; a new tab starts from the defaults.
   const [initial] = useState(() => viewOf(repoId));
   const [selectedOid, setSelected] = useState<string | null>(initial.selectedOid);
@@ -410,6 +412,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     refsNow.current = r;
     refsBehind.current = false;
     setRefsShown(r);
+    onRefs?.(r);
     // A drag under way is decided again on this read (`drag.ts`).
     dragRefsRead(repoId, r);
     // The graph dropped HEAD's commit before this read: if HEAD has moved, the drop stands.

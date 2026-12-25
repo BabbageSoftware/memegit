@@ -512,3 +512,21 @@ test("tab switches show the tab once the core takes it; the session reads after 
   expect(commands.sessionRestore.mock.calls.length - before).toBe(2);
   expect(commands.tabActivate.mock.calls.map((c) => c[0])).toEqual([2, 3, 2]);
 });
+
+test("the references are read once per change, for the workspace, the header and the status bar alike (B237)", async () => {
+  const proj = { id: 4, name: "proj", path: "/work/proj", head: { Branch: "main" } };
+  commands.sessionRestore.mockResolvedValue({ tabs: [proj], active: 0, recent: [], dropped: [] });
+  const refs = (name: string) => ({ head: { Branch: name }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, worktrees: [] });
+  commands.refsList.mockResolvedValue(refs("main"));
+  render(<App />);
+  expect(await screen.findByText("main", { selector: "header p" })).toBeTruthy();
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  // Opening the tab: one read.
+  expect(commands.refsList).toHaveBeenCalledTimes(1);
+  commands.refsList.mockResolvedValue(refs("feature"));
+  await act(async () => changed.listeners.forEach((l) => l({ payload: { id: 4, scopes: ["Refs"] } })));
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  // A change: one read, shown in the header.
+  expect(commands.refsList).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("feature", { selector: "header p" })).toBeTruthy();
+});
