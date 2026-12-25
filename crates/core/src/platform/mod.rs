@@ -552,6 +552,14 @@ impl TermProcess {
         self.0.try_reaped()
     }
 
+    /// Blocks until the shell has exited, without reaping it and without its lock; at
+    /// once when it has been reaped already. For a thread that only waits for the exit.
+    pub fn wait_exited(&self) {
+        if !self.reaped() {
+            let _ = imp::wait_child_exited(self.0.pid);
+        }
+    }
+
     /// Ends the shell's whole session on a thread of its own, so the caller does not
     /// wait: `SIGHUP` and `SIGCONT` to every process group in it, `SIGKILL` to whatever
     /// still runs after [`SHELL_TERM_GRACE`], then the shell is reaped. Call once.
