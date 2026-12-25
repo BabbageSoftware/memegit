@@ -347,9 +347,14 @@ async fn run(turn: &WriteTurn<'_>, path: &str, named: &str) -> Result<MergeToolO
 }
 
 /// Whether the index lists `path` as conflicted now.
-/// Any failure of the read is a failure, never a resolved file.
+/// Any failure of the read is a failure, never a resolved file; so is a missing index,
+/// which `git mergetool`'s staging never leaves.
 fn is_conflicted(repo: &Repo, path: &str) -> Result<bool> {
-    Ok(stages_now(repo, path)?.iter().any(Option::is_some))
+    let stages = stages_now(repo, path)?;
+    if !repo.gix_for_read()?.index_path().exists() {
+        return Err(CoreError::new(ErrorKind::Io, "Could not read the index."));
+    }
+    Ok(stages.iter().any(Option::is_some))
 }
 
 /// Why `tool` certainly cannot be started, found as Git would before it runs anything:
@@ -682,6 +687,9 @@ mod tests {
         std::fs::write(repo.git_dir().join("index"), b"not an index").unwrap();
         assert!(is_conflicted(&repo, "c.txt").is_err());
         assert!(is_conflicted(&repo, "../c.txt").is_err());
+        // No index at all is a failure too (B78).
+        std::fs::remove_file(repo.git_dir().join("index")).unwrap();
+        assert!(is_conflicted(&repo, "c.txt").is_err());
     }
 
     #[test]
