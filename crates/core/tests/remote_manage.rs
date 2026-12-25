@@ -1408,3 +1408,38 @@ async fn a_removal_checks_through_one_handle() {
     assert_eq!(check_opens(&git_dir) - before, 1);
     assert_eq!(repo.git(&["remote"]), "");
 }
+
+/// sec-address round 2: a refspec naming a branch with an `@` is a ref, not an address with
+/// a user part: the remote is removed and put back by undo with the refspec restored.
+#[tokio::test(flavor = "current_thread")]
+async fn a_refspec_naming_a_branch_with_an_at_is_kept_by_the_removal_and_put_back() {
+    let (repo, _) = with_origin();
+    repo.git(&[
+        "config",
+        "--add",
+        "remote.origin.fetch",
+        "+refs/heads/a@b:refs/remotes/origin/a@b",
+    ]);
+    repo.git(&[
+        "config",
+        "branch.main.merge",
+        "refs/heads/dependabot/npm_and_yarn/@types/node-20",
+    ]);
+    let before_config = local_config(&repo);
+    let (writer, _) = repo.writer();
+    let seen = look(&repo, "origin");
+    writer.remote_remove("origin", &seen).await.unwrap();
+    assert_eq!(newest(&writer).undo, UndoState::CanBeUndone);
+    assert!(!repo.try_git(&["config", "remote.origin.fetch"]));
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(
+        repo.git(&["config", "--get-all", "remote.origin.fetch"]),
+        "+refs/heads/*:refs/remotes/origin/*\n+refs/heads/a@b:refs/remotes/origin/a@b"
+    );
+    let sorted = |text: String| {
+        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+        lines.sort();
+        lines
+    };
+    assert_eq!(sorted(local_config(&repo)), sorted(before_config));
+}

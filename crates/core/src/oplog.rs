@@ -244,31 +244,43 @@ fn scrub(text: &str, secrets: &[String]) -> String {
     strip_url_credentials(&out)
 }
 
+/// Takes the user part, the query and the fragment out of every word of `text` that holds
+/// `://`. A word ends at a space, a line break, a quote, `<` or `>` (a tab does not end it:
+/// it is taken as part of a password; Git's own output separates with spaces and line
+/// breaks). In a word holding `://`, the user part is read as a remote's address is read
+/// (without the local-path test: a word is not one address;
+/// [`crate::write::remote_address::user_part_of_text`]), dropped whole, a sign-in name too,
+/// and marked `[…]@` so the host that follows is not taken for the address's own (not when
+/// it is a plain name: what follows its `@` is the host, written as before); then
+/// the query and fragment go, decided on the original word
+/// ([`crate::write::remote_address::without_user`]). A word without `://` (an email
+/// address, `user@host:path` in prose) is left as it is. A second pass gives the same
+/// text. Linear in `text`.
 fn strip_url_credentials(text: &str) -> String {
+    use crate::write::remote_address::{is_plain_name, user_part_of_text, without_user};
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find("://") {
-        let authority_start = at + 3;
-        out.push_str(&rest[..authority_start]);
-        rest = &rest[authority_start..];
-        let authority_len = rest
-            .find(|c: char| {
-                matches!(c, '/' | '?' | '#' | '"' | '\'' | '<' | '>') || c.is_whitespace()
-            })
+    while !rest.is_empty() {
+        let word_len = rest
+            .find([' ', '\n', '\r', '"', '\'', '<', '>'])
             .unwrap_or(rest.len());
-        if let Some(user_end) = rest[..authority_len].rfind('@') {
-            rest = &rest[user_end + 1..];
+        let (word, after) = rest.split_at(word_len);
+        if word.contains("://") {
+            let dropped = user_part_of_text(word).map(|(scheme, at, _)| (scheme, at));
+            // A plain name dropped: what follows the `@` is the host, so no marker.
+            let marker = match dropped {
+                Some((scheme, at)) if is_plain_name(&word[scheme..at]) => "",
+                _ => "[…]@",
+            };
+            out.push_str(&without_user(word, dropped, marker));
+        } else {
+            out.push_str(word);
         }
-        // The query and fragment, which can hold a token, go to the end of the URL.
-        let url_len = rest
-            .find(|c: char| matches!(c, '"' | '\'' | '<' | '>') || c.is_whitespace())
-            .unwrap_or(rest.len());
-        if let Some(query) = rest[..url_len].find(['?', '#']) {
-            out.push_str(&rest[..query]);
-            rest = &rest[url_len..];
-        }
+        // The character that ended the word, as it was.
+        let sep_len = after.chars().next().map_or(0, char::len_utf8);
+        out.push_str(&after[..sep_len]);
+        rest = &after[sep_len..];
     }
-    out.push_str(rest);
     out
 }
 
@@ -339,14 +351,17 @@ mod tests {
     #[test]
     fn strips_credentials_from_urls() {
         let cases = [
-            ("https://u:tok@github.com/a.git", "https://github.com/a.git"),
+            (
+                "https://u:tok@github.com/a.git",
+                "https://[…]@github.com/a.git",
+            ),
             (
                 "fetch from http://tok@host:8080 done",
                 "fetch from http://host:8080 done",
             ),
             (
                 "'ssh://git@host/x' and https://h/p@q",
-                "'ssh://host/x' and https://h/p@q",
+                "'ssh://host/x' and https://[…]@q",
             ),
             ("git@github.com:o/r.git", "git@github.com:o/r.git"),
             ("no url here", "no url here"),
@@ -356,15 +371,241 @@ mod tests {
             ),
             (
                 "From https://u:p@host/x.git#frag\n * branch main",
-                "From https://host/x.git\n * branch main",
+                "From https://[…]@host/x.git\n * branch main",
             ),
             ("https://host?t=s3cret and more", "https://host and more"),
             ("ssh://git@host/x?a=1#b x", "ssh://host/x x"),
+            // A plain name dropped: what follows the `@` is the host, so no marker, as
+            // `main` wrote it.
+            (
+                "git remote add -- r5 ssh://git@github.com/o/r.git",
+                "git remote add -- r5 ssh://github.com/o/r.git",
+            ),
+            ("https://user@host/x", "https://host/x"),
+            ("git+ssh://git@host/x", "git+ssh://host/x"),
+            (
+                "https://ghp_x@github.com/o/r.git",
+                "https://github.com/o/r.git",
+            ),
             ("https://h/a https://h/b?t=1", "https://h/a https://h/b"),
+            // R1: the query is cut on the original word, though its `://` was dropped.
+            ("(https://u@h/x?token=S3CRET)", "[…]@h/x"),
+            ("url=https://u@h/x?private_token=S3CRET", "[…]@h/x"),
+            ("foo_bar://u@h/x?t=S3CRET", "[…]@h/x"),
+            // I1: the host after a dropped part is marked, not passed off as the host.
+            (
+                "remote:      https://github.com/o/r/pull/new/dependabot/npm_and_yarn/@types/node-20",
+                "remote:      https://[…]@types/node-20",
+            ),
+            ("http://localhost:3000/a@b", "http://[…]@b"),
+            // The local-path rule is for an address, not for a word of running text.
+            ("/x\thttps://u:p@h/y", "[…]@h/y"),
+            ("/Users/me/repo\thttps://u:p@h/x", "[…]@h/x"),
         ];
         for (input, expected) in cases {
             assert_eq!(strip_url_credentials(input), expected, "{input}");
         }
+    }
+
+    #[test]
+    fn a_second_pass_gives_the_same_text() {
+        let table: serde_json::Value =
+            serde_json::from_str(crate::write::remote_address::tests::table_text()).unwrap();
+        let mut texts: Vec<String> = table["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["address"].as_str().unwrap().to_string())
+            .collect();
+        texts.extend(
+            crate::write::remote_address::tests::generated(
+                &crate::write::remote_address::tests::printable(),
+                5_000,
+            )
+            .into_iter()
+            .map(|g| g.address),
+        );
+        texts.push("(https://u@h/x?token=S3CRET) https://[…]@h/x https://a@b@[…]@c".into());
+        for text in texts {
+            let once = strip_url_credentials(&text);
+            assert_eq!(strip_url_credentials(&once), once, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_address_table_shared_with_the_interface() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            address: String,
+            log: String,
+            pw: Option<String>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Table {
+            cases: Vec<Case>,
+        }
+        let table: Table =
+            serde_json::from_str(crate::write::remote_address::tests::table_text()).unwrap();
+        let mut wrong = Vec::new();
+        for case in &table.cases {
+            let logged = strip_url_credentials(&case.address);
+            if logged != case.log {
+                wrong.push(format!(
+                    "{:?}: {logged:?} (want {:?})",
+                    case.address, case.log
+                ));
+            }
+            if let Some(pw) = case.pw.as_deref().filter(|_| case.address.contains("://")) {
+                assert!(!logged.contains(pw), "{:?}", case.address);
+            }
+            // In running text too: after a quote, before a period and a quote.
+            let text = format!("fatal: unable to access '{}': 403.", case.address);
+            let want = format!("fatal: unable to access '{}': 403.", case.log);
+            assert_eq!(strip_url_credentials(&text), want, "{:?}", case.address);
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn text_without_credentials_comes_out_byte_for_byte() {
+        for text in [
+            "From https://github.com/octo/app.git\n * branch main -> FETCH_HEAD",
+            "git fetch -- origin https://github.com/octo/app.git",
+            "ssh://github.com/octo/app.git",
+            "ssh://github.com:22/octo/app.git",
+            "git@github.com:octo/app.git",
+            "deploy@host.example:team/app.git",
+            "/Users/me/src/a@b:c/app.git",
+            "file:///Users/me/src/app.git",
+            "C:\\Users\\me\\a@b:c\\app.git",
+            "C:/Users/me/a@b:c/app.git",
+            "Merge pull request #12 from octo/fix\n\nCo-Authored-By: Ann <ann@example.com>",
+            "ssh me@host and then run it",
+            "fatal: repository 'https://github.com/octo/app.git' not found",
+            "See https://github.com/octo/app.git. Then retry.",
+            "see \"https://github.com/octo/app.git\" and <https://host/x>",
+            "https://[::1]:8443/x and https://host:8443/x",
+            "write to user@host or ssh://github.com/o/r.git",
+            "one\ttab\tbetween words: a@b.c",
+        ] {
+            assert_eq!(strip_url_credentials(text), text);
+            let log = log();
+            log.record(text, 0, 0, Some(0), text, EntryTag::default());
+            let entry = log.list().pop().unwrap();
+            assert_eq!(entry.command, text);
+            assert_eq!(entry.output, text);
+        }
+    }
+
+    #[test]
+    fn a_registered_token_inside_an_address_of_each_shape_is_masked() {
+        for shape in [
+            "https://u:TOKEN@host/x",
+            "https://u:TOKEN?w@host/x",
+            "https://u:TOKEN#w@host/x",
+            "https://u:TOKEN/w@host/x",
+            "https://h?x:TOKEN@host/x",
+            "https://h?x:TOKEN@host",
+            "https://u#x:TOKEN@host",
+            "https://u?x:TOKEN@host?q",
+            "https://u?x:TOKEN@host#f",
+            "https://host?q=u:TOKEN@x",
+            "https://u?x:TOKEN/w@host/x",
+            "https://u:TOKEN:12345/w@host/x",
+            "https://u:TOKEN\tw@host/x",
+            "u:TOKEN@host:path",
+            "u:TOKEN/w@host:path",
+            "https://u:x@TOKEN//ys@host/x",
+            "https://u:12/TOKEN@host/x",
+            "ssh://u:12345?TOKEN@host/x",
+            "u:TOKEN@host:a://b",
+            "foo_bar://u:TOKEN@h/x",
+            "1https://u:TOKEN/w@h/x",
+            "https://TOKEN@github.com/o/r.git",
+        ] {
+            let token = "tok_9f8e7d6c";
+            let address = shape.replace("TOKEN", token);
+            let log = log();
+            // A registered secret that holds the whole address is masked whole (registered
+            // first, so the token inside it is not masked before it is).
+            log.add_redaction(format!("[{address}]"));
+            log.add_redaction(token.into());
+            for text in [
+                format!("git remote set-url -- origin {address}"),
+                format!("fatal: unable to access '{address}/': 403"),
+                format!("[{address}]"),
+            ] {
+                let redacted = log.redact(&text);
+                assert!(!redacted.contains(token), "{text} gave {redacted}");
+                log.record(&text, 0, 0, Some(1), &text, EntryTag::default());
+                let entry = log.list().pop().unwrap();
+                assert!(!entry.command.contains(token), "{}", entry.command);
+                assert!(!entry.output.contains(token), "{}", entry.output);
+            }
+            assert_eq!(log.redact(&format!("[{address}]")), REDACTED);
+        }
+    }
+
+    #[test]
+    fn a_generated_user_part_never_reaches_the_log() {
+        use crate::write::remote_address::tests::{
+            assert_token_hidden, generated, printable, query_cut_by_hand, shows_dropped,
+        };
+        // Every printable character but those that end a word in running text: the space
+        // and `"'<>`.
+        let chars: Vec<u8> = printable()
+            .into_iter()
+            .filter(|c| !b" \"'<>".contains(c))
+            .collect();
+        let mut dropped = 0;
+        for g in generated(&chars, 20_000) {
+            let text = format!("fatal: unable to access '{}': 403", g.address);
+            let word = strip_url_credentials(&text)
+                .strip_prefix("fatal: unable to access '")
+                .and_then(|t| t.strip_suffix("': 403"))
+                .map(str::to_string)
+                .unwrap_or_else(|| panic!("{:?}", g.address));
+            assert_eq!(word, strip_url_credentials(&g.address), "{:?}", g.address);
+            if !g.address.contains("://") {
+                // A word without `://` is left as it is (an email address, `user@host`).
+                assert_eq!(word, g.address);
+                continue;
+            }
+            // (a) the user part dropped whole (a sign-in name too, and with no local-path
+            // test: a word is not one address), marked `[…]@` unless it is a plain name
+            // (then what follows the `@` is the host); then the query and fragment, cut on
+            // the original word.
+            let plain = !g.user.is_empty()
+                && g.user
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c));
+            let marker = if plain { "" } else { "[…]@" };
+            let want = query_cut_by_hand(&g, true, marker);
+            assert_eq!(word, want, "{:?}", g.address);
+            // (b) no 3 characters of the dropped part, nor of a query token.
+            let marked = format!("{}{marker}", g.scheme);
+            assert!(
+                !shows_dropped(&word, &g.user, &marked, &g.after),
+                "{:?}",
+                g.address
+            );
+            assert_token_hidden(&g, &word);
+            dropped += 1;
+        }
+        assert!(dropped > 10_000);
+    }
+
+    #[test]
+    fn a_long_word_is_stripped_whole() {
+        // It returns, the whole user part gone. No time bound: the loop takes each word
+        // once, and within a word runs a fixed number of `find`/`rfind` passes.
+        let user: String = "a:?#/@[".repeat(1_429).chars().take(10_000).collect();
+        let text = format!("x https://{user}@host/x y");
+        assert_eq!(strip_url_credentials(&text), "x https://[…]@host/x y");
+        // One word of 100,000 characters holding 25,000 `://`: read once, where reading
+        // each `://` to the end of the word was quadratic.
+        let text = format!("{}@h", "a://".repeat(25_000));
+        assert_eq!(strip_url_credentials(&text), "a://[…]@h");
     }
 
     #[test]

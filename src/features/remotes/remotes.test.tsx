@@ -1077,7 +1077,7 @@ test("a clone retried from its notice never shows or keeps a password typed in t
   await settle();
   fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Edit and try again…" }));
   const field = within(screen.getByRole("dialog", { name: "Clone a repository" })).getByRole("textbox") as HTMLInputElement;
-  expect(field.value).toBe("https://alice@git.example.com/team/app.git");
+  expect(field.value).toBe("https://git.example.com/team/app.git");
   expect(document.body.innerHTML).not.toContain("s3cret");
 });
 
