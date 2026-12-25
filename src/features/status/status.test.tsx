@@ -287,6 +287,21 @@ test("a failed step's receipt carries the cross mark and opens its failure's car
   expect(popover()).toBeNull();
 });
 
+test("a failed step whose failing command is not its main one opens the failure raised as it ended, not the log (B125)", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const started = 1_700_000_000_000;
+  lists.set(1, { steps: [step(6, { title: "Finish feature/x", ok: false, main_entry: 50, main_command: "git merge", main_exit_code: 0, started_ms: started, duration_ms: 400 })], target: NOTHING });
+  render(<StatusBar repoId={1} head={{ Branch: "main" }} refs={null} />);
+  await settle();
+  // Raised as the step ended; it names the command that failed, a later one than the main.
+  vi.setSystemTime(started + 420);
+  act(() => notifyError({ kind: "GitFailed", message: "The branch could not be deleted.", detail: null, log_entry: 52 }));
+  act(() => markAllRead());
+  fireEvent.click(receipt());
+  expect(popover()!.textContent).toContain("The branch could not be deleted.");
+  expect(showStep).not.toHaveBeenCalled();
+});
+
 test("an Escape with focus outside the failure's card goes where it was meant and leaves the card open", () => {
   const searched = vi.fn();
   render(
