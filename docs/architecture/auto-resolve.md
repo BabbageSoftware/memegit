@@ -360,10 +360,11 @@ own `MarkResolved` step, the step `conflict_mark_resolved` files. Inside that st
 4. `current`: the stage ids are the entry's and the working file hashes to `written`; otherwise
    `Changed`.
 
-Only a file that passes all four reaches `mark_resolved_in`, which refuses a path inside a folder
-that is a symbolic link, then runs `git update-index --add --remove -- <path>`, then forgets the
-entry and its saved bytes. The answer, `AutoAccept`, puts each
-path in one group: `accepted`, `changed` (changed since, recorded for another conflict, or never
+Only a file that passes all four reaches `mark_resolved_in`. It refuses a path inside a folder
+that is a symbolic link or a file (`beyond_link`); that is reached only if the folder changes after
+`written_state`, which cannot read the file there and answers `Changed`. Then it runs
+`git update-index --add --remove -- <path>`, then forgets the entry and its saved bytes. The
+answer, `AutoAccept`, puts each path in one group: `accepted`, `changed` (changed since, recorded for another conflict, or never
 resolved automatically), `not_conflicted`, or `failed` (`AcceptFailed { path, message }`). A
 failure for one path stops nothing.
 

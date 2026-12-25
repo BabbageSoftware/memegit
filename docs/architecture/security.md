@@ -700,8 +700,7 @@ both sides, an empty blob into the object store (`git hash-object -w`).
   staged for any other path.
 - **Why:** the file is marked resolved "only when, inside its turn, it is still conflicted, the
   record of it belongs to this conflict … and the working file holds exactly the bytes written"
-  (`auto_accept` comment, `ops.rs`): what is staged is what the run wrote and the person looked
-  at.
+  (`auto_accept` comment, `ops.rs`): what is staged is what the run wrote.
 - **Where:** `resolve::ops::auto_accept`, `written_state`.
 - **Test:** `accepting_marks_only_files_still_as_written` (`auto_resolve_accept.rs`).
 - **Limit:** `git update-index` reads the file again after the check, so a save by another
@@ -723,18 +722,25 @@ both sides, an empty blob into the object store (`git hash-object -w`).
 
 - **Rule:** the run's Git commands are unlogged, and the log gets one line of counts. A failed
   file carries its error's message (`Failed { message }`), not its `detail`. That message is the
-  app's sentence, or, for a failed Git command, `git <subcommand> failed: ` followed by one line
-  of Git's standard error (its first `fatal:` or `error:` line, else its last non-empty line),
-  redacted. The interface shows it in the failure notice's details. Names the interface takes from
-  the answer (paths, the names of what was kept and what to check) reach the screen only through
-  `oneLine`; the message is shown as it came. No text
-  of the library reaches the screen.
+  app's sentence, or, for a failed Git command, what `failure_message` builds, redacted:
+  - usually `git <subcommand> failed: ` followed by one line of Git's standard error (its first
+    `fatal:` or `error:` line, else its last non-empty line);
+  - with no output, `git <subcommand> failed with exit code N.` (or `git <subcommand> ended
+    without an exit code.`);
+  - when standard error names `index.lock`, `Git could not lock the index: the file index.lock
+    exists. Another Git process may be running in this repository; if none is, delete index.lock
+    and try again.`
+
+  The interface shows the message in the failure notice's details, through `visibleText` like the
+  rest of a notice's text: hidden characters are shown as `[U+XXXX]`, and line breaks are kept.
+  Names the interface takes from the answer (paths, the names of what was kept and what to check)
+  reach the screen only through `oneLine`. No text of the library reaches the screen.
 - **Why:** sentences shown are the app's own where the code has one (see
   [Sentences are the app's own](#sentences-are-the-apps-own)); a name from a repository can hold
   line breaks and control characters.
-- **Limit:** the redaction removes the secrets registered with the log and the credentials in
-  addresses (`OpLog::redact`). It does not remove anything else from Git's line, such as a path
-  or other repository text.
+- **Limit:** the redaction removes the secrets registered with the log, and the credentials,
+  query and fragment of addresses (`OpLog::redact`, see
+  [What `scrub` does](#what-scrub-does-in-order)). It does not remove anything else from Git's line, such as a path or other repository text.
 - **Where:** `resolve::ops::git` (`unlogged`, `Prompts::Refuse`), `auto_resolve` (the log line),
   `try_file` (`failed`), `GitRunner::failure` and `failure_message` (`write/runner.rs`); `Kept`
   and `KeptKind` in `pure.rs`; `names`, `keptLine`, `checkLine` in
