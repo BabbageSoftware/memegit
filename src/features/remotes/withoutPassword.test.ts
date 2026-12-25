@@ -44,3 +44,10 @@ test("hiding too much, never too little: the last \"@\" is in the query, so the 
 test("a password with an unencoded \"?\" is said to be a password", () => {
   expect(userInfoShape("https://u:p?w@host/x")).toBe("password");
 });
+
+test("no \":\" in the authority, but one before an \"@\" that comes before the first \"/\": the reading that hides more wins", () => {
+  expect(withoutPassword("https://h#x:y@host/x")).toBe("https://host/x");
+  expect(userInfoShape("https://h?x:y@host/x")).toBe("password");
+  // No "/" after the "@": a query's "@", the host kept (B129).
+  expect(withoutPassword("https://host?q=u:p@x")).toBe("https://host?q=u:p@x");
+});

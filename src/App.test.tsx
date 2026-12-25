@@ -1,3 +1,4 @@
+import { headOidFromRefs } from "./test/headOid";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { resetViews } from "./features/layout/viewState";
@@ -22,6 +23,8 @@ const commands = vi.hoisted(() => ({
   repoClose: vi.fn(),
   tabActivate: vi.fn(),
   refsList: vi.fn(),
+  // HEAD's id, as the references above say it (`useWorkingRow` asks for it when the tree goes clean).
+  headOid: vi.fn(),
   graphLen: vi.fn(),
   graphRows: vi.fn(),
   graphIndexOf: vi.fn(),
@@ -86,6 +89,8 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
 });
+
+commands.headOid.mockImplementation(headOidFromRefs(commands.refsList));
 
 beforeEach(() => {
   vi.clearAllMocks();

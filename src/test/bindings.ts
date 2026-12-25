@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act } from "@testing-library/react";
 import { vi, type Mock } from "vitest";
+import { headOidFromRefs } from "./headOid";
 import type { AddedFetch_Serialize, PrList_Serialize, PrRefresh_Serialize } from "../ipc/bindings";
 
 const source = readFileSync(resolve(__dirname, "../ipc/bindings.ts"), "utf8");
@@ -68,6 +69,8 @@ export function resetBindings(): void {
   commands.appVersion.mockResolvedValue("0.0.0-test");
   commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [], notices: [], seq: 1 });
   commands.refsList.mockResolvedValue({ head: { Unborn: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, worktrees: [] });
+  // HEAD's id follows whatever the references read is set to answer, so the two never disagree.
+  commands.headOid.mockImplementation(headOidFromRefs(commands.refsList));
   commands.graphLen.mockResolvedValue({ generation: 0, known: 0, complete: true });
   commands.graphRows.mockResolvedValue({ generation: 0, rows: [] });
   commands.graphIndexOf.mockResolvedValue({ generation: 0, index: null });

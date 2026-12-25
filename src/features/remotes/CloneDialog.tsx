@@ -38,8 +38,11 @@ type Props = {
  * wins: an authority with no `@` but a `:` followed by something that is not a port (1 to 5
  * digits), with an `@` later in the address, is not a host and port but a user part whose
  * password holds `/`, `?` or `#`: everything up to the address's last `@` is the user part
- * (`unsure`: it is dropped whole). An `@` after a host (or a host and numeric port) is not the
- * user part's. Without `scheme://` (the scp-like `user@host:path`), the user part ends at the
+ * (`unsure`: it is dropped whole). With no `:` in the authority, an `@` before the first `/`
+ * that ends a part holding a `:` (`https://h?x:y@host/x`) ends a user part too, as the core's
+ * older reading takes it, and that part is dropped whole (`unsure`); an `@` in a query with no
+ * `/` after it (`https://host?q=u:p@x`) is not. Otherwise an `@` after a host (or a host and
+ * numeric port) is not the user part's. Without `scheme://` (the scp-like `user@host:path`), the user part ends at the
  * last `@` before the first `/`. `info` is null when there is no user part.
  */
 function splitUserInfo(address: string): { head: string; info: string | null; tail: string; unsure: boolean } {
@@ -55,6 +58,16 @@ function splitUserInfo(address: string): { head: string; info: string | null; ta
   // An all-digit password reads as a port and is kept as typed: an accepted limit.
   if (scheme && colon >= 0 && !/^\d{1,5}$/.test(authority.slice(colon + 1)) && last > end) {
     return { head: address.slice(0, start), info: address.slice(start, last), tail: address.slice(last + 1), unsure: true };
+  }
+  // No `:` in the authority, but the other reading (the user part ends at the last `@` before
+  // the first `/`) finds one with a `:` in it, past a `?` or `#`: a user name holding `?` or
+  // `#` and a password. That reading hides more, so it wins (`unsure`: dropped whole).
+  if (scheme && colon < 0) {
+    const slash = address.indexOf("/", end);
+    const coreAt = slash < 0 ? -1 : address.lastIndexOf("@", slash - 1);
+    if (coreAt > end && address.slice(start, coreAt).includes(":")) {
+      return { head: address.slice(0, start), info: address.slice(start, coreAt), tail: address.slice(coreAt + 1), unsure: true };
+    }
   }
   return { head: address, info: null, tail: "", unsure: false };
 }

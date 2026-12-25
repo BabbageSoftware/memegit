@@ -1,3 +1,4 @@
+import { headOidFromRefs } from "../../test/headOid";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { GraphRow } from "../../ipc/bindings";
@@ -9,6 +10,8 @@ const commands = vi.hoisted(() => ({
   undoRun: vi.fn(() => Promise.resolve(null)),
   undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   refsList: vi.fn(),
+  // HEAD's id, as the references above say it (`useWorkingRow` asks for it when the tree goes clean).
+  headOid: vi.fn(),
   graphLen: vi.fn(),
   graphRows: vi.fn(),
   graphIndexOf: vi.fn(),
@@ -110,6 +113,8 @@ async function emit(name: string, payload: unknown) {
     for (const l of listeners.map.get(name) ?? []) l({ payload });
   });
 }
+
+commands.headOid.mockImplementation(headOidFromRefs(commands.refsList));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -1981,6 +1986,7 @@ describe("the working row steps aside (spec, Part 4)", () => {
     await frame();
     expect(screen.getByRole("menu")).toBeTruthy();
     const reads = commands.refsList.mock.calls.length;
+    const headReads = commands.headOid.mock.calls.length;
     const seen: (string | null)[] = [];
     for (const s of [CLEAN, DIRTY, CLEAN, DIRTY, CLEAN]) {
       await statusNow(s);
@@ -1991,11 +1997,14 @@ describe("the working row steps aside (spec, Part 4)", () => {
     // Nothing moves under the menu, and HEAD is not read while it is open.
     expect(seen).toEqual([null, null, null, null, null]);
     expect(commands.refsList.mock.calls.length - reads).toBe(0);
+    expect(commands.headOid.mock.calls.length - headReads).toBe(0);
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await act(async () => {});
     await act(async () => {});
-    // One read of HEAD, for the clean arrival held under the menu.
-    expect(commands.refsList.mock.calls.length - reads).toBe(1);
+    // One read of HEAD's id (B247: not of every reference), for the clean arrival held under the menu.
+    expect(commands.headOid.mock.calls.length - headReads).toBe(1);
+    expect(commands.headOid).toHaveBeenLastCalledWith(7);
+    expect(commands.refsList.mock.calls.length - reads).toBe(0);
     expect(selected()).toBe(HEAD);
     expect(rowButton()).toBeNull();
   });
