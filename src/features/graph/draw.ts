@@ -807,7 +807,10 @@ export class TextFitter {
   private font = "";
   private ctx: CanvasRenderingContext2D | null = null;
   private widths = new Map<string, number>();
-  private fitted = new Map<string, string>();
+  /** Fitted texts by whole width, then text: no key string is built per row per frame. */
+  private fitted = new Map<number, Map<string, string>>();
+  /** Entries across every width of `fitted`. */
+  private fittedSize = 0;
 
   setFont(ctx: CanvasRenderingContext2D, font: string) {
     this.ctx = ctx;
@@ -818,6 +821,7 @@ export class TextFitter {
   clear() {
     this.widths.clear();
     this.fitted.clear();
+    this.fittedSize = 0;
     dates.clear();
   }
 
@@ -833,10 +837,15 @@ export class TextFitter {
 
   fit(s: string, max: number): string {
     if (max <= 0) return "";
-    const key = `${Math.floor(max)}\u0000${s}`;
-    const hit = this.fitted.get(key);
+    const room = Math.floor(max);
+    let byText = this.fitted.get(room);
+    const hit = byText?.get(s);
     if (hit !== undefined) return hit;
-    if (this.fitted.size > 4000) this.fitted.clear();
+    if (this.fittedSize > 4000) {
+      this.fitted.clear();
+      this.fittedSize = 0;
+      byText = undefined;
+    }
     const capped = s.length > TEXT_CAP ? s.slice(0, TEXT_CAP) : s;
     let out = capped;
     if (capped !== s || this.measure(capped) > max) {
@@ -852,7 +861,12 @@ export class TextFitter {
       lo = graphemeCut(capped !== s ? s : capped, lo);
       out = lo === 0 ? "" : capped.slice(0, lo) + "…";
     }
-    this.fitted.set(key, out);
+    if (byText === undefined) {
+      byText = new Map();
+      this.fitted.set(room, byText);
+    }
+    byText.set(s, out);
+    this.fittedSize++;
     return out;
   }
 
