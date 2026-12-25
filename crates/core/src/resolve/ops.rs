@@ -8,7 +8,10 @@
 //! from the index, and a path from the interface is acted on only when it is, byte for
 //! byte, a conflicted path just listed. Files are written with the same safe write as a
 //! save from the conflict editor (a new file renamed over the old, only while the file
-//! still holds what was read at the start of its turn).
+//! still holds the bytes read from it earlier in the same turn: one turn covers a whole
+//! run, which reads each file when it reaches it; a put back reads the file just before
+//! its write, and checks nothing when it goes ahead, with `even_if_changed`, over a file
+//! it could not read).
 //!
 //! What is never written: a file Git converts when it writes it to the working tree
 //! (line endings, an encoding, a filter: the merged text is in the stored form), a file
@@ -67,17 +70,22 @@ pub enum AutoOutcome {
         /// The parents to check (see the variant's comment); empty when none.
         check: Vec<String>,
     },
-    /// Left exactly as Git wrote it; `reason` says why: the first rule that failed, or why the
-    /// file was not merged, among them its name, kind, size, text, attributes or working
-    /// bytes, or a reason that leaves every later file too (a conflicted `.gitattributes`, a
-    /// Git older than 2.43, the run's time limit).
+    /// Not written: the run leaves the working file as it is, which is what Git wrote at the
+    /// stop unless it was changed since (`ChangedAfterConflict` is that change, found).
+    /// `reason` says why: the first rule that failed, or why the file was not merged, among
+    /// them its name, kind, size, text, attributes or working bytes, or a reason that leaves
+    /// every later file too (a conflicted `.gitattributes`, a Git older than 2.43, the run's
+    /// time limit).
     Left {
-        /// The first rule that failed, or why the file was not tried.
+        /// The first rule that failed, or why the file was not merged (see the variant).
         reason: LeftReason,
     },
-    /// Not tried.
+    /// Not written, and left as it is: not tried at all (`NotBothChanged`, `NotAFile`,
+    /// `AlreadyResolved`, `OverLimit`, a cancel the run saw before or during the file's Git
+    /// commands), or merged and then not written (`Changed`, `ReadOnly`, a cancel seen just
+    /// before the write).
     NotTried {
-        /// Why it was not tried.
+        /// Why it was not tried, or not written once merged.
         why: NotTried,
     },
     /// Something failed (the index, the disk, a Git command): left as it was. `message`
@@ -88,7 +96,7 @@ pub enum AutoOutcome {
     },
 }
 
-/// Why a conflicted file was not tried.
+/// Why a conflicted file was not tried, or, once merged, not written.
 #[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NotTried {
     /// Not changed or added on both sides (deleted on one side, say).

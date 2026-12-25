@@ -1162,18 +1162,25 @@ export type AutoOutcome_Deserialize =
 	check: string[],
 } }) & { Failed?: never; Left?: never; NotTried?: never } | 
 /**
- *  Left exactly as Git wrote it; `reason` says why: the first rule that failed, or why the
- *  file was not merged, among them its name, kind, size, text, attributes or working
- *  bytes, or a reason that leaves every later file too (a conflicted `.gitattributes`, a
- *  Git older than 2.43, the run's time limit).
+ *  Not written: the run leaves the working file as it is, which is what Git wrote at the
+ *  stop unless it was changed since (`ChangedAfterConflict` is that change, found).
+ *  `reason` says why: the first rule that failed, or why the file was not merged, among
+ *  them its name, kind, size, text, attributes or working bytes, or a reason that leaves
+ *  every later file too (a conflicted `.gitattributes`, a Git older than 2.43, the run's
+ *  time limit).
  */
 ({ Left: {
-	/**  The first rule that failed, or why the file was not tried. */
+	/**  The first rule that failed, or why the file was not merged (see the variant). */
 	reason: LeftReason,
 } }) & { Failed?: never; NotTried?: never; Resolved?: never } | 
-/**  Not tried. */
+/**
+ *  Not written, and left as it is: not tried at all (`NotBothChanged`, `NotAFile`,
+ *  `AlreadyResolved`, `OverLimit`, a cancel the run saw before or during the file's Git
+ *  commands), or merged and then not written (`Changed`, `ReadOnly`, a cancel seen just
+ *  before the write).
+ */
 ({ NotTried: {
-	/**  Why it was not tried. */
+	/**  Why it was not tried, or not written once merged. */
 	why: NotTried,
 } }) & { Failed?: never; Left?: never; Resolved?: never } | 
 /**
@@ -1198,18 +1205,25 @@ export type AutoOutcome_Serialize =
 	check: string[],
 } }) & { Failed?: never; Left?: never; NotTried?: never } | 
 /**
- *  Left exactly as Git wrote it; `reason` says why: the first rule that failed, or why the
- *  file was not merged, among them its name, kind, size, text, attributes or working
- *  bytes, or a reason that leaves every later file too (a conflicted `.gitattributes`, a
- *  Git older than 2.43, the run's time limit).
+ *  Not written: the run leaves the working file as it is, which is what Git wrote at the
+ *  stop unless it was changed since (`ChangedAfterConflict` is that change, found).
+ *  `reason` says why: the first rule that failed, or why the file was not merged, among
+ *  them its name, kind, size, text, attributes or working bytes, or a reason that leaves
+ *  every later file too (a conflicted `.gitattributes`, a Git older than 2.43, the run's
+ *  time limit).
  */
 ({ Left: {
-	/**  The first rule that failed, or why the file was not tried. */
+	/**  The first rule that failed, or why the file was not merged (see the variant). */
 	reason: LeftReason,
 } }) & { Failed?: never; NotTried?: never; Resolved?: never } | 
-/**  Not tried. */
+/**
+ *  Not written, and left as it is: not tried at all (`NotBothChanged`, `NotAFile`,
+ *  `AlreadyResolved`, `OverLimit`, a cancel the run saw before or during the file's Git
+ *  commands), or merged and then not written (`Changed`, `ReadOnly`, a cancel seen just
+ *  before the write).
+ */
 ({ NotTried: {
-	/**  Why it was not tried. */
+	/**  Why it was not tried, or not written once merged. */
 	why: NotTried,
 } }) & { Failed?: never; Left?: never; Resolved?: never } | 
 /**
@@ -3386,7 +3400,7 @@ export type NoPull =
  */
 "NotGithub";
 
-/**  Why a conflicted file was not tried. */
+/**  Why a conflicted file was not tried, or, once merged, not written. */
 export type NotTried = 
 /**  Not changed or added on both sides (deleted on one side, say). */
 "NotBothChanged" | 
