@@ -1,5 +1,9 @@
 //! Tauri shell: registers typed commands and starts the window.
 
+// Every item has a comment, unit tests aside (`not(test)` leaves out the `#[cfg(test)]` code a
+// test build compiles); the clippy half is checked only when clippy runs.
+#![cfg_attr(not(test), deny(missing_docs, clippy::missing_docs_in_private_items))]
+
 mod auto_fetch;
 mod commands;
 mod events;
