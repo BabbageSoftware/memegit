@@ -1346,8 +1346,9 @@ pub(crate) struct PushRefused {
 /// chosen from the remote's addresses, credentials prompted for as a push, progress paced
 /// to `on_progress`, `cancel` able to stop it. `None` when Git updated the ref. Exit code
 /// 1 failing as `GitFailed` gives [`PushRefused`], with the status line for `pair` read
-/// from standard output and its summary joined to the detail; any other failure is
-/// returned as the error.
+/// from standard output and its summary joined to the detail; any other failure, and a
+/// push GitHub refused the signed-in account ([`PUSH_DENIED`](crate::write::runner::PUSH_DENIED)),
+/// is returned as the error.
 pub(crate) async fn run_push(
     turn: &WriteTurn<'_>,
     args: Vec<String>,
@@ -1379,7 +1380,9 @@ pub(crate) async fn run_push(
         return Ok(None);
     }
     let mut err = turn.failure(&out, &args);
-    if err.kind != ErrorKind::GitFailed {
+    // GitHub refused the account: the ruling's sentence exactly, with nothing of Git's or
+    // the server's, and no caller's words in its place.
+    if err.kind != ErrorKind::GitFailed || out.push_denied {
         return Err(err);
     }
     let line = status_line(&out.stdout, source, target);
