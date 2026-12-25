@@ -65,7 +65,7 @@ test("a held Enter or Escape (auto-repeat) after a quiet close neither sends nor
   vi.useFakeTimers({ toFake: ["Date"] });
   await emit("promptWithdrawn", { prompt_id: 1 });
   // Each repeat comes an arming delay after the one before, as the clock tells it.
-  const user = userEvent.setup({ delay: ARMING_MS, advanceTimers: (ms) => vi.setSystemTime(Date.now() + ms) });
+  const user = userEvent.setup({ delay: 1, advanceTimers: () => vi.setSystemTime(Date.now() + ARMING_MS) });
   for (const key of ["Enter", "Escape"]) {
     vi.setSystemTime(Date.now() + KEYBOARD_CLOSE_QUIET_MS);
     if (key === "Escape") {
