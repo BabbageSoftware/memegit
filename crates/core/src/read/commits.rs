@@ -20,7 +20,7 @@ pub fn head_oid(repo: &Repo) -> Result<Option<String>> {
         .head()
         .map_err(|e| read_error("Could not read HEAD.", e))?;
     let id = head
-        .try_peel_to_id_in_place()
+        .try_peel_to_id()
         .map_err(|e| read_error("Could not read the commit HEAD is at.", e))?;
     Ok(id.map(|id| id.to_string()))
 }
