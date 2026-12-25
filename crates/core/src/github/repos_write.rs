@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::http::{Answer, Endpoints, Failure, Method};
-use super::pulls::GithubRepo;
+use super::pulls::{GithubRepo, repo_url};
 use super::repos::{ListedRepo, MAX_PAGE_BODY, RawRepo, rate_limit};
 use super::web::encode;
 use super::{LIST_SCOPE, Secret, is_login, is_repo_name};
@@ -200,16 +200,6 @@ fn unreachable(failure: Failure) -> RepoProblem {
         Failure::Network | Failure::Timeout => RepoProblem::Unreachable,
         Failure::Redirect | Failure::Moved | Failure::TooLarge => RepoProblem::Refused,
     }
-}
-
-/// `{api}/repos/OWNER/REPO`.
-fn repo_url(e: &Endpoints, repo: &GithubRepo) -> String {
-    format!(
-        "{}/repos/{}/{}",
-        e.api,
-        encode(&repo.owner),
-        encode(&repo.name)
-    )
 }
 
 /// A repository of an answer, as kept: its owner and name when both have the shapes

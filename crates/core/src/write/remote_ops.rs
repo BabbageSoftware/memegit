@@ -1966,7 +1966,7 @@ fn push_status(stdout: &[u8], source: &str, target: &str) -> Option<PushStatus> 
 }
 
 /// A full commit id in hex: 40 (SHA-1) or 64 (SHA-256) lower-case hex digits.
-fn is_object_id(s: &str) -> bool {
+pub(crate) fn is_object_id(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
