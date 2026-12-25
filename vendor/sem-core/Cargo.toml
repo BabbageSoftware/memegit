@@ -48,6 +48,8 @@ disk-cache = [
     "git",
 ]
 git = ["dep:git2"]
+# memegit: the on-disk facts store's CBOR (`parser/facts_store.rs`); off in memegit.
+facts-store = ["dep:ciborium"]
 grammar-all = [
     "grammar-core",
     "lang-c",
@@ -274,8 +276,10 @@ name = "parse_profile"
 path = "benches/parse_profile.rs"
 harness = false
 
+# memegit: optional, behind `facts-store` (off): only the on-disk facts store uses it.
 [dependencies.ciborium]
 version = "0.2"
+optional = true
 
 [dependencies.git2]
 version = "0.20"

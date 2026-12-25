@@ -147,6 +147,48 @@ use crate::parser::plugins::code::languages::get_language_config;
 use crate::parser::registry::ParserRegistry;
 use crate::parser::scope_resolve::PrecomputedFileFacts;
 
+// memegit: the on-disk facts store is not built. Without the `facts-store` feature
+// (off in memegit's build) its CBOR calls answer "no": a load is a clean miss and a
+// save fails, so the `ciborium` crates are not compiled. The merge never reaches here.
+#[cfg(not(feature = "facts-store"))]
+mod ciborium {
+    /// The answer of every call: the store is not built.
+    #[derive(Debug)]
+    pub struct Off;
+
+    impl std::fmt::Display for Off {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("the facts store is not built")
+        }
+    }
+
+    impl std::error::Error for Off {}
+
+    pub fn from_reader<T, R>(_reader: R) -> Result<T, Off> {
+        Err(Off)
+    }
+
+    pub fn into_writer<T: ?Sized, W>(_value: &T, _writer: W) -> Result<(), ser::Error<std::io::Error>> {
+        Err(ser::Error::Off)
+    }
+
+    pub mod ser {
+        #[derive(Debug)]
+        pub enum Error<E> {
+            Io(E),
+            Off,
+        }
+
+        impl<E: std::fmt::Debug> std::fmt::Display for Error<E> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{self:?}")
+            }
+        }
+
+        impl<E: std::fmt::Debug> std::error::Error for Error<E> {}
+    }
+}
+
 /// Same convention `graph.rs`/`scope_resolve.rs`/`session.rs` already use.
 macro_rules! maybe_par_iter {
     ($slice:expr) => {{
