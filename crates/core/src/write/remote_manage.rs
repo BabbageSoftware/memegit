@@ -61,6 +61,12 @@ pub struct RemoteLook {
     /// the remote, or one Git removes with it, may hold a password or token or is not
     /// text, and for a name outside memegit's name rule. The dialog then says so.
     pub undoable: bool,
+    /// The repository's own `remote.pushDefault` names it, byte for byte (as the undo's
+    /// record decides, see [`kept_settings`](crate::steps::remotes::kept_settings)): Git
+    /// removes that setting with it. The value is only compared, never shown or passed on.
+    #[serde(default)]
+    #[specta(optional)]
+    pub push_default: bool,
     /// Identifies the set of references that go, to tell a different set with the same
     /// count. Compared only within one run of the app (look, then the press).
     pub digest: String,
@@ -103,8 +109,22 @@ fn look_at(repo: &Repo, name: &str) -> Result<RemoteLook> {
         // made at the press refuses the removal instead.
         undoable: crate::steps::engine::no_undo_here(repo)?.is_none()
             && crate::steps::remotes::kept_settings(gix, name)?.is_ok(),
+        push_default: push_default_names(gix, name)?,
         digest: format!("{}:{:016x}", names.len(), hasher.finish()),
     })
+}
+
+/// Whether a `remote.pushDefault` of the repository's own configuration names remote
+/// `name`, byte for byte (a value that is text), as `git remote remove` and the undo's
+/// record ([`kept_settings`](crate::steps::remotes::kept_settings)) take it.
+fn push_default_names(gix: &gix::Repository, name: &str) -> Result<bool> {
+    Ok(local_config(gix, |section, sub| {
+        section.eq_ignore_ascii_case(b"remote") && sub.is_none()
+    })?
+    .iter()
+    .any(|s| {
+        s.var.eq_ignore_ascii_case("pushdefault") && s.text && s.value.as_deref() == Some(name)
+    }))
 }
 
 /// What a remote-tracking reference points at.

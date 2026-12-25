@@ -377,6 +377,7 @@ async fn a_remote_outside_this_repositorys_settings_or_starting_with_a_dash_is_r
         active: false,
         next_active: None,
         undoable: true,
+        push_default: false,
         digest: String::new(),
     };
     assert_eq!(
@@ -1364,4 +1365,26 @@ async fn a_removal_whose_record_cannot_be_made_is_refused_and_removes_nothing() 
     );
     assert_eq!((all_refs(&repo), local_config(&repo)), before);
     assert!(writer.steps().steps.is_empty());
+}
+
+/// B178 (core): the look says when the repository's own `remote.pushDefault` names the
+/// remote byte for byte, which Git removes with it; any other value says nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn the_look_says_when_push_default_names_the_remote() {
+    let (repo, _) = with_origin();
+    repo.git(&["remote", "add", "fork", "https://github.com/f/r.git"]);
+    assert!(!look(&repo, "origin").push_default);
+    repo.git(&["config", "remote.pushDefault", "origin"]);
+    assert!(look(&repo, "origin").push_default);
+    assert!(!look(&repo, "fork").push_default);
+    for other in ["Origin", "origin ", "fork"] {
+        repo.git(&["config", "remote.pushDefault", other]);
+        assert!(!look(&repo, "origin").push_default, "{other:?}");
+    }
+    // The removal still compares the whole look.
+    repo.git(&["config", "remote.pushDefault", "origin"]);
+    let seen = look(&repo, "origin");
+    let (writer, _) = repo.writer();
+    writer.remote_remove("origin", &seen).await.unwrap();
+    assert!(!repo.try_git(&["config", "remote.pushDefault"]));
 }
