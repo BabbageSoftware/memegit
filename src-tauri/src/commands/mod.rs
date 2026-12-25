@@ -1,4 +1,10 @@
 //! Typed commands the interface calls, grouped by area.
+//!
+//! Each `#[tauri::command]` function's doc comment is what the generated bindings show the
+//! interface. A command that takes a tab id looks it up in `AppState`, which refuses a
+//! closed or gone tab; most then hand the work to the core, whose checks on what the interface sent
+//! (paths, names, object ids) run before Git does. A write reports what it may have
+//! changed with `events::repo_changed`; the exceptions are named on the command.
 
 pub mod auto_fetch;
 pub mod flow;

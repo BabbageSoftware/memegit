@@ -16,7 +16,9 @@ use crate::state::{AppState, RepoId};
 /// Everything: an undo can move HEAD, the index and files.
 const ALL: &[ChangeScope] = &[ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs];
 
-/// Repository `id`'s steps, newest first, and what Cmd+Z means there.
+/// Repository `id`'s steps, newest first, and what Cmd+Z means there. Changes nothing in
+/// the repository; it may first close the steps of an operation that ended outside the
+/// app, which sends `StepsChanged`.
 #[tauri::command]
 pub async fn steps_list(state: State<'_, AppState>, id: RepoId) -> Result<StepList, CoreError> {
     let writer = state.writer(id)?;
@@ -39,7 +41,10 @@ pub async fn undo_plan(state: State<'_, AppState>, id: RepoId) -> Result<UndoPla
 
 /// Undoes step `step` (or finishes its undo), which must still be what Cmd+Z means; the
 /// checks run again first, and a refusal changes nothing. The undo of a rename gives the
-/// branch its place on the priority list back under its old name.
+/// branch its place on the priority list back under its old name. Takes the write turn; an
+/// undo that runs is filed as a step of kind `Undo`, which cannot itself be undone.
+/// Reports the working tree, the index and the references as changed whatever the
+/// outcome.
 #[tauri::command]
 pub async fn undo_run(
     app: AppHandle,
@@ -66,7 +71,10 @@ pub async fn undo_run(
 
 /// Drops step `step`, a partly undone step whose finish cannot be checked, from what undo
 /// can do: it can then no longer be undone. `gives_up` and `gives_up_staging` are what
-/// the confirmation named; the core refuses when the drop would give up more.
+/// the confirmation named; the core refuses when the drop would give up more. The paths in
+/// `gives_up` are only compared, never acted on. Nothing on disk changes, so no
+/// `RepoChanged` is sent; the timeline change arrives as `StepsChanged`. Takes no `op_id`
+/// and cannot be cancelled.
 #[tauri::command]
 pub async fn undo_drop(
     state: State<'_, AppState>,
@@ -82,6 +90,7 @@ pub async fn undo_drop(
 }
 
 /// Whether the write a confirmation asks about (a discard, a hard reset) will be undoable.
+/// A yes is kept as a promise for that write.
 #[tauri::command]
 pub async fn undo_cover(
     state: State<'_, AppState>,

@@ -7,6 +7,11 @@
 //! `op_id`, when given, names the write as an operation (a UUID the interface makes, as
 //! for fetch): `op_cancel` then stops it, ending it as `Cancelled`. Without one the write
 //! cannot be cancelled.
+//!
+//! Each command takes the repository's write turn and files a step that undo can take
+//! back; a `stage`, `unstage` or `discard` with no paths returns at once and files no
+//! step. The paths are the interface's; the core checks each by its text
+//! (`Repo::check_relative` and the checks of each write) before Git sees it.
 
 use memegit_core::CoreError;
 use memegit_core::watch::ChangeScope;
