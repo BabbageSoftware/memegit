@@ -16,16 +16,12 @@ import { commands, type CoreError } from "../../ipc/bindings";
 import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
-import { oneLine } from "../oplog/text";
+import { oneLine, showsAsIs } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
 import { remoteOf } from "../refs/remoteOf";
 import { NAME_NOT_SHOWN } from "./PushDialog";
 import { tracked } from "./upstream";
-
-/** A refusal by the core, made before any Git command whose failure is logged. */
-function isRefusal(e: CoreError): boolean {
-  return e.kind === "GitFailed" && e.log_entry == null;
-}
+import { isRefusal } from "../actions/refusal";
 
 /** `origin has no branch x yet. The next push of main makes it.` */
 export function madeByPushLine(remote: string, name: string, local: string): string {
@@ -82,7 +78,7 @@ export function UpstreamDialog({ bench, branch, onClose }: Props) {
     .filter((r) => remoteOf(r.name, seen.remotes) === remote)
     .map((r) => r.name.slice(remote.length + 1))
     .filter((n) => n !== "HEAD");
-  const shown = names.filter((n) => oneLine(n) === n);
+  const shown = names.filter(showsAsIs);
   const offered = [...shown.filter((n) => n === branch), ...shown.filter((n) => n !== branch)];
   const trimmed = name.trim();
   const made = trimmed !== "" && remote !== "" && !names.includes(trimmed);

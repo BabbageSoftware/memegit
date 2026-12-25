@@ -24,7 +24,8 @@ import { write, type Workbench } from "../refs/actions";
 import { fetchAddedRemote } from "../remotes/ops";
 import { ConnectDialog } from "./ConnectDialog";
 import { NOT_SET_UP } from "./sentences";
-import { remoteNameProblem, useGithubAccount } from "./NewRepositoryDialog";
+import { remoteNameProblem } from "./remoteName";
+import { useGithubAccount } from "./NewRepositoryDialog";
 
 export const WAITING = "Waiting for GitHub to make the fork…";
 export const NOT_CONNECTED = "Connect to GitHub to fork repositories.";

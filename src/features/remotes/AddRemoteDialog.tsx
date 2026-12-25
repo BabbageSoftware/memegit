@@ -40,7 +40,10 @@ import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
 import { write, type Workbench } from "../refs/actions";
 import { fetchAddedRemote } from "./ops";
-import { GithubTab, isRefusal, type Errors } from "./GithubTab";
+import { isRefusal } from "../actions/refusal";
+import { originTaken } from "../github/remoteName";
+import { onGithub } from "../github/sentences";
+import { GithubTab, type Errors } from "./GithubTab";
 import { shownName } from "./shownName";
 
 /** How long the address must stay unchanged before it is checked. */
@@ -70,7 +73,7 @@ const primary =
   "rounded border border-accent px-3 py-1 font-medium text-accent hover:bg-surface disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent";
 
 export function AddRemoteDialog({ bench, taken, onClose, onFork }: Props) {
-  const prefilled = !taken.some((n) => n.toLowerCase() === "origin");
+  const prefilled = !originTaken(taken);
   const [tab, setTab] = useState<Tab>(() => (knownAccount()?.connected === true ? "GitHub" : "URL"));
   // The GitHub tab's content is made the first time it is shown, and kept.
   const [githubShown, setGithubShown] = useState(tab === "GitHub");
@@ -146,7 +149,7 @@ export function AddRemoteDialog({ bench, taken, onClose, onFork }: Props) {
   if (url === "") hint = { text: EMPTY_HINT, danger: false };
   else if (addressError) hint = { text: addressError, danger: true };
   else if (answer === null) hint = { text: EMPTY_HINT, danger: false };
-  else if (answer.ok) hint = { text: `${answer.repo.owner}/${answer.repo.repo} on GitHub`, danger: false };
+  else if (answer.ok) hint = { text: onGithub(answer.repo.owner, answer.repo.repo), danger: false };
   else hint = { text: answer.message, danger: true };
 
   // A remembered Enter: dropped when the address changed, sent or dropped once the
