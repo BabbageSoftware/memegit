@@ -47,7 +47,7 @@ npm run bindings        # regenerate src/ipc/bindings.ts after changing a comman
 
 ```sh
 npm run fixtures                          # builds target/fixtures/history and tree
-cargo bench -p memegit-core -- --gate     # status, graph and diff gates
+cargo bench -p memegit-core -- --gate     # status, graph, diff, forecast and undo gates
 ```
 
 The bench gates read the fixtures and fail when a measure is over its limit.
