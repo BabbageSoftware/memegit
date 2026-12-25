@@ -746,9 +746,16 @@ fn put_index_back_checked(
     let before = copy_of(&ctx.before.files.index)?;
     let after = copy_of(&ctx.after.files.index)?;
     let passed: Passed = Arc::new(Mutex::new(None));
+    // The up-front check keeps what it passed on only when nothing rewrites the index
+    // before the work (`recheck`). A finish's checks (the guard's, the late one) always
+    // keep it: in a finish no `reset --keep` runs before the put-back, so the work
+    // compares the entries again under `index.lock` there too.
+    let keep = |passed: &Passed, seen: Arc<Option<gix::index::File>>| {
+        *passed.lock().unwrap_or_else(|e| e.into_inner()) = Some(seen);
+    };
     let pass = move |passed: &Passed, seen: Arc<Option<gix::index::File>>| {
         if recheck {
-            *passed.lock().unwrap_or_else(|e| e.into_inner()) = Some(seen);
+            keep(passed, seen);
         }
     };
 
@@ -779,7 +786,7 @@ fn put_index_back_checked(
                 return Err(Refusal::Moved(STAGING_CHANGED_SINCE_STOP.into()));
             }
             saved_data_exists(repo, b.as_deref(), captured.as_deref())?;
-            pass(&p, captured.clone());
+            keep(&p, captured.clone());
             Ok(())
         });
         Ok(check)
@@ -806,7 +813,7 @@ fn put_index_back_checked(
             return Err(Refusal::Moved(STAGING_CHANGED.into()));
         }
         saved_data_exists(repo, b.as_deref(), now.as_deref())?;
-        pass(&p, Arc::new(now));
+        keep(&p, Arc::new(now));
         Ok(())
     });
     let work = Arc::new(move |repo: &Repo| {
@@ -2807,6 +2814,35 @@ mod tests {
         finish_refuses(&writer, "These files changed after this step: a.txt.").await;
         assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"edited\n");
         assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
+    }
+
+    /// Fix round 3: in a stuck hard-reset finish, a `git add` between the put-back's late
+    /// check and its write is not overwritten: the work compares the entries again under
+    /// `index.lock`.
+    #[tokio::test]
+    async fn a_stuck_hard_reset_finish_keeps_a_stage_made_after_its_check() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, writer) = repo_and_writer(&root);
+        hard_reset_stuck_after_its_reset(&dir, &writer).await;
+        let put_back = planned(&writer, 1).actions.into_iter().nth(1).unwrap();
+        assert_eq!(put_back.shown(), PUT_INDEX);
+        let Some(late) = &put_back.late else {
+            panic!("a late check");
+        };
+        assert!((late.check)(writer.repo(), true).is_ok());
+        write(&dir, "x.txt", b"x\n");
+        git(&dir, &["add", "x.txt"]);
+        let staged = git(&dir, &["diff", "--cached", "--name-only"]);
+        let ActionRun::InProcess { work, .. } = &put_back.run else {
+            panic!("in-process");
+        };
+        let Err(failed) = work(writer.repo()) else {
+            panic!("the put-back wrote over the stage made after its check");
+        };
+        assert!(!failed.changed);
+        assert_eq!(failed.error.message, STAGING_CHANGED);
+        assert_eq!(git(&dir, &["diff", "--cached", "--name-only"]), staged);
+        assert!(!dir.join(".git/index.lock").exists());
     }
 
     /// The undo store's files of step `number` (its index copies).
