@@ -2,9 +2,11 @@ import { EditorState } from "@codemirror/state";
 import { expect, test } from "vitest";
 import { applyBlock, conflictsField } from "../diff/conflictBlocks";
 import { sideLabels } from "./labels";
-import { actionLabel, applyToText, BLOCK_ACTIONS, locateBlocks, parseBlocks, parseConflicts, sections, splitText, type Block, type BlockAction } from "./blocks";
+import { actionLabel, BLOCK_ACTIONS, locateBlocks, parseConflicts, sections, splitText, type Block, type BlockAction } from "./blocks";
 
-const parse = (text: string) => parseBlocks(splitText(text).lines);
+/** The blocks of `lines`, in order. */
+const blocksOf = (lines: Iterable<string>) => parseConflicts(lines).blocks;
+const parse = (text: string) => blocksOf(splitText(text).lines);
 
 /**
  * The characters `block` owns in the joined text, `[from, to)`, written out here as the
@@ -37,14 +39,11 @@ test("a three-part block: the ancestor's part is understood and never taken", ()
   const text = "<<<<<<< ours\nmine\n||||||| base\nold\n=======\ntheirs\n>>>>>>> theirs\n";
   const blocks = parse(text);
   expect(blocks).toEqual<Block[]>([{ start: 0, base: 2, separator: 4, end: 6 }]);
-  for (const action of BLOCK_ACTIONS) {
-    expect(applyToText(text, blocks[0], action)).not.toContain("old");
-    expect(inEditor(text, 0, action)).toBe(applyToText(text, blocks[0], action));
-  }
-  expect(applyToText(text, blocks[0], "ours")).toBe("mine\n");
-  expect(applyToText(text, blocks[0], "theirs")).toBe("theirs\n");
-  expect(applyToText(text, blocks[0], "both")).toBe("mine\ntheirs\n");
-  expect(applyToText(text, blocks[0], "bothTheirsFirst")).toBe("theirs\nmine\n");
+  for (const action of BLOCK_ACTIONS) expect(inEditor(text, 0, action)).not.toContain("old");
+  expect(inEditor(text, 0, "ours")).toBe("mine\n");
+  expect(inEditor(text, 0, "theirs")).toBe("theirs\n");
+  expect(inEditor(text, 0, "both")).toBe("mine\ntheirs\n");
+  expect(inEditor(text, 0, "bothTheirsFirst")).toBe("theirs\nmine\n");
 });
 
 test("markers of any length Git writes (conflict-marker-size), the same length within a block", () => {
@@ -70,40 +69,40 @@ test("blocks at the file's first and last line, and a file without a final newli
     { start: 0, base: null, separator: 2, end: 4 },
     { start: 6, base: null, separator: 8, end: 10 },
   ]);
-  expect(applyToText(text, blocks[1], "ours")).toBe("<<<<<<< a\n1\n=======\n2\n>>>>>>> b\nmid\n3");
-  expect(applyToText(text, blocks[1], "both")).toBe("<<<<<<< a\n1\n=======\n2\n>>>>>>> b\nmid\n3\n4");
-  expect(applyToText(text, blocks[0], "theirs")).toBe("2\nmid\n<<<<<<< a\n3\n=======\n4\n>>>>>>> b");
+  expect(inEditor(text, 1, "ours")).toBe("<<<<<<< a\n1\n=======\n2\n>>>>>>> b\nmid\n3");
+  expect(inEditor(text, 1, "both")).toBe("<<<<<<< a\n1\n=======\n2\n>>>>>>> b\nmid\n3\n4");
+  expect(inEditor(text, 0, "theirs")).toBe("2\nmid\n<<<<<<< a\n3\n=======\n4\n>>>>>>> b");
 });
 
 test("CRLF line ends are kept as they are", () => {
   const text = "a\r\n<<<<<<< HEAD\r\nmine\r\n=======\r\ntheirs\r\n>>>>>>> b\r\nz\r\n";
   const blocks = parse(text);
   expect(blocks).toHaveLength(1);
-  expect(applyToText(text, blocks[0], "both")).toBe("a\r\nmine\r\ntheirs\r\nz\r\n");
+  expect(inEditor(text, 0, "both")).toBe("a\r\nmine\r\ntheirs\r\nz\r\n");
   // Mixed endings: split on `\r\n` only (as the editor does), a lone `\n` stays inside its line.
   const mixed = "<<<<<<< a\r\nx\ny\r\n=======\r\nz\r\n>>>>>>> b\r\n";
   expect(splitText(mixed).separator).toBe("\r\n");
-  expect(applyToText(mixed, parse(mixed)[0], "ours")).toBe("x\ny\r\n");
+  expect(inEditor(mixed, 0, "ours")).toBe("x\ny\r\n");
   // A marker line never holds a line break: a lone `\n` or `\r` inside it makes it text.
   expect(parse("<<<<<<< HEAD\nfoo\r\nx\r\n=======\r\ny\r\n>>>>>>> b\r\n")).toEqual([]);
   expect(parse("<<<<<<< HEAD\rfoo\nx\n=======\ny\n>>>>>>> b\n")).toEqual([]);
   expect(parse("<<<<<<< a\r\nx\r\n=======\nz\r\ny\r\n>>>>>>> b\r\n")).toEqual([]);
   // A last line that ends in a lone `\r` is still a marker.
   const lastCr = "<<<<<<< a\nx\n=======\ny\n>>>>>>> b\r";
-  expect(applyToText(lastCr, parse(lastCr)[0], "theirs")).toBe("y");
+  expect(inEditor(lastCr, 0, "theirs")).toBe("y");
 });
 
 test("a block with an empty side", () => {
   const text = "a\n<<<<<<< HEAD\n=======\ntheirs\n>>>>>>> b\nz\n";
   const blocks = parse(text);
   expect(blocks).toHaveLength(1);
-  expect(applyToText(text, blocks[0], "ours")).toBe("a\nz\n");
-  expect(applyToText(text, blocks[0], "both")).toBe("a\ntheirs\nz\n");
+  expect(inEditor(text, 0, "ours")).toBe("a\nz\n");
+  expect(inEditor(text, 0, "both")).toBe("a\ntheirs\nz\n");
   // Both empty, at the very end without a final newline: the block and its line go.
   const end = "a\n<<<<<<< HEAD\n=======\n>>>>>>> b";
-  expect(applyToText(end, parse(end)[0], "theirs")).toBe("a");
+  expect(inEditor(end, 0, "theirs")).toBe("a");
   const whole = "<<<<<<< HEAD\n=======\n>>>>>>> b\n";
-  expect(applyToText(whole, parse(whole)[0], "ours")).toBe("");
+  expect(inEditor(whole, 0, "ours")).toBe("");
 });
 
 test("nothing is guessed: only marker lines that read one way are a block", () => {
@@ -146,7 +145,7 @@ test("nothing is guessed: only marker lines that read one way are a block", () =
 
 test("sections are each side's lines", () => {
   const { lines } = splitText("<<<<<<< a\n1\n2\n||||||| o\nb\n=======\n3\n>>>>>>> b\n");
-  expect(sections(lines, parseBlocks(lines)[0])).toEqual({ ours: ["1", "2"], theirs: ["3"] });
+  expect(sections(lines, blocksOf(lines)[0])).toEqual({ ours: ["1", "2"], theirs: ["3"] });
 });
 
 /** A small deterministic generator, so a failure can be replayed. */
@@ -187,7 +186,6 @@ test("property: an action on block k changes no byte outside block k, in the edi
     const action = pick(BLOCK_ACTIONS);
     const [from, to] = ownedRange(splitText(text).lines, separator, blocks[k]);
     const after = inEditor(text, k, action);
-    expect(applyToText(text, blocks[k], action), text).toBe(after);
     // What replaces the block is the chosen sides' lines only (never the ancestor's), with
     // the file's line ending, and a missing final newline stays missing.
     const { ours, theirs } = sections(splitText(text).lines, blocks[k]);
@@ -207,7 +205,7 @@ test("a block is located in a side where it really is: its expected place first"
   // `}` before the block and inside it: the first `}` in the side is not the block's.
   const result = "function a() {\n  return x;\n}\n<<<<<<< HEAD\n}\n=======\n  return y;\n}\n>>>>>>> b\n";
   const { lines } = splitText(result);
-  const blocks = parseBlocks(lines);
+  const blocks = blocksOf(lines);
   expect(locateBlocks(splitText("function a() {\n  return x;\n}\n}\n").lines, lines, blocks, "ours")).toEqual([{ from: 3, to: 4 }]);
   expect(locateBlocks(splitText("function a() {\n  return x;\n}\n  return y;\n}\n").lines, lines, blocks, "theirs")).toEqual([{ from: 3, to: 5 }]);
 });
@@ -220,7 +218,7 @@ test("short repeated parts, blank lines and lines merged in from the other side"
     "<<<<<<< HEAD", "", "=======", "return x;", ">>>>>>> b", // 12-16
     "end", "",
   ];
-  const blocks = parseBlocks(result);
+  const blocks = blocksOf(result);
   expect(blocks).toHaveLength(2);
   // Ours has two lines the incoming side added (merged cleanly into the result, so not in
   // ours): the expected place is off by two, and the part is found next to it with its
@@ -238,7 +236,7 @@ test("short repeated parts, blank lines and lines merged in from the other side"
   // Lines merged in from the incoming side shift the ours side's places.
   const shifted = ["a", "", "return x;", "}", "return x;", "}", "added 1", "added 2", "mid", "", "", "end", ""];
   const resultShifted = [...result.slice(0, 10), "added 1", "added 2", ...result.slice(10)];
-  expect(locateBlocks(shifted, resultShifted, parseBlocks(resultShifted), "ours")).toEqual([
+  expect(locateBlocks(shifted, resultShifted, blocksOf(resultShifted), "ours")).toEqual([
     { from: 4, to: 6 },
     { from: 10, to: 11 },
   ]);
@@ -247,19 +245,19 @@ test("short repeated parts, blank lines and lines merged in from the other side"
 test("a block whose place cannot be determined is not marked", () => {
   // The part was edited by hand: not in the side.
   const result = ["x", "<<<<<<< HEAD", "mine, edited", "=======", "yours", ">>>>>>> b", "y", ""];
-  expect(locateBlocks(["x", "mine", "y", ""], result, parseBlocks(result), "ours")).toEqual([null]);
+  expect(locateBlocks(["x", "mine", "y", ""], result, blocksOf(result), "ours")).toEqual([null]);
   // The lines around the block decide between two copies of its part.
   const twice = ["<<<<<<< HEAD", "}", "=======", "{", ">>>>>>> b", ""];
-  expect(locateBlocks(["}", "}", ""], twice, parseBlocks(twice), "ours")).toEqual([{ from: 1, to: 2 }]);
+  expect(locateBlocks(["}", "}", ""], twice, blocksOf(twice), "ours")).toEqual([{ from: 1, to: 2 }]);
   // Two places at the same distance fit equally: not guessed.
   const around = ["q", "q", "<<<<<<< HEAD", "}", "=======", "{", ">>>>>>> b", "q", ""];
-  expect(locateBlocks(["q", "}", "q", "}", "q", ""], around, parseBlocks(around), "ours")).toEqual([null]);
+  expect(locateBlocks(["q", "}", "q", "}", "q", ""], around, blocksOf(around), "ours")).toEqual([null]);
   // An empty part with no line around it to place it by.
   const bare = ["<<<<<<< HEAD", "=======", "{", ">>>>>>> b"];
-  expect(locateBlocks(["z"], bare, parseBlocks(bare), "ours")).toEqual([null]);
+  expect(locateBlocks(["z"], bare, blocksOf(bare), "ours")).toEqual([null]);
   // CR at the ends of lines is ignored when comparing (the index holds the stored form).
   const crlf = splitText("x\r\n<<<<<<< HEAD\r\nmine\r\n=======\r\nyours\r\n>>>>>>> b\r\ny\r\n").lines;
-  expect(locateBlocks(["x", "mine", "y", ""], crlf, parseBlocks(crlf), "ours")).toEqual([{ from: 1, to: 2 }]);
+  expect(locateBlocks(["x", "mine", "y", ""], crlf, blocksOf(crlf), "ours")).toEqual([{ from: 1, to: 2 }]);
 });
 
 test("the actions read with the editor's side names, so a rebase reads differently", () => {
@@ -339,7 +337,7 @@ test("blocks are located where the scan over the whole side located them, on man
       result.push(">>>>>>> b");
     }
     for (let i = next(3); i > 0; i--) result.push(word());
-    const blocks = parseBlocks(result);
+    const blocks = blocksOf(result);
     const sideLines = Array.from({ length: next(12) }, word);
     for (const side of ["ours", "theirs"] as const) {
       expect(locateBlocks(sideLines, result, blocks, side), JSON.stringify({ result, sideLines, side })).toEqual(locateByScan(sideLines, result, blocks, side));
@@ -358,15 +356,15 @@ test("an edit in the result reads none of the side's lines again: they are index
   });
   // A block whose part was edited by hand: found nowhere.
   const result = ["line 10", "<<<<<<< HEAD", "line 11, edited", "=======", "yours", ">>>>>>> b", "line 12"];
-  expect(locateBlocks(counted, result, parseBlocks(result), "ours")).toEqual([null]);
+  expect(locateBlocks(counted, result, blocksOf(result), "ours")).toEqual([null]);
   expect(reads).toBe(5000);
   // Typed again: still nowhere, and no line of the side read.
   const typed = [...result.slice(0, 2), "line 11, edited more", ...result.slice(3)];
   reads = 0;
-  expect(locateBlocks(counted, typed, parseBlocks(typed), "ours")).toEqual([null]);
+  expect(locateBlocks(counted, typed, blocksOf(typed), "ours")).toEqual([null]);
   expect(reads).toBe(0);
   // Put back as it was: found, still reading nothing.
   const back = [...result.slice(0, 2), "line 11", ...result.slice(3)];
-  expect(locateBlocks(counted, back, parseBlocks(back), "ours")).toEqual([{ from: 11, to: 12 }]);
+  expect(locateBlocks(counted, back, blocksOf(back), "ours")).toEqual([{ from: 11, to: 12 }]);
   expect(reads).toBe(0);
 });
