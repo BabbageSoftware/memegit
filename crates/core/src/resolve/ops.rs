@@ -266,7 +266,7 @@ fn run(
                     let [b, o, t] = &sides;
                     match pure::resolve_within(b, o, t, &path, &expired) {
                         Verdict::Left { reason } => AutoOutcome::Left { reason },
-                        Verdict::Resolved { text, kept } => {
+                        Verdict::Resolved { text, kept, .. } => {
                             write(repo, &mut record, &path, &start, &text, kept)
                         }
                     }

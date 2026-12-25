@@ -100,7 +100,7 @@ const LEFT: &[(&str, LeftReason)] = &[
     ("g_ts_obj_same_key", LeftReason::NotClean),
     ("g_ts_switch_fallthrough", LeftReason::NotClean),
     ("g_ts_ts_overload_same_name_method", LeftReason::NotClean),
-    ("g_yaml_list", LeftReason::NotClean),
+    ("g_yaml_list", LeftReason::NoGrammar),
     // The library's one wrong clean answer (two variants with the same value).
     ("f_enum_discriminant", LeftReason::EnumOrLayout),
     ("f_enum_variant", LeftReason::EnumOrLayout),
@@ -264,7 +264,8 @@ fn binary_or_non_utf8_versions_are_not_text() {
 fn extensions_without_a_checked_grammar_or_declined_are_left() {
     let c = case("a_rust_add_fns");
     for (path, reason) in [
-        ("Cargo.lock", LeftReason::NoGrammar),
+        ("Cargo.lock", LeftReason::Generated),
+        ("config.yml", LeftReason::NoGrammar),
         ("README.md", LeftReason::NoGrammar),
         ("data.csv", LeftReason::NoGrammar),
         ("src/main.c", LeftReason::NoGrammar),
@@ -337,4 +338,29 @@ fn marker_lines_read_as_the_conflict_editor_reads_them() {
     for (text, marker) in samples {
         assert_eq!(has_marker_line(&text), marker, "{text:?}");
     }
+}
+
+/// Every trial case and what becomes of it, printed (`--nocapture`) for the report's table.
+#[test]
+fn the_table_of_every_case() {
+    let mut names: Vec<String> = std::fs::read_dir(fixtures())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    let mut resolved = 0;
+    for name in &names {
+        let verdict = run(&case(name));
+        let what = match &verdict {
+            Verdict::Resolved { .. } => {
+                resolved += 1;
+                "Resolved".to_owned()
+            }
+            Verdict::Left { reason } => format!("Left {reason:?}"),
+        };
+        println!("TABLE {name}: {what}");
+    }
+    println!("TABLE resolved {resolved} of {}", names.len());
 }

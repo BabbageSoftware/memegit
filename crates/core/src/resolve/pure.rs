@@ -20,18 +20,30 @@
 //! 6. no enum was changed on both sides, and no struct, union, enum or class in a file
 //!    with a layout attribute (`#[repr(...)]`) ([`LeftReason::EnumOrLayout`]);
 //! 7. the merge did not panic ([`LeftReason::Panicked`], caught) and stayed within the
-//!    time limit ([`LeftReason::OutOfTime`]).
+//!    time limit ([`LeftReason::OutOfTime`]);
+//! 8. no two members added to one parent by different sides assign the same literal
+//!    value ([`LeftReason::SameValue`]);
+//! 9. counted line by line, without trusting the library, the result keeps every change
+//!    of both sides ([`LeftReason::LinesLost`]; [`lines_kept`]).
+//!
+//! The library and every parse of the sides and the result run on a thread of their own
+//! with a [`STACK_BYTES`] stack, a panic caught; a version nested deeper than
+//! [`MAX_DEPTH`] is left before the library sees it ([`LeftReason::TooDeep`]): a stack
+//! overflow cannot be caught.
 //!
 //! Before any of those, a file is tried only when each version is at most
 //! [`MAX_SIDE_BYTES`] ([`LeftReason::TooLarge`]), is UTF-8 text ([`LeftReason::NotText`]),
-//! and its extension is one the library merges and the app can check for rule 4
-//! ([`LeftReason::NoGrammar`]) and not one the library declines
-//! ([`LeftReason::Declined`]).
+//! is not a lock file or a generated file ([`LeftReason::Generated`]), and its extension
+//! is one the library merges and the app can check for rule 4 ([`LeftReason::NoGrammar`])
+//! and not one the library declines ([`LeftReason::Declined`]).
 //!
 //! On rule 1: the library's `SiblingCoChange` finding (a class, object or enum both
 //! sides changed at different members) is, in the library's own words, "advisory, never
-//! a warning"; it does not leave a file. Rule 6 is what leaves the enums and layout
-//! types among those; the members it names become [`Kept`] lines.
+//! a warning"; it does not leave a file, but the file carries it ([`Verdict::Resolved`]'s
+//! `check`) and the person is told to check those parents. Rules 6 and 8 leave the enums,
+//! layout types and same-valued members among those; the members it names become
+//! [`Kept`] lines. When the library settles a file by its own rules (`RuleSettled`), only
+//! the rules that keep both sides' text count as clean ([`KEEPS_BOTH`]).
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -50,12 +62,42 @@ use weave_core::{MarkerFormat, MergeResult, ResolutionStrategy};
 /// tenth of a second.
 pub const MAX_SIDE_BYTES: usize = 300 * 1024;
 
+/// The deepest bracket nesting (`(`, `[`, `{`) tried; a version nested deeper is left
+/// before the library sees it. Indentation counts too: more than `2 * MAX_DEPTH` leading
+/// whitespace characters on a line (256 levels of two spaces).
+pub const MAX_DEPTH: usize = 256;
+
+/// The stack of the thread the library runs on.
+pub const STACK_BYTES: usize = 64 << 20;
+
+/// The library's own rules (`RuleSettled`) whose answer keeps both sides' text: the two
+/// sides agree (`D0`), one side's text carries the other's edit (`D1`), or a union of
+/// both sides' lines, keys or members (`D3`). The rest drop one side's layout (`D4`, `D6`)
+/// and leave the file.
+pub const KEEPS_BOTH: &[&str] = &[
+    "D0 agreement",
+    "D1 both carry the same edit",
+    "D1 ours carries theirs",
+    "D1 theirs carries ours",
+    "D3 set union",
+    "D3 changelog union",
+    "D3 data key union",
+    "D3 container insertion union",
+];
+
 /// What became of one conflicted file.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Verdict {
     /// Every rule held: `text` is the whole file to write, `kept` what was kept from
     /// which side.
-    Resolved { text: String, kept: Vec<Kept> },
+    Resolved {
+        text: String,
+        kept: Vec<Kept>,
+        /// The parents (a class, an object) where both sides changed members that sit side
+        /// by side, which the library merged under its advisory: the person checks that
+        /// they still fit together. Empty when there is none.
+        check: Vec<String>,
+    },
     /// The file is left as Git wrote it, for the first of these reasons.
     Left { reason: LeftReason },
 }
@@ -89,6 +131,24 @@ pub enum LeftReason {
     Panicked,
     /// Rule 7: the run's time limit was reached before or during the merge.
     OutOfTime,
+    /// Git converts the file when it writes it to the working tree (line endings, an
+    /// encoding, a filter): the merged text cannot be written as it is.
+    Converted,
+    /// Git does not merge the file as text (`-merge`, a merge driver, `binary`, `-text`,
+    /// `-diff`).
+    NotTextMerge,
+    /// The working file is not what Git's own merge of the three versions left (changed
+    /// after the conflict, by hand or another tool).
+    ChangedAfterConflict,
+    /// Rule 8: the result would not keep every line change of both sides (counted line
+    /// by line, without trusting the library).
+    LinesLost,
+    /// Both sides added a member to the same parent with the same literal value.
+    SameValue,
+    /// A lock file or a generated file.
+    Generated,
+    /// A version nests brackets or indentation deeper than [`MAX_DEPTH`].
+    TooDeep,
 }
 
 /// One thing a resolution kept, in the app's own terms: what kind of thing, its name as
@@ -169,6 +229,9 @@ pub fn resolve_within(
     let (Some(b), Some(o), Some(t)) = (text(base), text(ours), text(theirs)) else {
         return left(LeftReason::NotText);
     };
+    if generated(path, [b, o, t]) {
+        return left(LeftReason::Generated);
+    }
     let lang = match language(path) {
         Ok(lang) => lang,
         Err(reason) => return left(reason),
@@ -181,17 +244,41 @@ pub fn resolve_within(
     if whitespace_only(b, o) || whitespace_only(b, t) {
         return left(LeftReason::WhitespaceOnly);
     }
+    if [b, o, t].into_iter().any(too_deep) {
+        return left(LeftReason::TooDeep);
+    }
     // Rule 7.
     if expired() {
         return left(LeftReason::OutOfTime);
     }
-    let Some(outcome) = call_library(b, o, t, path) else {
+    #[cfg(any(test, feature = "test-support"))]
+    hooks::called();
+    let verdict = on_own_thread(|| {
+        let outcome = call_library(b, o, t, path);
+        judge(lang, path, [b, o, t], outcome)
+    });
+    let Some(verdict) = verdict else {
         return left(LeftReason::Panicked);
     };
     if expired() {
         return left(LeftReason::OutOfTime);
     }
-    judge(lang, path, [b, o, t], outcome)
+    verdict
+}
+
+/// Runs `work` on a thread of its own with a [`STACK_BYTES`] stack, a panic caught:
+/// `None` when it panicked (or the thread could not be started).
+fn on_own_thread<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("memegit-auto-resolve".into())
+            .stack_size(STACK_BYTES)
+            .spawn_scoped(scope, || catch_unwind(AssertUnwindSafe(work)).ok())
+            .ok()?
+            .join()
+            .ok()
+            .flatten()
+    })
 }
 
 /// The rules that look at the library's answer, in order.
@@ -223,8 +310,18 @@ fn judge(lang: Lang, path: &str, [b, o, t]: [&str; 3], outcome: Outcome) -> Verd
     if enum_or_layout([b, o, t], &entities) {
         return left(LeftReason::EnumOrLayout);
     }
+    // Rule 8.
+    if same_value([b, o, t], &text) {
+        return left(LeftReason::SameValue);
+    }
+    // Rule 9, last: it trusts nothing the library said.
+    if !lines_kept([b, o, t], &text) {
+        return left(LeftReason::LinesLost);
+    }
     let kept = kept(&outcome, &entities[1]);
-    Verdict::Resolved { text, kept }
+    let mut check: Vec<String> = outcome.siblings.iter().map(|s| s.name.clone()).collect();
+    check.dedup();
+    Verdict::Resolved { text, kept, check }
 }
 
 /// `bytes` as text, when it is text: no NUL byte where Git looks for one, and UTF-8.
@@ -242,13 +339,13 @@ enum Lang {
     Code,
     Json,
     Toml,
-    Yaml,
 }
 
 /// The extensions tried, each with the check rule 4 makes: the core grammars the
 /// vendored library is built with (TypeScript, TSX, JavaScript, Python, Go, Rust, Java)
 /// and the data formats with a parser already in the build. Anything else (Markdown,
-/// CSV and the like, which the library reads but nothing here can check) is left.
+/// CSV and the like, which the library reads but nothing here can check) is left. YAML
+/// is not tried: its indentation is meaning, and its parser's licence is not the app's.
 const EXTENSIONS: &[(&str, Lang)] = &[
     (".ts", Lang::Code),
     (".mts", Lang::Code),
@@ -265,8 +362,6 @@ const EXTENSIONS: &[(&str, Lang)] = &[
     (".java", Lang::Code),
     (".json", Lang::Json),
     (".toml", Lang::Toml),
-    (".yml", Lang::Yaml),
-    (".yaml", Lang::Yaml),
 ];
 
 /// How `path` is checked, or why it is not tried.
@@ -299,8 +394,6 @@ fn parses(lang: Lang, path: &str, text: &str) -> bool {
         },
         Lang::Json => serde_json::from_str::<serde_json::Value>(text).is_ok(),
         Lang::Toml => text.parse::<toml::Table>().is_ok(),
-        Lang::Yaml => serde_yaml::Deserializer::from_str(text)
-            .all(|doc| <serde_yaml::Value as Deserialize>::deserialize(doc).is_ok()),
     }
 }
 
@@ -338,6 +431,164 @@ fn is_marker(line: &[u8]) -> bool {
         .enumerate()
         .skip(size + 1)
         .any(|(i, &c)| c == b'\n' || (c == b'\r' && i != last))
+}
+
+/// Lock files and generated files, by name.
+const GENERATED_NAMES: &[&str] = &[
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "Cargo.lock",
+    "Gemfile.lock",
+    "poetry.lock",
+    "composer.lock",
+    "go.sum",
+];
+const GENERATED_ENDINGS: &[&str] = &[".min.js", ".min.css", ".pb.go", "_pb2.py"];
+
+/// Whether `path` is a lock file or a generated file: by its name, or by `@generated` or
+/// `DO NOT EDIT` in the first five lines of a version. (The `linguist-generated`
+/// attribute is asked of Git by the run.)
+fn generated(path: &str, texts: [&str; 3]) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    GENERATED_NAMES.contains(&name)
+        || GENERATED_ENDINGS.iter().any(|end| name.ends_with(end))
+        || texts.iter().any(|t| {
+            t.lines()
+                .take(5)
+                .any(|l| l.contains("@generated") || l.contains("DO NOT EDIT"))
+        })
+}
+
+/// Whether `text` nests brackets deeper than [`MAX_DEPTH`], or indents a line by more
+/// than `2 * MAX_DEPTH` whitespace characters.
+fn too_deep(text: &str) -> bool {
+    let mut depth = 0usize;
+    for c in text.chars() {
+        match c {
+            '(' | '[' | '{' => {
+                depth += 1;
+                if depth > MAX_DEPTH {
+                    return true;
+                }
+            }
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    text.lines()
+        .any(|l| l.chars().take_while(|c| *c == ' ' || *c == '\t').count() > 2 * MAX_DEPTH)
+}
+
+/// A line as the line counts see it: trailing whitespace and one trailing `,` taken off
+/// (leading whitespace kept: indentation is meaning in Python).
+fn counted(line: &str) -> &str {
+    let line = line.trim_end();
+    line.strip_suffix(',').map_or(line, str::trim_end)
+}
+
+/// How many times each non-blank line (as [`counted`]) is in `text`.
+fn line_counts(text: &str) -> HashMap<&str, i64> {
+    let mut counts = HashMap::new();
+    for line in text
+        .split('\n')
+        .map(counted)
+        .filter(|l| !l.trim().is_empty())
+    {
+        *counts.entry(line).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// Rule 9: for every distinct non-blank line, the result holds it
+/// `ours + theirs - base` times; where both sides made the same change to its count,
+/// once or twice that change. A side's change dropped, a re-indent dropped, text
+/// invented or doubled all fail it. Blank lines are not counted: a merge may lay out
+/// the space between what it joins differently, and a blank line carries no meaning.
+pub fn lines_kept([b, o, t]: [&str; 3], result: &str) -> bool {
+    let [cb, co, ct, cr] = [b, o, t, result].map(line_counts);
+    let lines: std::collections::HashSet<&str> = [&cb, &co, &ct, &cr]
+        .iter()
+        .flat_map(|c| c.keys().copied())
+        .collect();
+    let n = |c: &HashMap<&str, i64>, l: &str| c.get(l).copied().unwrap_or(0);
+    lines.into_iter().all(|l| {
+        let (base, ours, theirs, got) = (n(&cb, l), n(&co, l), n(&ct, l), n(&cr, l));
+        let (d_ours, d_theirs) = (ours - base, theirs - base);
+        got == base + d_ours + d_theirs
+            || (d_ours == d_theirs && d_ours != 0 && got == base + d_ours)
+    })
+}
+
+/// `name = value` or `name: value` where the value is a number or a quoted string, on one
+/// line (trailing `,` or `;` aside); the name and the value.
+fn literal_member(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim();
+    let line = line
+        .strip_suffix(',')
+        .or_else(|| line.strip_suffix(';'))
+        .unwrap_or(line)
+        .trim_end();
+    let at = line.find(['=', ':'])?;
+    let (name, rest) = (line[..at].trim(), &line[at + 1..]);
+    if rest.starts_with(['=', ':', '>']) || name.is_empty() || name.ends_with(['!', '<', '>']) {
+        return None;
+    }
+    let value = rest.trim();
+    let number = value
+        .strip_prefix('-')
+        .unwrap_or(value)
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_digit())
+        && value
+            .chars()
+            .skip(1)
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+    let string = value.len() >= 2
+        && ['"', '\'', '`'].iter().any(|q| {
+            value.starts_with(*q) && value.ends_with(*q) && !value[1..value.len() - 1].contains(*q)
+        });
+    (number || string).then_some((name, value))
+}
+
+/// The leading whitespace of `line`, in characters.
+fn indent(line: &str) -> usize {
+    line.chars().take_while(|c| c.is_whitespace()).count()
+}
+
+/// Rule 8: in `result`, a line ours added and a line theirs added under the same parent
+/// (the nearest line above with less indentation; lines at the top of the file have none
+/// and are not looked at) assign the same literal value to different names.
+fn same_value([b, o, t]: [&str; 3], result: &str) -> bool {
+    let [cb, co, ct] = [b, o, t].map(line_counts);
+    let n = |c: &HashMap<&str, i64>, l: &str| c.get(l).copied().unwrap_or(0);
+    let lines: Vec<&str> = result.split('\n').collect();
+    // Per parent line: the members each side added, as (name, value).
+    let mut added: HashMap<usize, [Vec<(&str, &str)>; 2]> = HashMap::new();
+    for (i, line) in lines.iter().enumerate() {
+        let key = counted(line);
+        let side = match (n(&co, key) > n(&cb, key), n(&ct, key) > n(&cb, key)) {
+            (true, false) => 0,
+            (false, true) => 1,
+            _ => continue,
+        };
+        let Some(member) = literal_member(line) else {
+            continue;
+        };
+        let depth = indent(line);
+        let parent = (0..i)
+            .rev()
+            .find(|&j| !lines[j].trim().is_empty() && indent(lines[j]) < depth);
+        if let Some(parent) = parent {
+            added.entry(parent).or_default()[side].push(member);
+        }
+    }
+    added.values().any(|[ours, theirs]| {
+        ours.iter()
+            .any(|(name, value)| theirs.iter().any(|(n2, v2)| v2 == value && n2 != name))
+    })
 }
 
 /// Rule 5: `side` differs from `base` only in whitespace.
@@ -457,8 +708,16 @@ enum How {
     Theirs,
     Both,
     Deleted,
-    Renamed { from: String, to: String },
+    Renamed {
+        from: String,
+        to: String,
+    },
     Conflict,
+    /// Settled by the library's own rules; `keeps_both` when every rule is one of
+    /// [`KEEPS_BOTH`].
+    Settled {
+        keeps_both: bool,
+    },
 }
 
 /// A container both sides changed at different members, and those members.
@@ -501,7 +760,9 @@ impl From<MergeResult> for Outcome {
         let clean = result.conflicts.is_empty()
             && !result.stats.used_fallback
             && !warned
-            && !audit.iter().any(|r| matches!(r.how, How::Conflict));
+            && !audit
+                .iter()
+                .any(|r| matches!(r.how, How::Conflict | How::Settled { keeps_both: false }));
         Outcome {
             content: result.content,
             clean,
@@ -523,8 +784,10 @@ fn how(resolution: ResolutionStrategy) -> How {
         | R::InnerMerged
         | R::StatementMerged
         | R::ElementUnion
-        | R::FootprintLicensed
-        | R::RuleSettled { .. } => How::Both,
+        | R::FootprintLicensed => How::Both,
+        R::RuleSettled { rules } => How::Settled {
+            keeps_both: !rules.is_empty() && rules.iter().all(|r| KEEPS_BOTH.contains(&r.as_str())),
+        },
         R::Deleted => How::Deleted,
         R::Renamed { from, to } => How::Renamed { from, to },
         R::ConflictBothModified
@@ -557,6 +820,7 @@ fn kept(outcome: &Outcome, ours: &[SemanticEntity]) -> Vec<Kept> {
         };
         match &row.how {
             How::Unchanged | How::Conflict => {}
+            How::Settled { .. } => list.push(one(KeptSide::Both, false, None)),
             How::Ours => list.push(one(KeptSide::Ours, false, None)),
             How::Theirs => list.push(one(KeptSide::Theirs, false, None)),
             How::Both => {
@@ -645,10 +909,9 @@ fn kind_of(entity_type: &str) -> KeptKind {
     }
 }
 
-/// Runs the library on the three texts, a panic caught; `None` when it panicked.
-fn call_library(base: &str, ours: &str, theirs: &str, path: &str) -> Option<Outcome> {
-    #[cfg(any(test, feature = "test-support"))]
-    hooks::called();
+/// Runs the library on the three texts (on [`on_own_thread`]'s thread, which catches a
+/// panic).
+fn call_library(base: &str, ours: &str, theirs: &str, path: &str) -> Outcome {
     let format = MarkerFormat {
         marker_length: 7,
         enhanced: false,
@@ -656,13 +919,11 @@ fn call_library(base: &str, ours: &str, theirs: &str, path: &str) -> Option<Outc
     };
     // Grants nothing: no line merge (a process), no attribute reader.
     let host = Host::default();
-    catch_unwind(AssertUnwindSafe(|| {
-        #[cfg(any(test, feature = "test-support"))]
-        hooks::maybe_panic(path);
-        weave_core::entity_merge_fmt(base, ours, theirs, path, &format, &host)
-    }))
-    .ok()
-    .map(Outcome::from)
+    #[cfg(any(test, feature = "test-support"))]
+    hooks::maybe_panic(path);
+    Outcome::from(weave_core::entity_merge_fmt(
+        base, ours, theirs, path, &format, &host,
+    ))
 }
 
 /// Empties the library's parse cache (it keeps the entities of every file merged,
@@ -687,7 +948,8 @@ pub mod hooks {
         CALLS.with(|c| c.set(c.get() + 1));
     }
 
-    /// How many times this thread has called the library.
+    /// How many times this thread has called the library (counted on the caller's
+    /// thread, before the library's own thread starts).
     pub fn library_calls() -> usize {
         CALLS.with(Cell::get)
     }
@@ -759,7 +1021,7 @@ mod tests {
 
     #[test]
     fn a_clean_answer_is_taken_with_what_it_kept() {
-        let Verdict::Resolved { text, kept } = judged(answer(MERGED)) else {
+        let Verdict::Resolved { text, kept, .. } = judged(answer(MERGED)) else {
             panic!("not resolved");
         };
         assert_eq!(text, MERGED);
@@ -892,13 +1154,6 @@ mod tests {
             answer("a = 1\na = 2\n"),
         );
         assert_eq!(toml, left(LeftReason::DoesNotParse));
-        let yaml = judge(
-            Lang::Yaml,
-            "a.yml",
-            ["", "a: 1\n", "b: 2\n"],
-            answer("a: 1\n b: [\n"),
-        );
-        assert_eq!(yaml, left(LeftReason::DoesNotParse));
     }
 
     #[test]
@@ -945,6 +1200,152 @@ mod tests {
         let [b, o, t, merged] = [b, o, t, merged].map(|s| s.replace("#[repr(C)]\n", ""));
         let verdict = judge(Lang::Code, "src/s.rs", [&b, &o, &t], answer(&merged));
         assert!(matches!(verdict, Verdict::Resolved { .. }), "{verdict:?}");
+    }
+
+    #[test]
+    fn rule_8_same_values_are_seen_in_every_language_alone() {
+        let cases = [
+            (
+                "enum E {\n    A = 1,\n}\n",
+                "enum E {\n    A = 1,\n    B = 2,\n}\n",
+                "enum E {\n    A = 1,\n    C = 2,\n}\n",
+                "enum E {\n    A = 1,\n    B = 2,\n    C = 2,\n}\n",
+            ),
+            (
+                "enum K {\n  A = 1,\n}\n",
+                "enum K {\n  A = 1,\n  B = 'x',\n}\n",
+                "enum K {\n  A = 1,\n  C = 'x',\n}\n",
+                "enum K {\n  A = 1,\n  B = 'x',\n  C = 'x',\n}\n",
+            ),
+            (
+                "class C(IntEnum):\n    A = 1\n",
+                "class C(IntEnum):\n    A = 1\n    B = 2\n",
+                "class C(IntEnum):\n    A = 1\n    D = 2\n",
+                "class C(IntEnum):\n    A = 1\n    D = 2\n    B = 2\n",
+            ),
+            (
+                "const (\n\tA = 1\n)\n",
+                "const (\n\tA = 1\n\tB = 2\n)\n",
+                "const (\n\tA = 1\n\tC = 2\n)\n",
+                "const (\n\tA = 1\n\tB = 2\n\tC = 2\n)\n",
+            ),
+            (
+                "x = {\n  a: 1,\n}\n",
+                "x = {\n  a: 1,\n  b: \"v\",\n}\n",
+                "x = {\n  a: 1,\n  c: \"v\",\n}\n",
+                "x = {\n  a: 1,\n  b: \"v\",\n  c: \"v\",\n}\n",
+            ),
+        ];
+        for (b, o, t, r) in cases {
+            assert!(same_value([b, o, t], r), "{r}");
+            // Different values, or one side alone, are not this rule's.
+            assert!(!same_value([b, o, b], o), "{o}");
+        }
+        let (b, o, t) = (
+            "enum E {\n    A = 1,\n}\n",
+            "enum E {\n    A = 1,\n    B = 2,\n}\n",
+            "enum E {\n    A = 1,\n    C = 3,\n}\n",
+        );
+        assert!(!same_value(
+            [b, o, t],
+            "enum E {\n    A = 1,\n    B = 2,\n    C = 3,\n}\n"
+        ));
+        // At the top of a file there is no parent: two constants may share a value.
+        assert!(!same_value(["", "A = 1\n", "B = 1\n"], "A = 1\nB = 1\n"));
+    }
+
+    #[test]
+    fn rule_9_every_change_of_both_sides_must_be_kept() {
+        assert!(lines_kept([BASE, OURS, THEIRS], MERGED));
+        // A side's function dropped.
+        assert!(!lines_kept([BASE, OURS, THEIRS], THEIRS));
+        // Text doubled.
+        assert!(!lines_kept(
+            [BASE, OURS, THEIRS],
+            &format!("{MERGED}fn b() -> i32 {{\n    2\n}}\n")
+        ));
+        // A re-indent dropped: leading whitespace counts.
+        let b = "def f():\n    x = 1\n";
+        let o = "def f():\n        x = 1\n\ndef g():\n    pass\n";
+        let t = "def f():\n    x = 2\n";
+        assert!(!lines_kept(
+            [b, o, t],
+            "def f():\n    x = 2\n\ndef g():\n    pass\n"
+        ));
+        // Text invented.
+        assert!(!lines_kept(
+            [BASE, OURS, THEIRS],
+            &format!("{MERGED}// note\n")
+        ));
+        // The same change on both sides may be kept once or twice; a trailing comma and
+        // blank lines do not count.
+        assert!(lines_kept(["a\n", "a\nb\n", "a\nb\n"], "a\nb\n"));
+        assert!(lines_kept(["a\n", "a\nb\n", "a\nb\n"], "a\nb\nb\n"));
+        assert!(lines_kept(
+            [
+                "{\n  \"a\": 1\n}\n",
+                "{\n  \"a\": 1,\n  \"b\": 2\n}\n",
+                "{\n  \"a\": 1\n}\n"
+            ],
+            "{\n  \"a\": 1,\n\n  \"b\": 2\n}\n"
+        ));
+    }
+
+    #[test]
+    fn rule_9_leaves_an_answer_that_lost_a_change() {
+        // The library's answer, trusted by every other rule, misses theirs' function.
+        let lost = "fn a() -> i32 {\n    1\n}\n\nfn b() -> i32 {\n    2\n}\n";
+        assert_eq!(judged(answer(lost)), left(LeftReason::LinesLost));
+    }
+
+    #[test]
+    fn rule_1_only_the_settling_rules_that_keep_both_sides_are_clean() {
+        let settled = |rules: &[&str]| {
+            let mut result = weave_core::entity_merge_fmt(
+                BASE,
+                OURS,
+                THEIRS,
+                "src/lib.rs",
+                &MarkerFormat::default(),
+                &Host::default(),
+            );
+            result.audit = vec![weave_core::EntityAudit {
+                name: "(file)".into(),
+                entity_type: "file".into(),
+                resolution: ResolutionStrategy::RuleSettled {
+                    rules: rules.iter().map(|r| r.to_string()).collect(),
+                },
+            }];
+            Outcome::from(result).clean
+        };
+        assert!(settled(&["D3 data key union"]));
+        assert!(settled(&[
+            "D0 agreement",
+            "D1 ours carries theirs",
+            "D3 set union"
+        ]));
+        assert!(!settled(&["D6 ours is layout only here"]));
+        assert!(!settled(&[
+            "D3 set union",
+            "D6 the sides differ only in layout here"
+        ]));
+        assert!(!settled(&["D4 layout-equal creations"]));
+        assert!(!settled(&[]));
+    }
+
+    #[test]
+    fn the_sibling_advisory_names_the_parent_to_check() {
+        let mut outcome = answer(MERGED);
+        outcome.siblings.push(Siblings {
+            entity_type: "class".into(),
+            name: "Counter".into(),
+            ours: vec!["b".into()],
+            theirs: vec!["c".into()],
+        });
+        let Verdict::Resolved { check, .. } = judged(outcome) else {
+            panic!("not resolved");
+        };
+        assert_eq!(check, ["Counter"]);
     }
 
     #[test]

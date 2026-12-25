@@ -37,7 +37,6 @@ weave-core = "=0.7.0"
 # weave-core asks for (see vendor/README.md).
 sem-core = { version = "=0.29.0", default-features = false, features = ["grammar-core"] }
 toml = "0.8.23"
-serde_yaml = "0.9.34"
 
 [dev-dependencies]
 # The crate's own integration tests read the test-only counters (`test-support`).
