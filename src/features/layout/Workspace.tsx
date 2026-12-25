@@ -284,7 +284,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   const cancelling = (write?.cancelling ?? false) || (tracked?.cancelling ?? false);
   function cancelRunning() {
     if (tracked) cancelOp(tracked.opId);
-    else cancelWrite(repoId, onError);
+    else if (write) cancelWrite(repoId, onError, write.opId);
   }
   const cancelNow = useRef(cancelRunning);
   cancelNow.current = cancelRunning;
