@@ -420,6 +420,28 @@ test("Enter before the check has answered is remembered and sent when the answer
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
+test("a remembered Enter waits while another write runs, and is sent once it ends", async () => {
+  const answers = heldChecks();
+  commands.remoteAdd.mockResolvedValue(null);
+  const onClose = vi.fn();
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={onClose} onFork={() => {}} />);
+  fireEvent.change(addressField(), { target: { value: "https://github.com/o/r.git" } });
+  fireEvent.keyDown(addressField(), { key: "Enter" });
+  await act(async () => vi.advanceTimersByTime(150));
+  let finish = () => {};
+  act(() => void runWrite(REPO, "Fetching app", () => new Promise<void>((r) => (finish = r))));
+  await act(async () => answers["https://github.com/o/r.git"].accept());
+  await flush();
+  expect(commands.remoteAdd).not.toHaveBeenCalled();
+  expect(screen.getByText("Wait for “Fetching app” to finish.")).toBeTruthy();
+  await act(async () => finish());
+  await flush();
+  await flush();
+  expect(commands.remoteAdd).toHaveBeenCalledTimes(1);
+  expect(commands.remoteAdd).toHaveBeenCalledWith(REPO, "origin", "https://github.com/o/r.git", expect.any(String));
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
 test("a remembered Enter is dropped when the address changes, and when the answer is a refusal, which is shown", async () => {
   const answers = heldChecks();
   render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);

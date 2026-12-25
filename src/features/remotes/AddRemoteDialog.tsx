@@ -12,7 +12,8 @@
  * after the last change, so the rule lives in one place; only the answer for the address as
  * it is now counts (while it is awaited the hint is the neutral one), and `Add remote` waits
  * for it. Enter pressed before it has come is remembered and sent once the answer for the
- * same address is "accepted"; a changed address or a refusal (then shown) drops it.
+ * same address is "accepted" (once another write that started meanwhile has ended); a changed
+ * address or a refusal (then shown) drops it.
  *
  * `GitHub`: see `GithubTab`, which owns its status read, its choice, its name and the
  * fork box; the dialog gives it the write (`send`) both tabs share.
@@ -147,11 +148,12 @@ export function AddRemoteDialog({ bench, taken, onClose, onFork }: Props) {
   else hint = { text: answer.message, danger: true };
 
   // A remembered Enter: dropped when the address changed, sent or dropped once the
-  // answer for its address has come.
+  // answer for its address has come; kept while another write runs, and sent when it ends.
   useEffect(() => {
     if (queued === null) return;
     if (queued !== url) setQueued(null);
     else if (answer !== null) {
+      if (answer.ok && busy !== null) return;
       setQueued(null);
       if (!blocked) sendUrl();
     }
