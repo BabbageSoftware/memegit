@@ -166,7 +166,7 @@ describe("Change address", () => {
   });
 
   test("a stored address whose sign-in name the field leaves out says, above the buttons, that saving drops it (B179)", () => {
-    const SAID = "The stored address has a sign-in name that is not shown here. Saving drops it unless you type it in.";
+    const SAID = "The stored address has a sign-in name that is not shown here. Saving drops it.";
     render(<RemoteFieldDialog bench={bench} name="deployed" what="Address" onClose={() => {}} />);
     const line = screen.getByText(SAID);
     expect(line.compareDocumentPosition(button("Cancel")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

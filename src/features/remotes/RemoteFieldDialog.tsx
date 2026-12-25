@@ -39,7 +39,7 @@ export function addressLabel(name: string): string {
 /** Said in the address dialog when the stored address holds a password or token. */
 export const DROPS_SECRET = "The stored address holds a password. Saving removes it, and this cannot be undone.";
 /** The field leaves out a sign-in name that is no secret (`deploy@host`); the core never gives the name. */
-export const DROPS_USER = "The stored address has a sign-in name that is not shown here. Saving drops it unless you type it in.";
+export const DROPS_USER = "The stored address has a sign-in name that is not shown here. Saving drops it.";
 
 /** `NAME pushes to a different address. It is not changed.` */
 export function pushLine(name: string): string {
