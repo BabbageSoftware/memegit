@@ -15,7 +15,7 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { reachable, subscribeLayers, topLayer } from "../layout/layers";
-import { oneLine } from "../oplog/text";
+import { clockTime, oneLine } from "../oplog/text";
 import { Card } from "./Card";
 import { clearAll, markAllRead, removeNotification, useNotifications } from "./store";
 
@@ -69,12 +69,6 @@ export function toggleInbox(): void {
 
 /** Marks the buttons that open or close the inbox themselves: a press on one is not "outside". */
 export const INBOX_TOGGLE = "data-mg-inbox-toggle";
-
-/** `at` as the inbox writes a time: hours and minutes, 24-hour (`16:26`). */
-export function clockTime(at: number): string {
-  const d = new Date(at);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-}
 
 export function Inbox() {
   const isOpen = useInboxOpen();

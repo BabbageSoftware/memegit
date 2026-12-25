@@ -4,7 +4,7 @@
 //!
 //! `branch.<b>.remote` and `branch.<b>.merge` are untrusted input: the remote counts only
 //! when it is, byte for byte, one of the configured remotes' names that may reach Git
-//! ([`is_usable_remote`](crate::write::remote_ops::is_usable_remote): not empty, not starting with `-`, not `.`), or exactly `.` for an
+//! ([`is_usable_remote`](super::refs::is_usable_remote): not empty, not starting with `-`, not `.`), or exactly `.` for an
 //! upstream in this repository; the merge value only when it is `refs/heads/NAME` with a
 //! valid NAME, set once ([`upstream_branch`]). Anything else means "no upstream", and
 //! nothing of the raw values is returned.

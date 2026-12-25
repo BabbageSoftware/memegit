@@ -10,7 +10,7 @@
  * saved), a merge shows no preview: the interface makes no claim about the kind of merge.
  */
 import { useSyncExternalStore } from "react";
-import { commands, type PreviewKey } from "../../ipc/bindings";
+import { commands, type PreviewKey, type Settings } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { askGhostsAgain } from "../ghost/ghostStore";
 import { pullModeChoices, readPullMode } from "./pullMode";
@@ -28,13 +28,14 @@ function set(next: boolean | null) {
 }
 
 /**
- * Reads the saved setting at launch, and in the same read the saved pull (`pullMode.ts`), so
- * the launch makes no read of its own for it; a failure is reported and leaves both as they are.
+ * Takes the saved setting at launch from `read` (a settings read; by default one of its own),
+ * and in the same read the saved pull (`pullMode.ts`), so the launch makes no read of its own
+ * for it; a failure is reported and leaves both as they are.
  */
-export function startFastForward(report: (e: unknown) => void): void {
+export function startFastForward(report: (e: unknown) => void, read: Promise<Settings> = commands.settingsGet()): void {
   const since = fastForwardChoices();
   const pullSince = pullModeChoices();
-  commands.settingsGet().then(
+  read.then(
     (s) => {
       readFastForward(s.merge_fast_forward, since);
       readPullMode(s.pull_mode, pullSince);

@@ -26,16 +26,17 @@
  * no repository the core can read is passed over for the next.
  */
 import { Suspense, lazy, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { commands, type CoreError, type GithubRepo, type GithubStatus } from "../../ipc/bindings";
+import { commands, type GithubRepo, type GithubStatus } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { tellAccount, useKnownAccount } from "../github/account";
 import { hasGithubRemote, isGithubRemote } from "../github/githubActions";
-import { CANNOT_LIST, NOT_SET_UP } from "../github/sentences";
-import { originTaken, remoteNameProblem } from "../github/NewRepositoryDialog";
+import { CANNOT_LIST, NOT_SET_UP, onGithub } from "../github/sentences";
+import { originTaken, remoteNameProblem } from "../github/remoteName";
 import { RepoList, type Taken } from "../github/RepoList";
 import { notifyError } from "../oplog/Notice";
-import { oneLine } from "../oplog/text";
+import { oneLine, showsAsIs } from "../oplog/text";
 import type { Workbench } from "../refs/actions";
+import { isRefusal } from "../actions/refusal";
 
 // The connect dialog is loaded when first opened, as everywhere.
 const ConnectDialog = lazy(() => import("../github/ConnectDialog").then((m) => ({ default: m.ConnectDialog })));
@@ -44,14 +45,6 @@ export const CONNECT_TO_CHOOSE = "Connect to GitHub to choose from your reposito
 
 /** Where a refusal of the add is shown. */
 export type Errors = { name: (m: string | null) => void; address: (m: string | null) => void };
-
-/**
- * Whether a failure is the core's refusal (of a name or an address): made before any Git
- * command whose failure is logged, it is `GitFailed` with no log entry.
- */
-export function isRefusal(e: CoreError): boolean {
-  return e.kind === "GitFailed" && e.log_entry == null;
-}
 
 /** What the tab shows: nothing until the status is read, then by the account. */
 type View = "wait" | "notSetUp" | "connect" | "cannotList" | "list";
@@ -202,7 +195,7 @@ export function GithubTab({ bench, taken, busy, sending, send, onClose, onFork, 
   if (!originTaken(taken)) suggested = "origin";
   else if (chosen !== null) {
     const owner = chosen.repo.owner;
-    if (oneLine(owner) === owner && remoteNameProblem(owner, taken) === null) suggested = owner;
+    if (showsAsIs(owner) && remoteNameProblem(owner, taken) === null) suggested = owner;
   }
   const name = typedName ?? suggested;
   const blocked = busy !== null || sending || view !== "list" || chosen === null || name.trim() === "";
@@ -256,7 +249,7 @@ export function GithubTab({ bench, taken, busy, sending, send, onClose, onFork, 
                 />
                 {chosen !== null && (
                   <p data-testid="github-chosen" className={`select-text text-xs break-words ${addressError ? "text-danger" : "text-fg-muted"}`}>
-                    {addressError ?? `${oneLine(`${chosen.repo.owner}/${chosen.repo.name}`)} on GitHub`}
+                    {addressError ?? onGithub(chosen.repo.owner, chosen.repo.name)}
                   </p>
                 )}
               </div>

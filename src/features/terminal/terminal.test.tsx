@@ -1,3 +1,4 @@
+import { headOidFromRefs } from "../../test/headOid";
 import { useEffect } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -29,6 +30,8 @@ const commands = vi.hoisted(() => ({
   promptHelperMissing: vi.fn(() => Promise.resolve(null)),
   // The active tab's references, read for the header and the status bar; not answered here.
   refsList: vi.fn(() => new Promise(() => {})),
+  // HEAD's id, as the references above say it (`useWorkingRow` asks for it when the tree goes clean).
+  headOid: vi.fn(),
 }));
 vi.mock("../../ipc/bindings", () => ({
   commands,
@@ -122,6 +125,8 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
 });
+
+commands.headOid.mockImplementation(headOidFromRefs(commands.refsList));
 
 beforeEach(() => {
   vi.clearAllMocks();

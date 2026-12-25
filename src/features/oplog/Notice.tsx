@@ -32,7 +32,6 @@ import {
   clearAll,
   forgetRepo,
   hasAction,
-  MAX_NOTIFICATIONS,
   withdrawAction,
   type NoticeAction,
 } from "../notify/store";
@@ -40,9 +39,6 @@ import { connectAction } from "../github/connect";
 
 export { Toasts as Notices } from "../notify/Toasts";
 export type { NoticeAction } from "../notify/store";
-
-/** How many notices are kept at once; the oldest go first. */
-export const MAX_NOTICES = MAX_NOTIFICATIONS;
 
 let shellEnvAsked = false;
 let helperAsked = false;

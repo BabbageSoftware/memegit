@@ -12,6 +12,7 @@ import type { FlowKind } from "../../ipc/bindings";
 import type { Action, Entry } from "../actions/types";
 import { currentStatus } from "../changes/statusStore";
 import { headName, type Workbench } from "../refs/actions";
+import { isUnborn } from "../status/head";
 import { checkedOutAt } from "../worktrees/worktrees";
 import { finishBlocked } from "./finish";
 import { FIRST_COMMIT, KIND_WORD, KINDS, flowOf, kindOf, missingBranch, ready } from "./flow";
@@ -19,7 +20,7 @@ import { FIRST_COMMIT, KIND_WORD, KINDS, flowOf, kindOf, missingBranch, ready } 
 /** Set up, or the settings once set up (`flow.setup` both times); waits for a first commit. */
 function setupAction(bench: Workbench, busy: string | null, label: string): Action {
   const head = bench.refs()?.head;
-  const unborn = head !== undefined && "Unborn" in head && head.Unborn !== undefined;
+  const unborn = isUnborn(head);
   return {
     kind: "run",
     id: "flow.setup",

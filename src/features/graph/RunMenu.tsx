@@ -6,7 +6,7 @@
 import { runMenuEntries } from "../actions/runActions";
 import { toMenuItem } from "../actions/types";
 import type { Workbench } from "../refs/actions";
-import { useBusyTitle } from "../refs/RefMenu";
+import { useBusyTitle } from "../actions/busyTitle";
 import { Menu } from "../menu/Menu";
 import type { Run } from "./run";
 

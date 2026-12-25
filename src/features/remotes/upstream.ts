@@ -10,6 +10,7 @@
  * same way.
  */
 import type { BranchInfo_Serialize as BranchInfo, Refs_Serialize } from "../../ipc/bindings";
+import { unbornBranch } from "../status/head";
 
 export type UpstreamOf = { kind: "Remote"; remote: string; branch: string } | { kind: "Local"; branch: string } | null;
 
@@ -40,7 +41,7 @@ export type Tracked = { name: string; upstream: UpstreamOf; info: BranchInfo | n
 export function tracked(refs: Refs_Serialize | null | undefined, branch: string | null = null): Tracked | null {
   if (!refs) return null;
   const head = refs.head;
-  const unborn = "Unborn" in head && head.Unborn !== undefined ? head.Unborn : null;
+  const unborn = unbornBranch(head);
   if (unborn !== null && (branch === null || branch === unborn)) {
     const up = refs.unborn_upstream;
     return { name: unborn, upstream: up ? fromConfig(refs, up.remote, up.branch) : null, info: null };

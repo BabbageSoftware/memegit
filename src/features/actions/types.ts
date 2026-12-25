@@ -4,11 +4,10 @@
  * definitions, so their wording, availability, danger mark and what runs cannot
  * disagree. Each place keeps its own order, separators and look.
  */
-import type { ForecastKind, RebaseStart, RepoId } from "../../ipc/bindings";
-import { writeInFlight } from "../layout/writeGate";
+import type { ForecastKind, RebaseStart } from "../../ipc/bindings";
 import type { MenuItem } from "../menu/Menu";
 import { oneLine } from "../oplog/text";
-import type { RefTarget } from "../refs/RefMenu";
+import type { RefTarget } from "../refs/target";
 import type { PreviewKey } from "./previewKey";
 
 /** The forecast an action asks for while it is about to be chosen. */
@@ -37,7 +36,7 @@ export type Action = {
   danger?: boolean;
   /** The core's write variant, as known when drawn; null when it runs no Git command. */
   preview: PreviewKey | null;
-  /** The command it runs, filled in, where known in full (the palette shows it in place of the preview's template). */
+  /** The command it runs, filled in, where known in full, or the commands it runs joined with `&&` in their order (the palette shows it in place of the preview's template). */
   command?: string | null;
   /** The same function the menu runs, confirmations and offers included. */
   run: () => void;
@@ -83,9 +82,4 @@ export function toMenuItem(a: Action): MenuItem {
 /** The reason writes are disabled while `running` runs, or null. The label may hold repository text. */
 export function busyText(running: string | null): string | null {
   return running ? `Wait for “${oneLine(running)}” to finish` : null;
-}
-
-/** The reason writes of `repoId` are disabled now, or null. */
-export function busyTitle(repoId: RepoId): string | null {
-  return busyText(writeInFlight(repoId));
 }

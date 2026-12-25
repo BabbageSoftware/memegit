@@ -18,7 +18,7 @@ import { abort, conflictedFiles, cont, skip, SKIPPABLE } from "../conflicts/fini
 import { OP_NAME } from "../conflicts/labels";
 import { oneLine } from "../oplog/text";
 import { gatedWrite } from "../layout/gatedWrite";
-import type { WriteResult } from "../layout/writeGate";
+import type { RunningWrite, WriteResult } from "../layout/writeGate";
 import { headName, headOid, short, stashPop, write, type Workbench } from "../refs/actions";
 import { fetchRepo, pullBranchRepo, pullRepo } from "../remotes/ops";
 import { asksWhere, pushOrAsk, pushPlan } from "../remotes/push";
@@ -76,6 +76,13 @@ function filled(key: PreviewKey, remote: string, refspec: string | null): string
   // Replaced by function, so a `$` in a name is taken as it is.
   const withRemote = template.replace("<remote>", () => remote);
   return refspec === null ? withRemote : withRemote.replace("<refspec>", () => refspec);
+}
+
+/** Continue at a rebase stop whose typed message was refused: the amend, then the continue, as the core runs them; null before the templates are in. */
+function amendThenContinue(): string | null {
+  const amend = previewText("RebaseContinueAmend");
+  const cont = previewText("RebaseContinue");
+  return amend === null || cont === null ? null : `${amend} && ${cont}`;
 }
 
 /** What Push of `branch` (null: the current one) runs, filled in, for a branch with commits and an upstream on a remote; null otherwise. */
@@ -407,6 +414,7 @@ export function finishActions(repoId: RepoId, status: Status | null, busy: strin
   if (!status || !op) return [];
   const name = OP_NAME[op];
   const conflicted = status.conflicted.length;
+  const amendFirst = op === "Rebase" && status.rebase_step?.message_refused === true;
   return [
     {
       kind: "run",
@@ -414,7 +422,11 @@ export function finishActions(repoId: RepoId, status: Status | null, busy: strin
       label: `Continue the ${name}`,
       short: "Continue",
       disabled: busy ?? (conflicted > 0 ? `Resolve ${conflictedFiles(conflicted)} first` : null),
-      preview: `${op}Continue`,
+      // At a rebase stop where a hook or signing refused the typed message, the core amends
+      // the message first (`RebaseContinueAmend`), then runs `git rebase --continue` (B187).
+      // The key names the amend alone; `command` shows both, in the order they run.
+      preview: amendFirst ? "RebaseContinueAmend" : `${op}Continue`,
+      ...(amendFirst ? { command: amendThenContinue() } : {}),
       run: () => cont(repoId, op),
     },
     ...(SKIPPABLE.has(op)
@@ -441,6 +453,16 @@ export function finishActions(repoId: RepoId, status: Status | null, busy: strin
       run: () => abort(repoId, op),
     },
   ];
+}
+
+/**
+ * Whether the running write `write` counts as being cancelled: its own Cancel was asked, or
+ * the Cancel of `op`, the remote operation (fetch, pull, push) it runs as, which the progress
+ * toast also cancels. `op` counts only when it is that write's (the same op id). Each caller
+ * finds `op` its own way.
+ */
+export function writeCancelling(write: RunningWrite, op: { opId: string; cancelling: boolean } | null | undefined): boolean {
+  return write.cancelling || (op?.opId === write.opId && op.cancelling);
 }
 
 /** Cancel of the running write `running`; disabled once asked. */

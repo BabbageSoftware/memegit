@@ -2,6 +2,7 @@
  * Every menu's and bar's items as they are drawn (label, disabled, title, danger), fixed
  * before the action list replaced where they come from, so the list changes none of them.
  */
+import { headOidFromRefs } from "../../test/headOid";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Refs_Serialize, Status } from "../../ipc/bindings";
@@ -14,6 +15,8 @@ const commands = vi.hoisted(() => ({
   undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   status: vi.fn(),
   refsList: vi.fn(),
+  // HEAD's id, as the references above say it (`useWorkingRow` asks for it when the tree goes clean).
+  headOid: vi.fn(),
   graphLen: vi.fn(),
   graphRows: vi.fn(),
   graphIndexOf: vi.fn(),
@@ -124,6 +127,8 @@ async function hold(label = "Merging feat") {
   runWrite(1, label, () => held);
   await settle();
 }
+
+commands.headOid.mockImplementation(headOidFromRefs(commands.refsList));
 
 beforeEach(() => {
   vi.clearAllMocks();

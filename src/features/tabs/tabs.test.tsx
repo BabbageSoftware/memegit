@@ -1,3 +1,4 @@
+import { headOidFromRefs } from "../../test/headOid";
 import { StrictMode } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -23,6 +24,8 @@ const commands = vi.hoisted(() => ({
   tabActivate: vi.fn(),
   // The active tab's references, read for the header and the status bar; not answered here.
   refsList: vi.fn(() => new Promise(() => {})),
+  // HEAD's id, as the references above say it (`useWorkingRow` asks for it when the tree goes clean).
+  headOid: vi.fn(),
 }));
 vi.mock("../../ipc/bindings", () => ({
   commands,
@@ -64,6 +67,8 @@ afterEach(() => {
   cleanup();
   resetViews();
 });
+
+commands.headOid.mockImplementation(headOidFromRefs(commands.refsList));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -204,6 +209,8 @@ test("the tab list holds only tabs; arrows move between them and Delete closes o
   // The pointer's close buttons are still there.
   fireEvent.click(screen.getByTitle("Close gamma"));
   expect(onClose).toHaveBeenLastCalledWith(3);
+  // Its name is its title: the palette's row for the same close says the same words.
+  expect(screen.getByTitle("Close gamma").getAttribute("aria-label")).toBe("Close gamma");
 });
 
 test("closing the active tab activates its neighbour", async () => {

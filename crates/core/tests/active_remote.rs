@@ -368,7 +368,10 @@ async fn no_hand_written_remote_name_is_registered_as_a_secret() {
         .await
         .unwrap();
     let written = last_command(&oplog, " config ");
-    assert_eq!(written, "git config --local memegit.test https://host/r");
+    assert_eq!(
+        written,
+        "git config --local memegit.test https://[…]@host/r"
+    );
 }
 
 /// A remote named by hand in an address's form shows in the log as Git prints it, its
@@ -389,7 +392,7 @@ async fn a_remote_named_like_an_address_shows_without_its_credentials() {
         .find(|e| e.command == "git remote")
         .expect("git remote ran");
     assert!(
-        listing.output.lines().any(|l| l == "https://host/r"),
+        listing.output.lines().any(|l| l == "https://[…]@host/r"),
         "{:?}",
         listing.output
     );

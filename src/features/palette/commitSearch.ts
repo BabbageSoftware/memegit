@@ -8,11 +8,11 @@
  * completes after an answer given while it was still running.
  */
 import { useEffect, useRef, useState } from "react";
-import { commands, type GraphMatches, type RepoId } from "../../ipc/bindings";
+import { commands, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onGraphProgress } from "../../ipc/events";
 import type { WorkspaceContext } from "../actions/context";
-import { commitCount } from "../graph/limitText";
+import { commitsHeading } from "../graph/limitText";
 import { SEARCH_PAUSE_MS } from "../graph/SearchBox";
 import { notifyError } from "../oplog/Notice";
 
@@ -21,18 +21,22 @@ export type CommitSearch = { heading: string; rows: { oid: string; summary: stri
 /** Matches whose summaries are read; the section shows no more. */
 const SHOWN = 8;
 const MIN_QUERY = 3;
+/** The most rows one ask for the matches' summaries spans. */
+const SPAN = 64;
 
 /**
- * The section's heading: the scope searched when it is not All, as the search count names
- * it, and the newest commits searched when the history was cut, in every scope (in a
- * narrow scope N is the limit the graph was built with).
+ * The row ranges `[start, end)` that hold `rows` (match indices): each starts at a match and
+ * reaches the furthest match within `SPAN` rows of it, so close matches share one ask.
  */
-function commitsHeading(m: GraphMatches): string {
-  const n = () => commitCount(m.limit);
-  if (m.scope === "CurrentBranch") return m.truncated ? `Commits in the newest ${n()} commits of this branch` : "Commits in this branch";
-  if (m.scope === "Mine") return m.truncated ? `Your commits among the newest ${n()}` : "Your commits";
-  // Capped, `searched` is where the search stopped, not the commits the graph holds.
-  return m.truncated && !m.capped ? `Commits in the newest ${commitCount(m.searched)} commits` : "Commits";
+function rangesOf(rows: readonly number[]): [number, number][] {
+  const sorted = [...rows].sort((a, b) => a - b);
+  const out: [number, number][] = [];
+  for (const i of sorted) {
+    const last = out.at(-1);
+    if (last && i < last[0] + SPAN) last[1] = Math.max(last[1], i + 1);
+    else out.push([i, i + 1]);
+  }
+  return out;
 }
 
 type Found = { repoId: RepoId; query: string; generation: number; complete: boolean; result: CommitSearch };
@@ -82,10 +86,17 @@ export function useCommitSearch(ws: WorkspaceContext | null, query: string): Com
       commands.graphSearch(repoId, query).then((m) => {
         if (stale() || m.generation < newest.current) return;
         newest.current = m.generation;
-        const pages = m.rows.slice(0, SHOWN).map((i) => commands.graphRows(repoId, i, i + 1));
-        Promise.all(pages).then((answers) => {
+        const matches = m.rows.slice(0, SHOWN);
+        const ranges = rangesOf(matches);
+        Promise.all(ranges.map(([start, end]) => commands.graphRows(repoId, start, end))).then((answers) => {
           if (stale() || m.generation < newest.current) return;
-          const rows = answers.flatMap((p) => (p.generation === m.generation && p.rows[0] ? [{ oid: p.rows[0].oid, summary: p.rows[0].summary }] : []));
+          // Each match's row, from the answer whose range holds it, in the order the core matched.
+          const rows = matches.flatMap((i) => {
+            const at = ranges.findIndex(([start, end]) => i >= start && i < end);
+            const p = answers[at];
+            const r = p.generation === m.generation ? p.rows[i - ranges[at][0]] : undefined;
+            return r ? [{ oid: r.oid, summary: r.summary }] : [];
+          });
           const heading = commitsHeading(m);
           setFound({ repoId, query, generation: m.generation, complete: m.complete, result: { heading, rows } });
           // Once per generation, so an answer that stays incomplete is not asked for forever.

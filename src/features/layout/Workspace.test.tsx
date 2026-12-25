@@ -1,3 +1,4 @@
+import { headOidFromRefs } from "../../test/headOid";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { GraphRow } from "../../ipc/bindings";
@@ -9,6 +10,8 @@ const commands = vi.hoisted(() => ({
   undoRun: vi.fn(() => Promise.resolve(null)),
   undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   refsList: vi.fn(),
+  // HEAD's id, as the references above say it (`useWorkingRow` asks for it when the tree goes clean).
+  headOid: vi.fn(),
   graphLen: vi.fn(),
   graphRows: vi.fn(),
   graphIndexOf: vi.fn(),
@@ -86,11 +89,14 @@ import { forgetPriority } from "../priority/priority";
 import { Workspace } from "./Workspace";
 import { forgetOpenedForTests } from "../working/useWorkingRow";
 import { loadEditor } from "../diff/editorChunk";
+import { loadDialogs } from "./lazyDialog";
 import { resetAccountForTests } from "../github/account";
 
 // The editor chunk loads once before the tests: a test's first `diff-editor` then does not
 // wait on its import within the default second.
 beforeAll(() => loadEditor());
+// The dialogs' chunks too, as the app loads them after its first frame.
+beforeAll(() => loadDialogs());
 
 const VIEWPORT = 600;
 const oidOf = (i: number) => String(i).padStart(40, "0");
@@ -112,6 +118,8 @@ async function emit(name: string, payload: unknown) {
     for (const l of listeners.map.get(name) ?? []) l({ payload });
   });
 }
+
+commands.headOid.mockImplementation(headOidFromRefs(commands.refsList));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -863,6 +871,25 @@ test("the running band shows a write's label on one line, its Cancel named the s
   expect(within(band.parentElement!).getByRole("button", { name: "Cancel Switching to a[U+202E]b" })).toBeTruthy();
   await act(async () => resolve(null));
   await result;
+});
+
+test("the palette's Cancel of a local write says Cancelling… once the band's Cancel is pressed", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByText("feat/x");
+  let rejectCommit!: (e: unknown) => void;
+  commands.commit.mockReturnValue(new Promise((_, reject) => (rejectCommit = reject)));
+  commands.opCancel.mockResolvedValue(null);
+  act(() => {
+    void gatedWrite(5, "Committing", (opId) => commands.commit(5, "message", false, opId));
+  });
+  const cancel = () => paletteActions(null, workspaceContext()).find((e) => e.id === "write.cancel");
+  expect([cancel()?.label, cancel()?.disabled]).toEqual(["Cancel Committing", null]);
+  const band = screen.getByText(/Committing…/).closest("[role=status]") as HTMLElement;
+  fireEvent.click(within(band.parentElement!).getByRole("button", { name: "Cancel Committing" }));
+  expect([cancel()?.label, cancel()?.disabled]).toEqual(["Cancel Committing", "Cancelling…"]);
+  await act(async () => rejectCommit({ kind: "Cancelled", message: "The Git command was cancelled.", detail: null }));
+  await act(async () => {});
+  expect(cancel()).toBeUndefined();
 });
 
 test("a branch dragged from the list onto the working row opens the drop menu, runs nothing, and goes with the branch", async () => {
@@ -1983,6 +2010,7 @@ describe("the working row steps aside (spec, Part 4)", () => {
     await frame();
     expect(screen.getByRole("menu")).toBeTruthy();
     const reads = commands.refsList.mock.calls.length;
+    const headReads = commands.headOid.mock.calls.length;
     const seen: (string | null)[] = [];
     for (const s of [CLEAN, DIRTY, CLEAN, DIRTY, CLEAN]) {
       await statusNow(s);
@@ -1993,11 +2021,14 @@ describe("the working row steps aside (spec, Part 4)", () => {
     // Nothing moves under the menu, and HEAD is not read while it is open.
     expect(seen).toEqual([null, null, null, null, null]);
     expect(commands.refsList.mock.calls.length - reads).toBe(0);
+    expect(commands.headOid.mock.calls.length - headReads).toBe(0);
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await act(async () => {});
     await act(async () => {});
-    // One read of HEAD, for the clean arrival held under the menu.
-    expect(commands.refsList.mock.calls.length - reads).toBe(1);
+    // One read of HEAD's id (B247: not of every reference), for the clean arrival held under the menu.
+    expect(commands.headOid.mock.calls.length - headReads).toBe(1);
+    expect(commands.headOid).toHaveBeenLastCalledWith(7);
+    expect(commands.refsList.mock.calls.length - reads).toBe(0);
     expect(selected()).toBe(HEAD);
     expect(rowButton()).toBeNull();
   });

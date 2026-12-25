@@ -98,34 +98,26 @@
  * selects the row. It is found as a press finds it (`labelAt`), once, on the `dblclick`
  * alone: nothing is added to the frame or to the pointer's other events.
  */
-import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type Ref } from "react";
-import { commands, type GraphLength, type GraphRow, type GraphRun, type GraphScope, type HeadState, type RefLabel, type Refs_Serialize, type RepoId, type RunTo } from "../../ipc/bindings";
+import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type Ref } from "react";
+import { commands, type GraphLength, type GraphRow, type GraphScope, type HeadState, type RefLabel, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onGraphProgress } from "../../ipc/events";
 import { markFirstGraphRows, scrollIfMeasuring } from "../../measure/measure";
-import { addDropSurface, currentDrag, inertNow, redoDropTarget, subscribeDrag, useDrag, watchPress, type DragSource, type DropAt } from "../drag/drag";
+import { addDropSurface, currentDrag, inertNow, redoDropTarget, subscribeDrag, watchPress, type DragSource, type DropAt } from "../drag/drag";
 import { currentGhost, subscribeGhost, type Ghost } from "../ghost/ghostStore";
 import { ghostMarks, type GhostMarks } from "../ghost/ghostText";
-import { HostIcon } from "../icons/HostIcon";
 import { notifyInfo } from "../oplog/Notice";
 import type { CommitTarget } from "../refs/actions";
-import type { RefTarget } from "../refs/RefMenu";
+import type { RefTarget } from "../refs/target";
 import { oneLine } from "../oplog/text";
-import type { HostKind } from "../remotes/host";
 import { worktreeAt, worktreeTarget } from "../worktrees/worktrees";
 import {
   BAR_WIDTH,
   currentBranch,
   drawGraph,
-  fullLabels,
   GRAPH_MIN,
-  hiddenLabels,
   labelAt,
-  markedSpans,
   PAD,
-  paintColour,
   pillAt,
-  PILL_HEIGHT,
-  PILL_STYLES,
   readTheme,
   REFS_DEFAULT,
   ROW_HEIGHT,
@@ -134,10 +126,12 @@ import {
   type Theme,
   visibleRange,
 } from "./draw";
+import { Hover, HoverCard, type HoverTarget } from "./hoverCard";
 import { endLine, NO_EMAIL, noneMine, olderThanLoaded, SHOWING_ALL } from "./limitText";
-import { MARK_GAP, MARK_SIZE, marksOf, pillMarks, remoteKind, rowOnRemote, type BranchMarks, type PillMarks } from "./remoteMarks";
+import { marksOf, pillMarks, rowOnRemote, sameMarks, type PillMarks } from "./remoteMarks";
 import { createRowCache, type RowCache } from "./rowCache";
-import { CAPPED, far, idsOf, runOf, sameRun, selectedText, shorter, type Run } from "./run";
+import type { Run } from "./run";
+import { RunAsks } from "./runAsks";
 import { edgeStep, watchSweep } from "./sweep";
 
 /**
@@ -148,8 +142,6 @@ export type GraphInfo = { scope: GraphScope; limit: number; email: string | null
 
 /** What other parts of the interface can ask of the graph. */
 export type GraphHandle = {
-  /** Re-reads the graph's length and generation; a replaced graph is fetched afresh. */
-  refresh(): void;
   /**
    * Selects commit `oid` and scrolls to it, now or when the walk reaches it. Does
    * nothing if the walk completes without it, except when the walk reached it and stopped
@@ -248,21 +240,11 @@ const SCROLLBAR = 16;
 /** A press of the primary button with no modifier key: only such a press drags or sweeps. */
 const plainPress = (e: globalThis.PointerEvent) => e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey;
 
-/** How long the pointer rests on a row's part of the branch column before its card shows. */
-const HOVER_MS = 120;
-/** The card's border and padding: its first pill sits where the row's first pill is drawn. */
-const CARD_EDGE = 5;
-/** Between the card's pills, as between the row's. */
-const CARD_GAP = 4;
-
 /**
  * Wheel events closer together than this are one gesture (a trackpad's inertia sends them
  * about every 16 ms after the fingers lift).
  */
 const WHEEL_GAP_MS = 150;
-
-/** The row whose card is shown. */
-type HoverTarget = { index: number; oid: string };
 
 type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onRefMenu" | "onScrolled" | "onInfo" | "onLeaveTop" | "refs" | "head" | "onGraphWidth" | "onSwitch" | "onRun" | "onRunMenu"> & {
   onLive: (text: string) => void;
@@ -348,7 +330,6 @@ export function GraphCanvas({
   useImperativeHandle(
     ref,
     () => ({
-      refresh: () => viewRef.current?.refresh(),
       reveal: (oid: string) => viewRef.current?.reveal(oid),
       showRow: (index: number, generation: number) => viewRef.current?.showRow(index, generation),
       focus: () => scrollerRef.current?.focus(),
@@ -412,165 +393,11 @@ export function GraphCanvas({
   );
 }
 
-/**
- * Every label of a hovered row, in full, one pill per line, over the row: its first pill
- * where the row's first pill is drawn, in the canvas's colours and shapes. Mouse only
- * (`aria-hidden`; the left panel lists every reference). Rendered when it shows and hides,
- * never per pointer move.
- */
-function HoverCard({ view, target, repoId }: { view: GraphView; target: HoverTarget; repoId: RepoId }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const card = view.card(target);
-  // A drag hides the card when it starts.
-  const dragging = useDrag(repoId) !== null;
-  useEffect(() => {
-    if (dragging) view.hideCard();
-  }, [dragging, view]);
-  // Not rendered when its row is gone; the view hides it then.
-  const shown = card !== null;
-  useEffect(() => {
-    const el = ref.current;
-    if (el === null) return;
-    view.setCardElement(el);
-    const leave = (e: globalThis.PointerEvent) => view.leftCard(e);
-    el.addEventListener("pointerleave", leave);
-    return () => {
-      el.removeEventListener("pointerleave", leave);
-      view.setCardElement(null);
-    };
-  }, [view, shown]);
-  // A name cut by the section's width carries the whole name as its title.
-  useLayoutEffect(() => {
-    for (const pill of ref.current?.querySelectorAll<HTMLElement>("[data-label-index]") ?? []) {
-      // A pill with marks, or a remote branch's with its icon, cuts its name alone.
-      const name = pill.dataset.marked === undefined ? pill : (pill.querySelector<HTMLElement>("[data-pill-name]") ?? pill);
-      if (name.scrollWidth > name.clientWidth) pill.title = pill.dataset.name!;
-    }
-  }, [target]);
-  if (card === null) return null;
-  const { labels, theme, lane, top, maxHeight } = card;
-  return (
-    <div
-      ref={ref}
-      data-hover-card=""
-      aria-hidden="true"
-      style={{ left: PAD - CARD_EDGE, top, maxWidth: `calc(100% - ${PAD - CARD_EDGE}px)`, maxHeight, font: theme.font, gap: CARD_GAP }}
-      className="absolute z-5 flex flex-col items-start overflow-x-hidden overflow-y-auto rounded border border-line bg-raised p-1 shadow-md"
-      onPointerDown={(e: PointerEvent) => {
-        const pill = (e.target as Element).closest<HTMLElement>("[data-label-index]");
-        view.pressCard(e.nativeEvent, target, pill === null ? null : labels[Number(pill.dataset.labelIndex)]);
-      }}
-      onClick={() => view.chooseCard(target)}
-      onDoubleClick={(e: MouseEvent) => {
-        const pill = (e.target as Element).closest<HTMLElement>("[data-label-index]");
-        if (pill !== null) view.switchCard(target, labels[Number(pill.dataset.labelIndex)].label);
-      }}
-      // The card is not inside the scroller: a wheel on it scrolls the graph, which hides it.
-      onWheel={(e) => view.wheelCard(e.deltaY, e.deltaMode)}
-      onContextMenu={(e: MouseEvent) => {
-        e.preventDefault();
-        const pill = (e.target as Element).closest<HTMLElement>("[data-label-index]");
-        view.menuCard(target, pill === null ? null : labels[Number(pill.dataset.labelIndex)].label, e.clientX, e.clientY);
-      }}
-    >
-      {labels.map(({ label, ticked }, i) => {
-        const style = PILL_STYLES[ticked ? "Head" : label.kind];
-        const fill = style.fill === null ? "transparent" : paintColour(style.fill, theme, lane);
-        const name = ticked ? card.tick : view.cardText(label);
-        const marks = card.marksOf(label);
-        // A remote branch's pill starts with its server's icon, as the canvas draws it.
-        const server = !ticked && label.kind === "Remote" ? card.kindOf(label) : null;
-        const iconed = marks !== undefined || server !== null;
-        return (
-          <Fragment key={i}>
-            <span
-              data-label-index={i}
-              data-name={name}
-              data-marked={iconed ? "" : undefined}
-              style={{
-                height: PILL_HEIGHT,
-                lineHeight: `${PILL_HEIGHT - 2}px`,
-                padding: "0 3px",
-                borderRadius: style.radius,
-                border: `1px solid ${style.stroke === null ? fill : paintColour(style.stroke, theme, lane)}`,
-                background: fill,
-                color: paintColour(style.text, theme, lane),
-              }}
-              className={iconed ? "flex max-w-full shrink-0 items-center" : "block max-w-full shrink-0 truncate"}
-            >
-              {marks !== undefined ? <CardMarks name={name} marks={marks} /> : server !== null ? <CardServer name={name} kind={server} /> : name}
-            </span>
-            {marks?.where.map((line, n) => (
-              <span
-                key={n}
-                data-where=""
-                style={{ height: PILL_HEIGHT, lineHeight: `${PILL_HEIGHT}px` }}
-                className="block max-w-full shrink-0 truncate pl-1 text-xs text-fg-muted"
-              >
-                {line}
-              </span>
-            ))}
-          </Fragment>
-        );
-      })}
-    </div>
-  );
-}
-
-/** A card pill's name, cut alone when it must be, then its servers' marks as the canvas draws them. */
-function CardMarks({ name, marks }: { name: string; marks: BranchMarks }) {
-  const box = { width: MARK_SIZE, height: MARK_SIZE, marginLeft: MARK_GAP };
-  return (
-    <>
-      <span data-pill-name="" className="truncate">
-        {name}
-      </span>
-      {marks.kinds.map((kind, k) => (
-        <span key={k} style={box} className="flex shrink-0">
-          <HostIcon kind={kind} className="size-full" />
-        </span>
-      ))}
-      {marks.more !== null && (
-        <span style={{ marginLeft: MARK_GAP }} className="shrink-0">
-          {marks.more}
-        </span>
-      )}
-    </>
-  );
-}
-
-/** A remote branch's card pill: its server's icon, as the canvas draws it, then its name, cut alone when it must be. */
-function CardServer({ name, kind }: { name: string; kind: HostKind }) {
-  return (
-    <>
-      <span style={{ width: MARK_SIZE, height: MARK_SIZE, marginRight: MARK_GAP }} className="flex shrink-0">
-        <HostIcon kind={kind} className="size-full" />
-      </span>
-      <span data-pill-name="" className="truncate">
-        {name}
-      </span>
-    </>
-  );
-}
-
-/**
- * A question to the core about a run: from `anchor` toward `to`. `extend`: the person moved
- * the far end (a Shift+click, a sweep); `key`: by Shift+Up or Shift+Down (the far end is
- * scrolled into view); `renew`: the graph was read again with the run selected. `epoch` is
- * the view's when asked: an answer to an ask made before the run was last dropped is not taken.
- */
-type Ask = {
-  anchor: string;
-  to: RunTo;
-  why: "extend" | "key" | "renew";
-  epoch: number;
-};
-
 /** Everything that changes per frame lives here, outside React. */
-class GraphView {
-  private generation = -1;
-  private known = 0;
-  private complete = false;
+class GraphView extends RunAsks {
+  protected generation = -1;
+  protected known = 0;
+  protected complete = false;
   /** The completed walk stopped at the limit with older history left. */
   private truncated = false;
   /**
@@ -583,69 +410,15 @@ class GraphView {
   private blankTotal = 0;
   private lanes = 1;
   private firstDrawn = false;
-  private selectedOid: string | null = null;
+  protected selectedOid: string | null = null;
   /** The selected commit's row in the current generation; -1 while unknown. */
-  private selectedIndex = -1;
+  protected selectedIndex = -1;
   /** The selected commit's row as last found, in any generation; null while unknown. */
-  private selectedRow: GraphRow | null = null;
+  protected selectedRow: GraphRow | null = null;
   /** A commit to scroll to once its row is known. */
   private revealOid: string | null = null;
   /** A `graph_index_of` is on its way. */
   private locating = false;
-  /** The selected run, anchored at `selectedOid`; null when one commit or none is selected. */
-  private run: Run | null = null;
-  /** The run's ids, built when the run changes: what a frame tests its rows against. */
-  private runSet: Set<string> | null = null;
-  /*
-   * Which ask counts. `ask`, `sendNext`, `answered`, `apply`, `extendByKey` and `forgetAsks`
-   * keep these four true:
-   * 1. At most one ask is on its way (`asking`), at most one waits (`nextAsk`) and at most one is
-   *    undecided (`undecided`); an undecided ask and a waiting one never both exist (the waiting
-   *    one is newer and replaces it).
-   * 2. The newest ask made (`newest`) always wins. An answer to any other ask may show progress
-   *    (a final run from an older move of a sweep is painted) but is never recorded as
-   *    undecided, never sent again, and never replaces what a newer ask's answer gave.
-   * 3. A renew is not the person's ask: one made by the person while a renew waits, is on its
-   *    way or is undecided replaces it for good (an answer to a renew not newest is not taken),
-   *    and `renewing` ends when the person's ask is final.
-   * 4. Nothing ends with an ask undecided or a renew pending and nothing on its way, nothing
-   *    waiting and no progress event to come: every exit (an answer, a discarded answer, a
-   *    failure, a shorter run by key, `forgetAsks`) leaves something that will ask, or nothing.
-   *    A waiting ask goes out when the one on its way answers, or, held for a newer graph, once
-   *    the view has that graph; if reading that graph's length fails, it goes out only with the
-   *    next ask or graph event, and nothing promises one.
-   */
-  /** A `graph_run` is on its way. */
-  private asking = false;
-  /** The newest ask made since asks were last forgotten; null when none. */
-  private newest: Ask | null = null;
-  /** The ask sent when the one on its way has answered; a newer ask replaces it. */
-  private nextAsk: Ask | null = null;
-  /** An answer came from this newer graph: nothing is asked until the view has it (-1: none). */
-  private askAfter = -1;
-  /**
-   * The ask last answered by a walk not yet complete with fewer than two commits, which decides
-   * nothing (its commits may not have rows yet), and the view's graph when it answered: asked
-   * again once that graph's walk has gone further or another graph is in place. A newer ask
-   * replaces it. Null when none.
-   */
-  private undecided: { q: Ask; generation: number; known: number } | null = null;
-  /** The renew failed and was asked again once: a second failure does not ask again. */
-  private renewRetried = false;
-  /** Moves on whenever the run is dropped: answers to asks made before are not taken. */
-  private askEpoch = 0;
-  /** The generation the run's rows are of; -1 when not known. A row number is used only in it. */
-  private runGeneration = -1;
-  /**
-   * The graph was read again with the run held, and no answer in it is taken yet: the run is
-   * asked for in it, and asked again while the answer decides nothing (see `undecided`). Until
-   * then the run stays held and drawn by its ids, and the owner is told nothing.
-   */
-  private renewing = false;
-  /** The Shift+arrow ask on its way or waiting; null when none. */
-  private keyAsk: Ask | null = null;
-  /** Shift+arrows pressed while `keyAsk` was on its way, in order (1: Down, -1: Up). */
-  private readonly keySteps: (1 | -1)[] = [];
   /** During a sweep: the commit last asked for (the anchor's at first); null otherwise. */
   private sweepOid: string | null = null;
   /** During a sweep: the pointer's y in the window. */
@@ -696,9 +469,9 @@ class GraphView {
   /** When a reveal or a scope change, which a wheel turned by hand cancels, was last asked for. */
   private revealedAt = -Infinity;
   private frame = 0;
-  private disposed = false;
-  private theme: Theme;
-  private readonly text = new TextFitter();
+  disposed = false;
+  theme: Theme;
+  readonly text = new TextFitter();
   private readonly cache: RowCache;
   private readonly stops: (() => void)[] = [];
   /** A scroll position to go back to once the graph is that long (a tab shown again). */
@@ -707,9 +480,9 @@ class GraphView {
   /** What the repository's ghost marks; null when there is none. */
   private ghost: GhostMarks | null = null;
   /** The branch column's width. */
-  private refsWidth = REFS_DEFAULT;
+  refsWidth = REFS_DEFAULT;
   /** The current local branch and its pill's text; null when HEAD is not on a branch. */
-  private current: CurrentBranch | null = null;
+  current: CurrentBranch | null = null;
   /** The local branch a drag is over, on its commit; null when there is none. */
   private target: { oid: string; name: string; kind: "Local" | "Remote" } | null = null;
   /** The references the marks were worked out from; undefined before the first. */
@@ -722,53 +495,27 @@ class GraphView {
    * What the pills carry and which remote labels fold (`pillMarks`), worked out once per
    * references read; null before the first read and with no references.
    */
-  private marks: PillMarks | null = null;
+  marks: PillMarks | null = null;
   /** The graph column's width as last told to the owner; -1 before the first frame. */
   private graphWidth = -1;
   /** Whether author and date were drawn, as last told to the owner. */
   private meta = true;
   /** The width the scroller's scrollbar takes, as last told to the owner. */
   private scrollbar = 0;
-  /**
-   * The scroller's box and scroll position as the hover listener reads them: read again on
-   * the first move after a resize, a scroll or the pointer entering, never per move.
-   */
-  private boxStale = true;
-  private boxLeft = 0;
-  private boxTop = 0;
-  private boxScroll = 0;
-  private boxHeight = 0;
-  /** How far the History section's top is above the scroller's: the card may grow up to it. */
-  private boxAbove = 0;
-  /** The row and side of the branch column under the pointer, as last seen; -1: none. */
-  private hoverIndex = -1;
-  private hoverColumn = false;
-  /**
-   * On a row with nothing hidden: the left and right x of each pill with servers' marks,
-   * laid out when the pointer reached the row (empty on any other row), and whether the
-   * pointer was last over one of them.
-   */
-  private readonly hoverSpans: number[] = [];
-  private hoverOnMarks = false;
-  /** Whether the row under the pointer hid something in the branch column, as last seen. */
-  private hoverHidden = false;
-  private hoverTimer = 0;
-  /** A press on the scroller is held: set by `press`, cleared by a move with no button down. */
-  private pressHeld = false;
-  /** The row whose card shows; null when none does. */
-  private shown: HoverTarget | null = null;
+  private readonly hover: Hover;
   /** The click series under way began on the card (see `doubleClick`). */
   private seriesOnCard = false;
-  private cardElement: HTMLElement | null = null;
 
   constructor(
-    private readonly id: RepoId,
+    protected readonly id: RepoId,
     private readonly scroller: HTMLDivElement,
     private readonly spacer: HTMLDivElement,
     private readonly canvas: HTMLCanvasElement,
-    private readonly hooks: { current: Hooks },
+    protected readonly hooks: { current: Hooks },
     restoreTop = 0,
   ) {
+    super();
+    this.hover = new Hover(this, scroller, hooks);
     this.pendingTop = restoreTop > 0 ? restoreTop : null;
     scroller.dataset.blankRowsTotal = "0";
     this.cache = createRowCache(id, (repo, start, end) => commands.graphRows(repo, start, end), {
@@ -793,19 +540,19 @@ class GraphView {
     });
     themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     this.stops.push(() => themeWatch.disconnect());
-    scroller.addEventListener("pointermove", this.hoverMove, { passive: true });
-    scroller.addEventListener("pointerenter", this.hoverEnter);
-    scroller.addEventListener("pointerleave", this.hoverLeave);
+    scroller.addEventListener("pointermove", this.hover.hoverMove, { passive: true });
+    scroller.addEventListener("pointerenter", this.hover.hoverEnter);
+    scroller.addEventListener("pointerleave", this.hover.hoverLeave);
     this.stops.push(() => {
-      scroller.removeEventListener("pointermove", this.hoverMove);
-      scroller.removeEventListener("pointerenter", this.hoverEnter);
-      scroller.removeEventListener("pointerleave", this.hoverLeave);
+      scroller.removeEventListener("pointermove", this.hover.hoverMove);
+      scroller.removeEventListener("pointerenter", this.hover.hoverEnter);
+      scroller.removeEventListener("pointerleave", this.hover.hoverLeave);
     });
     if (typeof ResizeObserver !== "undefined") {
       const sizeWatch = new ResizeObserver(() => {
-        this.boxStale = true;
+        this.hover.boxStale = true;
         // A card placed from the old box would be in the wrong place.
-        this.endHover();
+        this.hover.endHover();
         this.schedule();
       });
       sizeWatch.observe(scroller);
@@ -838,7 +585,7 @@ class GraphView {
   }
 
   dispose() {
-    this.endHover();
+    this.hover.endHover();
     this.endSweep();
     this.disposed = true;
     cancelAnimationFrame(this.frame);
@@ -849,7 +596,7 @@ class GraphView {
   setRefsWidth(width: number) {
     if (width === this.refsWidth) return;
     this.refsWidth = width;
-    this.endHover();
+    this.hover.endHover();
     this.schedule();
   }
 
@@ -857,7 +604,7 @@ class GraphView {
   setCurrent(name: string | null) {
     if (name === (this.current?.name ?? null)) return;
     this.current = name === null ? null : currentBranch(name);
-    this.endHover();
+    this.hover.endHover();
     this.schedule();
   }
 
@@ -881,7 +628,7 @@ class GraphView {
       const after = this.spoken(row);
       if (after !== before) this.hooks.current.onLive(after);
     }
-    this.rehover();
+    this.hover.rehover();
     this.schedule();
   }
 
@@ -942,7 +689,7 @@ class GraphView {
       this.rowsArrived = true;
       this.held = Math.max(this.held, this.shownRows);
       // Its rows are other commits: the card of a row of the graph before goes.
-      this.endHover();
+      this.hover.endHover();
     }
     const email = len.email ?? null;
     if (replaced && this.scope !== null && len.scope !== this.scope) this.scopeChanged();
@@ -1027,7 +774,9 @@ class GraphView {
   private setShownRows() {
     const rows = Math.max(this.known, this.held);
     // The end line takes one more row's height below the rows.
-    const height = (rows + (this.endText() && !this.held ? 1 : 0)) * ROW_HEIGHT;
+    // The line as last handed on is the current graph's: what it is worked out from changes only
+    // where it is handed on, so it is not worked out again here.
+    const height = (rows + (this.endTold && !this.held ? 1 : 0)) * ROW_HEIGHT;
     if (rows === this.shownRows && this.spacer.style.height === `${height}px`) return;
     this.shownRows = rows;
     this.spacer.style.height = `${height}px`;
@@ -1094,10 +843,21 @@ class GraphView {
     this.schedule();
     const row = this.cache.get(index);
     if (row) return this.choose(index, row);
+    this.fetchRow(index, (r) => this.choose(index, r));
+  }
+
+  /**
+   * Asks the core for row `index` of the graph in place, whose page is not in memory, and hands
+   * it to `take` when it comes: only while the view is mounted, the answer is of the graph that
+   * was in place when asked and that graph is still in place, and `still` says the row is still
+   * wanted. The one fetch of a single row; every caller adds its own `still`.
+   */
+  private fetchRow(index: number, take: (row: GraphRow) => void, still: (row: GraphRow) => boolean = () => true) {
+    const generation = this.generation;
     commands.graphRows(this.id, index, index + 1).then(
       (page) => {
         const r = page.rows[0];
-        if (!this.disposed && page.generation === this.generation && r) this.choose(index, r);
+        if (!this.disposed && r && page.generation === generation && this.generation === generation && still(r)) take(r);
       },
       (e) => this.report(e),
     );
@@ -1207,13 +967,10 @@ class GraphView {
     const row = this.cache.get(index);
     if (row) return this.found(index, row);
     this.selectedIndex = index;
-    const generation = this.generation;
-    commands.graphRows(this.id, index, index + 1).then(
-      (page) => {
-        const r = page.rows[0];
-        if (!this.disposed && page.generation === generation && r?.oid === this.selectedOid) this.found(index, r);
-      },
-      (e) => this.report(e),
+    this.fetchRow(
+      index,
+      (r) => this.found(index, r),
+      (r) => r.oid === this.selectedOid,
     );
   }
 
@@ -1231,7 +988,7 @@ class GraphView {
    * What a screen reader hears of a selected row: its summary, then each of its local
    * branches whose pill carries marks (a remote branch on the same commit), `main, on origin`.
    */
-  private spoken(row: GraphRow): string {
+  protected spoken(row: GraphRow): string {
     if (!rowOnRemote(row, this.marks)) return row.summary;
     const parts = [row.summary];
     for (const label of row.refs) {
@@ -1291,7 +1048,7 @@ class GraphView {
   }
 
   /** The row the last frame drew at `index`; undefined for none (not loaded, or past the rows drawn). */
-  private drawnAt(index: number): GraphRow | undefined {
+  drawnAt(index: number): GraphRow | undefined {
     return index >= 0 && index < this.drawnCount ? this.drawnRow?.(index) : undefined;
   }
 
@@ -1325,7 +1082,7 @@ class GraphView {
    */
   press(e: globalThis.PointerEvent) {
     // A card pending or shown goes: the press is on the row, not on a card.
-    this.pressHeld = true;
+    this.hover.pressHeld = true;
     this.hideCard();
     if (!plainPress(e)) return;
     const at = this.pointAt(e.clientX, e.clientY);
@@ -1439,384 +1196,27 @@ class GraphView {
     this.holdRun(run, -1);
   }
 
-  /** Holds `run`, whose rows are of graph `generation`. */
-  private holdRun(run: Run | null, generation: number) {
-    this.runGeneration = run === null ? -1 : generation;
-    if (sameRun(run, this.run) && run !== null) {
-      // The same commits (rows renewed): the frame's set stays.
-      this.run = run;
-      return;
-    }
-    this.run = run;
-    this.runSet = run && new Set(idsOf(run));
-    this.schedule();
-  }
-
-  /** The person's run (rows of graph `generation`): held, drawn, and told to the owner. */
-  private takeRun(run: Run | null, generation = this.generation) {
-    if (run === this.run) return;
-    this.holdRun(run, generation);
-    this.hooks.current.onRun?.(run);
-  }
-
-  /** No answer to an ask made before is taken, no waiting ask is sent, and no Shift+arrow pressed meanwhile acts. */
-  private forgetAsks() {
-    this.askEpoch++;
-    this.nextAsk = null;
-    this.newest = null;
-    this.undecided = null;
-    this.renewing = false;
-    this.keyAsk = null;
-    this.keySteps.length = 0;
-  }
-
-  /** Back to the anchor alone (or nothing): no answer asked for before is taken. */
-  private dropRun() {
-    this.forgetAsks();
-    this.takeRun(null);
-  }
-
-  /** The row of the run's far end in the graph in place; -1 while its rows are of another graph. */
-  private farRow(run: Run): number {
-    return this.runGeneration === this.generation ? far(run).row : -1;
-  }
-
-  /** Says the run in the live region, or the anchor once the run is gone. */
-  private speakRun() {
-    const run = this.run;
-    if (run) this.hooks.current.onLive(run.capped ? `${selectedText(run.commits.length)}. ${CAPPED}` : selectedText(run.commits.length));
-    else this.hooks.current.onLive(this.selectedRow && this.selectedRow.oid === this.selectedOid ? this.spoken(this.selectedRow) : "");
-  }
-
-  /** Asks the core for the run from the selected commit toward `to`; one ask on its way at a time, the newest waiting. */
-  private ask(to: RunTo, why: Ask["why"]): Ask | null {
-    const anchor = this.selectedOid;
-    if (anchor === null || this.disposed) return null;
-    // A Shift+arrow ask still waiting, or undecided, is replaced: the steps pressed after it go with it.
-    const waiting = this.nextAsk ?? this.undecided?.q;
-    if (waiting !== undefined && waiting === this.keyAsk) {
-      this.keyAsk = null;
-      this.keySteps.length = 0;
-    }
-    this.undecided = null;
-    const q: Ask = { anchor, to, why, epoch: this.askEpoch };
-    this.nextAsk = q;
-    this.newest = q;
-    this.sendNext();
-    return q;
-  }
-
-  private sendNext() {
-    const q = this.nextAsk;
-    if (q === null || this.asking || this.askAfter >= 0 || this.disposed) return;
-    this.nextAsk = null;
-    this.asking = true;
-    commands.graphRun(this.id, q.anchor, q.to).then(
-      (answer) => {
-        this.asking = false;
-        if (this.disposed) return;
-        this.renewRetried = false;
-        this.answered(q, answer);
-        this.sendNext();
-      },
-      (e) => {
-        this.asking = false;
-        this.endKeyAsk(q);
-        this.report(e);
-        // A renew still pending (its own ask failed, or the person's that replaced it did) is
-        // asked again once: with the walk complete no progress comes to ask it, and the run
-        // would keep rows of another graph. A second failure leaves it to the next graph or
-        // progress event.
-        if (this.complete && !this.renewRetried && !this.disposed && this.renewIfIdle()) this.renewRetried = true;
-        this.sendNext();
-      },
-    );
-  }
-
-  /** Asks for the run held in the graph in place, while one is still to be renewed and nothing else is asked; true when it asked. */
-  private renewIfIdle(): boolean {
-    if (!this.renewing || !this.run || this.nextAsk !== null || this.undecided !== null || this.asking) return false;
-    return this.ask({ Row: far(this.run).oid }, "renew") !== null;
-  }
-
-  private answered(q: Ask, answer: GraphRun) {
-    if (answer.generation !== this.generation) {
-      const newer = answer.generation > this.generation;
-      // The view follows the newer graph first: nothing is asked until it has it.
-      if (newer) this.askAfter = answer.generation;
-      // Rows of another graph: asked again in the view's, if nothing newer was asked.
-      if (q.epoch === this.askEpoch && q === this.newest) this.nextAsk = q;
-      else {
-        this.endKeyAsk(q);
-        // Overtaken by a shorter run: a renew pending is asked from the run now held.
-        this.renewIfIdle();
-      }
-      if (newer) this.refresh();
-      return;
-    }
-    if (q.epoch !== this.askEpoch || q.anchor !== this.selectedOid) {
-      this.endKeyAsk(q);
-      // A renew overtaken (by a shorter run) is asked again from the run now held.
-      this.renewIfIdle();
-      return;
-    }
-    const newest = q === this.newest;
-    // A renew overtaken by the person's ask: that ask decides the run.
-    if (q.why === "renew" && !newest) return;
-    const run = runOf(q.anchor, answer);
-    // An older ask's answer shows progress only when it is a run: no run, final or not, drops
-    // nothing while the newer one waits.
-    if (!newest && run === null) return this.endKeyAsk(q);
-    if (run === null && !answer.complete) {
-      // Fewer than two commits from a walk not yet complete decides nothing: what is held stays.
-      // The newest ask goes again as the walk goes on (now, if the view already has it ended).
-      if (this.complete) this.nextAsk = q;
-      else this.undecided = { q, generation: this.generation, known: this.known };
-      return;
-    }
-    // Final: a run found, whatever the walk (the rows it has are final), or less once it ended.
-    this.renewing = false;
-    if (q.why === "renew") {
-      // The same commits keep the run (its rows renewed); anything else leaves the anchor alone.
-      if (run !== null && this.run !== null && sameRun(run, this.run)) return this.takeRun(run);
-      this.takeRun(null);
-      this.speakRun();
-      return;
-    }
-    this.takeRun(run);
-    this.speakRun();
-    const end = run ? far(run).row : this.selectedIndex;
-    if (q.why === "key" && end >= 0) this.scrollIntoView(end);
-    if (q === this.keyAsk) {
-      // The steps pressed meanwhile act on the run this answer brought, one after another;
-      // with a newer ask made since, they go: replayed, they would replace it.
-      this.keyAsk = null;
-      if (newest) while (this.keyAsk === null && this.keySteps.length > 0) this.extendByKey(this.keySteps.shift()!);
-      else this.keySteps.length = 0;
-    }
-  }
-
-  /** The Shift+arrow ask `q` will bring nothing: the steps pressed after it go too. */
-  private endKeyAsk(q: Ask) {
-    if (q !== this.keyAsk) return;
-    this.keyAsk = null;
-    this.keySteps.length = 0;
-  }
-
-  /** Shift+Down (1) or Shift+Up (-1): the far end one commit along the run's line, away from or toward the anchor. */
-  private extendByKey(step: 1 | -1) {
-    // A step pressed while one is on its way acts on the run that one brings.
-    if (this.keyAsk !== null) {
-      this.keySteps.push(step);
-      return;
-    }
-    const run = this.run;
-    // With no run the far end is the anchor.
-    const farAbove = run !== null && run.commits[0].oid !== run.anchor;
-    if (run !== null && (step > 0) === farAbove) {
-      // Toward the anchor: one fewer, without asking; an extension on its way is overtaken.
-      const next = shorter(run);
-      this.askEpoch++;
-      this.nextAsk = null;
-      this.undecided = null;
-      // Its rows are the run's: of the same graph, or of none known.
-      this.takeRun(next, this.runGeneration);
-      this.speakRun();
-      const index = next ? this.farRow(next) : this.selectedIndex;
-      if (index >= 0) this.scrollIntoView(index);
-      // A renew pending, with nothing on its way to ask it again, is asked from the run now held.
-      this.renewIfIdle();
-      return;
-    }
-    const end = run ? far(run).oid : this.selectedOid!;
-    this.keyAsk = this.ask(step > 0 ? { Older: end } : { Newer: end }, "key");
-  }
-
   /** The scroller scrolled: a frame is drawn, and the hover card goes with the row it was on. */
   scrolled() {
-    this.boxStale = true;
-    this.endHover();
+    this.hover.boxStale = true;
+    this.hover.endHover();
     this.schedule();
   }
 
-  /** The hover listener: with no button down and no drag, a changed row or side of the column, and nothing else, does work. */
-  private readonly hoverMove = (e: globalThis.PointerEvent) => {
-    if (e.buttons !== 0 || currentDrag() !== null) return;
-    this.pressHeld = false;
-    this.hoverAt(e.clientX, e.clientY);
-  };
-
-  private readonly hoverEnter = () => {
-    this.boxStale = true;
-  };
-
-  /** Leaving the scroller for anything but the card ends the hover. */
-  private readonly hoverLeave = (e: globalThis.PointerEvent) => {
-    const to = e.relatedTarget;
-    if (this.cardElement !== null && to instanceof Node && this.cardElement.contains(to)) return;
-    this.endHover();
-  };
-
-  private hoverAt(clientX: number, clientY: number) {
-    if (this.boxStale) this.readBox();
-    const index = Math.floor((clientY - this.boxTop + this.boxScroll) / ROW_HEIGHT);
-    const x = clientX - this.boxLeft;
-    const column = x >= 0 && x < this.refsWidth;
-    if (index === this.hoverIndex && column === this.hoverColumn) {
-      // The same row: only a row whose card waits for a marked pill compares further, x with
-      // its spans (two numbers a pill, a handful at most).
-      if (this.hoverSpans.length === 0) return;
-      const on = this.overSpans(x);
-      if (on === this.hoverOnMarks) return;
-      this.hoverOnMarks = on;
-      // Onto a marked pill: its card is asked for. Off it: one still pending is dropped; one
-      // shown stays, as on any row, until the pointer leaves the row and the card.
-      if (on) {
-        if (!this.hoverTimer && this.shown === null) this.startCard(index);
-      } else if (this.shown === null) this.hideCard();
-      return;
-    }
-    this.hoverIndex = index;
-    this.hoverColumn = column;
-    this.hoverSpans.length = 0;
-    this.hoverOnMarks = false;
-    this.hideCard();
-    this.hoverHidden = false;
-    if (!column) return;
-    const row = this.drawnAt(index);
-    if (!row || row.refs.length === 0) return;
-    this.hoverHidden = hiddenLabels(row, this.refsWidth, this.current, this.text, this.marks);
-    if (!this.hoverHidden) {
-      // Nothing hidden: the card only for a pill with marks, under the pointer.
-      markedSpans(row, this.refsWidth, this.current, this.text, this.marks, this.hoverSpans);
-      this.hoverOnMarks = this.overSpans(x);
-      if (!this.hoverOnMarks) return;
-    }
-    this.startCard(index);
+  hideCard() {
+    this.hover.hideCard();
   }
-
-  /**
-   * The marks changed (a references read): when the row under the pointer now hides
-   * something else or has other marked pills, the hover there ends and the next move looks
-   * again. Once per references read, for that one row; nothing when the pointer is on none.
-   */
-  private rehover() {
-    if (this.hoverIndex < 0 || !this.hoverColumn) return;
-    const row = this.drawnAt(this.hoverIndex);
-    const hidden = row !== undefined && row.refs.length > 0 && hiddenLabels(row, this.refsWidth, this.current, this.text, this.marks);
-    const spans: number[] = [];
-    if (row !== undefined && !hidden) markedSpans(row, this.refsWidth, this.current, this.text, this.marks, spans);
-    if (hidden === this.hoverHidden && spans.length === this.hoverSpans.length && spans.every((x, i) => x === this.hoverSpans[i])) return;
-    this.endHover();
-  }
-
-  /** Whether canvas x is on one of `hoverSpans`. */
-  private overSpans(x: number): boolean {
-    const spans = this.hoverSpans;
-    for (let i = 0; i < spans.length; i += 2) if (x >= spans[i] && x < spans[i + 1]) return true;
-    return false;
-  }
-
-  /** The card of row `index` shows after `HOVER_MS`. */
-  private startCard(index: number) {
-    this.hoverTimer = window.setTimeout(() => this.showCard(index), HOVER_MS);
-    // From now on a key or a press anywhere cancels it, as they hide a card shown.
-    window.addEventListener("keydown", this.hideCard, true);
-    window.addEventListener("pointerdown", this.pressOutside, true);
-  }
-
-  private readBox() {
-    const s = this.scroller;
-    const box = s.getBoundingClientRect();
-    this.boxLeft = box.left;
-    this.boxTop = box.top;
-    this.boxScroll = s.scrollTop;
-    this.boxHeight = s.clientHeight;
-    // The graph's own box sits in the History section (its offset parent).
-    this.boxAbove = s.parentElement?.offsetTop ?? 0;
-    this.boxStale = false;
-  }
-
-  private showCard(index: number) {
-    const row = this.drawnAt(index);
-    // Never under a held button or a drag: the press's release must land where it began.
-    // Nor under the cover (inert since the timer started) or beside an open menu, which has
-    // no backdrop: asked here, once per card, never per move.
-    if (this.disposed || !row || this.pressHeld || currentDrag() !== null) return this.hideCard();
-    if (this.scroller.closest("[inert]") !== null || document.querySelector('[role="menu"]') !== null) return this.hideCard();
-    // Shown: its listeners stay, as they hide it.
-    this.hoverTimer = 0;
-    this.shown = { index, oid: row.oid };
-    this.hooks.current.onCard(this.shown);
-  }
-
-  /** Hides the card and drops a pending one; the row under the pointer stays as seen. */
-  readonly hideCard = () => {
-    // Nothing pending and nothing shown: the listeners are not there (every scroll comes here).
-    if (!this.hoverTimer && this.shown === null) return;
-    if (this.hoverTimer) {
-      clearTimeout(this.hoverTimer);
-      this.hoverTimer = 0;
-    }
-    // Listened for while a card is pending or shown.
-    window.removeEventListener("keydown", this.hideCard, true);
-    window.removeEventListener("pointerdown", this.pressOutside, true);
-    if (this.shown === null) return;
-    this.shown = null;
-    this.hooks.current.onCard(null);
-  };
-
-  /** Hides the card and forgets the row under the pointer: the next move looks again. */
-  private endHover() {
-    this.hoverIndex = -1;
-    this.hoverSpans.length = 0;
-    this.hideCard();
-  }
-
-  private readonly pressOutside = (e: globalThis.PointerEvent) => {
-    // A right click opens a menu or nothing; a menu opened from the graph hides the card itself.
-    if (e.button !== 0 || e.ctrlKey) return;
-    const at = e.target;
-    if (this.cardElement !== null && at instanceof Node && this.cardElement.contains(at)) return;
-    this.hideCard();
-  };
 
   setCardElement(el: HTMLElement | null) {
-    this.cardElement = el;
+    this.hover.setCardElement(el);
   }
 
-  /** The pointer left the card: kept only when it is back on the same row's part of the column. */
   leftCard(e: globalThis.PointerEvent) {
-    const to = e.relatedTarget;
-    if (e.buttons === 0 && to instanceof Node && this.scroller.contains(to)) this.hoverAt(e.clientX, e.clientY);
-    else this.endHover();
+    this.hover.leftCard(e);
   }
 
-  /** What the card of `target` shows and where; null when its row is no longer there. */
   card(target: HoverTarget) {
-    const row = this.drawnAt(target.index);
-    if (!row || row.oid !== target.oid) return null;
-    const labels = fullLabels(row, this.current, this.marks);
-    const marks = this.marks;
-    // A pill with marks is followed by one line per remote it is on.
-    let lines = labels.length;
-    for (const { label } of labels) lines += marksOf(label, marks)?.where.length ?? 0;
-    const height = 2 * CARD_EDGE + lines * PILL_HEIGHT + (lines - 1) * CARD_GAP;
-    const rowTop = target.index * ROW_HEIGHT - this.boxScroll;
-    let top = rowTop;
-    // Past the bottom edge: it grows upward from the row. Either way, never above the History section.
-    if (top + height > this.boxHeight) top = rowTop + ROW_HEIGHT - height;
-    top = Math.max(top, -this.boxAbove);
-    return {
-      labels,
-      marksOf: (label: RefLabel) => marksOf(label, marks),
-      kindOf: (label: RefLabel) => remoteKind(label, marks),
-      tick: this.current?.text ?? "",
-      theme: this.theme,
-      lane: this.theme.lanes[row.color % this.theme.lanes.length],
-      top,
-      maxHeight: this.boxAbove + this.boxHeight,
-    };
+    return this.hover.card(target);
   }
 
   /**
@@ -2018,14 +1418,11 @@ class GraphView {
     if (row) return this.menuBelow(index, row);
     // Its page is not in memory (the view was scrolled far from it): the row is asked for, and
     // the menu opens when it comes, unless the graph or the selection changed meanwhile.
-    const generation = this.generation;
     const from = this.selectedOid;
-    commands.graphRows(this.id, index, index + 1).then(
-      (page) => {
-        const r = page.rows[0];
-        if (!this.disposed && r && page.generation === generation && this.generation === generation && this.selectedOid === from && this.selectedIndex === index) this.menuBelow(index, r);
-      },
-      (e) => this.report(e),
+    this.fetchRow(
+      index,
+      (r) => this.menuBelow(index, r),
+      () => this.selectedOid === from && this.selectedIndex === index,
     );
   }
 
@@ -2130,18 +1527,15 @@ class GraphView {
    * when it comes: unless the graph was replaced or another commit was selected meanwhile.
    */
   private chooseFetched(index: number) {
-    const generation = this.generation;
     const from = this.selectedOid;
-    commands.graphRows(this.id, index, index + 1).then(
-      (page) => {
-        const r = page.rows[0];
-        if (!this.disposed && r && page.generation === generation && this.generation === generation && this.selectedOid === from) this.choose(index, r);
-      },
-      (e) => this.report(e),
+    this.fetchRow(
+      index,
+      (r) => this.choose(index, r),
+      () => this.selectedOid === from,
     );
   }
 
-  private scrollIntoView(index: number) {
+  protected scrollIntoView(index: number) {
     const s = this.scroller;
     const top = index * ROW_HEIGHT;
     if (top < s.scrollTop) s.scrollTop = top;
@@ -2308,34 +1702,7 @@ class GraphView {
     return readTheme(document.documentElement, getComputedStyle(this.scroller).fontFamily || "sans-serif");
   }
 
-  private report(e: unknown) {
+  protected report(e: unknown) {
     if (!this.disposed) this.hooks.current.onError?.(e);
   }
-}
-
-/** Whether two sets of pill marks draw, fold and say the same: every map entry, field by field. */
-function sameMarks(a: PillMarks | null, b: PillMarks | null): boolean {
-  if (a === null || b === null) return a === b;
-  return (
-    sameMap(a.local, b.local, sameBranchMarks) &&
-    sameMap(a.foldsInto, b.foldsInto, sameList) &&
-    sameMap(a.kindOf, b.kindOf, (x, y) => x === y)
-  );
-}
-
-function sameMap<T>(a: ReadonlyMap<string, T>, b: ReadonlyMap<string, T>, same: (x: T, y: T) => boolean): boolean {
-  if (a.size !== b.size) return false;
-  for (const [key, x] of a) {
-    const y = b.get(key);
-    if (y === undefined || !same(x, y)) return false;
-  }
-  return true;
-}
-
-function sameList<T>(a: readonly T[], b: readonly T[]): boolean {
-  return a.length === b.length && a.every((x, i) => x === b[i]);
-}
-
-function sameBranchMarks(a: BranchMarks, b: BranchMarks): boolean {
-  return a.more === b.more && a.total === b.total && a.spoken === b.spoken && sameList(a.kinds, b.kinds) && sameList(a.where, b.where);
 }

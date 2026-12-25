@@ -12,7 +12,6 @@ use super::flow::{self, Flow};
 use super::upstream::{Upstream, validated_with};
 use super::worktrees::{self, WorktreeInfo};
 use super::{lossy, read_error};
-use crate::write::remote_ops::{ACTIVE_REMOTE_KEY, choose_active_remote, is_usable_remote};
 use crate::{HeadState, Repo, Result};
 
 /// What a reference label stands for.
@@ -106,7 +105,7 @@ pub struct Refs {
     pub remote_names: Vec<String>,
     /// The active remote: only a default now (the first push's and the set-upstream
     /// dialog's choice, `Push tag`, and the pull requests of a branch with no upstream): see
-    /// [`choose_active_remote`](crate::write::remote_ops::choose_active_remote). `None`
+    /// [`choose_active_remote`]. `None`
     /// when there is no remote.
     pub active_remote: Option<String>,
     /// With HEAD on a branch that has no commits yet (it is then not in `locals`), its
@@ -289,9 +288,11 @@ fn remote_addresses(gix: &gix::Repository, names: &[String]) -> Vec<RemoteAddres
         .map(|name| {
             let sub = name.as_bytes().as_bstr();
             let stored = stored_address(config, name);
-            let holds_secret = stored
-                .as_deref()
-                .is_some_and(crate::write::remote_address::holds_secret);
+            let holds_secret = stored.as_deref().is_some_and(|v| {
+                // `remote.<n>.url`: an address.
+                use crate::write::remote_address::{SettingKind, holds_secret_in};
+                holds_secret_in(SettingKind::Address, v)
+            });
             RemoteAddress {
                 name: name.clone(),
                 address: stored.as_deref().map(crate::write::remote_address::cut),
@@ -314,6 +315,33 @@ pub(crate) fn stored_address(config: &gix::config::File, name: &str) -> Option<S
         .strings_by("remote", Some(name.as_bytes().as_bstr()), "url")
         .and_then(|urls| urls.into_iter().next())
         .and_then(|url| String::from_utf8(url.into()).ok())
+}
+
+/// The configuration key that holds the person's choice of active remote, in the
+/// repository's own configuration. Its value is never passed to Git: it is only compared
+/// with the configured remotes' names.
+pub const ACTIVE_REMOTE_KEY: &str = "memegit.activeRemote";
+
+/// Whether configured remote `name` can be the active remote: not empty, not starting with
+/// `-` (Git could read it as an option), and not `.` (Git reads `branch.<b>.remote = .` as
+/// this repository, so it would be taken for a local upstream). The read and the writes
+/// decide from this one rule, through [`choose_active_remote`] and
+/// [`RepoWriter::remote_set_active`](crate::write::RepoWriter::remote_set_active).
+pub(crate) fn is_usable_remote(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('-') && name != "."
+}
+
+/// The active remote among `names` (the configured remotes): `chosen` (the value of
+/// [`ACTIVE_REMOTE_KEY`]) when it is, byte for byte, one of them; else `origin` when
+/// configured; else the first by name, in byte order; else none. Only a name
+/// [`is_usable_remote`] accepts is ever the active remote.
+pub(crate) fn choose_active_remote(chosen: Option<&str>, names: &[String]) -> Option<String> {
+    let usable = || names.iter().filter(|n| is_usable_remote(n));
+    chosen
+        .and_then(|chosen| usable().find(|n| *n == chosen))
+        .or_else(|| usable().find(|n| *n == "origin"))
+        .or_else(|| usable().min())
+        .cloned()
 }
 
 /// The active remote among `names`, the choice read in-process from the repository's own

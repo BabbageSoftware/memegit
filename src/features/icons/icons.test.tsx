@@ -20,7 +20,6 @@ const NAMES = [
   "SearchIcon",
   "ChevronRightIcon",
   "ChevronDownIcon",
-  "CheckIcon",
   "CloseIcon",
   "SettingsIcon",
   "PlusIcon",

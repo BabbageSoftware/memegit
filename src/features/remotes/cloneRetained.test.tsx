@@ -50,7 +50,7 @@ test("failed: the notice and the operations hold no password; its retry asks wit
   expect(held()).not.toContain(SECRET);
   const action = notifications().at(-1)!.action!;
   act(() => action.run(() => {}));
-  expect(onRetry).toHaveBeenCalledWith({ address: "https://alice@git.example.com/team/app.git", dest: "/Users/me/src" });
+  expect(onRetry).toHaveBeenCalledWith({ address: "https://git.example.com/team/app.git", dest: "/Users/me/src" });
   expect(JSON.stringify(onRetry.mock.calls)).not.toContain(SECRET);
 });
 

@@ -21,7 +21,7 @@ use gix::bstr::{BStr, ByteSlice};
 
 use crate::read::commits::ChangeKind;
 use crate::read::diff::{TreeEntry, blob_id, tree_entry_at};
-use crate::read::status::{StatusRoute, status_route, status_with_gix};
+use crate::read::status::in_process_status;
 use crate::steps::engine::{
     Action, ActionRun, Check, Guard, Late, LateCheck, PlanCtx, Planned, Reads, Refusal, WorkFailed,
     cut_list,
@@ -53,7 +53,6 @@ pub(crate) struct FilesRecord {
     /// After: every path the step wrote, deleted or created, as it is now.
     pub paths: Vec<(String, PathState)>,
     /// Apply/pop: the changed paths that the before index holds.
-    #[allow(dead_code)] // read by Task 5; allow, never expect
     pub tracked_before: Vec<String>,
     /// Before: the folders that did not exist above a path saved as absent, so undo removes
     /// the folders the step created along with its files.
@@ -150,6 +149,7 @@ pub(crate) fn record_before(
     spec: &StepSpec,
     number: u32,
     repo: &Repo,
+    gix: &gix::Repository,
     store: &UndoStore,
     promised: bool,
 ) -> Result<(Recorded<FilesRecord>, Option<BTreeSet<String>>)> {
@@ -166,17 +166,16 @@ pub(crate) fn record_before(
             None,
         ));
     }
-    let gix = repo.gix_for_read()?;
     if matches!(spec.kind, StepKind::StashApply | StepKind::StashPop) && uncommitted(repo)? {
         cannot = Some(CannotUndo::UncommittedChanges);
     }
-    record.index = Some(copy_index(&gix, store, number, "before")?);
+    record.index = Some(copy_index(gix, store, number, "before")?);
     let set = match (spec.kind, &spec.args) {
         (StepKind::TakeOurs | StepKind::TakeTheirs | StepKind::MergeTool, StepArgs::Path(path)) => {
             Some(vec![path.clone()])
         }
-        (StepKind::Discard, StepArgs::Paths(paths)) => Some(discard_copy_set(repo, &gix, paths)?),
-        (StepKind::ResetHard, StepArgs::Reset { oid }) => Some(match target_commit(&gix, oid) {
+        (StepKind::Discard, StepArgs::Paths(paths)) => Some(discard_copy_set(repo, gix, paths)?),
+        (StepKind::ResetHard, StepArgs::Reset { oid }) => Some(match target_commit(gix, oid) {
             Some(target) => {
                 let tracked = changes(repo)?.tracked;
                 tracked_read = Some(tracked.clone());
@@ -190,7 +189,7 @@ pub(crate) fn record_before(
             // are kept: Git refuses to overwrite an untracked file, and a tracked change
             // makes the step not undoable.
             let hash = gix.object_hash();
-            for path in stash_paths(&gix, oid)? {
+            for path in stash_paths(gix, oid)? {
                 if state_now(repo.workdir(), hash, &path)? == Now::State(PathState::Absent) {
                     record.content.push(Saved {
                         path,
@@ -206,7 +205,7 @@ pub(crate) fn record_before(
     if let Some(paths) = set {
         count("copies", repo.git_dir());
         let limits = (store.limit(), store.file_limit());
-        match save_content(repo, &gix, &paths, limits)? {
+        match save_content(repo, gix, &paths, limits)? {
             Content::Saved(saved) => {
                 record.new_folders = new_folders(repo.workdir(), &saved);
                 record.content = saved;
@@ -252,15 +251,15 @@ pub(crate) fn record_after(
     number: u32,
     before: &FilesRecord,
     repo: &Repo,
+    gix: &gix::Repository,
     store: &UndoStore,
 ) -> Result<FilesRecord> {
     let mut record = FilesRecord::default();
     if before.index.is_none() {
         return Ok(record);
     }
-    let gix = repo.gix_for_read()?;
     let hash = gix.object_hash();
-    record.index = Some(copy_index(&gix, store, number, "after")?);
+    record.index = Some(copy_index(gix, store, number, "after")?);
     let mut left_as = Vec::new();
     let mut state = |path: &str| -> Result<PathState> {
         let (state, shape) = recorded(&state_now(repo.workdir(), hash, path)?);
@@ -271,7 +270,7 @@ pub(crate) fn record_after(
     };
     match (spec.kind, &spec.args) {
         (StepKind::StashApply | StepKind::StashPop, StepArgs::Stash { oid, .. }) => {
-            let changed = stash_changed_paths(repo, &gix, oid)?;
+            let changed = stash_changed_paths(repo, gix, oid)?;
             let before_index = match &before.index {
                 Some(IndexCopy::File(copy)) => read_index(copy, hash)?,
                 _ => None,
@@ -2179,6 +2178,7 @@ fn discard_copy_set(repo: &Repo, gix: &gix::Repository, paths: &[String]) -> Res
 }
 
 /// Tests: the copy set of a discard of `paths`.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn discard_copy_set_of(repo: &Repo, paths: &[String]) -> Result<Vec<String>> {
     let gix = repo.gix_for_read()?;
@@ -2214,6 +2214,7 @@ fn list_failed(message: &str, e: &dyn std::fmt::Display) -> CoreError {
 /// target commit's tree that is not in the current index, `P` itself if a file or
 /// symbolic link is there (if a folder is there, every file under it), and each proper
 /// prefix of any `P` that is a file or symbolic link not in the index. Sorted.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn hard_reset_copy_set(repo: &Repo, target: ObjectId) -> Result<Vec<String>> {
     hard_reset_copy_set_from(repo, target, changes(repo)?.tracked)
@@ -2349,10 +2350,9 @@ struct Changes {
 /// [`changes_by_times`] instead, which lists more than changed, never less.
 fn changes(repo: &Repo) -> Result<Changes> {
     count("changes", repo.git_dir());
-    if status_route(repo)? == StatusRoute::Git {
+    let Some(status) = in_process_status(repo)? else {
         return changes_by_times(repo);
-    }
-    let status = status_with_gix(repo)?;
+    };
     let mut changes = Changes {
         tracked: status.conflicted.iter().cloned().collect(),
         untracked: Vec::new(),
@@ -2562,6 +2562,9 @@ mod tests {
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            // No file of the developer's: `~/.config/git/ignore` and `attributes` too.
+            .env("HOME", dir)
+            .env("XDG_CONFIG_HOME", dir.join(".no-config"))
             .env("GIT_ALLOW_PROTOCOL", "file")
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
@@ -2588,6 +2591,11 @@ mod tests {
         env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
         env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
         env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
+        env.insert("HOME".into(), dir.display().to_string());
+        env.insert(
+            "XDG_CONFIG_HOME".into(),
+            dir.join(".no-config").display().to_string(),
+        );
         let runner = GitRunner::new(
             platform::locate_git().unwrap(),
             EnvSource::fixed(env),
@@ -2605,7 +2613,7 @@ mod tests {
         let step = timeline.get(number).expect("the step is kept");
         let ctx = PlanCtx {
             repo: writer.repo(),
-            number,
+            git: &writer.git_status(),
             spec: &step.spec,
             title: &step.title,
             before: &step.before,
@@ -3152,5 +3160,21 @@ mod tests {
         let created = with_ctx(&writer, 1, created_paths);
         assert_eq!(created, ["new.txt", "untracked.txt"]);
         assert!(with_ctx(&writer, 1, |ctx| present(ctx).is_empty()));
+    }
+
+    /// CORE-5: a changes read opens one repository handle, for the route and the read.
+    #[test]
+    fn a_changes_read_opens_one_handle() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, _writer) = repo_and_writer(&root);
+        write(&dir, "a.txt", b"a\n");
+        // Read with the repository's own configuration only: a global `filter.lfs.*`
+        // would send the read down the Git route.
+        let repo = Repo::open_isolated(&dir).unwrap();
+        let opened = || crate::repo::HANDLES_OPENED.with(|n| n.get());
+        let before = opened();
+        let read = changes(&repo).unwrap();
+        assert_eq!(read.untracked, ["a.txt"]);
+        assert_eq!(opened() - before, 1);
     }
 }

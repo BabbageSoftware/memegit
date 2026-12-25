@@ -24,7 +24,12 @@ const commands = vi.hoisted(() => ({
           ["Push", "push --progress --porcelain --no-follow-tags -- <remote> <refspec>"],
           ["PushSetUpstream", "push --progress --porcelain --no-follow-tags --set-upstream -- <remote> <refspec>"],
         ] as const
-      ).map(([key, rest]) => ({ key, template: `git -c protocol.ext.allow=never -c protocol.fd.allow=never ${rest}` })),
+      )
+        .map(([key, rest]) => ({ key: key as string, template: `git -c protocol.ext.allow=never -c protocol.fd.allow=never ${rest}` }))
+        .concat([
+          { key: "RebaseContinueAmend", template: "git commit --amend --only --allow-empty -F <file>" },
+          { key: "RebaseContinue", template: "git rebase --continue" },
+        ]),
     ),
   ),
 }));
@@ -37,7 +42,7 @@ import { askChanges, onChangesRequest } from "../changes/requests";
 import type { GraphHandle, GraphInfo } from "../graph/GraphCanvas";
 import { NO_EMAIL } from "../graph/limitText";
 import { runWrite } from "../layout/writeGate";
-import type { CommitTarget, Workbench } from "../refs/actions";
+import { headName, type CommitTarget, type Workbench } from "../refs/actions";
 import { RefMenu, type RefTarget } from "../refs/RefMenu";
 import { commitMenuEntries } from "./commitActions";
 import { useProvideWorkspace, workspaceContext, type AppContext, type WorkspaceContext } from "./context";
@@ -45,7 +50,7 @@ import { paletteActions } from "./paletteActions";
 import { closeInbox, inboxOpen } from "../notify/Inbox";
 import { refMenuEntries, refPickers, switchOnDoubleClick } from "./refActions";
 import { viewActions } from "./appActions";
-import { toolbarActions } from "./repoActions";
+import { finishActions, toolbarActions } from "./repoActions";
 import { loadPreviews, resetPreviewsForTests } from "../palette/previews";
 import { fastForwardChoices, readFastForward } from "../settings/fastForward";
 import { busyText, toMenuItem, type Action, type Entry, type PaletteEntry, type RefPicker } from "./types";
@@ -209,6 +214,23 @@ test("paletteActions lists the fixed order first", () => {
     "Commit…",
     "New branch…",
     "Stash changes…",
+  ]);
+});
+
+test("the palette closes the active tab with the words of its ×", () => {
+  const close = byLabel(paletteActions(app, workspace()), "Close alpha") as Action;
+  expect([close.id, close.disabled, close.preview]).toEqual(["repo.close", null, null]);
+  close.run();
+  expect(app.closeTab).toHaveBeenCalledWith(1);
+});
+
+test("HEAD's name is its branch's, an unborn one's too; HEAD when detached or not known", () => {
+  expect([headName({ Branch: "main" }), headName({ Unborn: "trunk" }), headName({ Detached: oid("a") }), headName(null), headName(undefined)]).toEqual([
+    "main",
+    "trunk",
+    "HEAD",
+    "HEAD",
+    "HEAD",
   ]);
 });
 
@@ -500,6 +522,17 @@ test("every action names the preview key of what it runs", () => {
       ["op.abort", `${op}Abort`],
     ]);
   }
+  // A rebase stopped where a hook or signing refused the typed message: Continue amends the
+  // message first, and its preview says so (B187).
+  const refused = (message_refused: boolean) =>
+    keysOf(
+      paletteActions(
+        app,
+        workspace({ status: () => ({ ...CHANGED, in_progress: "Rebase", rebase_step: { number: 1, total: 2, drops_joined: false, message_refused } }) }),
+      ),
+    ).filter(([id]) => id === "op.continue");
+  expect(refused(true)).toEqual([["op.continue", "RebaseContinueAmend"]]);
+  expect(refused(false)).toEqual([["op.continue", "RebaseContinue"]]);
 });
 
 test("titles and busy reasons that hold repository text show it with its marks", () => {
@@ -673,6 +706,21 @@ describe("the active remote", () => {
     const [fetch, pull, push] = toolbarActions(bench, withActive(null, { remote_names: [] }), "alpha", null);
     expect([fetch.disabled, pull.disabled, push.disabled]).toEqual([NO, NO, NO]);
     expect(toMenuItem(push)).toMatchObject({ disabled: true, title: NO });
+  });
+
+  test("Continue at a rebase stop whose typed message was refused shows the amend, then the continue (B187)", async () => {
+    loadPreviews(() => {});
+    await settle();
+    const step = (message_refused: boolean) => ({ number: 1, total: 2, drops_joined: false, message_refused });
+    const continueOf = (message_refused: boolean) =>
+      finishActions(1, { staged: [], unstaged: [], conflicted: [], in_progress: "Rebase", rebase_step: step(message_refused) }, null).find(
+        (a) => a.id === "op.continue",
+      )!;
+    const refused = continueOf(true);
+    expect(refused.command).toBe("git commit --amend --only --allow-empty -F <file> && git rebase --continue");
+    const plain = continueOf(false);
+    expect(plain.preview).toBe("RebaseContinue");
+    expect(plain.command ?? null).toBeNull();
   });
 
   test("the palette's commands for Fetch, Pull and Push are the core's templates filled with what it runs", async () => {

@@ -20,7 +20,7 @@
  * (`RepoGone`) or whose tab is closed is cancelled. Nothing typed into a credential
  * prompt passes through here.
  */
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { commands, events, type CoreError, type ForcedPush, type PullMode, type PushTo, type RepoId, type RepoInfo } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onRepoGone, type Unlisten } from "../../ipc/events";
@@ -62,7 +62,9 @@ function publish(next: RemoteOp[]) {
 }
 
 function update(opId: string, change: Partial<RemoteOp>) {
-  if (!ops.some((o) => o.opId === opId)) return;
+  const op = ops.find((o) => o.opId === opId);
+  // Progress that repeats what is held (the same phase and percent) publishes nothing.
+  if (!op || (Object.keys(change) as (keyof RemoteOp)[]).every((k) => op[k] === change[k])) return;
   publish(ops.map((o) => (o.opId === opId ? { ...o, ...change } : o)));
 }
 
@@ -139,10 +141,32 @@ export function cancelRepoOps(repoId: RepoId): void {
   for (const o of ops) if (o.repoId === repoId) cancelOp(o.opId);
 }
 
-/** The running operation of `repoId`, re-rendering when it changes; null when none. */
-export function useRepoOp(repoId: RepoId): RemoteOp | null {
-  const all = useRemoteOps();
-  return all.find((o) => o.repoId === repoId && o.ended === null) ?? null;
+/** What Cancel needs of a repository's running operation: which one, and whether it is cancelling. */
+export type OpCancel = { opId: string; cancelling: boolean };
+
+/** The last snapshot handed out per repository: the same object while its two fields stay. */
+const cancelShown = new Map<RepoId, OpCancel>();
+
+function repoOpCancel(repoId: RepoId): OpCancel | null {
+  const op = ops.find((o) => o.repoId === repoId && o.ended === null);
+  const held = cancelShown.get(repoId);
+  if (!op) {
+    cancelShown.delete(repoId);
+    return null;
+  }
+  if (held && held.opId === op.opId && held.cancelling === op.cancelling) return held;
+  const next = { opId: op.opId, cancelling: op.cancelling };
+  cancelShown.set(repoId, next);
+  return next;
+}
+
+/**
+ * The running operation of `repoId` as Cancel needs it, null when none; re-renders only when
+ * the operation or its cancelling changes, not on its progress.
+ */
+export function useRepoOpCancel(repoId: RepoId): OpCancel | null {
+  const snapshot = useCallback(() => repoOpCancel(repoId), [repoId]);
+  return useSyncExternalStore(subscribeOps, snapshot);
 }
 
 /**
@@ -336,5 +360,6 @@ function cloneFailed(retry: (() => void) | undefined): (e: unknown) => null {
 export function resetOpsForTests(): void {
   eventStops?.forEach((s) => s());
   eventStops = null;
+  cancelShown.clear();
   publish([]);
 }

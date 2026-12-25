@@ -80,60 +80,25 @@ pub struct CommitDetails {
 pub fn details(repo: &Repo, oid: &str) -> Result<CommitDetails> {
     let id = parse_oid(oid)?;
     let gix = repo.gix_for_read()?;
-    let not_a_commit = || {
-        CoreError::new(
-            ErrorKind::Internal,
-            format!("{oid} is not a commit in this repository."),
-        )
-    };
-    let commit = gix
-        .try_find_object(id)
-        .map_err(|e| read_error("Could not read the commit.", e))?
-        .ok_or_else(not_a_commit)?
-        .try_into_commit()
-        .map_err(|_| not_a_commit())?;
+    let (commit, tree, parent_tree) = commit_and_parent(&gix, id, oid)?;
     let bad = |e: gix::Error| read_error(format!("Commit {oid} could not be read."), e);
     let author = commit.author().map_err(bad)?;
     let committer = commit.committer().map_err(bad)?;
     let parents: Vec<ObjectId> = commit.parent_ids().map(|p| p.detach()).collect();
-    let tree = commit.tree().map_err(bad)?;
-    // The boundary commit of a shallow clone names a parent that is not in the object
-    // store: it is shown like a root commit. Anywhere else a missing parent is damage.
-    let parent_tree = match parents.first() {
-        Some(parent) => match gix
-            .try_find_object(*parent)
-            .map_err(|e| read_error(format!("Commit {oid} could not be read."), e))?
-        {
-            Some(object) => Some(
-                object
-                    .try_into_commit()
-                    .map_err(|e| read_error(format!("Commit {oid} could not be read."), e))?
-                    .tree()
-                    .map_err(bad)?,
-            ),
-            None if gix.is_shallow().unwrap_or(false) => None,
-            None => {
-                return Err(CoreError::new(
-                    ErrorKind::Internal,
-                    format!(
-                        "The parent of commit {oid} is missing from the repository: it may be \
-                         damaged."
-                    ),
-                ));
-            }
-        },
-        None => None,
-    };
     // Renames are paired by `renames::find`, whose cost is bounded, not by `gix`'s
     // rewrite tracking, which compares every added and deleted file in the commit.
     let options = gix::diff::Options::default().with_rewrites(None);
     let changes = gix
         .diff_tree_to_tree(parent_tree.as_ref(), &tree, options)
         .map_err(|e| read_error(format!("Could not list the files commit {oid} changed."), e))?;
+    let found = std::sync::Arc::new(renames::find(&gix, &changes)?);
+    // Kept for the diffs of the commit's files, which a click asks for next.
+    let parent_id = parent_tree.as_ref().map(|t| t.id);
+    renames::remember(&gix, tree.id, parent_id, found.clone());
     // Keyed by the paths' bytes: two paths that are not UTF-8 can read the same.
-    let renamed: HashMap<BString, BString> = renames::find(&gix, &changes)?
-        .into_iter()
-        .map(|r| (r.from, r.to))
+    let renamed: HashMap<BString, BString> = found
+        .iter()
+        .map(|r| (r.from.clone(), r.to.clone()))
         .collect();
     let sources: HashMap<&BStr, &BString> = renamed
         .iter()
@@ -167,6 +132,63 @@ pub fn details(repo: &Repo, oid: &str) -> Result<CommitDetails> {
         parents: parents.iter().map(ToString::to_string).collect(),
         files,
     })
+}
+
+/// Commit `id` (`oid` as given, for the sentences), its tree, and its first parent's tree
+/// (`None` for a root commit), for the commit's file list and its file diffs alike.
+///
+/// The boundary commit of a shallow clone names a parent that is not in the object
+/// store: it is shown like a root commit. Anywhere else a missing parent is damage, and
+/// an error.
+pub(crate) fn commit_and_parent<'repo>(
+    gix: &'repo gix::Repository,
+    id: ObjectId,
+    oid: &str,
+) -> Result<(
+    gix::Commit<'repo>,
+    gix::Tree<'repo>,
+    Option<gix::Tree<'repo>>,
+)> {
+    let not_a_commit = || {
+        CoreError::new(
+            ErrorKind::Internal,
+            format!("{oid} is not a commit in this repository."),
+        )
+    };
+    let commit = gix
+        .try_find_object(id)
+        .map_err(|e| read_error("Could not read the commit.", e))?
+        .ok_or_else(not_a_commit)?
+        .try_into_commit()
+        .map_err(|_| not_a_commit())?;
+    let bad = |e: gix::Error| read_error(format!("Commit {oid} could not be read."), e);
+    let tree = commit.tree().map_err(bad)?;
+    let parent_tree = match commit.parent_ids().next() {
+        Some(parent) => match gix
+            .try_find_object(parent.detach())
+            .map_err(|e| read_error(format!("Commit {oid} could not be read."), e))?
+        {
+            Some(object) => Some(
+                object
+                    .try_into_commit()
+                    .map_err(|e| read_error(format!("Commit {oid} could not be read."), e))?
+                    .tree()
+                    .map_err(bad)?,
+            ),
+            None if gix.is_shallow().unwrap_or(false) => None,
+            None => {
+                return Err(CoreError::new(
+                    ErrorKind::Internal,
+                    format!(
+                        "The parent of commit {oid} is missing from the repository: it may be \
+                         damaged."
+                    ),
+                ));
+            }
+        },
+        None => None,
+    };
+    Ok((commit, tree, parent_tree))
 }
 
 /// Accepts only a full 40-character lowercase hexadecimal object id.

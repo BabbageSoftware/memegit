@@ -6,7 +6,7 @@ mod events;
 mod measure;
 mod prompts;
 mod settings;
-pub mod state;
+mod state;
 
 use std::sync::Arc;
 
@@ -196,7 +196,24 @@ fn graph_progress(
     }
 }
 
+/// What the Git lookup started at launch found. A lookup thread that stopped without
+/// an answer is told as Git not found, as when no `git` runs at all.
+fn git_found(
+    lookup: std::thread::JoinHandle<memegit_core::Result<memegit_core::platform::GitLocation>>,
+) -> memegit_core::Result<memegit_core::platform::GitLocation> {
+    lookup.join().unwrap_or_else(|_| {
+        let (major, minor, _) = memegit_core::platform::MIN_GIT;
+        Err(memegit_core::CoreError::new(
+            memegit_core::ErrorKind::GitMissing,
+            format!("Git was not found. memegit needs Git {major}.{minor} or newer."),
+        ))
+    })
+}
+
 pub fn run() {
+    // Git is looked for (it runs `git --version`) while the window and the web view are
+    // made; `setup` waits for the answer.
+    let git_lookup = std::thread::spawn(memegit_core::platform::locate_git);
     // The only place a path arrives from the command line; see `measure`.
     let measurement = match measure::parse_args(std::env::args_os().skip(1)) {
         Ok(args) => args.map(|args| {
@@ -214,7 +231,7 @@ pub fn run() {
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app)?;
-            let git = memegit_core::platform::locate_git();
+            let git = git_found(git_lookup);
             let state = match &measurement {
                 Some(_) => state::AppState::without_settings(git),
                 None => state::AppState::new(app.path().app_config_dir()?, git),
@@ -364,5 +381,38 @@ mod tests {
             committed == expected,
             "src/ipc/bindings.ts is stale: run `npm run bindings`"
         );
+    }
+
+    /// APP-4: `setup` gets what the lookup thread answered, as it was; a lookup thread
+    /// that panics is told as Git not found, in `locate_git`'s words.
+    #[test]
+    fn the_early_git_lookup_answers_as_it_was_and_a_panic_is_git_missing() {
+        use memegit_core::platform::GitLocation;
+        use memegit_core::{CoreError, ErrorKind};
+
+        let at = std::path::PathBuf::from("/opt/git/bin/git");
+        let found = GitLocation {
+            path: at.clone(),
+            version: (2, 40, 1),
+        };
+        let found = super::git_found(std::thread::spawn(move || Ok(found))).unwrap();
+        assert_eq!((found.path, found.version), (at, (2, 40, 1)));
+
+        let old = super::git_found(std::thread::spawn(|| {
+            Err(CoreError::new(ErrorKind::GitTooOld, "too old"))
+        }));
+        let old = old.unwrap_err();
+        assert_eq!(
+            (old.kind, old.message.as_str()),
+            (ErrorKind::GitTooOld, "too old")
+        );
+
+        let missing = super::git_found(std::thread::spawn(|| panic!("lookup"))).unwrap_err();
+        assert_eq!(missing.kind, ErrorKind::GitMissing);
+        assert_eq!(
+            missing.message,
+            "Git was not found. memegit needs Git 2.35 or newer."
+        );
+        assert_eq!((missing.detail, missing.log_entry.is_none()), (None, true));
     }
 }

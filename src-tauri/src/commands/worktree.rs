@@ -22,7 +22,10 @@ pub async fn worktree_look(
 ) -> Result<WorktreeLook, CoreError> {
     let repo = state.repo(id)?;
     let git = state.runner()?.git_status();
-    off_runtime(move || worktree_ops::look(&repo, &git, &path)).await
+    super::off_thread("A repository read stopped unexpectedly.", move || {
+        worktree_ops::look(&repo, &git, &path)
+    })
+    .await
 }
 
 /// Adds a linked worktree at `folder` with `branch` checked out (made at `start` when
@@ -106,17 +109,4 @@ pub async fn worktree_pick_folder(app: AppHandle) -> Result<Option<String>, Core
             "The chosen folder's path cannot be used: it is not valid UTF-8.",
         )
     })
-}
-
-async fn off_runtime<T: Send + 'static>(
-    read: impl FnOnce() -> Result<T, CoreError> + Send + 'static,
-) -> Result<T, CoreError> {
-    tauri::async_runtime::spawn_blocking(read)
-        .await
-        .map_err(|e| CoreError {
-            kind: ErrorKind::Internal,
-            message: "A repository read stopped unexpectedly.".into(),
-            detail: Some(e.to_string()),
-            log_entry: None,
-        })?
 }

@@ -195,9 +195,9 @@ function listen() {
   opsChanged();
   stops = [
     subscribeOps(opsChanged),
-    subscribeFetched((repoId) => {
-      // A run of the person's tells its own end.
-      if (![...running.values()].includes(repoId)) refreshList(repoId);
+    subscribeFetched((repoId, byHand) => {
+      // A run of the person's tells its own end, even when this status comes after it.
+      if (!byHand && ![...running.values()].includes(repoId)) refreshList(repoId);
     }),
     subscribeAccountChanged(() => {
       for (const repoId of [...entries.keys()]) refreshList(repoId);

@@ -1034,21 +1034,8 @@ impl RepoWriter {
         };
         self.step(spec, async |turn| {
             let remotes = remote_names(turn, &CancelToken::new()).await?;
-            if !remotes.iter().any(|r| r == name) {
-                return Err(refused(if may_hold_a_secret(name) {
-                    "There is no remote with that name.".into()
-                } else {
-                    format!("There is no remote named {name:?}.")
-                }));
-            }
-            // Configured, but Git could read the name as an option.
-            if name.starts_with('-') {
-                return Err(refused(if may_hold_a_secret(name) {
-                    "That remote cannot be used: its name starts with \"-\".".into()
-                } else {
-                    format!("The remote {name:?} cannot be used: its name starts with \"-\".")
-                }));
-            }
+            // Listed byte for byte, and not read by Git as an option.
+            crate::write::remote_manage::refuse_unconfigured(&remotes, name)?;
             // Configured by hand (Git refuses to add it), but read as this repository.
             if !is_usable_remote(name) {
                 return Err(refused(
@@ -1076,32 +1063,9 @@ impl RepoWriter {
     }
 }
 
-/// The configuration key that holds the person's choice of active remote, in the
-/// repository's own configuration. Its value is never passed to Git: it is only compared
-/// with the configured remotes' names.
-pub const ACTIVE_REMOTE_KEY: &str = "memegit.activeRemote";
-
-/// Whether configured remote `name` can be the active remote: not empty, not starting with
-/// `-` (Git could read it as an option), and not `.` (Git reads `branch.<b>.remote = .` as
-/// this repository, so it would be taken for a local upstream). The read and the writes
-/// decide from this one rule, through [`choose_active_remote`] and
-/// [`RepoWriter::remote_set_active`].
-pub(crate) fn is_usable_remote(name: &str) -> bool {
-    !name.is_empty() && !name.starts_with('-') && name != "."
-}
-
-/// The active remote among `names` (the configured remotes): `chosen` (the value of
-/// [`ACTIVE_REMOTE_KEY`]) when it is, byte for byte, one of them; else `origin` when
-/// configured; else the first by name, in byte order; else none. Only a name
-/// [`is_usable_remote`] accepts is ever the active remote.
-pub(crate) fn choose_active_remote(chosen: Option<&str>, names: &[String]) -> Option<String> {
-    let usable = || names.iter().filter(|n| is_usable_remote(n));
-    chosen
-        .and_then(|chosen| usable().find(|n| *n == chosen))
-        .or_else(|| usable().find(|n| *n == "origin"))
-        .or_else(|| usable().min())
-        .cloned()
-}
+// Moved to the read side (B276); re-exported here so callers keep their paths.
+pub use crate::read::refs::ACTIVE_REMOTE_KEY;
+pub(crate) use crate::read::refs::{choose_active_remote, is_usable_remote};
 
 /// The active remote among `remotes` (from [`remote_names`], in this turn): the choice is
 /// read in-process, as the references read reads it
@@ -1979,7 +1943,7 @@ fn push_status(stdout: &[u8], source: &str, target: &str) -> Option<PushStatus> 
 }
 
 /// A full commit id in hex: 40 (SHA-1) or 64 (SHA-256) lower-case hex digits.
-fn is_object_id(s: &str) -> bool {
+pub(crate) fn is_object_id(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 

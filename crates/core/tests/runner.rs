@@ -248,7 +248,7 @@ async fn a_failure_shows_no_secret_in_message_or_detail() {
         assert!(!text.contains("pa55word"), "{text}");
     }
     assert!(
-        err.message.contains("https://example.com/r.git"),
+        err.message.contains("https://[…]@example.com/r.git"),
         "{}",
         err.message
     );
@@ -275,7 +275,7 @@ async fn stderr_lines_are_redacted_before_the_callback() {
     let out = s.writer.run(c).await.unwrap();
     assert_eq!(
         *lines.lock().unwrap(),
-        ["remote: https://example.com/r.git [redacted]"]
+        ["remote: https://[…]@example.com/r.git [redacted]"]
     );
     // The raw output stays raw for parsers; `redact` makes it safe to show.
     assert!(out.stderr.contains("s3cr3t-token"));
@@ -798,7 +798,7 @@ async fn oplog_records_each_command_and_redacts_registered_secrets() {
     for text in [&first.command, &first.output] {
         assert!(!text.contains("s3cr3t-token"), "{text}");
         assert!(!text.contains("pa55word"), "{text}");
-        assert!(text.contains("https://example.com/r.git"), "{text}");
+        assert!(text.contains("https://[…]@example.com/r.git"), "{text}");
     }
     assert!(entries[1].command.contains("status"));
 }

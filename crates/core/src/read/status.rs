@@ -133,6 +133,17 @@ pub fn status_route(repo: &Repo) -> Result<StatusRoute> {
     Ok(route_of(&repo.gix_for_read()?))
 }
 
+/// The status of `repo` read in-process on one handle, which also decides the route;
+/// `None` when the repository configures a filter driver ([`StatusRoute::Git`]), so the
+/// caller takes its own Git route.
+pub(crate) fn in_process_status(repo: &Repo) -> Result<Option<Status>> {
+    let gix = repo.gix_for_read()?;
+    match route_of(&gix) {
+        StatusRoute::InProcess => status_on(repo, &gix).map(Some),
+        StatusRoute::Git => Ok(None),
+    }
+}
+
 /// [`status_route`] on an open handle.
 fn route_of(gix: &gix::Repository) -> StatusRoute {
     let config = gix.config_snapshot();

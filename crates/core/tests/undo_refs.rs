@@ -1639,3 +1639,39 @@ async fn the_listener_hears_once_outside_the_turn_and_reads_do_not_replan() {
         "told after the turn is free"
     );
 }
+
+/// sec-address round 2: a branch name with an `@` (as Dependabot makes them) in
+/// `branch.<b>.merge` is a ref, not an address: setting and unsetting that branch's
+/// upstream keep the earlier merge value, and undo puts it back.
+#[tokio::test(flavor = "current_thread")]
+async fn an_upstream_naming_a_branch_with_an_at_is_kept_and_put_back() {
+    const BRANCH: &str = "dependabot/npm_and_yarn/@types/node-20";
+    let origin = TestRepo::new_bare();
+    let seed = TestRepo::clone_from(&origin);
+    seed.write("a.txt", b"base\n");
+    seed.commit("base");
+    seed.git(&["push", "-q", "origin", "main"]);
+    seed.git(&["push", "-q", "origin", &format!("main:{BRANCH}")]);
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["branch", "--track", BRANCH, &format!("origin/{BRANCH}")]);
+    let merge_key = format!("branch.{BRANCH}.merge");
+    let merge = format!("refs/heads/{BRANCH}");
+    assert_eq!(local.git(&["config", &merge_key]), merge);
+    let (writer, _) = local.writer();
+
+    writer.set_upstream(BRANCH, "origin", "main").await.unwrap();
+    assert_eq!(newest(&writer).undo, UndoState::CanBeUndone);
+    assert_eq!(local.git(&["config", &merge_key]), "refs/heads/main");
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(local.git(&["config", &merge_key]), merge);
+
+    writer.unset_upstream(BRANCH).await.unwrap();
+    assert_eq!(newest(&writer).undo, UndoState::CanBeUndone);
+    assert!(!local.try_git(&["config", &merge_key]));
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(local.git(&["config", &merge_key]), merge);
+    assert_eq!(
+        local.git(&["config", &format!("branch.{BRANCH}.remote")]),
+        "origin"
+    );
+}

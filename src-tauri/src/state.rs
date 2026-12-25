@@ -81,7 +81,9 @@ pub struct Graph {
     pub scope: GraphScope,
     /// `user.email` when it started.
     pub email: Option<String>,
-    /// The repository's priority branches when it started, most significant first.
+    /// The repository's priority branches when it started, most significant first. Only
+    /// the tests read it.
+    #[cfg(test)]
     pub priority: Vec<String>,
 }
 
@@ -225,6 +227,11 @@ pub struct AppState {
     /// Held across a theme's save and its application to the window, so themes reach
     /// the window in the order they were saved. Lock order: taken first, before `session`.
     theme_order: Mutex<()>,
+    /// What the settings saves have tried and written, by the number of the settings
+    /// (`Session::settings_seq`). Every write of the settings file happens while it is
+    /// held, so writes reach the file one at a time and in the order of the changes.
+    /// Lock order: taken alone or after `session`; no other lock is taken while it is held.
+    saves: Mutex<Saves>,
     git: Result<GitLocation>,
     session: Mutex<Session>,
     /// Starts the file watcher for a newly opened tab; unset in tests, which watch nothing.
@@ -266,6 +273,13 @@ pub struct AppState {
     /// the graphs lock, with no lock held.
     #[cfg(test)]
     before_graph_sync: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Tests only: runs as the settings are about to be written to the file.
+    #[cfg(test)]
+    on_settings_write: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Tests only: runs as a session change's save of settings number `seq` begins,
+    /// before it takes the saves lock, with no lock held.
+    #[cfg(test)]
+    before_save: OnceLock<Box<dyn Fn(u64) + Send + Sync>>,
     /// How many times `session` has been locked, for tests that count lock takes.
     #[cfg(test)]
     session_takes: std::sync::atomic::AtomicUsize,
@@ -485,6 +499,16 @@ type StartWatch = Box<dyn Fn(RepoId, &Repo) -> Result<Watcher> + Send + Sync>;
 
 /// Tabs in order plus the settings they persist to. Cloned, changed, saved, then
 /// swapped in, so a failed save leaves memory and disk agreeing.
+/// The settings saves, by the number of the settings each one writes.
+#[derive(Default)]
+struct Saves {
+    /// The newest settings a save has tried to write. A save of older settings that comes
+    /// after it writes nothing: the newer settings hold its change too.
+    tried: u64,
+    /// The settings the file holds.
+    written: u64,
+}
+
 #[derive(Clone)]
 struct Session {
     settings: Settings,
@@ -496,9 +520,11 @@ struct Session {
     /// The tabs saved at launch, and the index of the active one: until they are
     /// restored, every save keeps them, ahead of any tab opened meanwhile.
     saved: (Vec<String>, usize),
-    /// `settings` holds a change not written yet (the active tab, or a save that failed):
-    /// the next save writes it, or [`AppState::save_at_exit`].
-    unsaved: bool,
+    /// The number of `settings`: raised by one with each change of them. Settings whose
+    /// number is past [`Saves::written`] hold a change not written yet (the active tab, a
+    /// save under way, or a save that failed): the next save writes it, or
+    /// [`AppState::save_at_exit`].
+    settings_seq: u64,
     /// The last HEAD read of each tab, kept so a gone tab still shows it.
     heads: HashMap<RepoId, HeadState>,
     /// The HEAD reads restores began, counted: each restore's number is its ticket.
@@ -586,6 +612,7 @@ impl AppState {
             tabs_changes: std::sync::atomic::AtomicU64::new(0),
             merge_records: Default::default(),
             theme_order: Mutex::new(()),
+            saves: Mutex::new(Saves::default()),
             git,
             session: Mutex::new(Session {
                 saved: (settings.open_tabs.clone(), settings.active_tab),
@@ -594,7 +621,7 @@ impl AppState {
                 active: 0,
                 next_id: 1,
                 restored: false,
-                unsaved: false,
+                settings_seq: 0,
                 heads: HashMap::new(),
                 head_reads: 0,
                 head_tickets: HashMap::new(),
@@ -626,6 +653,10 @@ impl AppState {
             before_heads_apply: OnceLock::new(),
             #[cfg(test)]
             before_graph_sync: OnceLock::new(),
+            #[cfg(test)]
+            on_settings_write: OnceLock::new(),
+            #[cfg(test)]
+            before_save: OnceLock::new(),
             #[cfg(test)]
             session_takes: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -1245,11 +1276,16 @@ impl AppState {
             email: repo.user_email(),
         };
         let priority = self.priority_of(repo);
+        // Each input is copied only where a second owner needs it: the e-mail for the
+        // walk and for the graph (the progress reports keep `inputs`); the priority list
+        // goes to the walk whole, and is copied only for the tests that read it back.
+        #[cfg(test)]
+        let kept = priority.clone();
         let options = GraphOptions {
             limit: inputs.limit,
             scope,
             email: inputs.email.clone(),
-            priority: priority.clone(),
+            priority,
         };
         let (limit, email) = (inputs.limit, inputs.email.clone());
         let listener = self.graph_listener.clone();
@@ -1270,7 +1306,8 @@ impl AppState {
             limit,
             scope,
             email,
-            priority,
+            #[cfg(test)]
+            priority: kept,
         })
     }
 
@@ -1720,7 +1757,8 @@ impl AppState {
     }
 
     /// Saves `theme` in the settings. Touches nothing else: in particular, tabs saved
-    /// and not yet restored are still restored.
+    /// and not yet restored are still restored. Only the tests call it.
+    #[cfg(test)]
     pub fn set_theme(&self, theme: Theme) -> Result<()> {
         self.set_theme_applied(theme, |_| {})
     }
@@ -1876,6 +1914,8 @@ impl AppState {
     /// calls (after every tab action, or a reloaded window) never remove a tab: HEAD is
     /// not read for a gone tab, and a tab whose HEAD cannot be read is kept, marked gone
     /// only if its repository no longer opens. Repositories are read with no lock held.
+    /// Only the tests call it.
+    #[cfg(test)]
     pub fn restore(&self) -> Result<SessionState> {
         self.restore_telling(|_| {})
     }
@@ -2058,27 +2098,66 @@ impl AppState {
         }
     }
 
+    /// Writes `settings` to the file in `dir`, made durable before it replaces the file.
+    fn write_settings(&self, dir: &Path, settings: &Settings) -> Result<()> {
+        #[cfg(test)]
+        if let Some(hook) = self.on_settings_write.get() {
+            hook();
+        }
+        settings::save(dir, settings, true)
+    }
+
     /// Saves `next` as the settings and keeps it in `session`, with what was not written
     /// yet. Kept for this run only when there is nowhere to save (measurement mode, or a
     /// settings file that could not be read).
     fn keep_settings(&self, session: &mut Session, next: Settings) -> Result<()> {
         if let Some(dir) = &self.settings_dir {
-            settings::save(dir, &next, true)?;
+            let seq = session.settings_seq + 1;
+            let mut saves = lock(&self.saves);
+            self.write_settings(dir, &next)?;
+            *saves = Saves {
+                tried: seq,
+                written: seq,
+            };
+            session.settings_seq = seq;
         }
         session.settings = next;
-        session.unsaved = false;
+        Ok(())
+    }
+
+    /// Writes `settings`, number `seq`, unless newer settings were tried first (they hold
+    /// this change too). Called with no lock held.
+    fn save_unless_newer(&self, dir: &Path, seq: u64, settings: &Settings) -> Result<()> {
+        #[cfg(test)]
+        if let Some(hook) = self.before_save.get() {
+            hook(seq);
+        }
+        let mut saves = lock(&self.saves);
+        if seq <= saves.tried {
+            return Ok(());
+        }
+        saves.tried = seq;
+        self.write_settings(dir, settings)?;
+        saves.written = seq;
         Ok(())
     }
 
     /// Writes what is not written yet (a change of the active tab, or a save that failed),
     /// at exit.
+    /// A save under way when it is called finishes first: it waits for the saves lock.
     pub fn save_at_exit(&self) {
-        let mut session = self.lock();
-        let Some(dir) = self.settings_dir.as_ref().filter(|_| session.unsaved) else {
+        let session = self.lock();
+        let Some(dir) = &self.settings_dir else {
             return;
         };
-        match settings::save(dir, &session.settings, true) {
-            Ok(()) => session.unsaved = false,
+        let mut saves = lock(&self.saves);
+        let seq = session.settings_seq;
+        if saves.written >= seq {
+            return;
+        }
+        saves.tried = saves.tried.max(seq);
+        match self.write_settings(dir, &session.settings) {
+            Ok(()) => saves.written = seq,
             Err(e) => eprintln!("memegit: {}", e.message),
         }
     }
@@ -2119,23 +2198,25 @@ impl AppState {
             .retain(|id, _| tabs.iter().any(|(tab, _)| tab == id));
         next.head_tickets
             .retain(|id, _| tabs.iter().any(|(tab, _)| tab == id));
-        let mut unsaved = false;
+        let mut save = None;
         if let Some(dir) = &self.settings_dir
             && next.settings != session.settings
         {
             // A change of the active tab alone waits for the next save, or the exit.
-            next.unsaved = true;
+            next.settings_seq += 1;
             if settings::needs_sync(&session.settings, &next.settings) {
-                // The change is kept either way; a failed save is said, and tried again.
-                unsaved = settings::save(dir, &next.settings, true).is_err();
-                next.unsaved = unsaved;
+                save = Some((dir, next.settings_seq, next.settings.clone()));
             }
         }
         *session = next;
         self.tabs_changes
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         drop(session);
-        if unsaved {
+        // Written with the session lock released, so commands read the session meanwhile.
+        // The change is kept either way; a failed save is said, and tried again.
+        if let Some((dir, seq, settings)) = save
+            && self.save_unless_newer(dir, seq, &settings).is_err()
+        {
             self.tell(SETTINGS_UNSAVED);
         }
         self.sync_watchers();
@@ -2761,6 +2842,130 @@ pub(crate) mod tests {
         assert_eq!(saved.theme, Theme::Dark);
         assert_eq!(saved.open_tabs.len(), 1);
         assert_eq!(f.state().theme(), Theme::Dark);
+    }
+
+    /// APP-6: a session change writes the settings with the session lock released, so a
+    /// command for an open tab answers on another thread while the write is under way.
+    #[test]
+    fn a_command_answers_while_a_session_change_is_being_saved() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let f = Fixture::new();
+        let state = f.state();
+        let a = state.open(&f.repo("a")).unwrap().id;
+        let b = f.repo("b");
+        let (entered, writing) = mpsc::channel();
+        let (release, held) = mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let hook = move || {
+            let _ = entered.send(());
+            // Held until the test lets go (then every later write passes at once).
+            let _ = held.lock().unwrap().recv();
+        };
+        assert!(state.on_settings_write.set(Box::new(hook)).is_ok());
+        std::thread::scope(|s| {
+            let opening = s.spawn(|| state.open(&b));
+            writing
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the save started");
+            let (tx, rx) = mpsc::channel();
+            let state = &state;
+            s.spawn(move || tx.send(state.repo(a).is_ok()));
+            let answered = rx.recv_timeout(Duration::from_secs(2));
+            drop(release);
+            assert_eq!(answered, Ok(true), "answered while the save was under way");
+            opening.join().unwrap().unwrap();
+        });
+        assert_eq!(settings::load(&f.config()).open_tabs.len(), 2);
+    }
+
+    /// APP-6: saves reach the file in the order of their changes: a save that starts late
+    /// (after a newer change's save) writes nothing over the newer settings.
+    #[test]
+    fn an_older_save_that_starts_late_never_overwrites_a_newer_one() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let f = Fixture::new();
+        let state = f.state();
+        state.open(&f.repo("a")).unwrap();
+        let (b, c) = (f.repo("b"), f.repo("c"));
+        let (entered, starting) = mpsc::channel();
+        let (release, held) = mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        // Settings number 2 (the open of b) is held before its save begins.
+        let hook = move |seq| {
+            if seq == 2 {
+                let _ = entered.send(());
+                let _ = held.lock().unwrap().recv();
+            }
+        };
+        assert!(state.before_save.set(Box::new(hook)).is_ok());
+        std::thread::scope(|s| {
+            let opening = s.spawn(|| state.open(&b));
+            starting
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the older save is held");
+            state.open(&c).unwrap();
+            assert_eq!(settings::load(&f.config()).open_tabs.len(), 3);
+            let file = f.config().join("settings.json");
+            let newer = std::fs::read(&file).unwrap();
+            drop(release);
+            opening.join().unwrap().unwrap();
+            assert_eq!(
+                std::fs::read(&file).unwrap(),
+                newer,
+                "the newer settings stay"
+            );
+        });
+        // Nothing is left unsaved: exit writes nothing.
+        std::fs::remove_file(f.config().join("settings.json")).unwrap();
+        state.save_at_exit();
+        assert!(!f.config().join("settings.json").exists());
+    }
+
+    /// APP-6: exit waits for a save under way, then writes what it left unwritten (here a
+    /// change of the active tab made meanwhile), so nothing is lost at quit.
+    #[test]
+    fn exit_waits_for_a_save_under_way_and_then_writes_what_is_left() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let f = Fixture::new();
+        let state = f.state();
+        let a = state.open(&f.repo("a")).unwrap().id;
+        let b = f.repo("b");
+        let (entered, writing) = mpsc::channel();
+        let (release, held) = mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let hook = move || {
+            let _ = entered.send(());
+            let _ = held.lock().unwrap().recv();
+        };
+        assert!(state.on_settings_write.set(Box::new(hook)).is_ok());
+        std::thread::scope(|s| {
+            let opening = s.spawn(|| state.open(&b));
+            writing
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the save started");
+            // The active tab alone: kept in memory, not written by itself.
+            state.activate(a).unwrap();
+            let (tx, exited) = mpsc::channel();
+            let state = &state;
+            s.spawn(move || {
+                state.save_at_exit();
+                let _ = tx.send(());
+            });
+            assert!(
+                exited.recv_timeout(Duration::from_millis(300)).is_err(),
+                "exit waits for the save under way"
+            );
+            drop(release);
+            exited
+                .recv_timeout(Duration::from_secs(10))
+                .expect("exit finished");
+            opening.join().unwrap().unwrap();
+        });
+        let saved = settings::load(&f.config());
+        assert_eq!((saved.open_tabs.len(), saved.active_tab), (2, 0));
     }
 
     /// B130: quick theme changes reach the window in the order they were saved, so the

@@ -20,7 +20,7 @@
  * The dialog belongs to the repository it showed: when the active repository changes it
  * closes, and a plan that answers after the change is not shown.
  */
-import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { commands, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { askChanges } from "../changes/requests";
@@ -30,9 +30,10 @@ import { Modal } from "../layout/Modal";
 import { notifyError, notifyInfo } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { isComposing } from "../palette/shortcut";
-import { onUndoRequest, stepsOf, type UndoPlan } from "../steps/store";
+import { stepsOf } from "../steps/store";
 import { refusalText } from "../steps/words";
 import { closeTabOf } from "../worktrees/worktrees";
+import { UndoRequests, type UndoViewProps } from "./undoRequests";
 
 /** The core's refusal of a drop that would give up more than its confirmation named
  * (engine.rs DROP_CHANGED): the dialog then shows a fresh plan. */
@@ -41,66 +42,12 @@ const DROP_CHANGED = "This step changed while you were asked. Look again.";
 /** How many paths a line names before "and n more". */
 const PATHS_SHOWN = 5;
 
-type Shown = { id: RepoId; plan: UndoPlan };
-
+/**
+ * The undo dialog with its view in this module: the listener (`undoRequests.tsx`) over
+ * {@link UndoView}. The app mounts the listener with the view loaded on first use instead.
+ */
 export function UndoDialog({ activeId }: { activeId: RepoId | null }) {
-  const [shown, setShown] = useState<Shown | null>(null);
-  const active = useRef(activeId);
-  active.current = activeId;
-  const open = useRef(shown);
-  open.current = shown;
-  // The number of the plan read whose answer may still open the dialog; null when none.
-  const asking = useRef<number | null>(null);
-  const reads = useRef(0);
-
-  useEffect(
-    () =>
-      onUndoRequest((id) => {
-        if (id !== active.current || asking.current !== null || open.current !== null) return;
-        const n = ++reads.current;
-        asking.current = n;
-        commands.undoPlan(id).then(
-          (plan) => {
-            if (asking.current !== n) return;
-            asking.current = null;
-            if (active.current !== id) return;
-            const next = { id, plan };
-            open.current = next;
-            setShown(next);
-          },
-          (e) => {
-            if (asking.current === n) asking.current = null;
-            notifyError(toCoreError(e));
-          },
-        );
-      }),
-    [],
-  );
-
-  // Another repository is active: what was shown or asked for is not its.
-  useEffect(() => {
-    asking.current = null;
-    open.current = null;
-    setShown(null);
-  }, [activeId]);
-
-  if (!shown) return null;
-  const close = () =>
-    setShown((now) => {
-      if (now !== shown) return now;
-      open.current = null;
-      return null;
-    });
-  // A fresh plan in place of the shown one: a new dialog for it.
-  const replan = (plan: UndoPlan) =>
-    setShown((now) => {
-      if (now !== shown) return now;
-      reads.current++;
-      const next = { id: shown.id, plan };
-      open.current = next;
-      return next;
-    });
-  return <Dialog key={reads.current} id={shown.id} plan={shown.plan} onClose={close} onReplan={replan} />;
+  return <UndoRequests activeId={activeId} View={UndoView} />;
 }
 
 /** The step's own title from the plan's (`Undo: <title>` or `Finish undo: <title>`). */
@@ -135,7 +82,8 @@ function dropBody(givesUp: string[], staging: boolean): string {
   return lines.join("\n");
 }
 
-function Dialog({ id, plan, onClose, onReplan }: { id: RepoId; plan: UndoPlan; onClose: () => void; onReplan: (plan: UndoPlan) => void }) {
+/** The dialog itself, for one plan of repository `id`. */
+export function UndoView({ id, plan, onClose, onReplan }: UndoViewProps) {
   const first = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const drop = useRef<HTMLButtonElement>(null);

@@ -53,62 +53,14 @@
  * Escape (the key's auto-repeat) neither sends nor refuses, at any time: only a fresh
  * press answers.
  */
-import { useEffect, useId, useRef, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
-import { commands, events, type PromptContext, type PromptRequest } from "../../ipc/bindings";
-import { toCoreError } from "../../ipc/errors";
+import { useEffect, useId, useRef, type FormEvent, type ReactNode } from "react";
+import type { PromptContext, PromptRequest } from "../../ipc/bindings";
 import { appContext } from "../actions/context";
 import { Modal } from "../layout/Modal";
-import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
+import { answer, clearers, closeNotice, PromptRequests } from "./prompts";
 
-// ---- the pending prompts, outside React so the confirmation dialog can see them ----
-
-type Layer = {
-  /** Waiting for an answer, oldest first; the first is shown unless `notice` is. */
-  pending: PromptRequest[];
-  /** A shown prompt that was withdrawn, kept as a notice until the person closes it. */
-  notice: PromptRequest | null;
-};
-
-let layer: Layer = { pending: [], notice: null };
-/** Ids answered or withdrawn: never shown again, whatever arrives late. */
-const finished = new Set<number>();
-/** Prompts whose answer is on its way to the core, each with its request; see `answer`. */
-const sending = new Map<number, PromptRequest>();
-const listeners = new Set<() => void>();
-/** Empties the input of the prompt shown, by id; registered by its dialog. */
-const clearers = new Map<number, () => void>();
-
-function publish(next: Layer) {
-  layer = next;
-  for (const l of [...listeners]) l();
-}
-
-function add(request: PromptRequest) {
-  if (finished.has(request.prompt_id) || layer.pending.some((p) => p.prompt_id === request.prompt_id)) return;
-  publish({ ...layer, pending: [...layer.pending, request].sort((a, b) => a.prompt_id - b.prompt_id) });
-}
-
-/** The prompt was answered (by the person): it leaves the queue. */
-function finish(promptId: number) {
-  finished.add(promptId);
-  clearers.get(promptId)?.();
-  if (layer.pending.some((p) => p.prompt_id === promptId)) {
-    publish({ ...layer, pending: layer.pending.filter((p) => p.prompt_id !== promptId) });
-  }
-}
-
-/** The core no longer wants prompt `promptId`; shown, it becomes the notice. */
-function withdraw(promptId: number) {
-  sending.delete(promptId);
-  if (finished.has(promptId)) return;
-  const shown = layer.notice === null && layer.pending[0]?.prompt_id === promptId ? layer.pending[0] : null;
-  finished.add(promptId);
-  // Emptied before anything else, the field then removed with the dialog's form.
-  clearers.get(promptId)?.();
-  const pending = layer.pending.filter((p) => p.prompt_id !== promptId);
-  if (pending.length !== layer.pending.length || shown) publish({ pending, notice: shown ?? layer.notice });
-}
+export { resetPromptsForTests, subscribePrompts } from "./prompts";
 
 /**
  * How long no key must be pressed before the keyboard may close a withdrawn prompt's
@@ -117,103 +69,14 @@ function withdraw(promptId: number) {
  */
 export const KEYBOARD_CLOSE_QUIET_MS = 1000;
 
-function closeNotice() {
-  if (layer.notice) publish({ ...layer, notice: null });
-}
-
-export function subscribePrompts(cb: () => void): () => void {
-  listeners.add(cb);
-  return () => listeners.delete(cb);
-}
-
-/** Whether a prompt (or a withdrawn prompt's notice) is shown now. */
-export function promptShown(): boolean {
-  return layer.pending.length > 0 || layer.notice !== null;
-}
-
-/** Tests only. */
-export function resetPromptsForTests(): void {
-  finished.clear();
-  sending.clear();
-  clearers.clear();
-  publish({ pending: [], notice: null });
-}
-
-/**
- * Sends `answer` (null: refuse) to prompt `promptId`, once. When the core did not take it
- * (the call failed) and still lists the prompt as waiting, not withdrawn meanwhile, the
- * prompt is shown again with a new, empty field: the answer itself is not kept.
- */
-function answer(request: PromptRequest, value: string | null) {
-  const promptId = request.prompt_id;
-  if (finished.has(promptId)) return;
-  finish(promptId);
-  sending.set(promptId, request);
-  commands.promptAnswer(promptId, value).then(
-    () => sending.delete(promptId),
-    (e) => {
-      notifyError(toCoreError(e));
-      commands.promptCurrent().then(
-        (list) => {
-          const again = sending.get(promptId);
-          sending.delete(promptId);
-          if (again === undefined || !list.some((p) => p.prompt_id === promptId)) return;
-          finished.delete(promptId);
-          add(again);
-        },
-        (e2) => {
-          sending.delete(promptId);
-          notifyError(toCoreError(e2));
-        },
-      );
-    },
-  );
-}
-
 // ---- the layer ----
 
-/** Listens for prompts while mounted and shows the oldest pending one, or a notice. */
+/**
+ * The prompt layer with its view in this module: the listener (`prompts.tsx`) over
+ * {@link PromptDialog}. The app mounts the listener with the view loaded on first use instead.
+ */
 export function PromptLayer() {
-  const shown = useSyncExternalStore(subscribePrompts, () => layer);
-
-  useEffect(() => {
-    let live = true;
-    const stops: (() => void)[] = [];
-    const started = [
-      events.promptRequested.listen(({ payload }) => add(payload as PromptRequest)),
-      events.promptWithdrawn.listen(({ payload }) => withdraw(payload.prompt_id)),
-    ];
-    Promise.all(started).then(
-      (fns) => {
-        if (!live) return fns.forEach((f) => f());
-        stops.push(...fns);
-        // Prompts raised before the listeners were in place. Ones held now that the core
-        // no longer lists have been answered or withdrawn meanwhile; ones that arrive
-        // while it answers are kept.
-        const known = layer.pending.map((p) => p.prompt_id);
-        commands.promptCurrent().then(
-          (list) => {
-            if (!live) return;
-            const listed = new Set(list.map((p) => p.prompt_id));
-            for (const id of known) if (!listed.has(id)) withdraw(id);
-            list.forEach((p) => add(p as PromptRequest));
-          },
-          (e) => notifyError(toCoreError(e)),
-        );
-      },
-      (e) => console.error("could not listen to credential prompts", e),
-    );
-    return () => {
-      live = false;
-      stops.forEach((s) => s());
-    };
-  }, []);
-
-  if (shown.notice) return <PromptDialog key={`notice-${shown.notice.prompt_id}`} request={shown.notice} waiting={shown.pending.length} withdrawn />;
-  const front = shown.pending[0];
-  if (!front) return null;
-  // A new prompt gets a new form, so nothing typed for one can reach another.
-  return <PromptDialog key={front.prompt_id} request={front} waiting={shown.pending.length - 1} />;
+  return <PromptRequests View={PromptDialog} />;
 }
 
 /** The operation that asks, in words: "Fetch", "Clone", "A Git command". */

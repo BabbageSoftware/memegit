@@ -2,7 +2,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Refs_Serialize, Status } from "../../ipc/bindings";
 
-const commands = vi.hoisted(() => ({ refsList: vi.fn() }));
+const commands = vi.hoisted(() => ({ refsList: vi.fn(), headOid: vi.fn() }));
 vi.mock("../../ipc/bindings", () => ({ commands }));
 
 // The status, delivered by the test.
@@ -41,13 +41,13 @@ const sendStatus = (s: Status) => act(() => feeds.status.forEach((l) => l(s)));
 type Props = { selectedOid: string | null; menuOpen: boolean; refs: Refs_Serialize | null };
 
 /** The hook as the workspace uses it: `select` sets the selection it is given. */
-function mount(initial: Partial<Props> = {}, dropPick: { current: DropPick | null } = { current: null }) {
+function mount(initial: Partial<Props> = {}, dropPick: { current: DropPick | null } = { current: null }, onError: (e: unknown) => void = () => {}) {
   const props: Props = { selectedOid: null, menuOpen: false, refs: null, ...initial };
   const select = vi.fn((oid: string | null) => {
     props.selectedOid = oid;
     view.rerender({ ...props });
   });
-  const view = renderHook((p: Props) => useWorkingRow({ repoId: 7, active: true, ...p, select, dropPick, onError: () => {} }), { initialProps: { ...props } });
+  const view = renderHook((p: Props) => useWorkingRow({ repoId: 7, active: true, ...p, select, dropPick, onError }), { initialProps: { ...props } });
   const set = (over: Partial<Props>) => {
     Object.assign(props, over);
     view.rerender({ ...props });
@@ -60,10 +60,42 @@ beforeEach(() => {
   feeds.status.clear();
   commands.refsList.mockReset();
   commands.refsList.mockResolvedValue(refsAt(HEAD));
+  commands.headOid.mockReset();
+  commands.headOid.mockResolvedValue(HEAD);
 });
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+});
+
+test("becoming clean asks only for HEAD's id: no references are read (B247)", async () => {
+  const { select } = mount({ refs: refsAt(HEAD) });
+  await sendStatus(DIRTY);
+  await sendStatus(CLEAN);
+  await settle();
+  expect(commands.refsList).not.toHaveBeenCalled();
+  expect(commands.headOid).toHaveBeenCalledExactlyOnceWith(7);
+  expect(select).toHaveBeenCalledWith(HEAD);
+});
+
+test("becoming clean: a failed look at HEAD is told; a branch with no commits selects nothing (B247)", async () => {
+  const failure = { kind: "Io", message: "Could not read HEAD." };
+  commands.headOid.mockRejectedValueOnce(failure);
+  const onError = vi.fn();
+  const failed = mount({ refs: refsAt(HEAD) }, { current: null }, onError);
+  await sendStatus(DIRTY);
+  await sendStatus(CLEAN);
+  await settle();
+  expect(onError).toHaveBeenCalledExactlyOnceWith(failure);
+  expect(failed.select).not.toHaveBeenCalled();
+  cleanup();
+  feeds.status.clear();
+  commands.headOid.mockResolvedValueOnce(null);
+  const unborn = mount({ refs: refsAt(HEAD) });
+  await sendStatus(DIRTY);
+  await sendStatus(CLEAN);
+  await settle();
+  expect(unborn.select).not.toHaveBeenCalled();
 });
 
 test("a moment that comes while a menu is open moves the selection only once the menu has closed", async () => {
@@ -79,13 +111,13 @@ test("a moment that comes while a menu is open moves the selection only once the
 });
 
 test("a read of HEAD that answers while a menu is open waits for the menu to close", async () => {
-  let answer!: (r: Refs_Serialize) => void;
-  commands.refsList.mockReturnValueOnce(new Promise((r) => (answer = r)));
+  let answer!: (oid: string | null) => void;
+  commands.headOid.mockReturnValueOnce(new Promise((r) => (answer = r)));
   const { select, set } = mount({ refs: refsAt(HEAD) });
   await sendStatus(DIRTY);
   await sendStatus(CLEAN);
   set({ menuOpen: true });
-  await act(async () => answer(refsAt(HEAD)));
+  await act(async () => answer(HEAD));
   await settle();
   expect(select).not.toHaveBeenCalled();
   set({ menuOpen: false });
@@ -132,21 +164,21 @@ test("a selection the graph drops before the first status: the first status, cle
 
 test("a read of HEAD that never answers does not stop later moments for good", async () => {
   vi.spyOn(Date, "now").mockReturnValue(1_000_000);
-  commands.refsList.mockReturnValueOnce(new Promise(() => {}));
+  commands.headOid.mockReturnValueOnce(new Promise(() => {}));
   const { select } = mount({ refs: refsAt(HEAD) });
   await sendStatus(DIRTY);
   await sendStatus(CLEAN);
-  expect(commands.refsList).toHaveBeenCalledTimes(1);
+  expect(commands.headOid).toHaveBeenCalledTimes(1);
   // Soon after, a second moment waits for the read under way.
   await sendStatus(DIRTY);
   await sendStatus(CLEAN);
-  expect(commands.refsList).toHaveBeenCalledTimes(1);
+  expect(commands.headOid).toHaveBeenCalledTimes(1);
   // Long after, the read is taken as lost and HEAD is read again.
   vi.mocked(Date.now).mockReturnValue(1_000_000 + 60_000);
   await sendStatus(DIRTY);
   await sendStatus(CLEAN);
   await settle();
-  expect(commands.refsList).toHaveBeenCalledTimes(2);
+  expect(commands.headOid).toHaveBeenCalledTimes(2);
   expect(select).toHaveBeenCalledWith(HEAD);
 });
 

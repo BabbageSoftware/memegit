@@ -15,7 +15,8 @@ import { amendAction } from "../actions/repoActions";
 import { commitMenuEntries } from "../actions/commitActions";
 import { toMenuItem, type Entry } from "../actions/types";
 import { headOid, short, type CommitTarget, type Workbench } from "../refs/actions";
-import { useBusyTitle, useGhostOfFocus } from "../refs/RefMenu";
+import { useBusyTitle } from "../actions/busyTitle";
+import { useGhostOfFocus } from "../refs/RefMenu";
 import { Menu } from "../menu/Menu";
 
 type Props = {

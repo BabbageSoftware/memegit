@@ -289,11 +289,6 @@ export function useHeldPulls(repoId: RepoId): HeldPulls {
   return useSyncExternalStore(sub, () => heldPulls(repoId));
 }
 
-/** The open pull requests held for `repoId`, lowest number first. */
-export function usePulls(repoId: RepoId): readonly OpenPull[] {
-  return useHeldPulls(repoId).pulls;
-}
-
 // ---- The ends of fetches, pulls and pushes ----
 
 /** The fetches, pulls and pushes running, by operation id. */
@@ -319,9 +314,9 @@ function listen() {
   opsChanged();
   stops = [
     subscribeOps(opsChanged),
-    subscribeFetched((repoId) => {
-      // A run of the person's tells its own end.
-      if (![...running.values()].includes(repoId)) refreshPulls(repoId);
+    subscribeFetched((repoId, byHand) => {
+      // A run of the person's tells its own end, even when this status comes after it.
+      if (!byHand && ![...running.values()].includes(repoId)) refreshPulls(repoId);
     }),
   ];
 }

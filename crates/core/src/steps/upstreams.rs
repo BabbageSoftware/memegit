@@ -19,8 +19,7 @@ use crate::steps::refs::{
     upstream_at, upstream_config, upstream_value_passes,
 };
 use crate::steps::spec::StepArgs;
-use crate::write::preview::PreviewKey;
-use crate::write::remote_address::holds_secret;
+use crate::write::remote_address::setting_holds_secret;
 
 /// The refusal when every upstream the step set was changed since.
 const ALL_CHANGED: &str =
@@ -41,10 +40,13 @@ pub(super) fn upstream_entries(gix: &gix::Repository) -> Result<Vec<Setting>> {
             }
             let branch = String::from_utf8(s.sub?).ok()?;
             let text = s.text;
+            let key = format!("branch.{branch}.{var}");
+            // `branch.<b>.remote` asked as an address, `branch.<b>.merge` as a ref.
             let value = s.value.filter(|v| {
-                text && !holds_secret(v) && upstream_value_passes(&var, Some(v.as_str()))
+                text && !setting_holds_secret(&key, v)
+                    && upstream_value_passes(&var, Some(v.as_str()))
             });
-            Some((format!("branch.{branch}.{var}"), value))
+            Some((key, value))
         })
         .collect())
 }
@@ -120,10 +122,7 @@ pub(super) fn undo_match(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refu
     let mut actions = Vec::new();
     for (branch, left) in &still {
         for (i, (key, _)) in left.iter().enumerate() {
-            let run = git(
-                PreviewKey::UndoConfigUnset,
-                &["config", "--local", "--unset-all", "--", key],
-            );
+            let run = git(&["config", "--local", "--unset-all", "--", key]);
             let check = if i == 0 {
                 upstream_at(branch.clone(), left.clone())
             } else {

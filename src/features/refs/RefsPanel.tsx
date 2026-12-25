@@ -87,6 +87,7 @@ import { HostIcon } from "../icons/HostIcon";
 import { ChevronDownIcon, ChevronRightIcon, HomeIcon, LocalIcon, PlusIcon, PullRequestIcon, RemoteIcon, StashesIcon, TagIcon, WorktreeIcon } from "../icons/icons";
 import { oneLine, visibleText } from "../oplog/text";
 import { hostOf, serverName } from "../remotes/host";
+import { isUnborn } from "../status/head";
 import { byPriority, ranked } from "../priority/priority";
 import { openConnect } from "../github/connect";
 import { openCreatePull } from "../pulls/entry";
@@ -640,7 +641,7 @@ function keep(refs: Refs_Serialize, text: string): Refs_Serialize {
     // becomes a branch HEAD, which has no line of its own (`lines` draws none for it).
     head:
       ("Detached" in head && head.Detached !== undefined && !has(`detached at ${head.Detached.slice(0, 7)}`)) ||
-      ("Unborn" in head && head.Unborn !== undefined && !has(head.Unborn))
+      (isUnborn(head) && !has(head.Unborn))
         ? { Branch: "" }
         : head,
     locals: refs.locals.filter((b) => has(b.name)),
@@ -736,7 +737,7 @@ function lines(
       ),
     });
   }
-  if ("Unborn" in head && head.Unborn !== undefined) {
+  if (isUnborn(head)) {
     const name = oneLine(head.Unborn);
     local.push({
       draw: () => (
