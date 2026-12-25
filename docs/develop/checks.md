@@ -143,10 +143,10 @@ branch `main` with a test identity and commit signing off. `repo()` opens it thr
 `writer()` and `runner()` give the repository's `RepoWriter` and `GitRunner`. The file also holds
 helpers for bare repositories and clones, hooks, and local HTTP listeners on 127.0.0.1.
 
-The rule for the core's integration tests, the askpass tests and the fixtures tool itself: each
-Git they start gets an environment built from nothing, not from the test process's environment.
-The fixtures tool's own test does not keep it today: `crates/fixtures/tests/generate.rs` runs its
-read-only `git` checks with the test process's whole environment. The list is in
+The rule for the core's integration tests, the askpass tests, the app crate's tests, the fixtures
+tool and its test: each Git they start gets an environment built from nothing, not from the test
+process's environment (for the app crate's tests, with the limit given below under
+`test_git.rs`). The list is in
 `crates/core/tests/common/clean_git_env.rs`, one function, `clean_git_env(home, global_config)`:
 
 | Variable | Value |
@@ -161,9 +161,11 @@ read-only `git` checks with the test process's whole environment. The list is in
 | `LC_MESSAGES` | `C` |
 
 "Nothing else of the person's (a `GIT_DIR`, `GIT_SSH_COMMAND`, `GIT_TRACE`, an askpass program, a
-proxy, their own `HOME`) is in it." The file uses the standard library only, so three places
-include it: `tests/common` (the core's integration tests and the askpass tests), the core's unit
-tests (`crates/core/src/test_env.rs`) and the fixtures tool.
+proxy, their own `HOME`) is in it." The file uses the standard library only, so other places
+include it by path: `tests/common` (the core's integration tests and the askpass tests), the
+core's unit tests (`crates/core/src/test_env.rs`), the app crate's tests
+(`src-tauri/src/test_git.rs`), the fixtures tool (`crates/fixtures/src/main.rs`) and its test
+(`crates/fixtures/tests/generate.rs`).
 
 In `common/mod.rs`, `git_env` builds that list, `TestRepo::clean_env` is the environment of every
 Git the repository's helpers, writers and runners start, and `git_command` and `git_output` serve a
@@ -183,9 +185,31 @@ Git, both status routes, the in-process reads and `Repo::init` must see none of 
 names what it does not cover: "a repository the core opens itself inside a write (a clone's result,
 a worktree read), which reads this process's environment as the app's does."
 
-The app crate's tests are not built on `TestRepo`. Some of them start Git from the process's own
-environment; [../architecture/security.md](../architecture/security.md) ("How tests keep away from
-the real machine") says which.
+### The app crate's tests: `src-tauri/src/test_git.rs`
+
+The app crate's tests are not built on `TestRepo`. They take the same list from
+`src-tauri/src/test_git.rs`: `git_env` and `git_env_with` give it as a map, for a Git a test
+starts and for the environment a test hands the writer; `git` and `git_with` start `git` with that
+map only (`env_clear` first). `IDENTITY` is a fixed author and committer for a test whose Git
+commits. Two tests in that file keep the rule:
+
+- `a_test_s_git_never_sees_the_developer_s_environment` runs the test program again as a child whose
+  environment holds, among others, a `GIT_DIR`, a `HOME` and a global configuration with a marked
+  `user.name` and an alias, `GIT_TRACE=1`, `GIT_SSH_COMMAND`, `GIT_ASKPASS` and configuration passed
+  in variables; the helpers' Git sees none of it.
+- `only_this_helper_starts_git_and_no_test_copies_the_process_environment` searches the crate's
+  `src/` and fails when a file other than `test_git.rs` holds `Command::new("git")` or
+  `env::vars()`.
+
+The known limit, named in the first test's comment: the app's own code under test "opens
+repositories reading this process's environment, as the app does". A test that opens a repository
+through `AppState::open` reaches `Repo::open` (`src-tauri/src/state.rs`; `open_saved` and the check
+for lost tabs call it too), and `Repo::open` reads the developer's system, global and XDG Git
+configuration in-process (`Repo::open_isolated`, which reads none of them, is what some tests in
+`state.rs` and `commands/read.rs` call when they open a repository themselves). The rule covers
+the Git the helpers start and the environment a test hands the writer, not every Git the app's
+code starts: a test that makes its `AppState` with `platform::locate_git()` runs
+`git --version` with the test process's environment.
 
 ### Ignored tests
 

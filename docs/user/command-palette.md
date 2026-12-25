@@ -17,7 +17,8 @@ It works even with no repository open.
 2. Move to a result with the Up and Down arrows, or Home and End.
 3. Press Enter.
 
-The palette closes before the result runs.
+The palette closes before the result runs, unless the result opens a second list (see
+[Second step](#second-step)) or cannot run now.
 The letters you type must appear in the name in the same order, though not always side by side.
 Case does not matter.
 A query longer than 64 characters matches nothing.
@@ -45,7 +46,8 @@ When the history is longer than the commits loaded, the heading names the limit,
 |---|---|
 | An action | Runs it. |
 | An action that needs a choice | Shows a second list to choose from. |
-| A branch | Switches to it. |
+| A local branch | Switches to it. When it is checked out in another worktree, runs nothing and says why. |
+| A remote branch | Switches to the local branch for it, creating one that tracks it if there is none. |
 | The current branch, or a stash | Opens its menu. |
 | A tag | Shows its commit in the graph. |
 | A changed file | Opens its diff. |

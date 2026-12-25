@@ -224,7 +224,7 @@ the person presses it.
   (`<branch>`, `<commit>`, `<paths>`). Every literal word the core passes is kept, safety
   flags included, so a preview, the receipt and the operation log show the same text. The
   one exception: a run the GitHub sign-in answers is logged with its extra `-c` settings,
-  which the template leaves out. `tests/preview.rs` runs each variant and checks its logged
+  which the template leaves out. `tests/it/preview.rs` runs each variant and checks its logged
   command against its template with `preview::matches`. The step's main command is the
   first logged command that matches one of the kind's templates (`steps::spec::main_keys`).
 - **Forecasts.** `crates/core/src/read/forecast.rs` works out what a merge, rebase,
@@ -239,15 +239,15 @@ the person presses it.
 
 ## The families of write
 
-Every public write method of `RepoWriter` takes the repository's write turn. Each is a step,
-through
-`RepoWriter::step` (in `steps/wrap.rs`), which takes the turn, records what the kind can
-change, runs the method, records again and files the step (see [undo.md](undo.md)). The
+Every public write method of `RepoWriter` takes the repository's write turn, except `push_target`.
+Each is a step, through `RepoWriter::step` (in `steps/wrap.rs`), which takes the turn, records what
+the kind can change, runs the method, records again and files the step (see [undo.md](undo.md)). The
 exceptions are listed in `steps/spec.rs`: `NOT_A_STEP` (`push_target`, `file_write`,
-`background_fetch`) take the turn but file no step, and `FREE_FUNCTIONS` (`clone`,
-`clone_with_start`, `net_plan`, `check_out_cloned`) have no repository turn. Every public write
-method is in `STEPS` or one of these lists; `every_public_write_method_is_a_step_or_listed`
-(`crates/core/tests/steps.rs`) fails when one is in none.
+`background_fetch`) file no step; `file_write` and `background_fetch` take the turn, while
+`push_target` is a read that takes no turn and runs no Git (`write/remote_ops.rs`). `FREE_FUNCTIONS`
+(`clone`, `clone_with_start`, `net_plan`, `check_out_cloned`) have no repository turn. Every public
+write method is in `STEPS` or one of these lists; `every_public_write_method_is_a_step_or_listed`
+(`crates/core/tests/it/steps.rs`) fails when one is in none.
 
 What every family shares: a name from the interface is checked before Git runs and passed
 after `--`, after `--end-of-options`, or inside a full reference name, so no name can be

@@ -89,12 +89,20 @@ needs is larger than it keeps."
 
 ### Git's garbage collection
 
-While a step can still be undone, the Git commands memegit runs do not start Git's automatic
-garbage collection, so they do not remove the data the undo needs.
-A Git command you run yourself, in the terminal panel or outside memegit, can still remove it.
-The undo then refuses with "Cannot be undone: the data is gone (Git removed it)."
+After some steps, the Git commands memegit runs in that repository do not start Git's automatic
+garbage collection while the step can still be undone.
+These steps are: dropping or popping a stash, deleting a branch, removing a remote, removing a
+worktree, a reset, amending a commit, a rebase and a pull.
 The operation log's line "memegit keeps Git's automatic gc off in this repository while this step
-can be undone" means this same thing: the commands memegit runs leave gc off.
+can be undone" means this: the commands memegit runs leave gc off.
+
+Some steps save data that gets no such protection: discarding changes, taking one side of a
+conflict or using the merge tool, and the steps that save a copy of the staging area (staging or
+unstaging files or lines, marking resolved, applying a stash).
+Their saved data is kept only as long as Git's own clean-up leaves it.
+A Git command you run yourself, in the terminal panel or outside memegit, or a clean-up Git runs
+on its own schedule, can also remove the data an undo needs.
+The undo then refuses with "Cannot be undone: the data is gone (Git removed it)."
 
 ## What a step's row says
 

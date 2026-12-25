@@ -111,7 +111,7 @@ forgotten instead: "too much at worst, never too little". The unit test
 `a_burst_matches_one_worktree_path_against_the_ignore_rules` holds this: 1,000 new files in one
 event cost one ignore match.
 
-The integration tests in `crates/core/tests/watch.rs` hold the rest, on the real watcher:
+The integration tests in `crates/core/tests/it/watch.rs` hold the rest, on the real watcher:
 
 - `ten_thousand_events_produce_at_most_three_callbacks`: 10,000 files written by four threads give
   one to three callbacks, each `[Worktree]`.
