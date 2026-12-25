@@ -189,10 +189,16 @@ describe("Push", () => {
   test("on a branch with no commits yet, Push opens no dialog: the core refuses at once, in its words (B169)", async () => {
     const unborn: Refs_Serialize = { ...REFS, head: { Unborn: "fresh" }, locals: [] };
     const { button } = showToolbar(unborn);
+    // No dialog opens, so the tip promises none.
+    expect(button("Push").title).toBe("Push fresh");
+    const refusal = 'The branch "fresh" has no commits yet, so there is nothing to push.';
+    commands.pushBranch.mockRejectedValueOnce({ kind: "GitFailed", message: refusal, detail: null });
     fireEvent.click(button("Push"));
     await settle();
     expect(opened).toEqual([]);
     expect(commands.pushBranch).toHaveBeenCalledExactlyOnceWith(1, null, null, null, UUID);
+    // The core's own sentence reaches a notice.
+    expect(notices.notifyError).toHaveBeenCalledWith(expect.objectContaining({ message: refusal }));
     // The branch's own Push NAME: the same.
     commands.pushBranch.mockClear();
     await act(async () => pushOrAsk(bench, "fresh", "fresh"));

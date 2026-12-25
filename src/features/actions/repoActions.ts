@@ -21,7 +21,7 @@ import { gatedWrite } from "../layout/gatedWrite";
 import type { WriteResult } from "../layout/writeGate";
 import { headName, headOid, short, stashPop, write, type Workbench } from "../refs/actions";
 import { fetchRepo, pullBranchRepo, pullRepo } from "../remotes/ops";
-import { pushOrAsk, pushPlan } from "../remotes/push";
+import { asksWhere, pushOrAsk, pushPlan } from "../remotes/push";
 import { tracked, type Tracked } from "../remotes/upstream";
 import { previewText } from "../palette/previews";
 import { PULL_MODES, pullMode, pullWords } from "../settings/pullMode";
@@ -35,7 +35,7 @@ import type { Action } from "./types";
 function pushTitle(refs: Refs_Serialize | null, branch: string | null = null): string {
   const plan = pushPlan(refs, branch);
   if (plan.kind === "Upstream") return `Push ${oneLine(plan.local)} to ${oneLine(plan.remote)}/${oneLine(plan.branch)}`;
-  if (plan.kind === "Ask") return `Push ${oneLine(plan.local)}… (choose where)`;
+  if (plan.kind === "Ask") return asksWhere(refs, branch) ? `Push ${oneLine(plan.local)}… (choose where)` : `Push ${oneLine(plan.local)}`;
   return branch === null ? "Push the current branch" : `Push ${oneLine(branch)}`;
 }
 
@@ -242,7 +242,7 @@ export function branchRemoteActions(bench: Workbench, branch: string, busy: stri
       kind: "run",
       id: "ref.push",
       // Opening the `Push NAME` dialog (no upstream on a remote): the label says it asks.
-      label: pushPlan(refs, branch).kind === "Ask" ? `Push ${branch}…` : `Push ${branch}`,
+      label: asksWhere(refs, branch) ? `Push ${branch}…` : `Push ${branch}`,
       title: pushTitle(refs, branch),
       disabled,
       preview: pushPreview(refs, branch),

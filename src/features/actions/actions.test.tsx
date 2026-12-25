@@ -648,7 +648,8 @@ describe("the active remote", () => {
     const [fetch, pull, push] = toolbarActions(bench, unborn("origin", null), "alpha", null);
     expect(fetch.title).toBe(FETCH);
     expect(pull.disabled).toBe("main has no upstream. Set one from its menu.");
-    expect(push.title).toBe("Push main… (choose where)");
+    // No commits yet: no dialog opens (the core refuses at once), so the tip promises none.
+    expect(push.title).toBe("Push main");
     const [, onOrigin, pushOrigin] = toolbarActions(bench, unborn("fork", { remote: "origin", branch: "other" }), "alpha", null);
     expect([onOrigin.disabled, onOrigin.title]).toEqual([null, PULL("origin/other", "main")]);
     expect(pushOrigin.title).toBe("Push main to origin/other");
