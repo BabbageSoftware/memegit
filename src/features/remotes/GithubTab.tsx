@@ -13,7 +13,9 @@
  * GitHub`; `Name`: `origin` when free, else the chosen repository owner's login when it is
  * a valid remote name, free, and shows as it is, else empty; a name typed is never replaced.
  * `Add remote` adds the address the app built for the chosen repository, through the
- * dialog's `send`. A listing that fails reads the status again (the sign-in may be gone).
+ * dialog's `send`. A listing that fails reads the status again (the sign-in may be gone), and
+ * so does the account store saying connected when the status read said not (connected from
+ * the connect dialog or Settings): until that answer the tab shows nothing.
  * The list gone (a disconnect, or no permission), nothing chosen from it stays.
  *
  * Under them, when a remote of the repository is on GitHub and none points at a repository
@@ -113,13 +115,23 @@ export function GithubTab({ bench, taken, busy, sending, send, onClose, onFork, 
       },
       (e) => {
         notifyError(toCoreError(e));
-        if (alive.current) setAnswered(true);
+        if (!alive.current) return;
+        // Not known: the list is shown as before a status was read, and a failed listing reads it again.
+        setStatus(null);
+        setAnswered(true);
       },
     );
   }
 
+  // Connected since the status was read (the connect dialog, or Settings): until it is read
+  // again, whether the account can list is not known, and nothing is shown or asked.
+  const stale = answered && account?.connected === true && status !== null && !status.connected;
+  useEffect(() => {
+    if (stale) readStatus();
+  }, [stale]);
+
   let view: View;
-  if (!answered) view = "wait";
+  if (!answered || stale) view = "wait";
   else if (account?.setUp === false) view = "notSetUp";
   else if (account?.connected !== true) view = "connect";
   else if (status?.connected === true && status.can_list === false) view = "cannotList";

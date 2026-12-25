@@ -643,6 +643,27 @@ describe("the GitHub tab", () => {
     expect(lines().map((l) => l.textContent)).toEqual(["octocat/appprivate", "octocat/dotfiles", "some-org/service"]);
   });
 
+  test("connected while the tab shows: no list until the status read again says the account can list", async () => {
+    commands.githubStatus.mockResolvedValue({ ...CONNECTED, connected: false, login: null, can_list: false });
+    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
+    fireEvent.click(tab("GitHub"));
+    await flush();
+    await flush();
+    expect(screen.getByText("Connect to GitHub to choose from your repositories.")).toBeTruthy();
+    // Connected (from Settings, or the connect dialog's own read of the account) without the permission to list.
+    let answer = (_: unknown) => {};
+    commands.githubStatus.mockImplementation(() => new Promise((r) => (answer = r)));
+    act(() => tellAccount({ ...CONNECTED, can_list: false }));
+    await flush();
+    expect(commands.githubStatus).toHaveBeenCalledTimes(2);
+    expect(commands.githubReposStart).not.toHaveBeenCalled();
+    expect(screen.queryByRole("textbox", { name: "Filter repositories" })).toBeNull();
+    await act(async () => answer({ ...CONNECTED, can_list: false }));
+    await flush();
+    expect(screen.getByText("memegit cannot list your repositories yet.")).toBeTruthy();
+    expect(commands.githubReposStart).not.toHaveBeenCalled();
+  });
+
   test("connected: Repository, the filter and the list; asked once, and kept while the tabs change", async () => {
     render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
     fireEvent.click(tab("GitHub"));
