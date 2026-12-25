@@ -119,11 +119,13 @@ pub enum PromptAsker {
         /// The working tree folder's name, as the tab shows it.
         name: String,
     },
-    /// A clone, which has no repository yet: the name of the folder it creates and the
-    /// address with no user name or password (`https://host/team/app.git`).
+    /// A Git run with no open repository: a clone (the name of the folder it creates and
+    /// the address with no user name or password, `https://host/team/app.git`), or a
+    /// `git init` (the existing folder's name and an empty address).
     Clone {
-        /// The last part of the run's folder: the one a clone creates, or the one
-        /// `git init` runs in; empty when that path has no last part.
+        /// The last part of the folder's path: the folder a clone creates (its Git run
+        /// works in the parent), or the one `git init` runs in; empty when that path has
+        /// no last part.
         folder: String,
         /// The clone's address as `CloneUrl::display` gives it (no user name, password,
         /// query or fragment); empty for `git init`.

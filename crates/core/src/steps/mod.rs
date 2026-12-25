@@ -202,7 +202,9 @@ pub enum CannotUndo {
     /// A continue, skip or abort of an operation that was not started in the app.
     NotStartedHere(OpKind),
     /// The content to copy was larger than [`MAX_COPY_BYTES`]. `megabytes`: the bytes
-    /// counted, rounded up to whole MiB (counting stops once past the limit).
+    /// counted, rounded up to whole MiB: every file's size when the sizes are over the
+    /// limit; when files grew after they were sized, what was read until the limit was
+    /// passed.
     TooLarge {
         /// The bytes counted, rounded up to whole MiB.
         megabytes: u32,

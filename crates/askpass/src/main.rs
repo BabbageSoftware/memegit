@@ -15,8 +15,9 @@
 //! many bytes, at most 64 KiB. The helper sends its token, then the prompt text;
 //! the app replies with one frame, the answer, or closes the connection to refuse.
 
-// Every item here is documented; this keeps it so (test code is exempt).
-#![cfg_attr(not(test), deny(missing_docs, clippy::missing_docs_in_private_items))]
+// Every item here has a doc comment, and this keeps it so: `missing_docs` in every build,
+// the clippy lint whenever clippy runs.
+#![deny(missing_docs, clippy::missing_docs_in_private_items)]
 
 use std::ffi::OsString;
 use std::io::{self, Read, Write};

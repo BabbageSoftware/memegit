@@ -182,8 +182,8 @@ pub(crate) fn under_prefix(prefixes: &[&str; 3], branch: &str) -> Option<(usize,
 pub enum FinishStep {
     /// Switch to local branch `branch` (its short name).
     Switch {
-        /// The short name of the local branch to switch to: one the flow branch is
-        /// merged into.
+        /// The short name of the local branch to switch to: one of the branches the finish
+        /// merges the flow branch into, listed whether that merge is still to do or done.
         branch: String,
     },
     /// Merge `rev`, the flow branch's full reference name, into `into` (a short name), the
