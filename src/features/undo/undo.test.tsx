@@ -19,7 +19,7 @@ import { resetConfirmsForTests } from "../confirm/confirm";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { abort, attachFinish } from "../conflicts/finish";
 import { Modal } from "../layout/Modal";
-import { runWrite, writeInFlight } from "../layout/writeGate";
+import { runningWrite, runWrite, writeInFlight } from "../layout/writeGate";
 import { resetViews } from "../layout/viewState";
 import { clearNotices, Notices } from "../oplog/Notice";
 import { Palette } from "../palette/Palette";
@@ -97,6 +97,26 @@ test("isUndoShortcut is Cmd+Z alone", () => {
   expect(isUndoShortcut({ key: "z", metaKey: true, altKey: true })).toBe(false);
   expect(isUndoShortcut({ key: "z" })).toBe(false);
   expect(isUndoShortcut({ key: "y", metaKey: true })).toBe(false);
+});
+
+test("finishing a partly undone step runs as Finishing undo of it, an undo as Undoing it (B177)", async () => {
+  for (const [title, label] of [
+    ["Finish undo: Discard 3 files", "Finishing undo of Discard 3 files"],
+    ["Undo: Discard 3 files", "Undoing Discard 3 files"],
+  ] as const) {
+    const run = deferred<{ title: string; commit_message: null }>();
+    commands.undoRun.mockReturnValueOnce(run.promise);
+    commands.undoPlan.mockResolvedValue({ ...PLAN, title });
+    const { unmount } = render(<Harness activeId={1} />);
+    cmdZ();
+    await settle();
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    await settle();
+    expect(runningWrite(1)?.label).toBe(label);
+    run.resolve({ title: "Discard 3 files", commit_message: null });
+    await settle();
+    unmount();
+  }
 });
 
 test("Cmd+Z opens the dialog for the active repository with focus on Undo; Enter undoes", async () => {

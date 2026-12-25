@@ -110,6 +110,12 @@ function stepTitle(planTitle: string | null): string {
   return title;
 }
 
+/** What the undo runs as while it runs: `Finishing undo of <title>` for a partly undone step, else `Undoing <title>`. */
+function runLabel(planTitle: string | null): string {
+  const title = stepTitle(planTitle);
+  return planTitle?.startsWith("Finish undo: ") ? `Finishing undo of ${title}` : `Undoing ${title}`;
+}
+
 /** A line's paths, cut after five: "a, b, c, d, e and 3 more". */
 function pathsText(paths: string[]): string {
   const named = paths.slice(0, PATHS_SHOWN).map(oneLine).join(", ");
@@ -141,7 +147,7 @@ function Dialog({ id, plan, onClose, onReplan }: { id: RepoId; plan: UndoPlan; o
   function undo() {
     if (step === null || running.current) return;
     running.current = true;
-    gatedWrite(id, `Undoing ${stepTitle(plan.title)}`, (opId) => commands.undoRun(id, step, opId)).then((r) => {
+    gatedWrite(id, runLabel(plan.title), (opId) => commands.undoRun(id, step, opId)).then((r) => {
       const done = r?.ok ? r.value : null;
       if (done) {
         notifyInfo(`Undone: ${oneLine(done.title)}`);
