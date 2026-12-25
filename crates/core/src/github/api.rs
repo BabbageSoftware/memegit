@@ -8,8 +8,14 @@ use super::http::{Endpoints, Failure};
 use super::{Secret, is_login, shown_text};
 use crate::{CoreError, ErrorKind};
 
+/// Shown when GitHub answers `401`: the token is no longer valid; where a sign-in is held,
+/// the caller drops it.
 pub const UNAUTHORIZED: &str = "GitHub no longer accepts this sign-in. Connect again.";
+/// The start of the sentence shown when GitHub refuses the key; followed by GitHub's
+/// reason (cleaned by `shown_text`) or the status.
 pub const KEY_REFUSED: &str = "GitHub did not add the key";
+/// Shown for any answer memegit cannot use: an unexpected status, a redirect, a body too
+/// large or not of the expected shape. No text of GitHub's goes into it.
 pub const FAILED: &str = "GitHub did not answer as expected. Try again later.";
 
 /// How a call failed.
@@ -31,6 +37,8 @@ impl ApiError {
     }
 }
 
+/// The error for a request that got no answer to read: the network sentence for no
+/// connection or a timeout, `FAILED` for the rest.
 fn http_failure(f: Failure) -> ApiError {
     ApiError::Failed(match f {
         Failure::Network | Failure::Timeout => {
@@ -42,8 +50,10 @@ fn http_failure(f: Failure) -> ApiError {
     })
 }
 
+/// The one field read from `GET /user`; every other field is ignored.
 #[derive(Deserialize)]
 struct User {
+    /// The account's login, untrusted: kept only when `is_login` accepts it.
     login: Option<String>,
 }
 
@@ -69,15 +79,21 @@ pub fn user_login(endpoints: &Endpoints, token: &Secret) -> Result<Option<String
     Ok(user.login.filter(|l| is_login(l)))
 }
 
+/// GitHub's body when it refuses the key; read only for the reason to show.
 #[derive(Deserialize)]
 struct Refusal {
+    /// GitHub's general message, untrusted; shown only through `shown_text`.
     message: Option<String>,
+    /// The per-field errors; the first one with a message is the reason shown.
     #[serde(default)]
     errors: Vec<FieldError>,
 }
 
+/// One per-field error of a `Refusal`.
 #[derive(Deserialize)]
 struct FieldError {
+    /// GitHub's text for the field ("key is already in use"), untrusted; shown only
+    /// through `shown_text`.
     message: Option<String>,
 }
 

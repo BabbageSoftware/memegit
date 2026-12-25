@@ -1,7 +1,6 @@
 //! Pull requests on GitHub: the open ones from a branch, creating one, setting its
 //! assignees, labels and reviewers, and the two lists the dialog picks from (the people
-//! who can be assigned, the repository's labels). See
-//! `docs/superpowers/specs/2026-12-24-pull-requests-design.md`.
+//! who can be assigned, the repository's labels).
 //!
 //! Every request goes to `endpoints.api`; the owner and repository come from the active
 //! remote's address, already checked, and every part of an address that comes from a name
@@ -44,14 +43,19 @@ const MAX_LABEL_CHARS: usize = 50;
 /// Owner and repository on GitHub, both already checked by the address check.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct GithubRepo {
+    /// The owner's login, of a login's shape; percent-encoded in every address.
     pub owner: String,
+    /// The repository's name, of a repository name's shape; percent-encoded in every
+    /// address.
     pub name: String,
 }
 
 /// An open pull request from the branch asked about.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub struct OpenPull {
+    /// The pull request's number, 1 to `MAX_NUMBER`.
     pub number: u32,
+    /// Whether GitHub marks it a draft; anything but `true` reads as not one.
     pub draft: bool,
     /// The branch it goes into, only when it is one of the branches the caller listed.
     pub base: Option<String>,
@@ -60,12 +64,13 @@ pub struct OpenPull {
 /// One of the repository's labels.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub struct Label {
+    /// The label's name, accepted by `is_label_name`; sent back to GitHub as it is.
     pub name: String,
     /// Six hexadecimal digits, as GitHub gave them.
     pub colour: Option<String>,
 }
 
-/// Why a request failed; [`sentence`] is the row of the design's Part 4.
+/// Why a request failed; `sentence` gives the app's sentence for each.
 #[derive(Serialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PullProblem {
     /// A pull request from the branch into the target is already open.
@@ -96,10 +101,17 @@ pub enum PullProblem {
 /// What a create sends: the person's title and description, and the two branch names
 /// the core has listed.
 pub struct NewPull<'a> {
+    /// The person's title, sent in the JSON body as the caller gives it.
     pub title: &'a str,
+    /// The person's description, sent in the JSON body as the caller gives it; may be
+    /// empty.
     pub body: &'a str,
+    /// The branch the pull request comes from: its name, or `OWNER:BRANCH` for a branch in
+    /// a fork.
     pub head: &'a str,
+    /// The branch it goes into.
     pub base: &'a str,
+    /// Whether it is made as a draft.
     pub draft: bool,
 }
 

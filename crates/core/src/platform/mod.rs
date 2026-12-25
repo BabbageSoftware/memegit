@@ -5,7 +5,9 @@
 //! (one exit hook ends what is left of both), and of the credential-prompt transport;
 //! `unix.rs` supplies the places to look, how to tell a
 //! file is executable, how children are grouped and killed, the terminal's descriptors
-//! and the prompt socket; `macos.rs` the process start time and the process list.
+//! and the prompt socket; `macos.rs` the process start time, the process list and the
+//! file calls only macOS has; `github.rs` what the GitHub sign-in needs of the system (the
+//! Keychain, the browser, the pasteboard, `ssh-keygen`).
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -37,7 +39,9 @@ mod macos;
 /// The `git` executable memegit runs, and its version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitLocation {
+    /// The executable's path, as found on `PATH` or in an install location.
     pub path: PathBuf,
+    /// Its version, as `git --version` printed it: major, minor, patch.
     pub version: (u32, u32, u32),
 }
 
@@ -177,6 +181,7 @@ pub fn login_shell_env_from(shell: &Path, timeout: Duration) -> Result<HashMap<S
     expect(dead_code, reason = "the threads are watched by tests")
 )]
 struct ShellProbe {
+    /// The environment read, or why none was.
     env: Result<HashMap<String, String>>,
     /// Ends the shell's group and says how the shell ended; `None` when the shell
     /// could not be started or no thread could be (the group was then ended at once).
@@ -287,6 +292,7 @@ static SHELLS: std::sync::Mutex<Vec<std::sync::Arc<ShellGroup>>> =
 
 /// A child that can be waited for (reaped).
 trait Reap: Send {
+    /// Waits for the child to exit and reaps it; after this its process id may be reused.
     fn reap(&mut self);
 }
 
@@ -321,8 +327,12 @@ enum Reach {
 /// shell's processes are signalled only then, under the lock, and the shell is reaped
 /// only under it, after they have been ended.
 struct ShellGroup {
+    /// The shell's process id, also its group's (and session's) id.
     pid: u32,
+    /// The shell while it is unreaped; `None` once reaped. Its lock is held to signal the
+    /// shell's processes and to reap it.
     child: std::sync::Mutex<Option<Box<dyn Reap>>>,
+    /// Which processes ending it reaches.
     reach: Reach,
     /// Set as soon as ending begins, by any path (the exit hook included): a terminal's
     /// reader then stops waiting for its consumer and drains the terminal instead.
@@ -344,6 +354,7 @@ impl ShellGroup {
         group
     }
 
+    /// Takes the shell off the exit hook's list.
     fn unregister(self: &std::sync::Arc<Self>) {
         lock(&SHELLS).retain(|g| !std::sync::Arc::ptr_eq(g, self));
     }
@@ -367,6 +378,8 @@ impl ShellGroup {
         Some(Self::exited_in(self.pid, &mut child))
     }
 
+    /// What `exited` and `try_exited` share, with the lock already held: an error from
+    /// the system means the shell is gone, so `child` is dropped and never signalled.
     fn exited_in(pid: u32, child: &mut Option<Box<dyn Reap>>) -> bool {
         if child.is_none() {
             return true;
@@ -655,6 +668,7 @@ fn parse_marked_env(out: &[u8], marker: &str) -> Option<HashMap<String, String>>
     )
 }
 
+/// Where `needle` first starts in `haystack`.
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
@@ -690,7 +704,9 @@ static CHILD_GROUPS: std::sync::Mutex<Vec<std::sync::Arc<ChildEntry>>> =
 /// been given to another process when a signal is sent.
 pub struct ChildGroup(std::sync::Arc<ChildEntry>);
 
+/// A registered child, shared by its `ChildGroup` and the exit hook's list.
 struct ChildEntry {
+    /// The child's process id, also its group's id.
     pid: u32,
     /// True until the child has been reaped.
     unreaped: std::sync::Mutex<bool>,
@@ -714,9 +730,12 @@ impl ChildEntry {
     }
 }
 
+/// The two signals a child's group is sent.
 #[derive(Clone, Copy)]
 enum GroupSignal {
+    /// `SIGTERM`: Git removes its lock files and ends.
     Terminate,
+    /// `SIGKILL`: whatever still runs.
     Kill,
 }
 
@@ -734,6 +753,7 @@ impl ChildGroup {
         Self::adopt_pid(child.id())
     }
 
+    /// Registers the child `pid` with the exit hook's list, installing the hook once.
     fn adopt_pid(pid: u32) -> ChildGroup {
         ensure_exit_hook();
         let entry = std::sync::Arc::new(ChildEntry {
@@ -823,7 +843,7 @@ impl Drop for ChildGroup {
     fn drop(&mut self) {
         lock(&CHILD_GROUPS).retain(|e| !std::sync::Arc::ptr_eq(e, &self.0));
         // Whoever reaps the child now, nothing signals its id again: the exit hook may
-        // have taken the list before the line above (B36).
+        // have taken the list before the line above.
         *lock(&self.0.unreaped) = false;
     }
 }
@@ -869,6 +889,7 @@ fn ensure_exit_hook() {
     AT_EXIT.call_once(|| imp::at_exit(exit_hook));
 }
 
+/// The function `atexit` calls: `end_children_at_exit`.
 extern "C" fn exit_hook() {
     end_children_at_exit();
 }
@@ -1034,7 +1055,9 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Programs a command Git runs through the shell may name, by their full paths: copying a
 /// file, printing one, and picking a line out of one.
 pub const COPY_PROGRAM: &str = "/bin/cp";
+/// The program that prints a file, by its full path.
 pub const CAT_PROGRAM: &str = "/bin/cat";
+/// The program that picks a line out of a file, by its full path.
 pub const SED_PROGRAM: &str = "/usr/bin/sed";
 
 /// Reads `major.minor.patch` from `git --version` output; extra parts are ignored

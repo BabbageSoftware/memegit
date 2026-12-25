@@ -17,7 +17,7 @@ pub(crate) const MAX_BODY: u64 = 64 * 1024;
 /// tests can make another.
 ///
 /// Holds the one agent every request goes through, so its connections are kept and
-/// reused (one TLS handshake, not one per request; B249). The agent holds no token: the
+/// reused (one TLS handshake, not one per request). The agent holds no token: the
 /// token is a header of each request that carries it, and only a request to the API
 /// host carries it. Clones share the agent.
 #[derive(Clone)]
@@ -26,6 +26,8 @@ pub struct Endpoints {
     pub(crate) login: String,
     /// `https://api.github.com`: the REST API.
     pub(crate) api: String,
+    /// The shared agent: no redirect followed, a whole-request timeout, no token; `https`
+    /// only except for a test's local server.
     agent: ureq::Agent,
 }
 
@@ -89,7 +91,10 @@ fn agent(https_only: bool) -> ureq::Agent {
 /// The methods a request with a JSON body is sent with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Method {
+    /// Creating something: the app's public key, a repository, a fork, a pull request, its
+    /// reviewers, or a GraphQL query.
     Post,
+    /// Changing a pull request just made (its assignees and labels).
     Patch,
     /// A pull request's merge (`PUT …/pulls/N/merge`).
     Put,
@@ -125,8 +130,14 @@ const KEPT_HEADERS: [&str; 5] = [
 /// the request's size limit) or why the body could not be read. A caller that decides on
 /// the status alone need not read it.
 pub(crate) struct Answer {
+    /// The HTTP status; never a `3xx`, which fails as `Failure::Redirect` or
+    /// `Failure::Moved` before an `Answer` is made.
     pub status: u16,
+    /// The headers of `KEPT_HEADERS` the answer had as text, each name as listed there.
+    /// Their values are GitHub's, untrusted: the caller parses them.
     pub headers: Vec<(&'static str, String)>,
+    /// The body, at most the request's limit; GitHub's text, untrusted, never shown or
+    /// logged as it is.
     pub body: Result<Vec<u8>, Failure>,
 }
 
@@ -142,6 +153,9 @@ impl Answer {
 
 impl Endpoints {
     /// `POST url` with `form` as `application/x-www-form-urlencoded`, asking for JSON.
+    /// The device flow's two requests to the login host; the form holds the client id and,
+    /// when polling, the device code, never the token. It checks no host of its own: its
+    /// callers build `url` from `login`.
     pub(crate) fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<Answer, Failure> {
         let sent = self
             .agent
@@ -151,7 +165,9 @@ impl Endpoints {
         read(sent, MAX_BODY)
     }
 
-    /// `GET url` with the token, asking for GitHub's JSON.
+    /// `GET url` with the token, asking for GitHub's JSON. A `url` not on the API host
+    /// fails as `Failure::Network` before anything is sent, so no request carries the token
+    /// to another host.
     pub(crate) fn get(&self, url: &str, token: &Secret) -> Result<Answer, Failure> {
         self.get_limited(url, token, MAX_BODY)
     }
@@ -186,7 +202,8 @@ impl Endpoints {
     }
 
     /// `method` `url` with the token and `body` as JSON, reading at most `limit` bytes of
-    /// the answer.
+    /// the answer. As `get_limited`, a `url` not on the API host fails as
+    /// `Failure::Network` before anything is sent.
     pub(crate) fn send_json(
         &self,
         method: Method,
@@ -213,6 +230,9 @@ impl Endpoints {
     }
 }
 
+/// Turns what `ureq` returned into an `Answer` or a `Failure`: any `3xx` is a failure and
+/// its `Location` is never read; only the `KEPT_HEADERS` are kept; the body is read up to
+/// `limit` bytes. No text of `ureq`'s error, which may name the address, is kept.
 fn read(
     sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     limit: u64,

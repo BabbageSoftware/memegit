@@ -1,4 +1,4 @@
-//! The addresses memegit opens on GitHub (design, constraint 4), and the addresses a
+//! The addresses memegit opens on GitHub, and the addresses a
 //! remote is added with. A page is a [`GithubPage`]: a repository, a branch, a commit, a
 //! pull request, or a repository's pull request list. [`GithubPage::address`] is the one
 //! builder of their addresses, and [`encode`] the one encoder (the pull request requests
@@ -108,6 +108,7 @@ pub enum GithubPage {
 }
 
 impl GithubPage {
+    /// The repository every kind of page belongs to.
     fn repo(&self) -> &GithubRepo {
         match self {
             GithubPage::Repo(r)

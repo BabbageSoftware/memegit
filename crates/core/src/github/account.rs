@@ -1,10 +1,15 @@
 //! The sign-in as the app holds it: connected or not, the login name, the app's key, and
-//! a connect in progress. The token is kept in the [`SecretStore`] and in memory, and
-//! nowhere else; what the interface is told ([`GithubStatus`], [`ConnectStatus`]) never
-//! holds it or the device code.
+//! a connect in progress. The token is kept in the `SecretStore` and in memory; each
+//! secret is also given to `redact`, which in the app registers it with the operation log,
+//! whose redaction lists keep a plain copy until the app quits (see `Session::token`). What
+//! the interface is told (`GithubStatus`, `ConnectStatus`) never holds the token or the
+//! device code.
 //!
-//! Nothing here runs until the interface first asks: the store is read on the first
-//! [`GithubAccount::status`], never at launch.
+//! Nothing reads the store when the account is made. It is read once, by the first call
+//! that needs the sign-in (`loaded`, for example: `status`, `signed_in`, `git_token`,
+//! `owners`, a pull request request, a listing, a key, a disconnect). That call may come
+//! soon after launch without the person asking (a pull request refresh, a background
+//! fetch's sign-in decision).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,6 +45,7 @@ const HIDDEN: &str = "[hidden]";
 pub struct GithubStatus {
     /// False while the build has no client id: nothing else is offered.
     pub set_up: bool,
+    /// Whether a sign-in is held (read from the store, or made by a connect).
     pub connected: bool,
     /// The account's login name; `None` when it does not have a GitHub login's shape.
     pub login: Option<String>,
@@ -76,11 +82,13 @@ pub enum ConnectStatus {
     Idle,
     /// Asking GitHub for a code.
     Starting,
-    /// The person is to enter `user_code` on GitHub.
+    /// The person is to enter `user_code` on GitHub: the short code shown and copied, not
+    /// a secret. The device code is never here.
     Waiting { user_code: String },
     /// Approved; the section reads connected.
     Connected,
-    /// Ended without a sign-in, for this reason; nothing was kept.
+    /// Ended without a sign-in, for this reason; nothing was kept. `message` is the app's
+    /// sentence, any secret of this connect in it replaced by `[hidden]`.
     Failed { message: String },
 }
 
@@ -88,7 +96,9 @@ pub enum ConnectStatus {
 /// page opened in the browser, and whether the user code went on the clipboard.
 #[derive(Serialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConnectShown {
+    /// Whether the device page opened in the browser.
     pub opened: bool,
+    /// Whether the user code went on the clipboard.
     pub copied: bool,
 }
 
@@ -97,17 +107,32 @@ type Wait = Box<dyn Fn(Duration, &AtomicBool) -> bool + Send + Sync>;
 
 /// The sign-in in memory.
 struct Session {
+    /// The account's login, when it has a login's shape; shown in the section.
     login: Option<String>,
     /// Whether GitHub said it granted [`LIST_SCOPE`](super::LIST_SCOPE).
     can_list: bool,
+    /// The token; never shown or logged. `Secret` copies: one per call that makes API
+    /// requests (`with_token`, `generate_key`, a listing's thread), and one per call of
+    /// `git_token` (the prompt hub's one question, and its `sign_in_available` check).
+    /// Plain copies for one call: the line `stored` builds for a save, the text the store's
+    /// `load` returns, and each request's `Bearer` header. Plain copies that last: the one
+    /// given to `redact`, which in the app the operation log keeps in its redaction lists
+    /// (its own and the process-wide one) until the app quits, also after a disconnect.
+    /// Plain copies that last a connect or a key's making: the lists `hide` is given in
+    /// `connect_run` and `generate_key`.
     token: Secret,
 }
 
+/// Everything about the sign-in that changes, behind `GithubAccount::state`.
 struct State {
     /// Whether the store has been read.
     loaded: bool,
+    /// The sign-in held; `None` when not connected.
     session: Option<Session>,
+    /// Why the last sign-in was dropped (`api::UNAUTHORIZED`), until a connect succeeds or
+    /// a disconnect; a connect that fails or is cancelled leaves it.
     notice: Option<String>,
+    /// The current connect, or how the last one ended.
     connect: ConnectStatus,
     /// Counts connects (the connect id the interface gets); a connect's thread changes
     /// the state only while it is current.
@@ -127,12 +152,15 @@ struct State {
 
 /// A listing of the person's repositories: loading, or as it ended.
 struct Listing {
+    /// The listing's id, from `State::listings`.
     id: u32,
     /// Set to stop its thread before the next page.
     cancel: Arc<AtomicBool>,
+    /// The repositories kept so far, at most `repos::LIMIT`, each once.
     repos: Vec<ListedRepo>,
     /// The owners of listed repositories GitHub calls organisations, each once.
     orgs: Vec<String>,
+    /// Loading, done, or failed with its sentence.
     state: ListState,
 }
 
@@ -161,13 +189,17 @@ impl State {
 
 /// The GitHub sign-in and the app's SSH key.
 pub struct GithubAccount {
+    /// GitHub's two hosts; another only in tests.
     endpoints: Endpoints,
+    /// The OAuth App's public client id; empty when sign-in is not set up in this build.
     client_id: String,
+    /// Where the sign-in is kept: the Keychain in the app, memory in tests.
     store: Box<dyn SecretStore>,
     /// The key's folder; `None` when the app keeps no files (measurement mode).
     key_dir: Option<PathBuf>,
     /// Registers a secret with the operation log's redactions.
     redact: Box<dyn Fn(&str) + Send + Sync>,
+    /// The pause between two token requests of a connect; `sleep_unless` in the app.
     wait: Wait,
     /// Never held by a command the window's main thread runs. Lock order: taken alone;
     /// no store call (the Keychain) or network request is made while it is held.
@@ -223,6 +255,8 @@ impl GithubAccount {
         )
     }
 
+    /// The one constructor behind `new` and `new_at`; `wait` is a parameter so tests
+    /// inside the crate can pass one that does not sleep.
     fn with(
         endpoints: Endpoints,
         client_id: &str,
@@ -256,10 +290,16 @@ impl GithubAccount {
         })
     }
 
+    /// Whether this build has a client id. Without one, `connect_start` and `repos_start`
+    /// are refused, and `status`, `signed_in`, `git_token`, `with_token_noting` and
+    /// `owners` read the sign-in as absent; `generate_key` and `disconnect` do not check it
+    /// and read the store all the same.
     fn set_up(&self) -> bool {
         !self.client_id.is_empty()
     }
 
+    /// `state`, taken even when a thread panicked holding it. Never held across a store
+    /// call or a request.
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -512,6 +552,10 @@ impl GithubAccount {
         true
     }
 
+    /// A connect's thread: runs the steps and turns a failure into the dialog's ending,
+    /// every secret of this connect replaced by `[hidden]` in its sentence. A cancel by the
+    /// person ends as `Idle`, not as a failure. `secrets` holds plain copies of the device
+    /// code and the token only for that replacement and is dropped when the thread ends.
     fn connect_run(&self, generation: u32, cancel: &AtomicBool) {
         let mut secrets: Vec<String> = Vec::new();
         let result = self.connect_steps(generation, cancel, &mut secrets);
@@ -529,6 +573,11 @@ impl GithubAccount {
         }
     }
 
+    /// The steps of a connect, in order: the code (the device code given to `redact` at
+    /// once), the wait for approval, the token (given to `redact` at once), the login,
+    /// then the save to the store and the sign-in in memory. Each secret is pushed onto
+    /// `secrets` as it arrives. A connect cancelled or replaced keeps no sign-in: a value it
+    /// saved meanwhile is replaced by the one held before (or deleted).
     fn connect_steps(
         &self,
         generation: u32,
@@ -807,6 +856,10 @@ impl GithubAccount {
         }
     }
 
+    /// A listing's thread: pages 1 to `repos::PAGES` with a copy of the token, each kept
+    /// repository once, until GitHub has no more, `repos::LIMIT` is reached, the listing
+    /// is cancelled or replaced, or a page fails. A `401` drops the sign-in; a missing
+    /// `repo` permission keeps it as one that cannot list.
     fn list_run(&self, id: u32, cancel: &AtomicBool) {
         // The sign-in as it is now: a copy of the token for this thread.
         let session = {
