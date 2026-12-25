@@ -3,8 +3,7 @@
 When a merge, rebase, cherry-pick or revert stops with conflicts, memegit can resolve some of the
 conflicted files for you.
 It merges each file again by function, class and key, from the three versions Git kept.
-A file is written only when every check passes; every other file is left exactly as Git wrote
-it.
+A file is written only when every check passes; every other file is left as it is.
 Nothing is accepted until you press **Accept** or **Accept all**.
 
 Resolving conflicts by hand is described on [Conflicts](conflicts.md).
@@ -160,8 +159,11 @@ A notice names the files, one sentence per kind:
 
 When some files were accepted, the notice begins with `Accepted b.ts.` (with the names).
 
-An accept cannot be undone with ⌘Z: it is made while an operation is stopped (see
-[Undo](undo.md)).
+An accept can be undone with ⌘Z, as **Save and mark resolved** can, also while the operation is
+stopped (see [Undo](undo.md)).
+The file is then conflicted again and keeps the resolved text.
+It is no longer marked as resolved automatically, and **Put the conflict back** is no longer
+offered: the copy of its earlier content went with the accept.
 
 ## Put the conflict back
 
@@ -205,8 +207,8 @@ A file is tried only when its name ends in one of these:
 A file with any other ending is left with `Files of this kind are not merged here.` (YAML,
 Markdown, CSS and C among them), unless a rule below gives another reason.
 A JSON file with comments does not parse as JSON, so it is left.
-Vue, Svelte, Haskell and ERB files are left with `Files of this kind merge better line by
-line.`
+Vue, Svelte (`.svelte`, and names such as `.svelte.ts` and `.svelte.js`), Haskell and ERB files
+are left with `Files of this kind merge better line by line.`
 
 Lock files and generated files are left with `This file is generated.`:
 
@@ -224,6 +226,7 @@ These changes can be resolved, when every check passes:
 - each side adds a different function or method (Rust functions, TypeScript and Python class
   methods, for example);
 - each side adds a different import (`import` lines, Rust `use` lines);
+- each side changes different lines of one function;
 - each side changes a different property of one object, even neighbouring ones;
 - each side adds a different key to a JSON file (`package.json` dependencies, say) or to a TOML
   table (`Cargo.toml` dependencies, say).
@@ -275,7 +278,7 @@ The list under the banner gives one of these sentences for each file left:
 | `Git’s attributes file is in conflict. Resolve it first.` | A `.gitattributes` file is conflicted, so no file is tried. |
 | `Automatic resolution needs Git 2.43 or newer.` | See "What it needs". |
 | `It was not changed on both sides.` | One side deleted the file, for example. |
-| `It is not a regular file.` | A version is a symbolic link or a submodule, or the file on disk is not a regular file memegit can read (missing, a link, inside a linked folder). |
+| `It is not a regular file.` | A version is a symbolic link or a submodule, or the file on disk is not a regular file memegit can read (missing, a link, inside a linked folder, or larger than 8 MiB). |
 | `It changed while it was being resolved.` | Something else wrote the file during the run; it is left as it is. |
 | `The run reached its limit of files.` | A run tries at most 200 files. |
 | `The file is read-only.` | The file is not replaced. |
@@ -288,8 +291,9 @@ for each file.
 ## What it needs
 
 Git 2.43 or newer.
-memegit itself runs with Git 2.35 or newer, but with an older Git the files that pass the first
-checks are left with `Automatic resolution needs Git 2.43 or newer.`
+memegit itself runs with Git 2.35 or newer.
+With an older Git, from the first file that reaches Git's own merge, every file is left with
+`Automatic resolution needs Git 2.43 or newer.`
 
 ## Limits
 
@@ -314,6 +318,13 @@ checks are left with `Automatic resolution needs Git 2.43 or newer.`
   another editor in that moment is what Git stages.
 - After the last file is accepted, the keyboard focus can be on **Continue**.
   Pressing Enter then continues the operation.
+- Cancelling a run does not end it as cancelled.
+  The Git commands for the remaining files return cancelled, and each of those files is listed
+  as failed: `Something failed; it is left as Git wrote it.`, with `The Git command was
+  cancelled.` in the notice's details.
+  The notice says `Automatic resolution failed for a.ts; it is left as Git wrote it.` (several:
+  `…; they are left as Git wrote them.`).
+  A file whose Git checks had finished before the cancel is still written.
 - When an operation of a tab you are not looking at is ended outside memegit and a new one of
   the same kind stops there, the tab can still count the old run.
   **Resolve automatically** is then not offered.
@@ -344,7 +355,10 @@ checks are left with `Automatic resolution needs Git 2.43 or newer.`
   The copy memegit kept is gone. Take a side, or edit the file by hand.
 
 memegit keeps the copies it needs to put a conflict back in the repository's Git folder.
-It removes a file's copy when the file is accepted or resolved another way, and every copy when
-you continue, skip or abort in memegit.
+It removes a file's copy when the file is accepted, when a side is taken, when it is saved and
+marked resolved in memegit, or when it is put back.
+Once a continue, skip or abort you start in memegit has left the stop, every copy of that stop
+is removed.
+A file resolved with the merge tool or outside memegit keeps its copy until then.
 After an operation ended outside memegit, they go the next time a run starts, or the next time
 an operation is continued, skipped or aborted in memegit.
