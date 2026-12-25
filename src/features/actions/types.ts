@@ -8,7 +8,7 @@ import type { ForecastKind, RebaseStart, RepoId } from "../../ipc/bindings";
 import { writeInFlight } from "../layout/writeGate";
 import type { MenuItem } from "../menu/Menu";
 import { oneLine } from "../oplog/text";
-import type { RefTarget } from "../refs/RefMenu";
+import type { RefTarget } from "../refs/target";
 import type { PreviewKey } from "./previewKey";
 
 /** The forecast an action asks for while it is about to be chosen. */

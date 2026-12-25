@@ -11,7 +11,7 @@ import { toCoreError } from "../../ipc/errors";
 import { appContext } from "../actions/context";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
-import type { RefTarget } from "../refs/RefMenu";
+import type { RefTarget } from "../refs/target";
 
 export type WorktreeTarget = Extract<RefTarget, { kind: "Worktree" }>;
 

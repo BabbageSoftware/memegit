@@ -16,7 +16,7 @@ import { paletteActions } from "../actions/paletteActions";
 import { refMenuEntries } from "../actions/refActions";
 import type { Action, CommitPicker, PaletteEntry, RefPicker } from "../actions/types";
 import { oneLine } from "../oplog/text";
-import type { RefTarget } from "../refs/RefMenu";
+import type { RefTarget } from "../refs/target";
 import type { CommitSearch } from "./commitSearch";
 import { rankItems, type Ranges } from "./match";
 

@@ -8,12 +8,23 @@ vi.mock("./match", async (original) => {
   const actual = await original<typeof import("./match")>();
   return { ...actual, rankItems: vi.fn(actual.rankItems), fuzzyMatch: vi.fn(actual.fuzzyMatch) };
 });
+// The palette's action list as it is, counted.
+vi.mock("../actions/paletteActions", async (original) => {
+  const actual = await original<typeof import("../actions/paletteActions")>();
+  return { ...actual, paletteActions: vi.fn(actual.paletteActions) };
+});
+// A reference's menu entries as they are, counted.
+vi.mock("../actions/refActions", async (original) => {
+  const actual = await original<typeof import("../actions/refActions")>();
+  return { ...actual, refMenuEntries: vi.fn(actual.refMenuEntries) };
+});
 
 import type { Refs_Serialize, Status } from "../../ipc/bindings";
 import { commands, emit, resetBindings } from "../../test/bindings";
 import { passArming } from "../../test/clock";
 import { appContext, useProvideApp, useProvideWorkspace, workspaceContext, type AppContext, type WorkspaceContext } from "../actions/context";
 import { paletteActions } from "../actions/paletteActions";
+import { refMenuEntries } from "../actions/refActions";
 import { onChangesRequest } from "../changes/requests";
 import { confirm, resetConfirmsForTests } from "../confirm/confirm";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
@@ -161,7 +172,7 @@ beforeEach(() => {
   ]);
   loadPreviews(() => {});
   refsNow = REFS;
-  graphHandle = { refresh: vi.fn(), reveal: vi.fn(), showRow: vi.fn(), focus: vi.fn(), setScope: vi.fn() };
+  graphHandle = { reveal: vi.fn(), showRow: vi.fn(), focus: vi.fn(), setScope: vi.fn() };
 });
 
 afterEach(async () => {
@@ -730,17 +741,71 @@ test("commit search waits for the pause, needs three characters, and drops stale
   expect(document.getElementById(capped.getAttribute("aria-labelledby")!)!.textContent).toBe("Commits");
 });
 
+/** Row `i` of a graph as the core's `graph_rows` answers it: every row from `start` to `end`. */
+const rowsFrom = (generation: number) => (_id: number, start: number, end: number) =>
+  Promise.resolve({
+    generation,
+    rows: Array.from({ length: end - start }, (_, k) => ({
+      oid: oid(String(start + k)),
+      lane: 0,
+      color: 0,
+      edges: [],
+      is_merge: false,
+      summary: `commit ${start + k}`,
+      author: "a",
+      time: 0,
+      refs: [],
+    })),
+  });
+
+test("the Commits section reads its matches' rows in a few asks, the same rows in the same order (UI-5)", async () => {
+  vi.useFakeTimers();
+  const answers: { query: string; resolve: (m: unknown) => void }[] = [];
+  commands.graphSearch.mockImplementation((_id: number, query: string) => new Promise((resolve) => answers.push({ query, resolve })));
+  commands.graphRows.mockImplementation(rowsFrom(4));
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10);
+  });
+  pressK();
+  const search = async (query: string, rows: number[]) => {
+    commands.graphRows.mockClear();
+    type(query);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    await act(async () => {
+      answers.at(-1)!.resolve({ generation: 4, complete: true, truncated: false, searched: 10_000, rows });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const commits = screen.getAllByRole("group").at(-1)!;
+    return within(commits).getAllByRole("option").map(labelOf);
+  };
+  // Eight matches close together: one ask. Only the first eight of more are read.
+  expect(await search("abc", [3, 4, 10, 12, 40, 41, 42, 60, 61, 70])).toEqual([3, 4, 10, 12, 40, 41, 42, 60].map((i) => `commit ${i}`));
+  expect(commands.graphRows).toHaveBeenCalledTimes(1);
+  // Three clusters far apart: one ask each, none of more than 64 rows.
+  expect(await search("abcd", [1, 2, 3, 500, 501, 9000, 9001, 9002])).toEqual([1, 2, 3, 500, 501, 9000, 9001, 9002].map((i) => `commit ${i}`));
+  expect(commands.graphRows).toHaveBeenCalledTimes(3);
+  expect(commands.graphRows.mock.calls.every(([, start, end]) => end - start <= 64)).toBe(true);
+  // A match past the graph's end (no row answered) is left out, as before.
+  commands.graphRows.mockImplementation((id: number, start: number, end: number) => rowsFrom(4)(id, start, Math.min(end, 9001)));
+  expect(await search("abcde", [5, 9000, 9001])).toEqual(["commit 5", "commit 9000"]);
+  // The rows of an ask answered from another graph are dropped; the others stay.
+  commands.graphRows.mockImplementation((id: number, start: number, end: number) => rowsFrom(start >= 500 ? 5 : 4)(id, start, end));
+  expect(await search("abcdef", [1, 2, 500, 3])).toEqual(["commit 1", "commit 2", "commit 3"]);
+  expect(commands.graphRows.mock.calls.map(([, start, end]) => [start, end])).toEqual([
+    [1, 4],
+    [500, 501],
+  ]);
+});
+
 test("the Commits section is searched again when the graph completes or is replaced, with no key (B110)", async () => {
   vi.useFakeTimers();
   const answers: { query: string; resolve: (m: unknown) => void }[] = [];
   commands.graphSearch.mockImplementation((_id: number, query: string) => new Promise((resolve) => answers.push({ query, resolve })));
   let generation = 4;
-  commands.graphRows.mockImplementation((_id: number, start: number) =>
-    Promise.resolve({
-      generation,
-      rows: [{ oid: oid("e"), lane: 0, color: 0, edges: [], is_merge: false, summary: `commit ${start}`, author: "a", time: 0, refs: [] }],
-    }),
-  );
+  commands.graphRows.mockImplementation((id: number, start: number, end: number) => rowsFrom(generation)(id, start, end));
   render(<Harness app={makeApp()} ws={workspace()} />);
   await act(async () => {
     await vi.advanceTimersByTimeAsync(10);
@@ -1506,4 +1571,248 @@ test("the palette's Amend last commit… turns Amend on and never off", async ()
   key("Enter");
   await settle();
   expect(box().checked).toBe(true);
+});
+
+/** Every section as shown: its heading, then each row's label, whether it is disabled, and its right side. */
+function shownRows(): string[][] {
+  return screen.queryAllByRole("group").map((g) => [
+    document.getElementById(g.getAttribute("aria-labelledby")!)!.textContent!,
+    ...within(g)
+      .queryAllByRole("option")
+      .map((o) => `${labelOf(o)} | ${o.getAttribute("aria-disabled")} | ${o.children[1]?.textContent ?? ""}`),
+  ]);
+}
+
+/** What the palette showed for each query before its sections were kept between renders (UI-4): label | disabled | right side. */
+const ROWS_SHOWN: Record<string, string[][]> = {
+  "": [
+    [
+      "Actions",
+      "Fetch | false | git -c … fetch --all --prune --progress",
+      "Pull | false | git -c … fetch --all --prune --progress",
+      "Push | false | ",
+      "Commit… | false | ",
+      "New branch… | false | ",
+      "Stash changes… | false | ",
+      "Amend last commit… | false | ",
+      "Stage all | false | ",
+    ],
+    [
+      "Branches and tags",
+      "feat | false | ",
+      "main | false | ",
+      "origin/main | false | ",
+      "v1 | false | ",
+      "Stash 0: WIP on main: tidy | false | ",
+    ],
+    [
+      "Changed files",
+      "src/s.ts | false | staged",
+      "src/a.ts | false | unstaged",
+    ],
+    [
+      "Repositories",
+      "alpha | false | ",
+      "beta | false | ",
+      "/r/gamma | false | ",
+    ],
+  ],
+  "e": [
+    [
+      "Actions",
+      "Fetch | false | git -c … fetch --all --prune --progress",
+      "New branch… | false | ",
+      "Stash changes… | false | ",
+      "Amend last commit… | false | ",
+      "Stage all | false | ",
+      "Unstage all | false | ",
+      "Add a remote… | false | ",
+      "Set upstream… | false | ",
+    ],
+    [
+      "Branches and tags",
+      "feat | false | ",
+    ],
+    [
+      "Repositories",
+      "beta | false | ",
+    ],
+  ],
+  "merge": [
+    [
+      "Actions",
+      "Merge into main… | false | ",
+    ],
+  ],
+  "fe": [
+    [
+      "Actions",
+      "Fetch | false | git -c … fetch --all --prune --progress",
+      "Rebase interactively from here… | false | ",
+      "Git flow: set up… | false | ",
+    ],
+    [
+      "Branches and tags",
+      "feat | false | ",
+    ],
+  ],
+  "main": [
+    [
+      "Actions",
+      "Merge into main… | false | ",
+      "Rebase main onto… | false | ",
+      "Rebase main interactively onto… | false | ",
+      "Rebase main interactively from… | false | ",
+      "Reset main here: soft | false | ",
+      "Reset main here: mixed | false | ",
+      "Reset main here: hard… | false | ",
+    ],
+    [
+      "Branches and tags",
+      "main | false | ",
+      "origin/main | false | ",
+      "Stash 0: WIP on main: tidy | false | ",
+    ],
+  ],
+  "push": [
+    [
+      "Actions",
+      "Push | false | ",
+      "Push a branch… | false | ",
+      "Push a tag… | false | ",
+      "Publish to GitHub… | false | ",
+    ],
+  ],
+  "src": [
+    [
+      "Actions",
+      "Search commits | false | ",
+      "Push a branch… | false | ",
+      "Rebase interactively from here… | false | ",
+      "Graph: show current branch | true | ",
+      "Rebase main interactively onto… | false | ",
+      "Rebase main interactively from… | false | ",
+    ],
+    [
+      "Changed files",
+      "src/s.ts | false | staged",
+      "src/a.ts | false | unstaged",
+    ],
+  ],
+  "zzzz": [],
+  "step:merge into": [
+    [
+      "Merge into main: choose a branch",
+      "feat | false | ",
+      "origin/main | false | ",
+      "v1 | false | ",
+    ],
+  ],
+  "step:merge into/f": [
+    [
+      "Merge into main: choose a branch",
+      "feat | false | ",
+    ],
+  ],
+  "menu:feat": [
+    [
+      "feat: choose an action",
+      "Switch to feat | false | ",
+      "Merge feat into main | false | ",
+      "Rebase main onto feat | false | ",
+      "Rebase interactively onto feat… | false | ",
+      "Pull feat | true | ",
+      "Push feat… | false | ",
+      "Set upstream… | false | ",
+      "New branch from feat… | false | ",
+      "Open feat in a new worktree… | false | ",
+      "Rename feat… | false | ",
+      "Delete feat | false | ",
+      "Make feat a priority branch | false | ",
+      "Priority branches… | false | ",
+    ],
+  ],
+};
+
+test("the palette shows the same rows in the same order for each query, in step one, a picker's step two and a reference's menu (UI-4)", async () => {
+  render(<Harness app={makeApp()} ws={workspace({ selected: () => ({ oid: oid("a"), summary: "Start", isMerge: false }) })} />);
+  await settle();
+  pressK();
+  const out: Record<string, string[][]> = {};
+  for (const q of ["", "e", "merge", "fe", "main", "push", "src", "zzzz"]) {
+    type(q);
+    out[q] = shownRows();
+  }
+  type("merge into");
+  key("Enter");
+  out["step:merge into"] = shownRows();
+  type("f");
+  out["step:merge into/f"] = shownRows();
+  type("");
+  key("Backspace");
+  type("feat");
+  fireEvent.keyDown(combobox(), { key: "Tab" });
+  out["menu:feat"] = shownRows();
+  expect(out).toEqual(ROWS_SHOWN);
+});
+
+test("moving the active row works out no row again: no action list or reference's menu is read per arrow key or pointer move (UI-4)", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  const reads = () => vi.mocked(refMenuEntries).mock.calls.length + vi.mocked(paletteActions).mock.calls.length;
+  const clear = () => {
+    vi.mocked(refMenuEntries).mockClear();
+    vi.mocked(paletteActions).mockClear();
+  };
+  // Step one: the actions, and a menu for each reference row.
+  type("e");
+  clear();
+  key("ArrowDown");
+  key("ArrowDown");
+  fireEvent.mouseMove(options()[3]);
+  expect(reads()).toBe(0);
+  // A picker's step two: the actions, twice.
+  type("merge into");
+  key("Enter");
+  expect(labels()).toEqual(["feat", "origin/main", "v1"]);
+  clear();
+  key("ArrowDown");
+  key("ArrowDown");
+  key("Home");
+  fireEvent.mouseMove(options()[2]);
+  expect(reads()).toBe(0);
+  // A reference's menu in step two: its entries.
+  type("");
+  key("Backspace");
+  type("feat");
+  fireEvent.keyDown(combobox(), { key: "Tab" });
+  expect(labels()[0]).toBe("Switch to feat");
+  clear();
+  key("ArrowDown");
+  key("ArrowDown");
+  key("End");
+  fireEvent.mouseMove(options()[1]);
+  expect(reads()).toBe(0);
+  // Typing still works the rows out again.
+  type("p");
+  expect(reads()).toBeGreaterThan(0);
+});
+
+test("a write that starts while the palette is open disables its rows at once, with no key pressed (UI-4)", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  type("fetch");
+  expect(optionNamed("Fetch")!.getAttribute("aria-disabled")).toBe("false");
+  act(() => {
+    runWrite(1, "Pushing alpha", () => new Promise<void>((r) => (release = r)));
+  });
+  expect(optionNamed("Fetch")!.getAttribute("aria-disabled")).toBe("true");
+  await act(async () => {
+    release!();
+    release = null;
+  });
+  await settle();
+  expect(optionNamed("Fetch")!.getAttribute("aria-disabled")).toBe("false");
 });

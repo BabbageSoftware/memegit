@@ -97,7 +97,6 @@ function renderBox() {
   const graph = createRef<GraphHandle>();
   const shown: [number, number][] = [];
   const handle: GraphHandle = {
-    refresh: () => {},
     reveal: () => {},
     showRow: (index, gen) => void shown.push([index, gen]),
     focus: vi.fn(),

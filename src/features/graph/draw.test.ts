@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { BranchInfo_Serialize, GraphRow, RefLabel, Refs_Serialize } from "../../ipc/bindings";
-import { currentBranch, drawGraph, fullLabels, hiddenLabels, labelAt, PAD, paintColour, pillAt, PILL_STYLES, REFS_MIN, ROW_HEIGHT, TextFitter, type CurrentBranch, type Theme } from "./draw";
+import { currentBranch, drawGraph, fullLabels, hiddenLabels, labelAt, PAD, paintColour, pillAt, PILL_STYLES, REFS_MIN, relativeTime, ROW_HEIGHT, TextFitter, type CurrentBranch, type Theme } from "./draw";
 import { MARK_GAP, MARK_SIZE, marksFor, pillMarks, type BranchMarks, type PillMarks } from "./remoteMarks";
 
 const local = (name: string): RefLabel => ({ name, kind: "Local" });
@@ -571,4 +571,80 @@ test("a cut text never splits an emoji, a skin tone or a combining sequence", ()
   expect(text.fit("abcdef", 4 * 7)).toBe("abc…");
   // Cut at the 400 units measured, inside an emoji: back to before it.
   expect(text.fit(`${"a".repeat(399)}👍b`, 10_000)).toBe(`${"a".repeat(399)}…`);
+});
+
+describe("relativeTime", () => {
+  const NOW = 2_000_000_000;
+  const dateOf = (t: number) => {
+    const d = new Date(t * 1000);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+
+  test("seconds, minutes, hours and days change at their boundaries", () => {
+    expect(relativeTime(NOW, NOW)).toBe("0s");
+    expect(relativeTime(NOW - 59, NOW)).toBe("59s");
+    expect(relativeTime(NOW - 59.9, NOW)).toBe("59s");
+    expect(relativeTime(NOW - 60, NOW)).toBe("1m");
+    expect(relativeTime(NOW - (59 * 60 + 59), NOW)).toBe("59m");
+    expect(relativeTime(NOW - 3600, NOW)).toBe("1h");
+    expect(relativeTime(NOW - (23 * 3600 + 3599), NOW)).toBe("23h");
+    expect(relativeTime(NOW - 86_400, NOW)).toBe("1d");
+    expect(relativeTime(NOW - (28 * 86_400 - 1), NOW)).toBe("27d");
+  });
+
+  test("a time in the future reads as 0s", () => {
+    expect(relativeTime(NOW + 500, NOW)).toBe("0s");
+  });
+
+  test("four weeks and older, the local date as YYYY-MM-DD", () => {
+    expect(relativeTime(NOW - 28 * 86_400, NOW)).toBe(dateOf(NOW - 28 * 86_400));
+    expect(relativeTime(NOW - 28 * 86_400, NOW)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(relativeTime(0, NOW)).toBe(dateOf(0));
+    expect(relativeTime(1_234_567_890, NOW)).toBe(dateOf(1_234_567_890));
+  });
+
+  test("the same dates drawn again build no Date", () => {
+    const rows = Array.from({ length: 30 }, (_, i): GraphRow => ({ ...row([]), oid: String(i).padStart(40, "0"), time: 1_000_000_000 + i * 86_400 }));
+    // One fitter across frames, as a view keeps.
+    const text = new TextFitter();
+    const input = (texts: string[]) => ({
+      ctx: recordingCtx(texts, 10_000),
+      width: 800,
+      height: 30 * ROW_HEIGHT,
+      dpr: 1,
+      scrollTop: 0,
+      rowCount: rows.length,
+      row: (i: number) => rows[i],
+      selectedOid: null,
+      run: null,
+      theme: { bg: "", fg: "", muted: "", accent: "", selection: "", lanes: [""], font: "13px x" },
+      lanes: 1,
+      now: NOW,
+      text,
+      ghost: null,
+      refsWidth: 160,
+      current: null,
+      target: null,
+    });
+    const first: string[] = [];
+    drawGraph(input(first));
+    let built = 0;
+    const RealDate = Date;
+    class CountingDate extends RealDate {
+      constructor(...a: ConstructorParameters<typeof Date>) {
+        super(...a);
+        built++;
+      }
+    }
+    vi.stubGlobal("Date", CountingDate);
+    const second: string[] = [];
+    try {
+      drawGraph(input(second));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(second).toEqual(first);
+    expect(first).toContain(dateOf(1_000_000_000));
+    expect(built).toBe(0);
+  });
 });

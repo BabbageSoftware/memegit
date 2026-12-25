@@ -12,30 +12,16 @@
 import { useEffect, useRef } from "react";
 import type { RepoId } from "../../ipc/bindings";
 import { refMenuEntries } from "../actions/refActions";
-import { busyText, toMenuItem, type Entry, type GhostAsk } from "../actions/types";
+import { toMenuItem, type Entry, type GhostAsk } from "../actions/types";
+import { useBusyTitle } from "../actions/busyTitle";
 import { showGhost } from "../ghost/ghostStore";
-import { useWriteInFlight } from "../layout/writeGate";
 import { Menu } from "../menu/Menu";
 import type { Workbench } from "./actions";
+import type { RefTarget } from "./target";
 
-export type RefTarget =
-  | { kind: "Local"; name: string; oid: string; isHead: boolean }
-  | { kind: "Remote"; name: string; oid: string }
-  /** A configured remote itself (its line under REMOTE), not one of its branches. */
-  | { kind: "RemoteRepo"; name: string }
-  | { kind: "Tag"; name: string; oid: string }
-  | { kind: "Stash"; index: number; oid: string; message: string }
-  /** A worktree of the repository (its line under WORKTREES, its pill in the graph): `name` is its folder's name. */
-  | {
-      kind: "Worktree";
-      path: string;
-      name: string;
-      branch: string | null;
-      isMain: boolean;
-      isCurrent: boolean;
-      locked: boolean;
-      missing: boolean;
-    };
+export type { RefTarget } from "./target";
+export { fullName } from "./target";
+export { useBusyTitle } from "../actions/busyTitle";
 
 type Props = {
   bench: Workbench;
@@ -44,20 +30,6 @@ type Props = {
   y: number;
   onClose: () => void;
 };
-
-/** The full name of a branch or tag. */
-export function fullName(target: RefTarget): string | null {
-  switch (target.kind) {
-    case "Local":
-      return `refs/heads/${target.name}`;
-    case "Remote":
-      return `refs/remotes/${target.name}`;
-    case "Tag":
-      return `refs/tags/${target.name}`;
-    default:
-      return null;
-  }
-}
 
 export function RefMenu({ bench, target, x, y, onClose }: Props) {
   const busy = useBusyTitle(bench.repoId);
@@ -92,7 +64,3 @@ export function useGhostOfFocus(repoId: RepoId, entries: Entry[]): (index: numbe
   };
 }
 
-/** The reason writes are disabled now, or null. */
-export function useBusyTitle(repoId: RepoId): string | null {
-  return busyText(useWriteInFlight(repoId));
-}

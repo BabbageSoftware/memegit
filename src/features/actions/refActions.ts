@@ -23,7 +23,7 @@ import {
   type Workbench,
 } from "../refs/actions";
 import { commands } from "../../ipc/bindings";
-import { fullName, type RefTarget } from "../refs/RefMenu";
+import { fullName, type RefTarget } from "../refs/target";
 import { checkedOutAt, goneText, HERE, lockedText, mainBranchText, openWorktree, SHOWN_HERE, worktreeAt, type WorktreeTarget } from "../worktrees/worktrees";
 import { oneLine } from "../oplog/text";
 import { MAX_PRIORITY, priorityOf, setPriority } from "../priority/priority";

@@ -408,6 +408,35 @@ test("a selected commit that is gone after a new generation is deselected", asyn
   expect(onSelect).toHaveBeenCalledWith(null);
 });
 
+test("a search match's row asked for in one graph, answered after a newer graph replaced it, selects nothing and shows nothing", async () => {
+  const onSelect = vi.fn();
+  const handle = createRef<GraphHandle>();
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={onSelect} />);
+  await frame();
+  await frame();
+  // Row 5,000 of graph 0 is not in memory: showRow asks for it, and the core holds the answer.
+  let answer!: () => void;
+  commands.graphRows.mockImplementationOnce(
+    (_id: number, start: number, end: number) =>
+      new Promise((resolve) =>
+        (answer = () =>
+          resolve({ generation: core.generation, rows: Array.from({ length: end - start }, (_, i) => core.rowAt(start + i)) })),
+      ),
+  );
+  await act(async () => handle.current!.showRow(5000, 0));
+  expect(commands.graphRows).toHaveBeenCalledWith(3, 5000, 5001);
+  // Graph 1 replaces it, with another commit at that row; the held answer comes from graph 1.
+  core = { generation: 1, rowAt: (i) => row(i + 7), indexOf: () => null };
+  await replaceGraph(1);
+  await act(async () => answer());
+  await frame();
+  await frame();
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(liveText()).not.toContain("summary 5007");
+  // One ask for the missing row, as before.
+  expect(commands.graphRows.mock.calls.filter(([, s, e]) => s === 5000 && e === 5001)).toHaveLength(1);
+});
+
 test("an answer of no row computed while the walk ran, arriving after the walk completed, is asked again: the selection stays", async () => {
   const onSelect = vi.fn();
   render(<GraphCanvas repoId={3} selectedOid={row(2).oid} onSelect={onSelect} />);
@@ -1228,14 +1257,13 @@ test("a late answer never un-completes a graph with no rows: the Mine sentence s
   expect(shown("summary")).toBe(false);
 });
 
-test("a late graph_len answer never un-completes a graph: the end line stays", async () => {
+test("late news of a graph never un-completes it: the end line stays", async () => {
   serveTruncated();
-  const handle = createRef<GraphHandle>();
-  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={() => {}} />);
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
   await frame();
   expect(screen.getByText(endLine)).toBeTruthy();
-  commands.graphLen.mockResolvedValue(len({ known: LIMIT, complete: false, truncated: false, limit: LIMIT }));
-  await act(async () => handle.current!.refresh());
+  // News of the same graph from while its walk ran, arriving after the walk completed.
+  await replaceGraph(0, LIMIT, false, false, { limit: LIMIT });
   await frame();
   expect(screen.getByText(endLine)).toBeTruthy();
   expect(spacerHeight()).toBe(`${(LIMIT + 1) * ROW_HEIGHT}px`);

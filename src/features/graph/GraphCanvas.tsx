@@ -108,7 +108,7 @@ import { ghostMarks, type GhostMarks } from "../ghost/ghostText";
 import { HostIcon } from "../icons/HostIcon";
 import { notifyInfo } from "../oplog/Notice";
 import type { CommitTarget } from "../refs/actions";
-import type { RefTarget } from "../refs/RefMenu";
+import type { RefTarget } from "../refs/target";
 import { oneLine } from "../oplog/text";
 import type { HostKind } from "../remotes/host";
 import { worktreeAt, worktreeTarget } from "../worktrees/worktrees";
@@ -148,8 +148,6 @@ export type GraphInfo = { scope: GraphScope; limit: number; email: string | null
 
 /** What other parts of the interface can ask of the graph. */
 export type GraphHandle = {
-  /** Re-reads the graph's length and generation; a replaced graph is fetched afresh. */
-  refresh(): void;
   /**
    * Selects commit `oid` and scrolls to it, now or when the walk reaches it. Does
    * nothing if the walk completes without it, except when the walk reached it and stopped
@@ -348,7 +346,6 @@ export function GraphCanvas({
   useImperativeHandle(
     ref,
     () => ({
-      refresh: () => viewRef.current?.refresh(),
       reveal: (oid: string) => viewRef.current?.reveal(oid),
       showRow: (index: number, generation: number) => viewRef.current?.showRow(index, generation),
       focus: () => scrollerRef.current?.focus(),
@@ -1027,7 +1024,9 @@ class GraphView {
   private setShownRows() {
     const rows = Math.max(this.known, this.held);
     // The end line takes one more row's height below the rows.
-    const height = (rows + (this.endText() && !this.held ? 1 : 0)) * ROW_HEIGHT;
+    // The line as last handed on is the current graph's: what it is worked out from changes only
+    // where it is handed on, so it is not worked out again here.
+    const height = (rows + (this.endTold && !this.held ? 1 : 0)) * ROW_HEIGHT;
     if (rows === this.shownRows && this.spacer.style.height === `${height}px`) return;
     this.shownRows = rows;
     this.spacer.style.height = `${height}px`;
@@ -1094,10 +1093,21 @@ class GraphView {
     this.schedule();
     const row = this.cache.get(index);
     if (row) return this.choose(index, row);
+    this.fetchRow(index, (r) => this.choose(index, r));
+  }
+
+  /**
+   * Asks the core for row `index` of the graph in place, whose page is not in memory, and hands
+   * it to `take` when it comes: only while the view is mounted, the answer is of the graph that
+   * was in place when asked and that graph is still in place, and `still` says the row is still
+   * wanted. The one fetch of a single row; every caller adds its own `still`.
+   */
+  private fetchRow(index: number, take: (row: GraphRow) => void, still: (row: GraphRow) => boolean = () => true) {
+    const generation = this.generation;
     commands.graphRows(this.id, index, index + 1).then(
       (page) => {
         const r = page.rows[0];
-        if (!this.disposed && page.generation === this.generation && r) this.choose(index, r);
+        if (!this.disposed && r && page.generation === generation && this.generation === generation && still(r)) take(r);
       },
       (e) => this.report(e),
     );
@@ -1207,13 +1217,10 @@ class GraphView {
     const row = this.cache.get(index);
     if (row) return this.found(index, row);
     this.selectedIndex = index;
-    const generation = this.generation;
-    commands.graphRows(this.id, index, index + 1).then(
-      (page) => {
-        const r = page.rows[0];
-        if (!this.disposed && page.generation === generation && r?.oid === this.selectedOid) this.found(index, r);
-      },
-      (e) => this.report(e),
+    this.fetchRow(
+      index,
+      (r) => this.found(index, r),
+      (r) => r.oid === this.selectedOid,
     );
   }
 
@@ -2018,14 +2025,11 @@ class GraphView {
     if (row) return this.menuBelow(index, row);
     // Its page is not in memory (the view was scrolled far from it): the row is asked for, and
     // the menu opens when it comes, unless the graph or the selection changed meanwhile.
-    const generation = this.generation;
     const from = this.selectedOid;
-    commands.graphRows(this.id, index, index + 1).then(
-      (page) => {
-        const r = page.rows[0];
-        if (!this.disposed && r && page.generation === generation && this.generation === generation && this.selectedOid === from && this.selectedIndex === index) this.menuBelow(index, r);
-      },
-      (e) => this.report(e),
+    this.fetchRow(
+      index,
+      (r) => this.menuBelow(index, r),
+      () => this.selectedOid === from && this.selectedIndex === index,
     );
   }
 
@@ -2130,14 +2134,11 @@ class GraphView {
    * when it comes: unless the graph was replaced or another commit was selected meanwhile.
    */
   private chooseFetched(index: number) {
-    const generation = this.generation;
     const from = this.selectedOid;
-    commands.graphRows(this.id, index, index + 1).then(
-      (page) => {
-        const r = page.rows[0];
-        if (!this.disposed && r && page.generation === generation && this.generation === generation && this.selectedOid === from) this.choose(index, r);
-      },
-      (e) => this.report(e),
+    this.fetchRow(
+      index,
+      (r) => this.choose(index, r),
+      () => this.selectedOid === from,
     );
   }
 
