@@ -120,14 +120,14 @@ bursts of file events and typing are coalesced before anything is read
 
 ## Status
 
-memegit is at version 0.1.0. There is no downloadable release yet: build it from source. The app
+memegit is at version 0.2.0. Releases are on [GitHub](https://github.com/Nodios/memegit/releases); you can also build it from source. The app
 you build is not signed or notarised.
 
 | Platform | Support |
 | --- | --- |
 | macOS 13.3 or later | Supported. |
 | Linux | Does not build. The core's platform module stops the build: "memegit: Linux is not ported yet". |
-| Windows | Not supported yet. The port is in progress; nothing has been built or run on Windows so far. [Building on Windows](docs/develop/windows.md) is the bench for the people building it during the port. |
+| Windows 10 or 11 (x64) | Supported: an installer is on each release. [Building on Windows](docs/develop/windows.md) says what a Windows build needs. |
 
 ## Getting started
 
