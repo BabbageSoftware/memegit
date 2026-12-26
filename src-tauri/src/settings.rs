@@ -303,7 +303,7 @@ pub fn save(dir: &Path, settings: &Settings, sync: bool) -> Result<()> {
         .and_then(|()| if sync { file.sync_all() } else { Ok(()) });
     drop(file);
     written
-        .and_then(|()| std::fs::rename(&tmp, &path))
+        .and_then(|()| memegit_core::platform::rename_over(&tmp, &path))
         .map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             fail(e)

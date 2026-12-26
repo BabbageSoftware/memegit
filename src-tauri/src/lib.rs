@@ -256,7 +256,8 @@ pub fn run() {
             // paints: its system colour scheme then gives the right theme at once.
             app.set_theme(commands::misc::native_theme(state.theme()));
             let handle = app.handle().clone();
-            let prompts = prompts::PromptService::start(&std::env::temp_dir(), move |event| {
+            let prompt_parent = memegit_core::platform::prompt_parent_dir();
+            let prompts = prompts::PromptService::start(&prompt_parent, move |event| {
                 // Only fails once the window is gone.
                 let _ = match event {
                     PromptEvent::Requested(r) => events::PromptRequested(r).emit(&handle),
@@ -359,6 +360,11 @@ pub fn run() {
                 {
                     service.stop();
                 }
+                // Windows: the exit hook may not run after the event loop, so its work
+                // (ending children's trees, the exit tidies) is done here; a second run
+                // finds nothing left.
+                #[cfg(windows)]
+                memegit_core::platform::end_children_at_exit();
             }
         });
 }

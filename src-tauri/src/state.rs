@@ -890,7 +890,7 @@ impl AppState {
                 let oplog = self.writes.get().map(|w| w.oplog.clone());
                 GithubAccount::new(
                     memegit_core::github::GITHUB_CLIENT_ID,
-                    Box::new(memegit_core::platform::github::KeychainStore),
+                    Box::new(memegit_core::platform::github::SystemStore {}),
                     self.github_key_dir(),
                     move |secret| {
                         if let Some(oplog) = &oplog {
@@ -987,7 +987,10 @@ impl AppState {
     /// Refused (`PathOutsideRepo`) unless `dest` is the folder the clone picker returned
     /// last in this run.
     pub fn check_clone_dest(&self, dest: &Path) -> Result<()> {
-        if lock(&self.clone_dest).as_deref() == Some(dest) {
+        if lock(&self.clone_dest)
+            .as_deref()
+            .is_some_and(|picked| memegit_core::platform::same_path(picked, dest))
+        {
             return Ok(());
         }
         Err(CoreError::new(
@@ -1004,7 +1007,10 @@ impl AppState {
     /// Refused (`PathOutsideRepo`) unless `folder` is the folder the `On GitHub` picker
     /// returned last in this run.
     pub fn check_create_folder(&self, folder: &Path) -> Result<()> {
-        if lock(&self.create_folder).as_deref() == Some(folder) {
+        if lock(&self.create_folder)
+            .as_deref()
+            .is_some_and(|picked| memegit_core::platform::same_path(picked, folder))
+        {
             return Ok(());
         }
         Err(CoreError::new(
