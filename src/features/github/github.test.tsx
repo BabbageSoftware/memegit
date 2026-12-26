@@ -27,6 +27,7 @@ vi.mock("../oplog/Notice", () => ({ notifyError: (e: unknown) => notices.errors.
 import { NOT_SET_UP, KEY_REMOVED, CANNOT_LIST, HTTPS_LINE, GithubSection } from "./GithubSection";
 import { knownAccount, resetAccountForTests, tellAccount } from "./account";
 import { ConnectDialog, NOT_OPENED, OPENED_COPIED, OPENED_NOT_COPIED, POLL_MS, STOPPED } from "./ConnectDialog";
+import { setOsForTests } from "../../platform";
 
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 const status = (
@@ -402,4 +403,22 @@ test("a connect approved in a dialog opened anywhere (the pull request entry's) 
   expect(commands.githubStatus).toHaveBeenCalledTimes(1);
   await act(async () => answer(status({ connected: true, login: "octocat" })));
   expect(knownAccount()).toEqual({ setUp: true, connected: true, login: "octocat" });
+});
+
+test("a code the clipboard refuses is told with the copy key of the system", async () => {
+  for (const [which, key] of [["macos", "⌘C"], ["windows", "Ctrl+C"], ["linux", "Ctrl+C"]] as const) {
+    setOsForTests(which);
+    notices.errors = [];
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(() => Promise.reject(new Error("denied"))) } });
+    commands.githubConnectStatus.mockResolvedValueOnce("Starting").mockResolvedValueOnce({ Waiting: { user_code: "WDJB-MJHT" } });
+    await openDialog();
+    await settle();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(POLL_MS)));
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await settle();
+    expect(notices.errors).toEqual([{ kind: "Internal", message: `Could not copy the code. Select it and press ${key}.`, detail: null }]);
+    cleanup();
+    vi.useRealTimers();
+  }
 });

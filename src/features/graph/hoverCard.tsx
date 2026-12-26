@@ -17,6 +17,7 @@ import { HostIcon } from "../icons/HostIcon";
 import type { HostKind } from "../remotes/host";
 import { fullLabels, hiddenLabels, markedSpans, PAD, paintColour, PILL_HEIGHT, PILL_STYLES, ROW_HEIGHT, type CurrentBranch, type TextFitter, type Theme } from "./draw";
 import { MARK_GAP, MARK_SIZE, marksOf, remoteKind, type BranchMarks, type PillMarks } from "./remoteMarks";
+import { secondaryPress } from "../menu/contextGuard";
 
 /** How long the pointer rests on a row's part of the branch column before its card shows. */
 const HOVER_MS = 120;
@@ -241,7 +242,7 @@ export class Hover {
   /** While a card is pending or shown: a primary press outside the card hides it. */
   private readonly pressOutside = (e: globalThis.PointerEvent) => {
     // A right click opens a menu or nothing; a menu opened from the graph hides the card itself.
-    if (e.button !== 0 || e.ctrlKey) return;
+    if (secondaryPress(e)) return;
     const at = e.target;
     if (this.cardElement !== null && at instanceof Node && this.cardElement.contains(at)) return;
     this.hideCard();

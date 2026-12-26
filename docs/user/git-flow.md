@@ -38,7 +38,7 @@ a …` entries, and `Git flow: finish a branch…`.
 
 When the development branch does not exist, it is created first, as a step of its own.
 The settings are written to the repository's own Git configuration, under `gitflow.`.
-Setting up cannot be undone with ⌘Z.
+Setting up cannot be undone with ⌘Z (Ctrl+Z on Windows and Linux).
 To change the settings later, choose **Git flow settings…**, or open [Settings](settings.md),
 section **Git flow**, and press **Save**.
 

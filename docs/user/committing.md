@@ -63,7 +63,7 @@ With no commit yet, ticking the box shows "There is no commit to amend yet." and
 You can also start an amend with **Amend last commit…** in the menu of HEAD's commit, or from the
 [command palette](command-palette.md).
 
-Amend and commit can be undone with ⌘Z.
+Amend and commit can be undone with ⌘Z (Ctrl+Z on Windows and Linux).
 See [Undo](undo.md).
 
 ## When a commit fails

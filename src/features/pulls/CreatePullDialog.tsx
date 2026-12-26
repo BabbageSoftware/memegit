@@ -16,8 +16,8 @@
  * section reads, is left out of Reviewers (GitHub refuses the author); with none known (or
  * the read failed, which is not reported), nobody is.
  *
- * Pressing the button (or Cmd+Enter) sends one create (`createPull`); a second press while
- * one runs sends nothing. Meanwhile every field is disabled and the button reads
+ * Pressing the button (or ⌘↩, Ctrl+Enter off macOS) sends one create (`createPull`); a
+ * second press while one runs sends nothing. Meanwhile every field is disabled and the button reads
  * `Pushing…`, then `Creating…`; Cancel cancels the push while it runs and is disabled
  * during the requests to GitHub. A pull request created closes the dialog (the
  * notification follows from `createPull`); a refusal leaves it open with the sentence and
@@ -38,6 +38,7 @@
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { commands, type Label_Serialize as Label, type PrPrepare_Serialize as PrPrepare, type PullParent_Serialize as PullParent, type RepoId } from "../../ipc/bindings";
+import { isMac, modPressed } from "../../platform";
 import { toCoreError } from "../../ipc/errors";
 import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
@@ -288,7 +289,9 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
         // Escape with the focused picker's list shown is the picker's: it goes on to its field, which closes the list.
         const focused = document.activeElement;
         if (e.key === "Escape" && focused?.matches('[role=combobox][aria-expanded="true"]') && box.current?.contains(focused)) return true;
-        if (e.key !== "Enter" || !e.metaKey) return false;
+        // ⌘↩ on macOS (with or without Control, as before), Ctrl+Enter elsewhere, sends; off
+        // macOS never with Alt (Windows reports AltGr as Ctrl+Alt).
+        if (e.key !== "Enter" || !(isMac() ? e.metaKey : modPressed(e) && !e.altKey)) return false;
         e.preventDefault();
         e.stopPropagation();
         send();

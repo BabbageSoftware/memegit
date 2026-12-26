@@ -20,6 +20,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { commands, type ConnectShown, type ConnectStatus } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
+import { keyLabel } from "../../platform";
 import { Modal } from "../layout/Modal";
 import { notifyError } from "../oplog/Notice";
 import { refreshAllPulls } from "../pulls/store";
@@ -170,7 +171,7 @@ export function ConnectDialog({ onConnected, onClose }: Props) {
   const copy = (code: string) => {
     navigator.clipboard.writeText(code).then(
       () => setCopied(true),
-      () => notifyError({ kind: "Internal", message: "Could not copy the code. Select it and press ⌘C.", detail: null }),
+      () => notifyError({ kind: "Internal", message: `Could not copy the code. Select it and press ${keyLabel("C")}.`, detail: null }),
     );
   };
 

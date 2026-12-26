@@ -5,6 +5,13 @@ The keys memegit handles, by where they work. Keys are written as macOS shows th
 ⌦ Forward Delete (fn-⌫ on a laptop keyboard). Home, End, Page Up and Page Down are fn-←,
 fn-→, fn-↑ and fn-↓ on a laptop keyboard.
 
+The interface knows the system it was built for (`src/platform.ts`). Where a key differs,
+a table has a column per system: **macOS**, and **Windows and Linux**, written as those systems
+write keys (Ctrl, Shift, Alt, Enter, Esc). Elsewhere a key written with ⌘ is the same key with
+Ctrl on Windows and Linux, and the other keys (arrows, ↩, ⎋, ⇥) are the same on all three.
+memegit is not released for Windows or Linux yet; these columns say what the interface does
+there.
+
 Three rules decide who gets a key:
 
 - **An open layer takes keys first.** A dialog, confirmation, prompt or the palette is a layer
@@ -14,19 +21,32 @@ Three rules decide who gets a key:
   A key that belongs to an input method's composition (Japanese, Chinese, …) is the input
   method's: ⎋ then cancels the composition, not the dialog.
 - **Text being edited keeps its keys.** In a text field, the commit message and the conflict
-  editor, ⌘Z is the field's own. In the terminal ⌘Z does nothing.
-- **The terminal gets every key without ⌘** (below).
+  editor, ⌘Z (Ctrl+Z on Windows and Linux) is the field's own. In the terminal ⌘Z does
+  nothing; on Windows and Linux Ctrl+Z is the shell's.
+- **The terminal gets every key without ⌘** on macOS, and every key but four Ctrl+Shift chords
+  on Windows and Linux (below).
 
 ## Anywhere in the window
 
-| Keys | What it does | When it does nothing |
-| --- | --- | --- |
-| ⌘K | Opens the command palette. | while a dialog, confirmation or prompt is open; on a held key's repeats; during an input method's composition; with ⌃ or ⌥ held |
-| ⌘Z | Opens the undo dialog for the newest step of the active repository ([../user/undo.md](../user/undo.md)). | in a text field, the commit message, a diff or the conflict editor, the terminal or a menu; while any layer is open; on repeats; during composition; with no repository open; with ⇧, ⌃ or ⌥ held |
+| macOS | Windows and Linux | What it does | When it does nothing |
+| --- | --- | --- | --- |
+| ⌘K | Ctrl+K (Ctrl+Shift+K in the terminal) | Opens the command palette. | while a dialog, confirmation or prompt is open; on a held key's repeats; during an input method's composition; with ⌥ (Alt) held; on macOS with ⌃ held, elsewhere with the Windows or Super key held |
+| ⌘Z | Ctrl+Z | Opens the undo dialog for the newest step of the active repository ([../user/undo.md](../user/undo.md)). | in a text field, the commit message, a diff or the conflict editor, the terminal or a menu; while any layer is open; on repeats; during composition; with no repository open; with ⇧ (Shift) or ⌥ (Alt) held; on macOS with ⌃ held, elsewhere with the Windows or Super key held |
 
-⇧⌘Z redoes nothing in memegit (`undo/shortcut.ts`).
+⇧⌘Z (Ctrl+Shift+Z) redoes nothing in memegit (`undo/shortcut.ts`). On macOS ⌃K and ⌃Z open
+nothing; on Windows and Linux the Windows (Super) key with K or Z opens nothing.
+
+On Windows the web engine's own keys do nothing: F5, Ctrl+R and Ctrl+Shift+R (reload),
+Ctrl+P (print), Ctrl+F and Ctrl+G (find), Ctrl+Shift+I (the inspector). Their default is
+cancelled before anything else hears them, so the terminal still sends them to the shell
+(`installBrowserKeyGuard` in `src/platform.ts`).
 
 ## The menu bar
+
+The menu bar exists on macOS only. On Windows and Linux the window has no menu: Alt+F4 (the
+system's) closes it, and nothing takes the place of the Edit menu's items but the web
+engine's own keys in text (Ctrl+X, Ctrl+C, Ctrl+V, Ctrl+A) and the terminal's copy and paste
+keys (below).
 
 The app defines no menu of its own; the window has Tauri's default macOS menu
 (`tauri::menu::Menu::default`, `tauri` 2.13.1 with `muda` 0.22.3). Its items with keys:
@@ -62,7 +82,7 @@ With focus on a tab in the tab bar (`tabs/TabBar.tsx`):
 | ↩, Space | Shows the focused tab (the tab is a button). |
 | ⌦ | Closes the focused tab. The handler listens for the key named `Delete`, which macOS gives to Forward Delete; ⌫ does not close a tab. |
 
-The tab bar's **⌘K** button opens the palette, as ⌘K does.
+The tab bar's **⌘K** button (**Ctrl+K** on Windows and Linux) opens the palette, as the key does.
 
 ## The command palette
 
@@ -76,7 +96,7 @@ With the palette open (`palette/Palette.tsx`):
 | ⇥ | On a branch or a tag, in the first list: opens its menu as a second list. |
 | ⌫ | In the second list, with the field empty: back to the first list. |
 | ⎋ | In the second list: back to the first; otherwise closes the palette. |
-| ⌘K | Closes the palette. |
+| ⌘K (Ctrl+K on Windows and Linux) | Closes the palette. |
 
 What ↩ does for each kind of result is on
 [../user/command-palette.md](../user/command-palette.md#what-enter-does).
@@ -138,7 +158,7 @@ On the working changes row, ↓ moves to the graph (`working/WorkingRow.tsx`).
 | --- | --- | --- |
 | ← → | a divider between panes (**Resize references**, **Resize details**) | Moves it by 16 px. |
 | ⎋ | a diff (of a commit's file or of a working change) | Closes the diff, unless the editor used the key or a layer is open. |
-| ⌘A | a diff | Selects the diff's text, not the page around it. |
+| ⌘A (Ctrl+A on Windows and Linux) | a diff | Selects the diff's text, not the page around it. |
 
 ## The commit message
 
@@ -152,9 +172,9 @@ On the working changes row, ↓ moves to the graph (`working/WorkingRow.tsx`).
 | --- | --- | --- |
 | F7 | anywhere in the conflict editor's section | Moves to the next conflict block. |
 | ⇧F7 | the same | Moves to the previous conflict block. |
-| editing keys, ⌘Z, ⇧⌘Z | the conflict editor's text | CodeMirror's default keys and its own undo history (`historyKeymap`, `defaultKeymap`). ⇥ and ⇧⇥ leave the editor; ⎋ only collapses a multiple selection. |
+| editing keys, ⌘Z, ⇧⌘Z (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z on Windows and Linux) | the conflict editor's text | CodeMirror's default keys and its own undo history (`historyKeymap`, `defaultKeymap`). ⇥ and ⇧⇥ leave the editor; ⎋ only collapses a multiple selection. |
 
-F7 does nothing with ⌘, ⌃ or ⌥ held.
+F7 does nothing with ⌘, ⌃ or ⌥ held (on Windows and Linux: the Windows key, Ctrl or Alt).
 
 ## Dialogs
 
@@ -177,7 +197,7 @@ Other keys in dialogs (⇥ and ⇧⇥ move inside every layer):
 | ↩, Space, ⎋ | the prompt dialog's notice (a prompt withdrawn) | Close the notice, but only after a quiet moment since the last key; every other key is swallowed. |
 | held ↩ or ⎋ | the prompt dialog | Neither sends nor refuses: the key was pressed for something else. |
 | ↩ too soon after the prompt appears | the prompt dialog | Empties the field and sends nothing. |
-| ⌘↩ | Create pull request | Sends it. |
+| ⌘↩ (Ctrl+Enter on Windows and Linux) | Create pull request | Sends it. |
 | ⎋ | Create pull request, with a picker's list shown | Closes the list, not the dialog. |
 | ↓, ↑ | a picker (reviewers, assignees, labels) | ↓ opens the list and moves down; ↑ moves up. |
 | ↩ | a picker, list shown | Adds or removes the marked entry; not with ⌘ or ⌃. |
@@ -197,7 +217,24 @@ while the focus is in them or on nothing.
 
 ## The terminal
 
-While the terminal has the focus (`terminal/XtermHost.tsx`):
+While the terminal has the focus (`terminal/XtermHost.tsx`; which key does what on each system
+is in `terminal/keys.ts`).
+
+| macOS | Windows and Linux | What it does |
+| --- | --- | --- |
+| every key without ⌘ | every key but the four below, Ctrl+K, Ctrl+Z, Ctrl+C, Ctrl+V and Ctrl+Esc included | Goes to the shell. |
+| ⌘ ⎋ | Ctrl+Shift+E | Leaves the terminal: the focus goes to its panel. The panel names the key: `⌘ Esc leaves the terminal`, `Ctrl+Shift+E leaves the terminal`. |
+| ⌘K | Ctrl+Shift+K | Opens the command palette. |
+| ⌘C (Edit menu) | Ctrl+Shift+C | Copies the terminal's selection. |
+| ⌘V (Edit menu) | Ctrl+Shift+V, Shift+Insert | Pastes the clipboard's text as input to the shell. |
+| ⌘A | (none) | Selects everything in the terminal (xterm.js's own). |
+
+On Windows Ctrl+Esc opens the Start menu and Ctrl+Shift+Esc opens Task Manager, so neither
+reaches the app: that is why the leave key differs. The Ctrl+Shift chords are those of GNOME
+Terminal and Windows Terminal. Ctrl+Shift+C with nothing selected copies nothing. A clipboard
+that cannot be read is told: `Could not paste: the clipboard could not be read.`
+
+On macOS:
 
 - Every key without ⌘ goes to the shell, ⌃C, ⎋, ⇥ and the arrows included. It is stopped at
   the terminal, so listeners above it do not see it: ⎋ closes nothing. Listeners that hear keys
@@ -211,11 +248,10 @@ While the terminal has the focus (`terminal/XtermHost.tsx`):
   pasted text reaches the shell as input. Whether macOS lets ⌘⇥ reach the terminal was
   not checked.
 
-| Keys | What it does |
-| --- | --- |
-| ⌘ ⎋ | Leaves the terminal: the focus goes to its panel. The panel says `⌘ Esc leaves the terminal`. |
-| ⌘K | Opens the command palette. |
-| ⌘A | Selects everything in the terminal (xterm.js's own). |
+On Windows and Linux every key goes to the shell and stops at the terminal, but Ctrl+Shift+E,
+Ctrl+Shift+C, Ctrl+Shift+V and Shift+Insert, which the terminal takes, and Ctrl+Shift+K, which
+goes on to the window for the palette. None of these was tried in a Windows or Linux window
+yet.
 
 ## Drags and sweeps
 
@@ -237,7 +273,7 @@ A key pressed while a card waits to show, or shows, over the branch column hides
 | Double click | a remote's own line | Makes it the active remote; nothing on the active one. |
 | Double click | a pull request's line | Checks it out. |
 | Double click | a repository in the list of GitHub repositories | Takes it where the list picks one; otherwise selects it. |
-| Right click (or ⌃-click) | a commit row, a pill, a line of the left panel, a section heading, a palette result | Opens that thing's menu. With a run selected, on a row of the run: the run's menu; on another row: selects that row alone, then its menu. |
+| Right click (on macOS also ⌃-click) | a commit row, a pill, a line of the left panel, a section heading, a palette result | Opens that thing's menu. With a run selected, on a row of the run: the run's menu; on another row: selects that row alone, then its menu. |
 | Right click | a text field or the terminal | The system's edit menu (Copy, Paste). |
 | Right click | anywhere else | Nothing: the browser's own menu never shows (`menu/contextGuard.ts`). |
 | Shift-click | a graph row, with a commit selected | Selects the run from the selected commit to that row. |
@@ -250,5 +286,7 @@ A key pressed while a card waits to show, or shows, over the branch column hides
 | Drag | a line's handle in Interactive rebase | Moves the line. |
 | Hover 120 ms | a graph row's branch column that hides labels | Shows a card with every label in full. |
 
-A right or ⌃ press starts no drag and resizes nothing. Drags use pointer events, not HTML
+A right press (and on macOS a ⌃ press) starts no drag and resizes nothing. On Windows and
+Linux a Ctrl-click is a plain click with Ctrl: it opens no menu, and the press resizes a
+divider like any press; like any press with a modifier key, it starts no drag or sweep. Drags use pointer events, not HTML
 drag and drop; the interface does not listen for files dropped on the window.

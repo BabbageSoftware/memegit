@@ -1,7 +1,7 @@
 /**
- * The command palette (Cmd+K, or the tab bar's ⌘K): every action, reference, changed
- * file, repository and loaded commit, from what the interface holds, ranked as the
- * person types. Mounted by the app while open (`Palette.tsx`, which loads this module as its
+ * The command palette (its shortcut, ⌘K or Ctrl+K, or the tab bar's button): every
+ * action, reference, changed file, repository and loaded commit, from what the interface
+ * holds, ranked as the person types. Mounted by the app while open (`Palette.tsx`, which loads this module as its
  * own chunk), so it works with no repository open; it acts on the workspace shown when it
  * opened and closes when that changes (`store.ts`).
  *
@@ -229,7 +229,7 @@ export function PaletteDialog() {
    */
   function onLayerKey(e: KeyboardEvent): boolean {
     if (isComposing(e)) return true;
-    // Cmd+K again closes, from either step; the window's listener never sees it.
+    // The shortcut again closes, from either step; the window's listener never sees it.
     if (isPaletteShortcut(e)) {
       e.preventDefault();
       e.stopPropagation();

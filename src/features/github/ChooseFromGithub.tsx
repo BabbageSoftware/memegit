@@ -1,7 +1,7 @@
 /**
  * `Choose from GitHub…`, beside a field where a GitHub address is typed: shown while the
  * account the interface holds is connected or not known yet (`useKnownAccount`; nothing is
- * read when the dialog opens: the status read may be the session's first Keychain read),
+ * read when the dialog opens: the status read may be the session's first read of the system store),
  * unless a status read since said it cannot list repositories. Pressed while the account is
  * not known, it reads the status once (the button busy meanwhile, keeping its focus; a failed
  * read is told) and opens the picker only for a connected account that can list; otherwise

@@ -26,6 +26,7 @@ vi.mock("../actions/refActions", async (original) => {
 
 import type { Refs_Serialize, Status } from "../../ipc/bindings";
 import { commands, emit, resetBindings } from "../../test/bindings";
+import { setOsForTests } from "../../platform";
 import { passArming } from "../../test/clock";
 import { appContext, useProvideApp, useProvideWorkspace, workspaceContext, type AppContext, type WorkspaceContext } from "../actions/context";
 import { paletteActions } from "../actions/paletteActions";
@@ -1844,4 +1845,42 @@ test("a write that starts while the palette is open disables its rows at once, w
   });
   await settle();
   expect(optionNamed("Fetch")!.getAttribute("aria-disabled")).toBe("false");
+});
+
+test("on Windows and Linux the palette key is Ctrl+K (Shift or not); ⌘K does nothing", () => {
+  for (const other of ["windows", "linux"] as const) {
+    setOsForTests(other);
+    expect(isPaletteShortcut({ key: "k", ctrlKey: true })).toBe(true);
+    expect(isPaletteShortcut({ key: "K", ctrlKey: true, shiftKey: true })).toBe(true);
+    expect(isPaletteShortcut({ key: "k", metaKey: true })).toBe(false);
+    expect(isPaletteShortcut({ key: "k", ctrlKey: true, altKey: true })).toBe(false);
+    expect(isPaletteShortcut({ key: "k", ctrlKey: true, metaKey: true })).toBe(false);
+  }
+});
+
+test("on Windows Ctrl+K opens the palette from a text field, ⌘K does not, and the tab bar names Ctrl+K", async () => {
+  setOsForTests("windows");
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  expect(screen.queryByRole("combobox")).toBeNull();
+  const message = screen.getByRole("textbox", { name: "Commit message" });
+  message.focus();
+  expect(fireEvent.keyDown(message, { key: "k", ctrlKey: true })).toBe(false);
+  expect(document.activeElement).toBe(combobox());
+  // Ctrl+K in the open palette closes it, as ⌘K does on macOS.
+  fireEvent.keyDown(combobox(), { key: "k", ctrlKey: true });
+  expect(screen.queryByRole("combobox")).toBeNull();
+
+  const button = screen.getByRole("button", { name: "Command palette" });
+  expect(button.textContent).toBe("Ctrl+K");
+  expect(button.getAttribute("aria-keyshortcuts")).toBe("Control+K");
+  expect(button.getAttribute("title")).toBe("Command palette (Ctrl+K)");
+});
+
+test("on macOS Ctrl+K opens nothing", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  expect(fireEvent.keyDown(document.body, { key: "k", ctrlKey: true })).toBe(true);
+  expect(screen.queryByRole("combobox")).toBeNull();
 });

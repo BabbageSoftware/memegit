@@ -62,7 +62,7 @@ memegit refuses a hard reset when a tracked file has become a folder, because th
 delete the files inside it.
 The message ends "Move them away first. Nothing was changed."
 
-You can undo a reset with ⌘Z.
+You can undo a reset with ⌘Z (Ctrl+Z on Windows and Linux).
 For a hard reset, the question says whether you can; see [Undo](undo.md).
 
 ## What you see before you choose

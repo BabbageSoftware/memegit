@@ -179,6 +179,7 @@ If the switch works and the second step does not, you see
 "You are on <branch> now: the switch ran, “<action>” did not. Undo (⌘Z) switches back."
 If the second step stopped and is still in progress, you see "You are on <branch> now: the switch
 ran, “<action>” stopped and is still in progress. Abort it, then Undo (⌘Z) switches back."
+On Windows and Linux these notices name Ctrl+Z.
 
 A local branch dropped on a remote branch offers "Push <branch> to <remote>/<name>".
 Its upstream stays as it is.

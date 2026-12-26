@@ -1,6 +1,7 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { configDefaults, defineConfig } from "vitest/config";
+import { buildOs } from "./src/buildOs";
 
 // Test files that touch no DOM, and import nothing that does or that branches on whether
 // a `document` or `window` exists: they run under plain node and skip jsdom's set-up per
@@ -12,6 +13,7 @@ const nodeTests = [
   "scripts/check.test.ts",
   "scripts/third-party-notices.test.ts",
   "scripts/measure-scripts.test.ts",
+  "src/buildOs.test.ts",
   "src/features/changes/message.test.ts",
   "src/features/graph/limitText.test.ts",
   "src/features/graph/remoteMarks.count.test.ts",
@@ -32,6 +34,8 @@ const nodeTests = [
 // Tauri loads the dev server at a fixed port and shows Rust errors in the terminal.
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // The system the interface is built for (`src/buildOs.ts`), read by `src/platform.ts`.
+  define: { __MG_OS__: JSON.stringify(buildOs(process.env, process.platform)) },
   clearScreen: false,
   server: { port: 5173, strictPort: true, watch: { ignored: ["**/src-tauri/**", "**/target/**"] } },
   // React in a chunk of its own, preloaded with the entry (so the initial bundle check
@@ -48,6 +52,8 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    // After each test the platform is macOS again (`src/test/setup.ts`).
+    setupFiles: ["src/test/setup.ts"],
     projects: [
       { extends: true, test: { name: "node", environment: "node", include: nodeTests } },
       { extends: true, test: { name: "dom", exclude: [...configDefaults.exclude, ...nodeTests] } },

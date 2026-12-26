@@ -75,6 +75,7 @@ import { INTO_REPOSITORY } from "./CreatePullDialog";
 import { followHome, heldList, resetListsForTests } from "./listStore";
 import { knownAccount, resetAccountForTests } from "../github/account";
 import { closeConnect, connectAsk } from "../github/connect";
+import { setOsForTests } from "../../platform";
 
 const oid = (c: string) => c.repeat(40);
 
@@ -1252,4 +1253,51 @@ test("the list going unknown while the dialog is open does not move the pull req
   fireEvent.click(mainButton());
   await settle();
   expect(commands.prCreate.mock.calls[0][1]).toMatchObject({ target: "main", into_parent: true });
+});
+
+test("on Windows and Linux Ctrl+Enter presses the button and the system key with Enter does not; on macOS Ctrl+Enter does not", async () => {
+  const user = userEvent.setup();
+  renderDialog();
+  await settle();
+  await user.keyboard("{Control>}{Enter}{/Control}");
+  await settle();
+  expect(commands.prCreate).not.toHaveBeenCalled();
+  cleanup();
+  for (const which of ["windows", "linux"] as const) {
+    setOsForTests(which);
+    commands.prCreate.mockClear();
+    renderDialog();
+    await settle();
+    await user.keyboard("{Meta>}{Enter}{/Meta}");
+    await settle();
+    expect(commands.prCreate).not.toHaveBeenCalled();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await settle();
+    expect(commands.prCreate).toHaveBeenCalledTimes(1);
+    await act(async () => pending.creates[pending.creates.length - 1].reject({ kind: "Io", message: text.UNREACHABLE, detail: null }));
+    cleanup();
+  }
+});
+
+test("on Windows and Linux Ctrl+Alt+Enter (AltGr+Enter) does not send; on macOS ⌘⌃↩ still sends", async () => {
+  const user = userEvent.setup();
+  renderDialog();
+  await settle();
+  await user.keyboard("{Meta>}{Control>}{Enter}{/Control}{/Meta}");
+  await settle();
+  expect(commands.prCreate).toHaveBeenCalledTimes(1);
+  await act(async () => pending.creates[pending.creates.length - 1].reject({ kind: "Io", message: text.UNREACHABLE, detail: null }));
+  cleanup();
+  for (const which of ["windows", "linux"] as const) {
+    setOsForTests(which);
+    commands.prCreate.mockClear();
+    renderDialog();
+    await settle();
+    await user.keyboard("{Control>}{Alt>}{Enter}{/Alt}{/Control}");
+    // Windows reports AltGr as Ctrl+Alt (above); the AltGraph key itself sets neither.
+    await user.keyboard("{AltGraph>}{Enter}{/AltGraph}");
+    await settle();
+    expect(commands.prCreate).not.toHaveBeenCalled();
+    cleanup();
+  }
 });

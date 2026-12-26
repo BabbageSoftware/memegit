@@ -29,6 +29,7 @@ import { resetStepsForTests, useSteps, type StepList } from "../steps/store";
 import { installUndoShortcut, isUndoShortcut } from "./shortcut";
 import { UndoDialog } from "./UndoDialog";
 import { loadDialogs } from "../layout/lazyDialog";
+import { setOsForTests } from "../../platform";
 
 const oid = (c: string) => c.repeat(40);
 
@@ -1122,4 +1123,59 @@ test("undoing Add worktree closes the tab that shows that worktree, as a removal
   fireEvent.keyDown(document.activeElement!, { key: "Enter" });
   await settle();
   expect(closeTab).toHaveBeenCalledExactlyOnceWith(4);
+});
+
+test("on Windows and Linux the undo key is Ctrl+Z alone; ⌘Z does nothing; on macOS Ctrl+Z does nothing", () => {
+  expect(isUndoShortcut({ key: "z", ctrlKey: true })).toBe(false);
+  for (const other of ["windows", "linux"] as const) {
+    setOsForTests(other);
+    expect(isUndoShortcut({ key: "z", ctrlKey: true })).toBe(true);
+    expect(isUndoShortcut({ key: "Z", ctrlKey: true })).toBe(true);
+    expect(isUndoShortcut({ key: "z", metaKey: true })).toBe(false);
+    expect(isUndoShortcut({ key: "z", ctrlKey: true, shiftKey: true })).toBe(false);
+    expect(isUndoShortcut({ key: "z", ctrlKey: true, altKey: true })).toBe(false);
+    expect(isUndoShortcut({ key: "z", ctrlKey: true, metaKey: true })).toBe(false);
+    expect(isUndoShortcut({ key: "y", ctrlKey: true })).toBe(false);
+  }
+});
+
+test("on Windows Ctrl+Z opens the undo dialog, and is left to a text field, the editor, the terminal and a menu", async () => {
+  setOsForTests("windows");
+  const ctrlZ = (el: Element = document.body) => fireEvent.keyDown(el, { key: "z", ctrlKey: true });
+  render(
+    <Harness activeId={1}>
+      <input aria-label="Search" />
+      <textarea aria-label="Commit message" />
+      <div className="cm-editor">
+        <div tabIndex={0} data-testid="editor" />
+      </div>
+      <div className="xterm">
+        <div tabIndex={0} data-testid="terminal" />
+      </div>
+      <div role="menu">
+        <button role="menuitem">Delete feat</button>
+      </div>
+      <div tabIndex={0} aria-label="Commit graph" />
+    </Harness>,
+  );
+  for (const el of [
+    screen.getByRole("textbox", { name: "Search" }),
+    screen.getByRole("textbox", { name: "Commit message" }),
+    screen.getByTestId("editor"),
+    screen.getByTestId("terminal"),
+    screen.getByRole("menuitem"),
+  ]) {
+    el.focus();
+    expect(ctrlZ(el)).toBe(true);
+  }
+  const graph = screen.getByLabelText("Commit graph");
+  graph.focus();
+  expect(cmdZ(graph)).toBe(true);
+  await settle();
+  expect(commands.undoPlan).not.toHaveBeenCalled();
+  expect(ctrlZ(graph)).toBe(false);
+  await settle();
+  expect(commands.undoPlan).toHaveBeenCalledWith(1);
+  const dialog = screen.getByRole("dialog", { name: "Undo: Discard 3 files" });
+  expect(dialog.textContent).not.toContain("⌘");
 });

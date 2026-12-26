@@ -17,7 +17,7 @@ See [Remotes](remotes.md).
    To choose the target at once, right-click another branch (local or remote) and choose
    `Create pull request from CURRENT into NAME…`.
 2. Fill in the dialog **Create pull request**.
-3. Press **Create pull request**, or ⌘Enter.
+3. Press **Create pull request**, or ⌘Enter (Ctrl+Enter on Windows and Linux).
 
 When you are not connected, the entry reads `Sign in to GitHub to create pull requests…` and
 opens the connection first.

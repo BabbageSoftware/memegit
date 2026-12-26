@@ -111,7 +111,7 @@ export function GithubTab({ bench, taken, busy, sending, send, onClose, onFork, 
   }, []);
 
   // Read the first time the tab is shown, not when the dialog opens on the other tab: the
-  // status read may be the session's first Keychain read.
+  // status read may be the session's first read of the system store (the Keychain on macOS).
   const asked = useRef(false);
   useEffect(() => {
     if (shown && !asked.current) {

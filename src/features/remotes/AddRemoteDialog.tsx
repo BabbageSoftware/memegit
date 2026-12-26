@@ -4,7 +4,7 @@
  * only; loaded when first opened. It opens on `GitHub` when the account store already says
  * connected, else on `URL`, and reads the sign-in's status from the core once, the first
  * time `GitHub` is shown (`githubStatus`, through `GithubTab`: no request to GitHub, but
- * maybe the session's first Keychain read, so not while only `URL` is shown), which the
+ * maybe the session's first read of the system store, so not while only `URL` is shown), which the
  * account store is told; the tab does not move when that answer comes. Left and Right move between the tabs. Each tab keeps what was
  * typed or chosen while the other is shown.
  *

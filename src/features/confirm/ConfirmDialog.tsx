@@ -11,8 +11,8 @@
  * characters the same way and keeps its own line breaks.
  *
  * The action is drawn as destructive (filled in the theme's danger colour). The line above
- * the title says whether the action can be undone ("You can undo this with ⌘Z.", or
- * "⚠ This cannot be undone." with the reason when known); the dialog and its action
+ * the title says whether the action can be undone ("You can undo this with ⌘Z.", Ctrl+Z
+ * off macOS, or "⚠ This cannot be undone." with the reason when known); the dialog and its action
  * button are described by that line for screen readers.
  * The action does nothing until the dialog has been on top for `ARMING_MS`, by pointer
  * or keyboard, so a double click or a key meant for something else never confirms it.
@@ -25,6 +25,7 @@
  * prompt closes, focus comes back to Cancel.
  */
 import { useId, useRef, useSyncExternalStore } from "react";
+import { keyLabel } from "../../platform";
 import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
@@ -85,7 +86,7 @@ function Dialog({ request, waiting }: { request: ConfirmRequest; waiting: number
         >
           {undo.kind === "undoable" ? (
             <p id={dangerId} className="text-xs text-fg-muted">
-              You can undo this with ⌘Z.
+              You can undo this with {keyLabel("Z")}.
             </p>
           ) : (
             <p id={dangerId} className="flex items-center gap-1.5 text-xs font-semibold text-danger">

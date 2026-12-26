@@ -55,7 +55,7 @@ It then says the changes saved in it are removed, or lost when the drop cannot b
 
 ## Undo
 
-Stash, apply, pop and drop are steps you can undo with ⌘Z.
+Stash, apply, pop and drop are steps you can undo with ⌘Z (Ctrl+Z on Windows and Linux).
 An apply or a pop made while you had uncommitted changes cannot be undone: "Cannot be undone: there
 were uncommitted changes."
 See [Undo](undo.md).

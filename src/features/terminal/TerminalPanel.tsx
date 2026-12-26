@@ -14,6 +14,7 @@ import {
   terminalReady,
   useTerminalStatus,
 } from "./sessions";
+import { leaveLabel } from "./keys";
 import type { TerminalIo } from "./XtermHost";
 import { LazyXtermHost, loadedXterm, loadXterm } from "./xtermChunk";
 
@@ -71,7 +72,7 @@ export function TerminalPanel({ repoId }: Props) {
             Start a new session
           </button>
         )}
-        <span className="ml-auto">⌘ Esc leaves the terminal</span>
+        <span className="ml-auto">{leaveLabel()} leaves the terminal</span>
       </header>
       {code === "ready" && (
         <Suspense fallback={null}>

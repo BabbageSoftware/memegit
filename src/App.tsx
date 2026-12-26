@@ -44,6 +44,7 @@ import { ActiveStatusBar } from "./features/status/StatusBar";
 import { forgetActiveRefs, takeActiveRefs } from "./features/status/activeRefs";
 import { useProvideApp } from "./features/actions/context";
 import { installContextGuard } from "./features/menu/contextGuard";
+import { installBrowserKeyGuard } from "./platform";
 import { installSelectionGuard } from "./features/selection/guard";
 import { Palette } from "./features/palette/Palette";
 import { installPaletteShortcut } from "./features/palette/shortcut";
@@ -110,6 +111,8 @@ export default function App() {
   useEffect(() => installUndoShortcut(() => activeRef.current), []);
   useEffect(() => installContextGuard(), []);
   useEffect(() => installSelectionGuard(), []);
+  // On Windows only: the web engine's reload, print, find and inspect keys do nothing.
+  useEffect(() => installBrowserKeyGuard(), []);
   // The references read the status bar shows goes with the app.
   useEffect(() => forgetActiveRefs, []);
 

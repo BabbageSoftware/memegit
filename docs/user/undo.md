@@ -1,7 +1,8 @@
 # Undo
 
 Every write you start in a repository is one step.
-⌘Z undoes the newest step that can be undone, after showing you what it will do.
+⌘Z (Ctrl+Z on Windows and Linux) undoes the newest step that can be undone, after showing you
+what it will do.
 The operation log lists the recent steps and the Git commands memegit ran.
 
 ## Undo the last step

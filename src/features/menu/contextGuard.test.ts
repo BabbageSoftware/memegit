@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { installContextGuard, isTextEntry, TEXT_ENTRY } from "./contextGuard";
+import { setOsForTests } from "../../platform";
 
 let stop: () => void = () => {};
 beforeEach(() => {
@@ -184,4 +185,31 @@ const normal = (s: string) => s.replace(/\s+/g, " ").trim();
 
 test("text entry is the cursor rule set's text entry, selector for selector", () => {
   expect(normal(TEXT_ENTRY)).toBe(normal(cursorTextSelector()));
+});
+
+test("off macOS a Control-click is a plain click with Control: its press, click and double click go on; the right button is still cancelled", () => {
+  for (const which of ["windows", "linux"] as const) {
+    setOsForTests(which);
+    const el = place("<div>plain</div>");
+    const heard: string[] = [];
+    for (const type of ["click", "dblclick"]) el.addEventListener(type, () => heard.push(type));
+    expect(prevented(el, "mousedown", { button: 0, ctrlKey: true, detail: 1 })).toBe(false);
+    expect(prevented(el, "click", { button: 0, ctrlKey: true, detail: 1 })).toBe(false);
+    expect(prevented(el, "mousedown", { button: 0, ctrlKey: true, detail: 2 })).toBe(false);
+    expect(prevented(el, "click", { button: 0, ctrlKey: true, detail: 2 })).toBe(false);
+    expect(prevented(el, "dblclick", { button: 0, ctrlKey: true, detail: 2 })).toBe(false);
+    expect(heard).toEqual(["click", "click", "dblclick"]);
+    // The right button: no focus move, no browser menu.
+    expect(prevented(el, "mousedown", { button: 2 })).toBe(true);
+    expect(prevented(el, "contextmenu", { button: 2 })).toBe(true);
+  }
+});
+
+test("on macOS a Control-click is still a right click: its press and click are cancelled", () => {
+  const el = place("<div>plain</div>");
+  const heard: string[] = [];
+  el.addEventListener("click", () => heard.push("click"));
+  expect(prevented(el, "mousedown", { button: 0, ctrlKey: true, detail: 1 })).toBe(true);
+  expect(prevented(el, "click", { button: 0, ctrlKey: true, detail: 1 })).toBe(true);
+  expect(heard).toEqual([]);
 });

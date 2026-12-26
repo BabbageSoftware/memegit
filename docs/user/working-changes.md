@@ -164,7 +164,7 @@ What happens:
 
 While memegit checks whether the discard can be undone, the button's tooltip says "Checking
 whether this can be undone…".
-The question says whether you can undo the discard with ⌘Z.
+The question says whether you can undo the discard with ⌘Z (Ctrl+Z on Windows and Linux).
 See [Undo](undo.md).
 
 If the file changes while the question is open, memegit withdraws it and says "<file> changed
