@@ -1,5 +1,9 @@
 //! The exit hook ends `git` children that are still running. A file of its own: the
 //! hook's function ends every registered child of this test process.
+//!
+//! Unix only: the hook's process ids are a POSIX shell's, checked with `ps`.
+
+#![cfg(unix)]
 
 mod common;
 

@@ -173,6 +173,15 @@ fn common_settings(address: &str) -> Vec<(String, String)> {
     ])
 }
 
+/// The value of `core.hooksPath` under which no hook runs: `/dev/null` on Unix; on Windows
+/// an empty folder of the app's own.
+fn no_hooks() -> String {
+    memegit_core::platform::no_hooks_path()
+        .unwrap()
+        .display()
+        .to_string()
+}
+
 /// What keeps auto-maintenance out of an eligible fetch and clone.
 fn no_maintenance() -> Vec<(String, String)> {
     pairs(&[("maintenance.auto", "false"), ("gc.auto", "0")])
@@ -183,13 +192,13 @@ fn eligible(run: NetRun, address: &str) -> NetPlan {
     let mut args = Vec::new();
     match run {
         NetRun::Fetch => {
-            config.push(("core.hooksPath".into(), "/dev/null".into()));
+            config.push(("core.hooksPath".into(), no_hooks()));
             config.extend(no_maintenance());
             args.push("--no-recurse-submodules".to_string());
         }
         NetRun::Push => config.push(("push.recurseSubmodules".into(), "no".into())),
         NetRun::Clone => {
-            config.push(("core.hooksPath".into(), "/dev/null".into()));
+            config.push(("core.hooksPath".into(), no_hooks()));
             config.extend(no_maintenance());
             args.push("--no-checkout".to_string());
             args.push("--no-recurse-submodules".to_string());
@@ -245,6 +254,11 @@ async fn applied_the_settings_go_after_every_other_setting_and_the_mark_is_carri
         "--",
         "origin",
     ]));
+    // `/dev/null` on Unix; on Windows an empty folder of the app's own.
+    let hooks = format!(
+        "core.hooksPath={}",
+        memegit_core::platform::no_hooks_path().unwrap().display()
+    );
     assert_eq!(
         fetch.args,
         strings(&[
@@ -273,7 +287,7 @@ async fn applied_the_settings_go_after_every_other_setting_and_the_mark_is_carri
             "-c",
             "http.https://github.com/o/r.emptyAuth=false",
             "-c",
-            "core.hooksPath=/dev/null",
+            hooks.as_str(),
             "-c",
             "maintenance.auto=false",
             "-c",
@@ -919,7 +933,7 @@ async fn an_eligible_clone_is_the_clone_without_checkout_then_a_plain_checkout()
     source.git(&["branch", "other"]);
     let plan = net_plan(&s.runner, None, NetRun::Clone, NetTarget::Address(GITHUB)).await;
     assert!(plan.sign_in);
-    let parent = s._dir.path().canonicalize().unwrap();
+    let parent = memegit_core::platform::canonical(s._dir.path()).unwrap();
     let dest = parent.join("copy");
     let local = source.path().to_str().unwrap().to_string();
     let cmd = plan.apply(GitCmd::new([
@@ -958,7 +972,12 @@ async fn an_eligible_clone_is_the_clone_without_checkout_then_a_plain_checkout()
     let logged: Vec<String> = s.oplog.list().into_iter().map(|e| e.command).collect();
     assert_eq!(logged.len(), 2, "{logged:?}");
     assert!(logged[0].contains(" clone --progress --no-checkout --no-recurse-submodules -- "));
-    assert!(logged[0].contains("-c core.hooksPath=/dev/null"));
+    // `/dev/null` on Unix; on Windows an empty folder of the app's own.
+    let hooks = format!(
+        "core.hooksPath={}",
+        memegit_core::platform::no_hooks_path().unwrap().display()
+    );
+    assert!(logged[0].contains(&hooks));
     assert_eq!(logged[1], "git reset --hard --quiet");
 }
 
@@ -966,7 +985,7 @@ async fn an_eligible_clone_is_the_clone_without_checkout_then_a_plain_checkout()
 async fn a_clone_of_an_empty_repository_has_nothing_to_check_out() {
     let s = setup();
     let empty = TestRepo::new_bare();
-    let parent = s._dir.path().canonicalize().unwrap();
+    let parent = memegit_core::platform::canonical(s._dir.path()).unwrap();
     let dest = parent.join("copy");
     let status = std::process::Command::new("git")
         .args([
@@ -994,7 +1013,7 @@ async fn a_checkout_that_fails_says_the_repository_was_cloned_and_keeps_the_fold
     let source = TestRepo::new();
     source.write("a.txt", b"a\n");
     source.commit("base");
-    let parent = s._dir.path().canonicalize().unwrap();
+    let parent = memegit_core::platform::canonical(s._dir.path()).unwrap();
     let dest = parent.join("copy");
     let status = std::process::Command::new("git")
         .args([

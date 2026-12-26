@@ -7,7 +7,7 @@
  */
 import { expect, test } from "vitest";
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 
 const SRC = resolve(__dirname, "..");
 
@@ -36,7 +36,7 @@ function allowed(file: string, value: string, inBase: boolean): boolean {
 test("the app sets no cursor but the arrow, the base rule set's text cursor and the dividers' resize cursors", () => {
   const found: string[] = [];
   for (const path of sources(SRC)) {
-    const file = relative(SRC, path);
+    const file = relative(SRC, path).split(sep).join("/");
     const text = readFileSync(path, "utf8");
     const at = (index: number) => `${file}:${text.slice(0, index).split("\n").length}`;
     // Where theme.css's base layer is: the only place the text cursor may be set.

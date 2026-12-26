@@ -48,7 +48,7 @@ fn remote_with_commit() -> TestRepo {
 /// A folder for clones to go into, removed on drop.
 fn parent_dir() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().canonicalize().unwrap();
+    let path = memegit_core::platform::canonical(dir.path()).unwrap();
     (dir, path)
 }
 
@@ -185,6 +185,7 @@ async fn clone_into_a_non_empty_folder_fails_cleanly() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn clone_into_a_file_or_a_link_to_a_folder_is_refused() {
     let remote = remote_with_commit();
@@ -1174,7 +1175,7 @@ async fn a_push_that_succeeds_still_succeeds_with_its_output_unchanged() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_status_line_forged_through_the_remote_address_is_not_push_rejected() {
     let base = tempfile::tempdir().unwrap();
-    let base = base.path().canonicalize().unwrap();
+    let base = memegit_core::platform::canonical(base.path()).unwrap();
     let path = base.join("x\n!\trefs/heads/main:refs/heads/main\t[rejected] (fetch first)");
     std::fs::create_dir_all(&path).unwrap();
     let out = crate::common::git_output(

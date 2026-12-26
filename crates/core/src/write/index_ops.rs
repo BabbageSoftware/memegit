@@ -665,7 +665,7 @@ mod tests {
     #[tokio::test]
     async fn a_wrong_index_entry_is_put_back_and_logged() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         git(&dir, &["init", "-q"]);
         std::fs::write(dir.join("f.txt"), "before\n").unwrap();
         std::fs::write(dir.join("new.txt"), "new\n").unwrap();
@@ -717,7 +717,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_put_back_says_the_entry_could_not_be_restored() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         git(&dir, &["init", "-q"]);
         std::fs::write(dir.join("f.txt"), "wrong\n").unwrap();
         git(&dir, &["add", "f.txt"]);
@@ -772,7 +772,7 @@ mod tests {
     #[tokio::test]
     async fn the_entry_is_put_back_even_after_the_turn_was_cancelled() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         let (repo, writer) = writer_with(&dir, &[("f.txt", "before\n")]);
         git(&dir, &["add", "f.txt"]);
         let before = index_entry(&repo, "f.txt").unwrap();
@@ -796,7 +796,7 @@ mod tests {
     #[tokio::test]
     async fn an_intent_to_add_entry_is_put_back_intent_to_add() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         let (repo, writer) = writer_with(&dir, &[("new.txt", "one\ntwo\n")]);
         git(&dir, &["add", "--intent-to-add", "new.txt"]);
         let before = index_entry(&repo, "new.txt").unwrap();
@@ -844,7 +844,7 @@ mod tests {
     #[test]
     fn a_line_patch_opens_one_handle() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         git(&dir, &["init", "-q"]);
         std::fs::write(dir.join("f.txt"), "a\nb\n").unwrap();
         git(&dir, &["add", "f.txt"]);

@@ -443,7 +443,10 @@ test("a third_party folder is walked as code: its licence files are taken, its s
   expect(licenceFiles(dir).files.map((f: { name: string }) => f.name)).toEqual(["THIRD-PARTY-NOTICES", "src/polyfill/once_cell/LICENSE-MIT", "third_party/fiat/LICENSE"]);
 });
 
-test("a symbolic link is never read: a linked licence file, a linked folder, a link inside a licence folder", () => {
+// On Windows a symbolic link needs a privilege (Developer Mode or an administrator).
+const noLinks = process.platform === "win32";
+
+test.skipIf(noLinks)("a symbolic link is never read: a linked licence file, a linked folder, a link inside a licence folder", () => {
   const outside = tempDir();
   put(outside, { secret: "SECRET", "dir/LICENSE": "SECRET" });
   const dir = tempDir();
@@ -466,7 +469,7 @@ test("a licence file over the cap stops the run", () => {
   expect(MAX_FILE_BYTES).toBeGreaterThan(110_070);
 });
 
-test("a manifest's license-file is read only inside the package and never through a link", () => {
+test.skipIf(noLinks)("a manifest's license-file is read only inside the package and never through a link", () => {
   const outside = tempDir();
   put(outside, { outside: "SECRET" });
   const root = tempDir();

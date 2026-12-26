@@ -846,7 +846,9 @@ async fn pull_of_a_branch_a_bare_main_repository_names_in_its_head_is_not_checke
     let new = branch_with_commit_on(&theirs, "feat");
     theirs.git(&["push", "-q", "origin", "feat"]);
     let other = tempfile::tempdir().unwrap();
-    let at = other.path().canonicalize().unwrap().join("wt");
+    let at = memegit_core::platform::canonical(other.path())
+        .unwrap()
+        .join("wt");
     ours.git(&["switch", "-q", "--detach"]);
     ours.git(&["worktree", "add", "-q", "--detach", at.to_str().unwrap()]);
     ours.git(&["config", "core.bare", "true"]);

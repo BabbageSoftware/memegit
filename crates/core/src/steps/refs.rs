@@ -2084,7 +2084,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_steps_list_read_runs_no_fast_forward_walk() {
         let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
+        let root = crate::platform::canonical(root.path()).unwrap();
         let (remote, ours, theirs) = (root.join("remote"), root.join("ours"), root.join("theirs"));
         std::fs::create_dir(&remote).unwrap();
         git(&remote, &["init", "-q", "--bare", "-b", "main"]);
@@ -2134,7 +2134,7 @@ mod tests {
     #[test]
     fn an_undo_check_status_read_opens_one_handle() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);
         std::fs::write(dir.join("a.txt"), "a\n").unwrap();
         let repo = Repo::open_isolated(&dir).unwrap();
@@ -2169,7 +2169,7 @@ mod tests {
     #[test]
     fn the_undo_checks_status_runs_git_as_the_status_panel_does() {
         let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
+        let root = crate::platform::canonical(root.path()).unwrap();
         let (dir, bin) = (root.join("repo"), root.join("bin"));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(&bin).unwrap();

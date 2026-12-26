@@ -77,17 +77,22 @@ fn in_isolated_child(child: &str, global: &str) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("gitconfig");
     std::fs::write(&file, global).unwrap();
-    let out = Command::new(std::env::current_exe().unwrap())
-        .args([
-            crate::common::test_name(module_path!(), child).as_str(),
-            "--exact",
-            "--ignored",
-        ])
-        .env_clear()
-        .envs(crate::common::git_env(&dir.path().join("home"), &file))
-        .env(ISOLATED, "1")
-        .output()
-        .unwrap();
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.args([
+        crate::common::test_name(module_path!(), child).as_str(),
+        "--exact",
+        "--ignored",
+    ])
+    .env_clear()
+    .envs(crate::common::git_env(&dir.path().join("home"), &file))
+    .env(ISOLATED, "1");
+    // The child makes its repository in the temporary folder: on Windows that is `TEMP`'s,
+    // else the Windows folder, which it may not write.
+    #[cfg(windows)]
+    {
+        cmd.env("TEMP", std::env::temp_dir());
+    }
+    let out = cmd.output().unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{stdout}");
     // A name that matches no test also exits 0: the child must have run the check.

@@ -869,6 +869,7 @@ async fn file_write_replaces_the_bytes_and_keeps_the_mode() {
     assert_eq!(listing(&repo, "dir"), ["plain.txt"]);
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn b16_file_write_refuses_a_read_only_file() {
     use std::os::unix::fs::PermissionsExt;

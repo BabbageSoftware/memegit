@@ -619,6 +619,7 @@ async fn a_folder_left_by_a_killed_run_is_found_by_its_name() {
     assert!(leftovers(&repo).is_empty());
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn what_the_app_writes_is_readable_by_the_person_only() {
     use std::os::unix::fs::PermissionsExt;

@@ -165,7 +165,9 @@ async fn delete_a_remote_branch() {
 async fn clone() {
     let remote = remote_with_commit();
     let parent = tempfile::tempdir().unwrap();
-    let dest = parent.path().canonicalize().unwrap().join("copy");
+    let dest = memegit_core::platform::canonical(parent.path())
+        .unwrap()
+        .join("copy");
     let (runner, oplog) = remote.runner();
     remote_ops::clone(&runner, &remote.url(), &dest, ignore(), &CancelToken::new())
         .await
@@ -251,7 +253,9 @@ async fn the_test_environment_refuses_https_before_connecting() {
     let local = TestRepo::new();
     local.commit("base");
     let dir = tempfile::tempdir().unwrap();
-    let trace = dir.path().canonicalize().unwrap().join("trace.log");
+    let trace = memegit_core::platform::canonical(dir.path())
+        .unwrap()
+        .join("trace.log");
     let trace_text = trace.to_string_lossy().into_owned();
     let (writer, _) = local.writer();
     let mut fetch = memegit_core::write::GitCmd::new(["fetch", "--", "https://memegit.invalid/x"]);

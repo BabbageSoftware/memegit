@@ -575,7 +575,7 @@ mod tests {
     #[test]
     fn a_burst_matches_one_worktree_path_against_the_ignore_rules() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         let ok = crate::test_env::git(&dir)
             .args(["init", "-q"])
             .status()

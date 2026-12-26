@@ -481,7 +481,7 @@ mod tests {
     /// `https://github.com/o/r`. The temp folder, the work tree, the bare repository.
     fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let root = tempfile::tempdir().unwrap();
-        let base = root.path().canonicalize().unwrap();
+        let base = crate::platform::canonical(root.path()).unwrap();
         let bare = base.join("remote.git");
         let dir = base.join("work");
         std::fs::create_dir(&bare).unwrap();

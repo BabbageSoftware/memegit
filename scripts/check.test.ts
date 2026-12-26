@@ -8,8 +8,10 @@ const script = join(import.meta.dirname, "check.sh");
 // These tests start processes and run while `cargo test` runs beside them: a generous
 // timeout, not vitest's 5 s default.
 const TIMEOUT_MS = 60_000;
+// Two tests run a bash script: not on Windows (docs/develop/windows.md).
+const onWindows = process.platform === "win32";
 
-test(
+test.skipIf(onWindows)(
   "check.sh reports a failing step by name, keeps its exit code and prints its log, in either half",
   () => {
     const run = spawnSync(script, ["--self-test"], { encoding: "utf8" });
@@ -46,7 +48,7 @@ const alive = (pid: number) => {
   }
 };
 
-test(
+test.skipIf(onWindows)(
   "Ctrl-C stops every process the check started, grandchildren included, and no later step starts",
   async () => {
     const dir = mkdtempSync(join(tmpdir(), "memegit-check-int-"));

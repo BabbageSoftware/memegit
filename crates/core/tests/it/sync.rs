@@ -921,6 +921,7 @@ async fn a_cancel_before_the_config_writes_writes_nothing() {
 /// `token` is cancelled; after [`HOLD`] it gets the global file's content and goes on
 /// unless it was ended. So the cancel lands while that child is running, before it writes.
 /// The thread stops when the returned flag is set.
+#[cfg(unix)]
 fn writer_holding_a_child(
     repo: &TestRepo,
     arm_after: Option<&'static str>,
@@ -991,11 +992,13 @@ fn writer_holding_a_child(
 
 /// How long [`writer_holding_a_child`] holds the Git child after the cancel: long enough
 /// for a cancel that could stop it to end it first.
+#[cfg(unix)]
 const HOLD: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// A cancel that lands while `git branch --set-upstream-to` runs (the one-command route,
 /// `origin/main` fetched here) does not stop it: both settings are written and the write
 /// answers as finished.
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn a_cancel_during_set_upstream_to_leaves_both_written() {
     let origin = remote_with_commit();
@@ -1025,6 +1028,7 @@ async fn a_cancel_during_set_upstream_to_leaves_both_written() {
 
 /// A cancel that lands while `git branch --unset-upstream` runs does not stop it: both
 /// settings are removed and the write answers as finished.
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn a_cancel_during_unset_upstream_leaves_both_removed() {
     let origin = remote_with_commit();

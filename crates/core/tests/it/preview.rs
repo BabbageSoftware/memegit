@@ -341,7 +341,9 @@ async fn remote_operations_run_their_templates() {
 
     let (runner, clone_log) = remote.runner();
     let dir = tempfile::tempdir().unwrap();
-    let dest = dir.path().canonicalize().unwrap().join("copy");
+    let dest = memegit_core::platform::canonical(dir.path())
+        .unwrap()
+        .join("copy");
     remote_ops::clone(&runner, &remote.url(), &dest, ignore(), &never)
         .await
         .unwrap();
@@ -352,7 +354,9 @@ async fn remote_operations_run_their_templates() {
 async fn check_out_cloned_runs_its_template() {
     let remote = remote_with_commit();
     let dir = tempfile::tempdir().unwrap();
-    let dest = dir.path().canonicalize().unwrap().join("copy");
+    let dest = memegit_core::platform::canonical(dir.path())
+        .unwrap()
+        .join("copy");
     let status = std::process::Command::new("git")
         .args(["clone", "-q", "--no-checkout", "--", &remote.url()])
         .arg(&dest)
@@ -835,8 +839,26 @@ async fn conflict_resolution_runs_its_templates() {
     assert_logged(&oplog, PreviewKey::MarkResolved);
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn undo_operations_run_their_templates() {
+#[test]
+fn undo_operations_run_their_templates() {
+    // On a thread of its own: in a debug build on Windows the steps below need more than a
+    // test thread's 2 MiB of stack.
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(undo_operations())
+        })
+        .unwrap()
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+/// The body of [`undo_operations_run_their_templates`].
+async fn undo_operations() {
     // The first commit, undone: the branch is unborn again.
     let repo = TestRepo::new();
     repo.write("a.txt", b"a\n");

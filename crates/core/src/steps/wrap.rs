@@ -616,7 +616,7 @@ mod tests {
     #[tokio::test]
     async fn a_recorder_panic_after_the_write_keeps_the_writes_answer() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);
         std::fs::write(dir.join("a.txt"), "a\n").unwrap();
         let env = crate::test_env::git_env(&dir);
@@ -641,7 +641,7 @@ mod tests {
     #[tokio::test]
     async fn a_commit_that_ends_a_merge_takes_the_merge_steps_after_record_again() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);
         for (key, value) in [
             ("user.name", "Test"),

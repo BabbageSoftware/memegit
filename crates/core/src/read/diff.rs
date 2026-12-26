@@ -951,7 +951,7 @@ mod tests {
     /// A repository with a root commit (`a.txt`) and a child that adds `b.txt`; returns
     /// the folder and both ids.
     fn two_commits(root: &tempfile::TempDir) -> (std::path::PathBuf, String, String) {
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);
         std::fs::write(dir.join("a.txt"), "a\n").unwrap();
         git(&dir, &["add", "a.txt"]);
@@ -1026,7 +1026,7 @@ mod tests {
     /// A commit that renames `a.txt` to `moved.txt` and adds `n1.txt` to `n3.txt`, on a
     /// parent holding `a.txt`; returns the folder, the parent's and the commit's ids.
     fn renaming_commit(root: &tempfile::TempDir) -> (std::path::PathBuf, String, String) {
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);
         std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
         git(&dir, &["add", "a.txt"]);
@@ -1143,7 +1143,7 @@ mod tests {
     fn renames_above_the_bound_are_answered_but_not_kept() {
         let _alone = commits_alone();
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);
         let (from, to) = ("a".repeat(200), "b".repeat(200));
         std::fs::create_dir(dir.join(&from)).unwrap();

@@ -776,7 +776,7 @@ mod tests {
     /// A repository with `f.txt` committed, and `c.txt` conflicted in the index.
     fn repo_with_a_conflict() -> (tempfile::TempDir, Repo) {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         let git = |args: &[&str], input: &[u8]| {
             use std::io::Write;
             let mut child = crate::test_env::git(&dir)
@@ -858,6 +858,8 @@ mod tests {
         }
     }
 
+    // Unix only: it looks for `/bin/sh`.
+    #[cfg(unix)]
     #[test]
     fn a_program_is_found_as_the_shell_finds_it() {
         let top = Path::new("/");

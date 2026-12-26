@@ -2613,6 +2613,8 @@ mod tests {
         log.redact(text)
     }
 
+    // Unix only: a macOS key path, run through `/bin/sh`.
+    #[cfg(unix)]
     #[test]
     fn the_identity_survives_the_shell_and_ssh_with_a_space_in_its_path() {
         let key =

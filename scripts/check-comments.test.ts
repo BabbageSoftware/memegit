@@ -322,7 +322,8 @@ test(
     const spaced = join(root, "a checkout");
     mkdirSync(join(spaced, "scripts"), { recursive: true });
     copyFileSync(script, join(spaced, "scripts", "check-comments.mjs"));
-    symlinkSync(join(import.meta.dirname, "..", "node_modules"), join(spaced, "node_modules"));
+    // A junction on Windows, where a symbolic link needs a privilege; the type is ignored elsewhere.
+    symlinkSync(join(import.meta.dirname, "..", "node_modules"), join(spaced, "node_modules"), "junction");
     mkdirSync(join(spaced, "src"));
     writeFileSync(join(spaced, "src", "ok.ts"), "/** The file. */\n\n/** For a. */\nexport const a = 1;\n");
     const r = run(null, [], join(spaced, "scripts", "check-comments.mjs"));
