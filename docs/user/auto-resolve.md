@@ -303,7 +303,7 @@ for each file.
 
 ## Cancelling a run
 
-While a run is going, the band under the toolbar shows it, with a **Cancel** button.
+While a run is going, the left end of the status bar shows it, with a **Cancel** button.
 Pressing it ends the run:
 
 - The files resolved before the cancel stay written and listed, as after any run.

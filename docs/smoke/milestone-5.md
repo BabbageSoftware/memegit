@@ -37,7 +37,7 @@ from this session.
    two spaces before it and a line break after it. Click **Choose folder…** and pick
    `~/Desktop/memegit-smoke-5`. The dialog says the clone goes into a new folder inside
    that folder, named after the repository.
-2. [ ] Click **Clone**. The dialog closes. A box at the bottom right says
+2. [ ] Click **Clone**. The dialog closes. The left end of the status bar says
    "Cloning into …/memegit-smoke-5", with a Cancel button.
 3. [ ] A dialog asks for a user name. Its title names the operation and the address,
    for example "Clone of https://host/owner/repo.git into a new folder “repo”". Below
@@ -50,8 +50,8 @@ from this session.
    tab opens. The folder `~/Desktop/memegit-smoke-5/<repo>` does not exist.
 6. [ ] The notice has an **Edit and try again…** button. Press it: the notice goes
    and the clone dialog opens again with the same address and folder filled in.
-   Clone again with the right password. The progress box shows Git's phases
-   ("Receiving objects 37%" and so on), then goes away. A new tab opens for the
+   Clone again with the right password. The status bar's left end shows Git's phases
+   ("Receiving objects 37%" and so on), then they go away. A new tab opens for the
    repository and is selected.
 
 ## 2. Clone with a password inside the address
@@ -64,8 +64,8 @@ Use a password or token that you can revoke afterwards.
    `https://<user>:<password>@host/owner/repo.git`. While you type, the dialog shows a
    hint: the password will not be used or saved, and the user name is kept in the new
    repository's settings. The hint does not repeat the user name.
-3. [ ] Pick the folder and click **Clone**. The progress box says: "The address held a
-   password. It was not used and is not saved: Git asks for it instead."
+3. [ ] Pick the folder and click **Clone**. An information notice says, once: "The address
+   held a password. It was not used and is not saved: Git asks for it instead."
 4. [ ] A password dialog appears and names this clone. Type the password and press
    Enter. The clone finishes and opens in a tab.
 5. [ ] Check that the password is in no configuration file and no log. Replace
@@ -113,8 +113,8 @@ Use a password or token that you can revoke afterwards.
 
 1. [ ] In the HTTPS clone's tab, click **Fetch**. Git asks for the password, and the
    dialog says "Fetch in the repository “<repo>”". While the fetch runs, Fetch, Pull,
-   Push, Branch and Stash are greyed out, and the line under the toolbar says
-   "Fetching <repo>…". The Cancel button in the progress box still works.
+   Push, Branch and Stash are greyed out, and the left end of the status bar says
+   "Fetching <repo>". Its Cancel button still works, above the password dialog.
 2. [ ] Click **Pull**. If you have no new commits, it finishes quietly.
 3. [ ] Make a commit in the tab (edit a file, stage it, commit it). Click **Push**.
    The dialog names "Push in the repository “<repo>”". After you answer, the remote
@@ -131,7 +131,7 @@ Use a password or token that you can revoke afterwards.
 ## 6. Cancel during a large fetch or clone
 
 1. [ ] Clone the large repository into the smoke folder. While "Receiving objects"
-   counts up, click **Cancel** in the progress box. Within a few seconds, the box says
+   counts up, click **Cancel** at the left end of the status bar. Within a few seconds, it says
    "…: cancelled. Nothing was kept." and then goes away. No error notice appears and
    no tab opens.
 2. [ ] `ls ~/Desktop/memegit-smoke-5` shows no folder for the large repository. The
@@ -191,25 +191,24 @@ Use a password or token that you can revoke afterwards.
    open, trigger a confirmation from the references panel with the mouse. The
    confirmation does not take the focus. What you type keeps going into the password
    field.
-4. [ ] The progress box out of the way of dialogs: make the window as small as it
+4. [ ] The running item out of the way of dialogs: make the window as small as it
    goes (drag its corner), start a fetch, and while it waits for the password look
-   at the progress box. While the password dialog (or any dialog) is open, the box
-   is a thin band along the top edge of the window, one line per operation, and no
-   part of any dialog lies under it or touches it. Its **Cancel** works with the
-   mouse and the password field keeps the focus. Close the dialog: the box goes
-   back to the bottom right corner.
+   at the left end of the status bar. While the password dialog (or any dialog) is
+   open, it stays there, not dimmed, and no part of any dialog lies over the status
+   bar or touches it. Its **Cancel** works with the mouse and the password field
+   keeps the focus. Nothing is drawn along the top edge of the window.
 
 ## 10. Closing the tab during a fetch
 
 1. [ ] Click **Fetch** in the large repository's tab, and close the tab while it runs.
    A confirmation asks first: "Close <repo>?", saying that the fetch is cancelled.
-   Click **Close tab**. The progress box shows the fetch as cancelled and then goes
-   away. No error notice appears, and no password dialog appears afterwards.
+   Click **Close tab**. The status bar's left end shows the fetch as cancelled and
+   then it goes away. No error notice appears, and no password dialog appears afterwards.
 
 ## 11. Light and dark
 
 1. [ ] Switch Appearance to Dark, then to Light. The clone dialog, the password
-   dialog, the progress box and the force-push confirmation follow, and stay
+   dialog, the status bar's running item and the force-push confirmation follow, and stay
    readable in both.
 
 ## 12. Nothing left running

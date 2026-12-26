@@ -107,7 +107,7 @@ At the end, delete the throwaway repository on GitHub and `~/memegit-smoke-15`.
    --allow-empty -m "Smoke new" -q`. Open the dialog. **See** `This branch is not on origin
    yet. It is pushed first.` and `Push and create pull request`. Choose a reviewer, an
    assignee and `bug`; type a description. Press the button. **See** the fields disabled,
-   the button read `Pushing…` (and the band above the graph say `Pushing smoke-new…` with
+   the button read `Pushing…` (and the left end of the status bar say `Pushing smoke-new` with
    Cancel), then `Creating…` with `Cancel` disabled. **See** the dialog close, a chip `#N`
    after the branch's name, and the notification `Pull request #N created.` with `Open on
    GitHub`.
@@ -146,7 +146,7 @@ At the end, delete the throwaway repository on GitHub and `~/memegit-smoke-15`.
     GitHub, and no notification, tip, title or log entry with the label's name in it.
 11. [ ] **Cancel just after the push.** The moment between the push ending and `Creating…`
     is too short to hit on purpose, so look for the rule instead. Repeat step 5 a few times
-    on fresh branches, pressing `Cancel` as late as you can, just as the band's push
+    on fresh branches, pressing `Cancel` as late as you can, just as the status bar's push
     finishes. Each time **See** one of these: the push stopped as in step 5; or the dialog
     back to `Push and create pull request` with no error notice, no pull request on GitHub,
     and the Operation log's `Create pull request …` entry reading `Cancelled. No pull

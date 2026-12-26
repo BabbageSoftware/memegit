@@ -106,7 +106,7 @@ While a merge, rebase, cherry-pick or revert is stopped, no other merge can star
   The branch was deleted or renamed meanwhile.
 - `"NAME" does not point at a commit.`
   The reference does not lead to a commit and cannot be merged.
-- `WRITE is still running. Try again when it has finished.`
+- `Wait for “WRITE” to finish.`
   Wait for the running change to finish.
 - When Git refuses because the merge would overwrite your uncommitted changes, the notice shows
   Git's own words.

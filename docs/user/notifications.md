@@ -37,7 +37,12 @@ It moves to the top, and "×2", "×3" and so on shows how many times it came.
 
 Cards stay on top of dialogs, so you can dismiss one while a dialog is open.
 
+What is running is not a card: it shows at the left end of the status bar, with **Cancel** (see
+[Getting started](getting-started.md#one-write-at-a-time)).
+
 ## The status bar
+
+The left end of the status bar shows what is running, with **Cancel**, only while something runs.
 
 The right side of the status bar shows the newest result in the active repository:
 

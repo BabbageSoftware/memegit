@@ -171,7 +171,7 @@ See [../architecture/interface.md](../architecture/interface.md) and
 [../architecture/state-and-events.md](../architecture/state-and-events.md) for each:
 
 - An action is defined once, as an `Action` in `src/features/actions/`, and the menus, the
-  toolbar, the banners, the band and the palette build from it
+  toolbar, the banners, the status bar's running indicator and the palette build from it
   ([adding-a-command.md](adding-a-command.md)).
 - State that must outlive a tab switch lives in a store outside React, keyed by repository, whose
   reads its listeners share (`src/features/changes/statusStore.ts`,

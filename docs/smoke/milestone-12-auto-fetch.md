@@ -39,7 +39,7 @@ You need:
   commit's receipt.
 - [ ] Open the operation log. Wait one minute (six background fetches). No new line
   appears; the graph does not flicker; the status bar still shows the commit's receipt; no
-  toast appears; no button greys out.
+  toast appears; nothing shows at the left end of the status bar; no button greys out.
 - [ ] Hover Fetch: its tip ends with a second line `Last fetched HH:MM`, the time of the
   last background fetch (within the last ten seconds).
 
@@ -59,7 +59,8 @@ You need:
 ## 4. Never in the way
 
 - [ ] Make a change and click Commit (or Stage) at the moment a background fetch runs
-  (repeat a few times): the write always goes ahead at once; nothing says "still running".
+  (repeat a few times): the write always goes ahead at once; nothing says "Wait for"; the status bar's left end
+  shows your write, never the background fetch.
 
 ## 5. Failure
 

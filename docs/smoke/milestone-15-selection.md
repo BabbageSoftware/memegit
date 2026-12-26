@@ -267,8 +267,8 @@ Turn VoiceOver on for this section.
 ## 7. Cherry-pick a run
 
 1. [ ] Double-click `topic`'s name in the graph: you are on `topic`. Click `Sixth`, then
-   Shift+click `Fourth`, right-click, and choose `Cherry-pick 3 commits`. The band says
-   `Cherry-picking 3 commits…`. One receipt; in `Operation log`, one timeline row `Cherry-pick
+   Shift+click `Fourth`, right-click, and choose `Cherry-pick 3 commits`. The left end of the status bar says
+   `Cherry-picking 3 commits`. One receipt; in `Operation log`, one timeline row `Cherry-pick
    3 commits`. `topic` now has `Sixth`, `Fifth` and `Fourth` on top of `Topic four`.
 2. [ ] Press ⌘Z: the undo dialog says `Undo: Cherry-pick 3 commits`. Press `Undo`: all three
    are gone from `topic`, and the notice says `Undone: Cherry-pick 3 commits`.

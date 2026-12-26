@@ -191,7 +191,7 @@ Events go from the command layer to the interface only. Each is a Rust type regi
 | `StepsChanged { id }` | a repository's timeline of steps changed | every `RepoWriter`, through `on_steps_changed` | `steps/store.ts` |
 | `OpLogAdded` | a command was added to the operation log | the `OpLog` made in `start_writes` | `oplog/OpLogPanel.tsx` |
 | `OpProgress` | a clone, fetch, pull or push made progress; at most ten a second per operation, the last always sent | `events::op_progress` | `remotes/ops.ts` |
-| `ClonePasswordIgnored` | the address given to a clone held a password, which was not used | the clone command | `remotes/ops.ts` |
+| `ClonePasswordIgnored` | the address given to a clone held a password, which was not used | the clone command | `remotes/ops.ts`, which says so once in an information notice |
 | `PrCreateSending` | a pull request create ended its push and is about to make its first request | the create command | `onPrCreateSending`, used by `pulls/create.ts` |
 | `PromptRequested` | Git or SSH asks for a username, password or passphrase | the prompt service (`lib.rs` setup) | `remotes/prompts.tsx` |
 | `PromptWithdrawn` | the prompt shown is no longer wanted | the prompt service | `remotes/prompts.tsx` |
@@ -234,11 +234,11 @@ each naming its repository), the notifications (one list for the session), and t
 | --- | --- | --- |
 | status | `changes/statusStore.ts` | each repository's status, read once for every panel that shows it |
 | steps | `steps/store.ts` | each repository's timeline of steps |
-| write gate | `layout/writeGate.ts` | the write running in each repository ([interface.md](interface.md)) |
+| write gate | `layout/writeGate.ts` | the write running in each repository, followed one by one (`useRunningWrite`) or all at once by the status bar's running indicator (`useRunningWrites`) ([interface.md](interface.md)) |
 | view | `layout/viewState.ts` | per tab: selected commit, scroll position, pane widths, branch column width, search query, open diff |
 | panel | `layout/panelState.ts` | per tab: the bottom panel's member; for the whole window: collapsed or not, the log entry or step to mark |
 | ghost | `ghost/ghostStore.ts` | per tab: the forecast for the action about to be chosen |
-| operations | `remotes/ops.ts` | the clones, fetches, pulls and pushes of the session, each with its `op_id` |
+| operations | `remotes/ops.ts` | the running (and just cancelled) clones, fetches, pulls and pushes, each with its `op_id`, its phase and percentage, for the status bar's running indicator |
 | fetch status | `remotes/autoFetch.ts` | each repository's fetch status |
 | pull requests | `pulls/store.ts` | each repository's pull requests |
 | priority | `priority/priority.ts` | each repository's priority branches |
