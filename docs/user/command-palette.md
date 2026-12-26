@@ -8,7 +8,8 @@ It works even with no repository open.
 - Press ⌘K (Ctrl+K on Windows and Linux), or choose **⌘K** in the tab bar.
 - Press ⌘K again, or Escape, to close it.
 
-⌘K also opens the palette from the [terminal](terminal.md).
+⌘K also opens the palette from the [terminal](terminal.md); on Windows and Linux the key there
+is Ctrl+Shift+K, as Ctrl+K belongs to the shell.
 
 ## Find something
 

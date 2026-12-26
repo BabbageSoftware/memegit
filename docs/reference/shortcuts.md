@@ -21,8 +21,8 @@ Three rules decide who gets a key:
   A key that belongs to an input method's composition (Japanese, Chinese, …) is the input
   method's: ⎋ then cancels the composition, not the dialog.
 - **Text being edited keeps its keys.** In a text field, the commit message and the conflict
-  editor, ⌘Z (Ctrl+Z on Windows and Linux) is the field's own. In the terminal it is the
-  shell's.
+  editor, ⌘Z (Ctrl+Z on Windows and Linux) is the field's own. In the terminal ⌘Z does
+  nothing; on Windows and Linux Ctrl+Z is the shell's.
 - **The terminal gets every key without ⌘** on macOS, and every key but four Ctrl+Shift chords
   on Windows and Linux (below).
 
