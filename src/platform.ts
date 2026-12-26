@@ -8,9 +8,10 @@
  * The modifier of the app's shortcuts is ⌘ on macOS and Control on Windows and Linux
  * (`modPressed`), and every label that names one is made by `keyLabel`.
  */
-import type { Os } from "./ipc/bindings";
+import type { BuildOs } from "./buildOs";
 
-export type { Os };
+/** The systems the interface knows: the build-time source's type, its one definition. */
+export type Os = BuildOs;
 
 let current: Os = __MG_OS__;
 
