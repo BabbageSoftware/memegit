@@ -44,16 +44,22 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, GetCurrentProcess,
-    GetExitCodeProcess, GetProcessTimes, INFINITE, OpenProcess, OpenThread,
+    GetExitCodeProcess, GetProcessIdOfThread, GetProcessTimes, INFINITE, OpenProcess, OpenThread,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    ResumeThread, THREAD_SUSPEND_RESUME, TerminateProcess, WaitForSingleObject,
+    ResumeThread, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME, TerminateProcess,
+    WaitForSingleObject,
 };
 
 /// The exit code every process of an ended tree gets.
 const ENDED_EXIT_CODE: u32 = 1;
 
-/// How many thread snapshots [`Tree::adopt`] takes before it gives up resuming a child.
-const RESUME_TRIES: u32 = 3;
+/// How many thread snapshots [`Tree::adopt`] takes before it gives up resuming a child
+/// (a snapshot can fail while processes are being created, and the system asks callers to
+/// try again).
+const RESUME_TRIES: u32 = 5;
+
+/// The pause between two of those snapshots: at most four of them, 20 ms in all.
+const RESUME_PAUSE: Duration = Duration::from_millis(5);
 
 /// 100-nanosecond intervals from 1601-01-01 (where `FILETIME` counts from) to 1970-01-01.
 const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
@@ -63,6 +69,14 @@ const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
 /// child's process id cannot be given to another process meanwhile ([`child_exited`] and
 /// [`wait_child_exited`] open the child by its id) and so a tree with no job can still end
 /// its one process.
+///
+/// Known difference from macOS (left as it is for now; the owner decides): nothing escapes
+/// the job, so whatever a child starts ends with it. A program started from the terminal,
+/// a GUI app included (`notepad x`, `code .`), is in the shell's job and ends when the tab
+/// closes or the app exits; on macOS `open` hands it to launchd and it stays. Git's
+/// `fsmonitor--daemon`, if a `git status` that is then ended (its time limit, the app's
+/// exit) starts it, ends with that job; on Unix it leaves the group with `setsid`. A
+/// daemon started by a run that finishes normally goes on running (see `Drop`).
 pub(in crate::platform) struct Tree {
     /// The job holding the child and what it starts; `None` when no job could be made or
     /// the child could not be put in one (the tree is then the one process).
@@ -264,12 +278,22 @@ fn set_kill_on_close(job: &OwnedHandle, on: bool) -> bool {
 /// Resumes the threads of process `pid` (one, the main thread, for a child started
 /// suspended), taking up to [`RESUME_TRIES`] snapshots. True once a thread was resumed.
 fn resume(pid: u32) -> bool {
-    (0..RESUME_TRIES).any(|_| resume_threads(pid))
+    for attempt in 0..RESUME_TRIES {
+        if attempt > 0 {
+            std::thread::sleep(RESUME_PAUSE);
+        }
+        if resume_threads(pid) {
+            return true;
+        }
+    }
+    false
 }
 
 /// One ToolHelp thread snapshot: resumes every thread of `pid` in it. `pid` is a child we
-/// hold unreaped, so the id is still its own. A thread that was not suspended is left as it
-/// was (its suspend count stays zero).
+/// hold unreaped, so the id is still its own; a thread id is not held, so each opened
+/// thread is checked to belong to `pid` before it is resumed (the child may have been ended
+/// and its thread's id given to another thread since the snapshot). A thread that was not
+/// suspended is left as it was (its suspend count stays zero).
 fn resume_threads(pid: u32) -> bool {
     // SAFETY: plain call; the process id is ignored for a thread snapshot.
     let taken: HANDLE = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
@@ -286,9 +310,16 @@ fn resume_threads(pid: u32) -> bool {
     while more {
         if entry.th32OwnerProcessID == pid {
             // SAFETY: plain call; a thread that is gone gives null.
-            let opened: HANDLE =
-                unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+            let opened: HANDLE = unsafe {
+                OpenThread(
+                    THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION,
+                    0,
+                    entry.th32ThreadID,
+                )
+            };
             if let Some(thread) = owned(opened)
+                // SAFETY: an open thread handle with the query right.
+                && unsafe { GetProcessIdOfThread(thread.as_raw_handle()) } == pid
                 // SAFETY: an open thread handle with the resume right.
                 && unsafe { ResumeThread(thread.as_raw_handle()) } != u32::MAX
             {
@@ -303,20 +334,21 @@ fn resume_threads(pid: u32) -> bool {
 
 /// Puts into `job` every process descended from the shell `root_pid` (whose handle is
 /// `root`) that is running now: one process snapshot, followed down the parent-id chain.
-/// A process created before the shell is skipped: its parent id names an older process
-/// that had the same id.
+/// A process created before the process its parent id names is skipped: that id belonged
+/// to an older process when it was recorded.
 fn sweep_descendants(root_pid: u32, root: HANDLE, job: HANDLE) {
     let Some(root_created) = created(root) else {
         return;
     };
     let pairs: Vec<(u32, u32)> = process_parents();
-    let mut members: Vec<u32> = vec![root_pid];
+    // Each member with its creation time.
+    let mut members: Vec<(u32, u64)> = vec![(root_pid, root_created)];
     let mut next = 0;
     while next < members.len() {
-        let parent = members[next];
+        let (parent, parent_created) = members[next];
         next += 1;
         for &(pid, parent_of) in &pairs {
-            if parent_of != parent || members.contains(&pid) {
+            if parent_of != parent || members.iter().any(|(member, _)| *member == pid) {
                 continue;
             }
             let access = PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION;
@@ -325,12 +357,15 @@ fn sweep_descendants(root_pid: u32, root: HANDLE, job: HANDLE) {
             let Some(process) = owned(opened) else {
                 continue;
             };
-            if created(process.as_raw_handle()).is_none_or(|t| t < root_created) {
+            let Some(born) = created(process.as_raw_handle()) else {
+                continue;
+            };
+            if born < parent_created {
                 continue;
             }
             // SAFETY: two open handles; the process handle has the rights the call needs.
             unsafe { AssignProcessToJobObject(job, process.as_raw_handle()) };
-            members.push(pid);
+            members.push((pid, born));
         }
     }
 }
@@ -476,10 +511,11 @@ unsafe extern "C" {
     fn atexit(hook: extern "C" fn()) -> std::ffi::c_int;
 }
 
-/// Runs `hook` when this process exits through the C runtime's `exit` or returns from
-/// `main`. Whether Rust's own exit path on Windows runs it is not certain, so the app also
-/// calls the exit work itself at the end of its event loop (`src-tauri/src/lib.rs`); a
-/// second run finds nothing left.
+/// Registers `hook` with the C runtime's `atexit`. It runs when `main` returns (the C
+/// runtime's `exit`), as under `cargo test`. In the app it never runs: the event loop ends
+/// with `std::process::exit`, which on Windows is `ExitProcess`, and that skips the C
+/// runtime's `atexit` table. There the exit work runs only through the app's own call at
+/// the end of `RunEvent::Exit` (`src-tauri/src/lib.rs`); a second run finds nothing left.
 pub(in crate::platform) fn at_exit(hook: extern "C" fn()) {
     // SAFETY: registers a plain function; it is called once, at exit.
     unsafe { atexit(hook) };
@@ -490,6 +526,7 @@ mod tests {
     use std::io::Write;
     use std::os::windows::io::AsRawHandle;
     use std::process::{Command, Stdio};
+    use std::sync::mpsc;
     use std::time::{Duration, Instant, SystemTime};
 
     use windows_sys::Win32::Foundation::HANDLE;
@@ -574,73 +611,119 @@ mod tests {
         }
     }
 
-    #[test]
-    fn ending_a_tree_ends_the_child_and_its_grandchild() {
+    /// Runs `call` on a thread of its own and fails the test unless it returns within 10 s,
+    /// so a wait with no limit of its own can never hang the suite.
+    fn bounded<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(call());
+        });
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("the call did not return within 10 s")
+    }
+
+    /// Waits for `child`, bounded; gives it back.
+    fn reap(child: std::process::Child) -> std::process::Child {
+        bounded(move || {
+            let mut child = child;
+            child.wait().unwrap();
+            child
+        })
+    }
+
+    /// A tree that is ended when dropped, so a failing test leaves no `ping` behind (a
+    /// plain `Tree`'s drop leaves its processes running).
+    struct Ending(Option<Tree>);
+
+    impl Ending {
+        /// The tree.
+        fn tree(&self) -> &Tree {
+            self.0.as_ref().unwrap()
+        }
+
+        /// The tree, no longer ended on drop.
+        fn release(mut self) -> Tree {
+            self.0.take().unwrap()
+        }
+    }
+
+    impl Drop for Ending {
+        fn drop(&mut self) {
+            if let Some(tree) = &self.0 {
+                tree.end();
+            }
+        }
+    }
+
+    /// A `pinger`, started through `lead_own_group_std` and adopted.
+    fn adopted_pinger() -> (std::process::Child, Ending) {
         let mut cmd = pinger();
         super::lead_own_group_std(&mut cmd);
-        let mut child = cmd.spawn().unwrap();
+        let child = cmd.spawn().unwrap();
         let tree = Tree::adopt(child.id(), Spawned::Std(&child));
-        let mut grandchild = None;
+        (child, Ending(Some(tree)))
+    }
+
+    /// The `ping` that `root` started, once it shows (up to 20 s).
+    fn ping_of(root: u32) -> u32 {
+        let mut found = None;
         assert!(
             within(Duration::from_secs(20), || {
-                grandchild = descendant_named(child.id(), "ping.exe");
-                grandchild.is_some()
+                found = descendant_named(root, "ping.exe");
+                found.is_some()
             }),
-            "the child started suspended never ran (not resumed?)"
+            "the child never ran ping (not resumed?)"
         );
-        let grandchild = grandchild.unwrap();
-        assert!(tree.has_live_member());
-        assert!(super::process_alive(grandchild));
-        assert!(!super::child_exited(child.id()).unwrap());
+        found.unwrap()
+    }
 
-        tree.end();
-        assert!(within(Duration::from_secs(10), || !tree.has_live_member()));
+    #[test]
+    fn ending_a_tree_ends_the_child_and_its_grandchild() {
+        let (child, tree) = adopted_pinger();
+        let pid = child.id();
+        let grandchild = ping_of(pid);
+        assert!(tree.tree().has_live_member());
+        assert!(super::process_alive(grandchild));
+        assert!(!super::child_exited(pid).unwrap());
+
+        tree.tree().end();
+        assert!(within(Duration::from_secs(10), || !tree
+            .tree()
+            .has_live_member()));
         assert!(within(Duration::from_secs(10), || !super::process_alive(
             grandchild
         )));
         // Exited, not yet reaped, and seen as exited again and again.
-        assert!(super::child_exited(child.id()).unwrap());
-        assert!(super::child_exited(child.id()).unwrap());
-        super::wait_child_exited(child.id()).unwrap();
-        child.wait().unwrap();
+        assert!(super::child_exited(pid).unwrap());
+        assert!(super::child_exited(pid).unwrap());
+        bounded(move || super::wait_child_exited(pid)).unwrap();
+        let child = reap(child);
         // Waiting freed nothing: the tree still holds the child, so its id is its own.
-        assert!(super::child_exited(child.id()).unwrap());
+        assert!(super::child_exited(pid).unwrap());
+        drop(child);
     }
 
     #[test]
     fn asking_a_tree_to_end_ends_it_at_once() {
-        let mut cmd = pinger();
-        super::lead_own_group_std(&mut cmd);
-        let mut child = cmd.spawn().unwrap();
-        let tree = Tree::adopt(child.id(), Spawned::Std(&child));
-        assert!(within(Duration::from_secs(20), || descendant_named(
-            child.id(),
-            "ping.exe"
-        )
-        .is_some()));
-        tree.ask_to_end();
-        assert!(within(Duration::from_secs(10), || !tree.has_live_member()));
-        child.wait().unwrap();
+        let (child, tree) = adopted_pinger();
+        ping_of(child.id());
+        tree.tree().ask_to_end();
+        assert!(within(Duration::from_secs(10), || !tree
+            .tree()
+            .has_live_member()));
+        reap(child);
     }
 
     #[test]
     fn dropping_a_tree_leaves_what_still_runs_in_it_running() {
-        let mut cmd = pinger();
-        super::lead_own_group_std(&mut cmd);
-        let mut child = cmd.spawn().unwrap();
-        let tree = Tree::adopt(child.id(), Spawned::Std(&child));
-        let mut grandchild = None;
-        assert!(within(Duration::from_secs(20), || {
-            grandchild = descendant_named(child.id(), "ping.exe");
-            grandchild.is_some()
-        }));
-        let grandchild = grandchild.unwrap();
-        drop(tree);
+        let (mut child, tree) = adopted_pinger();
+        let grandchild = ping_of(child.id());
+        drop(tree.release());
         std::thread::sleep(Duration::from_millis(300));
         let survived = super::process_alive(grandchild);
         end_process(grandchild);
         let _ = child.kill();
-        child.wait().unwrap();
+        reap(child);
         assert!(survived, "closing the job ended its processes");
     }
 
@@ -656,13 +739,13 @@ mod tests {
             .unwrap();
         let mut cmd = portable_pty::CommandBuilder::new("cmd.exe");
         cmd.args(["/d", "/c", "ping -n 60 127.0.0.1 >NUL"]);
-        let mut child = pair.slave.spawn_command(cmd).unwrap();
+        let child = pair.slave.spawn_command(cmd).unwrap();
         drop(pair.slave);
         let pid = child.process_id().unwrap();
-        let tree = Tree::adopt(pid, Spawned::Pty(&*child));
+        let tree = Ending(Some(Tree::adopt(pid, Spawned::Pty(&*child))));
         // The pseudo console asks where the cursor is and waits for the answer.
-        let mut reader = super::super::pty::pty_fd(&*pair.master).unwrap();
-        let mut writer = super::super::pty::pty_fd(&*pair.master).unwrap();
+        let mut reader = super::super::pty::pty_reader_fd(&*pair.master).unwrap();
+        let mut writer = super::super::pty::pty_writer_fd(&*pair.master).unwrap();
         let (mut seen, mut answered, mut buf) = (Vec::new(), false, [0u8; 4096]);
         let mut grandchild = None;
         assert!(within(Duration::from_secs(20), || {
@@ -677,24 +760,32 @@ mod tests {
             grandchild.is_some()
         }));
         let grandchild = grandchild.unwrap();
-        assert!(tree.session_has_live_member());
+        assert!(tree.tree().session_has_live_member());
 
-        tree.hang_up_session();
-        assert!(within(Duration::from_secs(10), || !tree.session_has_live_member()));
+        tree.tree().hang_up_session();
+        assert!(within(Duration::from_secs(10), || !tree
+            .tree()
+            .session_has_live_member()));
         assert!(within(Duration::from_secs(10), || !super::process_alive(
             grandchild
         )));
-        child.wait().unwrap();
-        // Closing the pseudo console may wait for its output to be read: not on this thread.
-        let master = pair.master;
-        std::thread::spawn(move || drop((master, reader, writer)));
+        let _child = bounded(move || {
+            let mut child = child;
+            let _ = child.wait();
+            child
+        });
+        // The reader goes first, so its pump drains freely; closing the pseudo console
+        // then happens on a thread of its own.
+        drop(reader);
+        drop(writer);
+        super::super::pty::drop_master(pair.master);
     }
 
     #[test]
     fn this_process_is_alive_and_an_ended_one_is_not() {
         assert!(super::process_alive(std::process::id()));
         assert!(!super::process_alive(0));
-        let mut child = Command::new("cmd.exe")
+        let child = Command::new("cmd.exe")
             .args(["/d", "/c", "exit 0"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -702,11 +793,11 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = child.id();
-        child.wait().unwrap();
-        // Exited, though still held open by `child`: not running.
+        let child = reap(child);
+        // Exited, though still held open by `child`: not running. (Once `child` is
+        // dropped, the id may be given to another process at once: not asked.)
         assert!(!super::process_alive(pid));
         drop(child);
-        assert!(!super::process_alive(pid));
     }
 
     #[test]

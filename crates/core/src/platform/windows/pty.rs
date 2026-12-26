@@ -4,9 +4,9 @@
 //! an anonymous pipe (`MasterPty::try_clone_reader`), which can only be read blocking: there
 //! is no descriptor to poll beside a wake pipe, as Unix does. So:
 //!
-//! - A pump thread, started by the first read, does the blocking reads and puts each chunk
-//!   in a single slot, then waits until the slot has been emptied before it stores the next
-//!   one. A manual-reset event, `ready`, is set exactly while the slot holds bytes or the
+//! - A pump thread, started with the reader ([`pty_reader_fd`]), does the blocking reads and
+//!   puts each chunk in a single slot, then waits until the slot has been emptied before it
+//!   stores the next one. A manual-reset event, `ready`, is set exactly while the slot holds bytes or the
 //!   end (the pipe closed, or a read failed); the slot, `ready` and the end change only
 //!   under one lock, so `ready` is never set with nothing to take nor clear with something
 //!   to take.
@@ -29,18 +29,18 @@
 //! two chunks are held (the slot's and the one read ahead), so nothing queues without bound;
 //! a consumer that stops reading holds the shell back, as a full terminal does on Unix.
 //!
-//! The input is the write end of ConPTY's input pipe (`MasterPty::take_writer`), which
-//! `portable-pty` hands out once. [`pty_fd`] is called twice for one terminal (for the
-//! reader, then the writer), so the first call takes the writer and the second finds the
-//! same one through a short hand-off list; both handles share it. Closing it writes nothing:
-//! `portable-pty`'s Windows writer is the plain pipe handle, closed on drop.
+//! The pump starts when the reader is made, not at its first read: the output is then
+//! drained from the start, even if the reader is dropped unread (a session ended at once),
+//! so closing the pseudo console never waits on output nobody reads. There is one reader per
+//! terminal: two pumps would split the output between them.
 //!
-//! Only one handle per terminal may read: a read starts that handle's pump, and two pumps
-//! would split the output between them. `terminal.rs` reads only through its reader.
+//! The input ([`pty_writer_fd`]) is the write end of ConPTY's input pipe
+//! (`MasterPty::take_writer`), which `portable-pty` hands out once per terminal. Closing it
+//! writes nothing: `portable-pty`'s Windows writer is the plain pipe handle, closed on drop.
 
 use std::io::{self, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -59,50 +59,61 @@ const WOKEN: u32 = WAIT_OBJECT_0;
 /// end) is ready (the second handle).
 const READY: u32 = WAIT_OBJECT_0 + 1;
 
-/// A terminal's input, shared by the two handles [`pty_fd`] makes for one terminal.
-type Input = Mutex<Box<dyn Write + Send>>;
+/// After the shell has exited, how long each read of what it left waits
+/// ([`crate::platform::EXIT_DRAIN_WAIT`]): the pseudo console paints the shell's last output a
+/// moment after the exit, and the pump may hold a chunk between its read and the slot.
+pub(in crate::platform) const EXIT_DRAIN_WAIT: Duration = Duration::from_millis(100);
 
-/// Inputs taken by a first [`pty_fd`] call and not yet found by the second, each with the
-/// address of its terminal's master side. An entry is removed when the second call finds
-/// it, or once no handle holds its input any more.
-static HANDOFF: Mutex<Vec<(usize, Weak<Input>)>> = Mutex::new(Vec::new());
-
-/// A handle on a terminal: its output (read through a pump thread) and its input.
-pub(in crate::platform) struct PtyFd {
-    /// The output, until the first read hands it to the pump.
-    output: Option<Box<dyn Read + Send>>,
-    /// What the pump fills, once a read has started it.
-    slot: Option<Arc<Slot>>,
-    /// The input; `None` when another holder took it and this handle could not find it.
-    input: Option<Arc<Input>>,
+/// Closes a terminal ([`crate::platform::drop_master`]) on a thread of its own: before
+/// Windows 11 24H2, `ClosePseudoConsole` can wait until the pseudo console's output has been
+/// read, and no caller may wait on that, the main thread at exit least of all. The process
+/// ends without waiting for the thread (`std::process::exit` joins nothing). If no thread can
+/// be started, the master is dropped here (the closure that held it is dropped).
+pub(in crate::platform) fn drop_master(master: Box<dyn portable_pty::MasterPty + Send>) {
+    let _ = std::thread::Builder::new()
+        .name("memegit-term-close".into())
+        .spawn(move || drop(master));
 }
 
-/// A handle on the terminal of `master`. The first call for a terminal takes its input;
-/// the second shares it (see the file's comment).
-pub(in crate::platform) fn pty_fd(master: &dyn portable_pty::MasterPty) -> io::Result<PtyFd> {
+/// A handle on a terminal: its output (read through a pump thread) or its input.
+pub(in crate::platform) struct PtyFd {
+    /// The output, until the pump takes it; `None` for the writer.
+    output: Option<Box<dyn Read + Send>>,
+    /// What the pump fills; `None` for the writer.
+    slot: Option<Arc<Slot>>,
+    /// The input; `None` for the reader.
+    input: Option<Box<dyn Write + Send>>,
+}
+
+/// The handle that reads `master`'s output. Its pump starts now, so the output is drained
+/// from now until the pseudo console closes, whether or not anything reads.
+pub(in crate::platform) fn pty_reader_fd(
+    master: &dyn portable_pty::MasterPty,
+) -> io::Result<PtyFd> {
     let output = master
         .try_clone_reader()
         .map_err(|e| io::Error::other(e.to_string()))?;
-    // The master's address names the terminal while it lives.
-    let key = (master as *const dyn portable_pty::MasterPty).cast::<()>() as usize;
-    let mut handoff = lock(&HANDOFF);
-    handoff.retain(|(_, input)| input.strong_count() > 0);
-    let input: Option<Arc<Input>> = match master.take_writer() {
-        Ok(writer) => {
-            let input: Arc<Input> = Arc::new(Mutex::new(writer));
-            handoff.push((key, Arc::downgrade(&input)));
-            Some(input)
-        }
-        // Taken by the first call: the latest entry for this terminal.
-        Err(_) => {
-            let at: Option<usize> = handoff.iter().rposition(|(k, _)| *k == key);
-            at.and_then(|at| handoff.remove(at).1.upgrade())
-        }
-    };
-    Ok(PtyFd {
+    let mut fd = PtyFd {
         output: Some(output),
         slot: None,
-        input,
+        input: None,
+    };
+    fd.slot()?;
+    Ok(fd)
+}
+
+/// The handle that writes `master`'s input; `portable-pty` gives the input once per
+/// terminal, so a second call fails.
+pub(in crate::platform) fn pty_writer_fd(
+    master: &dyn portable_pty::MasterPty,
+) -> io::Result<PtyFd> {
+    let input = master
+        .take_writer()
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(PtyFd {
+        output: None,
+        slot: None,
+        input: Some(input),
     })
 }
 
@@ -203,8 +214,8 @@ fn pump(mut output: Box<dyn Read + Send>, slot: &Slot) {
 }
 
 impl PtyFd {
-    /// The slot, starting the pump on the first call. An error when the pump cannot be
-    /// started (the output is then lost to this handle).
+    /// The slot, starting the pump on the first call ([`pty_reader_fd`] makes it). An error
+    /// when the pump cannot be started (the output is then lost to this handle).
     fn slot(&mut self) -> io::Result<Arc<Slot>> {
         if let Some(slot) = &self.slot {
             return Ok(slot.clone());
@@ -285,16 +296,18 @@ impl Drop for PtyFd {
 impl Write for PtyFd {
     /// Writes to the terminal's input; waits while ConPTY's input pipe is full.
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match &self.input {
-            Some(input) => lock(input).write(buf),
-            None => Err(io::Error::other("the terminal's input is held elsewhere")),
+        match &mut self.input {
+            Some(input) => input.write(buf),
+            None => Err(io::Error::other(
+                "this handle reads the terminal; it cannot write",
+            )),
         }
     }
 
     /// Flushes the terminal's input (the pipe keeps no buffer of ours).
     fn flush(&mut self) -> io::Result<()> {
-        match &self.input {
-            Some(input) => lock(input).flush(),
+        match &mut self.input {
+            Some(input) => input.flush(),
             None => Ok(()),
         }
     }
@@ -349,7 +362,35 @@ mod tests {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    use super::PtyFd;
+    use super::{PtyFd, Wake};
+
+    /// Runs `call` on a thread of its own and fails the test unless it returns within 10 s,
+    /// so a wait with no limit of its own can never hang the suite.
+    fn bounded<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(call());
+        });
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("the call did not return within 10 s")
+    }
+
+    /// One `read_or_woken` on `reader`, bounded: the reader and the wake back, the answer,
+    /// and the bytes read.
+    fn read_or_woken(
+        mut reader: PtyFd,
+        wake: Wake,
+    ) -> (PtyFd, Wake, io::Result<Option<usize>>, Vec<u8>) {
+        bounded(move || {
+            let mut buf = [0u8; 16];
+            let got = reader.read_or_woken(&mut buf, &wake);
+            let bytes = match &got {
+                Ok(Some(n)) => buf[..*n].to_vec(),
+                _ => Vec::new(),
+            };
+            (reader, wake, got, bytes)
+        })
+    }
 
     /// Output fed through a channel: each message is one read; a dropped sender closes it.
     struct Feed(mpsc::Receiver<Vec<u8>>);
@@ -367,14 +408,16 @@ mod tests {
         }
     }
 
-    /// A reader on fed output, and the sender that feeds it.
+    /// A reader on fed output, its pump started as [`super::pty_reader_fd`] starts it, and
+    /// the sender that feeds it.
     fn fed() -> (PtyFd, mpsc::Sender<Vec<u8>>) {
         let (tx, rx) = mpsc::channel();
-        let fd = PtyFd {
+        let mut fd = PtyFd {
             output: Some(Box::new(Feed(rx))),
             slot: None,
             input: None,
         };
+        fd.slot().unwrap();
         (fd, tx)
     }
 
@@ -387,9 +430,8 @@ mod tests {
     /// own; a wake is used up; a closed output reads as 0.
     #[test]
     fn read_or_woken_waits_without_a_timer_until_output_or_a_wake() {
-        let (mut reader, feed) = fed();
+        let (reader, feed) = fed();
         let (wake, waker) = super::wake_pipe().unwrap();
-        let mut buf = [0u8; 16];
 
         let waking = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(400));
@@ -397,15 +439,19 @@ mod tests {
             waker
         });
         let started = Instant::now();
-        assert!(matches!(reader.read_or_woken(&mut buf, &wake), Ok(None)));
+        let (reader, wake, got, _) = read_or_woken(reader, wake);
+        assert!(matches!(got, Ok(None)));
         assert!(started.elapsed() >= Duration::from_millis(350));
         let _waker = waking.join().unwrap();
 
         feed.send(b"hi".to_vec()).unwrap();
-        assert!(matches!(reader.read_or_woken(&mut buf, &wake), Ok(Some(2))));
-        assert_eq!(&buf[..2], b"hi");
+        let (reader, wake, got, bytes) = read_or_woken(reader, wake);
+        assert!(matches!(got, Ok(Some(2))));
+        assert_eq!(bytes, b"hi");
         drop(feed);
-        assert!(matches!(reader.read_or_woken(&mut buf, &wake), Ok(Some(0))));
+        let (mut reader, _wake, got, _) = read_or_woken(reader, wake);
+        assert!(matches!(got, Ok(Some(0))));
+        let mut buf = [0u8; 16];
         assert!(matches!(
             reader.read_within(&mut buf, Duration::ZERO),
             Ok(Some(0))
@@ -444,14 +490,14 @@ mod tests {
     /// of its own.
     #[test]
     fn a_wake_ends_a_blocked_read() {
-        let (mut reader, feed) = fed();
+        let (reader, feed) = fed();
         let (wake, waker) = super::wake_pipe().unwrap();
         let waking = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(200));
             super::wake(&waker);
         });
-        let mut buf = [0u8; 16];
-        assert!(matches!(reader.read_or_woken(&mut buf, &wake), Ok(None)));
+        let (reader, _wake, got, _) = read_or_woken(reader, wake);
+        assert!(matches!(got, Ok(None)));
         waking.join().unwrap();
         drop(reader);
         drop(feed);
@@ -459,7 +505,7 @@ mod tests {
 
     /// A real pseudo console: a shell that prints and exits; its output arrives, and the
     /// read ends once the terminal is closed (ConPTY keeps its output open after the shell
-    /// exits, until its master side is dropped). Both handles share the one input.
+    /// exits, until its master side is dropped). The input is given once.
     #[test]
     fn a_shell_that_prints_and_exits_is_read_and_the_read_ends_on_close() {
         let pair = portable_pty::native_pty_system()
@@ -472,11 +518,11 @@ mod tests {
             .unwrap();
         let mut cmd = portable_pty::CommandBuilder::new("cmd.exe");
         cmd.args(["/d", "/c", "echo memegit-pty-test"]);
-        let mut child = pair.slave.spawn_command(cmd).unwrap();
+        let child = pair.slave.spawn_command(cmd).unwrap();
         drop(pair.slave);
-        let mut reader = super::pty_fd(&*pair.master).unwrap();
-        let mut writer = super::pty_fd(&*pair.master).unwrap();
-        assert!(writer.input.is_some());
+        let mut reader = super::pty_reader_fd(&*pair.master).unwrap();
+        let mut writer = super::pty_writer_fd(&*pair.master).unwrap();
+        assert!(super::pty_writer_fd(&*pair.master).is_err());
 
         let (mut seen, mut answered, mut buf) = (Vec::new(), false, [0u8; 4096]);
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -495,21 +541,29 @@ mod tests {
                 answered = true;
             }
         }
-        child.wait().unwrap();
+        // The shell exits by itself; its handle is kept until the end of the test.
+        let _child = bounded(move || {
+            let mut child = child;
+            let _ = child.wait();
+            child
+        });
 
-        // Closing the pseudo console may wait for its output to be read: not on this
-        // thread, which reads it.
-        let master = pair.master;
-        let closing = std::thread::spawn(move || drop(master));
+        // Closing the pseudo console may wait for its output to be read: on a thread of
+        // its own, while this one reads.
+        super::drop_master(pair.master);
         let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            assert!(Instant::now() < deadline, "the read never ended");
+        let ended = loop {
+            if Instant::now() >= deadline {
+                break false;
+            }
             match reader.read_within(&mut buf, Duration::from_millis(200)) {
-                Ok(Some(0)) | Err(_) => break,
+                Ok(Some(0)) | Err(_) => break true,
                 Ok(_) => {}
             }
-        }
-        closing.join().unwrap();
+        };
+        // The pump drains whatever still comes once the reader is gone.
+        drop(reader);
         drop(writer);
+        assert!(ended, "the read never ended");
     }
 }
