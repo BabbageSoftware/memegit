@@ -35,11 +35,11 @@ jobs:
         include:
           - name: windows
             runs-on: [windows-latest]
-          # macOS builds on the project's own Mac, a self-hosted runner registered on this
-          # repository (Settings > Actions > Runners). It needs rustup, Node and Xcode's
-          # command line tools installed.
-          - name: macos
-            runs-on: [self-hosted, macOS]
+          # macOS is off until the project's own Mac is registered as a self-hosted runner
+          # on this repository (Settings > Actions > Runners), with rustup, Node and Xcode's
+          # command line tools installed. Then put these two lines back:
+          # - name: macos
+          #   runs-on: [self-hosted, macOS]
     name: build (${{ matrix.name }})
     runs-on: ${{ matrix.runs-on }}
     steps:

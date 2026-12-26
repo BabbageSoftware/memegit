@@ -49,9 +49,9 @@ code signing and Apple notarisation.
 
 3. `.github/workflows/release.yml` checks the tag matches the version, builds Windows (on
    GitHub's runner) and macOS (on the project's self-hosted Mac runner, labels `self-hosted`
-   and `macOS`; the job waits until one is online), signs the update packages, uploads
+   and `macOS`; off for now, see the comment in the workflow), signs the update packages, uploads
    the installers, the update packages and `latest.json` to a draft release, and publishes
-   it once both builds pass.
+   it once every build passed.
    Running copies see it at their next look.
 
 A local `npm run tauri build` makes the installer without update packages and needs no
