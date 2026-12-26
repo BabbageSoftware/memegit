@@ -192,8 +192,8 @@ vulnerability** on the repository's **Security** tab.
 
 ## License
 
-memegit is released under the [MIT License](LICENSE). Every third-party package whose code ships
-in the app, with its licence and every licence and notice file it ships, is listed in
+memegit is released under the [MIT License](LICENSE). The third-party packages whose code ships in
+the app, each with its licence and the licence and notice files found in its folder, are listed in
 [src-tauri/resources/THIRD-PARTY-NOTICES.txt](src-tauri/resources/THIRD-PARTY-NOTICES.txt),
 which the app bundle carries next to `LICENSE`; [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)
 says how that list is made. The two vendored crates and their changes are described in
