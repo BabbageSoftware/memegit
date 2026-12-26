@@ -52,7 +52,7 @@ pub use os::{local_date, owner_only, private_folder};
 /// ([`os::ssh_keygen_env`]: nothing on macOS); its standard output.
 fn ssh_keygen(args: &[&std::ffi::OsStr], what: &str) -> Result<Vec<u8>> {
     let program = os::ssh_keygen_program();
-    let program_name = program.display();
+    let [run_failed, failed] = ssh_keygen_sentences(what);
     let mut cmd = Command::new(&program);
     super::no_console(&mut cmd);
     let out = cmd
@@ -65,19 +65,30 @@ fn ssh_keygen(args: &[&std::ffi::OsStr], what: &str) -> Result<Vec<u8>> {
         .output()
         .map_err(|e| CoreError {
             kind: ErrorKind::Io,
-            message: format!("Could not run {program_name} to {what}."),
+            message: run_failed,
             detail: Some(e.to_string()),
             log_entry: None,
         })?;
     if !out.status.success() {
         return Err(CoreError {
             kind: ErrorKind::Io,
-            message: format!("{program_name} could not {what}."),
+            message: failed,
             detail: Some(String::from_utf8_lossy(&out.stderr).trim().to_string()),
             log_entry: None,
         });
     }
     Ok(out.stdout)
+}
+
+/// The two sentences of a failed [`ssh_keygen`] asked to do `what`: it could not be started,
+/// then it ran and failed; both name the program by its full path.
+fn ssh_keygen_sentences(what: &str) -> [String; 2] {
+    let program = os::ssh_keygen_program();
+    let program_name = program.display();
+    [
+        format!("Could not run {program_name} to {what}."),
+        format!("{program_name} could not {what}."),
+    ]
 }
 
 /// Makes an ed25519 key pair with no passphrase at `private` (and `private.pub`).
@@ -177,6 +188,28 @@ mod tests {
     fn tests_open_no_browser_and_copy_nothing() {
         assert_eq!(open_device_page().unwrap_err().kind, ErrorKind::Io);
         assert_eq!(copy_text("WDJB-MJHT").unwrap_err().kind, ErrorKind::Io);
+    }
+
+    /// The two sentences a failed `ssh-keygen` gives, word for word, as macOS words them:
+    /// the program by its full path, then what it was asked to do.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn ssh_keygen_failures_are_worded_with_the_program_path_on_macos() {
+        let [run_failed, failed] = ssh_keygen_sentences("make an SSH key");
+        assert_eq!(
+            run_failed,
+            "Could not run /usr/bin/ssh-keygen to make an SSH key."
+        );
+        assert_eq!(failed, "/usr/bin/ssh-keygen could not make an SSH key.");
+        let [run_failed, failed] = ssh_keygen_sentences("read the SSH key's fingerprint");
+        assert_eq!(
+            run_failed,
+            "Could not run /usr/bin/ssh-keygen to read the SSH key's fingerprint."
+        );
+        assert_eq!(
+            failed,
+            "/usr/bin/ssh-keygen could not read the SSH key's fingerprint."
+        );
     }
 
     /// The store's name in sentences is the Keychain's, and the system store is the
