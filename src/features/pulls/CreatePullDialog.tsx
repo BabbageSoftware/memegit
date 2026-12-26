@@ -289,8 +289,9 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
         // Escape with the focused picker's list shown is the picker's: it goes on to its field, which closes the list.
         const focused = document.activeElement;
         if (e.key === "Escape" && focused?.matches('[role=combobox][aria-expanded="true"]') && box.current?.contains(focused)) return true;
-        // ⌘↩ on macOS (with or without Control, as before), Ctrl+Enter elsewhere, sends.
-        if (e.key !== "Enter" || !(isMac() ? e.metaKey : modPressed(e))) return false;
+        // ⌘↩ on macOS (with or without Control, as before), Ctrl+Enter elsewhere, sends; off
+        // macOS never with Alt (Windows reports AltGr as Ctrl+Alt).
+        if (e.key !== "Enter" || !(isMac() ? e.metaKey : modPressed(e) && !e.altKey)) return false;
         e.preventDefault();
         e.stopPropagation();
         send();

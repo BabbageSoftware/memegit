@@ -1282,3 +1282,26 @@ test("on Windows and Linux Ctrl+Enter presses the button and the system key with
     }
   }
 });
+
+test("on Windows and Linux Ctrl+Alt+Enter (AltGr+Enter) does not send; on macOS ⌘⌃↩ still sends", async () => {
+  const user = userEvent.setup();
+  renderDialog();
+  await settle();
+  await user.keyboard("{Meta>}{Control>}{Enter}{/Control}{/Meta}");
+  await settle();
+  expect(commands.prCreate).toHaveBeenCalledTimes(1);
+  await act(async () => pending.creates[pending.creates.length - 1].reject({ kind: "Io", message: text.UNREACHABLE, detail: null }));
+  cleanup();
+  for (const which of ["windows", "linux"] as const) {
+    setOsForTests(which);
+    commands.prCreate.mockClear();
+    renderDialog();
+    await settle();
+    await user.keyboard("{Control>}{Alt>}{Enter}{/Alt}{/Control}");
+    // Windows reports AltGr as Ctrl+Alt (above); the AltGraph key itself sets neither.
+    await user.keyboard("{AltGraph>}{Enter}{/AltGraph}");
+    await settle();
+    expect(commands.prCreate).not.toHaveBeenCalled();
+    cleanup();
+  }
+});
