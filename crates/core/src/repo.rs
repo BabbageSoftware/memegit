@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use crate::platform::GitLocation;
+use crate::platform::{self, GitLocation};
 use crate::{CoreError, ErrorKind, Result};
 
 /// An open, non-bare repository. Cheap to clone and safe to share between threads;
@@ -111,7 +111,9 @@ impl Repo {
 
     /// Runs `git init` in the existing folder `path` and opens the result.
     pub fn init(path: &Path, git: &GitLocation) -> Result<Repo> {
-        let out = Command::new(&git.path)
+        let mut cmd = Command::new(&git.path);
+        platform::no_console(&mut cmd);
+        let out = cmd
             .args(["init", "--quiet"])
             .current_dir(path)
             .envs(NO_PROMPT_ENV)
@@ -191,7 +193,9 @@ impl Repo {
         for c in rel_path.components() {
             match c {
                 Component::CurDir => {}
-                Component::Normal(name) if !is_dot_git(name) => named += 1,
+                Component::Normal(name) if name.to_str().is_some_and(platform::name_allowed) => {
+                    named += 1
+                }
                 _ => return Err(outside()),
             }
         }
@@ -205,12 +209,12 @@ impl Repo {
             .ancestors()
             .find(|p| p.symlink_metadata().is_ok())
             .ok_or_else(outside)?;
-        let real = existing.canonicalize().map_err(|_| outside())?;
+        let real = platform::canonical(existing).map_err(|_| outside())?;
         let Ok(inside) = real.strip_prefix(&self.inner.workdir) else {
             return Err(outside());
         };
         // A symlink may lead into this repository's or a submodule's `.git`.
-        if real.starts_with(&self.inner.git_dir)
+        if platform::path_starts_with(&real, &self.inner.git_dir)
             || inside.components().any(|c| is_dot_git(c.as_os_str()))
         {
             return Err(outside());
@@ -226,11 +230,8 @@ impl Repo {
     /// `PathOutsideRepo` for an empty or absolute path, a NUL byte, or any component that is
     /// empty, `.`, `..` or `.git` in any letter case.
     pub fn check_relative(&self, rel: &str) -> Result<()> {
-        let valid = !rel.is_empty()
-            && !rel.contains('\0')
-            && rel.split('/').all(|name| {
-                !matches!(name, "" | "." | "..") && !is_dot_git(std::ffi::OsStr::new(name))
-            });
+        let valid =
+            !rel.is_empty() && !rel.contains('\0') && rel.split('/').all(platform::name_allowed);
         if valid {
             Ok(())
         } else {
@@ -326,7 +327,7 @@ fn is_dot_git(name: &std::ffi::OsStr) -> bool {
 
 /// `path` with every symlink resolved; `Io` naming the path when it cannot be.
 fn canonical(path: &Path) -> Result<PathBuf> {
-    path.canonicalize().map_err(|e| io_error(path, e))
+    platform::canonical(path).map_err(|e| io_error(path, e))
 }
 
 /// An `Io` error that names `path`, with the system's reason as its detail.

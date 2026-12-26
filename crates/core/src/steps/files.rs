@@ -2491,7 +2491,6 @@ fn differs_by_times(
     index_secs: u64,
 ) -> bool {
     use gix::index::entry::Mode;
-    use std::os::unix::fs::MetadataExt;
     let Ok(meta) = std::fs::symlink_metadata(workdir.join(path)) else {
         return true;
     };
@@ -2505,19 +2504,21 @@ fn differs_by_times(
         return true;
     }
     let stat = &entry.stat;
-    let time_differs = |time: &gix::index::entry::stat::Time, secs: i64, nsecs: i64| {
+    let time_differs = |time: &gix::index::entry::stat::Time, (secs, nsecs): (i64, i64)| {
         time.secs != secs as u32 || (time.nsecs != 0 && time.nsecs != nsecs as u32)
     };
-    meta.len() as u32 != stat.size
-        || time_differs(&stat.mtime, meta.mtime(), meta.mtime_nsec())
-        || time_differs(&stat.ctime, meta.ctime(), meta.ctime_nsec())
-        || meta.ino() as u32 != stat.ino
+    // A field the system records none of (`None`) is not compared: Git records none either.
+    let fields = platform::stat_fields(&meta);
+    fields.size as u32 != stat.size
+        || time_differs(&stat.mtime, fields.mtime)
+        || time_differs(&stat.ctime, fields.ctime)
+        || fields.ino.is_some_and(|ino| ino as u32 != stat.ino)
         // The device is not compared: Git compares it only when built with USE_STDEV, and a
         // remount would mark every entry changed.
-        || meta.uid() != stat.uid
-        || meta.gid() != stat.gid
+        || fields.uid.is_some_and(|uid| uid != stat.uid)
+        || fields.gid.is_some_and(|gid| gid != stat.gid)
         // Written in the same second as the index, or later: Git cannot tell either.
-        || u64::try_from(meta.mtime()).map_or(true, |secs| secs >= index_secs)
+        || u64::try_from(fields.mtime.0).map_or(true, |secs| secs >= index_secs)
 }
 
 /// Whether a tracked file has a staged or unstaged change, or a conflict.

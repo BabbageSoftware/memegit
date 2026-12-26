@@ -457,7 +457,7 @@ fn found(program: &str, top: &Path, search: Option<&str>) -> bool {
     SHELL_WORDS.contains(&program)
         || search.unwrap_or_default().split(':').any(|dir| {
             let dir = if dir.is_empty() { top } else { Path::new(dir) };
-            platform::is_executable(&dir.join(program))
+            platform::program_in(dir, program).is_some()
         })
 }
 

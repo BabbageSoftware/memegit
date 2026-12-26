@@ -314,7 +314,7 @@ fn claim_destination(dest: &Path, claim_name: ClaimName) -> Result<Claim> {
     if !dest.is_absolute() {
         return Err(full_path());
     }
-    let parent = parent.canonicalize().map_err(|e| CoreError {
+    let parent = platform::canonical(parent).map_err(|e| CoreError {
         kind: ErrorKind::Io,
         message: format!("The folder {} does not exist.", parent.display()),
         detail: Some(e.to_string()),

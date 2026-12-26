@@ -24,7 +24,7 @@ use crate::steps::spec::{StepArgs, StepSpec};
 use crate::write::branch_ops::{check_branch_name, check_new_branch_name, has_ref};
 use crate::write::history_ops::{refused, revision_arg};
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
-use crate::{Repo, Result};
+use crate::{Repo, Result, platform};
 
 /// The most commits [`look`] counts on a worktree's branch; past it the count stops and
 /// [`WorktreeLook::commits_more`] is set.
@@ -313,7 +313,7 @@ fn resolved(folder: &Path) -> Option<PathBuf> {
     let folder = &normalised(folder)?;
     let existing = folder.ancestors().find(|p| p.symlink_metadata().is_ok())?;
     let rest = folder.strip_prefix(existing).ok()?;
-    Some(existing.canonicalize().ok()?.join(rest))
+    Some(platform::canonical(existing).ok()?.join(rest))
 }
 
 /// Checks a new worktree's folder before Git runs: a full path, outside every worktree's
@@ -326,14 +326,12 @@ fn check_folder(gix: &gix::Repository, folder: &str) -> Result<PathBuf> {
     let Some(target) = resolved(path) else {
         return Err(refused(format!("{folder:?} is not a full path.")));
     };
-    let common = gix
-        .common_dir()
-        .canonicalize()
-        .unwrap_or_else(|_| gix.common_dir().to_path_buf());
-    let inside = target.starts_with(&common)
+    let common =
+        platform::canonical(gix.common_dir()).unwrap_or_else(|_| gix.common_dir().to_path_buf());
+    let inside = platform::path_starts_with(&target, &common)
         || worktrees::read(gix)
             .iter()
-            .any(|w| target.starts_with(&w.folder));
+            .any(|w| platform::path_starts_with(&target, &w.folder));
     if inside {
         return Err(refused("Choose a folder outside the repository."));
     }
