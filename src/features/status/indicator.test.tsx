@@ -231,6 +231,59 @@ test("what it says aloud changes at most once a second; the visible text follows
   expect(screen.queryByRole("status")).toBeNull();
 });
 
+test("every run's first words wait a second after the region appears, not only the session's first", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: false });
+  render(<StatusBar repoId={1} head={{ Branch: "main" }} refs={null} />);
+  const first = hold(1, "Committing");
+  await act(async () => void vi.advanceTimersByTime(1000));
+  expect(spoken().textContent).toBe("Committing");
+  await first.end();
+  await act(async () => void (await vi.advanceTimersByTimeAsync(3000)));
+  expect(screen.queryByRole("status")).toBeNull();
+  hold(1, "Stashing changes");
+  await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+  // Mounted empty, then filled a second later.
+  expect(spoken().textContent).toBe("");
+  await act(async () => void vi.advanceTimersByTime(999));
+  expect(spoken().textContent).toBe("");
+  await act(async () => void vi.advanceTimersByTime(1));
+  expect(spoken().textContent).toBe("Stashing changes");
+});
+
+test("the +N button says it expands its list; Escape closes the list first, even with a dialog open", async () => {
+  const onEscape = vi.fn();
+  render(
+    <>
+      <StatusBar repoId={1} head={{ Branch: "main" }} refs={null} />
+      <Modal rank="dialog" onEscape={onEscape} initialFocus={() => document.getElementById("field")}>
+        {() => (
+          <div role="dialog" aria-label="A dialog">
+            <input id="field" aria-label="Field" />
+          </div>
+        )}
+      </Modal>
+    </>,
+  );
+  hold(1, "Committing");
+  hold(2, "Merging feat");
+  await settle();
+  const more = within(indicator()!).getByRole("button", { name: "1 more running" });
+  // A plain list opens, not a menu.
+  expect(more.hasAttribute("aria-haspopup")).toBe(false);
+  expect(more.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(more);
+  expect(more.getAttribute("aria-expanded")).toBe("true");
+  const list = screen.getByRole("list", { name: "Other running operations" });
+  expect(more.getAttribute("aria-controls")).toBe(list.id);
+  const field = screen.getByRole("textbox", { name: "Field" });
+  expect(document.activeElement).toBe(field);
+  fireEvent.keyDown(field, { key: "Escape" });
+  expect(screen.queryByRole("list", { name: "Other running operations" })).toBeNull();
+  expect(onEscape).not.toHaveBeenCalled();
+  fireEvent.keyDown(field, { key: "Escape" });
+  expect(onEscape).toHaveBeenCalledOnce();
+});
+
 test("it stays live and pressable above a dialog; a press on it keeps the focus in the dialog; no band along the top", async () => {
   render(
     <>
@@ -269,8 +322,34 @@ test("the indicator has a fixed width at the bar's left end, its label cut with 
   expect(box.className).toMatch(/\bbottom-0\b/);
   expect(box.className).toMatch(/\bleft-0\b/);
   expect(box.className).toMatch(/\bh-6\b/);
-  expect(box.className).toMatch(/\bw-72\b/);
-  expect(within(box).getByTitle("Committing").className).toMatch(/\btruncate\b/);
+  expect(box.className).toMatch(/\bw-96\b/);
+  expect(within(box).getByText("Committing").className).toMatch(/\btruncate\b/);
+  // The bar's place is the indicator's width less the bar's left padding and its gap.
+  const place = screen.getByRole("contentinfo", { name: "Status bar" }).querySelector("[data-mg-indicator-place]")!;
+  expect(place.className).toMatch(/w-\[22\.5rem\]/);
+});
+
+test("a long label is cut, never Git's phase and percentage, which stay whole after it", async () => {
+  render(<StatusBar repoId={1} head={{ Branch: "main" }} refs={null} />);
+  const long = "a-remote-whose-name-is-far-too-long-for-the-status-bar";
+  const run = deferred<null>();
+  commands.fetchAll.mockReturnValueOnce(run.promise);
+  act(() => void fetchRepo(1, long));
+  await settle();
+  const opId = commands.fetchAll.mock.calls[0][1] as string;
+  await emit("progress", { op_id: opId, phase: "Resolving deltas", percent: 100 });
+  const box = indicator()!;
+  const label = within(box).getByText(`Fetching ${long}`);
+  expect(label.className).toMatch(/\btruncate\b/);
+  const phase = within(box).getByText("· Resolving deltas 100%");
+  expect(phase.className).toMatch(/\bshrink-0\b/);
+  // Nothing around the phase cuts it.
+  for (let e: HTMLElement | null = phase; e && e !== box; e = e.parentElement) expect(e.className).not.toMatch(/\btruncate\b|overflow-hidden/);
+  expect(within(box).getByRole("button", { name: `Cancel Fetching ${long}` }).className).toMatch(/\bshrink-0\b/);
+  // The whole line is the label's tip.
+  expect(label.closest("[title]")!.getAttribute("title")).toBe(`Fetching ${long} · Resolving deltas 100%`);
+  await act(async () => run.resolve(null));
+  await settle();
 });
 
 test("a clone whose address held a password says so once, as information", async () => {

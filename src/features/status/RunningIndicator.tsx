@@ -29,7 +29,7 @@
  * there only while something runs or its last words are out, changing at most once a second,
  * while its visible text follows every report.
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
@@ -39,10 +39,14 @@ import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { cancelOp, cancelRunning, useRemoteOps, type RemoteOp } from "../remotes/ops";
 
-/** The indicator's width, as a class: the bar keeps a place of it (`INDICATOR_PLACE`). */
-const INDICATOR_WIDTH = "w-72";
-/** The bar's place for the indicator: its width less the bar's left padding (`px-3`). */
-const INDICATOR_PLACE = "w-[16.5rem]";
+/**
+ * The indicator's width, as a class: room for the spinner, a label cut short, Git's longest
+ * usual phase whole (`· Resolving deltas 100%`), `Cancelling…` and a `+N`. The bar keeps a
+ * place of it (`INDICATOR_PLACE`).
+ */
+const INDICATOR_WIDTH = "w-96";
+/** The bar's place for the indicator: its width (24rem) less the bar's left padding (`px-3`) and its gap (`gap-3`). */
+const INDICATOR_PLACE = "w-[22.5rem]";
 
 /** One run as the indicator shows it. */
 type Item = {
@@ -155,17 +159,28 @@ export function RunningIndicator({ repoId }: { repoId: RepoId | null }) {
   );
 }
 
-/** One run on the bar's line: the spinner, what runs (cut, titled), and Cancel; a cancelled run's line alone. */
+/** One run on the bar's line: the spinner, what runs (cut, titled) and its phase (whole), and Cancel; a cancelled run's line alone. */
 function Run({ item }: { item: Item }) {
-  const text = lineOf(item, " · ");
   return (
     <>
       {!item.ended && <span aria-hidden="true" className="mg-spinner shrink-0" />}
-      <span title={text} className="min-w-0 flex-1 truncate">
-        {text}
-      </span>
+      <Words item={item} />
       {!item.ended && <CancelButton item={item} />}
     </>
+  );
+}
+
+/**
+ * What `item` says on one line, its whole text as the tip: the label, cut with an ellipsis
+ * when there is no room, then Git's phase and percentage, never cut.
+ */
+function Words({ item }: { item: Item }) {
+  const phase = !item.ended && item.phase !== null;
+  return (
+    <span title={lineOf(item, " · ")} className="flex min-w-0 flex-1">
+      <span className="min-w-0 truncate">{phase ? item.label : lineOf(item, " · ")}</span>
+      {phase && <span className="shrink-0 whitespace-pre">{` · ${item.phase}`}</span>}
+    </span>
   );
 }
 
@@ -189,6 +204,7 @@ function More({ items }: { items: Item[] }) {
   const [open, setOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLUListElement>(null);
+  const listId = useId();
   useEffect(() => {
     if (!open) return;
     const press = (e: Event) => {
@@ -196,22 +212,22 @@ function More({ items }: { items: Item[] }) {
       if (t && (list.current?.contains(t) || toggle.current?.contains(t))) return;
       setOpen(false);
     };
+    // The first Escape closes the open list, wherever the focus is: on the window, in the
+    // capture phase, it comes before the modal layers' listener, so an open dialog gets the
+    // next one.
     const key = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      // Only with focus in the list, on its button or on nothing: an Escape meant for a
-      // dialog or a field goes there.
-      const at = document.activeElement;
-      if (!(at === null || at === document.body || list.current?.contains(at) || at === toggle.current)) return;
+      if (e.key !== "Escape" || e.isComposing) return;
       e.preventDefault();
       e.stopPropagation();
+      const at = document.activeElement;
       setOpen(false);
-      if (list.current?.contains(at)) toggle.current?.focus();
+      if (at && list.current?.contains(at)) toggle.current?.focus();
     };
     document.addEventListener("pointerdown", press, true);
-    document.addEventListener("keydown", key, true);
+    window.addEventListener("keydown", key, true);
     return () => {
       document.removeEventListener("pointerdown", press, true);
-      document.removeEventListener("keydown", key, true);
+      window.removeEventListener("keydown", key, true);
     };
   }, [open]);
   return (
@@ -220,8 +236,8 @@ function More({ items }: { items: Item[] }) {
         ref={toggle}
         type="button"
         aria-label={`${items.length} more running`}
-        aria-haspopup="true"
         aria-expanded={open}
+        aria-controls={open ? listId : undefined}
         className="shrink-0 rounded border border-border px-1.5 leading-4 text-fg hover:bg-raised"
         onClick={() => setOpen((o) => !o)}
       >
@@ -230,6 +246,7 @@ function More({ items }: { items: Item[] }) {
       {open && (
         <ul
           ref={list}
+          id={listId}
           aria-label="Other running operations"
           className="absolute bottom-full left-2 mb-1 flex max-h-60 w-80 flex-col gap-1 overflow-y-auto rounded-md border border-border bg-surface p-1 shadow-lg"
         >
@@ -244,12 +261,9 @@ function More({ items }: { items: Item[] }) {
 
 /** One row of the `+N` list: what runs and its phase on one line, and its Cancel. */
 function Row({ item }: { item: Item }): ReactNode {
-  const text = lineOf(item, " · ");
   return (
     <li className="flex h-6 min-w-0 items-center gap-2 px-2">
-      <span title={text} className="min-w-0 flex-1 truncate">
-        {text}
-      </span>
+      <Words item={item} />
       {!item.ended && <CancelButton item={item} />}
     </li>
   );
@@ -269,8 +283,9 @@ function useAtMostEverySecond(value: string): string {
       last.current = Date.now();
       setShown(value);
     };
-    if (last.current === 0) {
-      // The first change waits a full second too.
+    if (last.current === 0 || shown === "") {
+      // A change from nothing waits a full second too: the region has just appeared, and a
+      // screen reader may miss words put in it at once.
       last.current = Date.now();
       const t = setTimeout(show, SPEAK_EVERY_MS);
       return () => clearTimeout(t);

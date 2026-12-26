@@ -54,9 +54,13 @@ active tab and one run elsewhere, that one is shown directly. It follows every r
 
 The status bar is in the app's root, which a modal layer makes inert, so the indicator is a portal
 in `document.body` marked `data-mg-above-layers`, fixed over the bar's left end at its height and a
-fixed width (`w-72`); the bar keeps a place of that width in its line while something runs, so the
-branch moves right and nothing else moves. It speaks through one `role="status"` region of its own,
-at most once a second; the bar itself is not a live region. Every layer keeps its box clear of the
+fixed width (`w-96`); the bar keeps a place of that width in its line while something runs, so the
+branch moves right and nothing else moves. A long label is cut with an ellipsis; Git's phase and
+percentage after it are never cut. It speaks through one `role="status"` region of its own, there
+only while something runs or its last words are out, at most once a second, and a second after the
+region appears, so the first words are read; the bar itself is not a live region. The `+N` button
+has `aria-expanded` and `aria-controls`; the first Escape closes its open list, even over a
+dialog. Every layer keeps its box clear of the
 bar (`CLEAR_OF_STATUS_BAR` in `layout/bars.ts`, the `Modal` scrim's bottom padding), the settings
 screen ends above it (`bottom-6`), and menus are kept above it (`STATUS_BAR_PX` in `menu/Menu.tsx`),
 so a press meant for them never lands on the indicator.
