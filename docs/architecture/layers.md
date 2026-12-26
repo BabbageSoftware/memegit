@@ -184,8 +184,10 @@ keeps its own Unix socket code in `crates/askpass/src/transport.rs`.
 | `linux.rs`, `windows/` | stubs whose first line stops the build on that system, followed by the list of items it must supply |
 | `github/` | what the GitHub sign-in needs of the system: `mod.rs` the portable part (the page check, running `ssh-keygen`, the tests' twins), `unix.rs` owner-only modes and the date, `macos.rs` the Keychain (`SystemStore`), `/usr/bin/open`, `/usr/bin/pbcopy`; `linux.rs` and `windows.rs` stubs |
 
-A function a system lacks is a compile error on that system alone. The interface learns the
-system when it is built, from a Vite constant.
+A function a system lacks is a compile error on that system alone. The core knows its own
+system through `platform::OS_NAME` and the `os` module. The interface knows its system from
+its build: the Vite constant `__MG_OS__`, set from `TAURI_ENV_PLATFORM` or else from the
+machine that builds it.
 
 ### `crates/askpass/`: the prompt helper
 
