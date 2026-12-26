@@ -408,21 +408,17 @@ test("a connect approved in a dialog opened anywhere (the pull request entry's) 
 test("a code the clipboard refuses is told with the copy key of the system", async () => {
   for (const [which, key] of [["macos", "⌘C"], ["windows", "Ctrl+C"], ["linux", "Ctrl+C"]] as const) {
     setOsForTests(which);
-    try {
-      notices.errors = [];
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-      vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(() => Promise.reject(new Error("denied"))) } });
-      commands.githubConnectStatus.mockResolvedValueOnce("Starting").mockResolvedValueOnce({ Waiting: { user_code: "WDJB-MJHT" } });
-      await openDialog();
-      await settle();
-      await act(async () => void (await vi.advanceTimersByTimeAsync(POLL_MS)));
-      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
-      await settle();
-      expect(notices.errors).toEqual([{ kind: "Internal", message: `Could not copy the code. Select it and press ${key}.`, detail: null }]);
-      cleanup();
-      vi.useRealTimers();
-    } finally {
-      setOsForTests("macos");
-    }
+    notices.errors = [];
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(() => Promise.reject(new Error("denied"))) } });
+    commands.githubConnectStatus.mockResolvedValueOnce("Starting").mockResolvedValueOnce({ Waiting: { user_code: "WDJB-MJHT" } });
+    await openDialog();
+    await settle();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(POLL_MS)));
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await settle();
+    expect(notices.errors).toEqual([{ kind: "Internal", message: `Could not copy the code. Select it and press ${key}.`, detail: null }]);
+    cleanup();
+    vi.useRealTimers();
   }
 });

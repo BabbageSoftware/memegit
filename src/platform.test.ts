@@ -5,10 +5,9 @@
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { afterEach, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import { installBrowserKeyGuard, isMac, keyLabel, modPressed, os, setOsForTests } from "./platform";
 
-afterEach(() => setOsForTests("macos"));
 
 test("under Vitest the platform is macOS until a test injects another", () => {
   expect(os()).toBe("macos");
@@ -138,4 +137,13 @@ test("the scan reads the sources it should", () => {
   expect(files).toContain("main.tsx");
   expect(files).toContain(join("features", "palette", "shortcut.ts"));
   expect(readFileSync(resolve(SRC, "platform.ts"), "utf8").length).toBeGreaterThan(0);
+});
+
+test("a test may leave another system injected…", () => {
+  setOsForTests("windows");
+  expect(os()).toBe("windows");
+});
+
+test("…and the next test starts on macOS again (`test/setup.ts`)", () => {
+  expect(os()).toBe("macos");
 });

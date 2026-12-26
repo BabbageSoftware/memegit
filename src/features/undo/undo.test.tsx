@@ -1179,6 +1179,3 @@ test("on Windows Ctrl+Z opens the undo dialog, and is left to a text field, the 
   const dialog = screen.getByRole("dialog", { name: "Undo: Discard 3 files" });
   expect(dialog.textContent).not.toContain("⌘");
 });
-
-// The tests above that inject another system set macOS back here.
-afterEach(() => setOsForTests("macos"));

@@ -2951,12 +2951,8 @@ describe("hovering the branch column", () => {
     fireEvent.pointerDown(document.body, { button: 0, ctrlKey: true });
     expect(card()).not.toBeNull();
     setOsForTests("windows");
-    try {
-      fireEvent.pointerDown(document.body, { button: 0, ctrlKey: true });
-      expect(card()).toBeNull();
-    } finally {
-      setOsForTests("macos");
-    }
+    fireEvent.pointerDown(document.body, { button: 0, ctrlKey: true });
+    expect(card()).toBeNull();
   });
 
   test("a press outside the card hides it; a press on it does not", async () => {

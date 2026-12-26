@@ -1808,22 +1808,18 @@ describe("right-clicking the workspace", () => {
   test("on Windows and Linux a Control-press on a divider is a plain press with Control: it resizes", async () => {
     for (const which of ["windows", "linux"] as const) {
       setOsForTests(which);
-      try {
-        render(<Workspace repoId={5} onError={() => {}} />);
-        await screen.findByText("feat/x");
-        await frame();
-        for (const name of ["Resize references", "Resize details", "Resize branch column"]) {
-          const divider = screen.getByRole("separator", { name });
-          const before = divider.getAttribute("aria-valuenow");
-          fireEvent.pointerDown(divider, { button: 0, buttons: 1, ctrlKey: true, clientX: 300, pointerId: 1 });
-          fireEvent.pointerMove(divider, { buttons: 1, ctrlKey: true, clientX: 360, pointerId: 1 });
-          fireEvent.pointerUp(divider, { clientX: 360, pointerId: 1 });
-          expect(screen.getByRole("separator", { name }).getAttribute("aria-valuenow"), name).not.toBe(before);
-        }
-        cleanup();
-      } finally {
-        setOsForTests("macos");
+      render(<Workspace repoId={5} onError={() => {}} />);
+      await screen.findByText("feat/x");
+      await frame();
+      for (const name of ["Resize references", "Resize details", "Resize branch column"]) {
+        const divider = screen.getByRole("separator", { name });
+        const before = divider.getAttribute("aria-valuenow");
+        fireEvent.pointerDown(divider, { button: 0, buttons: 1, ctrlKey: true, clientX: 300, pointerId: 1 });
+        fireEvent.pointerMove(divider, { buttons: 1, ctrlKey: true, clientX: 360, pointerId: 1 });
+        fireEvent.pointerUp(divider, { clientX: 360, pointerId: 1 });
+        expect(screen.getByRole("separator", { name }).getAttribute("aria-valuenow"), name).not.toBe(before);
       }
+      cleanup();
     }
   });
 });

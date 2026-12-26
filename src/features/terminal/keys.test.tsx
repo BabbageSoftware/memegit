@@ -72,7 +72,6 @@ afterEach(() => {
   disposeTerminal(1);
   cleanup();
   vi.unstubAllGlobals();
-  setOsForTests("macos");
 });
 
 /** Shows the screen; returns the stand-in terminal and a spy on what reaches the window. */

@@ -464,13 +464,9 @@ test("the panel names the key that leaves the terminal: ⌘ Esc on macOS, Ctrl+S
   cleanup();
   for (const which of ["windows", "linux"] as const) {
     setOsForTests(which);
-    try {
-      render(<BottomPanel repoId={1} />);
-      await settle();
-      expect(screen.getByText("Ctrl+Shift+E leaves the terminal")).toBeTruthy();
-      cleanup();
-    } finally {
-      setOsForTests("macos");
-    }
+    render(<BottomPanel repoId={1} />);
+    await settle();
+    expect(screen.getByText("Ctrl+Shift+E leaves the terminal")).toBeTruthy();
+    cleanup();
   }
 });

@@ -263,18 +263,14 @@ test("a confirmation for a repository waits while a write of it runs: its action
 test("on Windows and Linux the line names Ctrl+Z", async () => {
   for (const which of ["windows", "linux"] as const) {
     setOsForTests(which);
-    try {
-      render(<ConfirmDialog />);
-      act(() => void confirm({ title: "Undoable", body: "b", action: "Delete", danger: true, undo: { kind: "undoable" } }));
-      await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
-      const dialog = screen.getByRole("alertdialog");
-      expect(dialog.textContent).toContain("You can undo this with Ctrl+Z.");
-      expect(dialog.textContent).not.toContain("⌘");
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
-      cleanup();
-    } finally {
-      setOsForTests("macos");
-    }
+    render(<ConfirmDialog />);
+    act(() => void confirm({ title: "Undoable", body: "b", action: "Delete", danger: true, undo: { kind: "undoable" } }));
+    await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog.textContent).toContain("You can undo this with Ctrl+Z.");
+    expect(dialog.textContent).not.toContain("⌘");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+    cleanup();
   }
 });

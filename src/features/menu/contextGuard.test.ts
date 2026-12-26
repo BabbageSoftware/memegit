@@ -190,22 +190,18 @@ test("text entry is the cursor rule set's text entry, selector for selector", ()
 test("off macOS a Control-click is a plain click with Control: its press, click and double click go on; the right button is still cancelled", () => {
   for (const which of ["windows", "linux"] as const) {
     setOsForTests(which);
-    try {
-      const el = place("<div>plain</div>");
-      const heard: string[] = [];
-      for (const type of ["click", "dblclick"]) el.addEventListener(type, () => heard.push(type));
-      expect(prevented(el, "mousedown", { button: 0, ctrlKey: true, detail: 1 })).toBe(false);
-      expect(prevented(el, "click", { button: 0, ctrlKey: true, detail: 1 })).toBe(false);
-      expect(prevented(el, "mousedown", { button: 0, ctrlKey: true, detail: 2 })).toBe(false);
-      expect(prevented(el, "click", { button: 0, ctrlKey: true, detail: 2 })).toBe(false);
-      expect(prevented(el, "dblclick", { button: 0, ctrlKey: true, detail: 2 })).toBe(false);
-      expect(heard).toEqual(["click", "click", "dblclick"]);
-      // The right button: no focus move, no browser menu.
-      expect(prevented(el, "mousedown", { button: 2 })).toBe(true);
-      expect(prevented(el, "contextmenu", { button: 2 })).toBe(true);
-    } finally {
-      setOsForTests("macos");
-    }
+    const el = place("<div>plain</div>");
+    const heard: string[] = [];
+    for (const type of ["click", "dblclick"]) el.addEventListener(type, () => heard.push(type));
+    expect(prevented(el, "mousedown", { button: 0, ctrlKey: true, detail: 1 })).toBe(false);
+    expect(prevented(el, "click", { button: 0, ctrlKey: true, detail: 1 })).toBe(false);
+    expect(prevented(el, "mousedown", { button: 0, ctrlKey: true, detail: 2 })).toBe(false);
+    expect(prevented(el, "click", { button: 0, ctrlKey: true, detail: 2 })).toBe(false);
+    expect(prevented(el, "dblclick", { button: 0, ctrlKey: true, detail: 2 })).toBe(false);
+    expect(heard).toEqual(["click", "click", "dblclick"]);
+    // The right button: no focus move, no browser menu.
+    expect(prevented(el, "mousedown", { button: 2 })).toBe(true);
+    expect(prevented(el, "contextmenu", { button: 2 })).toBe(true);
   }
 });
 

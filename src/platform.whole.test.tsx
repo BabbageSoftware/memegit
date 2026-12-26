@@ -68,7 +68,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   resetViews();
-  setOsForTests("macos");
 });
 
 test("on Windows the tab bar, the palette, a menu, a confirmation, the undo dialog and the status bar print no ⌘", async () => {

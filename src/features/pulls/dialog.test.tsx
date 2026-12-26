@@ -1265,21 +1265,17 @@ test("on Windows and Linux Ctrl+Enter presses the button and the system key with
   cleanup();
   for (const which of ["windows", "linux"] as const) {
     setOsForTests(which);
-    try {
-      commands.prCreate.mockClear();
-      renderDialog();
-      await settle();
-      await user.keyboard("{Meta>}{Enter}{/Meta}");
-      await settle();
-      expect(commands.prCreate).not.toHaveBeenCalled();
-      await user.keyboard("{Control>}{Enter}{/Control}");
-      await settle();
-      expect(commands.prCreate).toHaveBeenCalledTimes(1);
-      await act(async () => pending.creates[pending.creates.length - 1].reject({ kind: "Io", message: text.UNREACHABLE, detail: null }));
-      cleanup();
-    } finally {
-      setOsForTests("macos");
-    }
+    commands.prCreate.mockClear();
+    renderDialog();
+    await settle();
+    await user.keyboard("{Meta>}{Enter}{/Meta}");
+    await settle();
+    expect(commands.prCreate).not.toHaveBeenCalled();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await settle();
+    expect(commands.prCreate).toHaveBeenCalledTimes(1);
+    await act(async () => pending.creates[pending.creates.length - 1].reject({ kind: "Io", message: text.UNREACHABLE, detail: null }));
+    cleanup();
   }
 });
 

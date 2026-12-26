@@ -52,6 +52,8 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    // After each test the platform is macOS again (`src/test/setup.ts`).
+    setupFiles: ["src/test/setup.ts"],
     projects: [
       { extends: true, test: { name: "node", environment: "node", include: nodeTests } },
       { extends: true, test: { name: "dom", exclude: [...configDefaults.exclude, ...nodeTests] } },
