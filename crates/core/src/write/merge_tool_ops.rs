@@ -263,6 +263,13 @@ async fn run(turn: &WriteTurn<'_>, path: &str, named: &str) -> Result<MergeToolO
              the terminal panel instead."
         )));
     }
+    // The file and its copies are found beside it on disk: only a name this system can
+    // hold as a path (always on Unix; Windows refuses `a\..\x`, `CON`, `a:b`).
+    if !platform::listed_path_allowed(path) {
+        return Err(refused(format!(
+            "{path:?} cannot be a path on this system."
+        )));
+    }
     let settings = tool_settings(repo, &tool);
     if let Some(why) = not_startable(turn, &tool, &settings).await? {
         return Err(refused(why));
