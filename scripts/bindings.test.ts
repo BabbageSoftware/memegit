@@ -32,7 +32,7 @@ function run(exitWith: number, cwd: string): Run {
     `#!/bin/sh\n{ printf '%s\\n' "$@"; printf 'cwd=%s\\n' "$PWD"; printf 'update=%s\\n' "$UPDATE_BINDINGS"; } >'${out}'\nexit ${exitWith}\n`,
   );
   chmodSync(join(bin, "cargo"), 0o755);
-  const env = { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` };
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` };
   delete env.UPDATE_BINDINGS;
   const r = spawnSync(process.execPath, [script], { cwd, env, encoding: "utf8" });
   const lines = readFileSync(out, "utf8").split("\n").filter(Boolean);
