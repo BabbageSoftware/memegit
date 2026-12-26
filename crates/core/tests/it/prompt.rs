@@ -391,7 +391,10 @@ fn oversized_or_malformed_frames_close_the_connection() {
     joined(asked);
 }
 
+// A socket path's length limit; a Windows pipe name is made by the core and does not depend on
+// the folder (its twin is below).
 #[test]
+#[cfg(unix)]
 fn start_fails_clearly_when_the_socket_path_is_too_long() {
     let dir = tempfile::tempdir().unwrap();
     let long = dir.path().join("d".repeat(120));
@@ -400,7 +403,9 @@ fn start_fails_clearly_when_the_socket_path_is_too_long() {
     assert!(err.message.contains("too long"), "{}", err.message);
 }
 
+// A socket file left behind; a Windows pipe name leaves nothing behind (its twin is below).
 #[test]
+#[cfg(unix)]
 fn a_stale_socket_file_does_not_stop_the_hub() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("p");
@@ -427,6 +432,30 @@ fn a_stale_socket_file_does_not_stop_the_hub() {
     };
     hub.answer(request.prompt_id, Some("ok".into()));
     assert_eq!(joined(asked).as_deref(), Some("ok"));
+}
+
+#[test]
+#[cfg(windows)]
+fn listening_fails_clearly_when_the_endpoint_is_not_a_local_pipe_name() {
+    for name in [
+        r"\\server\pipe\memegit-0123",
+        r"C:\temp\askpass.sock",
+        r"\\.\pipe\a.b",
+    ] {
+        let err = prompt_listen(&PathBuf::from(name)).err().expect(name);
+        assert_eq!(err.kind, ErrorKind::Io);
+        assert_eq!(err.message, "Could not listen for credential prompts.");
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn a_pipe_name_in_use_cannot_be_listened_on_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = PromptHub::start(&dir.path().join("p"), |_| {}).unwrap();
+    let err = prompt_listen(hub.socket_path()).err().expect("in use");
+    assert_eq!(err.kind, ErrorKind::Io);
+    assert_eq!(err.message, "Could not listen for credential prompts.");
 }
 
 #[test]

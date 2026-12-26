@@ -16,6 +16,19 @@
 //! here by path, so the helper and the core run the same code. Reads and writes there are
 //! overlapped I/O with a time limit; [`Listener::accept`] waits without one, and the hub wakes
 //! it at shutdown by connecting to itself, as on Unix.
+//!
+//! Why that wake cannot miss: `accept` waits only while an instance of ours is listening (an
+//! instance exists from `listen` on, and the next one is made before `accept` returns). The
+//! hub's connection reaches that instance; if another client takes it first, `accept` returns
+//! for that client and the hub's loop sees it is closed. Once no new instance can be made,
+//! `accept` fails at once on every call and never waits again (see [`Next::Failed`]). A later
+//! start uses a new random name, so nothing left here can stand in its way.
+
+//!
+//! The visibility of the items `platform/mod.rs` reaches through `windows/mod.rs` is
+//! `pub(in crate::platform)` (the frame re-exports them one level up); helpers used only in
+//! `windows/` are `pub(super)`. The included files' items are `pub(crate)`, valid in both crates
+//! that include them.
 
 #[path = "../../../../askpass/src/pipe_conn.rs"]
 mod pipe_conn;
@@ -36,17 +49,18 @@ use windows_sys::Win32::Storage::FileSystem::{
     PIPE_ACCESS_DUPLEX,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, NAMED_PIPE_MODE,
-    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
+    NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::INFINITE;
 
-pub(super) use pipe_conn::{Stream, UserSid, wide};
+pub(in crate::platform) use pipe_conn::Stream;
+pub(super) use pipe_conn::{UserSid, wide};
 
 use super::acl::PrivateDescriptor;
 
 /// The longest endpoint [`super::super::prompt_listen`] accepts: a pipe name's limit.
-pub(super) const MAX_SOCKET_PATH: usize = pipe_name::MAX_PIPE_NAME;
+pub(in crate::platform) const MAX_SOCKET_PATH: usize = pipe_name::MAX_PIPE_NAME;
 
 /// How many instances of the pipe may exist at once (connected ones and the one waiting),
 /// bounded as a socket's backlog bounds its waiting connections (std listens with 128).
@@ -55,39 +69,55 @@ const INSTANCES: u32 = 128;
 /// Each instance's input and output buffer, in bytes: one whole frame (64 KiB).
 const BUFFER: u32 = 64 * 1024;
 
+/// How many times [`Listener::accept`] tries to make the next instance, while it still holds
+/// the one just connected (so the name cannot lapse in between).
+const NEXT_TRIES: u32 = 5;
+
+/// The wait between two of those tries.
+const NEXT_RETRY: std::time::Duration = std::time::Duration::from_millis(20);
+
 /// The prompt pipe's server: the name, and the instance waiting for the next client.
-pub(super) struct Listener {
+pub(in crate::platform) struct Listener {
     /// The pipe name, NUL-terminated UTF-16.
     name: Vec<u16>,
-    /// The instance the next client connects to; `None` only after making one failed (the
-    /// next [`Listener::accept`] tries again).
-    next: Mutex<Option<Stream>>,
+    /// The instance the next client connects to, or that none could be made.
+    next: Mutex<Next>,
+}
+
+/// What [`Listener::accept`] has for the next client.
+enum Next {
+    /// An instance of ours, listening.
+    Waiting(Stream),
+    /// No next instance could be made: the name is not served again in this session (claiming
+    /// it again, once it has lapsed, could join a pipe someone else made in the gap). Every
+    /// later `accept` fails at once; helpers then fail to connect, and are refused.
+    Failed,
 }
 
 /// Creates the pipe `path` (a name [`prompt_endpoint`] made) with its first instance, which
 /// fails if the name exists already, whoever holds it. Nothing to remove first: a pipe name
 /// lasts only while a handle to it is open. `InvalidInput` for a name that is not a local pipe
 /// name.
-pub(super) fn listen(path: &Path) -> io::Result<Listener> {
+pub(in crate::platform) fn listen(path: &Path) -> io::Result<Listener> {
     let name: Vec<u16> = pipe_name_of(path)?;
     let first: Stream = new_instance(&name, true)?;
     Ok(Listener {
         name,
-        next: Mutex::new(Some(first)),
+        next: Mutex::new(Next::Waiting(first)),
     })
 }
 
 impl Listener {
     /// Waits, without a time limit, for the next client; then makes the instance the client
-    /// after it connects to (if that fails, the next call tries again). The second value
-    /// stands where a socket's peer address is, which `mod.rs` does not use.
-    pub(super) fn accept(&self) -> io::Result<(Stream, ())> {
+    /// after it connects to, trying [`NEXT_TRIES`] times while the connected one keeps the name
+    /// (if all fail, see [`Next::Failed`]; the client just connected is still served). The
+    /// second value stands where a socket's peer address is, which `mod.rs` does not use.
+    pub(in crate::platform) fn accept(&self) -> io::Result<(Stream, ())> {
         let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
-        let instance: Stream = match next.take() {
-            Some(instance) => instance,
-            // No instance is left, so the name may have lapsed: claim it as a first instance
-            // again rather than join whatever now holds it.
-            None => new_instance(&self.name, true)?,
+        let Next::Waiting(mut instance) = std::mem::replace(&mut *next, Next::Failed) else {
+            return Err(io::Error::other(
+                "the prompt pipe is no longer served: no new instance of it could be made",
+            ));
         };
         // SAFETY: ConnectNamedPipe takes the pipe handle and the OVERLAPPED that `overlapped`
         // keeps alive until the operation has ended.
@@ -102,9 +132,25 @@ impl Listener {
                     e.raw_os_error().map(|code| code as u32),
                     Some(ERROR_PIPE_CONNECTED | ERROR_NO_DATA)
                 ) => {}
-            Err(e) => return Err(e),
+            Err(e) => {
+                // Keep the instance (and so the name), reset for the next call.
+                // SAFETY: the handle is a live server end; nothing is pending on it.
+                unsafe { DisconnectNamedPipe(instance.handle()) };
+                *next = Next::Waiting(instance);
+                return Err(e);
+            }
         }
-        *next = new_instance(&self.name, false).ok();
+        let mut made = new_instance(&self.name, false);
+        for _ in 1..NEXT_TRIES {
+            if made.is_ok() {
+                break;
+            }
+            std::thread::sleep(NEXT_RETRY);
+            made = new_instance(&self.name, false);
+        }
+        if let Ok(waiting) = made {
+            *next = Next::Waiting(waiting);
+        }
         Ok((instance, ()))
     }
 }
@@ -154,7 +200,7 @@ fn pipe_name_of(path: &Path) -> io::Result<Vec<u16>> {
 
 /// Connects to the pipe `path` as a client (the hub at shutdown, to wake its own accept loop,
 /// and tests acting as the helper), after the checks `pipe_conn::connect` makes.
-pub(super) fn connect(path: &Path) -> io::Result<Stream> {
+pub(in crate::platform) fn connect(path: &Path) -> io::Result<Stream> {
     let Some(text) = path.to_str() else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -166,7 +212,7 @@ pub(super) fn connect(path: &Path) -> io::Result<Stream> {
 
 /// True when the process at the other end of `stream` (`GetNamedPipeClientProcessId`) runs as
 /// this user: its token's user SID equals ours. False when the system does not say.
-pub(super) fn peer_is_same_user(stream: &Stream) -> bool {
+pub(in crate::platform) fn peer_is_same_user(stream: &Stream) -> bool {
     let mut client: u32 = 0;
     // SAFETY: the handle is a live pipe handle; writes one integer we own.
     if unsafe { GetNamedPipeClientProcessId(stream.handle(), &mut client) } == 0 {
@@ -179,7 +225,7 @@ pub(super) fn peer_is_same_user(stream: &Stream) -> bool {
 /// bits; `dir` and `name` are not part of it (a pipe lives in no folder). If the random
 /// generator fails, `dir/name`, which [`listen`] refuses (not a pipe name), so the hub does
 /// not start rather than listen on a name someone could guess.
-pub(super) fn prompt_endpoint(dir: &Path, name: &str) -> PathBuf {
+pub(in crate::platform) fn prompt_endpoint(dir: &Path, name: &str) -> PathBuf {
     let mut bytes = [0u8; 16];
     if super::random_bytes(&mut bytes).is_err() {
         return dir.join(name);
@@ -190,7 +236,7 @@ pub(super) fn prompt_endpoint(dir: &Path, name: &str) -> PathBuf {
 
 /// [`super::super::prompt_parent_dir`]: the temporary folder, which on Windows is per user
 /// (`GetTempPath2W`).
-pub(super) fn prompt_parent_dir() -> PathBuf {
+pub(in crate::platform) fn prompt_parent_dir() -> PathBuf {
     std::env::temp_dir()
 }
 
@@ -218,7 +264,9 @@ mod tests {
     fn the_prompt_pipe_grants_only_this_user() {
         let listener = listen(&endpoint()).unwrap();
         let next = listener.next.lock().unwrap();
-        let instance = next.as_ref().unwrap();
+        let Next::Waiting(instance) = &*next else {
+            panic!("no instance is listening");
+        };
         let security = super::super::acl::Security::of(instance.handle()).unwrap();
         let user = UserSid::of_this_process().unwrap();
         assert!(security.owned_by(&user));
@@ -301,6 +349,19 @@ mod tests {
             assert_eq!(err.kind(), io::ErrorKind::TimedOut);
             assert!(started.elapsed() < Duration::from_secs(2));
         }
+    }
+
+    #[test]
+    fn once_no_instance_can_be_made_accept_fails_at_once_and_claims_nothing() {
+        let path = endpoint();
+        let listener = listen(&path).unwrap();
+        *listener.next.lock().unwrap() = Next::Failed;
+        let started = Instant::now();
+        assert!(listener.accept().is_err());
+        assert!(listener.accept().is_err());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        // The first instance is gone with the state, and nothing claimed the name again.
+        assert!(connect(&path).is_err());
     }
 
     #[test]
