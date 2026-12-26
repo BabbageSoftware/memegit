@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # The project's full check (`npm run check`). Two halves that share no inputs run at the
 # same time: the web half (tsc, the comment check, vitest, vite build, then the bundle
-# check on what vite just built) and the Rust half (fmt, clippy, test; one after another,
-# since clippy and test share target/'s lock). A debug build does not embed dist/, so
-# neither half reads what the other writes.
+# check on what vite just built) and the Rust half (fmt, clippy, the third-party notices
+# check, test; one after another, since clippy and test share target/'s lock). A debug
+# build does not embed dist/, so neither half reads what the other writes. The notices
+# check runs `cargo metadata --offline` for both Mac targets, which reads the registry
+# sources cargo fetches: it runs after clippy, which fetches what the host's build needs
+# (a package only the other target needs takes a `cargo fetch`), and in the half where no
+# other cargo runs beside it. It also reads `node_modules` and `package-lock.json`, which
+# the web half only reads.
 #
 # Within a half the steps run in order and the half stops at its first failing step, as
 # the old `&&` chain did; the other half runs to its end. Each step prints one line as it
@@ -76,6 +81,7 @@ web_half() {
 rust_half() {
   step rust cargo fmt --check
   step rust cargo clippy --workspace --all-targets -- -D warnings
+  step rust node scripts/third-party-notices.mjs --check
   step rust cargo test --workspace
   half_status rust
 }

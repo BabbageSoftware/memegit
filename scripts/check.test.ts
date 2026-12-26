@@ -30,6 +30,7 @@ test("check.sh runs its steps in the expected order within each half, the commen
   expect(steps("rust")).toEqual([
     "cargo fmt --check",
     "cargo clippy --workspace --all-targets -- -D warnings",
+    "node scripts/third-party-notices.mjs --check",
     "cargo test --workspace",
   ]);
   const pkg = JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8"));

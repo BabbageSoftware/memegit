@@ -388,7 +388,9 @@ enum Lang {
 /// vendored library is built with (TypeScript, TSX, JavaScript, Python, Go, Rust, Java)
 /// and the data formats with a parser already in the build. Anything else (Markdown,
 /// CSV and the like, which the library reads but nothing here can check) is left. YAML
-/// is not tried: its indentation is meaning, and its parser's licence is not the app's.
+/// is not tried: its indentation is meaning. It was also dropped to take `ryu` (which
+/// `serde_yaml` needs; Apache-2.0 OR BSL-1.0, no MIT) out of the build, but the vendored
+/// library uses `serde_yaml` itself, so both still ship: see `vendor/README.md`.
 const EXTENSIONS: &[(&str, Lang)] = &[
     (".ts", Lang::Code),
     (".mts", Lang::Code),

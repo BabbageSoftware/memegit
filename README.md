@@ -192,10 +192,11 @@ vulnerability** on the repository's **Security** tab.
 
 ## License
 
-memegit is released under the [MIT License](LICENSE). The third-party crates that automatic
-conflict resolution brings, with their licences, are listed in
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md); it is not yet a full list of memegit's
-dependencies. The two vendored crates and their changes are described in
+memegit is released under the [MIT License](LICENSE). Every third-party package whose code ships
+in the app, with its licence and every licence and notice file it ships, is listed in
+[src-tauri/resources/THIRD-PARTY-NOTICES.txt](src-tauri/resources/THIRD-PARTY-NOTICES.txt),
+which the app bundle carries next to `LICENSE`; [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)
+says how that list is made. The two vendored crates and their changes are described in
 [vendor/README.md](vendor/README.md).
 
 ## Acknowledgements

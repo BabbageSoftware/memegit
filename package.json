@@ -12,7 +12,8 @@
     "bindings": "UPDATE_BINDINGS=1 cargo test -p memegit --lib bindings_are_current",
     "fixtures": "cargo build --release -p memegit-fixtures && target/release/memegit-fixtures history target/fixtures/history && target/release/memegit-fixtures tree target/fixtures/tree",
     "check": "scripts/check.sh",
-    "check:comments": "node scripts/check-comments.mjs"
+    "check:comments": "node scripts/check-comments.mjs",
+    "notices": "node scripts/third-party-notices.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "6.11.2",

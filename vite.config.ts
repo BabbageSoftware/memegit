@@ -10,6 +10,7 @@ const nodeTests = [
   "scripts/check-bundle.test.ts",
   "scripts/check-comments.test.ts",
   "scripts/check.test.ts",
+  "scripts/third-party-notices.test.ts",
   "scripts/measure-scripts.test.ts",
   "src/features/changes/message.test.ts",
   "src/features/graph/limitText.test.ts",

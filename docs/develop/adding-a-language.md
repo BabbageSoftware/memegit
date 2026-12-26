@@ -39,9 +39,11 @@ parses (`parses` counts no tree as not parsing), so every file of that kind is l
    Cargo needs the network to fetch them once. Every build runs with `--locked` for the askpass
    helper ([building.md](building.md#the-askpass-helper-is-built-first)), so the lock must be
    updated and committed with the change.
-3. **The notices.** Add each new package to `THIRD-PARTY-NOTICES.md`, with the licence its
-   manifest declares. Read each licence first: change 4 in `vendor/README.md` removed crates that
-   are Apache-2.0 only.
+3. **The notices.** Run `npm run notices` and commit the regenerated
+   `src-tauri/resources/THIRD-PARTY-NOTICES.txt` (`npm run check` fails until you do). Add each new
+   package to the table in `THIRD-PARTY-NOTICES.md` too, with the licence its manifest declares.
+   Read each licence first: change 4 in `vendor/README.md` removed crates that are Apache-2.0
+   only.
 4. **The extension.** Add each extension to `EXTENSIONS` in `pure.rs`, and update its comment.
 5. **The rules that read lines.** Check that each rule after the merge reads the new language
    right:
