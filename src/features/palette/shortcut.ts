@@ -1,19 +1,24 @@
 /**
- * Cmd+K, the palette's shortcut, from anywhere in the window: a text field, the graph,
- * the terminal (which lets ⌘ keys through to the window and keeps this one from the
- * shell). It opens the palette only while no dialog, confirmation or prompt is open; a
- * held key's repeats open nothing. Cmd+K while the palette is open is the palette's own
- * (it closes it) and does not reach this listener.
+ * The palette's shortcut, ⌘K on macOS and Ctrl+K on Windows and Linux, from anywhere in
+ * the window: a text field, the graph, the terminal (on macOS it lets ⌘ keys through to
+ * the window and keeps this one from the shell; on Windows and Linux Ctrl+K is the
+ * shell's and Ctrl+Shift+K reaches the window). It opens the palette only while no dialog,
+ * confirmation or prompt is open; a held key's repeats open nothing. The shortcut while
+ * the palette is open is the palette's own (it closes it) and does not reach this listener.
  */
+import { modPressed } from "../../platform";
 import { topLayer } from "../layout/layers";
 import { openPalette } from "./store";
 
 /** The parts of a key event the shortcut test reads, so a test can pass a plain object. */
-type Keys = { key: string; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean };
+type Keys = { key: string; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean };
 
-/** Whether the key is Cmd+K (either case of K) with neither Ctrl nor Option held; Shift does not matter. */
+/**
+ * Whether the key is the shortcut modifier with K (either case): ⌘ without Ctrl on macOS,
+ * Ctrl without the system key elsewhere; never with Option (Alt). Shift does not matter.
+ */
 export function isPaletteShortcut(e: Keys): boolean {
-  return !!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "k";
+  return modPressed(e) && !e.altKey && e.key.toLowerCase() === "k";
 }
 
 /**

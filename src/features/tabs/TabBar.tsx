@@ -6,6 +6,7 @@
  */
 import type { KeyboardEvent } from "react";
 import type { RepoId, RepoInfo } from "../../ipc/bindings";
+import { isMac, keyLabel } from "../../platform";
 import { closeTabAction, tabBarActions } from "../actions/appActions";
 import { BellIcon, RepoIcon, SearchIcon, SettingsIcon } from "../icons/icons";
 import { INBOX_TOGGLE, toggleInbox, useInboxOpen } from "../notify/Inbox";
@@ -34,13 +35,13 @@ type Props = {
   onClone: () => void;
   /** Opens Settings; with none, the Settings button is left out. */
   onSettings?: () => void;
-  /** Opens the command palette (also Cmd+K). */
+  /** Opens the command palette (also its shortcut, ⌘K or Ctrl+K). */
   onPalette?: () => void;
 };
 
 /**
  * One tab per open repository, plus the Open, New and Clone buttons, the command
- * palette's ⌘K, the notifications' bell (with how many are unread), and Settings.
+ * palette's shortcut, the notifications' bell (with how many are unread), and Settings.
  *
  * The tab list holds only tabs. One tab is in the Tab order (the active one); the arrow
  * keys, Home and End move between tabs and show the tab reached, and Delete closes the
@@ -119,13 +120,13 @@ export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit, on
       {onPalette && (
         <button
           aria-label="Command palette"
-          aria-keyshortcuts="Meta+K"
-          title="Command palette (⌘K)"
+          aria-keyshortcuts={isMac() ? "Meta+K" : "Control+K"}
+          title={`Command palette (${keyLabel("K")})`}
           className={`ml-auto ${CORNER_BUTTON} gap-1.5 px-2.5`}
           onClick={onPalette}
         >
           <SearchIcon className="size-[18px] shrink-0" />
-          <span className="rounded-sm border border-border px-1 text-sm leading-none">⌘K</span>
+          <span className="rounded-sm border border-border px-1 text-sm leading-none">{keyLabel("K")}</span>
         </button>
       )}
       <Bell first={!onPalette} />
