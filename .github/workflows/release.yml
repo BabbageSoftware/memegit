@@ -33,9 +33,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-          - os: macos-latest
-    runs-on: ${{ matrix.os }}
+          - name: windows
+            runs-on: [windows-latest]
+          # macOS builds on the project's own Mac, a self-hosted runner registered on this
+          # repository (Settings > Actions > Runners). It needs rustup, Node and Xcode's
+          # command line tools installed.
+          - name: macos
+            runs-on: [self-hosted, macOS]
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.runs-on }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
