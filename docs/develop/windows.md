@@ -150,7 +150,7 @@ The Windows bundle settings are in `src-tauri/tauri.windows.conf.json`, which Ta
 | `bundle.targets` | `["nsis"]` | An NSIS installer, an `.exe`. |
 | `bundle.windows.nsis.installMode` | `currentUser` | Installs for the current user, with no administrator prompt. |
 | `bundle.windows.webviewInstallMode` | `downloadBootstrapper`, `silent` | Where the WebView2 Runtime is missing, the installer downloads Microsoft's bootstrapper and runs it. Where it is present, nothing is downloaded. |
-| `bundle.icon` | `icons/icon.ico`, `icons/icon.png` | The `.ico` is the executable's and the installer's icon. |
+| `bundle.icon` | `icons/icon.ico`, `icons/icon.png` | The `.ico` is the executable's and the installer's icon; `tauri-build` needs it for the Windows executable's resources. It was converted from `icon.png` by the Tauri CLI (`tauri icon`) and holds 16, 24, 32, 48, 64 and 256 pixel images. |
 
 The shared file keeps the identifier `com.memegit.app`, the helper `memegit-askpass` in
 `externalBin` (Tauri installs it beside `memegit.exe`, where the app looks for it), and the two files in
@@ -165,9 +165,6 @@ started; choose "More info", then "Run anyway".
 
 - **In progress.** Nothing on this page has been tried on Windows yet. Expect the first rounds to
   fail to compile.
-- **No `icon.ico` yet.** `src-tauri/icons/` holds `icon.icns` and `icon.png` only. `tauri-build`
-  needs `icons/icon.ico` for the Windows executable's resources, so `check-app` and every later
-  step that builds the app fail until it is added. The script's prerequisites report it.
 - **Tests that assume Unix.** Many Rust tests run shell scripts, Unix paths or Unix process
   checks, and the Vitest tests of `scripts/check.sh` and the measure scripts run bash. They fail
   on Windows until they are ported; the log names them.

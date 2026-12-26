@@ -64,6 +64,10 @@ fn windows_builds_a_per_user_nsis_installer_that_fetches_webview2_only_when_miss
         config.bundle.icon,
         vec!["icons/icon.ico".to_string(), "icons/icon.png".to_string()]
     );
+    // tauri-build refuses to build for Windows without the `.ico` (the executable's resources).
+    for icon in &config.bundle.icon {
+        assert!(dir().join(icon).is_file(), "{icon} is missing");
+    }
     // Unsigned: no certificate, no sign command.
     assert_eq!(config.bundle.windows.certificate_thumbprint, None);
     assert!(config.bundle.windows.sign_command.is_none());
