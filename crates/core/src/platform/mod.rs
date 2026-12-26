@@ -1785,18 +1785,14 @@ mod seam_tests {
         for name in ["", ".", "..", ".git", ".GIT", ".Git"] {
             assert!(!super::name_allowed(name), "{name:?}");
         }
-        for name in [
-            "a",
-            "a b",
-            ".gitignore",
-            "git",
-            "..a",
-            "...",
-            ".github",
-            "ä",
-        ] {
+        for name in ["a", "a b", ".gitignore", "git", "..a", ".github", "ä"] {
             assert!(super::name_allowed(name), "{name:?}");
         }
+        // Allowed on Unix; Windows drops a final dot, so Git for Windows refuses it there.
+        #[cfg(unix)]
+        assert!(super::name_allowed("..."));
+        #[cfg(windows)]
+        assert!(!super::name_allowed("..."));
         #[cfg(unix)]
         for name in [
             "", ".", "..", ".git", ".GIT", "a", ".git.", ".git ", "GIT~1", "a:b", "a\\b", "CON",
