@@ -12,8 +12,8 @@ The script does not stop at the first failing step, so one run reports as much a
 
 | What | Version | Notes |
 | --- | --- | --- |
-| [Git for Windows](https://git-scm.com/download/win) | 2.35 or later | The app runs it, and so do the tests. Automatic conflict resolution needs 2.43 or later. |
-| [Rust through rustup](https://rustup.rs) | `1.100.1`, from `rust-toolchain.toml` | Take the default host, `x86_64-pc-windows-msvc`. Then install the pinned toolchain once (below). |
+| [Git for Windows](https://git-scm.com/download/win) | 2.35 or later | The app runs it, and so do the tests. Automatic conflict resolution needs 2.43 or later. In the installer, keep "Git from the command line and also from 3rd-party software", so `git` is on `PATH`. |
+| [Rust through rustup](https://rustup.rs) | `1.100.1`, from `rust-toolchain.toml` | Take the default host, `x86_64-pc-windows-msvc`. `rustup-init` offers to install Visual Studio itself; installing the C++ Build Tools below first is enough. Then install the pinned toolchain once (below). |
 | [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) | current | In the installer, choose the workload "Desktop development with C++". It brings the MSVC compiler and linker and a Windows SDK. The Rust build compiles C code (`aws-lc-sys`, `ring`, the tree-sitter grammars) and links with them. |
 | [Node.js](https://nodejs.org/) | `^22.22.2`, `^24.15.0` or 26 or later | The range `jsdom` asks for ([building.md](building.md#nodejs-and-npm)). npm comes with it. |
 | [WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) | Evergreen | Windows 11 has it. On Windows 10, install it if the script reports it missing. |
@@ -28,6 +28,8 @@ checkout, install the pinned one once, with the two components the checks use:
 ```powershell
 rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
 ```
+
+Open a new PowerShell window after the installers, so its `PATH` has `git`, `cargo` and `node`.
 
 Windows 10 version 1809 (build 17763) or later, x64, is the target. Administrator rights are not
 needed for anything on this page except the installers above.
@@ -50,7 +52,8 @@ The Git for Windows installer sets `core.autocrlf=true`, which checks text files
 out with LF whatever `core.autocrlf` says. That matters: tests compare generated files byte for
 byte (`src/ipc/bindings.ts`, the third-party notices), the shell scripts run under bash, and the
 fixtures hold exact bytes. `crates/core/tests/fixtures/auto_resolve/.gitattributes` turns all
-conversion off for those fixtures.
+conversion off for those fixtures. A new fixture that must keep CRLF goes in a folder with its own
+`.gitattributes` saying `* -text`; anywhere else Git turns its CRLF into LF on commit.
 
 A checkout made before `.gitattributes` existed keeps its CRLF files; the script's "line endings"
 line says so. To check every file out again (this throws away uncommitted changes):
@@ -70,7 +73,11 @@ powershell -ExecutionPolicy Bypass -File scripts\windows\check.ps1
 
 `-ExecutionPolicy Bypass` applies to that one run; no setting changes. The script can be started
 from any folder (give its full path). It is written for Windows PowerShell 5.1, the one Windows
-includes.
+includes. Run it only with that `-File` line: do not dot-source it (`. .\check.ps1`), which would
+run it inside your own session.
+
+After a pull that changed `package-lock.json`, add `-Install`, so `npm ci` brings `node_modules`
+up to date.
 
 | Switch | What it does |
 | --- | --- |
@@ -104,19 +111,32 @@ The tests are split in two so that the core's tests still run when the app crate
 steps before them print any compiler error in full. The interface tools run through `node` with
 the file that `node_modules\.bin`'s shims run.
 
-The script sets, for its own process only, `CARGO_TERM_COLOR=never`, `NO_COLOR=1`,
-`RUST_BACKTRACE=1` and `RUSTUP_AUTO_INSTALL=0`. It contacts nothing itself; cargo and npm fetch
-from crates.io and npm's registry. With `-Bundle`, `tauri build` also downloads NSIS from GitHub
-when it finds none through `NSIS_PATH` or `PATH`.
+While it runs, the script sets `CARGO_TERM_COLOR=never`, `NO_COLOR=1`, `RUST_BACKTRACE=1` and
+`RUSTUP_AUTO_INSTALL=0`, and puts their old values back at the end. It writes to the log any
+variable that changes a build: `CARGO_TARGET_DIR`, `CARGO_HOME`, `RUSTUP_HOME`,
+`RUSTUP_TOOLCHAIN`, `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_TARGET`,
+`RUSTC_WRAPPER`, `CARGO_INCREMENTAL` and `NSIS_PATH`. With `CARGO_TARGET_DIR` set, the `bundle`
+step looks for the installer there. The script contacts nothing itself; cargo and npm fetch from
+crates.io and npm's registry. With `-Bundle`, `tauri build` also downloads NSIS and Tauri's NSIS
+plugin (`nsis_tauri_utils`) from GitHub when it finds no NSIS through `NSIS_PATH` or `PATH`.
 
 ### What to send back
 
-Everything goes to one file, `target\windows-check.log` (UTF-8). The console shows one line per
-step, then a summary: each step's result and time, the cargo and vitest test counts, and the log's
-full path. Send that file back.
+Everything goes to one file, `target\windows-check.log` (UTF-8). The console shows a line when
+each step starts, with the clock time, and one when it ends, with its result and seconds. Then
+comes a summary: each step's result and time, the cargo and vitest test counts, and the log's full
+path. Send that file back. The log has the same clock times; to watch a long step, run
+`Get-Content target\windows-check.log -Wait -Tail 20` in a second window. Ctrl+C stops the run and
+still prints the summary of the steps that ran.
 
-The exit status is 0 when every step that ran passed and none was skipped for a missing tool, and
-1 otherwise.
+Each run first renames the previous log to `target\windows-check.prev.log` (one generation). After
+an `-Only` rerun, send both files. If the log cannot be opened (a second run still writing it,
+say), the script says why, prints everything on the console instead, and exits 2: send the
+console output.
+
+The exit status is 0 when every step that ran passed and none was skipped for a missing tool, 1
+otherwise, and 2 when the log could not be opened, the script was not run as a file, or `-Only`
+named no step.
 
 ## Running the app
 
@@ -129,6 +149,10 @@ npm run tauri dev
 
 `npm run tauri build` (or the script's `-Bundle`) builds the installer, an `.exe` under
 `target\release\bundle\nsis\`.
+
+The `target\debug\memegit.exe` that `build-app` writes is a development build: it loads its
+interface from `http://localhost:5173`, so started on its own it shows an error page. To run the
+app, use `npm run tauri dev`, or install it with the installer from `-Bundle`.
 
 ### npm scripts on Windows
 

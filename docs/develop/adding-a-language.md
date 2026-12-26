@@ -81,6 +81,10 @@ Each case is a folder under `crates/core/tests/fixtures/auto_resolve/<case>/` wi
 No tool writes `weave`: it is the library's answer, so produce it by calling the library on the
 three versions and saving what it returns, then read it.
 
+The folder's own `.gitattributes` (`* -text`) keeps every byte as written, CRLF included. A test
+fixture elsewhere that must keep CRLF needs a folder with such a file: the root `.gitattributes`
+(`* text=auto eol=lf`) turns CRLF into LF when a file is committed.
+
 Add the case's name to one of the lists in `crates/core/tests/it/auto_resolve.rs`:
 
 - `RESOLVED`: the cases every guard accepts. The test checks that the answer is written as
