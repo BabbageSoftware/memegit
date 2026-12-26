@@ -711,7 +711,7 @@ mod tests {
         assert!(within(Duration::from_secs(10), || !tree
             .tree()
             .has_live_member()));
-        reap(child);
+        drop(reap(child));
     }
 
     #[test]
@@ -723,7 +723,7 @@ mod tests {
         let survived = super::process_alive(grandchild);
         end_process(grandchild);
         let _ = child.kill();
-        reap(child);
+        drop(reap(child));
         assert!(survived, "closing the job ended its processes");
     }
 

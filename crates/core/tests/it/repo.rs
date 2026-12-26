@@ -133,6 +133,7 @@ fn resolve_inside_rejects_escapes() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn resolve_inside_rejects_a_symlink_that_leaves_the_repo() {
     let t = TestRepo::new();
@@ -149,6 +150,7 @@ fn resolve_inside_rejects_a_symlink_that_leaves_the_repo() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn resolve_inside_rejects_a_symlink_into_dot_git() {
     let t = TestRepo::new();
@@ -163,6 +165,7 @@ fn resolve_inside_rejects_a_symlink_into_dot_git() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn resolve_inside_allows_a_symlink_that_stays_inside() {
     let t = TestRepo::new();
@@ -202,7 +205,7 @@ const INIT_DIR: &str = "MEMEGIT_TEST_INIT_DIR";
 #[test]
 pub(crate) fn init_creates_a_repository_that_opens() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path().canonicalize().unwrap();
+    let base = memegit_core::platform::canonical(tmp.path()).unwrap();
     let dir = base.join("new project");
     std::fs::create_dir(&dir).unwrap();
     let out = Command::new(std::env::current_exe().unwrap())

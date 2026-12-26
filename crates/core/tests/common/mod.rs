@@ -97,7 +97,7 @@ impl TestRepo {
     /// An empty repository on branch `main`, with a test identity.
     pub fn new() -> Self {
         let root = tempfile::tempdir().expect("create temp dir");
-        let base = root.path().canonicalize().expect("canonicalize temp dir");
+        let base = memegit_core::platform::canonical(root.path()).expect("canonicalize temp dir");
         let path = base.join("repo");
         let global_config = base.join("gitconfig");
         std::fs::create_dir(&path).expect("create repo dir");
@@ -355,19 +355,23 @@ pub fn is_executable(file: &Path) -> bool {
         .success()
 }
 
-/// Writes `script` to `file` and marks it executable.
+/// Writes `script` to `file` and marks it executable (on Windows, which has no executable
+/// bit, only writes it: Git for Windows runs a hook by its `#!` line).
 pub fn write_executable(file: &Path, script: &str) {
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent).expect("create parent dirs");
     }
     std::fs::write(file, script).expect("write script");
-    let ok = Command::new("chmod")
-        .arg("+x")
-        .arg(file)
-        .status()
-        .expect("run chmod")
-        .success();
-    assert!(ok, "chmod +x {}", file.display());
+    #[cfg(unix)]
+    {
+        let ok = Command::new("chmod")
+            .arg("+x")
+            .arg(file)
+            .status()
+            .expect("run chmod")
+            .success();
+        assert!(ok, "chmod +x {}", file.display());
+    }
 }
 
 impl TestRepo {
@@ -398,7 +402,7 @@ impl TestRepo {
     /// `file://` (see [`TestRepo::url`]). Its working-tree methods do not apply.
     pub fn new_bare() -> Self {
         let root = tempfile::tempdir().expect("create temp dir");
-        let base = root.path().canonicalize().expect("canonicalize temp dir");
+        let base = memegit_core::platform::canonical(root.path()).expect("canonicalize temp dir");
         let path = base.join("remote.git");
         let global_config = base.join("gitconfig");
         std::fs::create_dir(&path).expect("create repo dir");
@@ -418,7 +422,7 @@ impl TestRepo {
     /// identity, its own empty global config, and `origin` pointing at `remote`.
     pub fn clone_from(remote: &TestRepo) -> Self {
         let root = tempfile::tempdir().expect("create temp dir");
-        let base = root.path().canonicalize().expect("canonicalize temp dir");
+        let base = memegit_core::platform::canonical(root.path()).expect("canonicalize temp dir");
         let path = base.join("repo");
         let global_config = base.join("gitconfig");
         let home = base.join("home");
@@ -446,9 +450,17 @@ impl TestRepo {
         repo
     }
 
-    /// This repository's `file://` URL.
+    /// This repository's `file://` URL (on Windows `file:///C:/…`, the form a drive's
+    /// path takes in one).
     pub fn url(&self) -> String {
-        format!("file://{}", self.path.display())
+        if cfg!(windows) {
+            format!(
+                "file:///{}",
+                self.path.display().to_string().replace('\\', "/")
+            )
+        } else {
+            format!("file://{}", self.path.display())
+        }
     }
 
     /// A runner whose `git` children see [`TestRepo::clean_env`] only, with the operation
@@ -641,6 +653,7 @@ fn walk(
     dir: &Path,
     files: &mut std::collections::BTreeMap<String, (char, bool, Vec<u8>)>,
 ) {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     for entry in std::fs::read_dir(dir).expect("read folder") {
         let entry = entry.expect("read folder entry");
@@ -663,7 +676,11 @@ fn walk(
         } else if meta.is_dir() {
             walk(root, &path, files);
         } else {
+            #[cfg(unix)]
             let executable = meta.permissions().mode() & 0o111 != 0;
+            // Windows has no executable bit in the file system.
+            #[cfg(not(unix))]
+            let executable = false;
             files.insert(
                 rel,
                 ('f', executable, std::fs::read(&path).expect("read file")),

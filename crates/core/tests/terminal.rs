@@ -5,6 +5,10 @@
 //! [`Started`] guard kills whatever is still running when the test ends, also when an
 //! assertion fails. Waits poll against generous deadlines: the machine may be busy.
 //! The tests run one at a time ([`SERIAL`]) so descriptor counts are this test's own.
+//!
+//! Unix only: the pseudo-terminal, `/bin/sh`, `ps` and the signals are Unix's.
+
+#![cfg(unix)]
 
 mod common;
 
@@ -615,7 +619,7 @@ fn exit_helper() {
 fn an_app_exiting_with_a_terminal_open_ends_its_shell_and_job() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
-    let dir_path = dir.path().canonicalize().unwrap();
+    let dir_path = memegit_core::platform::canonical(dir.path()).unwrap();
     let script = dir_path.join("job");
     std::fs::write(
         &script,
@@ -661,7 +665,7 @@ fn an_app_exiting_while_its_terminal_floods_a_stuck_consumer_quits_at_once() {
     let _serial = serial();
     let _watchdog = watchdog(HANG, "an_app_exiting_while_its_terminal_floods");
     let dir = tempfile::tempdir().unwrap();
-    let dir_path = dir.path().canonicalize().unwrap();
+    let dir_path = memegit_core::platform::canonical(dir.path()).unwrap();
     let leftovers = Leftovers::in_dir(&dir_path);
     let mut helper = Command::new(std::env::current_exe().unwrap())
         .args(["exit_helper", "--exact", "--ignored"])

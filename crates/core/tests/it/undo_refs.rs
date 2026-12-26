@@ -770,7 +770,9 @@ async fn delete_undo_puts_back_values_git_quotes_and_escapes_byte_for_byte() {
 
 /// A branch whose name holds a `"` and a `.` is written back into its own section
 /// only: Git escapes the `"` in the section header, and reads the variable after the key's
-/// last dot, which is the captured one (the planner refuses any other key).
+/// last dot, which is the captured one (the planner refuses any other key). Unix only:
+/// Windows refuses a `"` in a file name, so Git cannot make the branch there.
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn delete_undo_of_a_branch_named_with_a_quote_and_a_dot_writes_its_own_section_only() {
     let repo = based();

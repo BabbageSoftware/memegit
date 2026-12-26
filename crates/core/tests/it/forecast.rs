@@ -514,7 +514,9 @@ fn a_merge_across_the_edge_of_a_shallow_clone_is_unknown() {
     branch_ahead(&source, "f", 3);
     commits(&source, "main", 3);
     let dir = tempfile::tempdir().unwrap();
-    let clone = dir.path().canonicalize().unwrap().join("clone");
+    let clone = memegit_core::platform::canonical(dir.path())
+        .unwrap()
+        .join("clone");
     let url = format!("file://{}", source.path().display());
     git_in(
         &source,

@@ -2197,7 +2197,12 @@ mod tests {
                 "a",
             ],
         );
-        format!("file://{}", src.display())
+        // On Windows `file:///C:/…`, the form a drive's path takes in one.
+        if cfg!(windows) {
+            format!("file:///{}", src.display().to_string().replace('\\', "/"))
+        } else {
+            format!("file://{}", src.display())
+        }
     }
 
     /// Only the first porcelain line for exactly the pushed pair decides; text a server
@@ -2304,7 +2309,7 @@ mod tests {
     #[test]
     fn the_identity_claim_alone_lets_one_of_two_clones_into_one_folder_proceed() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
+        let base = crate::platform::canonical(dir.path()).unwrap();
         let url = source(&base);
         std::fs::create_dir(base.join("sub")).unwrap();
         let dest = base.join("repo");
@@ -2356,7 +2361,7 @@ mod tests {
     #[test]
     fn a_folder_replaced_after_preparation_is_refused_and_left_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
+        let base = crate::platform::canonical(dir.path()).unwrap();
         let dest = base.join("repo");
         let mut claim = claim_destination(&dest, ClaimName::Yes).unwrap();
         assert!(matches!(prepare_destination(&dest).unwrap(), Made::Folder));
@@ -2375,7 +2380,7 @@ mod tests {
     #[test]
     fn a_clone_refused_at_the_identity_claim_keeps_the_folder_it_created() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
+        let base = crate::platform::canonical(dir.path()).unwrap();
         std::fs::create_dir(base.join("sub")).unwrap();
         let dest = base.join("repo");
 

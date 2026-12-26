@@ -671,12 +671,13 @@ mod tests {
     #[test]
     fn times_split_into_seconds_and_nanoseconds_on_both_sides_of_the_epoch() {
         let epoch = SystemTime::UNIX_EPOCH;
+        // Windows' `SystemTime` counts in steps of 100 ns: every case is a whole step.
         let cases = [
             (epoch, (0, 0)),
-            (epoch + Duration::new(5, 250), (5, 250)),
+            (epoch + Duration::new(5, 300), (5, 300)),
             (epoch - Duration::new(5, 0), (-5, 0)),
-            (epoch - Duration::new(5, 250), (-6, 999_999_750)),
-            (epoch - Duration::new(0, 1), (-1, 999_999_999)),
+            (epoch - Duration::new(5, 300), (-6, 999_999_700)),
+            (epoch - Duration::new(0, 100), (-1, 999_999_900)),
         ];
         for (time, want) in cases {
             assert_eq!(super::epoch_parts(time), want, "{time:?}");

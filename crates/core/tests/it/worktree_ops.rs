@@ -697,6 +697,7 @@ async fn only_a_linked_worktree_just_listed_is_removed() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_removal_that_fails_leaves_the_branch() {
     let t = based();

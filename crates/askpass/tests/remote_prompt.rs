@@ -58,7 +58,7 @@ fn setup() -> Setup {
         Some(hub.clone()),
     ));
     let (port, headers) = http_401_server_recording();
-    let parent = dir.path().canonicalize().unwrap();
+    let parent = memegit_core::platform::canonical(dir.path()).unwrap();
     Setup {
         hub,
         events,

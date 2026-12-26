@@ -350,14 +350,14 @@ impl TermSession {
 
     /// Tests only: from now on the reader learns of the shell's exit from the exit watch
     /// alone, never from `TermProcess::exited`.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn blind_to_process_exited(&self) {
         self.exit.blind.store(true, Ordering::SeqCst);
     }
 
     /// How many times the reader has woken so far: each wait for output that returned,
     /// and each wait for room in the hand-off queue that returned.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn reader_wakes(&self) -> usize {
         self.room.wakes.load(Ordering::SeqCst)
     }
@@ -732,7 +732,8 @@ impl OutputWindow {
     }
 }
 
-#[cfg(test)]
+// Unix only: each test runs a Unix program (`/bin/sh`, `/bin/cat`, `/usr/bin/yes`).
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::time::Instant;

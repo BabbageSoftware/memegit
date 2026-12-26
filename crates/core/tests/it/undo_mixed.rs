@@ -551,6 +551,7 @@ async fn l12_apply_undo_covers_a_change_applied_onto_a_renamed_file() {
     assert_undone(&writer, step);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn l6_apply_undo_restores_a_star_path_literally() {
     let repo = TestRepo::new();

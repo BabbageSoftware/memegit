@@ -392,6 +392,7 @@ fn details_detects_a_rename() {
 
 /// As Git does, symbolic links are matched as renames only when exact, and a file
 /// renamed from CRLF to LF line endings is a rename.
+#[cfg(unix)]
 #[test]
 fn details_matches_links_exactly_and_ignores_crlf_in_similarity() {
     let t = TestRepo::new();
@@ -451,6 +452,7 @@ fn details_refuses_a_missing_parent_outside_a_shallow_clone() {
 
 /// B141: renames are keyed by the paths' bytes: two paths that are not valid UTF-8 and
 /// read the same once made readable are told apart.
+#[cfg(unix)]
 #[test]
 fn details_keys_renames_by_the_path_s_bytes() {
     use std::os::unix::ffi::OsStrExt;
@@ -511,6 +513,7 @@ fn details_keys_renames_by_the_path_s_bytes() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn details_reports_a_type_change() {
     let t = TestRepo::new();

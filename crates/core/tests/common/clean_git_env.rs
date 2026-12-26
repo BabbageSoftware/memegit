@@ -10,10 +10,12 @@ use std::path::Path;
 /// folder under it that is never made (so no `git/config`, `ignore` or `attributes` is
 /// found there), `GIT_CONFIG_GLOBAL` at `global_config` (a file of the caller's own, or
 /// `/dev/null`), no system configuration, no terminal prompt, local folders only and Git's
-/// messages in English. Nothing else of the person's (a `GIT_DIR`, `GIT_SSH_COMMAND`,
-/// `GIT_TRACE`, an askpass program, a proxy, their own `HOME`) is in it.
+/// messages in English; on Windows `SystemRoot` as well. Nothing else of the person's (a
+/// `GIT_DIR`, `GIT_SSH_COMMAND`, `GIT_TRACE`, an askpass program, a proxy, their own
+/// `HOME`) is in it.
 pub fn clean_git_env(home: &Path, global_config: &Path) -> Vec<(&'static str, OsString)> {
-    vec![
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut env = vec![
         ("PATH", std::env::var_os("PATH").unwrap_or_default()),
         ("HOME", home.into()),
         ("XDG_CONFIG_HOME", home.join(".no-config").into()),
@@ -22,5 +24,15 @@ pub fn clean_git_env(home: &Path, global_config: &Path) -> Vec<(&'static str, Os
         ("GIT_TERMINAL_PROMPT", "0".into()),
         ("GIT_ALLOW_PROTOCOL", "file".into()),
         ("LC_MESSAGES", "C".into()),
-    ]
+    ];
+    // Windows: `SystemRoot` too, without which a program cannot open a network socket
+    // (Git's HTTP to a test's local listener fails to connect).
+    #[cfg(windows)]
+    {
+        env.push((
+            "SystemRoot",
+            std::env::var_os("SystemRoot").unwrap_or_default(),
+        ));
+    }
+    env
 }

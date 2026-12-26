@@ -344,7 +344,7 @@ mod tests {
     /// `feature/login`, a commit ahead of `main`, merged into `develop` when `merged`.
     fn repository(merged: bool) -> (tempfile::TempDir, std::path::PathBuf) {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);
         for (key, value) in [
             ("user.name", "Test"),

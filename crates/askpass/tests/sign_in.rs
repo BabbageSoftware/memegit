@@ -61,7 +61,9 @@ fn setup(extra: &[(&str, &str)]) -> Setup {
     let repo = TestRepo::new();
     repo.git(&["remote", "add", "origin", GITHUB]);
     let dir = tempfile::tempdir().unwrap();
-    let work = dir.path().canonicalize().unwrap().join("work");
+    let work = memegit_core::platform::canonical(dir.path())
+        .unwrap()
+        .join("work");
     std::fs::create_dir(&work).unwrap();
     let (tx, events) = mpsc::channel();
     let hub = PromptHub::start(&dir.path().join("p"), move |e| {
@@ -231,6 +233,11 @@ impl Setup {
     fn script(&self, name: &str, body: &str) -> PathBuf {
         let path = self.work.join(name);
         write_executable(&path, &format!("#!/bin/sh\n{body}\n"));
+        // Git runs a configured program through `sh`, which reads `\` as an escape: on
+        // Windows the path is given with `/`, which Windows takes too.
+        if cfg!(windows) {
+            return PathBuf::from(path.to_string_lossy().replace('\\', "/"));
+        }
         path
     }
 
@@ -1312,10 +1319,15 @@ fn a_pull_requests_head_is_fetched_through_the_plan() {
     s.runner.force_sign_in_for_tests();
     pr_fetch_head(&s).unwrap();
     let line = fetch_line(&s);
+    // `/dev/null` on Unix; on Windows an empty folder of the app's own.
+    let hooks = format!(
+        "core.hooksPath={}",
+        memegit_core::platform::no_hooks_path().unwrap().display()
+    );
     for setting in [
         "credential.helper=",
         "http.proactiveAuth=basic",
-        "core.hooksPath=/dev/null",
+        hooks.as_str(),
         "maintenance.auto=false",
     ] {
         assert!(line.contains(setting), "{setting}: {line}");

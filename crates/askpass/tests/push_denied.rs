@@ -7,6 +7,10 @@
 //! nothing, prints what GitHub's refusal prints and exits 1); every other command is the
 //! real Git, with `GIT_ALLOW_PROTOCOL=file`. The remote's address reads as GitHub only so
 //! the run is a sign-in run. The token is a made-up string.
+//!
+//! Unix only: the wrapper is a `#!/bin/sh` script, which Windows cannot start as a program.
+
+#![cfg(unix)]
 
 #[path = "../../core/tests/common/mod.rs"]
 mod common;

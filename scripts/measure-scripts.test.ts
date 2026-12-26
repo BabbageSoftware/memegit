@@ -3,6 +3,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 
+// A self-test runs a bash script: not on Windows (docs/develop/windows.md).
+const onWindows = process.platform === "win32";
+
 /** Runs a measurement script's `--self-test`, which needs no app build. */
 function selfTest(script: string) {
   const run = spawnSync(join(import.meta.dirname, script), ["--self-test"], { encoding: "utf8" });
@@ -11,15 +14,15 @@ function selfTest(script: string) {
   return run.stdout;
 }
 
-test("measure-memory.sh sums resident memory over a known set of processes", () => {
+test.skipIf(onWindows)("measure-memory.sh sums resident memory over a known set of processes", () => {
   expect(selfTest("measure-memory.sh")).toContain("self-test PASS");
 });
 
-test("measure-scroll.sh fails blank rows, slow frames, slow graphs and failed runs", () => {
+test.skipIf(onWindows)("measure-scroll.sh fails blank rows, slow frames, slow graphs and failed runs", () => {
   expect(selfTest("measure-scroll.sh")).toContain("self-test PASS");
 });
 
-test("measure-stage.sh fails a stage_ms of 100 or more and failed runs", () => {
+test.skipIf(onWindows)("measure-stage.sh fails a stage_ms of 100 or more and failed runs", () => {
   expect(selfTest("measure-stage.sh")).toContain("self-test PASS");
 });
 

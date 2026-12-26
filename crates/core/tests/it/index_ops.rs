@@ -194,6 +194,7 @@ async fn staging_a_file_named_dash_dash_force_and_one_with_quotes() {
     assert!(unstaged_now.contains(&("--force".to_string(), ChangeKind::Untracked)));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_tracked_symlink_pointing_outside_can_be_staged_unstaged_and_discarded() {
     let repo = TestRepo::new();
@@ -1039,6 +1040,7 @@ async fn discard_refuses_a_tracked_file_that_is_now_a_folder() {
     assert_eq!(repo.read("a/new.txt"), b"new\n");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn discard_refuses_a_tracked_file_whose_folder_is_now_a_file_or_a_link() {
     let repo = TestRepo::new();
@@ -1117,6 +1119,7 @@ async fn discard_with_a_submodule_restores_the_file_and_leaves_the_submodule_alo
 
 /// A tracked submodule whose path is now a file or a symbolic link is refused: Git's
 /// restore would put an empty folder there and the file's content would be lost.
+#[cfg(unix)]
 #[tokio::test]
 async fn discard_refuses_a_submodule_path_that_is_now_a_file_or_a_link() {
     let repo = TestRepo::new();
@@ -1157,6 +1160,7 @@ async fn discard_refuses_a_submodule_path_that_is_now_a_file_or_a_link() {
 
 /// A path that cannot be looked at (no permission on its folder) is refused, not
 /// taken as missing.
+#[cfg(unix)]
 #[tokio::test]
 async fn discard_refuses_a_path_it_cannot_look_at() {
     use std::os::unix::fs::PermissionsExt;
@@ -1225,6 +1229,7 @@ async fn discard_restores_tracked_and_deletes_untracked() {
     assert_eq!(repo.read("other.log"), b"ignored, not named\n");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn discard_removes_an_untracked_symlink_to_a_folder_not_its_target() {
     let repo = TestRepo::new();
@@ -1243,6 +1248,7 @@ async fn discard_removes_an_untracked_symlink_to_a_folder_not_its_target() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn discard_of_an_unknown_path_names_it_and_discards_nothing() {
     let repo = TestRepo::new();

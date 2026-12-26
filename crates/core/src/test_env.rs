@@ -34,20 +34,26 @@ fn the_environment_is_built_from_nothing() {
     let env = git_env(home);
     let mut keys: Vec<&str> = env.keys().map(String::as_str).collect();
     keys.sort_unstable();
-    assert_eq!(
-        keys,
-        [
-            "GIT_ALLOW_PROTOCOL",
-            "GIT_CONFIG_GLOBAL",
-            "GIT_CONFIG_NOSYSTEM",
-            "GIT_TERMINAL_PROMPT",
-            "HOME",
-            "LC_MESSAGES",
-            "PATH",
-            "XDG_CONFIG_HOME",
-        ]
-    );
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut expected = vec![
+        "GIT_ALLOW_PROTOCOL",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_TERMINAL_PROMPT",
+        "HOME",
+        "LC_MESSAGES",
+        "PATH",
+        "XDG_CONFIG_HOME",
+    ];
+    // Windows: a program needs `SystemRoot` to open a network socket.
+    #[cfg(windows)]
+    {
+        expected.insert(7, "SystemRoot");
+    }
+    assert_eq!(keys, expected);
     assert_eq!(env["HOME"], "/nowhere/home");
-    assert!(env["XDG_CONFIG_HOME"].starts_with("/nowhere/home/"));
+    // Joined to `HOME` with the system's own separator.
+    let under_home = format!("/nowhere/home{}", std::path::MAIN_SEPARATOR);
+    assert!(env["XDG_CONFIG_HOME"].starts_with(&under_home));
     assert_eq!(env["GIT_CONFIG_GLOBAL"], "/dev/null");
 }

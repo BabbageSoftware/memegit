@@ -1293,7 +1293,7 @@ mod tests {
     #[test]
     fn finishing_a_partly_undone_step_does_not_ask_for_head_where_the_step_left_it() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);
         std::fs::write(dir.join("a.txt"), "base\n").unwrap();
         git(&dir, &["add", "a.txt"]);
@@ -1365,7 +1365,7 @@ mod tests {
     async fn staged_once(root: &tempfile::TempDir) -> RepoWriter {
         use crate::oplog::OpLog;
         use crate::write::{EnvSource, GitRunner};
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);
         std::fs::write(dir.join("a.txt"), "base\n").unwrap();
         git(&dir, &["add", "a.txt"]);
@@ -1454,11 +1454,17 @@ mod tests {
         let ran = stuck_at_one(&writer, failing.clone());
 
         let plan = writer.undo_plan().await.unwrap();
-        assert_eq!(plan.refusal.as_deref(), Some(STUCK_STAGING));
+        assert_eq!(
+            plan.refusal.as_deref(),
+            Some(crate::platform::with_undo_keys(STUCK_STAGING).as_ref())
+        );
         assert!(plan.droppable);
         // Its put-back has not run: a drop gives up the saved staging area.
         assert!(plan.gives_up_staging);
-        assert_eq!(writer.undo_run(1).await.unwrap_err().message, STUCK_STAGING);
+        assert_eq!(
+            writer.undo_run(1).await.unwrap_err().message,
+            crate::platform::with_undo_keys(STUCK_STAGING).as_ref()
+        );
         assert_eq!(ran.load(Ordering::SeqCst), 0);
 
         failing.store(false, Ordering::SeqCst);
@@ -1555,7 +1561,10 @@ mod tests {
             }));
         }
         let plan = writer.undo_plan().await.unwrap();
-        assert_eq!(plan.refusal.as_deref(), Some(STUCK_FILES));
+        assert_eq!(
+            plan.refusal.as_deref(),
+            Some(crate::platform::with_undo_keys(STUCK_FILES).as_ref())
+        );
         assert!(plan.droppable);
         assert!(!plan.gives_up_staging);
     }

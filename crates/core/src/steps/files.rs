@@ -2791,7 +2791,7 @@ mod tests {
 
     /// A repository in `root` on `main`, and a writer on it.
     fn repo_and_writer(root: &tempfile::TempDir) -> (PathBuf, RepoWriter) {
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);
         git(&dir, &["config", "commit.gpgsign", "false"]);
         let env = crate::test_env::git_env(&dir);
@@ -2874,7 +2874,14 @@ mod tests {
 
         // A link where the file was is always in the way.
         std::fs::remove_file(dir.join("d")).unwrap();
-        platform::make_symlink(b"base.txt", &dir.join("d")).unwrap();
+        let made = platform::make_symlink(b"base.txt", &dir.join("d"));
+        // Windows makes a link only with Developer Mode or administrator rights; without,
+        // nothing to test.
+        #[cfg(windows)]
+        if made.is_err() {
+            return;
+        }
+        made.unwrap();
         assert!(matches!(
             check(writer.repo()),
             Err(Refusal::Moved(m)) if m.starts_with("Files Git does not track are where")
@@ -3256,10 +3263,13 @@ mod tests {
         let first = writer.undo_run(1).await.unwrap_err().message;
         assert!(first.starts_with("The undo stopped half-way"), "{first}");
         let plan = writer.undo_plan().await.unwrap();
-        assert_eq!(plan.refusal.as_deref(), Some(STAGING_CHANGED_SINCE_STOP));
+        assert_eq!(
+            plan.refusal.as_deref(),
+            Some(crate::platform::with_undo_keys(STAGING_CHANGED_SINCE_STOP).as_ref())
+        );
         assert_eq!(
             writer.undo_run(1).await.unwrap_err().message,
-            STAGING_CHANGED_SINCE_STOP
+            crate::platform::with_undo_keys(STAGING_CHANGED_SINCE_STOP).as_ref()
         );
         assert_eq!(git(&dir, &["diff", "--cached", "--name-only"]), "x.txt");
     }
@@ -3301,12 +3311,19 @@ mod tests {
     #[test]
     fn a_raw_read_follows_no_link_and_stops_past_its_bound() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         write(&dir, "f.txt", b"small\n");
         write(&dir, "elsewhere.txt", b"not this file\n");
         let meta = std::fs::symlink_metadata(dir.join("f.txt")).unwrap();
         std::fs::remove_file(dir.join("f.txt")).unwrap();
-        platform::make_symlink(b"elsewhere.txt", &dir.join("f.txt")).unwrap();
+        let made = platform::make_symlink(b"elsewhere.txt", &dir.join("f.txt"));
+        // Windows makes a link only with Developer Mode or administrator rights; without,
+        // nothing to test.
+        #[cfg(windows)]
+        if made.is_err() {
+            return;
+        }
+        made.unwrap();
         assert!(read_raw(&dir.join("f.txt"), &meta, None).is_err());
 
         write(&dir, "g.txt", b"small\n");
@@ -3321,7 +3338,7 @@ mod tests {
     #[test]
     fn a_new_device_number_alone_is_not_a_change() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);
         write(&dir, "a.txt", b"a\n");
         git(&dir, &["add", "a.txt"]);
@@ -3350,15 +3367,19 @@ mod tests {
             true,
             false
         ));
-        entry.stat.ino ^= 1;
-        assert!(differs_by_times(
-            &dir,
-            "a.txt",
-            &entry,
-            u64::MAX,
-            true,
-            false
-        ));
+        // Windows records no inode number (`platform::stat_fields`), so Git compares none.
+        #[cfg(unix)]
+        {
+            entry.stat.ino ^= 1;
+            assert!(differs_by_times(
+                &dir,
+                "a.txt",
+                &entry,
+                u64::MAX,
+                true,
+                false
+            ));
+        }
     }
 
     /// The executable bit is compared on Unix whatever `core.fileMode` says, as before the
@@ -3367,7 +3388,7 @@ mod tests {
     #[test]
     fn the_executable_bit_is_compared_on_unix_even_with_file_mode_off() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);
         write(&dir, "a.txt", b"a\n");
         git(&dir, &["add", "a.txt"]);
@@ -3434,6 +3455,17 @@ mod tests {
             Err(Refusal::Failed(e)) if e.message == LINKS_REFUSED
         ));
         std::fs::create_dir_all(&store).unwrap();
+        // Windows makes a link only with Developer Mode or administrator rights; without,
+        // the proof refuses there too.
+        #[cfg(windows)]
+        if platform::make_symlink(b"x", &root.path().join("probe")).is_err() {
+            assert!(matches!(
+                links_can_be_made(writer.repo()),
+                Err(Refusal::Failed(e)) if e.message == LINKS_REFUSED
+            ));
+            assert_eq!(std::fs::read_dir(&store).unwrap().count(), 0);
+            return;
+        }
         assert!(links_can_be_made(writer.repo()).is_ok());
         assert_eq!(std::fs::read_dir(&store).unwrap().count(), 0);
     }
@@ -3454,6 +3486,11 @@ mod tests {
                 &["config", "--type=bool", "--get", "core.symlinks"],
             ))
         };
+        // Git for Windows' `init` writes `core.symlinks = false` where no link can be made.
+        #[cfg(windows)]
+        let _ = crate::test_env::git(&dir)
+            .args(["config", "--unset", "core.symlinks"])
+            .output();
         assert_eq!(read(), None);
         assert!(links_checked_out(writer.repo(), &git_status) == !platform::LINKS_MAY_BE_FILES);
         for (value, answer) in [("yes", true), ("true", true), ("off", false)] {
@@ -3472,7 +3509,7 @@ mod tests {
     #[test]
     fn a_link_entry_s_plain_file_is_its_form_only_where_links_are_files() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);
         write(&dir, "a.txt", b"target");
         git(&dir, &["add", "a.txt"]);

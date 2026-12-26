@@ -552,6 +552,7 @@ async fn a_failure_before_git_fetches_is_redacted_where_it_leaves_the_core() {
     assert!(oplog.list().iter().all(|l| !l.output.contains(&secret)));
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn git_that_cannot_start_for_the_fetch_is_redacted_where_it_leaves_the_core() {
     use std::os::unix::fs::PermissionsExt;

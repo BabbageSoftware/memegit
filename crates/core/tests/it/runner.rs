@@ -687,6 +687,7 @@ async fn stderr_lines_reach_the_callback() {
 /// A shell that prints a banner, puts `bin` first on `PATH`, sets `MULTI`, then runs the
 /// command it was given (`-ilc <command>`) with an environment built from nothing: that
 /// `PATH`, `MULTI` and `repo`'s [`TestRepo::clean_env`].
+#[cfg(unix)]
 fn stub_shell(dir: &Path, bin: &Path, repo: &TestRepo) -> PathBuf {
     let shell = dir.join("stub-shell");
     let clean: String = repo
@@ -707,6 +708,7 @@ fn stub_shell(dir: &Path, bin: &Path, repo: &TestRepo) -> PathBuf {
     shell
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_hook_sees_the_login_shell_path() {
     let tmp = tempfile::tempdir().unwrap();
@@ -729,6 +731,7 @@ async fn a_hook_sees_the_login_shell_path() {
     assert!(marker.exists(), "the hook did not find the tool on PATH");
 }
 
+#[cfg(unix)]
 #[test]
 fn login_shell_env_ignores_banners_and_keeps_newlines_in_values() {
     let tmp = tempfile::tempdir().unwrap();
@@ -740,6 +743,7 @@ fn login_shell_env_ignores_banners_and_keeps_newlines_in_values() {
     assert!(!env.keys().any(|k| k.contains("Welcome")));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn env_lookup_timeout_falls_back_and_logs() {
     let tmp = tempfile::tempdir().unwrap();
@@ -924,20 +928,24 @@ async fn the_runner_says_why_the_login_shell_environment_is_not_used() {
     );
     assert_eq!(fixed.env_fallback().await, None);
 
-    let dir = tempfile::tempdir().unwrap();
-    let missing = dir.path().join("no-such-shell");
-    let failed = GitRunner::new(
-        locate_git().unwrap(),
-        EnvSource::from_shell(&missing, Duration::from_secs(5)),
-        oplog,
-        None,
-        None,
-    );
-    let reason = failed.env_fallback().await.unwrap();
-    assert!(
-        reason.contains("Could not start the login shell"),
-        "{reason}"
-    );
+    // `EnvSource::from_shell` is Unix only: no other system has a login-shell probe.
+    #[cfg(unix)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("no-such-shell");
+        let failed = GitRunner::new(
+            locate_git().unwrap(),
+            EnvSource::from_shell(&missing, Duration::from_secs(5)),
+            oplog,
+            None,
+            None,
+        );
+        let reason = failed.env_fallback().await.unwrap();
+        assert!(
+            reason.contains("Could not start the login shell"),
+            "{reason}"
+        );
+    }
 }
 
 #[tokio::test]

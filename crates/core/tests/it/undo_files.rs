@@ -475,14 +475,19 @@ async fn discard_undo_of_a_folder_touches_only_what_the_discard_removed() {
         "memegit writes the saved content of 1 file back"
     );
 
+    // The inode is Unix's; Windows' file index is not in stable Rust.
+    #[cfg(unix)]
     let out_bin = std::fs::metadata(repo.path().join("assets/build/out.bin")).unwrap();
     undo_newest(&writer).await.unwrap();
     assert_eq!(repo.read("assets/logo.svg"), b"<svg/>\n");
     assert_eq!(repo.read("assets/.DS_Store"), b"finder two\n");
     // An ignored file the discard left is not written again.
-    let again = std::fs::metadata(repo.path().join("assets/build/out.bin")).unwrap();
-    use std::os::unix::fs::MetadataExt;
-    assert_eq!(again.ino(), out_bin.ino());
+    #[cfg(unix)]
+    {
+        let again = std::fs::metadata(repo.path().join("assets/build/out.bin")).unwrap();
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(again.ino(), out_bin.ino());
+    }
     let notes = oplog
         .list()
         .into_iter()

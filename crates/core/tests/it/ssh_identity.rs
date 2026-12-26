@@ -29,7 +29,7 @@ struct World {
 impl World {
     fn new() -> World {
         let tmp = tempfile::tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
+        let base = memegit_core::platform::canonical(tmp.path()).unwrap();
         let bin = base.join("bin");
         std::fs::create_dir(&bin).unwrap();
         let log = base.join("ssh-args");

@@ -134,7 +134,7 @@ const MARK: &str = "hostile-7c1e";
 #[test]
 fn a_test_s_git_never_sees_the_developer_s_environment() {
     let hostile = tempfile::tempdir().unwrap();
-    let home = hostile.path().canonicalize().unwrap();
+    let home = memegit_core::platform::canonical(hostile.path()).unwrap();
     let config = format!(
         "[alias]\n\tst = !echo {MARK}\n[core]\n\thooksPath = {home}/{MARK}-hooks\n\
          [filter \"lfs\"]\n\tclean = false {MARK}\n\tsmudge = false {MARK}\n\

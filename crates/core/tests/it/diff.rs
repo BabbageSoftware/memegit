@@ -437,6 +437,7 @@ fn path_with_spaces_quotes_and_unicode_round_trips() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn symlink_diffs_as_its_target_text_even_when_it_points_outside() {
     let t = TestRepo::new();
@@ -458,6 +459,7 @@ fn symlink_diffs_as_its_target_text_even_when_it_points_outside() {
     assert_eq!(texts, ["/etc/hosts", "/etc/passwd"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn file_behind_a_symlinked_folder_is_not_read() {
     let t = TestRepo::new();

@@ -562,7 +562,7 @@ mod tests {
     #[test]
     fn stage_and_commit_records_open_one_handle_each() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().canonicalize().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);
         std::fs::write(dir.join("a.txt"), "a\n").unwrap();
         git(&dir, &["add", "a.txt"]);
