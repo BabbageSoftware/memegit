@@ -19,6 +19,9 @@ use windows_sys::Win32::Security::Credentials::{
 use crate::github::SecretStore;
 use crate::{CoreError, ErrorKind, Result};
 
+/// Git for Windows' own `ssh-keygen`, worked out from the located `git.exe`'s path.
+mod git_root;
+
 /// The credential's target name: the Keychain item's service on macOS, so one account maps to
 /// one entry in the app's own namespace.
 const CREDENTIAL_TARGET: &str = "com.memegit.app.github";
@@ -41,46 +44,54 @@ fn wipe(bytes: &mut [u8]) {
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
-/// The path of Windows' own OpenSSH `ssh-keygen`: `<system folder>\OpenSSH\ssh-keygen.exe`.
-/// The system folder comes from `GetSystemDirectoryW`, not from the environment.
-fn windows_ssh_keygen() -> PathBuf {
-    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+/// A folder a Win32 call writes into a wide buffer (`fill` gets the buffer and its length in
+/// units and answers the length written): `None` when the call fails or the buffer is too
+/// short.
+fn folder_from(fill: impl FnOnce(*mut u16, u32) -> u32) -> Option<String> {
     let mut buffer: [u16; 512] = [0u16; 512];
-    // SAFETY: `buffer` is writable for its whole length, which is passed as the size.
-    let len: u32 = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
-    let system: PathBuf = if len == 0 || len as usize >= buffer.len() {
-        // No answer (or one too long for the buffer): Windows' usual place.
-        PathBuf::from(r"C:\Windows\System32")
-    } else {
-        PathBuf::from(String::from_utf16_lossy(&buffer[..len as usize]))
-    };
-    system.join("OpenSSH").join("ssh-keygen.exe")
+    let len: u32 = fill(buffer.as_mut_ptr(), buffer.len() as u32);
+    if len == 0 || len as usize >= buffer.len() {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buffer[..len as usize]))
 }
 
-/// Git for Windows' own `ssh-keygen` next to the Git the app runs: `<git root>\usr\bin\
-/// ssh-keygen.exe`, where `git.exe` is `<git root>\cmd\git.exe`, `<git root>\bin\git.exe`
-/// or `<git root>\mingw64\bin\git.exe`. `None` when no Git is found or it has none.
+/// The system folder (`C:\Windows\System32`) from `GetSystemDirectoryW`, not from the
+/// environment; Windows' usual place when the call fails.
+fn system_folder() -> PathBuf {
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    // SAFETY: `folder_from` passes a buffer writable for the length it gives.
+    let answer: Option<String> =
+        folder_from(|buffer, len| unsafe { GetSystemDirectoryW(buffer, len) });
+    PathBuf::from(answer.unwrap_or_else(|| r"C:\Windows\System32".to_string()))
+}
+
+/// The path of Windows' own OpenSSH `ssh-keygen`: `<system folder>\OpenSSH\ssh-keygen.exe`.
+fn windows_ssh_keygen() -> PathBuf {
+    system_folder().join("OpenSSH").join("ssh-keygen.exe")
+}
+
+/// Git for Windows' own `ssh-keygen` next to the Git the app runs, at the one place the
+/// located `git.exe`'s layout gives ([`git_root::ssh_keygen_beside_git`]: never a folder
+/// above Git's root, never a drive's root). `None` when no Git is found, its layout is not
+/// one of Git for Windows', or the file is not there.
 fn git_ssh_keygen() -> Option<PathBuf> {
     let git: PathBuf = crate::platform::locate_git().ok()?.path;
     if !git.is_absolute() {
         return None;
     }
-    for root in git.ancestors().skip(2).take(2) {
-        let candidate: PathBuf = root.join("usr").join("bin").join("ssh-keygen.exe");
-        let is_file: bool = std::fs::symlink_metadata(&candidate)
-            .map(|m| m.is_file())
-            .unwrap_or(false);
-        if is_file {
-            return Some(candidate);
-        }
-    }
-    None
+    let candidate: PathBuf = PathBuf::from(git_root::ssh_keygen_beside_git(git.to_str()?)?);
+    let is_file: bool = std::fs::symlink_metadata(&candidate)
+        .map(|m| m.is_file())
+        .unwrap_or(false);
+    is_file.then_some(candidate)
 }
 
 /// [`super::ssh_keygen`]'s program, decided once per run: Windows' own OpenSSH when it is
 /// installed, else Git for Windows' copy next to the Git the app found (trusted as much as
 /// that Git), else Windows' path (so the failure names a full path). Always an absolute path,
-/// never a bare name looked up on `PATH` or in the current folder.
+/// never a bare name looked up on `PATH` or in the current folder. Installing OpenSSH while
+/// the app runs takes effect at its next start.
 pub(super) fn ssh_keygen_program() -> PathBuf {
     static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
     PROGRAM
@@ -98,13 +109,27 @@ pub(super) fn ssh_keygen_program() -> PathBuf {
 }
 
 /// What `ssh-keygen` gets in its otherwise empty environment: `SystemRoot` and `SystemDrive`,
-/// which a Windows program needs to start at all, copied from this process when set.
+/// which a Windows program needs to start at all. Both come from `GetSystemWindowsDirectoryW`
+/// (the shared Windows folder, which `SystemRoot` names; `GetWindowsDirectoryW` may answer a
+/// private folder per user on a terminal server), the drive from its first part, never from
+/// this process's environment. Nothing when the call fails.
 pub(super) fn ssh_keygen_env() -> Vec<(&'static str, OsString)> {
+    use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
     let mut env: Vec<(&'static str, OsString)> = Vec::new();
-    for name in ["SystemRoot", "SystemDrive"] {
-        if let Some(value) = std::env::var_os(name) {
-            env.push((name, value));
-        }
+    // SAFETY: `folder_from` passes a buffer writable for the length it gives.
+    let answer: Option<String> =
+        folder_from(|buffer, len| unsafe { GetSystemWindowsDirectoryW(buffer, len) });
+    let Some(windows) = answer else {
+        return env;
+    };
+    let drive: Option<String> = windows
+        .split('\\')
+        .next()
+        .filter(|d| d.len() == 2 && d.ends_with(':'))
+        .map(str::to_string);
+    env.push(("SystemRoot", OsString::from(windows)));
+    if let Some(drive) = drive {
+        env.push(("SystemDrive", OsString::from(drive)));
     }
     env
 }
@@ -250,7 +275,9 @@ fn store_error(what: &str) -> CoreError {
 
 /// Reads the generic credential `target`: its value, `None` when there is none (the one
 /// "no token" answer; every other failure is an error) or when the value is not UTF-8, as on
-/// macOS. The system's copy of the value is zeroed before it is freed.
+/// macOS. A value longer than the store keeps ([`CRED_MAX_CREDENTIAL_BLOB_SIZE`], the bound
+/// [`save_at`] refuses) is an error, never copied. The system's copy of the value is
+/// zeroed before it is freed.
 fn load_at(target: &str) -> Result<Option<String>> {
     let target_w: Vec<u16> = wide(target);
     let mut found: *mut CREDENTIALW = std::ptr::null_mut();
@@ -272,16 +299,23 @@ fn load_at(target: &str) -> Result<Option<String>> {
     // SAFETY: `found` is the credential `CredReadW` returned, valid until `CredFree`.
     let (blob, size): (*mut u8, u32) =
         unsafe { ((*found).CredentialBlob, (*found).CredentialBlobSize) };
+    // More than Credential Manager keeps: wiped and freed, never copied.
+    let too_long: bool = size > CRED_MAX_CREDENTIAL_BLOB_SIZE;
     let mut bytes: Vec<u8> = Vec::new();
     if !blob.is_null() && size > 0 {
         // SAFETY: the blob is `size` bytes of the credential's own buffer, writable by this
         // process, and nothing else uses it until `CredFree`.
         let system_copy: &mut [u8] = unsafe { std::slice::from_raw_parts_mut(blob, size as usize) };
-        bytes.extend_from_slice(system_copy);
+        if !too_long {
+            bytes.extend_from_slice(system_copy);
+        }
         wipe(system_copy);
     }
     // SAFETY: `found` came from `CredReadW` and is freed once.
     unsafe { CredFree(found as *const core::ffi::c_void) };
+    if too_long {
+        return Err(store_error("read"));
+    }
     match String::from_utf8(bytes) {
         Ok(value) => Ok(Some(value)),
         Err(e) => {
@@ -366,7 +400,9 @@ pub fn private_folder(dir: &Path) -> std::io::Result<()> {
 /// ([`crate::platform::write_private_file`]), which then takes `path`'s name
 /// ([`crate::platform::rename_over`]; a rename keeps the new file's DACL). `mode` must give
 /// nothing to the group or others (`0o600`, `0o700`): Windows can only keep it to this user.
-/// A link at `path`, or anything not a file, is refused.
+/// A link at `path`, or anything not a file, is refused. On a failure the copy is removed
+/// (tried twice); if both tries fail, the copy `<name>.owner-only` stays beside the key,
+/// readable by this user alone, and the error is the rename's.
 pub fn owner_only(path: &Path, mode: u32) -> std::io::Result<()> {
     if mode & 0o077 != 0 {
         return Err(std::io::Error::other(
@@ -388,7 +424,9 @@ pub fn owner_only(path: &Path, mode: u32) -> std::io::Result<()> {
     wipe(&mut bytes);
     let placed: std::io::Result<()> =
         written.and_then(|()| crate::platform::rename_over(&temp, path));
-    if placed.is_err() {
+    if placed.is_err() && std::fs::remove_file(&temp).is_err() {
+        // Another program (an antivirus scan) may hold the new file for a moment.
+        std::thread::sleep(std::time::Duration::from_millis(100));
         let _ = std::fs::remove_file(&temp);
     }
     placed
@@ -408,9 +446,32 @@ pub fn local_date() -> String {
 mod tests {
     use super::*;
 
-    /// A target name of the tests' own, never the app's: `name` and this process's id.
-    fn test_target(name: &str) -> String {
-        format!("com.memegit.app.github.test-{name}-{}", std::process::id())
+    /// A credential of the tests' own (never the app's target: `name` and this process's id),
+    /// deleted when made and again when dropped, so a failed assertion leaves nothing behind.
+    struct TestCredential(String);
+
+    impl TestCredential {
+        /// The test credential `name`, deleted first.
+        fn new(name: &str) -> TestCredential {
+            let target = format!("com.memegit.app.github.test-{name}-{}", std::process::id());
+            delete_at(&target).unwrap();
+            TestCredential(target)
+        }
+    }
+
+    impl Drop for TestCredential {
+        fn drop(&mut self) {
+            let _ = delete_at(&self.0);
+        }
+    }
+
+    /// A folder under the temporary folder, removed when dropped.
+    struct TestFolder(PathBuf);
+
+    impl Drop for TestFolder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     /// The store's name in sentences, and the system store is the Credential Manager store.
@@ -428,45 +489,45 @@ mod tests {
     /// not an error.
     #[test]
     fn the_store_round_trips_under_a_test_target() {
-        let target = test_target("round-trip");
-        delete_at(&target).unwrap();
-        assert_eq!(load_at(&target).unwrap(), None);
-        save_at(&target, "v1\nlogin\ntest-value").unwrap();
+        let credential = TestCredential::new("round-trip");
+        let target: &str = &credential.0;
+        assert_eq!(load_at(target).unwrap(), None);
+        save_at(target, "v1\nlogin\ntest-value").unwrap();
         assert_eq!(
-            load_at(&target).unwrap().as_deref(),
+            load_at(target).unwrap().as_deref(),
             Some("v1\nlogin\ntest-value")
         );
-        delete_at(&target).unwrap();
-        assert_eq!(load_at(&target).unwrap(), None);
-        delete_at(&target).unwrap();
+        delete_at(target).unwrap();
+        assert_eq!(load_at(target).unwrap(), None);
+        delete_at(target).unwrap();
     }
 
     /// A second save replaces the first.
     #[test]
     fn a_save_replaces_what_was_kept() {
-        let target = test_target("overwrite");
-        delete_at(&target).unwrap();
-        save_at(&target, "first").unwrap();
-        save_at(&target, "second").unwrap();
-        assert_eq!(load_at(&target).unwrap().as_deref(), Some("second"));
-        delete_at(&target).unwrap();
-        assert_eq!(load_at(&target).unwrap(), None);
+        let credential = TestCredential::new("overwrite");
+        let target: &str = &credential.0;
+        save_at(target, "first").unwrap();
+        save_at(target, "second").unwrap();
+        assert_eq!(load_at(target).unwrap().as_deref(), Some("second"));
+        delete_at(target).unwrap();
+        assert_eq!(load_at(target).unwrap(), None);
     }
 
     /// A value longer than Credential Manager holds is refused, naming the store and not the
     /// value, and nothing is kept.
     #[test]
     fn a_value_too_long_is_refused_without_naming_it() {
-        let target = test_target("too-long");
-        delete_at(&target).unwrap();
+        let credential = TestCredential::new("too-long");
+        let target: &str = &credential.0;
         let value = "x".repeat(CRED_MAX_CREDENTIAL_BLOB_SIZE as usize + 1);
-        let err = save_at(&target, &value).unwrap_err();
+        let err = save_at(target, &value).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Io);
         assert_eq!(
             err.message,
             "Could not write to Windows Credential Manager."
         );
-        assert_eq!(load_at(&target).unwrap(), None);
+        assert_eq!(load_at(target).unwrap(), None);
     }
 
     /// The date has the shape `YYYY-MM-DD`.
@@ -486,17 +547,22 @@ mod tests {
     }
 
     /// The `ssh-keygen` run is named by an absolute path ending in `ssh-keygen.exe`, and its
-    /// environment carries `SystemRoot`.
+    /// environment carries `SystemRoot` (an absolute folder) and `SystemDrive` (`X:`).
     #[test]
     fn ssh_keygen_is_an_absolute_path() {
         let program = ssh_keygen_program();
         assert!(program.is_absolute(), "{}", program.display());
         assert!(program.ends_with("ssh-keygen.exe"), "{}", program.display());
+        let env = ssh_keygen_env();
+        let root = env.iter().find(|(name, _)| *name == "SystemRoot");
         assert!(
-            ssh_keygen_env()
-                .iter()
-                .any(|(name, _)| *name == "SystemRoot"),
-            "SystemRoot is missing"
+            root.is_some_and(|(_, v)| Path::new(v).is_absolute()),
+            "{env:?}"
+        );
+        let drive = env.iter().find(|(name, _)| *name == "SystemDrive");
+        assert!(
+            drive.is_some_and(|(_, v)| v.len() == 2 && v.to_string_lossy().ends_with(':')),
+            "{env:?}"
         );
     }
 
@@ -504,19 +570,21 @@ mod tests {
     /// gives others access is refused.
     #[test]
     fn owner_only_keeps_the_bytes_and_leaves_nothing_beside() {
-        let dir = std::env::temp_dir().join(format!("memegit-owner-only-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        private_folder(&dir).unwrap();
+        let folder = TestFolder(
+            std::env::temp_dir().join(format!("memegit-owner-only-{}", std::process::id())),
+        );
+        let dir: &Path = &folder.0;
+        let _ = std::fs::remove_dir_all(dir);
+        private_folder(dir).unwrap();
         let key = dir.join("key");
         std::fs::write(&key, b"not a real key").unwrap();
         owner_only(&key, 0o600).unwrap();
         assert_eq!(std::fs::read(&key).unwrap(), b"not a real key");
-        let names: Vec<OsString> = std::fs::read_dir(&dir)
+        let names: Vec<OsString> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, vec![OsString::from("key")]);
         assert!(owner_only(&key, 0o644).is_err());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
