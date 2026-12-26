@@ -5,6 +5,8 @@
 #![cfg_attr(not(test), deny(missing_docs, clippy::missing_docs_in_private_items))]
 
 mod auto_fetch;
+#[cfg(test)]
+mod bundle_tests;
 mod commands;
 mod events;
 mod measure;
