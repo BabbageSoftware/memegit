@@ -6,7 +6,10 @@
 import { beforeEach, expect, test, vi } from "vitest";
 
 const shown = vi.hoisted(() => [] as { kind: string; message: string }[]);
-vi.mock("../oplog/Notice", () => ({ notifyError: (e: { kind: string; message: string }) => shown.push(e) }));
+vi.mock("../oplog/Notice", () => ({
+  notifyError: (e: { kind: string; message: string }) => shown.push(e),
+  notifyInfo: (message: string) => shown.push({ kind: "info", message }),
+}));
 const refreshed = vi.hoisted(() => [] as number[]);
 vi.mock("../changes/statusStore", () => ({ refreshStatus: (id: number) => refreshed.push(id) }));
 
@@ -25,13 +28,13 @@ beforeEach(() => {
   refreshed.length = 0;
 });
 
-test("a write refused by the gate says which write is running, sends nothing, and the status is read again", async () => {
+test("a write refused by the gate says, as information, which write to wait for, sends nothing, and the status is read again", async () => {
   let finish!: () => void;
   const first = gatedWrite(7, "Committing", () => new Promise<null>((r) => (finish = () => r(null))));
   const op = vi.fn(() => Promise.resolve(null));
   expect(await gatedWrite(7, "Staging a.txt", op)).toBeNull();
   expect(op).not.toHaveBeenCalled();
-  expect(shown).toEqual([expect.objectContaining({ kind: "Busy", message: expect.stringContaining("Committing is still running") })]);
+  expect(shown).toEqual([{ kind: "info", message: "Wait for “Committing” to finish." }]);
   finish();
   expect(await first).toEqual({ ok: true, value: null });
   expect(refreshed).toEqual([7, 7]);
@@ -169,7 +172,7 @@ test("a Cancel pinned to one write of a hold cancels the chain while it runs a l
   hold.release();
 });
 
-test("a second click on the same action while it runs is refused without a notice: the band shows it running (B146)", async () => {
+test("a second click on the same action while it runs is refused without a notice: the running indicator shows it running (B146)", async () => {
   let finish!: () => void;
   const first = gatedWrite(16, "Fetching origin", () => new Promise<null>((r) => (finish = () => r(null))));
   const op = vi.fn(() => Promise.resolve(null));
@@ -178,7 +181,7 @@ test("a second click on the same action while it runs is refused without a notic
   expect(shown).toEqual([]);
   // Another action is still told what runs.
   expect(await gatedWrite(16, "Pushing main", op)).toBeNull();
-  expect(shown).toEqual([expect.objectContaining({ kind: "Busy", message: expect.stringContaining("Fetching origin is still running") })]);
+  expect(shown).toEqual([{ kind: "info", message: "Wait for “Fetching origin” to finish." }]);
   finish();
   await first;
 });
@@ -190,7 +193,7 @@ test("the busy notice names the running write on one line, with its hidden chara
   expect(writeInFlight(11)).toBe(label);
   expect(await gatedWrite(11, "Committing", () => Promise.resolve(null))).toBeNull();
   expect(shown).toEqual([
-    expect.objectContaining({ kind: "Busy", message: "Staging a[U+202E]b[U+200B][U+000A].txt is still running. Try again when it has finished." }),
+    { kind: "info", message: "Wait for “Staging a[U+202E]b[U+200B][U+000A].txt” to finish." },
   ]);
   finish();
   await first;

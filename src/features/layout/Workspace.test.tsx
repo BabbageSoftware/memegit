@@ -1,11 +1,12 @@
 // One repository's workspace with the core mocked: the references, the graph and its runs,
-// menus and dialogs and their withdrawal on a references read, the write gate's running line
-// and Cancel, drag and drop onto the working row and branches, the diff cover over the
+// menus and dialogs and their withdrawal on a references read, the write gate's running write
+// in the status bar's running indicator and its Cancel, drag and drop onto the working row and branches, the diff cover over the
 // History section and its focus, the bottom panel, and a repository whose folder goes.
 import { headOidFromRefs } from "../../test/headOid";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { GraphRow } from "../../ipc/bindings";
+import type { Action } from "../actions/types";
 
 const commands = await vi.hoisted(async () => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
@@ -88,6 +89,7 @@ import { resetViews, saveView, viewOf } from "./viewState";
 import { writeInFlight } from "./writeGate";
 import { forgetPriority } from "../priority/priority";
 import { Workspace } from "./Workspace";
+import { RunningIndicator } from "../status/RunningIndicator";
 import { forgetOpenedForTests } from "../working/useWorkingRow";
 import { loadEditor } from "../diff/editorChunk";
 import { loadDialogs } from "./lazyDialog";
@@ -676,18 +678,28 @@ test("the plus beside REMOTE opens Add a remote with the remotes' names taken; a
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-test("while one write runs, the others wait and the workspace says what is running", async () => {
+test("while one write runs, the others wait and the status bar's indicator says what is running", async () => {
   let finish!: (v: string) => void;
   commands.merge.mockReturnValue(new Promise((r) => (finish = r)));
-  render(<Workspace repoId={6} onError={() => {}} />);
+  render(
+    <>
+      <Workspace repoId={6} onError={() => {}} />
+      <RunningIndicator repoId={6} />
+    </>,
+  );
   fireEvent.contextMenu(await screen.findByRole("button", { name: "feat/x" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Merge feat/x into main" }));
   await act(async () => new Promise((r) => setTimeout(r, 0)));
   expect(commands.merge).toHaveBeenCalledWith(6, "refs/heads/feat/x", expect.any(String));
-  expect(screen.getByRole("status").textContent).toContain("Merging feat/x…");
+  expect(screen.getByRole("group", { name: "Running operations" }).textContent).toContain("Merging feat/x");
   // The working changes and the toolbar wait.
   const stage = await screen.findByRole("button", { name: "Stage w.txt" });
   expect((stage as HTMLButtonElement).disabled).toBe(true);
+  // Each disabled control says why.
+  const reason = "Wait for “Merging feat/x” to finish";
+  expect(stage.title).toBe(reason);
+  expect(screen.getByRole("button", { name: "Discard w.txt" }).title).toBe(reason);
+  expect(screen.getByRole("button", { name: "Commit" }).title).toBe(reason);
   fireEvent.click(stage);
   expect(commands.stage).not.toHaveBeenCalled();
   expect((screen.getByRole("button", { name: "Stash" }) as HTMLButtonElement).disabled).toBe(true);
@@ -696,7 +708,7 @@ test("while one write runs, the others wait and the workspace says what is runni
   expect((screen.getByRole("menuitem", { name: "Switch to feat/x" }) as HTMLButtonElement).disabled).toBe(true);
   await act(async () => finish("Done"));
   await act(async () => new Promise((r) => setTimeout(r, 0)));
-  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.queryByRole("group", { name: "Running operations" })).toBeNull();
   expect((screen.getByRole("button", { name: "Stage w.txt" }) as HTMLButtonElement).disabled).toBe(false);
 });
 
@@ -833,9 +845,14 @@ test("a gone repository keeps its name and head line", async () => {
   expectNameBar(container);
 });
 
-test("the running band offers Cancel for a local write; a cancelled commit frees the gate and is not called a failure", async () => {
+test("no line under the toolbar says what runs: the status bar's indicator offers Cancel for a local write; a cancelled commit frees the gate and is not called a failure", async () => {
   const onError = vi.fn();
-  render(<Workspace repoId={5} onError={onError} />);
+  const { container } = render(
+    <>
+      <Workspace repoId={5} onError={onError} />
+      <RunningIndicator repoId={5} />
+    </>,
+  );
   await screen.findByText("feat/x");
   let rejectCommit!: (e: unknown) => void;
   commands.commit.mockReturnValue(new Promise((_, reject) => (rejectCommit = reject)));
@@ -846,36 +863,30 @@ test("the running band offers Cancel for a local write; a cancelled commit frees
   });
   const opId = commands.commit.mock.calls[0][3];
   expect(opId).toMatch(/^[0-9a-f-]{36}$/);
-  const band = screen.getByText(/Committing…/).closest("[role=status]") as HTMLElement;
-  fireEvent.click(within(band.parentElement!).getByRole("button", { name: "Cancel Committing" }));
+  // The workspace itself draws no running line and no Cancel.
+  expect(within(container).queryByRole("button", { name: "Cancel Committing" })).toBeNull();
+  expect(container.querySelector("[role=status]")).toBeNull();
+  expect(container.textContent).not.toContain("Committing");
+  const indicator = screen.getByRole("group", { name: "Running operations" });
+  fireEvent.click(within(indicator).getByRole("button", { name: "Cancel Committing" }));
   expect(commands.opCancel).toHaveBeenCalledWith(opId);
-  expect((within(band.parentElement!).getByRole("button", { name: "Cancel Committing" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((within(indicator).getByRole("button", { name: "Cancel Committing" }) as HTMLButtonElement).disabled).toBe(true);
   await act(async () => rejectCommit({ kind: "Cancelled", message: "The Git command was cancelled.", detail: null }));
   await act(async () => {});
   expect(await result).toEqual({ ok: false, error: expect.objectContaining({ kind: "Cancelled" }) });
   expect(writeInFlight(5)).toBeNull();
-  expect(screen.queryByText(/Committing…/)).toBeNull();
+  expect(screen.queryByRole("group", { name: "Running operations" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Cancel Committing" })).toBeNull();
+  expect(onError).not.toHaveBeenCalled();
 });
 
-test("the running band shows a write's label on one line, its Cancel named the same way", async () => {
-  render(<Workspace repoId={5} onError={() => {}} />);
-  await screen.findByText("feat/x");
-  let resolve!: (v: null) => void;
-  commands.commit.mockReturnValue(new Promise((r) => (resolve = r)));
-  let result!: Promise<unknown>;
-  act(() => {
-    result = gatedWrite(5, "Switching to a\u202Eb", (opId) => commands.commit(5, "message", false, opId));
-  });
-  const band = screen.getByText("Switching to a[U+202E]b…").closest("[role=status]") as HTMLElement;
-  expect(band.textContent).not.toContain("\u202E");
-  expect(within(band.parentElement!).getByRole("button", { name: "Cancel Switching to a[U+202E]b" })).toBeTruthy();
-  await act(async () => resolve(null));
-  await result;
-});
-
-test("the palette's Cancel of a local write says Cancelling… once the band's Cancel is pressed", async () => {
-  render(<Workspace repoId={5} onError={() => {}} />);
+test("the palette's Cancel of a local write says Cancelling… once the indicator's Cancel is pressed", async () => {
+  render(
+    <>
+      <Workspace repoId={5} onError={() => {}} />
+      <RunningIndicator repoId={5} />
+    </>,
+  );
   await screen.findByText("feat/x");
   let rejectCommit!: (e: unknown) => void;
   commands.commit.mockReturnValue(new Promise((_, reject) => (rejectCommit = reject)));
@@ -885,12 +896,27 @@ test("the palette's Cancel of a local write says Cancelling… once the band's C
   });
   const cancel = () => paletteActions(null, workspaceContext()).find((e) => e.id === "write.cancel");
   expect([cancel()?.label, cancel()?.disabled]).toEqual(["Cancel Committing", null]);
-  const band = screen.getByText(/Committing…/).closest("[role=status]") as HTMLElement;
-  fireEvent.click(within(band.parentElement!).getByRole("button", { name: "Cancel Committing" }));
+  fireEvent.click(within(screen.getByRole("group", { name: "Running operations" })).getByRole("button", { name: "Cancel Committing" }));
   expect([cancel()?.label, cancel()?.disabled]).toEqual(["Cancel Committing", "Cancelling…"]);
   await act(async () => rejectCommit({ kind: "Cancelled", message: "The Git command was cancelled.", detail: null }));
   await act(async () => {});
   expect(cancel()).toBeUndefined();
+});
+
+test("the palette's Cancel calls what the indicator's Cancel calls: the gate's cancel of the running write", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByText("feat/x");
+  let resolve!: (v: null) => void;
+  commands.commit.mockReturnValue(new Promise((r) => (resolve = r)));
+  commands.opCancel.mockResolvedValue(null);
+  act(() => {
+    void gatedWrite(5, "Committing", (opId) => commands.commit(5, "message", false, opId));
+  });
+  const opId = commands.commit.mock.calls[0][3];
+  const cancel = paletteActions(null, workspaceContext()).find((e) => e.id === "write.cancel");
+  act(() => (cancel as Action).run());
+  expect(commands.opCancel).toHaveBeenCalledExactlyOnceWith(opId);
+  await act(async () => resolve(null));
 });
 
 test("a branch dragged from the list onto the working row opens the drop menu, runs nothing, and goes with the branch", async () => {

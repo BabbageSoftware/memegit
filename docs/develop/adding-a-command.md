@@ -236,11 +236,12 @@ Here `send` is `commands.stage` (or `commands.unstage`).
   the status read that follows replaces it
   ([../architecture/state-and-events.md](../architecture/state-and-events.md), "The status store").
 - A failure is shown by `gatedWrite` (`notifyError`); a write refused because another one runs gets
-  `notifyBusy`'s notice ("… is still running. Try again when it has finished.").
+  `notifyBusy`'s information notice ("Wait for “…” to finish.").
 - The label (for example "Staging all files") is what the interface shows while the write runs.
 
 The fetch, pull and push writes go through `repoOp` in `src/features/remotes/ops.ts` instead, which
-calls `gatedWrite` with `track`: `track` registers the operation's progress and its Cancel. The pull
+calls `gatedWrite` with `track`: `track` registers the operation's progress and its Cancel, which
+the status bar's running indicator shows. The pull
 request create calls `runWrite` itself (`src/features/pulls/create.ts`); the pull request checkout
 and merge use `write` in `src/features/refs/actions.ts`, a thin wrapper over `gatedWrite` (called
 from `PullsSection.tsx` and `MergePullDialog.tsx`).
@@ -249,7 +250,7 @@ from `PullsSection.tsx` and `MergePullDialog.tsx`).
 
 The interface builds a write's menu entries, toolbar buttons, banner buttons and palette rows from
 one `Action` definition (`src/features/actions/types.ts`): "the menus, the toolbar, the conflict
-banner, the tab bar, the running band and the palette all build from these definitions". An `Action`
+banner, the tab bar, the running indicator and the palette all build from these definitions". An `Action`
 has an `id`, a `label`, `disabled` (the reason it cannot run now, or `null`), `danger`, `preview`
 (the `PreviewKey` of the core's write it runs) and `run`.
 

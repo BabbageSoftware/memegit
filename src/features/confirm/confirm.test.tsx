@@ -227,3 +227,34 @@ test("the same confirmation asked again while it is waiting or open is not queue
   await settle();
   expect(answers).toEqual([false, false, false]);
 });
+
+test("a confirmation for a repository waits while a write of it runs: its action disabled with the reason, then usable", async () => {
+  invoker();
+  const { runWrite } = await import("../layout/writeGate");
+  let release!: (v: null) => void;
+  act(() => void runWrite(41, "Pushing main", () => new Promise<null>((r) => (release = r))));
+  let answer: boolean | undefined;
+  act(() => void confirm({ title: "Reset", body: "Reset body", action: "Reset", danger: true, repoId: 41 }).then((a) => (answer = a)));
+  await settle();
+  passArming();
+  const dialog = screen.getByRole("alertdialog");
+  const action = screen.getByRole("button", { name: "Reset" });
+  expect(action.getAttribute("aria-disabled")).toBe("true");
+  expect(action.title).toBe("Wait for “Pushing main” to finish");
+  expect(dialog.textContent).toContain("Wait for “Pushing main” to finish.");
+  action.focus();
+  fireEvent.click(action);
+  fireEvent.keyDown(action, { key: "Enter" });
+  await settle();
+  expect(answer).toBeUndefined();
+  // Another repository's write does not block it.
+  await act(async () => release(null));
+  await settle();
+  act(() => void runWrite(42, "Merging feat", () => new Promise<null>((r) => (release = r))));
+  expect(action.getAttribute("aria-disabled")).toBeNull();
+  expect(action.hasAttribute("title")).toBe(false);
+  fireEvent.click(action);
+  await settle();
+  expect(answer).toBe(true);
+  await act(async () => release(null));
+});

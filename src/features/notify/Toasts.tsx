@@ -1,10 +1,10 @@
 /**
  * The toasts: a column in the bottom-right corner, above the status bar, floating over the
- * window (a portal, so nothing in the app moves). Notification cards are on top, newest
- * first, at most {@link MAX_CARDS}; with more, a line under them says `+N more` and opens
- * the inbox. Under that is the progress toast's place (`corner.ts`), so running operations
- * keep their corner and the cards stack above them. The column never runs past the window:
- * it is bounded by the window's height, and the cards scroll inside it.
+ * window (a portal, so nothing in the app moves). Notification cards are newest first, at
+ * most {@link MAX_CARDS}; with more, a line under them says `+N more` and opens the inbox.
+ * What is running is not here: it is the status bar's (its running indicator). The column
+ * never runs past the window: it is bounded by the window's height, and the cards scroll
+ * inside it.
  *
  * A card stays until dismissed unless its notification `leaves` (by default information
  * does and an error does not; a caller may choose otherwise, as information with a button
@@ -33,7 +33,6 @@ import { reachable, topLayer } from "../layout/layers";
 import { useKnownAccount } from "../github/account";
 import { endConnectOffers } from "../github/connect";
 import { Card } from "./Card";
-import { setCornerSlot } from "./corner";
 import { INBOX_TOGGLE, openInbox } from "./Inbox";
 import { dismissCard, useNotifications, type Notification } from "./store";
 
@@ -130,7 +129,6 @@ export function Toasts() {
           +{rest} more
         </button>
       )}
-      <div ref={setCornerSlot} className="pointer-events-auto shrink-0 empty:hidden" />
     </div>,
     document.body,
   );

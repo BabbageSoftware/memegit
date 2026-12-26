@@ -38,7 +38,6 @@ import type { CloneRequest } from "./features/remotes/CloneDialog";
 import { cancelRepoOps, remoteOps } from "./features/remotes/ops";
 import { forgetFetchState } from "./features/remotes/autoFetch";
 import { dropPulls } from "./features/pulls/store";
-import { ProgressToast } from "./features/remotes/ProgressToast";
 import { PromptLayer } from "./features/remotes/prompts";
 import { closeTerminal, terminalRunning } from "./features/terminal/sessions";
 import { ActiveStatusBar } from "./features/status/StatusBar";
@@ -317,7 +316,6 @@ export default function App() {
       <ConfirmDialog />
       <PromptLayer />
       <SignInLayer />
-      <ProgressToast />
       <Palette />
       <UndoLayer activeId={activeId} />
       {cloning && (

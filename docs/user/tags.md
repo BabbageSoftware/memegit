@@ -43,7 +43,7 @@ Choose `Push tag NAME`.
 - The entry is disabled with `Add a remote first: the plus beside REMOTE` while the repository
   has no remote.
 
-The progress and **Cancel** appear at the bottom of the window, as for every push.
+The progress and **Cancel** appear at the left end of the status bar, as for every push.
 
 ## Tags the app makes
 

@@ -16,6 +16,7 @@ import { backAction } from "../actions/appActions";
 import { workspaceContext } from "../actions/context";
 import { paletteActions } from "../actions/paletteActions";
 import { cancelOp, fetchRepo, remoteOps, resetOpsForTests } from "../remotes/ops";
+import { RunningIndicator } from "../status/RunningIndicator";
 import { Workspace } from "./Workspace";
 
 const renders = () => vi.mocked(backAction).mock.calls.length;
@@ -37,12 +38,17 @@ afterEach(() => {
 test("progress of a fetch with the same cancel state does not render the workspace; Cancel still switches it to cancelling", async () => {
   let fail: (e: unknown) => void = () => {};
   commands.fetchAll.mockReturnValue(new Promise((_, reject) => (fail = reject)));
-  render(<Workspace repoId={3} onError={() => {}} />);
+  render(
+    <>
+      <Workspace repoId={3} onError={() => {}} />
+      <RunningIndicator repoId={3} />
+    </>,
+  );
   await settle();
   const fetching = fetchRepo(3, "memegit");
   await settle();
   const opId = remoteOps()[0].opId;
-  // The running band offers Cancel for the fetch.
+  // The status bar's running indicator offers Cancel for the fetch.
   const cancel = () => screen.queryByRole("button", { name: "Cancel Fetching memegit" }) as HTMLButtonElement | null;
   expect(cancel()!.disabled).toBe(false);
 
@@ -57,20 +63,20 @@ test("progress of a fetch with the same cancel state does not render the workspa
   await emit("opProgress", { op_id: opId, phase: "Receiving objects", percent: 100 });
   expect(remoteOps()).toBe(ops);
 
-  // Cancel still reaches the band.
+  // Cancel still reaches the indicator.
   commands.opCancel.mockResolvedValue(null);
   act(() => cancelOp(opId));
   await settle();
   expect(cancel()!.disabled).toBe(true);
 
-  // The run ends as cancelled: the band and its Cancel go.
+  // The run ends as cancelled: its Cancel goes (the cancelled line stays a while, without one).
   await act(async () => fail({ kind: "Cancelled", message: "The Git command was cancelled.", detail: null }));
   await fetching;
   await settle();
   expect(cancel()).toBeNull();
 });
 
-test("the palette's Cancel of a fetch says Cancelling… when the fetch's own Cancel is asked, as the band does", async () => {
+test("the palette's Cancel of a fetch says Cancelling… when the fetch's own Cancel is asked, as the indicator does", async () => {
   let fail: (e: unknown) => void = () => {};
   commands.fetchAll.mockReturnValue(new Promise((_, reject) => (fail = reject)));
   render(<Workspace repoId={3} onError={() => {}} />);

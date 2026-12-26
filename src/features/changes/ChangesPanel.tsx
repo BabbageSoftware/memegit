@@ -107,7 +107,7 @@ const isFolder = (path: string) => path.endsWith("/");
  * tooltip (`DiffBar`), the note on an untracked folder, the two notices (a file changed
  * while a Discard was asked about, unsaved edits dropped) and the confirmations; the top
  * line's branch too. The write labels hold paths as they are and are shown through
- * `oneLine` (among them the disabled reasons, the running line and its Cancel button, the
+ * `oneLine` (among them the disabled reasons, the running indicator and its Cancel button, the
  * busy notice and the merge tool button's tip).
  */
 export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Props) {
@@ -115,6 +115,8 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
   const [statusFailed, setStatusFailed] = useState(false);
   const running = useWriteInFlight(repoId);
   const writing = running !== null;
+  // Why the write controls are disabled: the write gate's reason, their tip while it runs.
+  const busy = busyText(running);
   const [shown, setShown] = useState<Shown | null>(null);
   // The conflicted file open in the conflict editor; never at the same time as a diff.
   const [conflict, setConflict] = useState<string | null>(null);
@@ -422,7 +424,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
         if (askingNow.current.get(f.path)?.n !== n) return false;
         askingNow.current.delete(f.path);
         setAsking(new Set(askingNow.current.keys()));
-        return confirm({ ...discardWording(f, asked, undo.kind === "undoable"), undo, signal: withdraw.signal });
+        return confirm({ ...discardWording(f, asked, undo.kind === "undoable"), undo, signal: withdraw.signal, repoId });
       })
       .then((yes) => {
         life.signal.removeEventListener("abort", stopFollowing);
@@ -460,6 +462,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
             mode={current.side === "Unstaged" ? "stage" : "unstage"}
             onApply={applyLines}
             busy={lineBusy || writing}
+            why={busy}
           />
         )}
         {isFolder(current.path) && (
@@ -497,8 +500,8 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
     );
 
   const loadingDiff = conflict === null && current !== null && !current.diff && !current.failed && !isFolder(current.path);
-  const stageAll = stageAllAction(repoId, status, busyText(running), panel);
-  const unstageAll = unstageAllAction(repoId, status, busyText(running), { panel });
+  const stageAll = stageAllAction(repoId, status, busy, panel);
+  const unstageAll = unstageAllAction(repoId, status, busy, { panel });
   return (
     <div className="flex h-full min-h-0 flex-col text-sm">
       {/* A live region there before its text, so a screen reader says the diff is loading. */}
@@ -563,12 +566,12 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
               chosen={current?.side === "Unstaged" && current.path === f.path}
               onOpen={() => show({ side: "Unstaged", path: f.path })}
             >
-              <RowButton label={`Discard ${oneLine(f.path)}`} disabled={writing} busy={asking.has(f.path) ? ASKING_COVER : null} onClick={() => discard(f)}>
+              <RowButton label={`Discard ${oneLine(f.path)}`} disabled={busy} busy={asking.has(f.path) ? ASKING_COVER : null} onClick={() => discard(f)}>
                 ↺
               </RowButton>
               <RowButton
                 label={`Stage ${oneLine(f.path)}`}
-                disabled={writing}
+                disabled={busy}
                 stagePath={f.path}
                 onClick={() => writeFiles(`Staging ${f.path}`, "stage", [f.path])}
               >
@@ -592,7 +595,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
             <FileRow file={f} chosen={current?.side === "Staged" && current.path === f.path} onOpen={() => show({ side: "Staged", path: f.path })}>
               <RowButton
                 label={`Unstage ${oneLine(f.path)}`}
-                disabled={writing}
+                disabled={busy}
                 // A rename is unstaged whole: the new name leaves the index, the old one returns.
                 onClick={() => writeFiles(`Unstaging ${f.path}`, "unstage", f.old_path ? [f.old_path, f.path] : [f.path])}
               >
@@ -602,7 +605,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
           )}
         />
       </div>
-      <CommitBox repoId={repoId} hasStaged={status.staged.length > 0} busy={writing} write={(op) => write("Committing", op)} />
+      <CommitBox repoId={repoId} hasStaged={status.staged.length > 0} busy={busy} write={(op) => write("Committing", op)} />
       {bottom && (diffHost ? createPortal(bottom, diffHost) : <div className="h-1/2 shrink-0 border-t border-line">{bottom}</div>)}
     </div>
   );
@@ -795,10 +798,10 @@ const ASKING_COVER = "Checking whether this can be undone…";
 
 /** One of a row's small buttons. */
 type RowButtonProps = {
-  /** Its accessible name, and its tip when not busy. */
+  /** Its accessible name, and its tip when neither disabled nor busy. */
   label: string;
-  /** Whether it is disabled (the panel passes: a write of the repository runs). */
-  disabled: boolean;
+  /** Why it is disabled (a write of the repository runs: the write gate's reason, its tip then), or null. */
+  disabled: string | null;
   /** Why it is busy (its tip then), or null: busy, it stays focusable. */
   busy?: string | null;
   /** The press. */
@@ -814,9 +817,9 @@ function RowButton({ label, disabled, busy = null, onClick, stagePath, children 
   return (
     <button
       aria-label={label}
-      title={busy ?? label}
+      title={disabled ?? busy ?? label}
       data-stage-path={stagePath}
-      disabled={disabled}
+      disabled={disabled !== null}
       aria-busy={busy !== null || undefined}
       aria-disabled={busy !== null || undefined}
       className="w-6 rounded font-mono text-fg-muted hover:bg-surface hover:text-fg disabled:opacity-40 disabled:hover:bg-transparent aria-busy:opacity-40"

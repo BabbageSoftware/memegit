@@ -147,29 +147,24 @@ body {
   contain-intrinsic-size: auto 20px;
 }
 
-/* A write is running: a band sweeps along the bottom of the line that says what. */
-.mg-working {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  height: 2px;
-  width: 30%;
-  background: var(--mg-accent);
-  animation: mg-working 1.2s ease-in-out infinite;
+/* Something runs: the status bar's running indicator turns a small ring with a gap in the
+   accent. Under reduced motion it stands still. */
+.mg-spinner {
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  border: 2px solid var(--mg-accent);
+  border-right-color: transparent;
+  animation: mg-spin 0.9s linear infinite;
 }
-@keyframes mg-working {
-  from {
-    transform: translateX(-100%);
-  }
+@keyframes mg-spin {
   to {
-    transform: translateX(340%);
+    transform: rotate(360deg);
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .mg-working {
+  .mg-spinner {
     animation: none;
-    width: 100%;
-    opacity: 0.4;
   }
 }
 

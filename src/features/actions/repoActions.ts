@@ -286,7 +286,7 @@ export function upstreamActions(bench: Workbench, branch: string, busy: string |
     label: "Remove upstream",
     disabled: busy,
     preview: "UpstreamUnset",
-    // Sent with the write's operation id: the running line's Cancel reaches it.
+    // Sent with the write's operation id: the running indicator's Cancel reaches it.
     run: () => void write(bench, `Removing the upstream of ${branch}`, (opId) => commands.unsetUpstream(bench.repoId, branch, opId)),
   };
   return [set, remove];
@@ -463,8 +463,8 @@ export function finishActions(repoId: RepoId, status: Status | null, busy: strin
 
 /**
  * Whether the running write `write` counts as being cancelled: its own Cancel was asked, or
- * the Cancel of `op`, the remote operation (fetch, pull, push) it runs as, which the progress
- * toast also cancels. `op` counts only when it is that write's (the same op id). Each caller
+ * the Cancel of `op`, the remote operation (fetch, pull, push) it runs as, which the running
+ * indicator also cancels. `op` counts only when it is that write's (the same op id). Each caller
  * finds `op` its own way.
  */
 export function writeCancelling(write: RunningWrite, op: { opId: string; cancelling: boolean } | null | undefined): boolean {

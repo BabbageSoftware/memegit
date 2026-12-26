@@ -48,10 +48,10 @@ import type { Run } from "../graph/run";
 import { RunMenu } from "../graph/RunMenu";
 import { cancelWrite, runWrite } from "../layout/writeGate";
 import { resetViews } from "../layout/viewState";
-import { Workspace } from "../layout/Workspace";
 import type { CommitTarget, Workbench } from "../refs/actions";
 import { RefMenu, type RefTarget } from "../refs/RefMenu";
 import { Toolbar } from "../remotes/Toolbar";
+import { RunningIndicator } from "../status/RunningIndicator";
 import { TabBar } from "../tabs/TabBar";
 
 type Item = { text: string | null; disabled: boolean; title: string | null; danger: boolean };
@@ -1963,13 +1963,13 @@ test("working changes, while a write runs", async () => {
         "danger": false,
         "disabled": true,
         "text": "↺",
-        "title": "Discard u.txt",
+        "title": "Wait for “Merging feat” to finish",
       },
       {
         "danger": false,
         "disabled": true,
         "text": "+",
-        "title": "Stage u.txt",
+        "title": "Wait for “Merging feat” to finish",
       },
       {
         "danger": false,
@@ -1987,13 +1987,13 @@ test("working changes, while a write runs", async () => {
         "danger": false,
         "disabled": true,
         "text": "−",
-        "title": "Unstage s.txt",
+        "title": "Wait for “Merging feat” to finish",
       },
       {
         "danger": false,
         "disabled": true,
         "text": "Commit",
-        "title": "Write a message first",
+        "title": "Wait for “Merging feat” to finish",
       },
     ]
   `);
@@ -2075,20 +2075,11 @@ test("tab bar with settings", () => {
   `);
 });
 
-test("the workspace's running band, running and cancelling", async () => {
-  vi.stubGlobal("requestAnimationFrame", () => 0);
-  vi.stubGlobal("cancelAnimationFrame", () => {});
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
-  commands.repoGone.mockResolvedValue(false);
-  commands.refsList.mockResolvedValue(withUpstream);
-  commands.graphLen.mockResolvedValue({ generation: 0, known: 0, complete: true });
-  commands.graphRows.mockResolvedValue({ generation: 0, rows: [] });
-  // A file changed: the working changes stay shown (a clean tree would select HEAD's commit).
-  commands.status.mockResolvedValue(status({ unstaged: [{ path: "a", old_path: null, kind: "Modified" }] }));
-  render(<Workspace repoId={1} name="alpha" onError={() => {}} />);
+test("the status bar's running indicator, running and cancelling", async () => {
+  render(<RunningIndicator repoId={1} />);
   await settle();
   await hold("Rebasing onto main");
-  const band = () => screen.getByRole("button", { name: "Cancel Rebasing onto main" }).parentElement!;
+  const band = () => screen.getByRole("group", { name: "Running operations" });
   const running = items(band());
   act(() => cancelWrite(1));
   expect({ running, cancelling: items(band()) }).toMatchInlineSnapshot(`

@@ -11,7 +11,7 @@ Each button's tip says what it will do, once the branches have been read.
 All three are disabled with `Add a remote first: the plus beside REMOTE` while the repository
 has no remote.
 While a fetch, pull or push runs, the other buttons wait; the running one's progress and
-**Cancel** are at the bottom of the window.
+**Cancel** are at the left end of the status bar.
 
 ### Fetch
 
@@ -162,8 +162,11 @@ See [GitHub](github.md).
 
 ## Cancel a fetch, pull or push
 
-The bottom of the window shows each running fetch, pull and push: what runs, Git's phase and
-percentage, and **Cancel**.
+The left end of the status bar shows the shown tab's running fetch, pull or push: what runs,
+Git's phase and percentage, for example `Fetching origin · Receiving objects 42%`, and **Cancel**.
+One running in another tab is there too, behind a **+N** button when the shown tab runs
+something as well; the list it opens has a **Cancel** for each.
+**Cancel** works while a dialog or a password prompt is open.
 A cancelled run says so for a few seconds, then goes.
 A cancellation is not an error.
 
@@ -191,6 +194,12 @@ To replace the remote branch with yours:
 The app never forces a push any other way.
 If the branch or its remote branch moves while the confirmation is open, it is withdrawn, and a
 notice says `The remote branch moved. Push again to see what a forced push does now.`
+
+While another change of the repository runs, **Force push…** asks nothing: a notice says
+"Wait for “<name>” to finish.", and the refused push's notice keeps its button.
+If a change starts while the confirmation is open, **Force push** waits, with that reason, until
+it ends.
+The notice goes once the forced push is sent.
 
 ## If something goes wrong
 

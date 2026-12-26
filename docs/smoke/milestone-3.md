@@ -145,10 +145,10 @@ printf '<b>not bold</b>\n' > 'name with spaces.txt'
   (`rm ~/Desktop/memegit-smoke-3/.git/hooks/pre-commit`).
 - [ ] 21a. Cancelling a local write: make a hook that waits, with
   `printf '#!/bin/sh\nsleep 60\n' > ~/Desktop/memegit-smoke-3/.git/hooks/pre-commit && chmod +x ~/Desktop/memegit-smoke-3/.git/hooks/pre-commit`.
-  Stage a file, type a message and press **Commit**. A line under the toolbar
-  says "Committing…" with a **Cancel** button; the other write buttons are greyed
-  out. Press **Cancel**: it reads "Cancelling…", then within a few seconds the
-  line goes, no failure notice appears, no commit was made (the graph's top
+  Stage a file, type a message and press **Commit**. The left end of the status
+  bar shows "Committing" with a **Cancel** button; the other write buttons are
+  greyed out. Press **Cancel**: it reads "Cancelling…", then within a few seconds
+  the item goes, no failure notice appears, no commit was made (the graph's top
   commit is unchanged), the file is still staged and your message is still in
   the box. Delete the hook afterwards.
 

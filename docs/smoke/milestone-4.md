@@ -219,15 +219,15 @@ Open `memegit-smoke-4` with **Open…**.
 ## A long operation
 
 - [ ] 25. Open `memegit-smoke-4-long` (on `long`). Right-click `main` → **Rebase
-  long onto main**. While it runs, a line under the toolbar says “Rebasing onto
-  main…” with a moving band and a **Cancel** button; **Branch**, **Stash**, every Stage/Unstage button
+  long onto main**. While it runs, the left end of the status bar says “Rebasing onto
+  main” with a small spinner and a **Cancel** button; **Branch**, **Stash**, every Stage/Unstage button
   and every menu item are disabled, their tooltips saying to wait for
   “Rebasing onto main” to finish. Clicking them does nothing. When it ends the
-  line goes and they are enabled again.
+  status bar's running item goes and they are enabled again.
 - [ ] 25a. Start the same rebase again (put `long` back first with
   `git -C ~/Desktop/memegit-smoke-4-long reset -q --hard ORIG_HEAD` if needed)
-  and press **Cancel** on the running line while it runs. It reads
-  “Cancelling…”, then the line goes without a failure notice. Git's own state
+  and press **Cancel** at the left end of the status bar while it runs. It reads
+  “Cancelling…”, then the running item goes without a failure notice. Git's own state
   decides what is left: either no rebase started, or a stopped rebase whose
   banner offers **Abort**.
 
@@ -236,5 +236,5 @@ Open `memegit-smoke-4` with **Open…**.
 - [ ] 26. Open `feature`'s menu, then in Terminal delete it (`git -C
   ~/Desktop/memegit-smoke-4 branch -D feature`). The menu closes by itself.
 - [ ] 27. Switch the system between Light and Dark: menus, dialogs, the banner,
-  the running line and the conflict editor follow, with destructive items in
+  the status bar's running item and the conflict editor follow, with destructive items in
   the danger colour in both.

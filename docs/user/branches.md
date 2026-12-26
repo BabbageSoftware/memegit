@@ -304,6 +304,6 @@ See [Merging](merging.md) and [Pull, push and fetch](sync.md).
   Switch to the branch it points at.
 - `NAME has no upstream to remove.`
   The upstream was already removed.
-- `WRITE is still running. Try again when it has finished.`
+- `Wait for “WRITE” to finish.`
   Another change is running in this repository.
   Wait for it to finish.

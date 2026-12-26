@@ -9,12 +9,10 @@
  * panes are resizable; the graph has its scope chips and
  * search box above it, then its heading line, whose divider resizes the graph's branch
  * column. That width is set on the History section as `--mg-refs-col`; the graph sets the
- * graph column's width there as `--mg-graph-col` itself, with no render. Above them: the toolbar, the banner of a stopped merge, rebase,
- * cherry-pick or revert, and, while a write of this repository runs, a line saying what
- * is running (its label through `oneLine`), with Cancel. Cancel is offered for every write,
- * but stops one only while the core can: while it waits for the repository's write turn or
- * runs a Git command, when its command took the write's operation id. A write past those
- * points (dropping an undo step once it has the turn, say) ends as it would have.
+ * graph column's width there as `--mg-graph-col` itself, with no render. Above them: the toolbar and the banner of a stopped merge, rebase,
+ * cherry-pick or revert. What is running, with its Cancel, is the status bar's (its running
+ * indicator, `status/RunningIndicator.tsx`); the palette's Cancel of the running write is
+ * the same call (`cancelRunning` in `remotes/ops.ts`).
  *
  * What it shows (the selected commit, the graph's scroll position, the pane widths, the
  * search and the open diff) is kept per tab in `viewState.ts`, so switching tabs and
@@ -61,7 +59,6 @@ import { onScrollMeasured, runDiffScript } from "../../measure/measure";
 import { backAction, backOffered } from "../actions/appActions";
 import { useProvideWorkspace, type WorkspaceContext } from "../actions/context";
 import { switchOnDoubleClick } from "../actions/refActions";
-import { cancelAction, writeCancelling } from "../actions/repoActions";
 import { askChanges, dropChanges, dropShowAsks } from "../changes/requests";
 import { currentStatus } from "../changes/statusStore";
 import { ChangesPanel } from "../changes/ChangesPanel";
@@ -87,8 +84,8 @@ import { useWorkingRow, type DropPick } from "../working/useWorkingRow";
 import { headOid, type DialogRequest, type Watch, type Workbench } from "../refs/actions";
 import { RefMenu } from "../refs/RefMenu";
 import { Menu } from "../menu/Menu";
-import { oneLine } from "../oplog/text";
-import { busyText, toMenuItem } from "../actions/types";
+import { toMenuItem } from "../actions/types";
+import { useBusyTitle } from "../actions/busyTitle";
 import { publishAction } from "../github/githubActions";
 import { RefsPanel, type RefsHandle, type SectionHeading, type SectionName } from "../refs/RefsPanel";
 import { onFinishRequest } from "../flow/finish";
@@ -96,8 +93,7 @@ import { Toolbar, ToolbarShell } from "../remotes/Toolbar";
 import { BottomPanel } from "./BottomPanel";
 import { reachable } from "./layers";
 import { saveView, viewOf } from "./viewState";
-import { cancelOp, useRepoOpCancel } from "../remotes/ops";
-import { cancelWrite, useRunningWrite } from "./writeGate";
+import { cancelRunning } from "../remotes/ops";
 import { withdrawn, WorkspaceDialogs, type OpenMenu } from "./WorkspaceDialogs";
 
 /** The narrowest the references and details panes may be made, in CSS pixels. */
@@ -122,8 +118,7 @@ type Props = {
 /**
  * The workspace of `repoId`, as the file's opening comment describes. It calls one command
  * itself, `repo_gone` (whether the folder is still there); its menus, dialogs and panels
- * write through the repository's write gate, and the running line and its Cancel follow
- * that gate (`useRunningWrite`). When a diff or the conflict
+ * write through the repository's write gate. When a diff or the conflict
  * editor covers the History section while focus was under it, focus moves into what covers
  * it; when the conflict editor's code is still on its way, focus moves into it when it
  * arrives, unless the person has put focus on something live meanwhile.
@@ -291,18 +286,8 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     () => ({ Remote: { onMenu: (x, y) => setMenu({ kind: "RemoteHeading", x, y }) } }),
     [],
   );
-  const write = useRunningWrite(repoId);
-  const running = write?.label ?? null;
-  // A fetch, pull or push is also in the progress toast; Cancel there and here is one.
-  const remote = useRepoOpCancel(repoId);
-  const tracked = write !== null && remote?.opId === write.opId ? remote : null;
-  const cancelling = write !== null && writeCancelling(write, tracked);
-  function cancelRunning() {
-    if (tracked) cancelOp(tracked.opId);
-    else if (write) cancelWrite(repoId, onError, write.opId);
-  }
-  const cancelNow = useRef(cancelRunning);
-  cancelNow.current = cancelRunning;
+  const onErrorNow = useRef(onError);
+  onErrorNow.current = onError;
   const nameNow = useRef(name);
   nameNow.current = name;
   const selectedNow = useRef(selectedOid);
@@ -377,7 +362,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
         searchInput.current?.focus();
       },
       backToWorkingChanges: selectNone,
-      cancelRunning: () => cancelNow.current(),
+      cancelRunning: () => cancelRunning(repoId, onErrorNow.current),
       openCreatePull: (target) => openCreatePull(bench, target),
     };
   }, [repoId]);
@@ -570,31 +555,11 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     );
   }
 
-  // A write's label may hold a name from the repository: shown, named and spoken on one line.
-  const runningShown = running === null ? null : oneLine(running);
-  const cancel = runningShown ? cancelAction(runningShown, cancelling, cancelRunning) : null;
   const back = backAction(() => setSelectedOid(null));
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <Toolbar bench={bench} refs={refsShown} name={name} head={headShown} />
       <ConflictBanner repoId={repoId} />
-      {cancel && (
-        <div className="relative flex shrink-0 items-center gap-2 overflow-hidden border-b border-line bg-surface px-3 py-0.5 text-xs text-fg-muted">
-          <div role="status" className="min-w-0 flex-1 truncate">
-            {runningShown}…
-          </div>
-          <button
-            type="button"
-            aria-label={cancel.label}
-            className="shrink-0 rounded border border-border px-2 text-fg hover:bg-raised disabled:opacity-50"
-            disabled={cancel.disabled !== null}
-            onClick={() => cancel.run()}
-          >
-            {cancel.disabled ?? cancel.short}
-          </button>
-          <span aria-hidden="true" className="mg-working" />
-        </div>
-      )}
       <div className="flex min-h-0 flex-1">
         <aside style={{ width: left }} className="shrink-0 bg-surface">
           <RefsPanel
@@ -730,13 +695,20 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       {menu?.kind === "Drop" && (
         <DropMenu bench={bench} source={menu.source} at={menu.at} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />
       )}
-      {menu?.kind === "RemoteHeading" && (
-        <Menu label="Remote" x={menu.x} y={menu.y} items={[toMenuItem(publishAction(bench, busyText(running)))]} onClose={() => setMenu(null)} />
-      )}
+      {menu?.kind === "RemoteHeading" && <RemoteHeadingMenu bench={bench} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />}
       <DragChip repoId={repoId} />
       <WorkspaceDialogs bench={bench} repoId={repoId} name={name} dialog={dialog} refs={refsShown} onClose={closeDialog} />
     </div>
   );
+}
+
+/**
+ * The REMOTE heading's menu at (`x`, `y`): `Publish to GitHub…`, disabled with the write gate's
+ * reason while a write of the repository runs (followed here, not by the workspace).
+ */
+function RemoteHeadingMenu({ bench, x, y, onClose }: { bench: Workbench; x: number; y: number; onClose: () => void }) {
+  const busy = useBusyTitle(bench.repoId);
+  return <Menu label="Remote" x={x} y={y} items={[toMenuItem(publishAction(bench, busy))]} onClose={onClose} />;
 }
 
 /** A divider's name, the width of the pane it resizes, and where a new width goes. */

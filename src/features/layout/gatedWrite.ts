@@ -3,9 +3,13 @@
  * gate) with the reporting every caller needs. One caller of `runWrite` reports by itself
  * and so goes around it: the pull request create's push (`pulls/create.ts`).
  *
- * - Refused because another write of the repository runs: nothing is sent, and a notice
- *   says which write is running, so a confirmed action never ends in silence. The same
- *   write again (its label: a fast double click) is refused with no notice: it runs.
+ * - Refused because another write of the repository runs: nothing is sent and nothing is
+ *   queued, and one information notice says which write to wait for (`Wait for “…” to
+ *   finish.`, the words of the disabled controls), so an action never ends in silence. A
+ *   control is disabled while a write runs; this is the one place that tells the routes
+ *   with no control (a shortcut, a double click, a step of a chain) why they did nothing.
+ *   The same write again (its label: a fast double click) is refused with no notice: it
+ *   runs, as the status bar's running indicator shows.
  * - Failed: the core's error is shown, unless `handled` takes it. A cancellation the
  *   person asked for is a result, not a failure: it is not shown.
  * - A write that answers `Conflicts` (it stopped with conflicts)
@@ -20,8 +24,8 @@
  */
 import type { CoreError, RepoId } from "../../ipc/bindings";
 import { refreshStatus } from "../changes/statusStore";
-import { notifyError } from "../oplog/Notice";
-import { oneLine } from "../oplog/text";
+import { busyText } from "../actions/types";
+import { notifyError, notifyInfo } from "../oplog/Notice";
 import { runWrite, writeInFlight, type WriteHold, type WriteResult } from "./writeGate";
 
 /** What a caller of `gatedWrite` may change of its reporting, and the hold it writes under. */
@@ -35,16 +39,13 @@ export type GatedOptions = {
 };
 
 /**
- * Says that `repoId`'s write `running` (else the one in flight now) refused another. The
- * write's label goes into the sentence through `oneLine`: it cannot add lines to the notice.
+ * Says, as information, that `repoId`'s write `running` (else the one in flight now) refused
+ * another: `Wait for “LABEL” to finish.` The label goes into the sentence through `oneLine`
+ * (`busyText`): it cannot add lines to the notice. The same sentence again while it is unread
+ * is counted on its card, not added twice.
  */
 export function notifyBusy(repoId: RepoId, running: string | null = null): void {
-  const label = running ?? writeInFlight(repoId);
-  notifyError({
-    kind: "Busy",
-    message: `${label === null ? "Another change" : oneLine(label)} is still running. Try again when it has finished.`,
-    detail: null,
-  });
+  notifyInfo(`${busyText(running ?? writeInFlight(repoId)) ?? "Wait for another change to finish"}.`);
 }
 
 /** Told when a write answers `Conflicts` (`conflicts/autoState.ts` sets it when loaded). */
@@ -66,7 +67,7 @@ export function onConflictStop(cb: (repoId: RepoId) => void): void {
 export function gatedWrite<T>(repoId: RepoId, label: string, op: (opId: string) => Promise<T>, options: GatedOptions = {}): Promise<WriteResult<T> | null> {
   const running = writeInFlight(repoId);
   return runWrite(repoId, label, op, options.hold).then((r) => {
-    // The same action again (a fast double click) is already running, as the band shows.
+    // The same action again (a fast double click) is already running, as the running indicator shows.
     if (r === null) {
       if (running !== label) notifyBusy(repoId, running);
     } else if (!r.ok && r.error.kind !== "Cancelled" && !options.handled?.(r.error)) notifyError(r.error);

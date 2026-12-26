@@ -60,28 +60,30 @@ export type HunkHeaders = {
   onHunk: (hunk: number) => void;
   /** The button waits. */
   busy: boolean;
+  /** Why it waits (a write of the repository runs: the write gate's reason), its tip then; null or absent when not said. */
+  why?: string | null;
 };
 
 /**
  * The read-only diff of one file in a CodeMirror view: old and new line numbers, signs, line
  * colours, a spoken kind per changed line, and the hunks' headers when given. The view is built
  * again when the document, its meta, the label, whether it is selectable or the headers change;
- * a change of `busy` only enables or disables the hunk buttons in place.
+ * a change of `busy` (or `why`) only enables or disables the hunk buttons, and sets their tip, in place.
  */
 export default function DiffEditor({ text, lineMeta, label = "Diff", onSelectionChange, hunks }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const report = useRef(onSelectionChange);
   report.current = onSelectionChange;
   const selectable = onSelectionChange !== undefined;
-  const hunkState = useRef({ onHunk: hunks?.onHunk, busy: hunks?.busy ?? false });
-  hunkState.current = { onHunk: hunks?.onHunk, busy: hunks?.busy ?? false };
+  const hunkState = useRef({ onHunk: hunks?.onHunk, busy: hunks?.busy ?? false, why: hunks?.why ?? null });
+  hunkState.current = { onHunk: hunks?.onHunk, busy: hunks?.busy ?? false, why: hunks?.why ?? null };
   const headers = hunks?.headers;
   const action = hunks?.action;
 
   // The hunk buttons wait while a line operation runs; widgets drawn later read it too.
   useEffect(() => {
-    for (const b of host.current?.querySelectorAll<HTMLButtonElement>(".mg-hunk-action") ?? []) b.disabled = hunks?.busy ?? false;
-  }, [hunks?.busy]);
+    for (const b of host.current?.querySelectorAll<HTMLButtonElement>(".mg-hunk-action") ?? []) waitShown(b, hunkState.current);
+  }, [hunks?.busy, hunks?.why]);
 
   useEffect(() => {
     // Split on `\n` only: a lone `\r` inside a line stays in it, so the document keeps
@@ -240,6 +242,16 @@ function lineDecorations(doc: Text, lineMeta: LineMeta[]): DecorationSet {
   return builder.finish();
 }
 
+/** What a hunk button reads of the hunks: what it does, whether it waits, and why. */
+type HunkState = { onHunk?: (hunk: number) => void; busy: boolean; why: string | null };
+
+/** Shows on hunk button `b` whether it waits (disabled) and why (its tip). */
+function waitShown(b: HTMLButtonElement, state: HunkState) {
+  b.disabled = state.busy;
+  if (state.busy && state.why) b.title = state.why;
+  else b.removeAttribute("title");
+}
+
 /** One hunk's header: its text and a button acting on the whole hunk. */
 class HunkHeader extends WidgetType {
   /** The header of hunk `hunk`: its words, its button's label, and the hunks' state read when the button is pressed. */
@@ -247,7 +259,7 @@ class HunkHeader extends WidgetType {
     readonly hunk: number,
     readonly text: string,
     readonly action: string,
-    readonly state: { current: { onHunk?: (hunk: number) => void; busy: boolean } },
+    readonly state: { current: HunkState },
   ) {
     super();
   }
@@ -268,7 +280,7 @@ class HunkHeader extends WidgetType {
     button.className = "mg-hunk-action";
     button.textContent = this.action;
     button.setAttribute("aria-label", `${this.action} ${this.hunk + 1}: ${this.text}`);
-    button.disabled = this.state.current.busy;
+    waitShown(button, this.state.current);
     button.addEventListener("click", () => {
       if (!this.state.current.busy) this.state.current.onHunk?.(this.hunk);
     });
@@ -287,7 +299,7 @@ function hunkHeaders(
   lineMeta: LineMeta[],
   headers: string[],
   action: string,
-  state: { current: { onHunk?: (hunk: number) => void; busy: boolean } },
+  state: { current: HunkState },
 ): DecorationSet {
   const builder = new RangeSetBuilder<Decoration>();
   lineMeta.forEach((m, i) => {

@@ -489,7 +489,7 @@ describe("running a finish", () => {
     });
     expect(refused).toBeNull();
     expect(other).not.toHaveBeenCalled();
-    expect(said()).toEqual(["Switching to main is still running. Try again when it has finished."]);
+    expect(said()).toEqual(["Wait for “Switching to main” to finish."]);
 
     // The first step ends. Its status read, asked between the two steps, is where another
     // write would slip in if the gate were free there: it is refused too.
@@ -523,7 +523,7 @@ describe("running a finish", () => {
     await hold("Pushing memegit");
     await act(() => runFinish(bench, RELEASE, "Release 1.4.0"));
     expect(calls()).toEqual([]);
-    expect(said()).toEqual(["Pushing memegit is still running. Try again when it has finished."]);
+    expect(said()).toEqual(["Wait for “Pushing memegit” to finish."]);
     expect(writeInFlight(1)).toBe("Pushing memegit");
   });
 

@@ -5,7 +5,7 @@
  *
  * With a push first, the push is the repository's one write (`runWrite`, labelled
  * `Pushing BRANCH`): its operation id is the one `prCreate` is given, so Cancel (the
- * dialog's, and the running band's) sends `op_cancel` for the push as any push's Cancel
+ * dialog's, and the running indicator's) sends `op_cancel` for the push as any push's Cancel
  * does. The core says when the push inside `prCreate` has ended and the requests to
  * GitHub begin (`PrCreateSending`, with the create's operation id). So the push phase,
  * and the gate, end on that event for this create, or when the create settles, whichever

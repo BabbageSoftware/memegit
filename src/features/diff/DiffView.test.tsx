@@ -137,6 +137,18 @@ test("in unstage mode the hunk control unstages; while busy or when lines cannot
   expect(screen.queryByRole("button", { name: /hunk/ })).toBeNull();
 });
 
+test("while a write of the repository runs, the line button waits and says why; the tip goes when it ends", async () => {
+  const onApply = vi.fn();
+  const reason = "Wait for “Pushing main” to finish";
+  const { rerender } = render(<DiffView diff={{ ...base, path: "a.txt", body: twoHunks }} mode="stage" onApply={onApply} busy why={reason} />);
+  await screen.findByTestId("diff-editor");
+  const lines = screen.getByRole("button", { name: "Stage selected lines" }) as HTMLButtonElement;
+  expect(lines.disabled).toBe(true);
+  expect(lines.title).toBe(reason);
+  rerender(<DiffView diff={{ ...base, path: "a.txt", body: twoHunks }} mode="stage" onApply={onApply} />);
+  expect(screen.getByRole("button", { name: "Stage selected lines" }).title).toBe("Select changed lines first");
+});
+
 test("a renamed file's arrow is said in words to a screen reader (B200)", () => {
   render(<DiffView diff={{ ...base, old_path: "old.txt", path: "new.txt", kind: "Renamed" }} />);
   const sr = document.querySelector("header .sr-only");

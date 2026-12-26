@@ -16,7 +16,9 @@ The operation log lists the recent steps and the Git commands memegit ran.
 3. Choose **Undo**, or **Cancel**.
 
 The focus starts on **Undo**, so ⌘Z then Enter undoes.
-While the undo runs, the band under the toolbar says "Undoing <step>…".
+While the undo runs, the left end of the status bar says "Undoing <step>".
+While another write of the repository runs, ⌘Z opens nothing and a notice says
+"Wait for “<name>” to finish."; the Undo buttons are disabled meanwhile.
 When the undo finishes, you see "Undone: <step>".
 
 If memegit cannot undo the step, the dialog says why and offers only **Close**.
@@ -170,8 +172,8 @@ Reasons that come from remotes:
 ## When an undo stops half-way
 
 If an undo cannot finish, the step shows "partly undone".
-Press ⌘Z again to finish it: the dialog's title then starts with "Finish undo:", and the band says
-"Finishing undo of <step>…".
+Press ⌘Z again to finish it: the dialog's title then starts with "Finish undo:", and the status bar says
+"Finishing undo of <step>".
 
 Finishing is refused while things are not as the undo left them:
 

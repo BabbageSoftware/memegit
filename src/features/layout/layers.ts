@@ -8,10 +8,12 @@
  * - The top layer is the open layer of the highest rank (prompt > confirmation >
  *   dialog); among layers of one rank, the one opened last.
  * - Everything else in the page is inert while any layer is open: every child of
- *   `document.body` that is not the top layer (the app root with its terminal, menus and
- *   panes, and every lower layer). An element marked `data-mg-above-layers` (the progress
- *   display, whose Cancel must stay reachable, and the notification cards) is left alone,
- *   and so is a child another module made inert.
+ *   `document.body` that is not the top layer (the app root with its terminal, menus,
+ *   panes and status bar, and every lower layer). An element marked `data-mg-above-layers`
+ *   (the status bar's running indicator, whose Cancel must stay reachable, and the
+ *   notification cards) is left alone, and so is a child another module made inert. Every
+ *   layer keeps its box clear of the status bar (`CLEAR_OF_STATUS_BAR` in `bars.ts`), so a
+ *   press meant for it never lands on the indicator.
  * - Keys are handled on the document in the capture phase while a layer is open, before
  *   any listener on an element sees them (a capture listener on the window, such as the
  *   drag's or the hover card's, sees them first, and so does one on the document added

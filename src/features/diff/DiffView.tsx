@@ -30,6 +30,8 @@ type Props = {
   onApply?: (selection: LineSelection[]) => void;
   /** A line operation is under way or its result not yet read: the button waits. */
   busy?: boolean;
+  /** Why the buttons wait when a write of the repository runs (the write gate's reason): their tip then. */
+  why?: string | null;
 };
 
 /** Why line staging cannot take this diff in `mode`; null when it can. */
@@ -47,7 +49,7 @@ function lineStagingRefusal(diff: FileDiff, mode: DiffMode, lines: number): stri
  * line staging button or why line staging cannot be used; a notice; then the editor, once its
  * code is loaded. A selection belongs to the diff it was made in: a new diff starts with none.
  */
-export function DiffView({ diff, mode = "view", onApply, busy = false }: Props) {
+export function DiffView({ diff, mode = "view", onApply, busy = false, why = null }: Props) {
   const doc = useMemo(() => toDocument(diff), [diff]);
   const hasLines = doc.lineMeta.length > 0;
   const [editor, setEditor] = useState<"loading" | "ready" | "failed">(loadedEditor() ? "ready" : "loading");
@@ -104,7 +106,7 @@ export function DiffView({ diff, mode = "view", onApply, busy = false }: Props) 
           <button
             className="ml-auto shrink-0 rounded border border-border px-2 py-px hover:bg-surface disabled:opacity-50 disabled:hover:bg-transparent"
             disabled={busy || selection.length === 0}
-            title={selection.length === 0 ? "Select changed lines first" : undefined}
+            title={busy && why ? why : selection.length === 0 ? "Select changed lines first" : undefined}
             onClick={() => onApply?.(selection)}
           >
             {mode === "stage" ? "Stage selected lines" : "Unstage selected lines"}
@@ -131,6 +133,7 @@ export function DiffView({ diff, mode = "view", onApply, busy = false }: Props) 
                       headers,
                       action: mode === "stage" ? "Stage hunk" : "Unstage hunk",
                       busy,
+                      why,
                       onHunk: (h) => {
                         const lines = selectionForHunk(doc.lineMeta, h);
                         if (!busy && lines.length > 0) onApply?.(lines);

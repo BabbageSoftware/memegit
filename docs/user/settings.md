@@ -8,7 +8,7 @@ For every setting, its default and its range, see [All settings](../reference/se
 
 1. Choose the gear in the tab bar, or choose "Settings" in the
    [command palette](command-palette.md).
-   The settings fill the window.
+   The settings fill the window down to the status bar.
 2. Choose a section on the left.
 3. Choose **Close**, or press Escape, to go back.
 

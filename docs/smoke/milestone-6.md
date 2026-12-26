@@ -58,7 +58,7 @@ that was force-quit) may already be there. You may remove old ones with
 2. [ ] Click **New…** and create `~/Desktop/memegit-smoke-6/local`. A tab opens for it.
    The toolbar's branch line says "main (no commits yet)"; the graph is empty.
 3. [ ] Click **Clone…**, enter the remote's address, choose `~/Desktop/memegit-smoke-6`
-   and clone. Progress shows at the bottom right; a second tab opens.
+   and clone. Progress shows at the left end of the status bar; a second tab opens.
 4. [ ] Click **Open…** and open the large repository. A third tab opens and its first
    rows appear within a second.
 5. [ ] Quit memegit (⌘Q) and start it again. The three tabs come back, in the same

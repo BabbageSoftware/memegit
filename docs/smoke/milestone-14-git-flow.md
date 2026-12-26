@@ -107,22 +107,22 @@ You need:
     `printf '#!/bin/sh\n[ "$1" = committed ] && sleep 5\nexit 0\n' >
     ~/gf-smoke/work/.git/hooks/reference-transaction && chmod +x
     ~/gf-smoke/work/.git/hooks/reference-transaction` (each branch update now takes five
-    seconds more). Choose `Set up git flow…`, press `Set up git flow`, and while the band says
-    `Creating develop…` press Cancel. The dialog closes at once; the band stays until the
-    branch is made. When the band is gone, `develop` exists under `LOCAL`, but git flow is not
+    seconds more). Choose `Set up git flow…`, press `Set up git flow`, and while the status bar's running item says
+    `Creating develop` press Cancel. The dialog closes at once; the running item stays until the
+    branch is made. When it is gone, `develop` exists under `LOCAL`, but git flow is not
     set up: the `Git flow` menu still says `Set up git flow…`.
-16. [ ] Press Cmd+Z and undo `Create branch develop`. The hook is still there, so the band
+16. [ ] Press Cmd+Z and undo `Create branch develop`. The hook is still there, so the status bar's running item
     says it is undoing `Create branch develop` for about five seconds, and the toolbar's
-    buttons are dimmed meanwhile; then the band is gone and so is `develop` under `LOCAL`.
+    buttons are dimmed meanwhile; then it is gone and so is `develop` under `LOCAL`.
 17. [ ] A running write dims the button. With the hook still there, open the `Git flow` menu,
-    press Cmd+K and run `Switch to…`, `topic`. While the band says `Switching to topic…`: if
+    press Cmd+K and run `Switch to…`, `topic`. While the status bar's running item says `Switching to topic`: if
     the `Git flow` menu is still open, its line is greyed out with the tip `Wait for “Switching
     to topic” to finish`; the button itself is dimmed with that tip and does not open. When the
-    band is gone, switch back to `main` the same way.
+    running item is gone, switch back to `main` the same way.
 18. [ ] A late failure is a notice: `printf '#!/bin/sh\nif [ "$1" = prepared ]; then sleep 5;
     exit 1; fi\n' > ~/gf-smoke/work/.git/hooks/reference-transaction` (branch updates now wait
     five seconds, then fail). Choose `Set up git flow…`, press `Set up git flow`, and while the
-    band says `Creating develop…` press Cancel. When the five seconds are up the failure of
+    status bar's running item says `Creating develop` press Cancel. When the five seconds are up the failure of
     creating `develop` appears as a notice, and there is no `develop` under `LOCAL`. Then
     remove the hook: `rm ~/gf-smoke/work/.git/hooks/reference-transaction`.
 19. [ ] Choose `Set up git flow…` and press `Set up git flow`. `develop` is created (you stay on
@@ -194,7 +194,7 @@ to merge. Then a feature with a commit of its own is finished with its merge.
    editor and save, the dialog still open: the sentence goes and `Finish feature` is enabled
    again. Make the change once more and press Cancel: the menu entry is greyed out with that
    tip. Undo the change and save: the entry is enabled again; open `Finish feature search…`.
-7. [ ] Press `Finish feature`. The dialog closes; the band shows each step as it runs. Three
+7. [ ] Press `Finish feature`. The dialog closes; the status bar's running item shows each step as it runs. Three
    receipts land, one per step, each in the timeline. The notice: `Finished feature search. Not
    pushed: develop.` The graph shows the merge commit as a bump on `develop`'s line, even though
    a fast-forward was possible.
@@ -214,8 +214,8 @@ to merge. Then a feature with a commit of its own is finished with its merge.
    sleep 1\nexit 0\n' >
    ~/gf-smoke/work/.git/hooks/reference-transaction && chmod +x
    ~/gf-smoke/work/.git/hooks/reference-transaction`. Press `Finish release`. While it runs,
-   the band's text changes with each step (`Switching to main…`, `Merging release/1.4.0…`,
-   `Tagging main as 1.4.0…`, …) and never disappears until the last step has ended; the
+   the status bar's running item changes with each step (`Switching to main`, `Merging release/1.4.0`,
+   `Tagging main as 1.4.0`, …) and never disappears until the last step has ended; the
    toolbar's writes and the palette's stay greyed out the whole time, also between two steps.
    While it runs, click the `work` tab's close button: the confirmation says, for the step
    running then, `“Merging release/1.4.0” has not finished; its result will not be shown. The
@@ -274,8 +274,8 @@ to merge. Then a feature with a commit of its own is finished with its merge.
 ## 7. Push tag
 
 1. [ ] Right-click the tag `1.4.0` in the left panel: after `Check out 1.4.0`, behind a separator,
-   `Push tag 1.4.0`. Choose it: the progress toast shows the push, the band says `Pushing tag
-   1.4.0…`, and it ends with a receipt.
+   `Push tag 1.4.0`. Choose it: the left end of the status bar says `Pushing tag
+   1.4.0` with Git's phase, and it ends with a receipt.
 2. [ ] In a terminal: `git -C ~/gf-smoke/remote.git tag`: it lists `1.4.0`.
 3. [ ] Press Cmd+Z: the undo dialog says `Everything before the push is published; undo stops
    here.`; in the timeline the push says it left this machine.

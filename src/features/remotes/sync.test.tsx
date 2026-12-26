@@ -521,7 +521,7 @@ describe("Delete REMOTE/NAME", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  test("the deletion is an operation like every push: the toast shows it, and Cancel stops that run", async () => {
+  test("the deletion is an operation like every push: the running indicator shows it, and Cancel stops that run", async () => {
     let finish: (e: unknown) => void = () => {};
     commands.deleteRemoteBranch.mockReturnValue(new Promise((_, reject) => (finish = reject)));
     render(<DeleteRemoteBranchDialog bench={bench} remote="origin" name="x" oid={oid("e")} onClose={() => {}} />);

@@ -1,6 +1,6 @@
 /**
  * An action the interface offers, defined once: the menus, the toolbar, the conflict
- * banner, the tab bar, the running band and the palette all build from these
+ * banner, the tab bar, the running indicator and the palette all build from these
  * definitions, so their wording, availability, danger mark and what runs cannot
  * disagree. Each place keeps its own order, separators and look.
  */
@@ -45,7 +45,7 @@ export type Action = {
   id: string;
   /** What menus and the palette show. */
   label: string;
-  /** A button's text where shorter (toolbar, banner, tab bar, band). */
+  /** A button's text where shorter (toolbar, banner, tab bar). */
   short?: string;
   /** The tooltip while enabled. */
   title?: string;

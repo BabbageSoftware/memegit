@@ -18,7 +18,7 @@ test("a commit from the box tells the new commit's id, and reads no references f
   commands.commit.mockResolvedValue(NEW);
   const told = vi.fn();
   const stop = followCommitted(9, told);
-  render(<CommitBox repoId={9} hasStaged busy={false} write={(op) => op("op-1").then(() => true)} />);
+  render(<CommitBox repoId={9} hasStaged busy={null} write={(op) => op("op-1").then(() => true)} />);
   fireEvent.change(screen.getByRole("textbox", { name: "Commit summary" }), { target: { value: "Add things" } });
   fireEvent.click(screen.getByRole("button", { name: "Commit" }));
   await act(async () => new Promise((r) => setTimeout(r, 0)));
@@ -32,7 +32,7 @@ test("a commit that fails tells nothing", async () => {
   commands.commit.mockRejectedValue({ kind: "GitFailed", message: "no", detail: null });
   const told = vi.fn();
   const stop = followCommitted(9, told);
-  render(<CommitBox repoId={9} hasStaged busy={false} write={(op) => op("op-2").then(() => true, () => false)} />);
+  render(<CommitBox repoId={9} hasStaged busy={null} write={(op) => op("op-2").then(() => true, () => false)} />);
   fireEvent.change(screen.getByRole("textbox", { name: "Commit summary" }), { target: { value: "Add things" } });
   fireEvent.click(screen.getByRole("button", { name: "Commit" }));
   await act(async () => new Promise((r) => setTimeout(r, 0)));

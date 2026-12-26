@@ -107,7 +107,13 @@ test("each hunk gets a visible header, and its button acts on that hunk", () => 
   buttons[1].click();
   expect(onHunk).toHaveBeenCalledWith(1);
   rerender(<DiffEditor text={"a\nb\nc"} lineMeta={meta} hunks={{ headers: ["first", "second"], action: "Stage hunk", onHunk, busy: true }} />);
-  expect((getAllByRole("button", { name: /Stage hunk/ })[0] as HTMLButtonElement).disabled).toBe(true);
+  expect((getAllByRole("button", { name: /Stage hunk/ })[0] as HTMLButtonElement).disabled).toBe(true);  expect(getAllByRole("button", { name: /Stage hunk/ })[0].hasAttribute("title")).toBe(false);
+  // Waiting for a write of the repository: the buttons say why, and stop saying it when it ends.
+  const why = "Wait for “Pushing main” to finish";
+  rerender(<DiffEditor text={"a\nb\nc"} lineMeta={meta} hunks={{ headers: ["first", "second"], action: "Stage hunk", onHunk, busy: true, why }} />);
+  expect(getAllByRole("button", { name: /Stage hunk/ }).map((b) => b.title)).toEqual([why, why]);
+  rerender(<DiffEditor text={"a\nb\nc"} lineMeta={meta} hunks={{ headers: ["first", "second"], action: "Stage hunk", onHunk, busy: false, why: null }} />);
+  expect(getAllByRole("button", { name: /Stage hunk/ }).map((b) => b.hasAttribute("title"))).toEqual([false, false]);
 });
 
 test("each added and deleted line says so to a screen reader, in text the selection and a copy leave out (B200)", () => {

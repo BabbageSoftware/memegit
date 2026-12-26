@@ -97,8 +97,8 @@ You need:
    The receipt at the bottom shows the push in red with `exit 128` (Git's code for a
    remote it cannot reach). Click it: the operation log opens at that entry. Then run
    `git remote remove origin`.
-2. [ ] Fetch a repository with a remote: the progress toast sits above the status bar,
-   never over it.
+2. [ ] Fetch a repository with a remote: its progress sits at the left end of the status
+   bar, and the bar's height stays the same.
 3. [ ] Run several commands in a row: the status bar's height stays the same as
    receipts come (the window's content does not jump).
 4. [ ] Make the window as narrow as it goes (950 points wide) and run a fetch: the

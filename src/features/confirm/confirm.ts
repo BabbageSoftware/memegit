@@ -15,10 +15,15 @@
  * it is open, and settles `false`. Once withdrawn it can no longer be answered, not even
  * by a press already on its way.
  *
+ * A confirmation that names its repository (`repoId`) does not act while another write of
+ * it runs: its action is disabled with the reason, as every other write control is.
+ *
  * The same confirmation (same title, body and action) asked again while it waits or is
  * open, as a quick second click on Discard asks it, is not queued twice: the second
  * settles `false` at once, and the first stands.
  */
+
+import type { RepoId } from "../../ipc/bindings";
 
 /**
  * Whether the write a confirmation asks about can be undone with Cmd+Z, as the core
@@ -40,6 +45,11 @@ export type ConfirmOptions = {
   undo?: UndoNote;
   /** Aborting it withdraws the confirmation, which then settles `false`. */
   signal?: AbortSignal;
+  /**
+   * The repository its action writes to: while another write of it runs, the action waits,
+   * disabled with the reason, and is usable again once that write ends.
+   */
+  repoId?: RepoId;
 };
 
 /** One confirmation in the queue. */

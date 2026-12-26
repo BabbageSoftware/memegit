@@ -54,7 +54,9 @@ The new folder is named after the repository in the address: `…/team/app.git` 
 That folder must not exist yet, or must be empty.
 
 The dialog closes as the clone starts.
-Its progress and a **Cancel** button show while it runs.
+Its progress and a **Cancel** button show at the left end of the status bar while it runs.
+If the address held a password, a notice says once that it was not used and is not saved: Git
+asks for it instead.
 When it finishes, the clone opens in a tab.
 If it fails or you cancel it, memegit leaves nothing behind.
 A failed clone's notification offers to open the dialog again with the same address and folder.
@@ -135,12 +137,26 @@ Each tab keeps its own selected commit, scroll position, column widths, search a
 ## One write at a time
 
 memegit runs one write at a time in each repository.
-While a write runs, a band under the toolbar shows what is running, with a **Cancel** button.
+While a write runs, the left end of the status bar shows what is running, with a small spinner
+and a **Cancel** button.
+A fetch, pull, push or clone also shows Git's phase and percentage there, for example
+`Fetching origin · Receiving objects 42%`.
 After you choose **Cancel**, the button says "Cancelling…".
+A run you cancelled says "<name>: cancelled." there for a few seconds.
+What runs in another tab, or a clone, shows there too: when the shown tab runs something too,
+the others are one **+N** button that opens a list, each with its own **Cancel**.
+The status bar stays visible and its **Cancel** works while a dialog is open.
 
-Buttons for other writes are disabled, and their tooltip says "Wait for “<name>” to finish".
-If you start one anyway, for example from the keyboard, you see
-"<name> is still running. Try again when it has finished."
+Buttons and menu items for other writes of that repository are disabled, and their tooltip says
+"Wait for “<name>” to finish".
+A dialog that is open keeps what you typed, and its button waits until the write ends.
+So does the button of a confirmation that would change the repository.
+A way with no button, such as ⌘Z or double-clicking a branch, does nothing then, and a notice
+says "Wait for “<name>” to finish."
+Nothing is kept for later: try again once the write has ended.
+Another repository's tab is not blocked.
+A background fetch blocks nothing: a write you start meanwhile waits for it, and the status bar
+shows your write.
 
 ## Confirmations
 

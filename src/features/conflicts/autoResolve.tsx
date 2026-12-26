@@ -30,7 +30,7 @@
  * looks for is there. Names from the file reach the sentences here through `oneLine`. The
  * labels of the writes on one file (`Accepting …`, `Putting the conflict back in …`) hold
  * the path as it is; where they are shown, `oneLine` cleans them (among them the disabled
- * reasons, `busyText`, the workspace's running line and its Cancel button, the busy notice
+ * reasons, `busyText`, the status bar's running indicator and its Cancel button, the busy notice
  * and the merge tool button's tip).
  */
 import { useEffect, useSyncExternalStore } from "react";
@@ -320,6 +320,7 @@ function acceptOne(repoId: RepoId, path: string): Promise<void> {
     body: `It will be accepted as it is on disk.${editsDropped([path], 1)}`,
     action: "Accept",
     danger: true,
+    repoId,
   }).then((yes) => {
     if (!yes) return;
     dropDraft(repoId, path);
@@ -349,6 +350,7 @@ function acceptAll(repoId: RepoId, files: AutoFiles): Promise<void> {
     body: `${accepts}${left}${editsDropped(edited, paths.length)}`,
     action: "Accept all",
     danger: true,
+    repoId,
   }).then((yes) => {
     if (!yes) return;
     for (const p of edited) dropDraft(repoId, p);
@@ -372,6 +374,7 @@ function putBack(repoId: RepoId, path: string): Promise<void> {
           body: `${shown} ${PUT_BACK_GETS} Your changes to it since then will be lost.`,
           action: "Put the conflict back",
           danger: true,
+          repoId,
         });
         if (yes) await send(true);
       }
@@ -382,6 +385,7 @@ function putBack(repoId: RepoId, path: string): Promise<void> {
     body: `${shown} ${PUT_BACK_GETS} Your unsaved edits to it in the conflict editor are kept there, and the editor says the file changed on disk.`,
     action: "Put the conflict back",
     danger: true,
+    repoId,
   }).then((yes) => (yes ? send(false) : undefined));
 }
 

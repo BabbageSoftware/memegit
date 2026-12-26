@@ -254,7 +254,7 @@ test("a stuck finish offers Drop step, which asks first, then drops it in the co
   confirmDrop();
   await settle();
   // Sent with exactly what the confirmation named, and the write's operation id, so the
-  // running line's Cancel reaches it.
+  // running indicator's Cancel reaches it.
   expect(commands.undoDrop).toHaveBeenCalledWith(1, 7, [], false, runningWrite(1)?.opId);
   expect(runningWrite(1)?.opId).toEqual(expect.any(String));
   // Busy while the gate holds it: the button says so, a second press sends nothing.
@@ -366,22 +366,125 @@ test("a refusal that is not stuck offers no Drop step; a failed drop is reported
   expect(screen.getByRole("alert").textContent).toContain("Nothing was dropped: this step's undo is not stuck.");
 });
 
-test("Drop step waits its turn at the write gate: refused while another write runs", async () => {
+test("a write that starts while the dialog is open blocks Drop step, with the reason shown; nothing is asked or sent", async () => {
   commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: STUCK_FILES, droppable: true, gives_up: [], gives_up_staging: false });
+  render(<Harness activeId={1} />);
+  cmdZ();
+  await settle();
   const other = deferred<null>();
+  act(() => void runWrite(1, "Pushing main", () => other.promise));
+  try {
+    const dialog = screen.getByRole("dialog");
+    const drop = within(dialog).getByRole("button", { name: "Drop step" });
+    expect(drop.getAttribute("aria-disabled")).toBe("true");
+    expect(drop.title).toBe("Wait for “Pushing main” to finish");
+    expect(dialog.textContent).toContain("Wait for “Pushing main” to finish.");
+    fireEvent.click(drop);
+    await settle();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(commands.undoDrop).not.toHaveBeenCalled();
+  } finally {
+    // The gate is the module's: free it for the tests after this one.
+    other.resolve(null);
+    await settle();
+  }
+  expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Drop step" }).getAttribute("aria-disabled")).toBeNull();
+});
+
+test("a write that starts while the dialog is open blocks Undo and Enter, with the reason shown; once it ends, Enter undoes", async () => {
+  render(<Harness activeId={1} />);
+  cmdZ();
+  await settle();
+  const other = deferred<null>();
+  act(() => void runWrite(1, "Pushing main", () => other.promise));
+  const dialog = screen.getByRole("dialog", { name: "Undo: Discard 3 files" });
+  const undo = within(dialog).getByRole("button", { name: "Undo" });
+  expect(undo.getAttribute("aria-disabled")).toBe("true");
+  expect(undo.title).toBe("Wait for “Pushing main” to finish");
+  expect(dialog.textContent).toContain("Wait for “Pushing main” to finish.");
+  fireEvent.click(undo);
+  fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+  await settle();
+  expect(commands.undoRun).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: "Undo: Discard 3 files" })).toBeTruthy();
+  other.resolve(null);
+  await settle();
+  expect(undo.getAttribute("aria-disabled")).toBeNull();
+  fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+  await settle();
+  expect(commands.undoRun).toHaveBeenCalledTimes(1);
+});
+
+test("a write that starts while Drop step's confirmation is open blocks its action, with the reason; once it ends, the drop goes", async () => {
+  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: STUCK_FILES, droppable: true, gives_up: [], gives_up_staging: false });
+  commands.undoDrop.mockResolvedValue(null);
+  render(<Harness activeId={1} />);
+  cmdZ();
+  await settle();
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Drop step" }));
+  await settle();
+  const other = deferred<null>();
+  act(() => void runWrite(1, "Pushing main", () => other.promise));
+  try {
+    passArming();
+    const ask = screen.getByRole("alertdialog");
+    const action = within(ask).getByRole("button", { name: "Drop step" });
+    expect(action.getAttribute("aria-disabled")).toBe("true");
+    expect(action.title).toBe("Wait for “Pushing main” to finish");
+    expect(ask.textContent).toContain("Wait for “Pushing main” to finish.");
+    fireEvent.click(action);
+    fireEvent.keyDown(action, { key: "Enter" });
+    await settle();
+    expect(commands.undoDrop).not.toHaveBeenCalled();
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+  } finally {
+    other.resolve(null);
+    await settle();
+  }
+  const action = within(screen.getByRole("alertdialog")).getByRole("button", { name: "Drop step" });
+  expect(action.getAttribute("aria-disabled")).toBeNull();
+  fireEvent.click(action);
+  await settle();
+  expect(commands.undoDrop).toHaveBeenCalledTimes(1);
+});
+
+test("a drop the gate refuses (a write got in first) leaves the undo dialog open, Drop step usable again", async () => {
+  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal: STUCK_FILES, droppable: true, gives_up: [], gives_up_staging: false });
+  render(<Harness activeId={1} />);
+  cmdZ();
+  await settle();
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Drop step" }));
+  await settle();
+  passArming();
+  const other = deferred<null>();
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Drop step" }));
+  // Between the yes and the drop's send, another write takes the gate.
   void runWrite(1, "Pushing main", () => other.promise);
+  try {
+    await settle();
+    expect(commands.undoDrop).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: /undo/i })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("Wait for “Pushing main” to finish.");
+  } finally {
+    other.resolve(null);
+    await settle();
+  }
+  const drop = within(screen.getByRole("dialog", { name: /undo/i })).getByRole("button", { name: "Drop step" });
+  expect(drop.getAttribute("aria-disabled")).toBeNull();
+});
+
+test("Cmd+Z while a write runs opens nothing and says, as information, which write to wait for", async () => {
+  const other = deferred<null>();
+  act(() => void runWrite(1, "Pushing main", () => other.promise));
   try {
     render(<Harness activeId={1} />);
     cmdZ();
     await settle();
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Drop step" }));
-    await settle();
-    confirmDrop();
-    await settle();
-    expect(commands.undoDrop).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert").textContent).toContain("Pushing main is still running. Try again when it has finished.");
+    expect(commands.undoPlan).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("Wait for “Pushing main” to finish.");
+    expect(screen.queryByRole("alert")).toBeNull();
   } finally {
-    // The gate is the module's: free it for the tests after this one.
     other.resolve(null);
     await settle();
   }
@@ -532,8 +635,8 @@ test("an undo still running when the active repository changes ends for its own 
   commands.undoRun.mockReturnValue(run.promise);
   const boxes = (
     <>
-      <CommitBox repoId={1} hasStaged busy={false} write={() => Promise.resolve(true)} />
-      <CommitBox repoId={2} hasStaged busy={false} write={() => Promise.resolve(true)} />
+      <CommitBox repoId={1} hasStaged busy={null} write={() => Promise.resolve(true)} />
+      <CommitBox repoId={2} hasStaged busy={null} write={() => Promise.resolve(true)} />
     </>
   );
   const { rerender } = render(<Harness activeId={1}>{boxes}</Harness>);
@@ -572,7 +675,7 @@ test("undoing a commit puts its message in an empty commit box and leaves a writ
   commands.undoRun.mockResolvedValue({ title: "Commit: fix typo", commit_message: "fix typo\n\nIn the README." });
   render(
     <Harness activeId={1}>
-      <CommitBox repoId={1} hasStaged busy={false} write={() => Promise.resolve(true)} />
+      <CommitBox repoId={1} hasStaged busy={null} write={() => Promise.resolve(true)} />
     </Harness>,
   );
   const box = screen.getByRole("textbox", { name: "Commit summary" }) as HTMLInputElement;

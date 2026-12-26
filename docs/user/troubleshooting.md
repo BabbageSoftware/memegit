@@ -40,9 +40,8 @@ available." with **Retry**.
 
 When a button is disabled, hover over it to read why.
 
-"<name> is still running. Try again when it has finished." means another write is running in the
-same repository.
-Wait for it, or choose **Cancel** in the band under the toolbar.
+"Wait for “<name>” to finish." means another write is running in the same repository.
+Wait for it, or choose **Cancel** at the left end of the status bar.
 See [Getting started](getting-started.md#one-write-at-a-time).
 
 ## Git asks for a password and fails

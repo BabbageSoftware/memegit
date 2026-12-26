@@ -106,7 +106,7 @@ type Phase =
  * through the gate too). The file's path is shown through `oneLine` in the bar and its
  * title, the section's and the editor's labels, the `Reading …` line and tip, the notice of
  * dropped edits and the confirmations. The write labels hold it as it is and are shown
- * through `oneLine` (among them the disabled reasons, the running line and its Cancel
+ * through `oneLine` (among them the disabled reasons, the running indicator and its Cancel
  * button, the busy notice and the merge tool button's tip).
  */
 export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Props) {
@@ -259,9 +259,16 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
     if (stopNumber(repoId) === stop.current) setLiveEdits(repoId, path, d);
   }
 
-  function ask(options: { title: string; body: string; action: string }) {
+  /**
+   * A confirmation bound to this editor's lifetime. One whose yes leads to a write (`writes`)
+   * waits while another write of the repository runs; closing over unsaved edits writes
+   * nothing and does not wait.
+   */
+  function ask(options: { title: string; body: string; action: string }, writes = true) {
     const life = lifetime.current;
-    return confirm({ ...options, danger: true, signal: life.signal }).then((yes) => yes && !life.signal.aborted && alive.current);
+    return confirm({ ...options, danger: true, signal: life.signal, repoId: writes ? repoId : undefined }).then(
+      (yes) => yes && !life.signal.aborted && alive.current,
+    );
   }
 
   /** The merge tool closed: `note` says what came of it, about the file as it is now. */
@@ -278,7 +285,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
       title: `Discard your unsaved edits to ${shown}?`,
       body: `The editor closes and your unsaved edits to ${shown} are lost. The file on disk stays as it is, still conflicted.`,
       action: "Discard edits",
-    }).then((yes) => {
+    }, false).then((yes) => {
       if (!yes) return;
       dirtyNow.current = false;
       dropDraft(repoId, path);
@@ -317,7 +324,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
       return false;
     };
     const ask = (options: { title: string; body: string; action: string }) =>
-      confirm({ ...options, danger: true, signal: attempt.signal }).then((yes) => (current() ? yes : false));
+      confirm({ ...options, danger: true, signal: attempt.signal, repoId }).then((yes) => (current() ? yes : false));
 
     // The file's text as read just before writing; the write is conditional on it.
     let expected: string | null = null;

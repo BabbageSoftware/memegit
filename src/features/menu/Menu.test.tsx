@@ -76,3 +76,38 @@ test("the scroll its opener made just before (a row scrolled into view) does not
   fireEvent.scroll(graph);
   expect(screen.queryByRole("menu")).toBeNull();
 });
+
+test("a menu opened at the window's bottom edge is moved up above the status bar, where the running indicator stays", () => {
+  const rect = HTMLElement.prototype.getBoundingClientRect;
+  HTMLElement.prototype.getBoundingClientRect = function () {
+    return this.getAttribute("role") === "menu" ? ({ width: 200, height: 100 } as DOMRect) : rect.call(this);
+  };
+  try {
+    render(<Menu label="Actions" x={10} y={window.innerHeight} items={disabled} onClose={() => {}} />);
+    const menu = screen.getByRole("menu", { name: "Actions" });
+    // Its bottom edge ends 4 px above the status bar's 24 px.
+    expect(parseFloat(menu.style.top) + 100).toBe(window.innerHeight - 24 - 4);
+  } finally {
+    HTMLElement.prototype.getBoundingClientRect = rect;
+  }
+});
+
+test("a menu taller than the window scrolls inside a box that ends above the status bar", () => {
+  const rect = HTMLElement.prototype.getBoundingClientRect;
+  // The browser caps the box at its maximum height; the stand-in does as it would.
+  const capped = window.innerHeight - 24 - 8;
+  HTMLElement.prototype.getBoundingClientRect = function () {
+    return this.getAttribute("role") === "menu" ? ({ width: 200, height: capped } as DOMRect) : rect.call(this);
+  };
+  try {
+    render(<Menu label="Actions" x={10} y={window.innerHeight - 50} items={disabled} onClose={() => {}} />);
+    const menu = screen.getByRole("menu", { name: "Actions" });
+    expect(menu.style.maxHeight.replace(/\s/g, "")).toMatch(/^calc\((100vh-32px|-32px\+100vh)\)$/);
+    expect(menu.className).toMatch(/\boverflow-y-auto\b/);
+    // 4 px from the top, its bottom 4 px above the status bar.
+    expect(parseFloat(menu.style.top)).toBe(4);
+    expect(parseFloat(menu.style.top) + capped).toBe(window.innerHeight - 24 - 4);
+  } finally {
+    HTMLElement.prototype.getBoundingClientRect = rect;
+  }
+});

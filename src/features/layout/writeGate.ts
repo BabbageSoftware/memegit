@@ -8,7 +8,8 @@
  *
  * While a write runs, `runWrite` refuses another for that repository (resolving `null`,
  * sending nothing), and `useWriteInFlight` gives every component the running write's
- * label, so they disable their write actions and the workspace shows what is running.
+ * label, so they disable their write actions; `useRunningWrites` gives every repository's,
+ * so the status bar's running indicator shows what is running, whichever tab is open.
  * The gate lives outside React, keyed by repository, so it holds across a tab switch:
  * a rebase still running when its tab is shown again keeps the tab's writes disabled.
  *
@@ -62,10 +63,30 @@ function gate(repoId: RepoId): Gate {
   return g;
 }
 
-/** Records `running` as `g`'s write in flight and tells its followers. */
+/** Every repository's write in flight, replaced whole on each change (`useRunningWrites`). */
+let everyRunning: ReadonlyMap<RepoId, RunningWrite> = new Map();
+/** Who follows every repository's write in flight: the status bar's running indicator. */
+const everyListeners = new Set<() => void>();
+
+/** Records `running` as `g`'s write in flight and tells its followers and those of every gate. */
 function set(g: Gate, running: RunningWrite | null) {
   g.running = running;
+  const next = new Map<RepoId, RunningWrite>();
+  for (const [id, other] of gates) if (other.running !== null) next.set(id, other.running);
+  everyRunning = next;
   for (const l of [...g.listeners]) l();
+  for (const l of [...everyListeners]) l();
+}
+
+/** The `useSyncExternalStore` subscribe for every repository's write in flight. */
+function subscribeEvery(cb: () => void): () => void {
+  everyListeners.add(cb);
+  return () => everyListeners.delete(cb);
+}
+
+/** The write in flight of every repository that has one, re-rendering when any starts, changes or ends. */
+export function useRunningWrites(): ReadonlyMap<RepoId, RunningWrite> {
+  return useSyncExternalStore(subscribeEvery, () => everyRunning);
 }
 
 /** The `useSyncExternalStore` subscribe for `repoId`'s gate. */

@@ -271,7 +271,7 @@ test("a tab that leaves the session is forgotten, also when its re-opened folder
   expect(commands.status).toHaveBeenCalledWith(5);
   expect(getDraft(4, "a.txt")).toBeUndefined();
   cleanup();
-  render(<CommitBox repoId={4} hasStaged busy={false} write={() => Promise.resolve(true)} />);
+  render(<CommitBox repoId={4} hasStaged busy={null} write={() => Promise.resolve(true)} />);
   expect((screen.getByRole("textbox", { name: "Commit summary" }) as HTMLInputElement).value).toBe("");
 });
 

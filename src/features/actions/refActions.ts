@@ -40,6 +40,8 @@ import {
   type Workbench,
 } from "../refs/actions";
 import { commands } from "../../ipc/bindings";
+import { notifyBusy } from "../layout/gatedWrite";
+import { writeInFlight } from "../layout/writeGate";
 import { fullName, type RefTarget } from "../refs/target";
 import { checkedOutAt, goneText, HERE, lockedText, mainBranchText, openWorktree, SHOWN_HERE, worktreeAt, type WorktreeTarget } from "../worktrees/worktrees";
 import { oneLine } from "../oplog/text";
@@ -385,10 +387,10 @@ function localNameFor(name: string, remotes: readonly string[]): string {
  * hover card): runs the reference menu's own `ref.switch` for it; nothing where the menu
  * has none (the current branch, a tag, a stash), and nothing on the remote branch of the
  * current one (`origin/main` while on `main`: the switch would land where it is, and
- * record a step that does nothing; the menu keeps its entry). The entry is built as if no
- * write ran, so while one does its write gate refuses and says which write is running, as
- * the menu's switch does when run then. True when something ran (the graph's hover card
- * hides only then).
+ * record a step that does nothing; the menu keeps its entry). While a write of the
+ * repository runs it runs nothing, asks no confirmation, and says which write to wait for,
+ * once, as information (`notifyBusy`). True when something ran or that was said (the
+ * graph's hover card hides only then).
  */
 export function switchOnDoubleClick(bench: Workbench, target: RefTarget): boolean {
   // A worktree opens in a tab (the one it is open in, if any); this tab's own does nothing.
@@ -416,6 +418,12 @@ export function switchOnDoubleClick(bench: Workbench, target: RefTarget): boolea
   const id = target.kind === "RemoteRepo" ? "remote.setActive" : "ref.switch";
   const item = refMenuEntries(bench, target, null).find((e): e is Action => e !== "separator" && e.id === id);
   if (!item || item.disabled) return false;
+  // A write runs: the double click has no control to disable, so it does nothing (asks no
+  // confirmation, sends nothing, queues nothing) and says why once.
+  if (writeInFlight(bench.repoId) !== null) {
+    notifyBusy(bench.repoId);
+    return true;
+  }
   item.run();
   return true;
 }

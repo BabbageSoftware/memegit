@@ -39,8 +39,31 @@ old one. What must survive a switch lives in stores outside React (see
   working changes;
 - along the bottom, the collapsible panel (`BottomPanel.tsx`) with the terminal or the operation
   log;
-- above all of them, the toolbar, the banner of a stopped merge, rebase, cherry-pick or revert, and,
-  while a write runs, a line saying what runs, with Cancel.
+- above all of them, the toolbar and the banner of a stopped merge, rebase, cherry-pick or revert.
+
+What runs is shown in one place, at the left end of the status bar (`status/RunningIndicator.tsx`,
+drawn by `status/StatusBar.tsx` as its first item): the active tab's write in flight (the gate's
+label) or its fetch, pull or push with Git's phase and percentage (`remotes/ops.ts`), a CSS
+spinner (`mg-spinner` in `theme.css`, still under reduced motion), and Cancel (`Cancel`, then
+`Cancelling…`). A run that ended cancelled says `…: cancelled.` for `ENDED_SHOWN_MS` (a clone adds
+` Nothing was kept.`). Runs that are not the active tab's (a clone, another tab's write) are shown
+too: one compact `+N` that opens a list upward, each with its Cancel; with nothing running in the
+active tab and one run elsewhere, that one is shown directly. It follows every repository's gate
+(`useRunningWrites` in `writeGate.ts`) and the remote operations (`useRemoteOps`); Cancel is
+`cancelRunning` in `remotes/ops.ts`, the same call as the palette's.
+
+The status bar is in the app's root, which a modal layer makes inert, so the indicator is a portal
+in `document.body` marked `data-mg-above-layers`, fixed over the bar's left end at its height and a
+fixed width (`w-96`); the bar keeps a place of that width in its line while something runs, so the
+branch moves right and nothing else moves. A long label is cut with an ellipsis; Git's phase and
+percentage after it are never cut. It speaks through one `role="status"` region of its own, there
+only while something runs or its last words are out, at most once a second, and a second after the
+region appears, so the first words are read; the bar itself is not a live region. The `+N` button
+has `aria-expanded` and `aria-controls`; the first Escape closes its open list, even over a
+dialog. Every layer keeps its box clear of the
+bar (`CLEAR_OF_STATUS_BAR` in `layout/bars.ts`, the `Modal` scrim's bottom padding), the settings
+screen ends above it (`bottom-6`), and menus are kept above it (`STATUS_BAR_PX` in `menu/Menu.tsx`),
+so a press meant for them never lands on the indicator.
 
 A file chosen on the right opens its diff in the centre, on a layer over the History section. The
 graph stays mounted under it, inert, so it is as it was when the diff closes.
@@ -113,8 +136,9 @@ the dialogs.
 - The top layer is the open layer of the highest rank (prompt, then confirmation, then dialog);
   within a rank, the one opened last.
 - Everything else in the page is inert while a layer is open. An element marked
-  `data-mg-above-layers` (the progress display, whose Cancel must stay reachable, and the
-  notification cards) is left alone.
+  `data-mg-above-layers` (the status bar's running indicator, whose Cancel must stay reachable,
+  and the notification cards) is left alone. Every layer keeps its box clear of the status bar
+  (`CLEAR_OF_STATUS_BAR`).
 - Keys are handled at document level, in the capture phase, while a layer is open, so Escape and
   the Tab trap work even with focus fallen to the page. A capture listener on the window sees a
   key before the layer stack does (`drag/drag.ts`, `graph/hoverCard.tsx`, `graph/sweep.ts`). So
@@ -157,7 +181,7 @@ when the person chooses the action.
   from a newer list.
 
 Every action is defined once (`actions/types.ts`, `Action`): the menus, the toolbar, the conflict
-banner, the tab bar, the running band and the palette all build from these definitions, "so their
+banner, the tab bar, the running indicator and the palette all build from these definitions, "so their
 wording, availability, danger mark and what runs cannot disagree". An action may carry a `GhostAsk`:
 the forecast shown while it is about to be chosen (`ghost/ghostStore.ts`).
 
@@ -216,6 +240,7 @@ repository's write gate (`layout/writeGate.ts`):
   sending nothing. Two writes of one repository are never in flight at once from the interface.
 - `useWriteInFlight` gives every component the running write's label, so they disable their write
   actions. The disabled reason reads `Wait for “…” to finish` (`busyText` in `actions/types.ts`).
+  `useRunningWrites` gives every repository's, for the status bar's running indicator.
 - Every write gets a fresh operation id (`crypto.randomUUID`). A write whose command takes it can
   be asked to stop (`cancelWrite` sends `op_cancel`). The core stops it only while it waits for the
   write turn or runs a Git command: dropping an undo step (`undo_drop` in `commands/steps.rs`)
@@ -235,9 +260,17 @@ repository's write gate (`layout/writeGate.ts`):
 `layout/gatedWrite.ts` adds the reporting callers need. It is the way the interface writes; the one
 caller of `runWrite` that reports by itself is the pull request create (`pulls/create.ts`):
 
-- Refused because another write runs: nothing is sent, and a notice says
-  "… is still running. Try again when it has finished." The same write again (a fast double click)
-  is refused with no notice.
+- Refused because another write runs: nothing is sent and nothing is queued, and one information
+  notice says `Wait for “…” to finish.` (`notifyBusy`), the words of the disabled controls. Controls
+  are disabled while a write runs; this notice is what a route with no control gets (a shortcut, a
+  double click, a step of a chain). The same write again (a fast double click) is refused with no
+  notice. Cmd+Z, the operation log's Undo and the palette's Undo ask for the undo dialog
+  (`requestUndo`); while a write runs the dialog's listener opens nothing, asks for no plan and
+  gives the same notice (`undo/undoRequests.tsx`). A double click that would switch does the same
+  (`switchOnDoubleClick`). A confirmation whose action writes to a repository names it (`repoId` in
+  `confirm/confirm.ts`): its action waits, disabled with the reason, while another write of that
+  repository runs. `Force push…` on a refused push's card asks nothing while one runs, and the
+  card goes only when the forced push is sent (`remotes/push.ts`).
 - Failed: the core's error is shown, unless the caller handles it. A cancellation is a result, not a
   failure, and is not shown.
 - In every case the status is read again afterwards, unless the caller passes `refresh: false`

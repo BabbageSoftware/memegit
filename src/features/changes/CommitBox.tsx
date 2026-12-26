@@ -58,16 +58,16 @@ type Props = {
   repoId: RepoId;
   /** Something is staged. */
   hasStaged: boolean;
-  /** A write is under way: nothing else is sent until it ends. */
-  busy: boolean;
+  /** Why a write is under way (the write gate's reason), or null: nothing else is sent until it ends. */
+  busy: string | null;
   /** Runs a write unless one is under way; resolves whether it ran and succeeded. */
   write: (op: (opId: string) => Promise<unknown>) => Promise<boolean>;
 };
 
 /**
  * The commit box of `repoId`'s working changes: Amend, the summary with its counter, the
- * description and the Commit (or Amend) button, disabled while `busy`, with a blank summary,
- * or with nothing staged and Amend off.
+ * description and the Commit (or Amend) button, disabled while `busy` (its tip then the
+ * reason), with a blank summary, or with nothing staged and Amend off.
  */
 export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
   const [draft, setDraftState] = useState<Draft>(() => drafts.get(repoId) ?? EMPTY);
@@ -166,7 +166,7 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
   }
 
   const blank = draft.summary.trim() === "";
-  const disabled = busy || blank || (!amend && !hasStaged);
+  const disabled = busy !== null || blank || (!amend && !hasStaged);
   const left = SUMMARY_LIMIT - draft.summary.length;
   return (
     <div className="flex shrink-0 flex-col gap-1.5 border-t border-line p-2">
@@ -234,7 +234,7 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
       />
       <button
         disabled={disabled}
-        title={!amend && !hasStaged ? "Stage changes first" : blank ? "Write a message first" : undefined}
+        title={busy ?? (!amend && !hasStaged ? "Stage changes first" : blank ? "Write a message first" : undefined)}
         onClick={commit}
         className="w-full rounded bg-accent py-1.5 font-semibold text-bg hover:brightness-110 disabled:opacity-50 disabled:hover:brightness-100"
       >
