@@ -125,7 +125,7 @@ pub(super) fn ssh_keygen_env() -> Vec<(&'static str, OsString)> {
     let drive: Option<String> = windows
         .split('\\')
         .next()
-        .filter(|d| d.len() == 2 && d.ends_with(':'))
+        .filter(|d| d.len() == 2 && d.as_bytes()[0].is_ascii_alphabetic() && d.ends_with(':'))
         .map(str::to_string);
     env.push(("SystemRoot", OsString::from(windows)));
     if let Some(drive) = drive {
@@ -424,10 +424,17 @@ pub fn owner_only(path: &Path, mode: u32) -> std::io::Result<()> {
     wipe(&mut bytes);
     let placed: std::io::Result<()> =
         written.and_then(|()| crate::platform::rename_over(&temp, path));
-    if placed.is_err() && std::fs::remove_file(&temp).is_err() {
-        // Another program (an antivirus scan) may hold the new file for a moment.
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        let _ = std::fs::remove_file(&temp);
+    if placed.is_err() {
+        match std::fs::remove_file(&temp) {
+            Ok(()) => {}
+            // Never made (the write failed first): nothing to remove, no wait.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                // Another program (an antivirus scan) may hold the new file for a moment.
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let _ = std::fs::remove_file(&temp);
+            }
+        }
     }
     placed
 }

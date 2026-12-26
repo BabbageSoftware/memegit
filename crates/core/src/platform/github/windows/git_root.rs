@@ -14,9 +14,16 @@ fn split_last(path: &str) -> Option<(&str, &str)> {
     Some((&path[..at], &path[at + 1..]))
 }
 
+/// Whether `part` is a drive's name: an ASCII letter and `:`.
+fn is_drive(part: &str) -> bool {
+    let bytes: &[u8] = part.as_bytes();
+    bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
 /// Whether `root` is an absolute folder that is neither a drive's root nor a share's root,
-/// with no `.` or `..` part: `C:\Git` or `\\server\share\Git`, but not `C:`, `C:\`,
-/// `\\server\share` or a relative path. Another account may create folders at a drive's
+/// with no `.` or `..` part: `C:\Git`, `\\server\share\Git`, `\\?\C:\Git` or
+/// `\\?\UNC\server\share\Git`, but not `C:`, `C:\`, `C:Git`, `\Git`, `\\server\share`,
+/// `\\?\UNC\server\share` or a relative path. Another account may create folders at a drive's
 /// root, so a root there is never trusted.
 fn is_named_folder(root: &str) -> bool {
     let parts: Vec<&str> = root.split(['\\', '/']).filter(|p| !p.is_empty()).collect();
@@ -26,6 +33,15 @@ fn is_named_folder(root: &str) -> bool {
     let bytes: &[u8] = root.as_bytes();
     let unc: bool = bytes.len() >= 2 && matches!(bytes[0], b'\\' | b'/') && bytes[0] == bytes[1];
     if unc {
+        if parts.first() == Some(&"?") {
+            // `\\?\UNC\server\share\folder` or `\\?\C:\folder`: the prefix, then at least
+            // one folder.
+            return match parts.get(1) {
+                Some(p) if p.eq_ignore_ascii_case("UNC") => parts.len() >= 5,
+                Some(p) if is_drive(p) => parts.len() >= 3,
+                _ => false,
+            };
+        }
         // Server, share, then at least one folder.
         return parts.len() >= 3;
     }
@@ -74,7 +90,7 @@ mod tests {
     /// above Git's root is ever offered; other layouts and unsafe roots give nothing.
     #[test]
     fn git_root_is_derived_from_the_layout_alone() {
-        let table: [(&str, Option<&str>); 18] = [
+        let table: [(&str, Option<&str>); 24] = [
             (
                 r"C:\Program Files\Git\cmd\git.exe",
                 Some(r"C:\Program Files\Git\usr\bin\ssh-keygen.exe"),
@@ -124,6 +140,18 @@ mod tests {
             ),
             (r"\\server\share\cmd\git.exe", None),
             (r"C:\Users\me\scoop\shims\git.exe", None),
+            (r"\\?\UNC\server\share\cmd\git.exe", None),
+            (
+                r"\\?\UNC\server\share\Git\cmd\git.exe",
+                Some(r"\\?\UNC\server\share\Git\usr\bin\ssh-keygen.exe"),
+            ),
+            (
+                r"\\?\C:\Git\cmd\git.exe",
+                Some(r"\\?\C:\Git\usr\bin\ssh-keygen.exe"),
+            ),
+            (r"\\?\C:\cmd\git.exe", None),
+            (r"C:Git\cmd\git.exe", None),
+            (r"\Git\cmd\git.exe", None),
         ];
         for (git, want) in table {
             assert_eq!(ssh_keygen_beside_git(git).as_deref(), want, "{git}");
