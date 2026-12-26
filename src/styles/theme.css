@@ -75,8 +75,10 @@
   /* Positive actions (stage all, commit): the lane green. */
   --mg-ok: var(--mg-lane-6);
   --mg-warn: var(--mg-lane-2);
-  --mg-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
-  --mg-font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  /* One stack for every system: the macOS faces first (so macOS is as before), then the
+     Windows faces, then the Linux ones. */
+  --mg-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "Segoe UI Variable Text", "Segoe UI", system-ui, Ubuntu, Cantarell, "Noto Sans", sans-serif;
+  --mg-font-mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", monospace;
   --mg-diff-add: color-mix(in srgb, var(--mg-lane-6) 16%, transparent);
   --mg-diff-del: color-mix(in srgb, var(--mg-lane-5) 16%, transparent);
 }
