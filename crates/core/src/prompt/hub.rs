@@ -97,6 +97,10 @@ struct State {
     /// The sign-in notices already raised in this app run, by kind and repository folder
     /// (`None`: clones).
     noticed: HashSet<(SignInNotice, Option<PathBuf>)>,
+    /// Set when the listener can serve no one again (Windows: no new pipe instance could be
+    /// made; never on Unix): the accept loop has ended, and every later run that would ask is
+    /// refused with a sentence that says so.
+    stopped: bool,
 }
 
 /// One live token as the hub holds it.
@@ -180,6 +184,7 @@ impl PromptHub {
                 logs: Vec::new(),
                 events: Some(events),
                 noticed: HashSet::new(),
+                stopped: false,
             }),
             sign_in: OnceLock::new(),
             #[cfg(feature = "test-support")]
@@ -254,6 +259,12 @@ impl PromptHub {
     #[doc(hidden)]
     pub fn expect_sign_in_question_for_tests(&self, question: &[u8]) {
         let _ = self.inner.sign_in_question.set(question.to_vec());
+    }
+
+    /// Whether the hub can no longer take connections: its listener has failed for good
+    /// (Windows only; never on Unix). Runs that would ask are then refused before they start.
+    pub(crate) fn stopped(&self) -> bool {
+        self.inner.state().stopped
     }
 
     /// Whether the sign-in source gives a token now: GitHub is connected and the Keychain
@@ -611,6 +622,12 @@ fn accept_loop(inner: &Arc<Inner>, listener: PromptListener) {
             }
             // Another user's process: closed without a word.
             Ok(None) => {}
+            // The listener can serve no one again (Windows only): stop, rather than retry
+            // forever; later runs are told (`PromptHub::stopped`).
+            Err(e) if platform::listener_gone(&e) => {
+                inner.state().stopped = true;
+                return;
+            }
             // Out of descriptors or similar: wait rather than spin.
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
@@ -716,5 +733,69 @@ mod tests {
         assert!(!constant_time_eq(b"abc", b"abd"));
         assert!(!constant_time_eq(b"abc", b"ab"));
         assert!(constant_time_eq(b"", b""));
+    }
+
+    use crate::prompt::{PromptAsker, PromptOperation};
+
+    /// A context for a run in repository 1.
+    fn context() -> PromptContext {
+        PromptContext {
+            op_id: None,
+            operation: PromptOperation::OtherGitCommand,
+            asker: PromptAsker::Repository {
+                id: 1,
+                name: "repo".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_hub_is_not_stopped_after_starting_or_after_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = PromptHub::start(&dir.path().join("p"), |_| {}).unwrap();
+        assert!(!hub.stopped());
+        for _ in 0..3 {
+            drop(platform::prompt_connect(hub.socket_path()).unwrap());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!hub.stopped());
+        hub.shutdown();
+        assert!(!hub.stopped());
+    }
+
+    // The accept loop's own arm (a listener gone for good) is reached only on Windows; it is
+    // tested there through `listener_gone` (`platform/windows/pipe.rs`).
+    #[test]
+    fn a_stopped_hub_refuses_every_run_that_would_ask_with_its_sentence() {
+        use crate::oplog::OpLog;
+        use crate::write::{CancelToken, EnvSource, GitCmd, GitRunner};
+        let dir = tempfile::tempdir().unwrap();
+        let hub = PromptHub::start(&dir.path().join("p"), |_| {}).unwrap();
+        hub.inner.state().stopped = true;
+        let runner = GitRunner::new(
+            platform::locate_git().unwrap(),
+            EnvSource::fixed(std::collections::HashMap::new()),
+            Arc::new(OpLog::new(|_| {})),
+            None,
+            Some(hub.clone()),
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = runtime
+            .block_on(runner.run(
+                dir.path(),
+                GitCmd::new(["version"]),
+                context(),
+                &CancelToken::new(),
+            ))
+            .err()
+            .unwrap();
+        assert_eq!(err.kind, crate::ErrorKind::Io);
+        assert_eq!(
+            err.message,
+            "memegit can no longer ask for passwords. Restart memegit."
+        );
     }
 }

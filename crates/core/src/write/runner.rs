@@ -483,6 +483,17 @@ impl GitRunner {
             hub.notice(notice, place, &context);
         }
         let pushing = context.operation == PromptOperation::Push;
+        // A run that would ask, when the hub can take no connection again (Windows only).
+        if matches!((sign_in, prompts), (true, _) | (false, Prompts::Ask))
+            && self.prompts.as_ref().is_some_and(|hub| hub.stopped())
+        {
+            return Err(CoreError {
+                kind: ErrorKind::Io,
+                message: "memegit can no longer ask for passwords. Restart memegit.".into(),
+                detail: None,
+                log_entry: None,
+            });
+        }
         // Valid while this command runs; dropped on every return below, which
         // withdraws any prompt it still has pending. None when nobody may be asked.
         // A sign-in run's token asks nobody: the hub answers its one question itself.

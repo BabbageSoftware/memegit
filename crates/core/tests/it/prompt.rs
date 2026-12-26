@@ -2,6 +2,7 @@
 //! raise a prompt, what the interface is told, and how answers come back.
 
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -160,7 +161,9 @@ fn a_token_cannot_be_used_after_its_operation_ends() {
     h.assert_quiet();
 }
 
+// Unix modes; on Windows the pipe's DACL is read back in `platform/windows/pipe.rs`.
 #[test]
+#[cfg(unix)]
 fn socket_is_owner_only() {
     let h = hub();
     let socket = h.hub.socket_path();
@@ -169,7 +172,9 @@ fn socket_is_owner_only() {
     assert_eq!(mode(socket.parent().unwrap()), 0o700);
 }
 
+// Unix modes; on Windows the repair of a looser folder is tested in `platform/windows/acl.rs`.
 #[test]
+#[cfg(unix)]
 fn an_existing_folder_is_made_owner_only() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("p");
