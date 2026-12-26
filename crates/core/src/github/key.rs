@@ -337,11 +337,18 @@ mod tests {
         let (_tmp, dir) = key_dir();
         let line = made(&dir);
         // `-y` reads the private key itself; `-P ""` offers the empty passphrase only.
-        let out = std::process::Command::new("/usr/bin/ssh-keygen")
+        // Windows: the one on PATH, with this environment (Windows' OpenSSH needs some of it).
+        let mut keygen = if cfg!(windows) {
+            std::process::Command::new("ssh-keygen")
+        } else {
+            let mut unix = std::process::Command::new("/usr/bin/ssh-keygen");
+            unix.env_clear();
+            unix
+        };
+        let out = keygen
             .args(["-y", "-P", ""])
             .arg("-f")
             .arg(private_path(&dir))
-            .env_clear()
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();

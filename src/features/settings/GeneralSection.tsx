@@ -1,6 +1,6 @@
 /**
  * The rows of the settings' `General` section, in order: `Auto fetch`, `Commits loaded per
- * repository`, `Merging`, `Default pull` and `Conflicts`. A choice takes effect once the core has saved it.
+ * repository`, `Merging`, `Default pull`, `Conflicts` and `Updates`. A choice takes effect once the core has saved it.
  *
  * `Auto fetch` reads `every [60] seconds` and is applied with Enter or when the field is
  * left. A whole number is sent (at most 3600) and the field then shows what the core kept:
@@ -18,6 +18,10 @@
  * resolved automatically where that is safe (on unless turned off). The interface reads the
  * setting at each such stop; the switch shows what the core saved, and a read answered
  * after a choice never undoes it.
+ *
+ * `Updates` is whether a new version of memegit downloads in the background and installs
+ * when the app quits (`features/updates`); off, and while the first start's question is
+ * unanswered, a new version is only announced.
  */
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { commands } from "../../ipc/bindings";
@@ -75,6 +79,10 @@ export function GeneralSection({ top, fail }: Props) {
   const pullModeName = useId();
   const pullLabel = useId();
   const autoHelp = useId();
+  const updateHelp = useId();
+  // Null until read; an unanswered first start's question shows as off.
+  const [autoUpdate, setAutoUpdate] = useState<boolean | null>(null);
+  const updateChoices = useRef(0);
   // Null until read; a read answered after a choice never undoes it.
   const [autoResolve, setAutoResolve] = useState<boolean | null>(null);
   const autoChoices = useRef(0);
@@ -92,11 +100,13 @@ export function GeneralSection({ top, fail }: Props) {
     const since = fastForwardChoices();
     const pullSince = pullModeChoices();
     const autoSince = autoChoices.current;
+    const updateSince = updateChoices.current;
     commands.settingsGet().then(
       (s) => {
         readFastForward(s.merge_fast_forward, since);
         readPullMode(s.pull_mode, pullSince);
         if (alive && autoSince === autoChoices.current && typeof s.auto_resolve_conflicts === "boolean") setAutoResolve(s.auto_resolve_conflicts);
+        if (alive && updateSince === updateChoices.current) setAutoUpdate(s.auto_update === true);
         // Not over what the person has started typing.
         if (alive) setLimit((typed) => typed ?? String(s.graph_commit_limit));
         if (alive && typeof s.auto_fetch_seconds === "number") {
@@ -140,6 +150,15 @@ export function GeneralSection({ top, fail }: Props) {
     const asked = ++autoChoices.current;
     commands.settingsSetAutoResolveConflicts(next).then(
       () => asked === autoChoices.current && setAutoResolve(next),
+      (e) => fail(toCoreError(e)),
+    );
+  }
+
+  /** Saves whether updates install automatically; the switch shows it once saved. A failure changes nothing and is reported. */
+  function chooseAutoUpdate(next: boolean) {
+    const asked = ++updateChoices.current;
+    commands.settingsSetAutoUpdate(next).then(
+      () => asked === updateChoices.current && setAutoUpdate(next),
       (e) => fail(toCoreError(e)),
     );
   }
@@ -259,6 +278,23 @@ export function GeneralSection({ top, fail }: Props) {
           When a merge, rebase, cherry-pick, revert or pull you start here stops with conflicts, each file whose two sides
           changed different functions, classes or keys is merged again and written, in the languages it knows, where that
           is safe. Nothing is accepted until you press Accept or Accept all.
+        </p>
+      </Row>
+      <Row label="Updates">
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={autoUpdate ?? false}
+            disabled={autoUpdate === null}
+            onChange={(e) => top && chooseAutoUpdate(e.target.checked)}
+            aria-describedby={updateHelp}
+            className="accent-accent"
+          />
+          Install updates automatically
+        </label>
+        <p id={updateHelp} className={HELP}>
+          A new version downloads in the background and installs when you quit memegit. When this is off, memegit
+          reminds you when a new version is available and installs it only when you press Update now.
         </p>
       </Row>
     </>

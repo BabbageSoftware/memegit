@@ -26,6 +26,7 @@ import { TabBar } from "./features/tabs/TabBar";
 import { Workspace } from "./features/layout/Workspace";
 import { ConfirmDialog } from "./features/confirm/ConfirmDialog";
 import { checkStartupNotices, forgetNotices, notifyError, notifyInfo } from "./features/oplog/Notice";
+import { startUpdates } from "./features/updates/updates";
 import { oneLine, visibleText } from "./features/oplog/text";
 import { forgetCommitDraft } from "./features/changes/CommitBox";
 import { BottomPanel } from "./features/layout/BottomPanel";
@@ -93,6 +94,7 @@ export default function App() {
         setStartup({ state: "ready" });
         refresh();
         checkStartupNotices();
+        startUpdates();
       },
       (e) => setStartup({ state: "failed", error: toCoreError(e) }),
     );

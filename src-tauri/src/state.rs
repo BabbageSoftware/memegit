@@ -1697,6 +1697,24 @@ impl AppState {
         Ok(())
     }
 
+    /// Whether updates install automatically: `None` until the person has answered.
+    pub fn auto_update(&self) -> Option<bool> {
+        self.lock().settings.auto_update
+    }
+
+    /// Saves whether updates install automatically, which also answers the first start's
+    /// question. Without a settings file (measurement mode) it is kept for this run only.
+    pub fn set_auto_update(&self, on: bool) -> Result<()> {
+        let mut session = self.lock();
+        if session.settings.auto_update == Some(on) {
+            return Ok(());
+        }
+        let mut next = session.settings.clone();
+        next.auto_update = Some(on);
+        self.keep_settings(&mut session, next)?;
+        Ok(())
+    }
+
     /// How a pull joins the upstream when the person does not choose, from the settings.
     pub fn pull_mode(&self) -> PullMode {
         self.lock().settings.pull_mode

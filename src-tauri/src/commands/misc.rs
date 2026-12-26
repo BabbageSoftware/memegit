@@ -1,6 +1,6 @@
 //! Commands that belong to no single repository: the operation log, the settings, whether
 //! Git runs with the login shell's environment, whether Git can ask for a password, and the
-//! command templates of the write previews.
+//! command templates of the write previews. The updates' commands are in `crate::updates`.
 
 use memegit_core::CoreError;
 use memegit_core::oplog::OpLogEntry;
@@ -36,6 +36,9 @@ pub struct Settings {
     /// Whether the conflicted files of an operation the app ran are resolved
     /// automatically when it stops; nothing is accepted without a press.
     pub auto_resolve_conflicts: bool,
+    /// Whether a new version is downloaded in the background and installed when the app
+    /// quits; null until the person answers the question asked at the first start.
+    pub auto_update: Option<bool>,
 }
 
 /// The current settings, read off the main thread with one take of the session lock.
@@ -54,7 +57,15 @@ fn settings_of(state: &AppState) -> Settings {
         pull_mode: kept.pull_mode,
         auto_fetch_seconds: kept.auto_fetch_seconds,
         auto_resolve_conflicts: kept.auto_resolve_conflicts,
+        auto_update: kept.auto_update,
     }
+}
+
+/// Saves whether updates install automatically; also the answer to the first start's
+/// question, which is then not asked again.
+#[tauri::command]
+pub async fn settings_set_auto_update(app: AppHandle, on: bool) -> Result<(), CoreError> {
+    off_main(app, move |state| state.set_auto_update(on)).await
 }
 
 /// Saves `limit` (100 to 100,000; anything else is refused) as the most commits a graph
@@ -174,5 +185,6 @@ mod tests {
         assert_eq!(read.merge_fast_forward, state.merge_fast_forward());
         assert_eq!(read.pull_mode, state.pull_mode());
         assert_eq!(read.auto_fetch_seconds, state.auto_fetch_seconds());
+        assert_eq!(read.auto_update, state.auto_update());
     }
 }

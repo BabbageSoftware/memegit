@@ -1,7 +1,7 @@
 //! The settings file: theme, recent repositories, the open tabs, how many commits a
 //! graph loads, whether a merge fast-forwards, how a pull joins the upstream, how often to
-//! fetch in the background, each repository's priority branches, and whether conflicted
-//! files are resolved automatically.
+//! fetch in the background, each repository's priority branches, whether conflicted
+//! files are resolved automatically, and whether updates install automatically.
 //!
 //! Lives at `<app_config_dir>/settings.json`. Every function that reads or writes the file
 //! takes the directory, so the logic runs in tests without an app.
@@ -73,6 +73,12 @@ pub struct Settings {
     /// and for a file written before the setting existed.
     #[serde(deserialize_with = "false_or_true")]
     pub auto_resolve_conflicts: bool,
+    /// Whether a new version of memegit is downloaded in the background and installed when
+    /// the app quits, without asking: `None` until the person answers the question asked
+    /// at the first start (and for a file written before the setting existed, or a value
+    /// that is not `true` or `false`).
+    #[serde(deserialize_with = "bool_or_unasked")]
+    pub auto_update: Option<bool>,
 }
 
 impl Default for Settings {
@@ -88,6 +94,7 @@ impl Default for Settings {
             auto_fetch_seconds: DEFAULT_AUTO_FETCH_SECONDS,
             priority_branches: BTreeMap::new(),
             auto_resolve_conflicts: true,
+            auto_update: None,
         }
     }
 }
@@ -192,6 +199,14 @@ fn priority_lists<'de, D: serde::Deserializer<'de>>(
 /// A switch as saved: anything but `true` is off, and the rest of the file is kept.
 fn true_or_false<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
     Ok(serde_json::Value::deserialize(d)? == serde_json::Value::Bool(true))
+}
+
+/// An answer as saved: `true` or `false`; anything else is not yet asked, and the rest of
+/// the file is kept.
+fn bool_or_unasked<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<bool>, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_bool())
 }
 
 /// A switch that is on unless saved as `false`; anything else is on, and the rest of the
@@ -384,6 +399,7 @@ mod tests {
                 vec!["main".to_string(), "develop".to_string()],
             )]),
             auto_resolve_conflicts: false,
+            auto_update: Some(true),
         };
         save(&dir.path().join("nested"), &s, true).unwrap();
         assert_eq!(load(&dir.path().join("nested")), s);
@@ -489,6 +505,38 @@ mod tests {
         }
         let off = Settings {
             auto_resolve_conflicts: false,
+            ..Settings::default()
+        };
+        assert!(needs_sync(&Settings::default(), &off));
+        save(dir.path(), &off, true).unwrap();
+        assert_eq!(load(dir.path()), off);
+    }
+
+    #[test]
+    fn the_update_answer_is_unasked_until_saved_as_true_or_false() {
+        assert_eq!(Settings::default().auto_update, None);
+        let dir = tempfile::tempdir().unwrap();
+        // A file written before the setting existed.
+        std::fs::write(dir.path().join(FILE), r#"{"theme": "Dark"}"#).unwrap();
+        assert_eq!(load(dir.path()).auto_update, None, "missing field");
+        for (value, answer) in [
+            ("true", Some(true)),
+            ("false", Some(false)),
+            (r#""true""#, None),
+            ("1", None),
+            ("null", None),
+        ] {
+            std::fs::write(
+                dir.path().join(FILE),
+                format!(r#"{{"auto_update": {value}, "recent": ["/a"]}}"#),
+            )
+            .unwrap();
+            let s = load(dir.path());
+            assert_eq!(s.auto_update, answer, "{value}");
+            assert_eq!(s.recent, vec!["/a".to_string()], "{value}");
+        }
+        let off = Settings {
+            auto_update: Some(false),
             ..Settings::default()
         };
         assert!(needs_sync(&Settings::default(), &off));

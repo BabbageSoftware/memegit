@@ -109,13 +109,18 @@ pub(super) fn ssh_keygen_program() -> PathBuf {
 }
 
 /// What `ssh-keygen` gets in its otherwise empty environment: `SystemRoot` and `SystemDrive`,
-/// which a Windows program needs to start at all. Both come from `GetSystemWindowsDirectoryW`
-/// (the shared Windows folder, which `SystemRoot` names; `GetWindowsDirectoryW` may answer a
-/// private folder per user on a terminal server), the drive from its first part, never from
-/// this process's environment. Nothing when the call fails.
+/// which a Windows program needs to start at all, and `ProgramData`, without which Windows'
+/// own OpenSSH (`System32\OpenSSH`) exits with 255 and prints nothing. `SystemRoot` and
+/// `SystemDrive` come from `GetSystemWindowsDirectoryW` (the shared Windows folder, which
+/// `SystemRoot` names; `GetWindowsDirectoryW` may answer a private folder per user on a
+/// terminal server), the drive from its first part; `ProgramData` from the known folder of
+/// that name: never from this process's environment. A folder whose call fails is left out.
 pub(super) fn ssh_keygen_env() -> Vec<(&'static str, OsString)> {
     use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
     let mut env: Vec<(&'static str, OsString)> = Vec::new();
+    if let Some(data) = program_data() {
+        env.push(("ProgramData", data));
+    }
     // SAFETY: `folder_from` passes a buffer writable for the length it gives.
     let answer: Option<String> =
         folder_from(|buffer, len| unsafe { GetSystemWindowsDirectoryW(buffer, len) });
@@ -132,6 +137,28 @@ pub(super) fn ssh_keygen_env() -> Vec<(&'static str, OsString)> {
         env.push(("SystemDrive", OsString::from(drive)));
     }
     env
+}
+
+/// The machine's shared application data folder (`FOLDERID_ProgramData`, normally
+/// `C:\ProgramData`), or `None` when Windows does not answer.
+fn program_data() -> Option<OsString> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
+    let mut path: *mut u16 = std::ptr::null_mut();
+    // SAFETY: the GUID outlives the call; a null token is the current user; `path` is
+    // written by the call, and freed below whether or not it succeeded.
+    let result =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, std::ptr::null_mut(), &mut path) };
+    let folder: Option<OsString> = (result >= 0 && !path.is_null()).then(|| {
+        // SAFETY: on success `path` is a string that ends in a zero.
+        let len: usize = (0..).take_while(|&i| unsafe { *path.add(i) } != 0).count();
+        // SAFETY: `len` units before the zero were just read.
+        OsString::from_wide(unsafe { std::slice::from_raw_parts(path, len) })
+    });
+    // SAFETY: freeing null is allowed; otherwise `path` came from the shell's allocator.
+    unsafe { CoTaskMemFree(path.cast()) };
+    folder.filter(|f| !f.is_empty())
 }
 
 /// Opens `address` with the default browser through `ShellExecuteW` and the `open` verb,

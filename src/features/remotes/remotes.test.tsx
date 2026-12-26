@@ -29,6 +29,8 @@ const commands = await vi.hoisted(async () => ({
   promptCurrent: vi.fn(),
   shellEnvFallback: vi.fn(() => Promise.resolve(null)),
   promptHelperMissing: vi.fn(() => Promise.resolve(null)),
+  // No new version of memegit.
+  updateCheck: vi.fn(() => Promise.resolve(null)),
   status: vi.fn(),
   // A pull that stops with conflicts: the setting to resolve them at once is off, and the
   // banner reads the files resolved automatically (none).
