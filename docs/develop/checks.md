@@ -297,8 +297,10 @@ build of the app".
 - The test `bindings_are_current` (in `src-tauri/src/lib.rs`) exports the bindings to a temporary
   file and fails when the committed file differs: "src/ipc/bindings.ts is stale: run `npm run
   bindings`". It runs in `cargo test --workspace`, so `npm run check` fails on stale bindings.
-- `npm run bindings` is `UPDATE_BINDINGS=1 cargo test -p memegit --lib bindings_are_current`. With
-  `UPDATE_BINDINGS` set, the test writes the file instead of comparing it.
+- `npm run bindings` is `node scripts/bindings.mjs`, which runs
+  `cargo test -p memegit --lib bindings_are_current` from the repository root with
+  `UPDATE_BINDINGS=1`. With `UPDATE_BINDINGS` set, the test writes the file instead of comparing
+  it. A Node script, so the command also runs where npm's shell is `cmd.exe` (Windows).
 
 Regenerate and commit the file whenever what the interface sees changes: a command added, removed
 or renamed in `specta_builder`, a command's arguments or result, an event in `events::all()`, or a
