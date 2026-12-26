@@ -246,7 +246,8 @@ pub async fn net_plan(
             None => return NetPlan::default(),
         }
     }
-    sign_in_plan(run, &addresses)
+    // A hooks path that cannot be made safe: started as before.
+    sign_in_plan(run, &addresses).unwrap_or_default()
 }
 
 /// Whether the hooks folder Git uses in `cwd` (with the environment a run gets, less
@@ -316,32 +317,38 @@ pub async fn check_out_cloned(
 /// configuration names for gc) out of a fetch or a clone the sign-in answers.
 const NO_MAINTENANCE: [(&str, &str); 2] = [("maintenance.auto", "false"), ("gc.auto", "0")];
 
-/// The plan of an eligible `run` whose addresses are `addresses`.
-fn sign_in_plan(run: NetRun, addresses: &[String]) -> NetPlan {
+/// The plan of an eligible `run` whose addresses are `addresses`; `None` when no hooks path
+/// where no hook can be found ([`crate::platform::no_hooks_path`]) can be had.
+fn sign_in_plan(run: NetRun, addresses: &[String]) -> Option<NetPlan> {
+    let no_hooks = || {
+        crate::platform::no_hooks_path()
+            .ok()
+            .and_then(|path| path.to_str().map(str::to_string))
+    };
     let mut config = sign_in_settings(addresses);
     let mut args = Vec::new();
     match run {
         NetRun::Fetch => {
-            config.push(("core.hooksPath".into(), "/dev/null".into()));
+            config.push(("core.hooksPath".into(), no_hooks()?));
             config.extend(NO_MAINTENANCE.map(|(k, v)| (k.to_string(), v.to_string())));
             args.push("--no-recurse-submodules".into());
         }
         NetRun::Push => config.push(("push.recurseSubmodules".into(), "no".into())),
         NetRun::Clone => {
             // No filter, hook or gc inside the run; the files come in a plain second run.
-            config.push(("core.hooksPath".into(), "/dev/null".into()));
+            config.push(("core.hooksPath".into(), no_hooks()?));
             config.extend(NO_MAINTENANCE.map(|(k, v)| (k.to_string(), v.to_string())));
             args.push("--no-checkout".into());
             args.push("--no-recurse-submodules".into());
         }
     }
-    NetPlan {
+    Some(NetPlan {
         config,
         args,
         env_remove: SIGN_IN_ENV_REMOVE.map(String::from).to_vec(),
         sign_in: true,
         notice: None,
-    }
+    })
 }
 
 /// The settings every eligible run gets, in this order: the list of credential helpers

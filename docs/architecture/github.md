@@ -5,7 +5,7 @@ by the device flow, the token, the requests, repositories, pull requests and the
 Second, how Git's questions for a password reach the person and how the answer goes back,
 including the one case where the GitHub token answers Git itself.
 
-The code: `crates/core/src/github/`, `crates/core/src/platform/github.rs`,
+The code: `crates/core/src/github/`, `crates/core/src/platform/github/`,
 `crates/core/src/write/github_remote.rs`, `crates/core/src/write/net.rs`,
 `crates/core/src/prompt/`, `crates/askpass/`, and the commands in
 `src-tauri/src/commands/github.rs`, `github_repos.rs` and `pulls.rs`.
@@ -93,7 +93,7 @@ long it lives (copies inside libraries, such as the HTTP client's header map, th
 the Security framework's return buffer, are not covered):
 
 - **The Keychain**: one generic password item, service `com.memegit.app.github`, account
-  `github.com` (`KeychainStore` in `platform/github.rs`). The value is one text: a mark
+  `github.com` (`KeychainStore` in `platform/github/macos.rs`). The value is one text: a mark
   (`memegit-github-v2`), the login name, whether the token can list repositories, and the
   token, a line each (`account::stored`). It stays until a disconnect deletes it.
 - **The account's session**: the `Secret` in the `Session` of `GithubAccount`, until a

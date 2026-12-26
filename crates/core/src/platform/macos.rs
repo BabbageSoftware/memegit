@@ -1,9 +1,70 @@
 //! macOS specifics: the kernel's record of when this process was created, the list of
 //! every process, opening a file without following a link anywhere in its path, whether
 //! this process may write a file, and copying a file's extended attributes and access
-//! control list.
+//! control list. Everything else of the contract comes from `unix.rs`, re-exported here,
+//! so `mod.rs` reaches all of it as `os::…`.
 
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
+
+pub(super) use super::unix::{
+    CAT_PROGRAM, COPY_PROGRAM, Listener, MAX_SOCKET_PATH, NULL_DEVICE, PtyFd, SED_PROGRAM, Stream,
+    Tree, Wake, Waker, at_exit, canonical, child_exited, connect, create_private_dir, dir_identity,
+    extra_name_rule, is_executable, lead_own_group, lead_own_group_std, listen, make_private_dir,
+    make_symlink, no_answer_program, no_console, no_console_tokio, no_hooks_path, path_starts_with,
+    peer_is_same_user, process_alive, process_env, program_in, prompt_endpoint, pty_fd,
+    random_bytes, rename_over, replace_keeping_attributes, same_path, set_executable,
+    shell_word_path, spawn_login_shell, stat_fields, wait_child_exited, wake, wake_pipe,
+    write_private_file,
+};
+
+/// Install locations checked after `PATH`, in order.
+const FALLBACKS: [&str; 3] = [
+    "/opt/homebrew/bin/git",
+    "/usr/local/bin/git",
+    "/usr/bin/git",
+];
+
+/// Every place `git` may be, in search order, without duplicates: `PATH` first.
+pub(super) fn git_candidates() -> Vec<PathBuf> {
+    super::unix::git_candidates_with(&FALLBACKS)
+}
+
+/// The user's login shell: `$SHELL`, else the macOS default.
+pub(super) fn user_shell() -> PathBuf {
+    shell_or_default(std::env::var_os("SHELL"))
+}
+
+/// The rule of [`user_shell`], given the value of `$SHELL`: it, unless unset or
+/// empty; else `/bin/zsh`.
+pub(super) fn shell_or_default(shell: Option<std::ffi::OsString>) -> PathBuf {
+    shell
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/bin/zsh"))
+}
+
+/// [`super::OS_NAME`] on this system.
+pub(super) const OS_NAME: &str = "macos";
+
+/// [`super::prompt_parent_dir`]: the temporary folder, which on macOS is per user
+/// (`$TMPDIR`).
+pub(super) fn prompt_parent_dir() -> PathBuf {
+    std::env::temp_dir()
+}
+
+/// [`super::key_parent`]: the settings folder; it does not roam on macOS.
+pub(super) fn key_parent(config: &std::path::Path, _local_data: &std::path::Path) -> PathBuf {
+    config.to_path_buf()
+}
+
+/// [`super::terminal_shell`]: the login shell ([`user_shell`]) with `-l`.
+pub(super) fn terminal_shell() -> super::ShellCommand {
+    super::ShellCommand {
+        program: user_shell(),
+        args: vec!["-l".into()],
+    }
+}
 
 /// When the kernel created this process, from `proc_pidinfo(PROC_PIDTBSDINFO)`.
 pub(super) fn process_start_time() -> SystemTime {

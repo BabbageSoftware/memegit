@@ -1,40 +1,52 @@
 //! Everything that differs between operating systems lives under this module.
 //!
-//! This file holds the portable part of locating Git, of reading the login shell's
-//! environment, of ending shells (the probe's and the terminal's) and `git` children
-//! (one exit hook ends what is left of both), and of the credential-prompt transport;
-//! `unix.rs` supplies the places to look, how to tell a
-//! file is executable, how children are grouped and killed, the terminal's descriptors
-//! and the prompt socket; `macos.rs` the process start time, the process list and the
-//! file calls only macOS has; `github.rs` what the GitHub sign-in needs of the system (the
-//! Keychain, the browser, the pasteboard, `ssh-keygen`).
+//! This file holds the portable part and the public API: locating Git, reading the login
+//! shell's environment, ending shells (the probe's and the terminal's) and `git` children
+//! (one exit hook ends what is left of both), and the credential-prompt transport. It picks
+//! the system's module once, as `os`, and every wrapper here calls `os::…`:
+//!
+//! - `unix.rs` is shared by every Unix: how to tell a file is executable, how children are
+//!   grouped and ended, the terminal's descriptors, the prompt socket, private files and
+//!   folders, random bytes;
+//! - `macos.rs` re-exports those and adds what only macOS has: Git's install locations, the
+//!   default shell, the process start time, the process list and its file calls;
+//! - `linux.rs` and `windows/` are stubs that stop the build until their streams port them;
+//!   each lists the items it must supply;
+//! - `github/` what the GitHub sign-in needs of the system (the secret store, the browser,
+//!   the clipboard, `ssh-keygen`).
+//!
+//! A missing item is a compile error on that system alone, so the contract checks itself.
 
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(unix)]
 use std::sync::mpsc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::SystemTime;
 
 use crate::{CoreError, ErrorKind, Result};
 
-#[cfg(not(target_os = "macos"))]
-compile_error!(
-    "memegit builds only for macOS. Another target needs, in src/platform: a process start \
-     time, a process list and opening a file without following links (macos.rs), and, \
-     outside Unix, Git's install locations, the test for an executable file, child process \
-     groups and how to end them, the terminal's descriptors and the credential-prompt \
-     socket (unix.rs)."
-);
-
-#[cfg(unix)]
-mod unix;
-#[cfg(unix)]
-use unix as imp;
-#[cfg(target_os = "macos")]
-pub mod github;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(unix)]
+mod unix;
+#[cfg(target_os = "macos")]
+use macos as os;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as os;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use self::windows as os;
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+compile_error!("memegit builds for macOS, Linux and Windows only.");
+
+pub mod github;
 
 /// The `git` executable memegit runs, and its version.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,8 +66,8 @@ pub const MIN_GIT: (u32, u32, u32) = (2, 35, 0);
 /// `GitMissing` when no `git` runs at all; `GitTooOld` when every one found is older.
 pub fn locate_git() -> Result<GitLocation> {
     let mut too_old: Option<GitLocation> = None;
-    for path in imp::git_candidates() {
-        if !imp::is_executable(&path) {
+    for path in os::git_candidates() {
+        if !os::is_executable(&path) {
             continue;
         }
         let Some(version) = git_version(&path) else {
@@ -87,9 +99,8 @@ pub fn locate_git() -> Result<GitLocation> {
 
 /// When the operating system created this process, so a launch time measured from it
 /// includes everything before `main` (loading, linking, static initialisers).
-#[cfg(target_os = "macos")]
 pub fn process_start_time() -> std::time::SystemTime {
-    macos::process_start_time()
+    os::process_start_time()
 }
 
 /// Opens `path` for reading without following a symlink anywhere in it and without
@@ -97,45 +108,42 @@ pub fn process_start_time() -> std::time::SystemTime {
 /// FIFO, after it was checked cannot redirect or hang the read. `path` must contain no
 /// symlink itself (a canonical working tree root qualifies). The caller checks the opened
 /// file's type before reading it.
-#[cfg(target_os = "macos")]
 pub fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    macos::open_no_follow(path)
+    os::open_no_follow(path)
 }
 
 /// Whether this process may write the file at `path`, as the system decides (mode bits,
 /// owner and access control list alike).
-#[cfg(target_os = "macos")]
 pub fn writable(path: &Path) -> bool {
-    macos::writable(path)
+    os::writable(path)
 }
 
 /// Copies the extended attributes and the access control list of the open file `from` onto
 /// the open file `to` (a file that replaces it), so saving a file over another keeps them.
-#[cfg(target_os = "macos")]
 pub fn copy_attributes(from: &std::fs::File, to: &std::fs::File) -> std::io::Result<()> {
-    macos::copy_attributes(from, to)
+    os::copy_attributes(from, to)
 }
 
 /// A regular file with an execute bit set; follows a symbolic link.
 pub fn is_executable(path: &Path) -> bool {
-    imp::is_executable(path)
+    os::is_executable(path)
 }
 
 /// Turns the execute bits of the file at `path` on (for each read bit) or off. Follows no
 /// symbolic link: `path` must be a regular file.
 pub fn set_executable(path: &Path, on: bool) -> std::io::Result<()> {
-    imp::set_executable(path, on)
+    os::set_executable(path, on)
 }
 
 /// Creates a symbolic link at `at` whose target is `target`, as raw bytes.
 pub fn make_symlink(target: &[u8], at: &Path) -> std::io::Result<()> {
-    imp::make_symlink(target, at)
+    os::make_symlink(target, at)
 }
 
 /// Whether a process with id `pid` exists now (a zombie counts; so does one this user may
 /// not signal). Used to tell a folder of a process that has ended from one still in use.
 pub fn process_alive(pid: u32) -> bool {
-    imp::process_alive(pid)
+    os::process_alive(pid)
 }
 
 /// What [`dir_identity`] found at a path.
@@ -152,13 +160,22 @@ pub enum DirIdentity {
 
 /// The identity of the folder at `path`, read without following a symbolic link.
 pub fn dir_identity(path: &Path) -> DirIdentity {
-    imp::dir_identity(path)
+    os::dir_identity(path)
 }
 
 /// The environment of the user's login shell (`$SHELL -ilc`), so `git` children
 /// find the tools a terminal would. Fails after `timeout`, ending the shell.
+#[cfg(unix)]
 pub fn login_shell_env(timeout: Duration) -> Result<HashMap<String, String>> {
-    login_shell_env_from(&imp::user_shell(), timeout)
+    login_shell_env_from(&os::user_shell(), timeout)
+}
+
+/// The environment `git` children get on Windows, which has no login shell: a GUI app's
+/// environment is the user's whole environment, so it is [`process_env`], at once. Never
+/// fails; `timeout` is not used.
+#[cfg(windows)]
+pub fn login_shell_env(_timeout: Duration) -> Result<HashMap<String, String>> {
+    Ok(process_env())
 }
 
 /// [`login_shell_env`] with the shell given, so tests never run the user's own.
@@ -170,12 +187,14 @@ pub fn login_shell_env(timeout: Duration) -> Result<HashMap<String, String>> {
 /// The environment is returned as soon as it has been read. The shell then has
 /// [`SHELL_GRACE`] to exit by itself (startup files may leave a worker it waits for);
 /// its process group is ended in the background either way; see [`end_shell`].
+#[cfg(unix)]
 pub fn login_shell_env_from(shell: &Path, timeout: Duration) -> Result<HashMap<String, String>> {
     probe_shell(shell, timeout).env
 }
 
 /// One run of the probe: its result, and the threads it leaves running (which only
 /// the tests watch).
+#[cfg(unix)]
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "the threads are watched by tests")
@@ -191,6 +210,7 @@ struct ShellProbe {
 }
 
 /// [`login_shell_env_from`], with the threads it starts, so tests can watch them.
+#[cfg(unix)]
 fn probe_shell(shell: &Path, timeout: Duration) -> ShellProbe {
     let nanos = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -198,7 +218,7 @@ fn probe_shell(shell: &Path, timeout: Duration) -> ShellProbe {
         .as_nanos();
     let marker = format!("_memegit_env_{}_{nanos}_", std::process::id());
     let script = format!("printf '%s' {marker}; command env -0; printf '%s' {marker}");
-    let mut child = match imp::spawn_login_shell(shell, &script) {
+    let mut child = match os::spawn_login_shell(shell, &script) {
         Ok(child) => child,
         Err(e) => {
             let error = CoreError {
@@ -215,7 +235,9 @@ fn probe_shell(shell: &Path, timeout: Duration) -> ShellProbe {
         }
     };
     let stdout = child.stdout.take();
-    let group = ShellGroup::register(child.id(), Box::new(child), Reach::Group);
+    let pid = child.id();
+    let tree = os::Tree::adopt(pid, Spawned::Std(&child));
+    let group = ShellGroup::register(pid, tree, Box::new(child), Reach::Group);
     let (tx, rx) = mpsc::channel();
     let reader = stdout.map(|mut stdout| {
         let marker = marker.clone();
@@ -271,9 +293,11 @@ fn probe_shell(shell: &Path, timeout: Duration) -> ShellProbe {
 }
 
 /// How long the login shell may go on by itself once it has printed its environment.
+#[cfg(unix)]
 const SHELL_GRACE: Duration = Duration::from_secs(2);
 
-/// How long the login shell's process group has between `SIGTERM` and `SIGKILL`.
+/// How long the login shell's process group has between being asked to end and being ended
+/// (on Unix, between `SIGTERM` and `SIGKILL`).
 const SHELL_TERM_GRACE: Duration = Duration::from_secs(1);
 
 /// How a login shell started by the probe ended. Its group is ended either way.
@@ -311,11 +335,17 @@ impl Reap for Box<dyn portable_pty::Child + Send + Sync> {
 /// Which processes ending a shell reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reach {
-    /// The shell's own process group, asked with `SIGTERM`: the probe's shell runs no
-    /// job control, so everything it starts stays in its group.
+    /// The shell's own process group, asked to end (on Unix, with `SIGTERM`): the probe's
+    /// shell runs no job control, so everything it starts stays in its group. Only the
+    /// probe uses it, and only Unix has the probe.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "only the Unix login-shell probe")
+    )]
     Group,
-    /// Every process group of the shell's session, asked with `SIGHUP`: an interactive
-    /// shell puts each job in a group of its own, and ignores `SIGTERM`.
+    /// Every process group of the shell's session, asked to end as when its terminal
+    /// closes (on Unix, with `SIGHUP`): an interactive shell puts each job in a group of its
+    /// own, and ignores `SIGTERM`.
     Session,
 }
 
@@ -329,6 +359,8 @@ enum Reach {
 struct ShellGroup {
     /// The shell's process id, also its group's (and session's) id.
     pid: u32,
+    /// The processes ending the shell reaches: its group (and session).
+    tree: os::Tree,
     /// The shell while it is unreaped; `None` once reaped. Its lock is held to signal the
     /// shell's processes and to reap it.
     child: std::sync::Mutex<Option<Box<dyn Reap>>>,
@@ -340,12 +372,18 @@ struct ShellGroup {
 }
 
 impl ShellGroup {
-    /// Keeps `child` (whose process id is `pid`) until it is reaped, ending what
-    /// `reach` covers if this process exits first.
-    fn register(pid: u32, child: Box<dyn Reap>, reach: Reach) -> std::sync::Arc<ShellGroup> {
+    /// Keeps `child` (whose process id is `pid`, and whose processes `tree` reaches)
+    /// until it is reaped, ending what `reach` covers if this process exits first.
+    fn register(
+        pid: u32,
+        tree: os::Tree,
+        child: Box<dyn Reap>,
+        reach: Reach,
+    ) -> std::sync::Arc<ShellGroup> {
         ensure_exit_hook();
         let group = std::sync::Arc::new(ShellGroup {
             pid,
+            tree,
             child: std::sync::Mutex::new(Some(child)),
             reach,
             ending: std::sync::atomic::AtomicBool::new(false),
@@ -384,7 +422,7 @@ impl ShellGroup {
         if child.is_none() {
             return true;
         }
-        match imp::child_exited(pid) {
+        match os::child_exited(pid) {
             Ok(exited) => exited,
             Err(_) => {
                 *child = None;
@@ -407,8 +445,8 @@ impl ShellGroup {
         let child = lock(&self.child);
         if child.is_some() {
             match self.reach {
-                Reach::Group => imp::terminate_group(self.pid),
-                Reach::Session => imp::hang_up_session(self.pid),
+                Reach::Group => self.tree.ask_to_end(),
+                Reach::Session => self.tree.hang_up_session(),
             }
         }
     }
@@ -419,20 +457,20 @@ impl ShellGroup {
         let child = lock(&self.child);
         child.is_some()
             && match self.reach {
-                Reach::Group => imp::group_has_live_member(self.pid),
-                Reach::Session => imp::session_has_live_member(self.pid),
+                Reach::Group => self.tree.has_live_member(),
+                Reach::Session => self.tree.session_has_live_member(),
             }
     }
 
-    /// Sends `SIGKILL` to every process the shell's [`Reach`] covers, then reaps the
-    /// shell; nothing once it is reaped.
+    /// Ends every process the shell's [`Reach`] covers at once (on Unix, `SIGKILL`), then
+    /// reaps the shell; nothing once it is reaped.
     fn kill_and_reap(&self) {
         self.ending.store(true, std::sync::atomic::Ordering::SeqCst);
         let mut child = lock(&self.child);
         if let Some(mut shell) = child.take() {
             match self.reach {
-                Reach::Group => imp::kill_group(self.pid),
-                Reach::Session => imp::kill_session(self.pid),
+                Reach::Group => self.tree.end(),
+                Reach::Session => self.tree.kill_session(),
             }
             shell.reap();
         }
@@ -468,9 +506,9 @@ fn end_shell(
 }
 
 /// Waits up to `grace` for the shell to exit, without reaping it; then asks its group
-/// (or session) to end, and sends `SIGKILL` (which reaches only members still running)
-/// as soon as none is running or [`SHELL_TERM_GRACE`] has passed; only then reaps the
-/// shell. A worker the shell left behind when it exited is ended too, and no signal is
+/// (or session) to end, and ends it at once (on Unix, `SIGKILL`, which reaches only members
+/// still running) as soon as none is running or [`SHELL_TERM_GRACE`] has passed; only then
+/// reaps the shell. A worker the shell left behind when it exited is ended too, and no signal is
 /// ever sent after the reap.
 fn wait_then_end(group: &ShellGroup, grace: Duration) -> ShellEnd {
     let deadline = std::time::Instant::now() + grace;
@@ -503,7 +541,7 @@ fn wait_then_end(group: &ShellGroup, grace: Duration) -> ShellEnd {
 ///
 /// Enforced: nothing here waits on a consumer, and each reader drains for at most
 /// [`crate::terminal::DISCARD_LIMIT`]. Not enforced: reaping (`wait4`) has no time
-/// limit. Expected: a few milliseconds per shell, since `SIGKILL` cannot be caught and
+/// limit. Expected: a few milliseconds per shell, since ending (`SIGKILL`) cannot be caught and
 /// the only thing a killed process could wait on, its terminal output, is being read.
 fn end_shells_at_exit() {
     let shells = std::mem::take(&mut *lock(&SHELLS));
@@ -524,11 +562,6 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The shell a terminal runs: `$SHELL`, else `/bin/zsh`.
-pub fn default_shell() -> PathBuf {
-    imp::user_shell()
-}
-
 /// A terminal's shell: the leader of a session (and process group) of its own, which
 /// [`TermProcess::end`] ends with everything in it, and the exit hook ends if the app
 /// exits first.
@@ -540,8 +573,10 @@ impl TermProcess {
     /// leader). `None` if it has no process id.
     pub fn adopt(child: Box<dyn portable_pty::Child + Send + Sync>) -> Option<TermProcess> {
         let pid = child.process_id()?;
+        let tree = os::Tree::adopt(pid, Spawned::Pty(&*child));
         Some(TermProcess(ShellGroup::register(
             pid,
+            tree,
             Box::new(child),
             Reach::Session,
         )))
@@ -569,52 +604,52 @@ impl TermProcess {
     /// once when it has been reaped already. For a thread that only waits for the exit.
     pub fn wait_exited(&self) {
         if !self.reaped() {
-            let _ = imp::wait_child_exited(self.0.pid);
+            let _ = os::wait_child_exited(self.0.pid);
         }
     }
 
     /// Ends the shell's whole session on a thread of its own, so the caller does not
-    /// wait: `SIGHUP` and `SIGCONT` to every process group in it, `SIGKILL` to whatever
-    /// still runs after [`SHELL_TERM_GRACE`], then the shell is reaped. Call once.
+    /// wait: every process in it is asked to end (on Unix, `SIGHUP` and `SIGCONT` to every
+    /// process group in it), whatever still runs after [`SHELL_TERM_GRACE`] is ended (on
+    /// Unix, `SIGKILL`), then the shell is reaped. Call once.
     pub fn end(&self) {
         let _ = end_shell(self.0.clone(), Duration::ZERO);
     }
 }
 
 /// Reads a terminal's output: a descriptor of its own for the master side.
-pub struct PtyReader(imp::PtyFd);
+pub struct PtyReader(os::PtyFd);
 
 /// Writes a terminal's input: a descriptor of its own for the master side. Closing it
 /// writes nothing (unlike `portable-pty`'s writer, which sends end-of-file, and could
 /// block on a full terminal).
-pub struct PtyWriter(imp::PtyFd);
+pub struct PtyWriter(os::PtyFd);
 
 /// A reader for `master`'s output.
 pub fn pty_reader(master: &dyn portable_pty::MasterPty) -> std::io::Result<PtyReader> {
-    imp::pty_fd(master).map(PtyReader)
+    os::pty_fd(master).map(PtyReader)
 }
 
 /// A writer for `master`'s input.
 pub fn pty_writer(master: &dyn portable_pty::MasterPty) -> std::io::Result<PtyWriter> {
-    imp::pty_fd(master).map(PtyWriter)
+    os::pty_fd(master).map(PtyWriter)
 }
 
 /// Wakes a reader waiting in [`PtyReader::read_or_woken`].
-pub struct PtyWaker(std::fs::File);
+pub struct PtyWaker(os::Waker);
 
 /// What [`PtyReader::read_or_woken`] waits on beside the terminal.
-pub struct PtyWake(std::fs::File);
+pub struct PtyWake(os::Wake);
 
 /// A waker and what it wakes.
 pub fn pty_wake() -> std::io::Result<(PtyWaker, PtyWake)> {
-    imp::wake_pipe().map(|(read, write)| (PtyWaker(write), PtyWake(read)))
+    os::wake_pipe().map(|(read, write)| (PtyWaker(write), PtyWake(read)))
 }
 
 impl PtyWaker {
     /// Wakes the reader once (now, or at its next wait). Never blocks.
     pub fn wake(&self) {
-        use std::io::Write;
-        let _ = (&self.0).write(&[1]);
+        os::wake(&self.0);
     }
 }
 
@@ -652,6 +687,7 @@ impl std::io::Write for PtyWriter {
 
 /// Reads the `KEY=VALUE` records, separated by NUL, between the first two `marker`s.
 /// `None` until both markers have arrived.
+#[cfg(unix)]
 fn parse_marked_env(out: &[u8], marker: &str) -> Option<HashMap<String, String>> {
     let marker = marker.as_bytes();
     let start = find(out, marker)? + marker.len();
@@ -669,26 +705,46 @@ fn parse_marked_env(out: &[u8], marker: &str) -> Option<HashMap<String, String>>
 }
 
 /// Where `needle` first starts in `haystack`.
+#[cfg(unix)]
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 /// Starts the child as the leader of its own process group, with no terminal, so
-/// [`ChildGroup`] reaches its children and grandchildren.
+/// [`ChildGroup`] reaches its children and grandchildren; also without a console window
+/// ([`no_console`]). Windows: the child starts suspended and runs only once
+/// [`ChildGroup::adopt`] has put it in its tree, so adopt it at once.
 pub fn lead_own_group(cmd: &mut tokio::process::Command) {
-    imp::lead_own_group(cmd);
+    os::lead_own_group(cmd);
 }
 
 /// [`lead_own_group`] for a child run without the async runtime (the status read's
 /// `git status`): its own process group, started without giving up `posix_spawn`; see
-/// [`ChildGroup::adopt_std`].
+/// [`ChildGroup::adopt_std`]. Windows: suspended until adopted, as [`lead_own_group`].
 pub fn lead_own_group_std(cmd: &mut std::process::Command) {
-    imp::lead_own_group_std(cmd);
+    os::lead_own_group_std(cmd);
 }
 
-/// How long a child's group has between `SIGTERM` and `SIGKILL` when it is ended: Git
-/// removes its lock files when asked to end, so a cancelled command leaves none behind.
+/// How long a child's group has between being asked to end and being ended (on Unix,
+/// between `SIGTERM` and `SIGKILL`): Git removes its lock files when asked to end, so a
+/// cancelled command leaves none behind.
 pub const CHILD_TERM_GRACE: Duration = Duration::from_millis(500);
+
+/// A child just spawned, as `os::Tree::adopt` receives it, so each system can take what it
+/// needs to reach the child's processes: Unix only its process id (given beside it), which
+/// leads its group or session; Windows its handle, to put it in a job object.
+#[cfg_attr(
+    unix,
+    allow(dead_code, reason = "Unix reaches a tree by the process id alone")
+)]
+enum Spawned<'a> {
+    /// A child of the async runtime ([`ChildGroup::adopt`]).
+    Tokio(&'a tokio::process::Child),
+    /// A child started with `std` ([`ChildGroup::adopt_std`], the login-shell probe).
+    Std(&'a std::process::Child),
+    /// A terminal's shell, started by `portable-pty` ([`TermProcess::adopt`]).
+    Pty(&'a (dyn portable_pty::Child + Send + Sync)),
+}
 
 /// Children started through [`lead_own_group`] (every `git` child of the runner) that
 /// have not been reaped: their groups are ended when this process exits.
@@ -708,6 +764,8 @@ pub struct ChildGroup(std::sync::Arc<ChildEntry>);
 struct ChildEntry {
     /// The child's process id, also its group's id.
     pid: u32,
+    /// The processes ending the child reaches: its group.
+    tree: os::Tree,
     /// True until the child has been reaped.
     unreaped: std::sync::Mutex<bool>,
 }
@@ -718,24 +776,24 @@ impl ChildEntry {
         let unreaped = lock(&self.unreaped);
         if *unreaped {
             match signal {
-                GroupSignal::Terminate => imp::terminate_group(self.pid),
-                GroupSignal::Kill => imp::kill_group(self.pid),
+                GroupSignal::Terminate => self.tree.ask_to_end(),
+                GroupSignal::Kill => self.tree.end(),
             }
         }
     }
 
     /// True while a process of the group, other than an exited leader, is running.
     fn has_live_member(&self) -> bool {
-        *lock(&self.unreaped) && imp::group_has_live_member(self.pid)
+        *lock(&self.unreaped) && self.tree.has_live_member()
     }
 }
 
-/// The two signals a child's group is sent.
+/// The two ways a child's group is ended.
 #[derive(Clone, Copy)]
 enum GroupSignal {
-    /// `SIGTERM`: Git removes its lock files and ends.
+    /// Ask to end (on Unix, `SIGTERM`): Git removes its lock files and ends.
     Terminate,
-    /// `SIGKILL`: whatever still runs.
+    /// End at once (on Unix, `SIGKILL`): whatever still runs.
     Kill,
 }
 
@@ -743,21 +801,28 @@ impl ChildGroup {
     /// Registers `child`, started through [`lead_own_group`]. `None` when it has no
     /// process id (it has been reaped already).
     pub fn adopt(child: &tokio::process::Child) -> Option<ChildGroup> {
-        Some(Self::adopt_pid(child.id()?))
+        let pid = child.id()?;
+        Some(Self::register(
+            pid,
+            os::Tree::adopt(pid, Spawned::Tokio(child)),
+        ))
     }
 
     /// [`ChildGroup::adopt`] for a child run without the async runtime, started through
     /// [`lead_own_group_std`]; reap it only with [`ChildGroup::wait_std`] or
     /// [`ChildGroup::end_std`].
     pub fn adopt_std(child: &std::process::Child) -> ChildGroup {
-        Self::adopt_pid(child.id())
+        let pid = child.id();
+        Self::register(pid, os::Tree::adopt(pid, Spawned::Std(child)))
     }
 
-    /// Registers the child `pid` with the exit hook's list, installing the hook once.
-    fn adopt_pid(pid: u32) -> ChildGroup {
+    /// Registers the child `pid`, whose processes `tree` reaches, with the exit hook's
+    /// list, installing the hook once.
+    fn register(pid: u32, tree: os::Tree) -> ChildGroup {
         ensure_exit_hook();
         let entry = std::sync::Arc::new(ChildEntry {
             pid,
+            tree,
             unreaped: std::sync::Mutex::new(true),
         });
         lock(&CHILD_GROUPS).push(entry.clone());
@@ -772,7 +837,7 @@ impl ChildGroup {
         child: &mut std::process::Child,
     ) -> std::io::Result<std::process::ExitStatus> {
         // An error means it has been reaped already; `wait` then says so.
-        let _ = imp::wait_child_exited(self.0.pid);
+        let _ = os::wait_child_exited(self.0.pid);
         let mut unreaped = lock(&self.0.unreaped);
         let status = child.wait();
         *unreaped = false;
@@ -816,12 +881,12 @@ impl ChildGroup {
     pub async fn exited(&self) {
         let pid = self.0.pid;
         // An error means it has been reaped already: exited.
-        let _ = tokio::task::spawn_blocking(move || imp::wait_child_exited(pid)).await;
+        let _ = tokio::task::spawn_blocking(move || os::wait_child_exited(pid)).await;
     }
 
-    /// Ends the child's whole group and reaps the child: `SIGTERM`, then `SIGKILL` to
-    /// whatever still runs once the group has emptied or `grace` has passed. No signal is
-    /// sent once the child has been reaped.
+    /// Ends the child's whole group and reaps the child: asks it to end (on Unix,
+    /// `SIGTERM`), then ends whatever still runs (on Unix, `SIGKILL`) once the group has
+    /// emptied or `grace` has passed. No signal is sent once the child has been reaped.
     pub async fn end(&self, child: &mut tokio::process::Child, grace: Duration) {
         self.0.signal(GroupSignal::Terminate);
         let deadline = tokio::time::Instant::now() + grace;
@@ -832,8 +897,8 @@ impl ChildGroup {
         let _ = self.wait(child).await;
     }
 
-    /// Sends `SIGKILL` to the child's group at once, unless it has been reaped; for a
-    /// caller that cannot wait (a destructor). Whoever owns the child reaps it.
+    /// Ends the child's group at once (on Unix, `SIGKILL`), unless it has been reaped; for
+    /// a caller that cannot wait (a destructor). Whoever owns the child reaps it.
     pub fn kill(&self) {
         self.0.signal(GroupSignal::Kill);
     }
@@ -886,7 +951,7 @@ pub fn run_exit_tidies() {
 /// Registers [`end_children_at_exit`] with `atexit`, once.
 fn ensure_exit_hook() {
     static AT_EXIT: std::sync::Once = std::sync::Once::new();
-    AT_EXIT.call_once(|| imp::at_exit(exit_hook));
+    AT_EXIT.call_once(|| os::at_exit(exit_hook));
 }
 
 /// The function `atexit` calls: `end_children_at_exit`.
@@ -895,10 +960,13 @@ extern "C" fn exit_hook() {
 }
 
 /// What the exit hook does: ends every registered child's group and every shell not yet
-/// reaped. Public so a test can run it without exiting; the app never calls it.
+/// reaped. The exit hook runs it on every system; on Windows the app also calls it at the
+/// end of `RunEvent::Exit` (`src-tauri/src/lib.rs`), since the hook may not run there, and
+/// a second run finds its lists empty. Public for that, and so a test can run it without
+/// exiting.
 ///
-/// Children's groups are asked to end first (`SIGTERM`, so Git removes its lock files),
-/// given at most [`CHILD_TERM_GRACE`] together, then killed; shells are ended as
+/// Children's groups are asked to end first (on Unix, `SIGTERM`, so Git removes its lock
+/// files), given at most [`CHILD_TERM_GRACE`] together, then killed; shells are ended as
 /// [`end_shells_at_exit`] says. Never panics (it runs inside `exit`).
 #[doc(hidden)]
 pub fn end_children_at_exit() {
@@ -918,9 +986,9 @@ pub fn end_children_at_exit() {
 }
 
 /// A program that prints nothing and exits non-zero: the prompt helper used when
-/// no prompt may be answered.
+/// no prompt may be answered. Safety: with it, no prompt can be answered.
 pub fn no_answer_program() -> PathBuf {
-    PathBuf::from(imp::NO_ANSWER)
+    os::no_answer_program()
 }
 
 /// Listens for credential prompts on a local socket at `path`. The folder holding it
@@ -930,12 +998,12 @@ pub fn no_answer_program() -> PathBuf {
 /// `Io` when the path is too long for a socket, or the folder cannot be made private.
 pub fn prompt_listen(path: &Path) -> Result<PromptListener> {
     let len = path.as_os_str().len();
-    if len > imp::MAX_SOCKET_PATH {
+    if len > os::MAX_SOCKET_PATH {
         return Err(CoreError {
             kind: ErrorKind::Io,
             message: format!(
                 "The prompt socket path is too long ({len} bytes; at most {} fit).",
-                imp::MAX_SOCKET_PATH
+                os::MAX_SOCKET_PATH
             ),
             detail: Some(path.display().to_string()),
             log_entry: None,
@@ -950,30 +1018,30 @@ pub fn prompt_listen(path: &Path) -> Result<PromptListener> {
     let dir = path
         .parent()
         .ok_or_else(|| io_error("use the socket folder", std::io::ErrorKind::NotFound.into()))?;
-    imp::make_private_dir(dir).map_err(|e| io_error("make the socket folder private", e))?;
-    let listener = imp::listen(path).map_err(|e| io_error("listen", e))?;
+    os::make_private_dir(dir).map_err(|e| io_error("make the socket folder private", e))?;
+    let listener = os::listen(path).map_err(|e| io_error("listen", e))?;
     Ok(PromptListener(listener))
 }
 
 /// Connects to the prompt socket at `path`.
 pub fn prompt_connect(path: &Path) -> std::io::Result<PromptStream> {
-    imp::connect(path).map(PromptStream)
+    os::connect(path).map(PromptStream)
 }
 
 /// A socket accepting prompt connections.
-pub struct PromptListener(imp::Listener);
+pub struct PromptListener(os::Listener);
 
 impl PromptListener {
     /// Waits for the next connection. `Ok(None)` when the process at the other end
     /// runs as another user: that connection is closed without a word.
     pub fn accept(&self) -> std::io::Result<Option<PromptStream>> {
         let (stream, _) = self.0.accept()?;
-        Ok(imp::peer_is_same_user(&stream).then_some(PromptStream(stream)))
+        Ok(os::peer_is_same_user(&stream).then_some(PromptStream(stream)))
     }
 }
 
 /// One prompt connection.
-pub struct PromptStream(imp::Stream);
+pub struct PromptStream(os::Stream);
 
 impl PromptStream {
     /// Limits how long any one read or write may wait; `None` waits forever.
@@ -1000,7 +1068,7 @@ impl std::io::Write for PromptStream {
 
 /// Fills `buf` from the operating system's secure random generator.
 pub fn random_bytes(buf: &mut [u8]) -> Result<()> {
-    imp::random_bytes(buf).map_err(|e| CoreError {
+    os::random_bytes(buf).map_err(|e| CoreError {
         kind: ErrorKind::Internal,
         message: "The system random generator failed.".into(),
         detail: Some(e.to_string()),
@@ -1017,7 +1085,7 @@ pub fn create_private_dir(parent: &Path, prefix: &str) -> Result<PathBuf> {
         random_bytes(&mut bytes)?;
         let name: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         let path = parent.join(format!("{prefix}{name}"));
-        match imp::create_private_dir(&path) {
+        match os::create_private_dir(&path) {
             Ok(()) => return Ok(path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
             Err(e) => {
@@ -1037,7 +1105,7 @@ pub fn create_private_dir(parent: &Path, prefix: &str) -> Result<PathBuf> {
 /// Creates the folder `path`, which only this user can enter (mode 0700). Fails when
 /// anything is there already.
 pub fn create_private_dir_at(path: &Path) -> std::io::Result<()> {
-    imp::create_private_dir(path)
+    os::create_private_dir(path)
 }
 
 /// Writes `bytes` to a new file at `path` that only this user can read or write (mode
@@ -1049,16 +1117,167 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    imp::write_private_file(path, bytes)
+    os::write_private_file(path, bytes)
 }
 
-/// Programs a command Git runs through the shell may name, by their full paths: copying a
-/// file, printing one, and picking a line out of one.
-pub const COPY_PROGRAM: &str = "/bin/cp";
-/// The program that prints a file, by its full path.
-pub const CAT_PROGRAM: &str = "/bin/cat";
-/// The program that picks a line out of a file, by its full path.
-pub const SED_PROGRAM: &str = "/usr/bin/sed";
+/// Programs a command Git runs through the shell may name, by their full paths as Git's
+/// shell sees them: copying a file, printing one, and picking a line out of one.
+pub const COPY_PROGRAM: &str = os::COPY_PROGRAM;
+/// The program that prints a file, by its full path as Git's shell sees it.
+pub const CAT_PROGRAM: &str = os::CAT_PROGRAM;
+/// The program that picks a line out of a file, by its full path as Git's shell sees it.
+pub const SED_PROGRAM: &str = os::SED_PROGRAM;
+
+/// The system memegit runs on: `"macos"`, `"linux"` or `"windows"`.
+pub const OS_NAME: &str = os::OS_NAME;
+
+/// The null device as a path Git accepts: `/dev/null` on Unix (`NUL` on Windows).
+pub const NULL_DEVICE: &str = os::NULL_DEVICE;
+
+/// A value for `core.hooksPath` under which no hook can be found or planted, for runs that
+/// must start none (a fetch the sign-in answers). `/dev/null` on Unix, which is not a folder.
+///
+/// `Io` when the system's form cannot be made safe.
+pub fn no_hooks_path() -> Result<PathBuf> {
+    os::no_hooks_path().map_err(|e| CoreError {
+        kind: ErrorKind::Io,
+        message: "Could not prepare the empty hooks folder.".into(),
+        detail: Some(e.to_string()),
+        log_entry: None,
+    })
+}
+
+/// `path` with every link resolved, in the form the rest of the app compares and joins:
+/// on Unix, `realpath` (Windows: never a `\\?\` path; an error when one would be needed).
+pub fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    os::canonical(path)
+}
+
+/// Whether `a` and `b` name the same path, component by component: `==` on Unix (case
+/// counts); Windows ignores case. For comparing paths from different sources (Git, a
+/// picker, the disk); a check that a rule wants byte for byte (R1, `linked_at`) does not
+/// use it.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    os::same_path(a, b)
+}
+
+/// Whether `path` starts with the whole components of `prefix`: `Path::starts_with` on Unix;
+/// Windows ignores case.
+pub fn path_starts_with(path: &Path, prefix: &Path) -> bool {
+    os::path_starts_with(path, prefix)
+}
+
+/// Whether `name` may be one component of a repository-relative path from the interface:
+/// not empty, `.`, `..` or `.git` in any letter case, and allowed by the system's own rule
+/// (none on Unix; Windows adds its reserved names and characters). Safety: a path inside the
+/// repository is checked by its text before the disk is touched.
+pub fn name_allowed(name: &str) -> bool {
+    !matches!(name, "" | "." | "..")
+        && !name.eq_ignore_ascii_case(".git")
+        && os::extra_name_rule(name)
+}
+
+/// The fields of a file's status that Git's stat check compares, as this system records
+/// them; `None` where it records none (Windows has no inode, owner or group there).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatFields {
+    /// The size in bytes.
+    pub size: u64,
+    /// Last modification: seconds and nanoseconds since the epoch.
+    pub mtime: (i64, i64),
+    /// Last status change (Windows: creation): seconds and nanoseconds since the epoch.
+    pub ctime: (i64, i64),
+    /// The inode number.
+    pub ino: Option<u64>,
+    /// The owner's user id.
+    pub uid: Option<u32>,
+    /// The owner's group id.
+    pub gid: Option<u32>,
+}
+
+/// The [`StatFields`] of `meta` (read with `symlink_metadata`).
+pub fn stat_fields(meta: &std::fs::Metadata) -> StatFields {
+    os::stat_fields(meta)
+}
+
+/// The text of `path` as it may go into the one shell line memegit writes (the SSH command's
+/// key path); `None` when it cannot be written as text, and then no identity option is
+/// given. The caller still refuses quotes and the characters ssh expands.
+pub fn shell_word_path(path: &Path) -> Option<String> {
+    os::shell_word_path(path)
+}
+
+/// Where the credential prompt's private folder is made: the per-user temporary folder on
+/// macOS.
+pub fn prompt_parent_dir() -> PathBuf {
+    os::prompt_parent_dir()
+}
+
+/// The prompt endpoint named `name` for the private folder `dir`: the socket's path on Unix
+/// (Windows: a pipe name with 128 random bits). It travels to the helper in
+/// `MEMEGIT_ASKPASS_SOCK`.
+pub fn prompt_endpoint(dir: &Path, name: &str) -> PathBuf {
+    os::prompt_endpoint(dir, name)
+}
+
+/// This process's environment, every variable whose name and value are text (Windows:
+/// names upper-cased, so `Path` is `PATH`). The fallback when the login shell gives none.
+pub fn process_env() -> HashMap<String, String> {
+    os::process_env()
+}
+
+/// The program `name` in the folder `dir`, when one is there that this system would run
+/// (Unix: an executable file of that name; Windows also tries `PATHEXT`). Only says whether
+/// it exists: Git, not memegit, runs it.
+pub fn program_in(dir: &Path, name: &str) -> Option<PathBuf> {
+    os::program_in(dir, name)
+}
+
+/// Replaces the existing file `target` by `temp` (beside it) at once. Unix: `rename`, which
+/// keeps nothing of the target, so the caller copies the attributes onto `temp` first
+/// ([`copy_attributes`]). Windows (stream S2): keeps the target's access control list and
+/// streams, and retries a sharing error a few times.
+pub fn replace_keeping_attributes(temp: &Path, target: &Path) -> std::io::Result<()> {
+    os::replace_keeping_attributes(temp, target)
+}
+
+/// Moves `from` to the name `to`, replacing what is there: a link at `to` is replaced, never
+/// followed.
+pub fn rename_over(from: &Path, to: &Path) -> std::io::Result<()> {
+    os::rename_over(from, to)
+}
+
+/// Starts the child without a console window (Windows' `CREATE_NO_WINDOW`); nothing on Unix.
+pub fn no_console(cmd: &mut Command) {
+    os::no_console(cmd);
+}
+
+/// [`no_console`] for a child of the async runtime.
+pub fn no_console_tokio(cmd: &mut tokio::process::Command) {
+    os::no_console_tokio(cmd);
+}
+
+/// The folder the app's SSH key folder goes in, from the app's settings folder `config` and
+/// its local data folder `local_data`: one that does not roam between machines (macOS:
+/// `config`).
+pub fn key_parent(config: &Path, local_data: &Path) -> PathBuf {
+    os::key_parent(config, local_data)
+}
+
+/// A program and its arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellCommand {
+    /// The program to start.
+    pub program: PathBuf,
+    /// Its arguments.
+    pub args: Vec<std::ffi::OsString>,
+}
+
+/// The shell a terminal runs, with its arguments: on macOS `$SHELL`, else `/bin/zsh`, with
+/// `-l` (a login shell).
+pub fn terminal_shell() -> ShellCommand {
+    os::terminal_shell()
+}
 
 /// Reads `major.minor.patch` from `git --version` output; extra parts are ignored
 /// (`2.35.1.windows.2`) and a missing patch counts as 0.
@@ -1077,11 +1296,9 @@ pub fn parse_git_version(s: &str) -> Option<(u32, u32, u32)> {
 
 /// Runs `<path> --version`; `None` if it does not run or prints no version.
 fn git_version(path: &std::path::Path) -> Option<(u32, u32, u32)> {
-    let out = Command::new(path)
-        .arg("--version")
-        .env("LC_MESSAGES", "C")
-        .output()
-        .ok()?;
+    let mut cmd = Command::new(path);
+    no_console(&mut cmd);
+    let out = cmd.arg("--version").env("LC_MESSAGES", "C").output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -1090,8 +1307,6 @@ fn git_version(path: &std::path::Path) -> Option<(u32, u32, u32)> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, SystemTime};
-
     /// A group dropped before its child was reaped is never signalled again: the
     /// exit hook may hold its entry, and the child's id may be reused once the runtime
     /// reaps it.
@@ -1119,12 +1334,13 @@ mod tests {
         let group = super::ChildGroup::adopt(&child).unwrap();
         group.exited().await;
         assert!(*super::lock(&group.0.unreaped));
-        assert!(super::imp::child_exited(group.0.pid).unwrap());
+        assert!(super::os::child_exited(group.0.pid).unwrap());
         assert!(group.wait(&mut child).await.unwrap().success());
         assert!(!*super::lock(&group.0.unreaped));
     }
 
     #[test]
+    #[cfg(unix)]
     fn marked_env_skips_banners_and_keeps_newlines() {
         let out = b"Welcome!\nlast login\nMARKA=1\0B=two\nlines\0C=x=y\0MARK trailing prompt$ ";
         let env = super::parse_marked_env(out, "MARK").unwrap();
@@ -1135,16 +1351,18 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn marked_env_needs_both_markers() {
         assert!(super::parse_marked_env(b"banner MARKA=1\0", "MARK").is_none());
         assert!(super::parse_marked_env(b"no markers", "MARK").is_none());
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn default_shell_is_dollar_shell_else_zsh() {
         use std::ffi::OsString;
         use std::path::PathBuf;
-        let rule = super::imp::shell_or_default;
+        let rule = super::os::shell_or_default;
         assert_eq!(
             rule(Some(OsString::from("/usr/local/bin/fish"))),
             PathBuf::from("/usr/local/bin/fish")
@@ -1152,12 +1370,16 @@ mod tests {
         assert_eq!(rule(Some(OsString::new())), PathBuf::from("/bin/zsh"));
         assert_eq!(rule(None), PathBuf::from("/bin/zsh"));
         // Nothing is launched: the rule applied to this process's own `$SHELL`.
-        assert_eq!(super::default_shell(), rule(std::env::var_os("SHELL")));
+        assert_eq!(
+            super::terminal_shell().program,
+            rule(std::env::var_os("SHELL"))
+        );
     }
 
     #[test]
     #[cfg(target_os = "macos")]
     fn process_start_time_is_before_now_and_within_a_minute() {
+        use std::time::{Duration, SystemTime};
         let started = super::process_start_time();
         let age = SystemTime::now()
             .duration_since(started)
@@ -1485,5 +1707,227 @@ mod shell_probe_tests {
     #[test]
     fn an_app_exiting_during_the_grace_period_ends_the_shell() {
         exits_while("grace", &StandIn::with_child("", ANSWER_THEN_WAIT));
+    }
+}
+
+/// The seam's portable helpers: on this system each gives what its call sites computed
+/// before the seam existed (port-spec 3.6, item 2).
+#[cfg(test)]
+mod seam_tests {
+    #[cfg(unix)]
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn os_name_says_macos() {
+        assert_eq!(super::OS_NAME, "macos");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_null_device_and_the_hooks_path_are_dev_null() {
+        assert_eq!(super::NULL_DEVICE, "/dev/null");
+        assert_eq!(super::no_hooks_path().unwrap(), PathBuf::from("/dev/null"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn canonical_is_canonicalize() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        for path in [dir.path().to_path_buf(), real.clone(), link.join(".")] {
+            assert_eq!(
+                super::canonical(&path).unwrap(),
+                path.canonicalize().unwrap()
+            );
+        }
+        let missing = dir.path().join("missing");
+        assert_eq!(
+            super::canonical(&missing).unwrap_err().kind(),
+            missing.canonicalize().unwrap_err().kind()
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn same_path_and_path_starts_with_are_eq_and_starts_with() {
+        let paths = ["/a/b", "/a/b/", "/a/./b", "/A/b", "/a", "/a/bc", "a/b", "/"];
+        for a in paths {
+            for b in paths {
+                let (a, b) = (Path::new(a), Path::new(b));
+                assert_eq!(super::same_path(a, b), a == b, "{a:?} {b:?}");
+                assert_eq!(
+                    super::path_starts_with(a, b),
+                    a.starts_with(b),
+                    "{a:?} {b:?}"
+                );
+            }
+        }
+    }
+
+    /// The component rule `Repo::check_relative` and `Repo::resolve_inside` applied before
+    /// the seam: no empty, `.`, `..` or `.git` in any letter case.
+    #[cfg(unix)]
+    fn old_rule(name: &str) -> bool {
+        !matches!(name, "" | "." | "..") && !name.eq_ignore_ascii_case(".git")
+    }
+
+    #[test]
+    fn name_allowed_keeps_todays_rule() {
+        for name in ["", ".", "..", ".git", ".GIT", ".Git"] {
+            assert!(!super::name_allowed(name), "{name:?}");
+        }
+        for name in [
+            "a",
+            "a b",
+            ".gitignore",
+            "git",
+            "..a",
+            "...",
+            ".github",
+            "ä",
+        ] {
+            assert!(super::name_allowed(name), "{name:?}");
+        }
+        #[cfg(unix)]
+        for name in [
+            "", ".", "..", ".git", ".GIT", "a", ".git.", ".git ", "GIT~1", "a:b", "a\\b", "CON",
+            "nul.txt", "a?", "x.",
+        ] {
+            assert_eq!(super::name_allowed(name), old_rule(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn stat_fields_are_the_metadata_fields() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        std::fs::write(&file, b"twelve bytes").unwrap();
+        let meta = std::fs::symlink_metadata(&file).unwrap();
+        let fields = super::stat_fields(&meta);
+        assert_eq!(
+            fields,
+            super::StatFields {
+                size: meta.len(),
+                mtime: (meta.mtime(), meta.mtime_nsec()),
+                ctime: (meta.ctime(), meta.ctime_nsec()),
+                ino: Some(meta.ino()),
+                uid: Some(meta.uid()),
+                gid: Some(meta.gid()),
+            }
+        );
+        assert_eq!(fields.size, 12);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn shell_word_path_is_the_path_text() {
+        use std::os::unix::ffi::OsStrExt;
+        for text in ["/a b/c", "/k'ey", "relative", "/x\\y"] {
+            assert_eq!(
+                super::shell_word_path(Path::new(text)),
+                Path::new(text).to_str().map(str::to_string)
+            );
+        }
+        let not_utf8 = Path::new(std::ffi::OsStr::from_bytes(b"/a\xff"));
+        assert_eq!(super::shell_word_path(not_utf8), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_prompt_endpoint_is_the_socket_in_the_folder() {
+        let dir = Path::new("/private/tmp/memegit-abc");
+        assert_eq!(
+            super::prompt_endpoint(dir, "askpass.sock"),
+            dir.join("askpass.sock")
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_prompt_folder_goes_in_the_temporary_folder_on_macos() {
+        assert_eq!(super::prompt_parent_dir(), std::env::temp_dir());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn process_env_is_the_utf8_environment() {
+        let old: std::collections::HashMap<String, String> = std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            .collect();
+        assert_eq!(super::process_env(), old);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn program_in_is_an_executable_file_in_the_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let tool = dir.path().join("tool");
+        std::fs::write(&tool, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.path().join("plain"), b"").unwrap();
+        assert_eq!(super::program_in(dir.path(), "tool"), Some(tool));
+        assert_eq!(super::program_in(dir.path(), "plain"), None);
+        assert_eq!(super::program_in(dir.path(), "missing"), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn replacing_and_renaming_take_the_name_and_never_follow_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (temp, target) = (dir.path().join("t"), dir.path().join("target"));
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::write(&temp, b"new").unwrap();
+        super::replace_keeping_attributes(&temp, &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(!temp.exists());
+
+        let (victim, link) = (dir.path().join("victim"), dir.path().join("link"));
+        std::fs::write(&victim, b"kept").unwrap();
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        std::fs::write(&temp, b"settings").unwrap();
+        super::rename_over(&temp, &link).unwrap();
+        assert!(!link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&link).unwrap(), b"settings");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"kept");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn no_console_leaves_a_command_as_it_was() {
+        let mut cmd = std::process::Command::new("/usr/bin/true");
+        cmd.arg("x").env("A", "1");
+        let before = format!("{cmd:?}");
+        super::no_console(&mut cmd);
+        assert_eq!(format!("{cmd:?}"), before);
+        let mut cmd = tokio::process::Command::new("/usr/bin/true");
+        cmd.arg("x");
+        let before = format!("{cmd:?}");
+        super::no_console_tokio(&mut cmd);
+        assert_eq!(format!("{cmd:?}"), before);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_key_folder_goes_beside_the_settings() {
+        let (config, local) = (Path::new("/c/config"), Path::new("/c/local"));
+        assert_eq!(super::key_parent(config, local), config);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_terminal_shell_is_the_login_shell_with_dash_l() {
+        let shell = super::terminal_shell();
+        assert_eq!(
+            shell.program,
+            super::os::shell_or_default(std::env::var_os("SHELL"))
+        );
+        assert_eq!(shell.args, vec![std::ffi::OsString::from("-l")]);
     }
 }

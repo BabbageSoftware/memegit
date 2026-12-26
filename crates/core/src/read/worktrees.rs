@@ -77,7 +77,7 @@ pub(crate) fn read(gix: &gix::Repository) -> Vec<Worktree> {
         .into_iter()
         .filter_map(|proxy| {
             let folder = proxy.base().ok()?;
-            let folder = folder.canonicalize().unwrap_or(folder);
+            let folder = crate::platform::canonical(&folder).unwrap_or(folder);
             let git_dir = canonical(proxy.git_dir());
             Some(describe(
                 gix,
@@ -190,5 +190,5 @@ fn head_of(gix: &gix::Repository, git_dir: &Path) -> (Option<String>, Option<Str
 
 /// `path` with its symlinks resolved, or as it is when it cannot be (a missing folder).
 fn canonical(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    crate::platform::canonical(path).unwrap_or_else(|_| path.to_path_buf())
 }

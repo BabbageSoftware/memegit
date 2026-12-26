@@ -49,8 +49,9 @@ impl EnvSource {
         Self::spawn(|| platform::login_shell_env(LOOKUP_TIMEOUT))
     }
 
-    /// [`EnvSource::start`] with a given shell and time limit.
-    #[cfg(any(test, feature = "test-support"))]
+    /// [`EnvSource::start`] with a given shell and time limit. Unix only: no other system
+    /// has a login-shell probe.
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     pub fn from_shell(shell: impl Into<std::path::PathBuf>, timeout: Duration) -> EnvSource {
         let shell = shell.into();
         Self::spawn(move || platform::login_shell_env_from(&shell, timeout))
@@ -138,9 +139,7 @@ impl EnvSource {
 /// The environment this process was started with; entries that are not valid
 /// UTF-8 are left out.
 fn inherited() -> HashMap<String, String> {
-    std::env::vars_os()
-        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-        .collect()
+    platform::process_env()
 }
 
 #[cfg(test)]

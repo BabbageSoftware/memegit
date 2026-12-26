@@ -10,15 +10,9 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-/// Install locations checked after `PATH`, in order.
-const FALLBACKS: [&str; 3] = [
-    "/opt/homebrew/bin/git",
-    "/usr/local/bin/git",
-    "/usr/bin/git",
-];
-
-/// Every place `git` may be, in search order, without duplicates: `PATH` first.
-pub(super) fn git_candidates() -> Vec<PathBuf> {
+/// Every place `git` may be, in search order, without duplicates: `PATH` first, then
+/// `fallbacks` (the system's install locations, in order).
+pub(super) fn git_candidates_with(fallbacks: &[&str]) -> Vec<PathBuf> {
     let from_path: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| {
             std::env::split_paths(&p)
@@ -29,7 +23,7 @@ pub(super) fn git_candidates() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     for candidate in from_path
         .into_iter()
-        .chain(FALLBACKS.iter().map(PathBuf::from))
+        .chain(fallbacks.iter().map(PathBuf::from))
     {
         if candidate.is_absolute() && !out.contains(&candidate) {
             out.push(candidate);
@@ -75,21 +69,19 @@ pub(super) fn dir_identity(path: &Path) -> super::DirIdentity {
 }
 
 /// A program that answers nothing and exits non-zero, for prompts no one may answer.
-pub(super) const NO_ANSWER: &str = "/usr/bin/false";
+const NO_ANSWER: &str = "/usr/bin/false";
 
-/// The user's login shell: `$SHELL`, else the macOS default.
-pub(super) fn user_shell() -> PathBuf {
-    shell_or_default(std::env::var_os("SHELL"))
+/// [`super::no_answer_program`]: `/usr/bin/false`.
+pub(super) fn no_answer_program() -> PathBuf {
+    PathBuf::from(NO_ANSWER)
 }
 
-/// The rule of [`user_shell`], given the value of `$SHELL`: it, unless unset or
-/// empty; else `/bin/zsh`.
-pub(super) fn shell_or_default(shell: Option<std::ffi::OsString>) -> PathBuf {
-    shell
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/bin/zsh"))
-}
+/// The program that copies a file, by its full path.
+pub(super) const COPY_PROGRAM: &str = "/bin/cp";
+/// The program that prints a file, by its full path.
+pub(super) const CAT_PROGRAM: &str = "/bin/cat";
+/// The program that picks a line out of a file, by its full path.
+pub(super) const SED_PROGRAM: &str = "/usr/bin/sed";
 
 /// Starts `shell -ilc script` with stdout piped, in a session of its own so it has no
 /// terminal to wait on and [`kill_group`] reaches everything it starts.
@@ -119,13 +111,58 @@ pub(super) fn lead_own_group_std(cmd: &mut std::process::Command) {
     cmd.process_group(0);
 }
 
+/// A process tree the app ends as one. On Unix: the process group led by a child started
+/// in a group (or session) of its own, named by the leader's id, which is also the group's
+/// (and the session's). Callers act on it only while the leader is unreaped, so the id is
+/// still that group's.
+pub(super) struct Tree(u32);
+
+impl Tree {
+    /// The tree of the child `pid`, just spawned, which leads a process group (and, for a
+    /// terminal or the probe, a session) of its own: on Unix the id names it all, so the
+    /// child itself is not needed.
+    pub(super) fn adopt(pid: u32, _child: super::Spawned<'_>) -> Tree {
+        Tree(pid)
+    }
+
+    /// Asks every process of the group to end: `SIGTERM`.
+    pub(super) fn ask_to_end(&self) {
+        terminate_group(self.0);
+    }
+
+    /// Ends every process of the group at once: `SIGKILL`.
+    pub(super) fn end(&self) {
+        kill_group(self.0);
+    }
+
+    /// True while a process of the group, other than an exited leader, is running.
+    pub(super) fn has_live_member(&self) -> bool {
+        group_has_live_member(self.0)
+    }
+
+    /// Asks every process group of the session to end: `SIGHUP` and `SIGCONT`.
+    pub(super) fn hang_up_session(&self) {
+        hang_up_session(self.0);
+    }
+
+    /// Ends every process group of the session at once: `SIGKILL`.
+    pub(super) fn kill_session(&self) {
+        kill_session(self.0);
+    }
+
+    /// True while a process of the session, other than an exited leader, is running.
+    pub(super) fn session_has_live_member(&self) -> bool {
+        session_has_live_member(self.0)
+    }
+}
+
 /// Sends `SIGKILL` to every process in the group led by `pid`.
-pub(super) fn kill_group(pid: u32) {
+fn kill_group(pid: u32) {
     signal_group(pid, libc::SIGKILL);
 }
 
 /// Sends `SIGTERM` to every process in the group led by `pid`.
-pub(super) fn terminate_group(pid: u32) {
+fn terminate_group(pid: u32) {
     signal_group(pid, libc::SIGTERM);
 }
 
@@ -141,7 +178,7 @@ fn signal_group(pid: u32, signal: libc::c_int) {
 
 /// True while some process in the group led by `pid` can still be signalled: a
 /// group holding only its exited, unreaped leader answers `EPERM`, an empty one `ESRCH`.
-pub(super) fn group_has_live_member(pid: u32) -> bool {
+fn group_has_live_member(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
         return false;
     };
@@ -196,7 +233,7 @@ fn all_pids() -> Vec<libc::pid_t> {
 /// Asks every process group of the session led by `leader` to end: `SIGHUP`, as when
 /// a terminal closes (an interactive shell ignores `SIGTERM`), then `SIGCONT`, so a
 /// stopped job wakes to receive it.
-pub(super) fn hang_up_session(leader: u32) {
+fn hang_up_session(leader: u32) {
     for group in session_groups(leader) {
         // SAFETY: plain system calls; a group that no longer exists answers ESRCH.
         unsafe {
@@ -207,7 +244,7 @@ pub(super) fn hang_up_session(leader: u32) {
 }
 
 /// Sends `SIGKILL` to every process group of the session led by `leader`.
-pub(super) fn kill_session(leader: u32) {
+fn kill_session(leader: u32) {
     for group in session_groups(leader) {
         // SAFETY: as in `hang_up_session`.
         unsafe { libc::killpg(group, libc::SIGKILL) };
@@ -216,7 +253,7 @@ pub(super) fn kill_session(leader: u32) {
 
 /// True while a process of the session led by `leader`, other than an exited leader,
 /// is running.
-pub(super) fn session_has_live_member(leader: u32) -> bool {
+fn session_has_live_member(leader: u32) -> bool {
     session_groups(leader)
         .into_iter()
         .any(|group| group_has_live_member(group as u32))
@@ -301,6 +338,18 @@ impl PtyFd {
         }
         Ok(None)
     }
+}
+
+/// The write end of [`wake_pipe`]: what [`super::PtyWaker`] holds.
+pub(super) type Waker = std::fs::File;
+/// The read end of [`wake_pipe`]: what [`super::PtyWake`] holds.
+pub(super) type Wake = std::fs::File;
+
+/// Wakes the reader polling `waker`'s pipe once: one byte, never blocking (the pipe is
+/// non-blocking; a full pipe already wakes it).
+pub(super) fn wake(waker: &Waker) {
+    use std::io::Write;
+    let _ = (&*waker).write(&[1]);
 }
 
 /// A pipe whose read end a reader polls beside its terminal ([`PtyFd::read_or_woken`]) and
@@ -543,6 +592,90 @@ pub(super) fn random_bytes(buf: &mut [u8]) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// [`super::NULL_DEVICE`]: `/dev/null`.
+pub(super) const NULL_DEVICE: &str = "/dev/null";
+
+/// [`super::no_hooks_path`]: `/dev/null`, which is not a folder, so Git finds no hook in it
+/// and none can be planted there.
+pub(super) fn no_hooks_path() -> io::Result<PathBuf> {
+    Ok(PathBuf::from(NULL_DEVICE))
+}
+
+/// [`super::canonical`]: `realpath`, through `std::fs::canonicalize`.
+pub(super) fn canonical(path: &Path) -> io::Result<PathBuf> {
+    path.canonicalize()
+}
+
+/// [`super::same_path`]: `Path`'s own equality (component-wise, case counts).
+pub(super) fn same_path(a: &Path, b: &Path) -> bool {
+    a == b
+}
+
+/// [`super::path_starts_with`]: `Path::starts_with` (whole components, case counts).
+pub(super) fn path_starts_with(path: &Path, prefix: &Path) -> bool {
+    path.starts_with(prefix)
+}
+
+/// [`super::name_allowed`]'s rule beyond the common one: none on Unix, where every other
+/// byte but `/` and NUL may be in a name.
+pub(super) fn extra_name_rule(_name: &str) -> bool {
+    true
+}
+
+/// [`super::stat_fields`]: every field, from `lstat`'s record (`MetadataExt`).
+pub(super) fn stat_fields(meta: &std::fs::Metadata) -> super::StatFields {
+    use std::os::unix::fs::MetadataExt;
+    super::StatFields {
+        size: meta.len(),
+        mtime: (meta.mtime(), meta.mtime_nsec()),
+        ctime: (meta.ctime(), meta.ctime_nsec()),
+        ino: Some(meta.ino()),
+        uid: Some(meta.uid()),
+        gid: Some(meta.gid()),
+    }
+}
+
+/// [`super::shell_word_path`]: the path's text, when it is UTF-8.
+pub(super) fn shell_word_path(path: &Path) -> Option<String> {
+    path.to_str().map(str::to_string)
+}
+
+/// [`super::prompt_endpoint`]: the socket `name` inside the private folder `dir`.
+pub(super) fn prompt_endpoint(dir: &Path, name: &str) -> PathBuf {
+    dir.join(name)
+}
+
+/// [`super::process_env`]: every variable whose name and value are UTF-8, as they are; the
+/// others are left out.
+pub(super) fn process_env() -> std::collections::HashMap<String, String> {
+    std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect()
+}
+
+/// [`super::program_in`]: `dir/name`, when it is an executable file ([`is_executable`]).
+pub(super) fn program_in(dir: &Path, name: &str) -> Option<PathBuf> {
+    let path = dir.join(name);
+    is_executable(&path).then_some(path)
+}
+
+/// [`super::replace_keeping_attributes`]: `rename(2)`; the caller copied the attributes onto
+/// `temp` before.
+pub(super) fn replace_keeping_attributes(temp: &Path, target: &Path) -> io::Result<()> {
+    std::fs::rename(temp, target)
+}
+
+/// [`super::rename_over`]: `rename(2)`, which replaces the name `to`, a link included.
+pub(super) fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+/// [`super::no_console`]: nothing; a Unix child opens no window.
+pub(super) fn no_console(_cmd: &mut std::process::Command) {}
+
+/// [`super::no_console_tokio`]: nothing; a Unix child opens no window.
+pub(super) fn no_console_tokio(_cmd: &mut tokio::process::Command) {}
 
 #[cfg(test)]
 mod tests {

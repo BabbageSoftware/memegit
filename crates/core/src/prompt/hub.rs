@@ -160,7 +160,7 @@ impl PromptHub {
         timeout: Duration,
         on_event: impl Fn(PromptEvent) + Send + Sync + 'static,
     ) -> Result<Arc<PromptHub>> {
-        let path = dir.join(SOCKET_NAME);
+        let path = platform::prompt_endpoint(dir, SOCKET_NAME);
         let listener = platform::prompt_listen(&path)?;
         let (events, received) = mpsc::channel();
         spawn("memegit-prompt-events", move || {

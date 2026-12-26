@@ -60,6 +60,11 @@ libc = "0.2.192"
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7.0"
 
+# Windows' system calls (stream S2 completes the feature list; see the porting
+# specification, section 3.4). Not built on macOS.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation"] }
+
 [[bench]]
 name = "graph"
 harness = false

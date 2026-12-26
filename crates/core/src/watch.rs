@@ -338,7 +338,7 @@ pub fn classify(git_dir: &Path, workdir: &Path, changed: &Path) -> Option<Change
 /// worktree), canonical.
 fn common_dir(repo: &Repo) -> Result<Option<PathBuf>> {
     let common = repo.gix_for_read()?.common_dir().to_path_buf();
-    let common = common.canonicalize().unwrap_or(common);
+    let common = crate::platform::canonical(&common).unwrap_or(common);
     Ok((common != repo.git_dir()).then_some(common))
 }
 

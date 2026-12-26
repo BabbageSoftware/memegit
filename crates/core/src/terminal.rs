@@ -112,7 +112,7 @@ impl ExitSeen {
 }
 
 impl TermSession {
-    /// Starts the user's login shell ([`platform::default_shell`], with `-l`) in `cwd`
+    /// Starts the user's login shell ([`platform::terminal_shell`], with its arguments) in `cwd`
     /// with `env` plus `TERM=xterm-256color`, in a terminal of `cols` × `rows`.
     ///
     /// `on_data` receives the output, in order, in chunks of at most [`READ_CHUNK`]
@@ -129,8 +129,21 @@ impl TermSession {
         on_data: impl Fn(Vec<u8>) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> Result<TermSession> {
-        let shell = platform::default_shell();
-        Self::open_shell(&shell, &["-l"], cwd, env, cols, rows, on_data, on_exit)
+        let shell = platform::terminal_shell();
+        // The system's arguments are plain words (`-l` on Unix).
+        let args: Vec<std::borrow::Cow<'_, str>> =
+            shell.args.iter().map(|a| a.to_string_lossy()).collect();
+        let args: Vec<&str> = args.iter().map(|a| a.as_ref()).collect();
+        Self::open_shell(
+            &shell.program,
+            &args,
+            cwd,
+            env,
+            cols,
+            rows,
+            on_data,
+            on_exit,
+        )
     }
 
     /// [`TermSession::open`] with the shell and its arguments given, so tests never run
