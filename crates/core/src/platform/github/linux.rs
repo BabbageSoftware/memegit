@@ -6,3 +6,5 @@ compile_error!("memegit: Linux is not ported yet (stream S1).");
 // absolute path, the code on standard input; not compiled into tests), the
 // Secret Service store, and private_folder, owner_only, local_date re-exported from
 // `unix.rs`.
+// Also: SystemStore (the Secret Service store) and STORE_NAME ("the system
+// keyring"), used by the app and by the store's sentences.

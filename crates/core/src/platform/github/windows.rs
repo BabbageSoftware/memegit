@@ -5,3 +5,5 @@ compile_error!("memegit: Windows is not ported yet (stream S2).");
 // open_in_browser (ShellExecuteW, never cmd; not compiled into tests), copy_text (the
 // Win32 clipboard; not compiled into tests), the Credential Manager store, private_folder
 // and owner_only (protected DACLs), local_date (GetLocalTime).
+// Also: SystemStore (the Credential Manager store) and STORE_NAME
+// ("Windows Credential Manager"), used by the app and by the store's sentences.
