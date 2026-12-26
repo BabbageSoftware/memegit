@@ -18,6 +18,9 @@
 //! A missing item is a compile error on that system alone, so the contract checks itself.
 
 use std::collections::HashMap;
+// Only `probe_shell` (Unix) calls a `Read` method through the import; the call in
+// `impl std::io::Read for PromptStream` resolves through the trait being implemented.
+#[cfg(unix)]
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;

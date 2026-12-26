@@ -65,9 +65,6 @@
 //!   starts plain without a word; on Windows refuse with a notice the person sees
 //!   (`SignInNotice`) instead, carrying "memegit's empty hooks folder is not empty: <path>"
 //!   (port-spec 2.15).
-//! - `platform/mod.rs`'s `use std::io::Read;` may go unused once Windows' items are in: if
-//!   clippy says so on Windows, gate it (or the code that reads) with `cfg(unix)` rather
-//!   than remove it, so macOS builds the same.
 
 mod acl;
 mod env;
