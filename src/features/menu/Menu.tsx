@@ -151,8 +151,10 @@ export function Menu({ label, x, y, items, onClose, onItemFocus }: Props) {
       tabIndex={-1}
       onKeyDown={onKeyDown}
       onContextMenu={(e) => e.preventDefault()}
-      style={{ left: at.x, top: at.y }}
-      className="fixed z-40 flex outline-none max-w-md min-w-48 flex-col rounded-md border border-border bg-bg py-1 text-sm text-fg shadow-lg"
+      // At most the window's height less the status bar and a 4 px margin each side: a longer
+      // menu scrolls inside, and never runs under the running indicator.
+      style={{ left: at.x, top: at.y, maxHeight: `calc(100vh - ${STATUS_BAR_PX + 8}px)` }}
+      className="fixed z-40 flex overflow-y-auto outline-none max-w-md min-w-48 flex-col rounded-md border border-border bg-bg py-1 text-sm text-fg shadow-lg"
     >
       {items.map((item, i) =>
         item === "separator" ? (
