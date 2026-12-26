@@ -67,7 +67,6 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::misc::settings_set_auto_resolve_conflicts,
             commands::misc::shell_env_fallback,
             commands::misc::prompt_helper_missing,
-            commands::misc::app_platform,
             commands::misc::preview_templates,
             commands::priority::priority_branches,
             commands::priority::priority_branches_set,

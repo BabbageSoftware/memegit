@@ -185,7 +185,7 @@ keeps its own Unix socket code in `crates/askpass/src/transport.rs`.
 | `github/` | what the GitHub sign-in needs of the system: `mod.rs` the portable part (the page check, running `ssh-keygen`, the tests' twins), `unix.rs` owner-only modes and the date, `macos.rs` the Keychain (`SystemStore`), `/usr/bin/open`, `/usr/bin/pbcopy`; `linux.rs` and `windows.rs` stubs |
 
 A function a system lacks is a compile error on that system alone. The interface learns the
-system from the `app_platform` command.
+system when it is built, from a Vite constant.
 
 ### `crates/askpass/`: the prompt helper
 

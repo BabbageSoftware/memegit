@@ -175,11 +175,6 @@ export const commands = {
 	 */
 	promptHelperMissing: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("prompt_helper_missing", undefined, options),
 	/**
-	 * The system the app runs on, read once by the interface before its first render. Reads
-	 * nothing at run time: the answer is fixed when the app is built.
-	 */
-	appPlatform: (options?: InvokeOptions) => __TAURI_INVOKE<AppPlatform>("app_platform", undefined, options),
-	/**
 	 * The Git command template of every write variant, for the interface's previews; read
 	 * once at start.
 	 */
@@ -1090,12 +1085,6 @@ export type AddedFetch_Serialize = {
 	 *  by name.`, the failure itself in its detail. Branches matched before it stay matched.
 	 */
 	unmatched: CoreError_Serialize | null,
-};
-
-/**  What the interface needs to know of the system: which one it is, for its keys and labels. */
-export type AppPlatform = {
-	/**  The operating system, from `memegit_core::platform::OS_NAME`. */
-	os: Os,
 };
 
 /**  What accepting did, each path in its true group. */
@@ -3687,15 +3676,6 @@ export type OpenPull_Serialize = {
 	/**  The branch it goes into, only when it is one of the branches the caller listed. */
 	base: string | null,
 };
-
-/**  The operating system the app runs on. */
-export type Os = 
-/**  macOS. */
-"macos" | 
-/**  Linux. */
-"linux" | 
-/**  Windows. */
-"windows";
 
 /**  The author or committer of a commit. */
 export type Person = {

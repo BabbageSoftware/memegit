@@ -1,10 +1,10 @@
 # Commands
 
-The interface can call 151 commands. This page lists each of them, grouped by what it is for. The
+The interface can call 150 commands. This page lists each of them, grouped by what it is for. The
 count is the length of the `collect_commands!` list in `specta_builder` (`src-tauri/src/lib.rs`).
 It equals the number of functions under `src-tauri/src/` with the `#[tauri::command]` attribute
 and the number of entries in the `commands` object of the generated `src/ipc/bindings.ts`. The
-three lists name the same 151 commands.
+three lists name the same 150 commands.
 
 Events are listed on [events.md](events.md), the settings file on [settings.md](settings.md), the
 Git configuration keys on [git-config.md](git-config.md). The other reference pages are listed on
@@ -29,7 +29,7 @@ Git configuration keys on [git-config.md](git-config.md). The other reference pa
 - [Git flow](#git-flow) (5)
 - [Undo steps](#undo-steps) (5)
 - [Terminal](#terminal) (5)
-- [Settings and misc](#settings-and-misc) (13)
+- [Settings and misc](#settings-and-misc) (12)
 - [Measurement](#measurement) (2)
 
 ## How to read this page
@@ -801,7 +801,6 @@ longer open.`
 | `settingsSetAutoFetchSeconds` | `seconds: number` | `number` | app | Saves the time between background fetches (0: off; anything else kept from 10 to 3600) and returns the value saved. The timer uses it at once. |
 | `shellEnvFallback` | | `string` or `null` | read | Waits for the login shell's environment lookup, then says why Git runs with the environment memegit was started with instead; `null` when it does not, or when Git was not found. |
 | `promptHelperMissing` | | `string` or `null` | read | Why Git cannot ask for a password or passphrase in this run; `null` when prompts work. |
-| `appPlatform` | | `AppPlatform` | read | The system the app runs on: `{ os: "macos" }`, `"linux"` or `"windows"`, fixed when the app is built. The interface does not read it yet. |
 | `previewTemplates` | | `PreviewTemplate[]` | read | The Git command template of each write variant, for the interface's previews. |
 | `oplogList` | | `OpLogEntry[]` | read | The kept operation log entries, oldest first. New ones arrive as `OpLogAdded`. |
 

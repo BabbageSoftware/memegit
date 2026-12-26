@@ -1128,8 +1128,7 @@ pub const CAT_PROGRAM: &str = os::CAT_PROGRAM;
 /// The program that picks a line out of a file, by its full path as Git's shell sees it.
 pub const SED_PROGRAM: &str = os::SED_PROGRAM;
 
-/// The system memegit runs on: `"macos"`, `"linux"` or `"windows"` (the `app_platform`
-/// command's answer).
+/// The system memegit runs on: `"macos"`, `"linux"` or `"windows"`.
 pub const OS_NAME: &str = os::OS_NAME;
 
 /// The null device as a path Git accepts: `/dev/null` on Unix (`NUL` on Windows).
