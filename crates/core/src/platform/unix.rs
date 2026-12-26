@@ -580,6 +580,90 @@ pub(super) fn random_bytes(buf: &mut [u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// [`super::NULL_DEVICE`]: `/dev/null`.
+pub(super) const NULL_DEVICE: &str = "/dev/null";
+
+/// [`super::no_hooks_path`]: `/dev/null`, which is not a folder, so Git finds no hook in it
+/// and none can be planted there.
+pub(super) fn no_hooks_path() -> io::Result<PathBuf> {
+    Ok(PathBuf::from(NULL_DEVICE))
+}
+
+/// [`super::canonical`]: `realpath`, through `std::fs::canonicalize`.
+pub(super) fn canonical(path: &Path) -> io::Result<PathBuf> {
+    path.canonicalize()
+}
+
+/// [`super::same_path`]: `Path`'s own equality (component-wise, case counts).
+pub(super) fn same_path(a: &Path, b: &Path) -> bool {
+    a == b
+}
+
+/// [`super::path_starts_with`]: `Path::starts_with` (whole components, case counts).
+pub(super) fn path_starts_with(path: &Path, prefix: &Path) -> bool {
+    path.starts_with(prefix)
+}
+
+/// [`super::name_allowed`]'s rule beyond the common one: none on Unix, where every other
+/// byte but `/` and NUL may be in a name.
+pub(super) fn extra_name_rule(_name: &str) -> bool {
+    true
+}
+
+/// [`super::stat_fields`]: every field, from `lstat`'s record (`MetadataExt`).
+pub(super) fn stat_fields(meta: &std::fs::Metadata) -> super::StatFields {
+    use std::os::unix::fs::MetadataExt;
+    super::StatFields {
+        size: meta.len(),
+        mtime: (meta.mtime(), meta.mtime_nsec()),
+        ctime: (meta.ctime(), meta.ctime_nsec()),
+        ino: Some(meta.ino()),
+        uid: Some(meta.uid()),
+        gid: Some(meta.gid()),
+    }
+}
+
+/// [`super::shell_word_path`]: the path's text, when it is UTF-8.
+pub(super) fn shell_word_path(path: &Path) -> Option<String> {
+    path.to_str().map(str::to_string)
+}
+
+/// [`super::prompt_endpoint`]: the socket `name` inside the private folder `dir`.
+pub(super) fn prompt_endpoint(dir: &Path, name: &str) -> PathBuf {
+    dir.join(name)
+}
+
+/// [`super::process_env`]: every variable whose name and value are UTF-8, as they are; the
+/// others are left out.
+pub(super) fn process_env() -> std::collections::HashMap<String, String> {
+    std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect()
+}
+
+/// [`super::program_in`]: `dir/name`, when it is an executable file ([`is_executable`]).
+pub(super) fn program_in(dir: &Path, name: &str) -> Option<PathBuf> {
+    let path = dir.join(name);
+    is_executable(&path).then_some(path)
+}
+
+/// [`super::replace_keeping_attributes`]: `rename(2)`; the caller copied the attributes onto
+/// `temp` before.
+pub(super) fn replace_keeping_attributes(temp: &Path, target: &Path) -> io::Result<()> {
+    std::fs::rename(temp, target)
+}
+
+/// [`super::rename_over`]: `rename(2)`, which replaces the name `to`, a link included.
+pub(super) fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+/// [`super::no_console`]: nothing; a Unix child opens no window.
+pub(super) fn no_console(_cmd: &mut std::process::Command) {}
+
+/// [`super::no_console_tokio`]: nothing; a Unix child opens no window.
+pub(super) fn no_console_tokio(_cmd: &mut tokio::process::Command) {}
+
 #[cfg(test)]
 mod tests {
     use std::io;

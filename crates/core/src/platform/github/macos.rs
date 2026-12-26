@@ -69,6 +69,12 @@ pub fn copy_text(text: &str) -> Result<()> {
 /// The sign-in in the login Keychain: one generic password item of memegit's.
 pub struct KeychainStore;
 
+/// The system's store on macOS: the Keychain.
+pub type SystemStore = KeychainStore;
+
+/// The store as sentences name it.
+pub const STORE_NAME: &str = "the Keychain";
+
 /// The error shown when the Keychain refuses `what` ("read", "write to", "delete from").
 /// It carries no text of the Keychain's and nothing of the item's value.
 fn keychain_error(what: &str) -> CoreError {

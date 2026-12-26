@@ -1076,6 +1076,156 @@ pub const CAT_PROGRAM: &str = os::CAT_PROGRAM;
 /// The program that picks a line out of a file, by its full path as Git's shell sees it.
 pub const SED_PROGRAM: &str = os::SED_PROGRAM;
 
+/// The system memegit runs on: `"macos"`, `"linux"` or `"windows"` (the `app_platform`
+/// command's answer).
+pub const OS_NAME: &str = os::OS_NAME;
+
+/// The null device as a path Git accepts: `/dev/null` on Unix (`NUL` on Windows).
+pub const NULL_DEVICE: &str = os::NULL_DEVICE;
+
+/// A value for `core.hooksPath` under which no hook can be found or planted, for runs that
+/// must start none (a fetch the sign-in answers). `/dev/null` on Unix, which is not a folder.
+///
+/// `Io` when the system's form cannot be made safe.
+pub fn no_hooks_path() -> Result<PathBuf> {
+    os::no_hooks_path().map_err(|e| CoreError {
+        kind: ErrorKind::Io,
+        message: "Could not prepare the empty hooks folder.".into(),
+        detail: Some(e.to_string()),
+        log_entry: None,
+    })
+}
+
+/// `path` with every link resolved, in the form the rest of the app compares and joins:
+/// on Unix, `realpath` (Windows: never a `\\?\` path; an error when one would be needed).
+pub fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    os::canonical(path)
+}
+
+/// Whether `a` and `b` name the same path, component by component: `==` on Unix (case
+/// counts); Windows ignores case. Every comparison of two paths from different sources (Git,
+/// a picker, the disk) uses it.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    os::same_path(a, b)
+}
+
+/// Whether `path` starts with the whole components of `prefix`: `Path::starts_with` on Unix;
+/// Windows ignores case.
+pub fn path_starts_with(path: &Path, prefix: &Path) -> bool {
+    os::path_starts_with(path, prefix)
+}
+
+/// Whether `name` may be one component of a repository-relative path from the interface:
+/// not empty, `.`, `..` or `.git` in any letter case, and allowed by the system's own rule
+/// (none on Unix; Windows adds its reserved names and characters). Safety: a path inside the
+/// repository is checked by its text before the disk is touched.
+pub fn name_allowed(name: &str) -> bool {
+    !matches!(name, "" | "." | "..")
+        && !name.eq_ignore_ascii_case(".git")
+        && os::extra_name_rule(name)
+}
+
+/// The fields of a file's status that Git's stat check compares, as this system records
+/// them; `None` where it records none (Windows has no inode, owner or group there).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatFields {
+    /// The size in bytes.
+    pub size: u64,
+    /// Last modification: seconds and nanoseconds since the epoch.
+    pub mtime: (i64, i64),
+    /// Last status change (Windows: creation): seconds and nanoseconds since the epoch.
+    pub ctime: (i64, i64),
+    /// The inode number.
+    pub ino: Option<u64>,
+    /// The owner's user id.
+    pub uid: Option<u32>,
+    /// The owner's group id.
+    pub gid: Option<u32>,
+}
+
+/// The [`StatFields`] of `meta` (read with `symlink_metadata`).
+pub fn stat_fields(meta: &std::fs::Metadata) -> StatFields {
+    os::stat_fields(meta)
+}
+
+/// The text of `path` as it may go into the one shell line memegit writes (the SSH command's
+/// key path); `None` when it cannot be written as text, and then no identity option is
+/// given. The caller still refuses quotes and the characters ssh expands.
+pub fn shell_word_path(path: &Path) -> Option<String> {
+    os::shell_word_path(path)
+}
+
+/// Where the credential prompt's private folder is made: the per-user temporary folder on
+/// macOS.
+pub fn prompt_parent_dir() -> PathBuf {
+    os::prompt_parent_dir()
+}
+
+/// The prompt endpoint named `name` for the private folder `dir`: the socket's path on Unix
+/// (Windows: a pipe name with 128 random bits). It travels to the helper in
+/// `MEMEGIT_ASKPASS_SOCK`.
+pub fn prompt_endpoint(dir: &Path, name: &str) -> PathBuf {
+    os::prompt_endpoint(dir, name)
+}
+
+/// This process's environment, every variable whose name and value are text (Windows:
+/// names upper-cased, so `Path` is `PATH`). The fallback when the login shell gives none.
+pub fn process_env() -> HashMap<String, String> {
+    os::process_env()
+}
+
+/// The program `name` in the folder `dir`, when one is there that this system would run
+/// (Unix: an executable file of that name; Windows also tries `PATHEXT`). Only says whether
+/// it exists: Git, not memegit, runs it.
+pub fn program_in(dir: &Path, name: &str) -> Option<PathBuf> {
+    os::program_in(dir, name)
+}
+
+/// Replaces the existing file `target` by `temp` (beside it) at once, keeping the target's
+/// access control list and other streams where the system can (Unix: `rename`, after
+/// [`copy_attributes`]); Windows retries a sharing error a few times.
+pub fn replace_keeping_attributes(temp: &Path, target: &Path) -> std::io::Result<()> {
+    os::replace_keeping_attributes(temp, target)
+}
+
+/// Moves `from` to the name `to`, replacing what is there: a link at `to` is replaced, never
+/// followed.
+pub fn rename_over(from: &Path, to: &Path) -> std::io::Result<()> {
+    os::rename_over(from, to)
+}
+
+/// Starts the child without a console window (Windows' `CREATE_NO_WINDOW`); nothing on Unix.
+pub fn no_console(cmd: &mut Command) {
+    os::no_console(cmd);
+}
+
+/// [`no_console`] for a child of the async runtime.
+pub fn no_console_tokio(cmd: &mut tokio::process::Command) {
+    os::no_console_tokio(cmd);
+}
+
+/// The folder the app's SSH key folder goes in, from the app's settings folder `config` and
+/// its local data folder `local_data`: one that does not roam between machines (macOS:
+/// `config`).
+pub fn key_parent(config: &Path, local_data: &Path) -> PathBuf {
+    os::key_parent(config, local_data)
+}
+
+/// A program and its arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellCommand {
+    /// The program to start.
+    pub program: PathBuf,
+    /// Its arguments.
+    pub args: Vec<std::ffi::OsString>,
+}
+
+/// The shell a terminal runs, with its arguments: on macOS `$SHELL`, else `/bin/zsh`, with
+/// `-l` (a login shell).
+pub fn terminal_shell() -> ShellCommand {
+    os::terminal_shell()
+}
+
 /// Reads `major.minor.patch` from `git --version` output; extra parts are ignored
 /// (`2.35.1.windows.2`) and a missing patch counts as 0.
 pub fn parse_git_version(s: &str) -> Option<(u32, u32, u32)> {
@@ -1501,5 +1651,219 @@ mod shell_probe_tests {
     #[test]
     fn an_app_exiting_during_the_grace_period_ends_the_shell() {
         exits_while("grace", &StandIn::with_child("", ANSWER_THEN_WAIT));
+    }
+}
+
+/// The seam's portable helpers: on this system each gives what its call sites computed
+/// before the seam existed (port-spec 3.6, item 2).
+#[cfg(test)]
+mod seam_tests {
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn os_name_says_macos() {
+        assert_eq!(super::OS_NAME, "macos");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_null_device_and_the_hooks_path_are_dev_null() {
+        assert_eq!(super::NULL_DEVICE, "/dev/null");
+        assert_eq!(super::no_hooks_path().unwrap(), PathBuf::from("/dev/null"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn canonical_is_canonicalize() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        for path in [dir.path().to_path_buf(), real.clone(), link.join(".")] {
+            assert_eq!(
+                super::canonical(&path).unwrap(),
+                path.canonicalize().unwrap()
+            );
+        }
+        let missing = dir.path().join("missing");
+        assert_eq!(
+            super::canonical(&missing).unwrap_err().kind(),
+            missing.canonicalize().unwrap_err().kind()
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn same_path_and_path_starts_with_are_eq_and_starts_with() {
+        let paths = ["/a/b", "/a/b/", "/a/./b", "/A/b", "/a", "/a/bc", "a/b", "/"];
+        for a in paths {
+            for b in paths {
+                let (a, b) = (Path::new(a), Path::new(b));
+                assert_eq!(super::same_path(a, b), a == b, "{a:?} {b:?}");
+                assert_eq!(
+                    super::path_starts_with(a, b),
+                    a.starts_with(b),
+                    "{a:?} {b:?}"
+                );
+            }
+        }
+    }
+
+    /// The component rule `Repo::check_relative` and `Repo::resolve_inside` applied before
+    /// the seam: no empty, `.`, `..` or `.git` in any letter case.
+    fn old_rule(name: &str) -> bool {
+        !matches!(name, "" | "." | "..") && !name.eq_ignore_ascii_case(".git")
+    }
+
+    #[test]
+    fn name_allowed_keeps_todays_rule() {
+        for name in ["", ".", "..", ".git", ".GIT", ".Git"] {
+            assert!(!super::name_allowed(name), "{name:?}");
+        }
+        for name in [
+            "a",
+            "a b",
+            ".gitignore",
+            "git",
+            "..a",
+            "...",
+            ".github",
+            "ä",
+        ] {
+            assert!(super::name_allowed(name), "{name:?}");
+        }
+        #[cfg(unix)]
+        for name in [
+            "", ".", "..", ".git", ".GIT", "a", ".git.", ".git ", "GIT~1", "a:b", "a\\b", "CON",
+            "nul.txt", "a?", "x.",
+        ] {
+            assert_eq!(super::name_allowed(name), old_rule(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn stat_fields_are_the_metadata_fields() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        std::fs::write(&file, b"twelve bytes").unwrap();
+        let meta = std::fs::symlink_metadata(&file).unwrap();
+        let fields = super::stat_fields(&meta);
+        assert_eq!(
+            fields,
+            super::StatFields {
+                size: meta.len(),
+                mtime: (meta.mtime(), meta.mtime_nsec()),
+                ctime: (meta.ctime(), meta.ctime_nsec()),
+                ino: Some(meta.ino()),
+                uid: Some(meta.uid()),
+                gid: Some(meta.gid()),
+            }
+        );
+        assert_eq!(fields.size, 12);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn shell_word_path_is_the_path_text() {
+        use std::os::unix::ffi::OsStrExt;
+        for text in ["/a b/c", "/k'ey", "relative", "/x\\y"] {
+            assert_eq!(
+                super::shell_word_path(Path::new(text)),
+                Path::new(text).to_str().map(str::to_string)
+            );
+        }
+        let not_utf8 = Path::new(std::ffi::OsStr::from_bytes(b"/a\xff"));
+        assert_eq!(super::shell_word_path(not_utf8), None);
+    }
+
+    #[test]
+    fn the_prompt_endpoint_is_the_socket_beside_and_the_parent_is_temp() {
+        let dir = Path::new("/private/tmp/memegit-abc");
+        assert_eq!(
+            super::prompt_endpoint(dir, "askpass.sock"),
+            dir.join("askpass.sock")
+        );
+        assert_eq!(super::prompt_parent_dir(), std::env::temp_dir());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn process_env_is_the_utf8_environment() {
+        let old: std::collections::HashMap<String, String> = std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            .collect();
+        assert_eq!(super::process_env(), old);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn program_in_is_an_executable_file_in_the_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let tool = dir.path().join("tool");
+        std::fs::write(&tool, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.path().join("plain"), b"").unwrap();
+        assert_eq!(super::program_in(dir.path(), "tool"), Some(tool));
+        assert_eq!(super::program_in(dir.path(), "plain"), None);
+        assert_eq!(super::program_in(dir.path(), "missing"), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn replacing_and_renaming_take_the_name_and_never_follow_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (temp, target) = (dir.path().join("t"), dir.path().join("target"));
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::write(&temp, b"new").unwrap();
+        super::replace_keeping_attributes(&temp, &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(!temp.exists());
+
+        let (victim, link) = (dir.path().join("victim"), dir.path().join("link"));
+        std::fs::write(&victim, b"kept").unwrap();
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        std::fs::write(&temp, b"settings").unwrap();
+        super::rename_over(&temp, &link).unwrap();
+        assert!(!link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&link).unwrap(), b"settings");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"kept");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn no_console_leaves_a_command_as_it_was() {
+        let mut cmd = std::process::Command::new("/usr/bin/true");
+        cmd.arg("x").env("A", "1");
+        let before = format!("{cmd:?}");
+        super::no_console(&mut cmd);
+        assert_eq!(format!("{cmd:?}"), before);
+        let mut cmd = tokio::process::Command::new("/usr/bin/true");
+        cmd.arg("x");
+        let before = format!("{cmd:?}");
+        super::no_console_tokio(&mut cmd);
+        assert_eq!(format!("{cmd:?}"), before);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_key_folder_goes_beside_the_settings() {
+        let (config, local) = (Path::new("/c/config"), Path::new("/c/local"));
+        assert_eq!(super::key_parent(config, local), config);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_terminal_shell_is_the_login_shell_with_dash_l() {
+        let shell = super::terminal_shell();
+        assert_eq!(
+            shell.program,
+            super::os::shell_or_default(std::env::var_os("SHELL"))
+        );
+        assert_eq!(shell.args, vec![std::ffi::OsString::from("-l")]);
     }
 }

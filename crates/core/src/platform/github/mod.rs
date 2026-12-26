@@ -42,7 +42,7 @@ use os::SSH_KEYGEN;
 pub use os::copy_text;
 #[cfg(not(test))]
 use os::open_in_browser;
-pub use os::{local_date, owner_only, private_folder};
+pub use os::{STORE_NAME, SystemStore, local_date, owner_only, private_folder};
 
 /// Runs `ssh-keygen` with `args`, no input and an empty environment; its standard output.
 fn ssh_keygen(args: &[&std::ffi::OsStr], what: &str) -> Result<Vec<u8>> {
@@ -167,6 +167,19 @@ mod tests {
     fn tests_open_no_browser_and_copy_nothing() {
         assert_eq!(open_device_page().unwrap_err().kind, ErrorKind::Io);
         assert_eq!(copy_text("WDJB-MJHT").unwrap_err().kind, ErrorKind::Io);
+    }
+
+    /// The store's name in sentences is the Keychain's, and the system store is the
+    /// Keychain store, on macOS.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_system_store_is_the_keychain_on_macos() {
+        assert_eq!(STORE_NAME, "the Keychain");
+        let _: Box<dyn crate::github::SecretStore> = Box::new(SystemStore {});
+        assert_eq!(
+            std::any::type_name::<SystemStore>(),
+            std::any::type_name::<KeychainStore>()
+        );
     }
 
     /// The pages the core builds are accepted.
