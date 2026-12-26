@@ -42,7 +42,8 @@
     dot-source it. It contacts nothing itself; cargo and npm fetch from crates.io and npm's
     registry. Only -Bundle reaches further: tauri build downloads NSIS and Tauri's NSIS
     plugin (nsis_tauri_utils) from GitHub when they are missing (NSIS_PATH or PATH). The
-    previous log is kept as target\windows-check.prev.log. A step's start and end lines in
+    previous log is kept as target\windows-check.prev.log (when it cannot be moved, this run
+    writes target\windows-check.<date-time>.log and says so). A step's start and end lines in
     the log carry the clock time; watch a run with
     Get-Content target\windows-check.log -Wait -Tail 20 in a second window. It writes only
     under target\, and through the tools it runs:
@@ -80,7 +81,7 @@ $ErrorActionPreference = 'Continue'
 
 # Pasted into a console, or run by a host that sets no $PSScriptRoot: no root to work from.
 if (-not $PSScriptRoot) {
-    Write-Host 'check.ps1: run it as a file: powershell -ExecutionPolicy Bypass -File scripts\windows\check.ps1'
+    [Console]::WriteLine('check.ps1: run it as a file: powershell -ExecutionPolicy Bypass -File scripts\windows\check.ps1')
     exit 2
 }
 
@@ -93,7 +94,7 @@ $StepNames = @(
 )
 
 if (($Only -ne '') -and ($StepNames -notcontains $Only)) {
-    Write-Host ("check.ps1: unknown step '{0}'. Steps: {1}" -f $Only, ($StepNames -join ', '))
+    [Console]::WriteLine(("check.ps1: unknown step '{0}'. Steps: {1}" -f $Only, ($StepNames -join ', ')))
     exit 2
 }
 
@@ -101,22 +102,32 @@ if (-not (Test-Path -LiteralPath $TargetDir)) {
     New-Item -ItemType Directory -Path $TargetDir | Out-Null
 }
 # One generation of the previous log is kept, so an -Only rerun does not erase a full run.
-# Opening the log can fail (a second run still writing it, a read-only folder): the run then
-# goes on with everything on the console, and exits 2.
+# When the previous log cannot be moved (held open by another program), this run writes a
+# time-stamped log instead, and says which. When no log can be opened at all (a read-only
+# folder), the run goes on with everything on the console, and exits 2.
+# Everything the script prints goes through [Console]::WriteLine, which, unlike Write-Host,
+# does not depend on the pipeline: it still prints while Ctrl+C stops the run.
 $Utf8NoBom = New-Object System.Text.UTF8Encoding -ArgumentList $false
 $script:Log = $null
 $script:LogError = $null
+$script:LogNote = $null
 try {
     if (Test-Path -LiteralPath $LogPath) {
         Move-Item -LiteralPath $LogPath -Destination (Join-Path $TargetDir 'windows-check.prev.log') -Force -ErrorAction Stop
     }
+} catch {
+    $script:LogNote = 'the previous log could not be kept ({0}), so this run wrote a new file' -f $_.Exception.Message
+    $LogPath = Join-Path $TargetDir ('windows-check.{0}.log' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    [Console]::WriteLine(('check.ps1: {0}: {1}' -f $script:LogNote, $LogPath))
+}
+try {
     $script:Log = New-Object System.IO.StreamWriter -ArgumentList $LogPath, $false, $Utf8NoBom
     $script:Log.AutoFlush = $true
 } catch {
     $script:Log = $null
     $script:LogError = $_.Exception.Message
-    Write-Host ('check.ps1: could not open the log {0}: {1}' -f $LogPath, $script:LogError)
-    Write-Host 'check.ps1: everything goes to the console instead; copy it from there.'
+    [Console]::WriteLine(('check.ps1: could not open the log {0}: {1}' -f $LogPath, $script:LogError))
+    [Console]::WriteLine('check.ps1: everything goes to the console instead; copy it from there.')
 }
 $script:Summarised = $false
 $script:ExitCode = 0
@@ -144,17 +155,17 @@ function Write-Log {
     if ($null -ne $script:Log) {
         $script:Log.WriteLine($Text)
     } else {
-        Write-Host $Text
+        [Console]::WriteLine($Text)
     }
 }
 
-# Writes one line to the console and to the log.
+# Writes one line to the log, then to the console.
 function Write-Both {
     param([string]$Text)
-    Write-Host $Text
     if ($null -ne $script:Log) {
         $script:Log.WriteLine($Text)
     }
+    [Console]::WriteLine($Text)
 }
 
 # The text of one item of a native program's merged output: a stderr line arrives as an
@@ -707,7 +718,7 @@ function Invoke-Step {
     }
     $display = $Step.Exe + ' ' + ($Step.Arguments -join ' ')
     $started = '==> {0} ({1}): {2}' -f $name, (Get-Date -Format 'HH:mm:ss'), $display
-    Write-Host $started
+    [Console]::WriteLine($started)
     Write-Log ''
     Write-Log $started
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -721,6 +732,13 @@ function Invoke-Step {
     }
     if (($name -eq 'bundle') -and ($code -eq 0)) {
         $nsisDir = Join-Path (Get-CargoTargetDir) 'release\bundle\nsis'
+        # The Tauri CLI runs cargo from src-tauri\, so a relative CARGO_TARGET_DIR puts the
+        # bundle under src-tauri\<dir> there.
+        $relativeTarget = $env:CARGO_TARGET_DIR -and (-not [System.IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR))
+        if ($relativeTarget -and (-not (Test-Path -LiteralPath $nsisDir))) {
+            $nsisDir = Join-Path (Join-Path (Join-Path $Root 'src-tauri') $env:CARGO_TARGET_DIR) 'release\bundle\nsis'
+        }
+        Write-Log ('bundle: looking for the installer in ' + $nsisDir)
         $installer = Get-ChildItem -LiteralPath $nsisDir -Filter '*.exe' -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
         if ($null -eq $installer) {
@@ -731,7 +749,7 @@ function Invoke-Step {
         }
     }
     Write-Log ('<== {0} ({1}): {2} in {3:N1}s' -f $name, (Get-Date -Format 'HH:mm:ss'), $result, $seconds)
-    Write-Host ('    {0} in {1:N1}s' -f $result, $seconds)
+    [Console]::WriteLine(('    {0} in {1:N1}s' -f $result, $seconds))
     Add-Result $name $result $seconds ($code -ne 0)
 }
 
@@ -845,9 +863,12 @@ function Write-Summary {
     }
     if ($null -ne $script:Log) {
         Write-Both ('Log: ' + $LogPath)
-        Write-Host 'Send this file back.'
+        if ($null -ne $script:LogNote) {
+            Write-Both ('(' + $script:LogNote + ')')
+        }
+        [Console]::WriteLine('Send this file back.')
     } else {
-        Write-Host ('No log: it could not be opened (' + $script:LogError + '). Send back the console output instead.')
+        [Console]::WriteLine(('No log: it could not be opened (' + $script:LogError + '). Send back the console output instead.'))
         $script:ExitCode = 2
     }
 }
@@ -917,10 +938,20 @@ try {
     $script:Finished = $true
     Write-Summary
 } finally {
-    Write-Summary
-    Pop-Location
+    # Each part on its own, so one that fails (Ctrl+C stopping the run) skips none of the rest.
+    try {
+        Write-Summary
+    } catch {
+    }
+    try {
+        Pop-Location
+    } catch {
+    }
     foreach ($n in $OwnVariables) {
-        [Environment]::SetEnvironmentVariable($n, $savedEnv[$n], 'Process')
+        try {
+            [Environment]::SetEnvironmentVariable($n, $savedEnv[$n], 'Process')
+        } catch {
+        }
     }
     if ($null -ne $savedEncoding) {
         try {
@@ -929,7 +960,10 @@ try {
         }
     }
     if ($null -ne $script:Log) {
-        $script:Log.Close()
+        try {
+            $script:Log.Close()
+        } catch {
+        }
     }
 }
 exit $script:ExitCode

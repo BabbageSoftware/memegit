@@ -116,7 +116,8 @@ While it runs, the script sets `CARGO_TERM_COLOR=never`, `NO_COLOR=1`, `RUST_BAC
 variable that changes a build: `CARGO_TARGET_DIR`, `CARGO_HOME`, `RUSTUP_HOME`,
 `RUSTUP_TOOLCHAIN`, `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_TARGET`,
 `RUSTC_WRAPPER`, `CARGO_INCREMENTAL` and `NSIS_PATH`. With `CARGO_TARGET_DIR` set, the `bundle`
-step looks for the installer there. The script contacts nothing itself; cargo and npm fetch from
+step looks for the installer there; a relative value is looked for from the repository root, then
+from `src-tauri\` (where the Tauri CLI runs cargo), and the log names the folder used. The script contacts nothing itself; cargo and npm fetch from
 crates.io and npm's registry. With `-Bundle`, `tauri build` also downloads NSIS and Tauri's NSIS
 plugin (`nsis_tauri_utils`) from GitHub when it finds no NSIS through `NSIS_PATH` or `PATH`.
 
@@ -126,13 +127,17 @@ Everything goes to one file, `target\windows-check.log` (UTF-8). The console sho
 each step starts, with the clock time, and one when it ends, with its result and seconds. Then
 comes a summary: each step's result and time, the cargo and vitest test counts, and the log's full
 path. Send that file back. The log has the same clock times; to watch a long step, run
-`Get-Content target\windows-check.log -Wait -Tail 20` in a second window. Ctrl+C stops the run and
-still prints the summary of the steps that ran.
+`Get-Content target\windows-check.log -Wait -Tail 20` in a second window. Ctrl+C stops the run;
+the script then still writes the summary of the steps that ran, to the log first and then to the
+console. The log holds everything up to the stop either way: each line is written to the file as
+it comes.
 
 Each run first renames the previous log to `target\windows-check.prev.log` (one generation). After
-an `-Only` rerun, send both files. If the log cannot be opened (a second run still writing it,
-say), the script says why, prints everything on the console instead, and exits 2: send the
-console output.
+an `-Only` rerun, send both files. If the previous log cannot be renamed (a second run or an
+editor still holding it), the run writes `target\windows-check.<date-time>.log` instead; the
+console says so at the start, and the summary's `Log:` line always names the file actually
+written. If no log can be opened at all (a read-only folder, say), the script says why, prints
+everything on the console instead, and exits 2: send the console output.
 
 The exit status is 0 when every step that ran passed and none was skipped for a missing tool, 1
 otherwise, and 2 when the log could not be opened, the script was not run as a file, or `-Only`
