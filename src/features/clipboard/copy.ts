@@ -6,9 +6,6 @@
 import { keyLabel } from "../../platform";
 import { notifyError } from "../oplog/Notice";
 
-/** What is said on macOS when the clipboard refuses a copy; `notCopied` gives the sentence for the system the app runs on. */
-export const NOT_COPIED = "Could not copy. Select the text and press ⌘C.";
-
 /** What is said when the clipboard refuses a copy, with the copy key of the system the app runs on. */
 export function notCopied(): string {
   return `Could not copy. Select the text and press ${keyLabel("C")}.`;

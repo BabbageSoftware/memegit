@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 const notice = vi.hoisted(() => ({ notifyError: vi.fn(), notifyInfo: vi.fn() }));
 vi.mock("../oplog/Notice", () => notice);
 
-import { copyText, NOT_COPIED } from "./copy";
+import { copyText, notCopied } from "./copy";
 
 const writeText = vi.fn();
 beforeEach(() => {
@@ -26,7 +26,8 @@ test("copyText writes through navigator.clipboard.writeText", async () => {
 test("a refusal gives false and one error notice with the sentence", async () => {
   writeText.mockRejectedValue(new Error("denied"));
   expect(await copyText("a")).toBe(false);
-  expect(NOT_COPIED).toBe("Could not copy. Select the text and press ⌘C.");
+  // On macOS (the tests' system) the sentence names ⌘C.
+  expect(notCopied()).toBe("Could not copy. Select the text and press ⌘C.");
   expect(notice.notifyError).toHaveBeenCalledTimes(1);
-  expect(notice.notifyError.mock.calls[0][0]).toMatchObject({ message: NOT_COPIED });
+  expect(notice.notifyError.mock.calls[0][0]).toMatchObject({ message: "Could not copy. Select the text and press ⌘C." });
 });
