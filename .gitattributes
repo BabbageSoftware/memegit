@@ -1,0 +1,9 @@
+# Line endings: every text file is checked out with LF on every system, whatever the
+# machine's core.autocrlf says (Git for Windows' installer sets it to true). Tests compare
+# generated files byte for byte (src/ipc/bindings.ts, the third-party notices), the shell
+# scripts run under bash, and the fixtures hold exact bytes. A folder that needs another
+# rule has its own .gitattributes (crates/core/tests/fixtures/auto_resolve: no conversion).
+* text=auto eol=lf
+*.png binary
+*.icns binary
+*.ico binary

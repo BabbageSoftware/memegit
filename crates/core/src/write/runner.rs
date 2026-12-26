@@ -209,6 +209,11 @@ pub struct GitCmd {
     /// foreground run (its prompts go to the person: [`Prompts::Ask`]); set only by
     /// [`NetPlan::apply`](crate::write::net::NetPlan::apply). `None` by default.
     pub sign_in_notice: Option<SignInNotice>,
+    /// The run is refused before Git starts, with this sentence as its error (`Io`): set
+    /// only by [`NetPlan::apply`](crate::write::net::NetPlan::apply), when a run the
+    /// sign-in would answer cannot be made safe on this system. Nothing is logged, no
+    /// notice is raised and no prompt token is issued. `None` by default.
+    pub refusal: Option<String>,
 }
 
 /// Who answers the credential prompts of one command.
@@ -250,6 +255,7 @@ impl GitCmd {
             env_remove: Vec::new(),
             sign_in: false,
             sign_in_notice: None,
+            refusal: None,
         }
     }
 }
@@ -454,6 +460,7 @@ impl GitRunner {
             env_remove,
             sign_in,
             sign_in_notice,
+            refusal,
         } = cmd;
         let display = log_command_as.unwrap_or_else(|| display_command(&args));
         let started_ms = epoch_ms();
@@ -476,6 +483,13 @@ impl GitRunner {
             }
             Some(seq)
         };
+        // Refused before Git starts: logged as a run that could not start is, with the
+        // sentence (which names no secret) as its output.
+        if let Some(sentence) = refusal {
+            let mut err = CoreError::new(ErrorKind::Io, sentence);
+            err.log_entry = log(None, err.message.as_str());
+            return Err(err);
+        }
 
         // Before a foreground run starts: once per repository (once for clones) per app run.
         if let (Some(notice), Prompts::Ask, Some(hub)) = (sign_in_notice, prompts, &self.prompts) {
@@ -483,6 +497,17 @@ impl GitRunner {
             hub.notice(notice, place, &context);
         }
         let pushing = context.operation == PromptOperation::Push;
+        // A run that would ask, when the hub can take no connection again (Windows only).
+        if matches!((sign_in, prompts), (true, _) | (false, Prompts::Ask))
+            && self.prompts.as_ref().is_some_and(|hub| hub.stopped())
+        {
+            return Err(CoreError {
+                kind: ErrorKind::Io,
+                message: "memegit can no longer ask for passwords. Restart memegit.".into(),
+                detail: None,
+                log_entry: None,
+            });
+        }
         // Valid while this command runs; dropped on every return below, which
         // withdraws any prompt it still has pending. None when nobody may be asked.
         // A sign-in run's token asks nobody: the hub answers its one question itself.
@@ -897,10 +922,51 @@ impl GitRunner {
 /// Whether `name` is one of `remove`: equal to an entry, or starting with an entry's text
 /// before its final `*`.
 fn is_removed(name: &str, remove: &[impl AsRef<str>]) -> bool {
-    remove.iter().any(|r| match r.as_ref().strip_suffix('*') {
-        Some(prefix) => name.starts_with(prefix),
-        None => name == r.as_ref(),
+    // Both sides as the system compares names (Windows: without case).
+    let name = platform::env_name_key(name);
+    remove.iter().any(|r| {
+        let r = platform::env_name_key(r.as_ref());
+        match r.strip_suffix('*') {
+            Some(prefix) => name.starts_with(prefix),
+            None => name == r,
+        }
     })
+}
+
+/// [`GitRunner::probe`] for a caller off the async runtime that holds the Git and the
+/// source environment rather than a runner (an undo's check, which runs on the blocking
+/// pool): `git args` in `cwd` with the environment a run gets ([`child_env`], nothing
+/// removed, the program that answers nothing as its askpass), no console, no input, not
+/// logged. Its exit code and standard output; `None` when it cannot start or is ended by
+/// a signal.
+pub(crate) fn probe_blocking(
+    git: &GitLocation,
+    env: &HashMap<String, String>,
+    cwd: &Path,
+    args: &[&str],
+) -> Option<(i32, Vec<u8>)> {
+    let no_answer = platform::no_answer_program();
+    let mut cmd = std::process::Command::new(&git.path);
+    platform::no_console(&mut cmd);
+    let out = cmd
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .envs(child_env(
+            env,
+            &[],
+            &no_answer,
+            Vec::new(),
+            Vec::new(),
+            false,
+            Vec::new(),
+        ))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    Some((out.status.code()?, out.stdout))
 }
 
 /// The child's environment: the source less each variable `remove` names (an exact name,
@@ -922,7 +988,9 @@ fn child_env(
     let mut env: Vec<(String, String)> = base
         .iter()
         .filter(|(k, _)| {
-            let k = k.as_str();
+            // As the system compares names: on Windows `git_dir` is `GIT_DIR`.
+            let k = platform::env_name_key(k);
+            let k = k.as_ref();
             !REDIRECT_VARS.contains(&k)
                 && !GIT_CHILD_VARS.contains(&k)
                 && k != "LC_ALL"
@@ -933,8 +1001,14 @@ fn child_env(
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    // What the child inherits of `name`: nothing when the command removes it.
-    let inherited = |name: &str| base.get(name).filter(|_| !is_removed(name, remove));
+    // What the child inherits of `name`: nothing when the command removes it. Found as the
+    // system compares names (Unix: exactly `name`; Windows: in any case).
+    let inherited = |name: &str| {
+        base.iter()
+            .find(|(k, _)| platform::env_name_key(k) == name)
+            .map(|(_, v)| v)
+            .filter(|_| !is_removed(name, remove))
+    };
     // LC_ALL would override LC_MESSAGES; keep its choice for everything else.
     if let Some(all) = inherited("LC_ALL") {
         env.push(("LANG".into(), all.clone()));
@@ -966,7 +1040,7 @@ fn child_env(
         let n: u32 = inherited("GIT_CONFIG_COUNT")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
-        env.retain(|(k, _)| k != "GIT_CONFIG_COUNT");
+        env.retain(|(k, _)| platform::env_name_key(k) != "GIT_CONFIG_COUNT");
         for (i, (key, value)) in settings.iter().enumerate() {
             let at = n + i as u32;
             env.push((format!("GIT_CONFIG_KEY_{at}"), key.clone()));
@@ -1317,17 +1391,25 @@ fn is_github_ssh(address: &str) -> bool {
 /// `-o 'IdentityFile="<key>"'`: single quotes for the shell Git runs the command with,
 /// double quotes for ssh's own reading of the option, so a path with spaces stays one
 /// path. `None` for a path neither quoting can carry as it is (a quote, a backslash, `%`
-/// or `$`, which ssh expands, a control character, or text that is not UTF-8).
+/// or `$`, which ssh expands, a control character, or text that is not UTF-8), or one the
+/// system's own rule refuses ([`platform::identity_path_rule`]: on Windows the path is
+/// written with `/` and must be a plain drive path).
 fn identity_option(key: &Path) -> Option<String> {
     let path = platform::shell_word_path(key)?;
     if !key.is_absolute()
         || path
             .chars()
             .any(|c| c.is_control() || matches!(c, '\'' | '"' | '\\' | '%' | '$'))
+        || !platform::identity_path_rule(&path)
     {
         return None;
     }
-    Some(format!("-o 'IdentityFile=\"{path}\"'"))
+    Some(identity_word(&path))
+}
+
+/// The identity option for the checked key path text `path` (see [`identity_option`]).
+fn identity_word(path: &str) -> String {
+    format!("-o 'IdentityFile=\"{path}\"'")
 }
 
 /// `ssh`, with batch mode and then the identity option, each when given.
@@ -2373,6 +2455,56 @@ mod tests {
         assert_eq!(entry.repo, Some(1));
     }
 
+    /// The remove list is compared as the system compares names: with case on Unix, without
+    /// it on Windows, entries and prefixes alike.
+    #[test]
+    fn the_remove_list_is_compared_as_the_system_compares_names() {
+        let remove = ["SSLKEYLOGFILE", "GIT_CONFIG_KEY_*"];
+        assert!(is_removed("SSLKEYLOGFILE", &remove));
+        assert!(is_removed("GIT_CONFIG_KEY_0", &remove));
+        assert!(!is_removed("SSLKEYLOG", &remove));
+        let folded = cfg!(windows);
+        assert_eq!(is_removed("SslKeyLogFile", &remove), folded);
+        assert_eq!(is_removed("git_config_key_3", &remove), folded);
+        assert_eq!(is_removed("SSLKEYLOGFILE", &["sslkeylogfile"]), folded);
+    }
+
+    /// A run refused before Git starts (Windows' hooks folder) fails with its sentence and
+    /// writes it to the operation log, as a run that could not start does.
+    #[tokio::test]
+    async fn a_run_refused_before_git_starts_is_logged() {
+        let dir = tempfile::tempdir().unwrap();
+        let oplog = Arc::new(OpLog::new(|_| {}));
+        let runner = GitRunner::new(
+            platform::locate_git().unwrap(),
+            EnvSource::fixed(crate::test_env::git_env(dir.path())),
+            oplog.clone(),
+            None,
+            None,
+        );
+        let mut cmd = GitCmd::new(["fetch", "origin"]);
+        let sentence = "memegit's empty hooks folder is not empty: C:\\x\\hooks";
+        cmd.refusal = Some(sentence.to_string());
+        let context = PromptContext {
+            op_id: None,
+            operation: crate::prompt::PromptOperation::Fetch,
+            asker: PromptAsker::Repository {
+                id: 1,
+                name: "x".into(),
+            },
+        };
+        let err = runner
+            .run(dir.path(), cmd, context, &CancelToken::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, sentence);
+        assert!(err.log_entry.is_some());
+        let entry = oplog.list().pop().unwrap();
+        assert_eq!(entry.command, "git fetch origin");
+        assert_eq!(entry.exit_code, None);
+        assert_eq!(entry.output, sentence);
+    }
+
     #[test]
     fn stderr_is_split_at_newlines_and_carriage_returns() {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2525,6 +2657,60 @@ mod tests {
         ] {
             assert_eq!(identity_option(Path::new(bad)), None, "{bad}");
         }
+    }
+
+    /// macOS keeps its rule exactly: a backtick (literal inside the shell's single quotes)
+    /// and a path starting `//` still get the identity on Unix; only Windows refuses them.
+    #[cfg(unix)]
+    #[test]
+    fn unix_keeps_its_identity_rule_unchanged() {
+        for good in ["/a`b/k", "//srv/k", "/a b/c/k"] {
+            assert_eq!(
+                identity_option(Path::new(good)),
+                Some(format!("-o 'IdentityFile=\"{good}\"'")),
+                "{good}"
+            );
+        }
+    }
+
+    /// The Windows key path, written with `/` as `shell_word_path` writes it there, passes
+    /// the Windows rule and survives the shell and ssh's own reading as one path, its space
+    /// included (run here through this system's `sh` and `ssh`, the same quoting).
+    #[cfg(unix)]
+    #[test]
+    fn a_windows_key_path_is_offered_with_forward_slashes() {
+        let text = "C:/Users/a b/AppData/Local/com.memegit.app/ssh/memegit_ed25519";
+        assert!(crate::platform::windows_identity_path_allowed(text));
+        let command = ssh_command_value(true, Some(&identity_word(text)));
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("{command} -G -F /dev/null github.com"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let printed = String::from_utf8_lossy(&out.stdout);
+        let files: Vec<&str> = printed
+            .lines()
+            .filter_map(|l| l.strip_prefix("identityfile "))
+            .collect();
+        assert_eq!(files, [text], "{printed}");
+    }
+
+    /// On Unix variable names keep their case: a lower-case `git_dir` is another variable
+    /// there and is passed on (Windows drops it, see `platform::env_name_key`).
+    #[cfg(unix)]
+    #[test]
+    fn unix_compares_variable_names_with_case() {
+        let base: HashMap<String, String> = [("git_dir", "/x"), ("GIT_DIR", "/y")]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let env: HashMap<_, _> =
+            child_env(&base, &[], Path::new("/ask"), vec![], vec![], false, vec![])
+                .into_iter()
+                .collect();
+        assert_eq!(env.get("git_dir").map(String::as_str), Some("/x"));
+        assert!(!env.contains_key("GIT_DIR"));
     }
 
     #[test]

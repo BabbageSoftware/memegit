@@ -634,6 +634,7 @@ mod tests {
         assert_eq!(load(dir.path()), next);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_file_that_cannot_be_read_is_an_error_and_is_left_alone() {
         use std::os::unix::fs::PermissionsExt;
@@ -718,6 +719,7 @@ mod tests {
         names
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symbolic_link_at_the_old_temporary_name_is_not_followed() {
         let dir = tempfile::tempdir().unwrap();
@@ -763,6 +765,7 @@ mod tests {
     /// `settings.json` itself a symbolic link: a read follows it (the link's target is
     /// read), and a save replaces the link with a plain file (a rename replaces the name,
     /// not what it points to), so the target keeps what it held.
+    #[cfg(unix)]
     #[test]
     fn a_settings_file_that_is_a_symbolic_link_is_read_through_and_replaced_on_save() {
         let dir = tempfile::tempdir().unwrap();
@@ -795,6 +798,7 @@ mod tests {
     #[test]
     fn reading_removes_old_leftover_temporary_files_only() {
         let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
         let elsewhere = tempfile::tempdir().unwrap();
         let hours = std::time::Duration::from_secs(2 * 3600);
         let old = ".memegit-0123456789ab.tmp";
@@ -818,27 +822,37 @@ mod tests {
             std::fs::write(dir.path().join(name), b"x").unwrap();
             modified_ago(&dir.path().join(name), hours);
         }
-        // A link with a matching name, to an old file: neither followed nor removed.
-        let target = elsewhere.path().join("target");
-        std::fs::write(&target, b"keep me").unwrap();
-        modified_ago(&target, hours);
-        let link = ".memegit-aaaaaaaaaaaa.tmp";
-        std::os::unix::fs::symlink(&target, dir.path().join(link)).unwrap();
+        // A link with a matching name, to an old file: neither followed nor removed. (Unix
+        // only: making a link on Windows needs a privilege a test cannot count on.)
+        #[cfg(unix)]
+        let (target, link) = {
+            let target = elsewhere.path().join("target");
+            std::fs::write(&target, b"keep me").unwrap();
+            modified_ago(&target, hours);
+            let link = ".memegit-aaaaaaaaaaaa.tmp";
+            std::os::unix::fs::symlink(&target, dir.path().join(link)).unwrap();
+            (target, link)
+        };
 
         assert_eq!(read(dir.path()).unwrap(), Settings::default());
 
-        let mut kept: Vec<&str> = [fresh, link].into_iter().chain(others).collect();
+        let mut kept: Vec<&str> = [fresh].into_iter().chain(others).collect();
+        #[cfg(unix)]
+        kept.push(link);
         kept.sort();
         assert_eq!(names_in(dir.path()), kept);
-        assert_eq!(std::fs::read(&target).unwrap(), b"keep me");
-        assert!(
-            dir.path()
-                .join(link)
-                .symlink_metadata()
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        #[cfg(unix)]
+        {
+            assert_eq!(std::fs::read(&target).unwrap(), b"keep me");
+            assert!(
+                dir.path()
+                    .join(link)
+                    .symlink_metadata()
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+        }
     }
 
     #[test]

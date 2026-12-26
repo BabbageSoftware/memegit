@@ -4,9 +4,9 @@
 # check on what vite just built) and the Rust half (fmt, clippy, the third-party notices
 # check, test; one after another, since clippy and test share target/'s lock). A debug
 # build does not embed dist/, so neither half reads what the other writes. The notices
-# check runs `cargo metadata --offline` for both Mac targets, which reads the registry
-# sources cargo fetches: it runs after clippy, which fetches what the host's build needs
-# (a package only the other target needs takes a `cargo fetch`), and in the half where no
+# check runs `cargo metadata --offline` for each target the app is built for, which reads
+# the registry sources cargo fetches: it runs after clippy, which fetches what the host's
+# build needs (a package only another target needs takes a `cargo fetch`), and in the half where no
 # other cargo runs beside it. It also reads `node_modules` and `package-lock.json`, which
 # the web half only reads.
 #

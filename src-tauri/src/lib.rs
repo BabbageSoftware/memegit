@@ -5,6 +5,8 @@
 #![cfg_attr(not(test), deny(missing_docs, clippy::missing_docs_in_private_items))]
 
 mod auto_fetch;
+#[cfg(test)]
+mod bundle_tests;
 mod commands;
 mod events;
 mod measure;
@@ -244,7 +246,8 @@ pub fn run() {
             let git = git_found(git_lookup);
             let state = match &measurement {
                 Some(_) => state::AppState::without_settings(git),
-                None => state::AppState::new(app.path().app_config_dir()?, git),
+                None => state::AppState::new(app.path().app_config_dir()?, git)
+                    .with_local_data_dir(app.path().app_local_data_dir()?),
             };
             // `--commits`: this run's limit, kept in memory only (no settings file).
             if let Some(limit) = measurement.as_ref().and_then(|m| m.args().commits)

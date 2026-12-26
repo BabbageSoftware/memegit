@@ -8,7 +8,7 @@
  * machine. Imported by the config: nothing here may touch the DOM.
  */
 
-/** The systems the interface knows (the core's `Os`). */
+/** The systems the interface knows; `platform.ts` exports it as `Os`, its one definition. */
 export type BuildOs = "macos" | "linux" | "windows";
 
 /** `TAURI_ENV_PLATFORM`'s values: the target triple's system. */

@@ -10,20 +10,26 @@ compile_error!("memegit: Linux is not ported yet (stream S1).");
 //   has_live_member, hang_up_session, kill_session, session_has_live_member),
 //   lead_own_group, lead_own_group_std, spawn_login_shell, child_exited,
 //   wait_child_exited, process_alive, at_exit, no_console, no_console_tokio;
-// - terminal: PtyFd (read_within, read_or_woken, Write), pty_fd, Waker, Wake, wake,
-//   wake_pipe;
+// - terminal: PtyFd (read_within, read_or_woken, Write), pty_reader_fd, pty_writer_fd,
+//   Waker, Wake, wake, wake_pipe, EXIT_DRAIN_WAIT, drop_master;
 // - prompt transport: Listener (accept), Stream (Read, Write, set_read_timeout,
 //   set_write_timeout), MAX_SOCKET_PATH (107 on Linux), listen, connect,
-//   peer_is_same_user (SO_PEERCRED, already written), prompt_endpoint;
+//   peer_is_same_user (SO_PEERCRED, already written), prompt_endpoint, listener_gone
+//   (unix.rs: always false);
 // - files: make_private_dir, create_private_dir, write_private_file, dir_identity,
 //   is_executable, set_executable, make_symlink, program_in, canonical, same_path,
 //   path_starts_with, extra_name_rule, stat_fields, replace_keeping_attributes,
 //   rename_over;
 // - other: random_bytes, process_env, no_answer_program, COPY_PROGRAM, CAT_PROGRAM,
 //   SED_PROGRAM, NULL_DEVICE, no_hooks_path, shell_word_path.
+// - repository rules (stream W-E): compares_executable_bit, working_file_executable,
+//   LINKS_MAY_BE_FILES, MAKING_LINKS_MAY_BE_REFUSED, canonical_starts_with, canonical_same,
+//   listed_path_matches, NAME_SEPARATORS, listed_path_allowed, env_name_key,
+//   identity_path_rule, REFUSES_WITHOUT_HOOKS_PATH.
 //
 // Linux's own:
 // - OS_NAME = "linux";
+// - UNDO_KEYS = "Ctrl+Z";
 // - git_candidates: unix::git_candidates_with(&["/usr/local/bin/git", "/usr/bin/git"]);
 // - user_shell: $SHELL, else the account's shell (getpwuid_r(geteuid())->pw_shell), else
 //   /bin/sh; terminal_shell: user_shell with -l. (`shell_or_default` is reached only by

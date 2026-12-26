@@ -8,6 +8,7 @@ import { buildOs } from "./src/buildOs";
 // file. Every other test file (and any new one) runs under jsdom. A file goes here only
 // when its whole import chain was read.
 const nodeTests = [
+  "scripts/bindings.test.ts",
   "scripts/check-bundle.test.ts",
   "scripts/check-comments.test.ts",
   "scripts/check.test.ts",

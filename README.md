@@ -126,7 +126,8 @@ you build is not signed or notarised.
 | Platform | Support |
 | --- | --- |
 | macOS 13.3 or later | Supported. |
-| Linux, Windows | Does not build. The core's platform module stops the build with a message naming what another system needs: a process start time, a process list and opening a file without following links; outside Unix also Git's locations, child process groups, the terminal and the password prompt. |
+| Linux | Does not build. The core's platform module stops the build: "memegit: Linux is not ported yet". |
+| Windows | Not supported yet. The port is in progress; nothing has been built or run on Windows so far. [Building on Windows](docs/develop/windows.md) is the bench for the people building it during the port. |
 
 ## Getting started
 

@@ -11,6 +11,7 @@
 //! guard: the in-process work never compares, because in a hard-reset undo `reset --keep`
 //! changes the index and the files before it runs.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -21,7 +22,7 @@ use gix::bstr::{BStr, ByteSlice};
 
 use crate::read::commits::ChangeKind;
 use crate::read::diff::{TreeEntry, blob_id, tree_entry_at};
-use crate::read::status::in_process_status;
+use crate::read::status::{GitStatus, in_process_status};
 use crate::steps::engine::{
     Action, ActionRun, Check, Guard, Late, LateCheck, PlanCtx, Planned, Reads, Refusal, WorkFailed,
     cut_list,
@@ -828,7 +829,9 @@ fn put_index_back_checked(
         let check: Check = Box::new(move |repo: &Repo| {
             let now = index_now(repo).map_err(Refusal::Failed)?;
             if !same_entries(now.as_deref(), captured.as_deref()) {
-                return Err(Refusal::Moved(STAGING_CHANGED_SINCE_STOP.into()));
+                return Err(Refusal::Moved(
+                    platform::with_undo_keys(STAGING_CHANGED_SINCE_STOP).into_owned(),
+                ));
             }
             saved_data_exists(repo, b.as_deref(), captured.as_deref())?;
             keep(&p, captured.clone());
@@ -1024,9 +1027,15 @@ fn recorded(now: &Now) -> (PathState, Option<Shape>) {
 /// What a check expects at a path: as recorded, or nothing known (never equal).
 type Expected = Option<(PathState, Option<Shape>)>;
 
-/// What is at `rel` in `workdir` now.
+/// What is at `rel` in `workdir` now. A path the system cannot hold as a path
+/// ([`platform::listed_path_allowed`]) is never looked at: an error.
 fn state_now(workdir: &Path, hash: gix::hash::Kind, rel: &str) -> Result<Now> {
     let failed = |e: std::io::Error| io_error(format!("Could not look at {rel:?}."), e);
+    if !platform::listed_path_allowed(rel) {
+        return Err(failed(std::io::Error::from(
+            std::io::ErrorKind::InvalidInput,
+        )));
+    }
     let mut full = workdir.to_path_buf();
     let mut walked = String::new();
     let mut names = rel.split('/').peekable();
@@ -1095,7 +1104,7 @@ fn read_raw(
         Some(bound) => file.take(bound.saturating_add(1)).read_to_end(&mut bytes)?,
         None => (&file).read_to_end(&mut bytes)?,
     };
-    let kind = match platform::is_executable(full) {
+    let kind = match platform::working_file_executable(full) {
         true => SavedKind::Executable,
         false => SavedKind::File,
     };
@@ -1197,17 +1206,20 @@ pub(crate) fn paths_late(ctx: &PlanCtx<'_>, paths: &[String]) -> Late {
         .map(|((path, left), back)| (path, [left, back]))
         .collect();
     let reset = ResetRan::of(ctx);
+    let git = ctx.git.clone();
     let check: LateCheck = Arc::new(move |repo: &Repo, ran: bool| {
         let wants = if ran { 2 } else { 1 };
         let commit = match &reset {
             Some(reset) => reset.ran(repo)?,
             None => None,
         };
+        // Git's answer for `core.symlinks`: asked at most once in this run of the check.
+        let asked = Cell::new(None);
         compare_any(
             repo,
             either.iter().map(|(path, w)| (path, &w[..wants])),
             &|path, now| match commit {
-                Some(commit) => as_reset_left(repo, commit, path, now),
+                Some(commit) => as_reset_left(repo, &git, &asked, commit, path, now),
                 None => Ok(false),
             },
         )
@@ -1256,9 +1268,12 @@ impl ResetRan {
 }
 
 /// Whether `now` at `path` is as `commit`'s tree has it (absent where it has nothing), a
-/// file compared as Git would store it.
+/// file compared as Git would store it (a link entry also as the file Git checks it out
+/// as where links are off: [`file_for_link`]).
 fn as_reset_left(
     repo: &Repo,
+    git: &GitStatus,
+    asked: &Cell<Option<bool>>,
     commit: Option<ObjectId>,
     path: &str,
     now: &Now,
@@ -1271,10 +1286,11 @@ fn as_reset_left(
     match (now, entry) {
         (Now::State(PathState::Absent), None) => Ok(true),
         (Now::State(PathState::Present { kind, id }), Some((mode, blob))) => {
-            Ok(same_kind(*kind, mode)
+            Ok((same_kind(*kind, mode)
                 && (*id == blob
                     || (*kind != SavedKind::Link
                         && converted_is_one_of(repo, &gix, path, &[blob])?)))
+                || file_for_link(*kind, *id, mode, blob, asked, repo, git))
         }
         _ => Ok(false),
     }
@@ -1378,9 +1394,16 @@ pub(crate) fn write_content_back(
         folders_hold_only_tracked(repo, &still, tracked.as_deref())
     });
     let kept = ids.clone();
+    let makes_link = links_to_prove(
+        platform::MAKING_LINKS_MAY_BE_REFUSED,
+        present.iter().map(|(_, kind, _)| *kind),
+    );
     let check: Check = Box::new(move |repo: &Repo| {
         blobs_exist(repo, &kept)?;
         as_left(repo)?;
+        if makes_link {
+            links_can_be_made(repo)?;
+        }
         if folders.is_empty() {
             return Ok(());
         }
@@ -1410,6 +1433,44 @@ pub(crate) fn write_content_back(
             check: late,
         }),
     }))
+}
+
+/// Whether an undo that writes back `kinds` must first prove the system lets memegit make
+/// a link: only where making one may be refused (`may_be_refused`, Windows; Unix never
+/// asks) and only when at least one of them is a link.
+fn links_to_prove(may_be_refused: bool, mut kinds: impl Iterator<Item = SavedKind>) -> bool {
+    may_be_refused && kinds.any(|kind| kind == SavedKind::Link)
+}
+
+/// `This undo would recreate a link, …`: the system did not let memegit make one.
+const LINKS_REFUSED: &str = "This undo would recreate a link, and Windows will not let memegit \
+                             make links here. Turn on Developer Mode, then try again.";
+
+/// Refuses, before anything is written, when the system will not let memegit make a link:
+/// makes one throw-away link in the undo store's own folder (inside the git directory,
+/// never the working tree; it holds the copies this undo writes back), then removes it.
+/// Reached only where making a link may be refused ([`links_to_prove`]).
+fn links_can_be_made(repo: &Repo) -> std::result::Result<(), Refusal> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let probe = repo
+        .git_dir()
+        .join(crate::steps::UNDO_DIR)
+        .join(format!(".link-check-{}-{nanos}", std::process::id()));
+    match platform::make_symlink(b"memegit", &probe) {
+        Ok(()) => {
+            // Never followed: removing a link removes the link itself.
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(e) => Err(Refusal::Failed(CoreError {
+            kind: ErrorKind::Io,
+            message: LINKS_REFUSED.into(),
+            detail: Some(e.to_string()),
+            log_entry: None,
+        })),
+    }
 }
 
 /// `Files Git does not track are where the undo would write: …`
@@ -1596,7 +1657,10 @@ fn write_back(
         .join("\n"))
 }
 
-/// Writes `bytes` at `rel` as `kind`, replacing a file or link there.
+/// Writes `bytes` at `rel` as `kind`, replacing a file or link there. The kind is the one
+/// recorded from the disk, so a saved link was a real link there and goes back as one,
+/// whatever `core.symlinks` says (on Windows, where Git may check link entries out as
+/// files, such a file was recorded as a file and goes back as a file).
 fn write_one(repo: &Repo, rel: &str, kind: SavedKind, bytes: &[u8]) -> Result<()> {
     let full = repo.workdir().join(rel);
     let failed = |e: std::io::Error| io_error(format!("Could not write {rel:?} back."), e);
@@ -1692,13 +1756,16 @@ pub(crate) fn remove_left_by_git(
         .collect();
     let check: Check = Box::new(move |repo: &Repo| compare(repo, &expected));
     let (again, later) = (deleted.clone(), deleted.clone());
+    let (git_late, git_guard, git_work) = (ctx.git.clone(), ctx.git.clone(), ctx.git.clone());
     let late: LateCheck = Arc::new(move |repo: &Repo, _ran: bool| {
-        git_wrote_or_nothing(repo, &later, &commits).map(|_| ())
+        git_wrote_or_nothing(repo, &git_late, &later, &commits).map(|_| ())
     });
     let guard: Guard = Arc::new(move |_: &Repo| {
         let paths = again.clone();
-        let check: Check =
-            Box::new(move |repo: &Repo| git_wrote_or_nothing(repo, &paths, &commits).map(|_| ()));
+        let git = git_guard.clone();
+        let check: Check = Box::new(move |repo: &Repo| {
+            git_wrote_or_nothing(repo, &git, &paths, &commits).map(|_| ())
+        });
         Ok(check)
     });
     let words = format!(
@@ -1706,13 +1773,14 @@ pub(crate) fn remove_left_by_git(
         files(deleted.len())
     );
     let work = Arc::new(move |repo: &Repo| {
-        let remove = git_wrote_or_nothing(repo, &deleted, &commits).map_err(|refusal| {
-            WorkFailed::unchanged(match refusal {
-                Refusal::Moved(sentence) => CoreError::new(ErrorKind::Io, sentence),
-                Refusal::Failed(e) => e,
-                Refusal::Cannot(_) => CoreError::new(ErrorKind::Io, "The saved data is gone."),
-            })
-        })?;
+        let remove =
+            git_wrote_or_nothing(repo, &git_work, &deleted, &commits).map_err(|refusal| {
+                WorkFailed::unchanged(match refusal {
+                    Refusal::Moved(sentence) => CoreError::new(ErrorKind::Io, sentence),
+                    Refusal::Failed(e) => e,
+                    Refusal::Cannot(_) => CoreError::new(ErrorKind::Io, "The saved data is gone."),
+                })
+            })?;
         for path in &remove {
             std::fs::remove_file(repo.workdir().join(path))
                 .map_err(|e| io_error(format!("Could not remove {path:?}."), e))?;
@@ -1734,7 +1802,8 @@ pub(crate) fn remove_left_by_git(
 fn not_known_as_gits(path: &str) -> Refusal {
     Refusal::Moved(format!(
         "memegit cannot tell whether {path} is the file Git wrote back. {path} was not there \
-         before this step: delete it and press ⌘Z to finish the undo, or keep it."
+         before this step: delete it and press {} to finish the undo, or keep it.",
+        platform::UNDO_KEYS
     ))
 }
 
@@ -1744,12 +1813,15 @@ fn not_known_as_gits(path: &str) -> Refusal {
 /// wrote. Anything else refuses, naming it; a path beyond a link or a file is in the way.
 fn git_wrote_or_nothing(
     repo: &Repo,
+    git: &GitStatus,
     paths: &[String],
     commits: &[Option<ObjectId>],
 ) -> std::result::Result<Vec<String>, Refusal> {
     let gix = repo.gix_for_read().map_err(Refusal::Failed)?;
     let hash = gix.object_hash();
     let mut git_wrote = Vec::new();
+    // Git's answer for `core.symlinks`, asked once, and only when a link entry meets a file.
+    let asked = Cell::new(None);
     for path in paths {
         let (kind, id) = match state_now(repo.workdir(), hash, path).map_err(Refusal::Failed)? {
             Now::State(PathState::Absent) | Now::Folder => continue,
@@ -1758,14 +1830,18 @@ fn git_wrote_or_nothing(
             Now::Other => return Err(in_the_way(std::slice::from_ref(path))),
         };
         let mut blobs = Vec::new();
+        let mut link_text = false;
         for commit in commits.iter().flatten() {
-            if let Some((mode, blob)) = blob_at(&gix, *commit, path)?
-                && same_kind(kind, mode)
-            {
-                blobs.push(blob);
+            if let Some((mode, blob)) = blob_at(&gix, *commit, path)? {
+                if same_kind(kind, mode) {
+                    blobs.push(blob);
+                } else if file_for_link(kind, id, mode, blob, &asked, repo, git) {
+                    link_text = true;
+                }
             }
         }
-        let held = blobs.contains(&id)
+        let held = link_text
+            || blobs.contains(&id)
             || (kind != SavedKind::Link && converted_is_one_of(repo, &gix, path, &blobs)?);
         if !held {
             return Err(not_known_as_gits(path));
@@ -1832,6 +1908,48 @@ fn blob_at(
         }))
 }
 
+/// Whether the plain file now on disk (`kind`, blob `id`) is how Git checked out the link
+/// entry `mode` (blob `blob`): only where link entries may be files
+/// ([`platform::LINKS_MAY_BE_FILES`], never on Unix, which asks nothing), when the file
+/// holds exactly the link's text (`id == blob`, no conversion), and Git itself says it
+/// checks links out as files ([`links_checked_out`], asked at most once per check through
+/// `asked`, and only when a link entry meets such a file). The baseline is the recorded
+/// commit's blob, never the state as it is now.
+fn file_for_link(
+    kind: SavedKind,
+    id: ObjectId,
+    mode: gix::object::tree::EntryKind,
+    blob: ObjectId,
+    asked: &Cell<Option<bool>>,
+    repo: &Repo,
+    git: &GitStatus,
+) -> bool {
+    platform::LINKS_MAY_BE_FILES
+        && kind == SavedKind::File
+        && mode == gix::object::tree::EntryKind::Link
+        && id == blob
+        && !asked.get().unwrap_or_else(|| {
+            let links = links_checked_out(repo, git);
+            asked.set(Some(links));
+            links
+        })
+}
+
+/// Whether Git checks link entries out as links in `repo`: its own effective answer for
+/// `core.symlinks` (`git config --type=bool --get`, run as the app runs Git), unset or
+/// unreadable counting as Git for Windows' default, false ([`platform::links_checked_out`]).
+/// Reached only where link entries may be files.
+fn links_checked_out(repo: &Repo, git: &GitStatus) -> bool {
+    let env = git.env.get_blocking();
+    let probe = crate::write::runner::probe_blocking(
+        &git.git,
+        &env,
+        repo.workdir(),
+        &["config", "--type=bool", "--get", "core.symlinks"],
+    );
+    platform::links_checked_out(platform::config_bool(probe))
+}
+
 /// A saved kind matches a tree entry's: a file either way for a blob, a link for a link.
 fn same_kind(kind: SavedKind, mode: gix::object::tree::EntryKind) -> bool {
     use gix::object::tree::EntryKind as E;
@@ -1883,6 +2001,9 @@ fn folder_where_a_tracked_file_was_among(
             .filter_map(|entry| entry.path(&index).to_str().ok().map(str::to_owned)),
     );
     for path in tracked {
+        if !platform::listed_path_allowed(&path) {
+            continue;
+        }
         let full = repo.workdir().join(&path);
         if !std::fs::symlink_metadata(&full).is_ok_and(|meta| meta.is_dir()) {
             continue;
@@ -1977,6 +2098,10 @@ fn remove_paths(
         }
     }
     for folder in folders {
+        // Never a folder outside the working tree, whatever the record says.
+        if repo.check_relative(folder).is_err() {
+            continue;
+        }
         let full = repo.workdir().join(folder);
         // Only a real folder, and only when empty.
         if std::fs::symlink_metadata(&full).is_ok_and(|meta| meta.is_dir()) {
@@ -2299,6 +2424,14 @@ fn hard_reset_copy_set_from(
         let Ok(path) = entry.filepath.to_str() else {
             continue;
         };
+        // A name the system cannot hold as a path (committed elsewhere): the copy set
+        // cannot be known, so the step is refused rather than promised.
+        if !platform::listed_path_allowed(path) {
+            return Err(list_failed(
+                FAILED,
+                &format!("{path:?} cannot be a path on this system."),
+            ));
+        }
         let mut at = 0;
         while let Some(slash) = path[at..].find('/') {
             let prefix = &path[..at + slash];
@@ -2429,6 +2562,14 @@ fn changes_by_times(repo: &Repo) -> Result<Changes> {
     let gix = repo.gix_for_read()?;
     let index_path = gix.index_path();
     let index = read_index(&index_path, gix.object_hash())?;
+    let file_mode = gix
+        .config_snapshot()
+        .boolean("core.fileMode")
+        .unwrap_or(true);
+    // Only where Git may check link entries out as files (never on Unix, which reads
+    // nothing here): whether it does in this repository, unset counting as yes.
+    let links_as_files = platform::LINKS_MAY_BE_FILES
+        && !platform::links_checked_out(gix.config_snapshot().boolean("core.symlinks"));
     let index_secs = std::fs::metadata(&index_path)
         .and_then(|meta| meta.modified())
         .ok()
@@ -2465,7 +2606,14 @@ fn changes_by_times(repo: &Repo) -> Result<Changes> {
                 tracked.insert(path.to_owned());
             }
             if entry.mode != gix::index::entry::Mode::COMMIT
-                && differs_by_times(repo.workdir(), path, entry, index_secs)
+                && differs_by_times(
+                    repo.workdir(),
+                    path,
+                    entry,
+                    index_secs,
+                    file_mode,
+                    links_as_files,
+                )
             {
                 tracked.insert(path.to_owned());
             }
@@ -2483,23 +2631,38 @@ fn changes_by_times(repo: &Repo) -> Result<Changes> {
 /// stat field the index holds differs (kind, executable bit, size, mtime, ctime, inode,
 /// owner, group, each truncated to 32 bits as Git writes it), or the file is not
 /// older than the index. A nanosecond field of 0 in the index means its writer kept none,
-/// so it is not compared. Never misses a change Git's stat check would see.
+/// so it is not compared. The executable bit is compared as the system's Git compares it
+/// given `core.fileMode` (`file_mode`, see [`platform::compares_executable_bit`]). A path
+/// the system cannot hold as a path ([`platform::listed_path_allowed`]) differs. Where Git
+/// checks link entries out as plain files (`links_as_files`, Windows with `core.symlinks`
+/// off), a link entry's plain file is of the entry's kind, as Git's stat check takes it.
+/// Never misses a change Git's stat check would see.
 fn differs_by_times(
     workdir: &Path,
     path: &str,
     entry: &gix::index::Entry,
     index_secs: u64,
+    file_mode: bool,
+    links_as_files: bool,
 ) -> bool {
     use gix::index::entry::Mode;
+    if !platform::listed_path_allowed(path) {
+        return true;
+    }
     let Ok(meta) = std::fs::symlink_metadata(workdir.join(path)) else {
         return true;
     };
     let link = entry.mode == Mode::SYMLINK;
-    if link != meta.file_type().is_symlink() || (!link && !meta.is_file()) {
+    // Git checks such an entry out as a plain file; its stat fields below still tell
+    // whether it was written since (a new file has new times).
+    let link_as_file = link && links_as_files && meta.is_file();
+    if !link_as_file && (link != meta.file_type().is_symlink() || (!link && !meta.is_file())) {
         return true;
     }
     if !link
-        && (entry.mode == Mode::FILE_EXECUTABLE) != platform::is_executable(&workdir.join(path))
+        && platform::compares_executable_bit(file_mode)
+        && (entry.mode == Mode::FILE_EXECUTABLE)
+            != platform::working_file_executable(&workdir.join(path))
     {
         return true;
     }
@@ -3170,11 +3333,183 @@ mod tests {
         )
         .unwrap();
         let mut entry = index.entries()[0].clone();
-        assert!(!differs_by_times(&dir, "a.txt", &entry, u64::MAX));
+        assert!(!differs_by_times(
+            &dir,
+            "a.txt",
+            &entry,
+            u64::MAX,
+            true,
+            false
+        ));
         entry.stat.dev ^= 1;
-        assert!(!differs_by_times(&dir, "a.txt", &entry, u64::MAX));
+        assert!(!differs_by_times(
+            &dir,
+            "a.txt",
+            &entry,
+            u64::MAX,
+            true,
+            false
+        ));
         entry.stat.ino ^= 1;
-        assert!(differs_by_times(&dir, "a.txt", &entry, u64::MAX));
+        assert!(differs_by_times(
+            &dir,
+            "a.txt",
+            &entry,
+            u64::MAX,
+            true,
+            false
+        ));
+    }
+
+    /// The executable bit is compared on Unix whatever `core.fileMode` says, as before the
+    /// setting was read (macOS's form; Windows compares it only when the setting is true).
+    #[cfg(unix)]
+    #[test]
+    fn the_executable_bit_is_compared_on_unix_even_with_file_mode_off() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        write(&dir, "a.txt", b"a\n");
+        git(&dir, &["add", "a.txt"]);
+        let index = gix::index::File::at(
+            dir.join(".git/index"),
+            gix::hash::Kind::Sha1,
+            true,
+            Default::default(),
+        )
+        .unwrap();
+        let mut entry = index.entries()[0].clone();
+        assert!(!differs_by_times(
+            &dir,
+            "a.txt",
+            &entry,
+            u64::MAX,
+            false,
+            false
+        ));
+        // The index says executable; the file on disk is not, and nothing else differs.
+        entry.mode = gix::index::entry::Mode::FILE_EXECUTABLE;
+        assert!(differs_by_times(
+            &dir,
+            "a.txt",
+            &entry,
+            u64::MAX,
+            true,
+            false
+        ));
+        assert!(differs_by_times(
+            &dir,
+            "a.txt",
+            &entry,
+            u64::MAX,
+            false,
+            false
+        ));
+    }
+
+    /// Only where the system may refuse a link, and only when a link is to be written, is
+    /// making one proved first.
+    #[test]
+    fn a_link_is_proved_makeable_only_where_it_may_be_refused() {
+        use SavedKind::{Executable, File, Link};
+        assert!(links_to_prove(true, [File, Link].into_iter()));
+        assert!(!links_to_prove(true, [File, Executable].into_iter()));
+        assert!(!links_to_prove(true, std::iter::empty()));
+        assert!(!links_to_prove(false, [Link].into_iter()));
+        #[cfg(unix)]
+        const {
+            assert!(!platform::MAKING_LINKS_MAY_BE_REFUSED)
+        };
+    }
+
+    /// The proof makes a throw-away link in the undo store's folder and leaves nothing
+    /// behind; where no link can be made there, the undo refuses with the sentence.
+    #[test]
+    fn the_link_proof_leaves_nothing_and_refuses_where_no_link_can_be_made() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, writer) = repo_and_writer(&root);
+        let store = dir.join(".git").join(crate::steps::UNDO_DIR);
+        assert!(matches!(
+            links_can_be_made(writer.repo()),
+            Err(Refusal::Failed(e)) if e.message == LINKS_REFUSED
+        ));
+        std::fs::create_dir_all(&store).unwrap();
+        assert!(links_can_be_made(writer.repo()).is_ok());
+        assert_eq!(std::fs::read_dir(&store).unwrap().count(), 0);
+    }
+
+    /// Git's own answer for `core.symlinks`, read as the app runs Git: unset is `None`,
+    /// any spelling Git takes for a boolean is normalised by `--type=bool`. On Windows it
+    /// decides whether a link entry's plain file is Git's checkout of it; Unix never asks.
+    #[test]
+    fn git_s_own_answer_for_core_symlinks_is_read_as_the_app_runs_git() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, writer) = repo_and_writer(&root);
+        let git_status = writer.git_status();
+        let read = || {
+            platform::config_bool(crate::write::runner::probe_blocking(
+                &git_status.git,
+                &git_status.env.get_blocking(),
+                &dir,
+                &["config", "--type=bool", "--get", "core.symlinks"],
+            ))
+        };
+        assert_eq!(read(), None);
+        assert!(links_checked_out(writer.repo(), &git_status) == !platform::LINKS_MAY_BE_FILES);
+        for (value, answer) in [("yes", true), ("true", true), ("off", false)] {
+            git(&dir, &["config", "core.symlinks", value]);
+            assert_eq!(read(), Some(answer), "{value}");
+            assert_eq!(
+                links_checked_out(writer.repo(), &git_status),
+                answer || !platform::LINKS_MAY_BE_FILES,
+                "{value}"
+            );
+        }
+    }
+
+    /// A link entry whose path holds a plain file: a change, unless Git checks links out as
+    /// files there (Windows with `core.symlinks` off), when the file's stat fields decide.
+    #[test]
+    fn a_link_entry_s_plain_file_is_its_form_only_where_links_are_files() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        write(&dir, "a.txt", b"target");
+        git(&dir, &["add", "a.txt"]);
+        let index = gix::index::File::at(
+            dir.join(".git/index"),
+            gix::hash::Kind::Sha1,
+            true,
+            Default::default(),
+        )
+        .unwrap();
+        let mut entry = index.entries()[0].clone();
+        entry.mode = gix::index::entry::Mode::SYMLINK;
+        assert!(differs_by_times(
+            &dir,
+            "a.txt",
+            &entry,
+            u64::MAX,
+            true,
+            false
+        ));
+        assert!(!differs_by_times(
+            &dir,
+            "a.txt",
+            &entry,
+            u64::MAX,
+            true,
+            true
+        ));
+        entry.stat.size ^= 1;
+        assert!(differs_by_times(
+            &dir,
+            "a.txt",
+            &entry,
+            u64::MAX,
+            true,
+            true
+        ));
     }
 
     #[tokio::test]

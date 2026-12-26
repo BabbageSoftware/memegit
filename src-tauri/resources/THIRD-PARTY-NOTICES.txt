@@ -9,13 +9,14 @@ package offers a choice of licences, every such text it ships is here.
 How the list is made: scripts/third-party-notices.mjs in memegit's repository writes
 it (`npm run notices`). Rust crates: those the app (memegit) and its helper
 (memegit-askpass) reach through normal dependencies in cargo's resolve graph for
-aarch64-apple-darwin and x86_64-apple-darwin, proc-macro crates and build-only and
-dev-only dependencies left out. That graph's features are those of the whole
-workspace, so the Rust list is an upper bound: it can name a crate that the app's
-build does not compile or the linker leaves out. npm packages: those package.json's
-dependencies reach in package-lock.json through dependencies and non-optional peer
-dependencies, development entries left out, plus the build tools whose own code the
-interface bundle holds (vite, rolldown, tailwindcss).
+aarch64-apple-darwin, x86_64-apple-darwin and x86_64-pc-windows-msvc (one file for
+every system's bundle), proc-macro crates and build-only and dev-only dependencies
+left out. That graph's features are those of the whole workspace, so the Rust list
+is an upper bound: it can name a crate that the app's build does not compile, that the
+linker leaves out, or that only another system's build uses. npm packages: those
+package.json's dependencies reach in package-lock.json through dependencies and
+non-optional peer dependencies, development entries left out, plus the build tools
+whose own code the interface bundle holds (vite, rolldown, tailwindcss).
 
 Files: each package's folder is walked, leaving out the folders tests, test, benches,
 examples, fuzz, docs, doc, target, .git, .github and nested node_modules. A file is
@@ -30,7 +31,7 @@ gives the text of each licence its manifest declares: from another version of th
 package or a package of the same repository, whole; otherwise the standard text as
 another package ships it, with that package's copyright line left out.
 
-Packages: 336 (315 Rust crates, 21 npm packages). Distinct licence texts: 206.
+Packages: 360 (339 Rust crates, 21 npm packages). Distinct licence texts: 214.
 
 
 SUMMARY
@@ -198,9 +199,12 @@ infer                           0.22.0             MIT                          
 itoa                            1.0.19             MIT OR Apache-2.0                    crate
 jiff                            1.1.1              Unlicense OR MIT                     crate
 jiff-core                       1.1.1              Unlicense OR MIT                     crate
+jiff-tzdb                       1.0.0              Unlicense OR MIT                     crate
+jiff-tzdb-platform              1.0.0              Unlicense OR MIT                     crate
 json-patch                      5.0.0              MIT/Apache-2.0                       crate
 jsonptr                         0.8.2              MIT OR Apache-2.0                    crate
 keyboard-types                  0.8.3              MIT OR Apache-2.0                    crate
+lazy_static                     1.5.1              MIT OR Apache-2.0                    crate
 libc                            0.2.192            MIT OR Apache-2.0                    crate
 litemap                         0.8.3              Unicode-3.0                          crate
 lock_api                        0.4.14             MIT OR Apache-2.0                    crate
@@ -288,6 +292,7 @@ serial2                         0.2.41             BSD-2-Clause OR Apache-2.0   
 serialize-to-javascript         0.1.2              MIT OR Apache-2.0                    crate
 servo_arc                       0.5.0              MIT OR Apache-2.0                    crate
 sha1dc                          0.1.5              MIT OR Apache-2.0                    crate
+shared_library                  0.1.9              Apache-2.0/MIT                       crate
 shell-words                     1.1.1              MIT/Apache-2.0                       crate
 signal-hook-registry            1.4.9              MIT OR Apache-2.0                    crate
 simd-adler32                    0.3.10             MIT                                  crate
@@ -343,6 +348,7 @@ typeid                          1.0.3              MIT OR Apache-2.0            
 unicode-bom                     2.0.3              Apache-2.0                           crate
 unicode-ident                   1.0.27             (MIT OR Apache-2.0) AND Unicode-3.0  crate
 unicode-normalization           0.1.26             (MIT OR Apache-2.0) AND Unicode-3.0  crate
+unicode-segmentation            1.14.0             MIT OR Apache-2.0                    crate
 unsafe-libyaml                  0.2.11             MIT                                  crate
 untrusted                       0.9.0              ISC                                  crate
 ureq                            3.6.0              MIT OR Apache-2.0                    crate
@@ -360,9 +366,28 @@ weave-core                      0.7.0              MIT OR Apache-2.0            
 web-time                        1.1.0              MIT OR Apache-2.0                    crate
 web_atoms                       0.3.0              MIT OR Apache-2.0                    crate
 webpki-roots                    1.0.12             CDLA-Permissive-2.0                  crate
+webview2-com                    0.39.1             MIT                                  crate
+webview2-com-sys                0.39.1             MIT                                  crate
+winapi                          0.3.9              MIT/Apache-2.0                       crate
+winapi-util                     0.1.11             Unlicense OR MIT                     crate
 window-vibrancy                 0.8.1              Apache-2.0 OR MIT                    crate
+windows                         0.62.2             MIT OR Apache-2.0                    crate
+windows-collections             0.3.2              MIT OR Apache-2.0                    crate
+windows-core                    0.62.2             MIT OR Apache-2.0                    crate
+windows-future                  0.3.2              MIT OR Apache-2.0                    crate
+windows-link                    0.2.1              MIT OR Apache-2.0                    crate
+windows-link                    0.101.0            MIT OR Apache-2.0                    crate
+windows-numerics                0.3.1              MIT OR Apache-2.0                    crate
+windows-result                  0.4.1              MIT OR Apache-2.0                    crate
+windows-strings                 0.5.1              MIT OR Apache-2.0                    crate
+windows-sys                     0.61.2             MIT OR Apache-2.0                    crate
+windows-sys                     0.101.0            MIT OR Apache-2.0                    crate
+windows-threading               0.2.1              MIT OR Apache-2.0                    crate
+windows-version                 0.1.7              MIT OR Apache-2.0                    crate
 winnow                          0.7.15             MIT                                  crate
 winnow                          1.0.5              MIT                                  crate
+winreg                          0.10.1             MIT                                  crate
+winreg                          0.56.0             MIT                                  crate
 writeable                       0.6.4              Unicode-3.0                          crate
 wry                             0.58.2             Apache-2.0 OR MIT                    crate
 xxhash-rust                     0.8.21             BSL-1.0                              crate
@@ -1485,6 +1510,22 @@ jiff-core 1.1.1 (crate)
   File: LICENSE-MIT, text 12
   File: UNLICENSE, text 13
 
+jiff-tzdb 1.0.0 (crate)
+  Licence: Unlicense OR MIT
+  Source: https://github.com/BurntSushi/jiff
+  Source: https://crates.io/crates/jiff-tzdb/1.0.0
+  File: COPYING, text 11
+  File: LICENSE-MIT, text 12
+  File: UNLICENSE, text 13
+
+jiff-tzdb-platform 1.0.0 (crate)
+  Licence: Unlicense OR MIT
+  Source: https://github.com/BurntSushi/jiff
+  Source: https://crates.io/crates/jiff-tzdb-platform/1.0.0
+  File: COPYING, text 11
+  File: LICENSE-MIT, text 12
+  File: UNLICENSE, text 13
+
 json-patch 5.0.0 (crate)
   Licence: MIT/Apache-2.0
   Source: https://github.com/idubrov/json-patch
@@ -1505,6 +1546,13 @@ keyboard-types 0.8.3 (crate)
   Source: https://crates.io/crates/keyboard-types/0.8.3
   File: LICENSE-APACHE, text 16
   File: LICENSE-MIT, text 95
+
+lazy_static 1.5.1 (crate)
+  Licence: MIT OR Apache-2.0
+  Source: https://github.com/rust-lang-nursery/lazy-static.rs
+  Source: https://crates.io/crates/lazy_static/1.5.1
+  File: LICENSE-APACHE, text 16
+  File: LICENSE-MIT, text 10
 
 libc 0.2.192 (crate)
   Licence: MIT OR Apache-2.0
@@ -2134,31 +2182,38 @@ sha1dc 0.1.5 (crate)
   File: LICENSE-APACHE, text 157
   File: LICENSE-MIT, text 158
 
+shared_library 0.1.9 (crate)
+  Licence: Apache-2.0/MIT
+  Source: https://github.com/tomaka/shared_library/
+  Source: https://crates.io/crates/shared_library/0.1.9
+  File: LICENSE-APACHE, text 23
+  File: LICENSE-MIT, text 159
+
 shell-words 1.1.1 (crate)
   Licence: MIT/Apache-2.0
   Source: https://github.com/tmiasko/shell-words
   Source: https://crates.io/crates/shell-words/1.1.1
-  File: LICENSE-APACHE, text 159
-  File: LICENSE-MIT, text 160
+  File: LICENSE-APACHE, text 160
+  File: LICENSE-MIT, text 161
 
 signal-hook-registry 1.4.9 (crate)
   Licence: MIT OR Apache-2.0
   Source: https://github.com/vorner/signal-hook
   Source: https://crates.io/crates/signal-hook-registry/1.4.9
   File: LICENSE-APACHE, text 16
-  File: LICENSE-MIT, text 161
+  File: LICENSE-MIT, text 162
 
 simd-adler32 0.3.10 (crate)
   Licence: MIT
   Source: https://github.com/mcountryman/simd-adler32
   Source: https://crates.io/crates/simd-adler32/0.3.10
-  File: LICENSE.md, text 162
+  File: LICENSE.md, text 163
 
 siphasher 1.0.5 (crate)
   Licence: MIT OR Apache-2.0
   Source: https://github.com/jedisct1/rust-siphash
   Source: https://crates.io/crates/siphasher/1.0.5
-  File: COPYING, text 163
+  File: COPYING, text 164
   File: LICENSE-APACHE, text 59
   File: LICENSE-MIT, text 79
 
@@ -2167,7 +2222,7 @@ smallvec 1.16.7 (crate)
   Source: https://github.com/smallvec/smallvec
   Source: https://crates.io/crates/smallvec/1.16.7
   File: LICENSE-APACHE, text 16
-  File: LICENSE-MIT, text 164
+  File: LICENSE-MIT, text 165
 
 socket2 0.6.7 (crate)
   Licence: MIT OR Apache-2.0
@@ -2202,14 +2257,14 @@ stable_deref_trait 1.2.1 (crate)
   Source: https://github.com/storyyeller/stable_deref_trait
   Source: https://crates.io/crates/stable_deref_trait/1.2.1
   File: LICENSE-APACHE, text 16
-  File: LICENSE-MIT, text 165
+  File: LICENSE-MIT, text 166
 
 streaming-iterator 0.1.9 (crate)
   Licence: MIT OR Apache-2.0
   Source: https://github.com/sfackler/streaming-iterator
   Source: https://crates.io/crates/streaming-iterator/0.1.9
   File: LICENSE-APACHE, text 38
-  File: LICENSE-MIT, text 166
+  File: LICENSE-MIT, text 167
 
 string_cache 0.11.0 (crate)
   Licence: MIT OR Apache-2.0
@@ -2222,34 +2277,34 @@ style-mod 4.1.5 (npm)
   Licence: MIT
   Source: git+https://code.haverbeke.berlin/marijn/style-mod.git
   Source: https://www.npmjs.com/package/style-mod/v/4.1.5
-  File: LICENSE, text 167
+  File: LICENSE, text 168
 
 subtle 2.6.1 (crate)
   Licence: BSD-3-Clause
   Source: https://github.com/dalek-cryptography/subtle
   Source: https://crates.io/crates/subtle/2.6.1
-  File: LICENSE, text 168
+  File: LICENSE, text 169
 
 swift-rs 1.0.9 (crate)
   Licence: MIT OR Apache-2.0
   Source: https://github.com/Brendonovich/swift-rs
   Source: https://crates.io/crates/swift-rs/1.0.9
-  File: LICENSE-APACHE, text 169
-  File: LICENSE-MIT, text 170
+  File: LICENSE-APACHE, text 170
+  File: LICENSE-MIT, text 171
 
 tailwindcss 4.3.5 (npm)
   Licence: MIT
   Source: https://github.com/tailwindlabs/tailwindcss.git
   Source: https://www.npmjs.com/package/tailwindcss/v/4.3.5
   Listed as a build tool whose code ships: the CSS it generates (its preflight and utilities) is in the bundled stylesheet.
-  File: LICENSE, text 171
+  File: LICENSE, text 172
 
 tao 0.38.0 (crate)
   Licence: Apache-2.0
   Source: https://github.com/tauri-apps/tao
   Source: https://crates.io/crates/tao/0.38.0
   File: LICENSE, text 44
-  File: LICENSE.spdx, text 172
+  File: LICENSE.spdx, text 173
 
 tauri 2.13.1 (crate)
   Licence: Apache-2.0 OR MIT
@@ -2262,7 +2317,7 @@ tauri-plugin-dialog 2.9.0 (crate)
   Licence: Apache-2.0 OR MIT
   Source: https://github.com/tauri-apps/plugins-workspace
   Source: https://crates.io/crates/tauri-plugin-dialog/2.9.0
-  File: LICENSE.spdx, text 173
+  File: LICENSE.spdx, text 174
   File: LICENSE_APACHE-2.0, text 4
   File: LICENSE_MIT, text 5
 
@@ -2270,7 +2325,7 @@ tauri-plugin-fs 2.8.0 (crate)
   Licence: Apache-2.0 OR MIT
   Source: https://github.com/tauri-apps/plugins-workspace
   Source: https://crates.io/crates/tauri-plugin-fs/2.8.0
-  File: LICENSE.spdx, text 173
+  File: LICENSE.spdx, text 174
   File: LICENSE_APACHE-2.0, text 4
   File: LICENSE_MIT, text 5
 
@@ -2292,14 +2347,14 @@ tauri-specta 2.0.0-rc.30 (crate)
   Licence: MIT
   Source: https://github.com/specta-rs/tauri-specta
   Source: https://crates.io/crates/tauri-specta/2.0.0-rc.30
-  File: LICENSE, text 174
+  File: LICENSE, text 175
 
 tauri-specta-pin 0.1.1 (crate)
   Licence: MIT
   Source: https://github.com/specta-rs/tauri-specta
   Source: https://crates.io/crates/tauri-specta-pin/0.1.1
   The package ships no licence file. Its manifest declares MIT. Its manifest names these authors: Oscar Beaumont <oscar@otbeaumont.me>.
-  MIT: text 174, the licence text of tauri-specta 2.0.0-rc.30 (LICENSE), published from the same repository, taken whole.
+  MIT: text 175, the licence text of tauri-specta 2.0.0-rc.30 (LICENSE), published from the same repository, taken whole.
 
 tauri-utils 2.11.1 (crate)
   Licence: Apache-2.0 OR MIT
@@ -2313,14 +2368,14 @@ tempfile 3.27.0 (crate)
   Source: https://github.com/Stebalien/tempfile
   Source: https://crates.io/crates/tempfile/3.27.0
   File: LICENSE-APACHE, text 16
-  File: LICENSE-MIT, text 175
+  File: LICENSE-MIT, text 176
 
 tendril 0.5.1 (crate)
   Licence: MIT OR Apache-2.0
   Source: https://github.com/servo/html5ever
   Source: https://crates.io/crates/tendril/0.5.1
   File: LICENSE-APACHE, text 16
-  File: LICENSE-MIT, text 176
+  File: LICENSE-MIT, text 177
 
 thiserror 1.0.69 (crate)
   Licence: MIT OR Apache-2.0
@@ -2341,14 +2396,14 @@ time 0.3.55 (crate)
   Source: https://github.com/time-rs/time
   Source: https://crates.io/crates/time/0.3.55
   File: LICENSE-Apache, text 4
-  File: LICENSE-MIT, text 177
+  File: LICENSE-MIT, text 178
 
 time-core 0.1.9 (crate)
   Licence: MIT OR Apache-2.0
   Source: https://github.com/time-rs/time
   Source: https://crates.io/crates/time-core/0.1.9
   File: LICENSE-Apache, text 4
-  File: LICENSE-MIT, text 177
+  File: LICENSE-MIT, text 178
 
 tinystr 0.8.5 (crate)
   Licence: Unicode-3.0
@@ -2362,13 +2417,13 @@ tinyvec 1.13.3 (crate)
   Source: https://crates.io/crates/tinyvec/1.13.3
   File: LICENSE-APACHE.md, text 59
   File: LICENSE-MIT.md, text 45
-  File: LICENSE-ZLIB.md, text 178
+  File: LICENSE-ZLIB.md, text 179
 
 tokio 1.55.0 (crate)
   Licence: MIT
   Source: https://github.com/tokio-rs/tokio
   Source: https://crates.io/crates/tokio/1.55.0
-  File: LICENSE, text 179
+  File: LICENSE, text 180
 
 toml 0.8.23 (crate)
   Licence: MIT OR Apache-2.0
@@ -2432,14 +2487,14 @@ tray-icon 0.27.0 (crate)
   Source: https://crates.io/crates/tray-icon/0.27.0
   File: LICENSE-APACHE, text 16
   File: LICENSE-MIT, text 105
-  File: LICENSE.spdx, text 180
+  File: LICENSE.spdx, text 181
 
 tree-sitter 0.26.13 (crate)
   Licence: MIT
   Source: https://github.com/tree-sitter/tree-sitter
   Source: https://crates.io/crates/tree-sitter/0.26.13
-  File: LICENSE, text 181
-  File: src/unicode/LICENSE, text 182
+  File: LICENSE, text 182
+  File: src/unicode/LICENSE, text 183
 
 tree-sitter-go 0.23.4 (crate)
   Licence: MIT
@@ -2466,7 +2521,7 @@ tree-sitter-language 0.1.9 (crate)
   Licence: MIT
   Source: https://github.com/tree-sitter/tree-sitter
   Source: https://crates.io/crates/tree-sitter-language/0.1.9
-  File: LICENSE, text 181
+  File: LICENSE, text 182
 
 tree-sitter-python 0.23.6 (crate)
   Licence: MIT
@@ -2500,7 +2555,7 @@ unicode-bom 2.0.3 (crate)
   Licence: Apache-2.0
   Source: https://gitlab.com/philbooth/unicode-bom
   Source: https://crates.io/crates/unicode-bom/2.0.3
-  File: LICENSE, text 183
+  File: LICENSE, text 184
 
 unicode-ident 1.0.27 (crate)
   Licence: (MIT OR Apache-2.0) AND Unicode-3.0
@@ -2508,16 +2563,24 @@ unicode-ident 1.0.27 (crate)
   Source: https://crates.io/crates/unicode-ident/1.0.27
   File: LICENSE-APACHE, text 15
   File: LICENSE-MIT, text 10
-  File: LICENSE-UNICODE, text 184
+  File: LICENSE-UNICODE, text 185
 
 unicode-normalization 0.1.26 (crate)
   Licence: (MIT OR Apache-2.0) AND Unicode-3.0
   Source: https://github.com/unicode-rs/unicode-normalization
   Source: https://crates.io/crates/unicode-normalization/0.1.26
-  File: COPYRIGHT, text 185
+  File: COPYRIGHT, text 186
   File: LICENSE-APACHE, text 16
   File: LICENSE-MIT, text 82
-  File: LICENSE-UNICODE, text 184
+  File: LICENSE-UNICODE, text 185
+
+unicode-segmentation 1.14.0 (crate)
+  Licence: MIT OR Apache-2.0
+  Source: https://github.com/unicode-rs/unicode-segmentation
+  Source: https://crates.io/crates/unicode-segmentation/1.14.0
+  File: COPYRIGHT, text 186
+  File: LICENSE-APACHE, text 16
+  File: LICENSE-MIT, text 82
 
 unsafe-libyaml 0.2.11 (crate)
   Licence: MIT
@@ -2529,21 +2592,21 @@ untrusted 0.9.0 (crate)
   Licence: ISC
   Source: https://github.com/briansmith/untrusted
   Source: https://crates.io/crates/untrusted/0.9.0
-  File: LICENSE.txt, text 186
+  File: LICENSE.txt, text 187
 
 ureq 3.6.0 (crate)
   Licence: MIT OR Apache-2.0
   Source: https://github.com/algesten/ureq
   Source: https://crates.io/crates/ureq/3.6.0
   File: LICENSE-APACHE, text 155
-  File: LICENSE-MIT, text 187
+  File: LICENSE-MIT, text 188
 
 ureq-proto 0.7.2 (crate)
   Licence: MIT OR Apache-2.0
   Source: https://github.com/algesten/ureq-proto
   Source: https://crates.io/crates/ureq-proto/0.7.2
   File: LICENSE-APACHE.txt, text 59
-  File: LICENSE-MIT.txt, text 188
+  File: LICENSE-MIT.txt, text 189
 
 url 2.5.9 (crate)
   Licence: MIT OR Apache-2.0
@@ -2556,7 +2619,7 @@ urlpattern 0.6.0 (crate)
   Licence: MIT
   Source: https://github.com/denoland/rust-urlpattern
   Source: https://crates.io/crates/urlpattern/0.6.0
-  File: LICENSE, text 189
+  File: LICENSE, text 190
 
 utf8-zero 0.8.1 (crate)
   Licence: MIT OR Apache-2.0
@@ -2569,37 +2632,37 @@ utf8_iter 1.1.0 (crate)
   Licence: Apache-2.0 OR MIT
   Source: https://github.com/hsivonen/utf8_iter
   Source: https://crates.io/crates/utf8_iter/1.1.0
-  File: COPYRIGHT, text 190
+  File: COPYRIGHT, text 191
   File: LICENSE-APACHE, text 59
-  File: LICENSE-MIT, text 191
+  File: LICENSE-MIT, text 192
 
 utf_types 1.0.0 (crate)
   Licence: Apache-2.0 OR MIT
   Source: https://github.com/hsivonen/utf_types
   Source: https://crates.io/crates/utf_types/1.0.0
-  File: COPYRIGHT, text 192
+  File: COPYRIGHT, text 193
   File: LICENSE-APACHE, text 59
-  File: LICENSE-MIT, text 191
+  File: LICENSE-MIT, text 192
 
 uuid 1.29.3 (crate)
   Licence: Apache-2.0 OR MIT
   Source: https://github.com/uuid-rs/uuid
   Source: https://crates.io/crates/uuid/1.29.3
   File: LICENSE-APACHE, text 16
-  File: LICENSE-MIT, text 193
+  File: LICENSE-MIT, text 194
 
 vite 8.4.5 (npm)
   Licence: MIT
   Source: git+https://github.com/vitejs/vite.git
   Source: https://www.npmjs.com/package/vite/v/8.4.5
   Listed as a build tool whose code ships: its module-preload helper and polyfill are in the bundled JavaScript.
-  File: LICENSE.md, text 194
+  File: LICENSE.md, text 195
 
 w3c-keyname 2.2.8 (npm)
   Licence: MIT
   Source: git+https://github.com/marijnh/w3c-keyname.git
   Source: https://www.npmjs.com/package/w3c-keyname/v/2.2.8
-  File: LICENSE, text 195
+  File: LICENSE, text 196
 
 walkdir 2.5.1 (crate)
   Licence: Unlicense/MIT
@@ -2615,14 +2678,14 @@ weave-core 0.7.0 (crate)
   Source: https://crates.io/crates/weave-core/0.7.0
   Upstream: https://github.com/Ataraxy-Labs/weave
   File: LICENSE-APACHE, text 15
-  File: LICENSE-MIT, text 196
+  File: LICENSE-MIT, text 197
 
 web-time 1.1.0 (crate)
   Licence: MIT OR Apache-2.0
   Source: https://github.com/daxpedda/web-time
   Source: https://crates.io/crates/web-time/1.1.0
-  File: LICENSE-APACHE, text 197
-  File: LICENSE-MIT, text 198
+  File: LICENSE-APACHE, text 198
+  File: LICENSE-MIT, text 199
 
 web_atoms 0.3.0 (crate)
   Licence: MIT OR Apache-2.0
@@ -2635,27 +2698,162 @@ webpki-roots 1.0.12 (crate)
   Licence: CDLA-Permissive-2.0
   Source: https://github.com/rustls/webpki-roots
   Source: https://crates.io/crates/webpki-roots/1.0.12
-  File: LICENSE, text 199
+  File: LICENSE, text 200
+
+webview2-com 0.39.1 (crate)
+  Licence: MIT
+  Source: https://github.com/wravery/webview2-rs
+  Source: https://crates.io/crates/webview2-com/0.39.1
+  The package ships no licence file. Its manifest declares MIT. Its manifest names no authors.
+  MIT: text 26, the standard text of MIT, taken from the file of cfb 0.14.0 (LICENSE) with that package's copyright line left out.
+
+webview2-com-sys 0.39.1 (crate)
+  Licence: MIT
+  Source: https://github.com/wravery/webview2-rs
+  Source: https://crates.io/crates/webview2-com-sys/0.39.1
+  The package ships no licence file. Its manifest declares MIT. Its manifest names no authors.
+  MIT: text 26, the standard text of MIT, taken from the file of cfb 0.14.0 (LICENSE) with that package's copyright line left out.
+
+winapi 0.3.9 (crate)
+  Licence: MIT/Apache-2.0
+  Source: https://github.com/retep998/winapi-rs
+  Source: https://crates.io/crates/winapi/0.3.9
+  File: LICENSE-APACHE, text 38
+  File: LICENSE-MIT, text 201
+
+winapi-util 0.1.11 (crate)
+  Licence: Unlicense OR MIT
+  Source: https://github.com/BurntSushi/winapi-util
+  Source: https://crates.io/crates/winapi-util/0.1.11
+  File: COPYING, text 11
+  File: LICENSE-MIT, text 144
+  File: UNLICENSE, text 13
 
 window-vibrancy 0.8.1 (crate)
   Licence: Apache-2.0 OR MIT
   Source: https://github.com/tauri-apps/tauri-plugin-vibrancy
   Source: https://crates.io/crates/window-vibrancy/0.8.1
   File: LICENSE-APACHE, text 16
-  File: LICENSE-MIT, text 200
-  File: LICENSE.spdx, text 201
+  File: LICENSE-MIT, text 202
+  File: LICENSE.spdx, text 203
+
+windows 0.62.2 (crate)
+  Licence: MIT OR Apache-2.0
+  Source: https://github.com/microsoft/windows-rs
+  Source: https://crates.io/crates/windows/0.62.2
+  File: license-apache-2.0, text 204
+  File: license-mit, text 205
+  File: src/Windows/Win32/Security/LicenseProtection/mod.rs, text 206
+
+windows-collections 0.3.2 (crate)
+  Licence: MIT OR Apache-2.0
+  Source: https://github.com/microsoft/windows-rs
+  Source: https://crates.io/crates/windows-collections/0.3.2
+  File: license-apache-2.0, text 204
+  File: license-mit, text 205
+
+windows-core 0.62.2 (crate)
+  Licence: MIT OR Apache-2.0
+  Source: https://github.com/microsoft/windows-rs
+  Source: https://crates.io/crates/windows-core/0.62.2
+  File: license-apache-2.0, text 204
+  File: license-mit, text 205
+
+windows-future 0.3.2 (crate)
+  Licence: MIT OR Apache-2.0
+  Source: https://github.com/microsoft/windows-rs
+  Source: https://crates.io/crates/windows-future/0.3.2
+  File: license-apache-2.0, text 204
+  File: license-mit, text 205
+
+windows-link 0.2.1 (crate)
+  Licence: MIT OR Apache-2.0
+  Source: https://github.com/microsoft/windows-rs
+  Source: https://crates.io/crates/windows-link/0.2.1
+  File: license-apache-2.0, text 204
+  File: license-mit, text 205
+
+windows-link 0.101.0 (crate)
+  Licence: MIT OR Apache-2.0
+  Source: https://github.com/microsoft/windows-rs
+  Source: https://crates.io/crates/windows-link/0.101.0
+  File: license-apache-2.0, text 204
+  File: license-mit, text 205
+
+windows-numerics 0.3.1 (crate)
+  Licence: MIT OR Apache-2.0
+  Source: https://github.com/microsoft/windows-rs
+  Source: https://crates.io/crates/windows-numerics/0.3.1
+  File: license-apache-2.0, text 204
+  File: license-mit, text 205
+
+windows-result 0.4.1 (crate)
+  Licence: MIT OR Apache-2.0
+  Source: https://github.com/microsoft/windows-rs
+  Source: https://crates.io/crates/windows-result/0.4.1
+  File: license-apache-2.0, text 204
+  File: license-mit, text 205
+
+windows-strings 0.5.1 (crate)
+  Licence: MIT OR Apache-2.0
+  Source: https://github.com/microsoft/windows-rs
+  Source: https://crates.io/crates/windows-strings/0.5.1
+  File: license-apache-2.0, text 204
+  File: license-mit, text 205
+
+windows-sys 0.61.2 (crate)
+  Licence: MIT OR Apache-2.0
+  Source: https://github.com/microsoft/windows-rs
+  Source: https://crates.io/crates/windows-sys/0.61.2
+  File: license-apache-2.0, text 204
+  File: license-mit, text 205
+  File: src/Windows/Win32/Security/LicenseProtection/mod.rs, text 207
+
+windows-sys 0.101.0 (crate)
+  Licence: MIT OR Apache-2.0
+  Source: https://github.com/microsoft/windows-rs
+  Source: https://crates.io/crates/windows-sys/0.101.0
+  File: license-apache-2.0, text 204
+  File: license-mit, text 205
+  File: src/Windows/Win32/Security/LicenseProtection/mod.rs, text 208
+
+windows-threading 0.2.1 (crate)
+  Licence: MIT OR Apache-2.0
+  Source: https://github.com/microsoft/windows-rs
+  Source: https://crates.io/crates/windows-threading/0.2.1
+  File: license-apache-2.0, text 204
+  File: license-mit, text 205
+
+windows-version 0.1.7 (crate)
+  Licence: MIT OR Apache-2.0
+  Source: https://github.com/microsoft/windows-rs
+  Source: https://crates.io/crates/windows-version/0.1.7
+  File: license-apache-2.0, text 204
+  File: license-mit, text 205
 
 winnow 0.7.15 (crate)
   Licence: MIT
   Source: https://github.com/winnow-rs/winnow
   Source: https://crates.io/crates/winnow/0.7.15
-  File: LICENSE-MIT, text 202
+  File: LICENSE-MIT, text 209
 
 winnow 1.0.5 (crate)
   Licence: MIT
   Source: https://github.com/winnow-rs/winnow
   Source: https://crates.io/crates/winnow/1.0.5
-  File: LICENSE-MIT, text 202
+  File: LICENSE-MIT, text 209
+
+winreg 0.10.1 (crate)
+  Licence: MIT
+  Source: https://github.com/gentoo90/winreg-rs
+  Source: https://crates.io/crates/winreg/0.10.1
+  File: LICENSE, text 210
+
+winreg 0.56.0 (crate)
+  Licence: MIT
+  Source: https://github.com/gentoo90/winreg-rs
+  Source: https://crates.io/crates/winreg/0.56.0
+  File: LICENSE, text 210
 
 writeable 0.6.4 (crate)
   Licence: Unicode-3.0
@@ -2668,8 +2866,8 @@ wry 0.58.2 (crate)
   Source: https://github.com/tauri-apps/wry
   Source: https://crates.io/crates/wry/0.58.2
   File: LICENSE-APACHE, text 16
-  File: LICENSE-MIT, text 203
-  File: LICENSE.spdx, text 204
+  File: LICENSE-MIT, text 211
+  File: LICENSE.spdx, text 212
 
 xxhash-rust 0.8.21 (crate)
   Licence: BSL-1.0
@@ -2694,7 +2892,7 @@ zeroize 1.9.2 (crate)
   Source: https://github.com/RustCrypto/utils
   Source: https://crates.io/crates/zeroize/1.9.2
   File: LICENSE-APACHE, text 59
-  File: LICENSE-MIT, text 205
+  File: LICENSE-MIT, text 213
 
 zerotrie 0.2.5 (crate)
   Licence: Unicode-3.0
@@ -2712,7 +2910,7 @@ zlib-rs 0.6.10 (crate)
   Licence: Zlib
   Source: https://github.com/trifectatechfoundation/zlib-rs
   Source: https://crates.io/crates/zlib-rs/0.6.10
-  File: LICENSE, text 206
+  File: LICENSE, text 214
 
 zmij 1.0.23 (crate)
   Licence: MIT
@@ -3374,6 +3572,7 @@ Applies to:
   erased-serde 0.4.12 (LICENSE-MIT)
   fastrand 2.5.0 (LICENSE-MIT)
   itoa 1.0.19 (LICENSE-MIT)
+  lazy_static 1.5.1 (LICENSE-MIT)
   once_cell 1.21.4 (LICENSE-MIT)
   pin-project-lite 0.2.19 (LICENSE-MIT)
   proc-macro2 1.0.107 (LICENSE-MIT)
@@ -3424,9 +3623,12 @@ Applies to:
   aho-corasick 1.1.5 (COPYING)
   jiff 1.1.1 (COPYING)
   jiff-core 1.1.1 (COPYING)
+  jiff-tzdb 1.0.0 (COPYING)
+  jiff-tzdb-platform 1.0.0 (COPYING)
   memchr 2.8.4 (COPYING)
   same-file 1.0.6 (COPYING)
   walkdir 2.5.1 (COPYING)
+  winapi-util 0.1.11 (COPYING)
 
 This project is dual-licensed under the Unlicense and MIT licenses.
 
@@ -3437,6 +3639,8 @@ Applies to:
   aho-corasick 1.1.5 (LICENSE-MIT)
   jiff 1.1.1 (LICENSE-MIT)
   jiff-core 1.1.1 (LICENSE-MIT)
+  jiff-tzdb 1.0.0 (LICENSE-MIT)
+  jiff-tzdb-platform 1.0.0 (LICENSE-MIT)
   memchr 2.8.4 (LICENSE-MIT)
   walkdir 2.5.1 (LICENSE-MIT)
 
@@ -3467,9 +3671,12 @@ Applies to:
   aho-corasick 1.1.5 (UNLICENSE)
   jiff 1.1.1 (UNLICENSE)
   jiff-core 1.1.1 (UNLICENSE)
+  jiff-tzdb 1.0.0 (UNLICENSE)
+  jiff-tzdb-platform 1.0.0 (UNLICENSE)
   memchr 2.8.4 (UNLICENSE)
   same-file 1.0.6 (UNLICENSE)
   walkdir 2.5.1 (UNLICENSE)
+  winapi-util 0.1.11 (UNLICENSE)
 
 This is free and unencumbered software released into the public domain.
 
@@ -3761,6 +3968,7 @@ Applies to:
   indexmap 1.9.3 (LICENSE-APACHE)
   indexmap 2.15.0 (LICENSE-APACHE)
   keyboard-types 0.8.3 (LICENSE-APACHE)
+  lazy_static 1.5.1 (LICENSE-APACHE)
   lock_api 0.4.14 (LICENSE-APACHE)
   lock_api 0.5.0 (LICENSE-APACHE)
   log 0.4.35 (LICENSE-APACHE)
@@ -3803,6 +4011,7 @@ Applies to:
   tendril 0.5.1 (LICENSE-APACHE)
   tray-icon 0.27.0 (LICENSE-APACHE)
   unicode-normalization 0.1.26 (LICENSE-APACHE)
+  unicode-segmentation 1.14.0 (LICENSE-APACHE)
   url 2.5.9 (LICENSE-APACHE)
   uuid 1.29.3 (LICENSE-APACHE)
   web_atoms 0.3.0 (LICENSE-APACHE)
@@ -4656,6 +4865,7 @@ Applies to:
   defmt 0.3.101 (the Apache-2.0 text of defmt 1.2.0, the same project)
   defmt 1.2.0 (LICENSE-APACHE)
   downcast-rs 1.2.1 (LICENSE-APACHE)
+  shared_library 0.1.9 (LICENSE-APACHE)
 
                               Apache License
                         Version 2.0, January 2004
@@ -4951,6 +5161,8 @@ Applies to:
   tree-sitter-python 0.23.6 (the standard MIT terms, borrowed)
   tree-sitter-rust 0.23.3 (the standard MIT terms, borrowed)
   tree-sitter-typescript 0.23.2 (the standard MIT terms, borrowed)
+  webview2-com 0.39.1 (the standard MIT terms, borrowed)
+  webview2-com-sys 0.39.1 (the standard MIT terms, borrowed)
 
 MIT License
 
@@ -5441,6 +5653,7 @@ Applies to:
   toml_datetime 0.6.11 (LICENSE-APACHE)
   toml_edit 0.22.27 (LICENSE-APACHE)
   toml_write 0.1.2 (LICENSE-APACHE)
+  winapi 0.3.9 (LICENSE-APACHE)
 
                                  Apache License
                            Version 2.0, January 2004
@@ -9199,6 +9412,7 @@ DEALINGS IN THE SOFTWARE.
 Applies to:
   heck 0.5.0 (LICENSE-MIT)
   unicode-normalization 0.1.26 (LICENSE-MIT)
+  unicode-segmentation 1.14.0 (LICENSE-MIT)
 
 Copyright (c) 2015 The Rust Project Developers
 
@@ -13414,6 +13628,7 @@ DEALINGS IN THE SOFTWARE.
 === Text 144 ===
 Applies to:
   same-file 1.0.6 (LICENSE-MIT)
+  winapi-util 0.1.11 (LICENSE-MIT)
 
 The MIT License (MIT)
 
@@ -14451,6 +14666,36 @@ DEALINGS IN THE SOFTWARE.
 
 === Text 159 ===
 Applies to:
+  shared_library 0.1.9 (LICENSE-MIT)
+
+Copyright (c) 2017 Pierre Krieger
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+=== Text 160 ===
+Applies to:
   shell-words 1.1.1 (LICENSE-APACHE)
 
                                Apache License
@@ -14655,7 +14900,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-=== Text 160 ===
+=== Text 161 ===
 Applies to:
   shell-words 1.1.1 (LICENSE-MIT)
 
@@ -14685,7 +14930,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== Text 161 ===
+=== Text 162 ===
 Applies to:
   signal-hook-registry 1.4.9 (LICENSE-MIT)
 
@@ -14715,7 +14960,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== Text 162 ===
+=== Text 163 ===
 Applies to:
   simd-adler32 0.3.10 (LICENSE.md)
 
@@ -14741,7 +14986,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== Text 163 ===
+=== Text 164 ===
 Applies to:
   siphasher 1.0.5 (COPYING)
 
@@ -14753,7 +14998,7 @@ http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
 option.
 
-=== Text 164 ===
+=== Text 165 ===
 Applies to:
   smallvec 1.16.7 (LICENSE-MIT)
 
@@ -14783,7 +15028,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== Text 165 ===
+=== Text 166 ===
 Applies to:
   stable_deref_trait 1.2.1 (LICENSE-MIT)
 
@@ -14813,7 +15058,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== Text 166 ===
+=== Text 167 ===
 Applies to:
   streaming-iterator 0.1.9 (LICENSE-MIT)
 
@@ -14837,7 +15082,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== Text 167 ===
+=== Text 168 ===
 Applies to:
   style-mod 4.1.5 (LICENSE)
 
@@ -14861,7 +15106,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-=== Text 168 ===
+=== Text 169 ===
 Applies to:
   subtle 2.6.1 (LICENSE)
 
@@ -14895,7 +15140,7 @@ LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-=== Text 169 ===
+=== Text 170 ===
 Applies to:
   swift-rs 1.0.9 (LICENSE-APACHE)
 
@@ -15101,7 +15346,7 @@ Applies to:
    See the License for the specific language governing permissions and
    limitations under the License.
 
-=== Text 170 ===
+=== Text 171 ===
 Applies to:
   swift-rs 1.0.9 (LICENSE-MIT)
 
@@ -15125,7 +15370,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== Text 171 ===
+=== Text 172 ===
 Applies to:
   tailwindcss 4.3.5 (LICENSE)
 
@@ -15151,7 +15396,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== Text 172 ===
+=== Text 173 ===
 Applies to:
   tao 0.38.0 (LICENSE.spdx)
 
@@ -15174,7 +15419,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/tao.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/tao.git
 Creator: Person: Daniel Thompson-Yvetot
 
-=== Text 173 ===
+=== Text 174 ===
 Applies to:
   tauri-plugin-dialog 2.9.0 (LICENSE.spdx)
   tauri-plugin-fs 2.8.0 (LICENSE.spdx)
@@ -15200,7 +15445,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/tauri.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/tauri.git
 Creator: Person: Daniel Thompson-Yvetot
 
-=== Text 174 ===
+=== Text 175 ===
 Applies to:
   tauri-specta 2.0.0-rc.30 (LICENSE)
   tauri-specta-pin 0.1.1 (the MIT text of tauri-specta 2.0.0-rc.30, the same project)
@@ -15227,7 +15472,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== Text 175 ===
+=== Text 176 ===
 Applies to:
   tempfile 3.27.0 (LICENSE-MIT)
 
@@ -15257,7 +15502,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== Text 176 ===
+=== Text 177 ===
 Applies to:
   tendril 0.5.1 (LICENSE-MIT)
 
@@ -15287,7 +15532,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== Text 177 ===
+=== Text 178 ===
 Applies to:
   time 0.3.55 (LICENSE-MIT)
   time-core 0.1.9 (LICENSE-MIT)
@@ -15312,7 +15557,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== Text 178 ===
+=== Text 179 ===
 Applies to:
   tinyvec 1.13.3 (LICENSE-ZLIB.md)
 
@@ -15328,7 +15573,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 
 3. This notice may not be removed or altered from any source distribution.
 
-=== Text 179 ===
+=== Text 180 ===
 Applies to:
   tokio 1.55.0 (LICENSE)
 
@@ -15354,7 +15599,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== Text 180 ===
+=== Text 181 ===
 Applies to:
   tray-icon 0.27.0 (LICENSE.spdx)
 
@@ -15378,7 +15623,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/tray-icon.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/tray-icon.git
 Creator: Person: Daniel Thompson-Yvetot
 
-=== Text 181 ===
+=== Text 182 ===
 Applies to:
   tree-sitter 0.26.13 (LICENSE)
   tree-sitter-language 0.1.9 (LICENSE)
@@ -15405,7 +15650,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== Text 182 ===
+=== Text 183 ===
 Applies to:
   tree-sitter 0.26.13 (src/unicode/LICENSE)
 
@@ -15824,7 +16069,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-=== Text 183 ===
+=== Text 184 ===
 Applies to:
   unicode-bom 2.0.3 (LICENSE)
 
@@ -16030,7 +16275,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
-=== Text 184 ===
+=== Text 185 ===
 Applies to:
   unicode-ident 1.0.27 (LICENSE-UNICODE)
   unicode-normalization 0.1.26 (LICENSE-UNICODE)
@@ -16075,9 +16320,10 @@ not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
-=== Text 185 ===
+=== Text 186 ===
 Applies to:
   unicode-normalization 0.1.26 (COPYRIGHT)
+  unicode-segmentation 1.14.0 (COPYRIGHT)
 
 Licensed under the Apache License, Version 2.0
 <LICENSE-APACHE or
@@ -16087,7 +16333,7 @@ at your option. All files in the project carrying such
 notice may not be copied, modified, or distributed except
 according to those terms.
 
-=== Text 186 ===
+=== Text 187 ===
 Applies to:
   untrusted 0.9.0 (LICENSE.txt)
 
@@ -16105,7 +16351,7 @@ Applies to:
 // ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-=== Text 187 ===
+=== Text 188 ===
 Applies to:
   ureq 3.6.0 (LICENSE-MIT)
 
@@ -16131,7 +16377,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== Text 188 ===
+=== Text 189 ===
 Applies to:
   ureq-proto 0.7.2 (LICENSE-MIT.txt)
 
@@ -16143,7 +16389,7 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-=== Text 189 ===
+=== Text 190 ===
 Applies to:
   urlpattern 0.6.0 (LICENSE)
 
@@ -16169,7 +16415,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== Text 190 ===
+=== Text 191 ===
 Applies to:
   utf8_iter 1.1.0 (COPYRIGHT)
 
@@ -16216,7 +16462,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 
-=== Text 191 ===
+=== Text 192 ===
 Applies to:
   utf8_iter 1.1.0 (LICENSE-MIT)
   utf_types 1.0.0 (LICENSE-MIT)
@@ -16247,7 +16493,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== Text 192 ===
+=== Text 193 ===
 Applies to:
   utf_types 1.0.0 (COPYRIGHT)
 
@@ -16272,7 +16518,7 @@ limitations under the Licenses.
 Test code is dedicated to the Public Domain when so designated (see
 the individual files for PD/CC0-dedicated sections).
 
-=== Text 193 ===
+=== Text 194 ===
 Applies to:
   uuid 1.29.3 (LICENSE-MIT)
 
@@ -16303,7 +16549,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== Text 194 ===
+=== Text 195 ===
 Applies to:
   vite 8.4.5 (LICENSE.md)
 
@@ -18598,7 +18844,7 @@ Repository: https://github.com/sveltejs/zimmerframe
 > OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 > SOFTWARE.
 
-=== Text 195 ===
+=== Text 196 ===
 Applies to:
   w3c-keyname 2.2.8 (LICENSE)
 
@@ -18622,7 +18868,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-=== Text 196 ===
+=== Text 197 ===
 Applies to:
   weave-core 0.7.0 (LICENSE-MIT)
 
@@ -18652,7 +18898,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== Text 197 ===
+=== Text 198 ===
 Applies to:
   web-time 1.1.0 (LICENSE-APACHE)
 
@@ -18858,7 +19104,7 @@ Applies to:
    See the License for the specific language governing permissions and
    limitations under the License.
 
-=== Text 198 ===
+=== Text 199 ===
 Applies to:
   web-time 1.1.0 (LICENSE-MIT)
 
@@ -18884,7 +19130,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== Text 199 ===
+=== Text 200 ===
 Applies to:
   webpki-roots 1.0.12 (LICENSE)
 
@@ -18950,7 +19196,31 @@ agreement.
 of Data, including for example machine learning models and models'
 insights.
 
-=== Text 200 ===
+=== Text 201 ===
+Applies to:
+  winapi 0.3.9 (LICENSE-MIT)
+
+Copyright (c) 2015-2018 The winapi-rs Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+=== Text 202 ===
 Applies to:
   window-vibrancy 0.8.1 (LICENSE-MIT)
 
@@ -18976,7 +19246,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== Text 201 ===
+=== Text 203 ===
 Applies to:
   window-vibrancy 0.8.1 (LICENSE.spdx)
 
@@ -19000,7 +19270,322 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/window-vibrancy.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/window-vibrancy.git
 Creator: Person: Daniel Thompson-Yvetot
 
-=== Text 202 ===
+=== Text 204 ===
+Applies to:
+  windows 0.62.2 (license-apache-2.0)
+  windows-collections 0.3.2 (license-apache-2.0)
+  windows-core 0.62.2 (license-apache-2.0)
+  windows-future 0.3.2 (license-apache-2.0)
+  windows-link 0.2.1 (license-apache-2.0)
+  windows-link 0.101.0 (license-apache-2.0)
+  windows-numerics 0.3.1 (license-apache-2.0)
+  windows-result 0.4.1 (license-apache-2.0)
+  windows-strings 0.5.1 (license-apache-2.0)
+  windows-sys 0.61.2 (license-apache-2.0)
+  windows-sys 0.101.0 (license-apache-2.0)
+  windows-threading 0.2.1 (license-apache-2.0)
+  windows-version 0.1.7 (license-apache-2.0)
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright (c) Microsoft Corporation.
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+
+=== Text 205 ===
+Applies to:
+  windows 0.62.2 (license-mit)
+  windows-collections 0.3.2 (license-mit)
+  windows-core 0.62.2 (license-mit)
+  windows-future 0.3.2 (license-mit)
+  windows-link 0.2.1 (license-mit)
+  windows-link 0.101.0 (license-mit)
+  windows-numerics 0.3.1 (license-mit)
+  windows-result 0.4.1 (license-mit)
+  windows-strings 0.5.1 (license-mit)
+  windows-sys 0.61.2 (license-mit)
+  windows-sys 0.101.0 (license-mit)
+  windows-threading 0.2.1 (license-mit)
+  windows-version 0.1.7 (license-mit)
+
+    MIT License
+
+    Copyright (c) Microsoft Corporation.
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE
+
+=== Text 206 ===
+Applies to:
+  windows 0.62.2 (src/Windows/Win32/Security/LicenseProtection/mod.rs)
+
+#[inline]
+pub unsafe fn RegisterLicenseKeyWithExpiration<P0>(licensekey: P0, validityindays: u32) -> windows_core::Result<LicenseProtectionStatus>
+where
+    P0: windows_core::Param<windows_core::PCWSTR>,
+{
+    windows_core::link!("licenseprotection.dll" "system" fn RegisterLicenseKeyWithExpiration(licensekey : windows_core::PCWSTR, validityindays : u32, status : *mut LicenseProtectionStatus) -> windows_core::HRESULT);
+    unsafe {
+        let mut result__ = core::mem::zeroed();
+        RegisterLicenseKeyWithExpiration(licensekey.param().abi(), validityindays, &mut result__).map(|| result__)
+    }
+}
+#[inline]
+pub unsafe fn ValidateLicenseKeyProtection<P0>(licensekey: P0, notvalidbefore: *mut super::super::Foundation::FILETIME, notvalidafter: *mut super::super::Foundation::FILETIME, status: *mut LicenseProtectionStatus) -> windows_core::Result<()>
+where
+    P0: windows_core::Param<windows_core::PCWSTR>,
+{
+    windows_core::link!("licenseprotection.dll" "system" fn ValidateLicenseKeyProtection(licensekey : windows_core::PCWSTR, notvalidbefore : *mut super::super::Foundation:: FILETIME, notvalidafter : *mut super::super::Foundation:: FILETIME, status : *mut LicenseProtectionStatus) -> windows_core::HRESULT);
+    unsafe { ValidateLicenseKeyProtection(licensekey.param().abi(), notvalidbefore as _, notvalidafter as _, status as _).ok() }
+}
+pub const LicenseKeyAlreadyExists: LicenseProtectionStatus = LicenseProtectionStatus(4i32);
+pub const LicenseKeyCorrupted: LicenseProtectionStatus = LicenseProtectionStatus(3i32);
+pub const LicenseKeyNotFound: LicenseProtectionStatus = LicenseProtectionStatus(1i32);
+pub const LicenseKeyUnprotected: LicenseProtectionStatus = LicenseProtectionStatus(2i32);
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct LicenseProtectionStatus(pub i32);
+pub const Success: LicenseProtectionStatus = LicenseProtectionStatus(0i32);
+
+=== Text 207 ===
+Applies to:
+  windows-sys 0.61.2 (src/Windows/Win32/Security/LicenseProtection/mod.rs)
+
+windows_link::link!("licenseprotection.dll" "system" fn RegisterLicenseKeyWithExpiration(licensekey : windows_sys::core::PCWSTR, validityindays : u32, status : *mut LicenseProtectionStatus) -> windows_sys::core::HRESULT);
+windows_link::link!("licenseprotection.dll" "system" fn ValidateLicenseKeyProtection(licensekey : windows_sys::core::PCWSTR, notvalidbefore : *mut super::super::Foundation:: FILETIME, notvalidafter : *mut super::super::Foundation:: FILETIME, status : *mut LicenseProtectionStatus) -> windows_sys::core::HRESULT);
+pub const LicenseKeyAlreadyExists: LicenseProtectionStatus = 4i32;
+pub const LicenseKeyCorrupted: LicenseProtectionStatus = 3i32;
+pub const LicenseKeyNotFound: LicenseProtectionStatus = 1i32;
+pub const LicenseKeyUnprotected: LicenseProtectionStatus = 2i32;
+pub type LicenseProtectionStatus = i32;
+pub const Success: LicenseProtectionStatus = 0i32;
+
+=== Text 208 ===
+Applies to:
+  windows-sys 0.101.0 (src/Windows/Win32/Security/LicenseProtection/mod.rs)
+
+windows_link::link!("licenseprotection.dll" "system" fn RegisterLicenseKeyWithExpiration(licensekey : windows_sys::core::PCWSTR, validityindays : u32, status : *mut LicenseProtectionStatus) -> windows_sys::core::HRESULT);
+#[cfg(feature = "Win32_Foundation")]
+windows_link::link!("licenseprotection.dll" "system" fn ValidateLicenseKeyProtection(licensekey : windows_sys::core::PCWSTR, notvalidbefore : *mut super::super::Foundation::FILETIME, notvalidafter : *mut super::super::Foundation::FILETIME, status : *mut LicenseProtectionStatus) -> windows_sys::core::HRESULT);
+pub const LicenseKeyAlreadyExists: LicenseProtectionStatus = 4;
+pub const LicenseKeyCorrupted: LicenseProtectionStatus = 3;
+pub const LicenseKeyNotFound: LicenseProtectionStatus = 1;
+pub const LicenseKeyUnprotected: LicenseProtectionStatus = 2;
+pub type LicenseProtectionStatus = i32;
+pub const Success: LicenseProtectionStatus = 0;
+
+=== Text 209 ===
 Applies to:
   winnow 0.7.15 (LICENSE-MIT)
   winnow 1.0.5 (LICENSE-MIT)
@@ -19024,7 +19609,32 @@ LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-=== Text 203 ===
+=== Text 210 ===
+Applies to:
+  winreg 0.10.1 (LICENSE)
+  winreg 0.56.0 (LICENSE)
+
+Copyright (c) 2015 Igor Shaula
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+=== Text 211 ===
 Applies to:
   wry 0.58.2 (LICENSE-MIT)
 
@@ -19050,7 +19660,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== Text 204 ===
+=== Text 212 ===
 Applies to:
   wry 0.58.2 (LICENSE.spdx)
 
@@ -19075,7 +19685,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/wry.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/wry.git
 Creator: Person: Daniel Thompson-Yvetot
 
-=== Text 205 ===
+=== Text 213 ===
 Applies to:
   zeroize 1.9.2 (LICENSE-MIT)
 
@@ -19105,7 +19715,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== Text 206 ===
+=== Text 214 ===
 Applies to:
   zlib-rs 0.6.10 (LICENSE)
 
