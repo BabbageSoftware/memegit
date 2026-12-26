@@ -37,12 +37,12 @@ use self::windows as os;
 
 #[cfg(target_os = "macos")]
 pub use macos::KeychainStore;
+use os::SSH_KEYGEN;
 #[cfg(not(test))]
 pub use os::copy_text;
-pub use os::{local_date, owner_only, private_folder};
 #[cfg(not(test))]
 use os::open_in_browser;
-use os::SSH_KEYGEN;
+pub use os::{local_date, owner_only, private_folder};
 
 /// Runs `ssh-keygen` with `args`, no input and an empty environment; its standard output.
 fn ssh_keygen(args: &[&std::ffi::OsStr], what: &str) -> Result<Vec<u8>> {

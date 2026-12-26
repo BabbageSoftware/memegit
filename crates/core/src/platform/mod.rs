@@ -26,10 +26,10 @@ use std::time::{Duration, SystemTime};
 
 use crate::{CoreError, ErrorKind, Result};
 
-#[cfg(unix)]
-mod unix;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(unix)]
+mod unix;
 #[cfg(target_os = "macos")]
 use macos as os;
 #[cfg(target_os = "linux")]
