@@ -207,6 +207,8 @@ test("what it says aloud changes at most once a second; the visible text follows
   act(() => void fetchRepo(1, "origin"));
   await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
   const opId = commands.fetchAll.mock.calls[0][1] as string;
+  // The region is there, empty, from the run's start, so its first words are read.
+  expect(spoken().textContent).toBe("");
   await act(async () => void vi.advanceTimersByTime(1000));
   expect(spoken().textContent).toBe("Fetching origin: Starting…");
   await emit("progress", { op_id: opId, phase: "Receiving objects", percent: 10 });
@@ -223,6 +225,10 @@ test("what it says aloud changes at most once a second; the visible text follows
   expect(screen.getByRole("contentinfo", { name: "Status bar" }).querySelector("[role=status]")).toBeNull();
   expect(document.querySelectorAll("[data-mg-indicator] [role=status]").length).toBe(1);
   await act(async () => run.resolve(null));
+  // Once nothing runs and nothing is left to say, the region goes: the page's one status is
+  // then whatever else speaks.
+  await act(async () => void (await vi.advanceTimersByTimeAsync(1000)));
+  expect(screen.queryByRole("status")).toBeNull();
 });
 
 test("it stays live and pressable above a dialog; a press on it keeps the focus in the dialog; no band along the top", async () => {

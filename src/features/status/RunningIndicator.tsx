@@ -26,7 +26,8 @@
  * A label may hold a branch or remote name: it is shown, titled, named and spoken through
  * `oneLine`, cut with an ellipsis when long, its whole text in `title`. What the indicator
  * says aloud is in one `role="status"` region of its own (the bar is not a live region),
- * changing at most once a second, while its visible text follows every report.
+ * there only while something runs or its last words are out, changing at most once a second,
+ * while its visible text follows every report.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -130,9 +131,13 @@ export function RunningIndicator({ repoId }: { repoId: RepoId | null }) {
           // While a dialog is open a press here keeps the focus in the dialog.
           onMouseDown={(e) => topLayer() !== null && e.preventDefault()}
         >
-          <div role="status" className="sr-only">
-            {said}
-          </div>
+          {/* Mounted empty with the first run (its words come a second later, so they are
+              read), and gone once nothing runs and nothing is left to say. */}
+          {(items.length > 0 || said !== "") && (
+            <div role="status" className="sr-only">
+              {said}
+            </div>
+          )}
           {items.length > 0 && (
             <div
               role="group"
