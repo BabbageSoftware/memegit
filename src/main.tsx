@@ -3,8 +3,11 @@
  * read, the palette's request for the core's command templates (asked again when the
  * palette opens with none held), auto fetch's listening and the listener for merges whose
  * step could not be recorded. Their failures become
- * notices (`notifyError`); a failed settings read is told once, by the theme's reader. Then
- * it renders `Root` inside React's StrictMode, which in development runs each effect twice.
+ * notices (`notifyError`); a failed settings read is told once, by the theme's reader.
+ * Alongside them it asks the core which system the app runs on (`app_platform`), and the
+ * first render waits for that one answer: keys and labels follow it from the first frame.
+ * A failed read is told, and the app starts as on macOS. Then it renders `Root` inside
+ * React's StrictMode, which in development runs each effect twice.
  */
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -18,6 +21,7 @@ import { startFastForward } from "./features/settings/fastForward";
 import { loadPreviews } from "./features/palette/previews";
 import { startAutoFetch } from "./features/remotes/autoFetch";
 import { startMergeNotRecorded } from "./features/pulls/mergeNotRecorded";
+import { installBrowserKeyGuard, setOs } from "./platform";
 
 /**
  * The launch's one settings read, handed to each reader of it; each keeps its own guard, so a
@@ -45,8 +49,20 @@ startAutoFetch((e) => notifyError(toCoreError(e)));
 // A merge GitHub made whose step could not be recorded: said at once, under its repository.
 startMergeNotRecorded((e) => notifyError(toCoreError(e)));
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <Root />
-  </StrictMode>,
-);
+// The system the app runs on, asked after the reads above have started: the first render
+// waits for it alone. On Windows the web engine's own keys (reload, print, find) are then
+// switched off.
+commands
+  .appPlatform()
+  .then(({ os }) => {
+    setOs(os);
+    installBrowserKeyGuard();
+  })
+  .catch((e: unknown) => notifyError(toCoreError(e)))
+  .finally(() =>
+    createRoot(document.getElementById("root")!).render(
+      <StrictMode>
+        <Root />
+      </StrictMode>,
+    ),
+  );

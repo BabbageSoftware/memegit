@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act } from "@testing-library/react";
 import { vi, type Mock } from "vitest";
+import { setOsForTests } from "../platform";
 import { headOidFromRefs } from "./headOid";
 import { quietSteps, quietUndoCover, quietUndoPlan } from "./steps";
 import type { AddedFetch_Serialize, PrList_Serialize, PrRefresh_Serialize } from "../ipc/bindings";
@@ -68,6 +69,9 @@ export function resetBindings(): void {
     c.mockResolvedValue(null);
   }
   commands.appVersion.mockResolvedValue("0.0.0-test");
+  // The app runs on macOS unless a test injects another system (`setOsForTests`).
+  commands.appPlatform.mockResolvedValue({ os: "macos" });
+  setOsForTests("macos");
   commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [], notices: [], seq: 1 });
   commands.refsList.mockResolvedValue({ head: { Unborn: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, worktrees: [] });
   // HEAD's id follows whatever the references read is set to answer, so the two never disagree.
