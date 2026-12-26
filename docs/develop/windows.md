@@ -1,0 +1,180 @@
+# Building on Windows
+
+Windows support is in progress. Nothing has been built or run on Windows yet, and the README
+still lists Windows as not supported. This page is for the person who builds memegit on a Windows
+PC during the port: what to install, the one script to run, and the log file to send back.
+
+The code for Windows is written on a Mac that has no Windows compiler. Each round goes like this:
+pull `main` on the PC, run `scripts\windows\check.ps1`, send back `target\windows-check.log`.
+The script does not stop at the first failing step, so one run reports as much as it can.
+
+## What to install
+
+| What | Version | Notes |
+| --- | --- | --- |
+| [Git for Windows](https://git-scm.com/download/win) | 2.35 or later | The app runs it, and so do the tests. Automatic conflict resolution needs 2.43 or later. |
+| [Rust through rustup](https://rustup.rs) | `1.100.1`, from `rust-toolchain.toml` | Take the default host, `x86_64-pc-windows-msvc`. Then install the pinned toolchain once (below). |
+| [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) | current | In the installer, choose the workload "Desktop development with C++". It brings the MSVC compiler and linker and a Windows SDK. The Rust build compiles C code (`aws-lc-sys`, `ring`, the tree-sitter grammars) and links with them. |
+| [Node.js](https://nodejs.org/) | `^22.22.2`, `^24.15.0` or 26 or later | The range `jsdom` asks for ([building.md](building.md#nodejs-and-npm)). npm comes with it. |
+| [WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) | Evergreen | Windows 11 has it. On Windows 10, install it if the script reports it missing. |
+
+No NASM, CMake or Perl is needed: `aws-lc-rs` turns on `aws-lc-sys`'s `prebuilt-nasm` feature,
+so on x64 Windows `aws-lc-sys` uses its prebuilt assembly objects when no `nasm` is found, and it
+compiles the C code with the `cc` crate.
+
+The script runs with `RUSTUP_AUTO_INSTALL=0`, so it does not download a missing toolchain. In the
+checkout, install the pinned one once, with the two components the checks use:
+
+```powershell
+rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
+```
+
+Windows 10 version 1809 (build 17763) or later, x64, is the target. Administrator rights are not
+needed for anything on this page except the installers above.
+
+## Getting the code
+
+Clone to a short path, such as `C:\src\memegit`. Cargo's build folders are deep, and Windows
+limits a path to 260 characters unless long paths are on (the script reports
+`LongPathsEnabled` and `core.longpaths`; it changes neither).
+
+```powershell
+git clone https://github.com/Nodios/memegit.git C:\src\memegit
+cd C:\src\memegit
+```
+
+### Line endings
+
+The Git for Windows installer sets `core.autocrlf=true`, which checks text files out with CRLF.
+`.gitattributes` at the repository root says `* text=auto eol=lf`, so every text file is checked
+out with LF whatever `core.autocrlf` says. That matters: tests compare generated files byte for
+byte (`src/ipc/bindings.ts`, the third-party notices), the shell scripts run under bash, and the
+fixtures hold exact bytes. `crates/core/tests/fixtures/auto_resolve/.gitattributes` turns all
+conversion off for those fixtures.
+
+A checkout made before `.gitattributes` existed keeps its CRLF files; the script's "line endings"
+line says so. To check every file out again (this throws away uncommitted changes):
+
+```powershell
+git rm --cached -r -q .
+git reset --hard
+```
+
+## Running the check
+
+From the repository root:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\windows\check.ps1
+```
+
+`-ExecutionPolicy Bypass` applies to that one run; no setting changes. The script can be started
+from any folder (give its full path). It is written for Windows PowerShell 5.1, the one Windows
+includes.
+
+| Switch | What it does |
+| --- | --- |
+| `-Install` | Runs `npm ci` even when `node_modules` exists. Without it, `npm ci` runs only when `node_modules` is missing. |
+| `-SkipTests` | Leaves out the two `cargo test` steps. |
+| `-Bundle` | Also runs `tauri build`, which builds the installer, and prints its path. |
+| `-Only <step>` | Runs the prerequisites and that one step. |
+
+The steps, in order. Each runs even when an earlier one failed. A step that cannot run at all
+(cargo missing, `node_modules` missing) says `skipped: needs …`.
+
+| Step | Runs |
+| --- | --- |
+| `prerequisites` | Reports Windows and the processor, Git, rustup, rustc, cargo, the Rust host and targets, clippy and rustfmt, the MSVC linker (through `vswhere`), the Windows SDK, Node and npm against the range above, the WebView2 Runtime, free disk space, long paths, `core.autocrlf` and the line endings of four files, `src-tauri\icons\icon.ico`, and NSIS. Never fails the run on its own. |
+| `npm-ci` | `npm ci` |
+| `check-askpass` | `cargo check --locked --keep-going -p memegit-askpass` |
+| `check-core` | `cargo check --locked --keep-going -p memegit-core` |
+| `check-app` | `cargo check --locked --keep-going -p memegit` |
+| `check-all-targets` | `cargo check --locked --keep-going --workspace --all-targets` (the tests compile) |
+| `clippy` | `cargo clippy --locked --keep-going --workspace --all-targets -- -D warnings` |
+| `tsc` | `node node_modules\typescript\bin\tsc --noEmit` |
+| `vitest` | `node node_modules\vitest\vitest.mjs run` |
+| `vite-build` | `node node_modules\vite\bin\vite.js build` |
+| `test-core` | `cargo test --locked --workspace --exclude memegit --no-fail-fast` |
+| `test-app` | `cargo test --locked -p memegit --no-fail-fast` |
+| `build-app` | `cargo build --locked -p memegit` |
+| `bundle` | `node node_modules\@tauri-apps\cli\tauri.js build` (with `-Bundle` only) |
+
+The tests are split in two so that the core's tests still run when the app crate does not build.
+`test-core`, `test-app` and `build-app` print compiler messages in cargo's short form; the check
+steps before them print any compiler error in full. The interface tools run through `node` with
+the file that `node_modules\.bin`'s shims run.
+
+The script sets, for its own process only, `CARGO_TERM_COLOR=never`, `NO_COLOR=1`,
+`RUST_BACKTRACE=1` and `RUSTUP_AUTO_INSTALL=0`. It contacts nothing itself; cargo and npm fetch
+from crates.io and npm's registry. With `-Bundle`, `tauri build` also downloads NSIS from GitHub
+when it finds none through `NSIS_PATH` or `PATH`.
+
+### What to send back
+
+Everything goes to one file, `target\windows-check.log` (UTF-8). The console shows one line per
+step, then a summary: each step's result and time, the cargo and vitest test counts, and the log's
+full path. Send that file back.
+
+The exit status is 0 when every step that ran passed and none was skipped for a missing tool, and
+1 otherwise.
+
+## Running the app
+
+Once `check-app` passes:
+
+```powershell
+npm ci
+npm run tauri dev
+```
+
+`npm run tauri build` (or the script's `-Bundle`) builds the installer, an `.exe` under
+`target\release\bundle\nsis\`.
+
+### npm scripts on Windows
+
+| Command | On Windows |
+| --- | --- |
+| `npm run tauri dev`, `npm run tauri build` | Need no bash: their hooks (`beforeDevCommand`, `beforeBuildCommand` in `src-tauri/tauri.conf.json`) are `npm run dev` and `npm run build`, plain commands. |
+| `npm run bindings` | Needs no bash: it is `node scripts/bindings.mjs`, which sets `UPDATE_BINDINGS=1` itself. |
+| `npm run notices` | Needs no bash: it is a Node script. |
+| `npm run check` | Does not run: it is `scripts/check.sh`, a bash script, and stays the full check on macOS ([checks.md](checks.md)). On Windows, run `scripts\windows\check.ps1`. |
+| `npm run fixtures`, the `measure-*.sh` scripts | Not for Windows: the benches and their gates are measured on macOS ([benchmarks-and-gates.md](benchmarks-and-gates.md)). |
+
+## The installer
+
+The Windows bundle settings are in `src-tauri/tauri.windows.conf.json`, which Tauri merges over
+`src-tauri/tauri.conf.json` when it builds for Windows; macOS reads the shared file alone.
+
+| Key | Value | What it means |
+| --- | --- | --- |
+| `bundle.targets` | `["nsis"]` | An NSIS installer, an `.exe`. |
+| `bundle.windows.nsis.installMode` | `currentUser` | Installs for the current user, with no administrator prompt. |
+| `bundle.windows.webviewInstallMode` | `downloadBootstrapper`, `silent` | Where the WebView2 Runtime is missing, the installer downloads Microsoft's bootstrapper and runs it. Where it is present, nothing is downloaded. |
+| `bundle.icon` | `icons/icon.ico`, `icons/icon.png` | The `.ico` is the executable's and the installer's icon. |
+
+The shared file keeps the identifier `com.memegit.app`, the helper `memegit-askpass` in
+`externalBin` (Tauri installs it beside `memegit.exe`, where the app looks for it), and the two files in
+`resources`: `THIRD-PARTY-NOTICES.txt` and `LICENSE`. On MSVC the app's build script builds the
+helper with the C runtime linked statically, as `tauri-build` does for the app, so neither needs
+the Visual C++ Redistributable.
+
+The installer is not signed. Windows SmartScreen shows "Windows protected your PC" when it is
+started; choose "More info", then "Run anyway".
+
+## Known limits
+
+- **In progress.** Nothing on this page has been tried on Windows yet. Expect the first rounds to
+  fail to compile.
+- **No `icon.ico` yet.** `src-tauri/icons/` holds `icon.icns` and `icon.png` only. `tauri-build`
+  needs `icons/icon.ico` for the Windows executable's resources, so `check-app` and every later
+  step that builds the app fail until it is added. The script's prerequisites report it.
+- **Tests that assume Unix.** Many Rust tests run shell scripts, Unix paths or Unix process
+  checks, and the Vitest tests of `scripts/check.sh` and the measure scripts run bash. They fail
+  on Windows until they are ported; the log names them.
+- **Unsigned installer.** SmartScreen warns, as above.
+- **Cancel ends Git at once.** On Windows a cancel ends the Git process and its children
+  immediately; Git cannot clean up, so a cancelled write may leave `.git\index.lock` behind.
+  Remove it once no Git program is running in that repository.
+- **`core.autocrlf`.** With `core.autocrlf=true` (Git for Windows' default), Git converts nearly
+  every text file, and automatic conflict resolution leaves every file Git converts as it is, so
+  on such a machine it resolves little.
