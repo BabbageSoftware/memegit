@@ -121,15 +121,25 @@ function sources(dir: string): string[] {
   });
 }
 
-test("no source but platform.ts asks the web engine which system it runs on", () => {
+/** Where the build-time system may be named: its reader, its mapping and its declaration (the config is outside `src`). */
+const KNOWS_THE_BUILD = new Set(["platform.ts", "buildOs.ts", "vite-env.d.ts"]);
+
+test("no source but platform.ts asks the web engine which system it runs on, or reads the build's system", () => {
   const found: string[] = [];
   for (const path of sources(SRC)) {
     const file = relative(SRC, path);
-    if (file === "platform.ts") continue;
     const text = readFileSync(path, "utf8");
-    for (const word of ["navigator.platform", "userAgent", "userAgentData"]) if (text.includes(word)) found.push(`${file}: ${word}`);
+    const words = KNOWS_THE_BUILD.has(file) ? [] : ["navigator.platform", "userAgent", "userAgentData", "__MG_OS__", "process.platform"];
+    for (const word of words) if (text.includes(word)) found.push(`${file}: ${word}`);
   }
   expect(found).toEqual([]);
+});
+
+test("the scan would catch the build's system read elsewhere", () => {
+  const files = sources(SRC).map((p) => relative(SRC, p));
+  for (const file of KNOWS_THE_BUILD) expect(files).toContain(file);
+  expect(readFileSync(resolve(SRC, "buildOs.ts"), "utf8")).toContain("TAURI_ENV_PLATFORM");
+  expect(readFileSync(resolve(SRC, "platform.ts"), "utf8")).toContain("__MG_OS__");
 });
 
 test("the scan reads the sources it should", () => {
