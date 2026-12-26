@@ -13,7 +13,8 @@
 //!   askpass helper with no socket variable), `COPY_PROGRAM` / `CAT_PROGRAM` / `SED_PROGRAM`
 //!   (as Git for Windows' `sh` sees them), `random_bytes` (`BCryptGenRandom`), `key_parent`
 //!   (the local data folder).
-//! - `fs.rs`, files and paths: `open_no_follow` (final-path compare), `writable` (read-only
+//! - `fs.rs`, files and paths: `open_no_follow` (link and junction tags refused, other
+//!   reparse points read through their filter, final-path compare), `writable` (read-only
 //!   attribute, then the ACL), `copy_attributes` (nothing: the replace keeps them),
 //!   `replace_keeping_attributes` (`ReplaceFileW`, with retries), `rename_over`
 //!   (`MoveFileExW`, with retries), `set_executable` (nothing), `make_symlink`
@@ -40,7 +41,8 @@
 //!   `lead_own_group` / `lead_own_group_std` (`CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP |
 //!   CREATE_SUSPENDED`), `no_console` / `no_console_tokio` (`CREATE_NO_WINDOW`), `at_exit`.
 //! - `pty.rs`, the terminal (event-based, never a timer): `PtyFd` (`read_within`,
-//!   `read_or_woken`, `Write`), `pty_fd`, `Waker`, `Wake`, `wake`, `wake_pipe`.
+//!   `read_or_woken`, `Write`), `pty_reader_fd`, `pty_writer_fd`, `Waker`, `Wake`, `wake`,
+//!   `wake_pipe`, `EXIT_DRAIN_WAIT`, `drop_master`.
 //! - `repo.rs`: the Windows forms of the repository rules shared code asks for (stream W-E),
 //!   re-exported whole.
 //!
@@ -93,7 +95,9 @@ pub(super) use self::process::{
     Tree, at_exit, child_exited, lead_own_group, lead_own_group_std, no_console, no_console_tokio,
     process_alive, process_start_time, wait_child_exited,
 };
-pub(super) use self::pty::{PtyFd, Wake, Waker, pty_fd, wake, wake_pipe};
+pub(super) use self::pty::{
+    EXIT_DRAIN_WAIT, PtyFd, Wake, Waker, drop_master, pty_reader_fd, pty_writer_fd, wake, wake_pipe,
+};
 // What W-E's file supplies is not fixed by `platform/mod.rs` alone; whatever it declares
 // `pub(in crate::platform)` is reached as `os::…`.
 pub(super) use self::repo::*;

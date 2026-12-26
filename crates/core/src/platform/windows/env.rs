@@ -13,7 +13,8 @@ use windows_sys::Win32::Security::Cryptography::{
     BCRYPT_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_VALUE_TYPE, RRF_RT_REG_SZ, RegGetValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_ROUTINE_FLAGS, REG_VALUE_TYPE, RRF_RT_REG_SZ,
+    RRF_SUBKEY_WOW6432KEY, RegGetValueW,
 };
 
 use super::rules;
@@ -46,7 +47,8 @@ pub(super) fn app_local_dir() -> Option<PathBuf> {
 /// compares paths, ignoring case): each full folder of `PATH`; Git for Windows' install
 /// folders under `%ProgramFiles%`, `%ProgramW6432%` and `%ProgramFiles(x86)%`; the per-user
 /// install under `%LOCALAPPDATA%\Programs`; the `InstallPath` its installer records in the
-/// registry (the machine's, then the user's); scoop's. A relative entry is never a
+/// registry (the machine's, then the user's, then the machine's 32-bit view, where a 32-bit
+/// Git for Windows records it); scoop's. A relative entry is never a
 /// candidate. winget installs into `%ProgramFiles%`, which is covered.
 pub(in crate::platform) fn git_candidates() -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
@@ -57,8 +59,13 @@ pub(in crate::platform) fn git_candidates() -> Vec<PathBuf> {
         found.extend(env_dir(var).map(|dir| dir.join(r"Git\cmd\git.exe")));
     }
     found.extend(env_dir("LOCALAPPDATA").map(|dir| dir.join(r"Programs\Git\cmd\git.exe")));
-    for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
-        found.extend(registry_install_path(root).map(|dir| dir.join(r"cmd\git.exe")));
+    let views: [(HKEY, REG_ROUTINE_FLAGS); 3] = [
+        (HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ),
+        (HKEY_CURRENT_USER, RRF_RT_REG_SZ),
+        (HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ | RRF_SUBKEY_WOW6432KEY),
+    ];
+    for (root, flags) in views {
+        found.extend(registry_install_path(root, flags).map(|dir| dir.join(r"cmd\git.exe")));
     }
     let scoop = env_dir("USERPROFILE").map(|dir| dir.join(r"scoop\apps\git\current\cmd\git.exe"));
     found.extend(scoop);
@@ -72,9 +79,9 @@ pub(in crate::platform) fn git_candidates() -> Vec<PathBuf> {
 }
 
 /// The `InstallPath` value of `SOFTWARE\GitForWindows` under `root` (the key Git for
-/// Windows' installer writes), when it is a full path; `None` when the key or the value is
-/// missing or not text.
-fn registry_install_path(root: HKEY) -> Option<PathBuf> {
+/// Windows' installer writes), read with `flags` (`RRF_RT_REG_SZ`, and the registry view),
+/// when it is a full path; `None` when the key or the value is missing or not text.
+fn registry_install_path(root: HKEY, flags: REG_ROUTINE_FLAGS) -> Option<PathBuf> {
     let subkey: Vec<u16> = wide(OsStr::new(r"SOFTWARE\GitForWindows"));
     let value: Vec<u16> = wide(OsStr::new("InstallPath"));
     let mut size: u32 = 0;
@@ -85,7 +92,7 @@ fn registry_install_path(root: HKEY) -> Option<PathBuf> {
             root,
             subkey.as_ptr(),
             value.as_ptr(),
-            RRF_RT_REG_SZ,
+            flags,
             std::ptr::null_mut::<REG_VALUE_TYPE>(),
             std::ptr::null_mut::<std::ffi::c_void>(),
             &mut size,
@@ -103,7 +110,7 @@ fn registry_install_path(root: HKEY) -> Option<PathBuf> {
             root,
             subkey.as_ptr(),
             value.as_ptr(),
-            RRF_RT_REG_SZ,
+            flags,
             std::ptr::null_mut::<REG_VALUE_TYPE>(),
             buf.as_mut_ptr().cast::<std::ffi::c_void>(),
             &mut bytes,
@@ -142,15 +149,18 @@ pub(in crate::platform) fn program_in(dir: &Path, name: &str) -> Option<PathBuf>
 
 /// [`super::super::process_env`]: every variable whose name and value are UTF-8 (the others
 /// are left out, as on Unix), with each name in upper case (`PATH`, never `Path`), so the
-/// core's lookups and filters by name hold although Windows ignores case in names.
+/// core's lookups and filters by name hold although Windows ignores case in names. When two
+/// names differ only in case (`Path` and `PATH`, possible in a block a parent built), the
+/// first in the block wins, every time.
 pub(in crate::platform) fn process_env() -> HashMap<String, String> {
-    std::env::vars_os()
-        .filter_map(|(k, v)| {
-            let name: String = k.into_string().ok()?;
-            let value: String = v.into_string().ok()?;
-            Some((name.to_ascii_uppercase(), value))
-        })
-        .collect()
+    let mut env: HashMap<String, String> = HashMap::new();
+    for (k, v) in std::env::vars_os() {
+        let (Ok(name), Ok(value)) = (k.into_string(), v.into_string()) else {
+            continue;
+        };
+        env.entry(name.to_ascii_uppercase()).or_insert(value);
+    }
+    env
 }
 
 /// The first full folder of `PATH` that holds the file `name`, joined with it.

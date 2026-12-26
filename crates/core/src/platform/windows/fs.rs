@@ -9,59 +9,134 @@ use std::fs::{File, Metadata, OpenOptions};
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::io::AsRawHandle;
-use std::path::{Path, PathBuf};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
-use windows_sys::Win32::Foundation::{ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, HANDLE};
+use windows_sys::Win32::Foundation::{
+    ERROR_PRIVILEGE_NOT_HELD, ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
+    GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_WRITE_DATA, GetFileInformationByHandle, GetFinalPathNameByHandleW,
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, REPLACEFILE_IGNORE_ACL_ERRORS,
-    REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA, FileAttributeTagInfo,
+    FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    REPLACEFILE_IGNORE_ACL_ERRORS, REPLACEFILE_IGNORE_MERGE_ERRORS, ReOpenFile, ReplaceFileW,
+    SECURITY_IDENTIFICATION,
 };
 
-use super::env::wide;
 use super::rules;
 
 /// Every share mode: opening a file never stops another program reading, writing, renaming
 /// or deleting it.
 const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
-/// The error of an open refused because a link, a junction or another reparse point is in
-/// the path, or the file opened is not at the path asked for.
+/// The error of an open refused because a link, a junction or another refused reparse point
+/// is in the path, or the file opened is not at the path asked for.
 fn link_in_path() -> io::Error {
     io::Error::other("a link or junction is in the path")
 }
 
+/// `path` as a NUL-terminated UTF-16 string a file call accepts at any length (no
+/// `longPathAware` manifest needed): made full and normalised (`std::path::absolute`), then
+/// in its `\\?\` form ([`rules::long_form`]).
+fn long_wide(path: &Path) -> io::Result<Vec<u16>> {
+    let full: PathBuf = std::path::absolute(path)?;
+    let units: Vec<u16> = full.as_os_str().encode_wide().collect();
+    let mut out: Vec<u16> = rules::long_form(&units);
+    out.push(0);
+    Ok(out)
+}
+
+/// The attributes and reparse tag of the open `file`, read from its handle
+/// (`GetFileInformationByHandleEx` with `FileAttributeTagInfo`).
+fn tag_info(file: &File) -> io::Result<FILE_ATTRIBUTE_TAG_INFO> {
+    let mut info: FILE_ATTRIBUTE_TAG_INFO = FILE_ATTRIBUTE_TAG_INFO::default();
+    let size: u32 =
+        u32::try_from(std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>()).map_err(io::Error::other)?;
+    let handle: HANDLE = file.as_raw_handle();
+    // SAFETY: `handle` is open while `file` lives; the call writes at most `size` bytes into
+    // `info`, which holds that many.
+    let ok: i32 = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileAttributeTagInfo,
+            std::ptr::from_mut(&mut info).cast::<std::ffi::c_void>(),
+            size,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info)
+}
+
+/// Whether `info` is a reparse point that must not be followed or read as a file
+/// ([`rules::reparse_tag_refused`]: links, junctions, app execution aliases, sockets, FIFOs
+/// and devices).
+fn refused_reparse(info: &FILE_ATTRIBUTE_TAG_INFO) -> bool {
+    info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        && rules::reparse_tag_refused(info.ReparseTag)
+}
+
+/// The open `file` again, through its handle (`ReOpenFile`, never by path, so nothing on the
+/// way is walked again), without `FILE_FLAG_OPEN_REPARSE_POINT`: the filter that supplies a
+/// cloud, deduplicated or compressed file's content then serves the reads.
+fn reopen_through_filter(file: &File) -> io::Result<File> {
+    let original: HANDLE = file.as_raw_handle();
+    // SAFETY: `original` is open while `file` lives; the call returns a new handle or
+    // INVALID_HANDLE_VALUE.
+    let handle: HANDLE = unsafe { ReOpenFile(original, GENERIC_READ, SHARE_ALL, 0) };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a new, valid handle that nothing else owns.
+    Ok(File::from(unsafe { OwnedHandle::from_raw_handle(handle) }))
+}
+
 /// [`super::super::open_no_follow`]: opens `path` for reading, refusing when any part of it
-/// is a link, a junction or another reparse point.
+/// is a link or a junction.
 ///
 /// The file is opened with `FILE_FLAG_OPEN_REPARSE_POINT` (a link as the last part is
-/// opened itself, not followed) and `FILE_FLAG_BACKUP_SEMANTICS` (a folder opens too, as on
-/// Unix; the caller checks the type). Refused when the opened file is a reparse point, or
-/// when the path the system gives for the open handle (`GetFinalPathNameByHandleW`, which
-/// resolves every link and junction on the way) is not the full path asked for, compared
+/// opened itself, not followed), `FILE_FLAG_BACKUP_SEMANTICS` (a folder opens too, as on
+/// Unix; the caller checks the type) and `SECURITY_IDENTIFICATION` (a named pipe reached
+/// through a link cannot act as this user). Its reparse tag is read from the same handle:
+/// a tag that names another file (a link, a junction, a mount point), an app execution alias,
+/// a socket, a FIFO or a device is refused ([`rules::reparse_tag_refused`]). Any other reparse
+/// point (a OneDrive or other cloud file, deduplication, compression) keeps the file's own
+/// name: a file of that kind is opened again through its handle without the flag, so its
+/// content comes through its filter ([`reopen_through_filter`]).
+///
+/// Then the path the system gives for the open handle (`GetFinalPathNameByHandleW`, which
+/// resolves every link and junction on the way) must be the full path asked for, compared
 /// component by component without case. The handle is held throughout, so what is compared
 /// is what was opened: no race.
 ///
 /// Fails closed where Windows differs: an 8.3 short name in the path, a `\\?\` path, a volume
-/// mounted on a folder, a `subst` drive and a device name (`NUL`) are all refused, and so is
-/// a last part that is any reparse point, a link or not (a OneDrive file is one).
-/// Windows has no FIFOs in the file system, so the open never blocks; it never takes a
-/// console either.
+/// mounted on a folder, a `subst` drive and a device name (`NUL`) are all refused. Windows
+/// has no FIFOs in the file system (WSL's are refused by their tag), so the open never
+/// blocks; it never takes a console either.
 pub(in crate::platform) fn open_no_follow(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .share_mode(SHARE_ALL)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .security_qos_flags(SECURITY_IDENTIFICATION)
         .open(path)?;
-    let meta = file.metadata()?;
-    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    let info = tag_info(&file)?;
+    if refused_reparse(&info) {
         return Err(link_in_path());
     }
+    let reparse_file = info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        && info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0;
+    let file = if reparse_file {
+        reopen_through_filter(&file)?
+    } else {
+        file
+    };
     let asked = std::path::absolute(path)?;
     let opened = final_path(&file)?;
     if !rules::same_components(&asked, &opened) {
@@ -118,6 +193,7 @@ pub(in crate::platform) fn writable(path: &Path) -> bool {
         .access_mode(FILE_WRITE_DATA)
         .share_mode(SHARE_ALL)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .security_qos_flags(SECURITY_IDENTIFICATION)
         .open(path);
     match opened {
         Ok(_) => true,
@@ -134,19 +210,33 @@ pub(in crate::platform) fn copy_attributes(_from: &File, _to: &File) -> io::Resu
 /// [`super::super::replace_keeping_attributes`]: `ReplaceFileW`, which puts `temp` in the
 /// place of the existing `target` keeping the target's access control list, alternate
 /// streams, attributes and creation time (merge and ACL errors ignored, so a volume that
-/// cannot keep them does not stop the save). Retried on a sharing violation or access denied
-/// ([`rules::retry_transient`]), since an antivirus scanner holds a new file for a moment.
+/// cannot keep them does not stop the save). Both names go in their `\\?\` form
+/// ([`long_wide`]), so a long path works.
 ///
-/// When the replace moved the target aside but could not move `temp` in
-/// (`ERROR_UNABLE_TO_MOVE_REPLACEMENT_2`), no file has the target's name and the new content
-/// is still at `temp`: it is then moved there ([`rename_over`]), so the caller's cleanup of
-/// `temp` never leaves the target missing.
+/// First the target is opened again as [`open_no_follow`] opens it, and closed: by name it
+/// must still be a file reached without a link or junction, so the replace acts on what the
+/// caller checked (the caller has closed its own handle; the window left is the one
+/// `rename(2)` has on Unix).
+///
+/// The failures `ReplaceFileW` documents when no backup name is given, and what each leaves:
+/// - a sharing violation, access denied, or `ERROR_UNABLE_TO_REMOVE_REPLACED` (1175): nothing
+///   changed, both files as they were; retried ([`rules::retry_transient`], as an antivirus
+///   scanner holds a new file for a moment), then returned;
+/// - `ERROR_UNABLE_TO_MOVE_REPLACEMENT` (1176): the target no longer exists and the new
+///   content is still at `temp`; `ERROR_UNABLE_TO_MOVE_REPLACEMENT_2` (1177): the target was
+///   moved to a name of the system's choosing and the new content is still at `temp`. In both
+///   no file has the target's name, so `temp` is moved there ([`rename_over`]); if that fails
+///   too, its error is returned with the new content still at `temp` (the caller keeps `temp`
+///   whenever the target is missing).
+///
+/// No outcome leaves the content nowhere: the new content is at the target or at `temp`.
 pub(in crate::platform) fn replace_keeping_attributes(
     temp: &Path,
     target: &Path,
 ) -> io::Result<()> {
-    let target_w: Vec<u16> = wide(target.as_os_str());
-    let temp_w: Vec<u16> = wide(temp.as_os_str());
+    drop(open_no_follow(target)?);
+    let target_w: Vec<u16> = long_wide(target)?;
+    let temp_w: Vec<u16> = long_wide(temp)?;
     let flags: u32 = REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS;
     let replaced = rules::retry_transient(
         || {
@@ -170,8 +260,15 @@ pub(in crate::platform) fn replace_keeping_attributes(
         },
         std::thread::sleep,
     );
+    let moved_aside = [
+        ERROR_UNABLE_TO_MOVE_REPLACEMENT as i32,
+        ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 as i32,
+    ];
     match replaced {
-        Err(e) if e.raw_os_error() == Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 as i32) => {
+        Err(e)
+            if e.raw_os_error()
+                .is_some_and(|code| moved_aside.contains(&code)) =>
+        {
             rename_over(temp, target)
         }
         result => result,
@@ -180,10 +277,12 @@ pub(in crate::platform) fn replace_keeping_attributes(
 
 /// [`super::super::rename_over`]: `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING` (the name
 /// `to` is replaced; a link there is replaced, never followed) and `MOVEFILE_WRITE_THROUGH`
-/// (it returns once the move is on disk). Retried as [`replace_keeping_attributes`] is.
+/// (it returns once the move is on disk), both names in their `\\?\` form ([`long_wide`]).
+/// Retried as [`replace_keeping_attributes`] is. A failed move leaves both names as they
+/// were.
 pub(in crate::platform) fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
-    let from_w: Vec<u16> = wide(from.as_os_str());
-    let to_w: Vec<u16> = wide(to.as_os_str());
+    let from_w: Vec<u16> = long_wide(from)?;
+    let to_w: Vec<u16> = long_wide(to)?;
     let flags: u32 = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
     rules::retry_transient(
         || {
@@ -210,12 +309,18 @@ pub(in crate::platform) fn set_executable(path: &Path, _on: bool) -> io::Result<
     Ok(())
 }
 
+/// The error of [`make_symlink`] when Windows needs a privilege to make a link.
+const LINK_PRIVILEGE: &str = "Windows refused to make a symbolic link: turn on Developer \
+                              Mode, or set core.symlinks to false.";
+
 /// [`super::super::make_symlink`]: a symbolic link at `at` to `target`, which must be UTF-8
 /// (else `InvalidInput`), with `/` turned into `\` as Git for Windows does. A folder link
-/// when the target, read from `at`'s folder, is a folder now. std makes it with
-/// `CreateSymbolicLinkW` and `SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE`, which works
-/// without administrator rights when Developer Mode is on. The caller makes a link only when
-/// the repository's `core.symlinks` is true.
+/// when the target is relative and, read from `at`'s folder, is a folder now; a target with
+/// a drive, a share or a root is never looked at (that would reach another volume or a
+/// server) and gets a file link. std makes it with `CreateSymbolicLinkW` and
+/// `SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE`, which works without administrator rights
+/// when Developer Mode is on; without it, the error says so ([`LINK_PRIVILEGE`]). The caller
+/// makes a link only when the repository's `core.symlinks` is true.
 pub(in crate::platform) fn make_symlink(target: &[u8], at: &Path) -> io::Result<()> {
     let text = std::str::from_utf8(target).map_err(|_| {
         io::Error::new(
@@ -224,42 +329,85 @@ pub(in crate::platform) fn make_symlink(target: &[u8], at: &Path) -> io::Result<
         )
     })?;
     let target = PathBuf::from(text.replace('/', "\\"));
-    let seen_from = match at.parent() {
-        Some(dir) => dir.join(&target),
-        None => target.clone(),
-    };
-    if seen_from.is_dir() {
+    let relative =
+        !target.has_root() && !matches!(target.components().next(), Some(Component::Prefix(_)));
+    let folder = relative && at.parent().is_some_and(|dir| dir.join(&target).is_dir());
+    let made = if folder {
         std::os::windows::fs::symlink_dir(&target, at)
     } else {
         std::os::windows::fs::symlink_file(&target, at)
-    }
+    };
+    made.map_err(|e| {
+        if e.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD as i32) {
+            io::Error::new(e.kind(), LINK_PRIVILEGE)
+        } else {
+            e
+        }
+    })
 }
 
-/// [`super::super::dir_identity`]: the volume's serial number and the folder's file index
-/// (`GetFileInformationByHandle`), read from a handle opened without following a link or
-/// junction. `NotAFolder` for a reparse point, a file, or a path that does not open.
+/// The file id of the open `file` (`GetFileInformationByHandleEx` with `FileIdInfo`): the
+/// volume's 64-bit serial number and the file's 128-bit id.
+fn id_info(file: &File) -> io::Result<FILE_ID_INFO> {
+    let mut info: FILE_ID_INFO = FILE_ID_INFO::default();
+    let size: u32 = u32::try_from(std::mem::size_of::<FILE_ID_INFO>()).map_err(io::Error::other)?;
+    let handle: HANDLE = file.as_raw_handle();
+    // SAFETY: `handle` is open while `file` lives; the call writes at most `size` bytes into
+    // `info`, which holds that many.
+    let ok: i32 = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileIdInfo,
+            std::ptr::from_mut(&mut info).cast::<std::ffi::c_void>(),
+            size,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info)
+}
+
+/// [`super::super::dir_identity`]: the volume's serial number and the folder's file id, read
+/// from a handle opened without following a link or junction. `NotAFolder` for a refused
+/// reparse point (a link, a junction: [`refused_reparse`]), a file, or a path that does not
+/// open; a folder that is another kind of reparse point (a OneDrive folder) is a folder.
 ///
-/// The file index is 64 bits; ReFS ids have 128, so two ReFS folders could share one.
+/// The id is the 128-bit one (`FileIdInfo`, so ReFS ids are whole), its two halves folded
+/// into 64 bits by exclusive or: on NTFS the high half is zero, so the value is the NTFS file
+/// index. A file system that does not give that id falls back to the 64-bit index of
+/// `GetFileInformationByHandle`.
 pub(in crate::platform) fn dir_identity(path: &Path) -> super::super::DirIdentity {
     use super::super::DirIdentity;
     let opened = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
         .share_mode(SHARE_ALL)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .security_qos_flags(SECURITY_IDENTIFICATION)
         .open(path);
     let Ok(file) = opened else {
         return DirIdentity::NotAFolder;
     };
+    let Ok(tag) = tag_info(&file) else {
+        return DirIdentity::NotAFolder;
+    };
+    if refused_reparse(&tag) || tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+        return DirIdentity::NotAFolder;
+    }
+    if let Ok(id) = id_info(&file) {
+        let bytes: [u8; 16] = id.FileId.Identifier;
+        let mut low: [u8; 8] = [0; 8];
+        let mut high: [u8; 8] = [0; 8];
+        low.copy_from_slice(&bytes[..8]);
+        high.copy_from_slice(&bytes[8..]);
+        let folded: u64 = u64::from_le_bytes(low) ^ u64::from_le_bytes(high);
+        return DirIdentity::Folder(id.VolumeSerialNumber, folded);
+    }
     let handle: HANDLE = file.as_raw_handle();
     let mut info: BY_HANDLE_FILE_INFORMATION = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: `handle` is open while `file` lives; the call fills `info`, which we own.
     let ok: i32 = unsafe { GetFileInformationByHandle(handle, &mut info) };
     if ok == 0 {
-        return DirIdentity::NotAFolder;
-    }
-    let attributes: u32 = info.dwFileAttributes;
-    if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 || attributes & FILE_ATTRIBUTE_DIRECTORY == 0
-    {
         return DirIdentity::NotAFolder;
     }
     let index: u64 = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
@@ -281,17 +429,25 @@ pub(in crate::platform) fn stat_fields(meta: &Metadata) -> super::super::StatFie
     }
 }
 
-/// The error of [`canonical`] for a path that has no plain form.
+/// The error of [`canonical`] for a path whose plain form would name another file or is too
+/// long.
 const LONG_FORM_ONLY: &str =
     "memegit cannot open a folder whose path Windows can reach only in its long form.";
 
+/// The error of [`canonical`] for a folder on a volume with no drive letter.
+const NO_DRIVE_LETTER: &str = "memegit cannot open a folder on a volume that has no drive letter.";
+
 /// [`super::super::canonical`]: `std::fs::canonicalize` (every link and junction resolved;
 /// UNC shares kept as `\\server\share`), with the `\\?\` prefix taken off, so the app never
-/// holds a `\\?\` path. `InvalidInput` when the plain form would name another file or is too
-/// long ([`rules::plain_form`]).
+/// holds a `\\?\` path. `InvalidInput` when the volume has no drive letter
+/// ([`NO_DRIVE_LETTER`]), or when the plain form would name another file or is too long
+/// ([`LONG_FORM_ONLY`], [`rules::plain_form`]).
 pub(in crate::platform) fn canonical(path: &Path) -> io::Result<PathBuf> {
     let full = std::fs::canonicalize(path)?;
     let units: Vec<u16> = full.as_os_str().encode_wide().collect();
+    if rules::strip_verbatim(&units).is_none() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, NO_DRIVE_LETTER));
+    }
     match rules::plain_form(&units) {
         Some(plain) => Ok(PathBuf::from(OsString::from_wide(&plain))),
         None => Err(io::Error::new(io::ErrorKind::InvalidInput, LONG_FORM_ONLY)),
@@ -324,9 +480,11 @@ pub(in crate::platform) fn shell_word_path(path: &Path) -> Option<String> {
 
 /// [`super::super::no_hooks_path`]: the folder `no-hooks` in the app's own local data folder
 /// ([`super::env::app_local_dir`]), made private on first use and checked at every use
-/// (W-C's `make_private_dir`: a real folder, not a link or junction, owned by this user,
+/// (`acl::make_private_dir`: a real folder, not a link or junction, owned by this user,
 /// readable by no one else). Refused when anything is inside it, rather than let Git run a
-/// hook from it. Windows has no `/dev/null` folder that Git would read as empty.
+/// hook from it: the error is `platform::hooks_folder_not_empty`'s (`DirectoryNotEmpty`,
+/// carrying the sentence the person sees). Windows has no `/dev/null` folder that Git would
+/// read as empty.
 pub(in crate::platform) fn no_hooks_path() -> io::Result<PathBuf> {
     let base = super::env::app_local_dir().ok_or_else(|| {
         io::Error::new(
@@ -338,10 +496,7 @@ pub(in crate::platform) fn no_hooks_path() -> io::Result<PathBuf> {
     let dir = base.join("no-hooks");
     super::acl::make_private_dir(&dir)?;
     if std::fs::read_dir(&dir)?.next().is_some() {
-        return Err(io::Error::other(format!(
-            "memegit's empty hooks folder is not empty: {}",
-            dir.display()
-        )));
+        return Err(super::super::hooks_folder_not_empty(&dir));
     }
     Ok(dir)
 }
@@ -480,6 +635,54 @@ mod tests {
         super::rename_over(&root.join("again.txt"), &target).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"newer");
         assert!(!root.join("again.txt").exists());
+    }
+
+    /// Another program reading the file (a handle sharing read, write and delete, as
+    /// `open_no_follow` opens) does not stop the replace.
+    #[test]
+    fn a_replace_works_while_a_shared_handle_reads_the_target() {
+        let (_dir, root) = temp();
+        let target = root.join("target.txt");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::write(root.join("temp.txt"), b"new").unwrap();
+        let held = super::open_no_follow(&target).unwrap();
+        super::replace_keeping_attributes(&root.join("temp.txt"), &target).unwrap();
+        drop(held);
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_path_longer_than_260_characters_is_replaced_and_renamed() {
+        let (_dir, root) = temp();
+        let mut deep = root.clone();
+        while deep.as_os_str().len() < 300 {
+            deep.push("a-folder-name-of-some-length");
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        let target = deep.join("target.txt");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::write(deep.join("temp.txt"), b"new").unwrap();
+        super::replace_keeping_attributes(&deep.join("temp.txt"), &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        std::fs::write(deep.join("again.txt"), b"newer").unwrap();
+        super::rename_over(&deep.join("again.txt"), &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"newer");
+    }
+
+    #[test]
+    fn a_replace_refuses_a_target_behind_a_junction() {
+        let (_dir, root) = temp();
+        std::fs::create_dir(root.join("real")).unwrap();
+        std::fs::write(root.join("real").join("f.txt"), b"old").unwrap();
+        if junction(&root.join("link"), &root.join("real")) {
+            std::fs::write(root.join("temp.txt"), b"new").unwrap();
+            let target = root.join("link").join("f.txt");
+            assert!(super::replace_keeping_attributes(&root.join("temp.txt"), &target).is_err());
+            assert_eq!(
+                std::fs::read(root.join("real").join("f.txt")).unwrap(),
+                b"old"
+            );
+        }
     }
 
     #[test]

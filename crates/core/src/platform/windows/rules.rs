@@ -250,14 +250,18 @@ pub(super) fn epoch_parts(time: SystemTime) -> (i64, i64) {
 pub(super) const ERROR_ACCESS_DENIED_CODE: i32 = 5;
 /// `ERROR_SHARING_VIOLATION`, as `windows-sys` defines it (`Win32::Foundation`).
 pub(super) const ERROR_SHARING_VIOLATION_CODE: i32 = 32;
+/// `ERROR_UNABLE_TO_REMOVE_REPLACED`, as `windows-sys` defines it (`Win32::Foundation`):
+/// `ReplaceFileW` changed nothing, as the target is held without delete sharing.
+pub(super) const ERROR_UNABLE_TO_REMOVE_REPLACED_CODE: i32 = 1175;
 
 /// How long to wait before each retry of a file replace that failed for a moment, in
 /// milliseconds: five retries, 620 ms in all, as Git for Windows retries.
 pub(super) const RETRY_WAITS_MS: [u64; 5] = [20, 40, 80, 160, 320];
 
 /// Runs `call`, and again after each wait of [`RETRY_WAITS_MS`] (through `sleep`) while it
-/// fails with a sharing violation or access denied; the last error when every try failed.
-/// Any other result is returned at once.
+/// fails with a sharing violation, access denied or `ERROR_UNABLE_TO_REMOVE_REPLACED` (each
+/// leaves both files as they were); the last error when every try failed. Any other result is
+/// returned at once.
 pub(super) fn retry_transient(
     mut call: impl FnMut() -> io::Result<()>,
     mut sleep: impl FnMut(Duration),
@@ -268,7 +272,11 @@ pub(super) fn retry_transient(
             Err(e)
                 if matches!(
                     e.raw_os_error(),
-                    Some(ERROR_ACCESS_DENIED_CODE | ERROR_SHARING_VIOLATION_CODE)
+                    Some(
+                        ERROR_ACCESS_DENIED_CODE
+                            | ERROR_SHARING_VIOLATION_CODE
+                            | ERROR_UNABLE_TO_REMOVE_REPLACED_CODE
+                    )
                 ) =>
             {
                 match waits.next() {
@@ -307,6 +315,57 @@ pub(super) fn program_names(name: &str, pathext: Option<&str>) -> Vec<String> {
 /// runs (both ssh builds read `C:/Users/…`; a backslash would be an escape to that shell).
 pub(super) fn forward_slashes(text: &str) -> String {
     text.replace('\\', "/")
+}
+
+/// `IsReparseTagNameSurrogate` (winnt.h): bit 29 of a reparse tag, set on every tag that
+/// stands for another named file or folder (symbolic links, junctions and mount points, WSL
+/// and container links).
+const NAME_SURROGATE: u32 = 0x2000_0000;
+
+/// Reparse tags without the name-surrogate bit that are still refused, with their values as
+/// `windows-sys` 0.61.2 defines them: `IO_REPARSE_TAG_APPEXECLINK` (an app execution alias,
+/// which stands for another program and does not open as a file), `IO_REPARSE_TAG_AF_UNIX`
+/// (a socket) and WSL's `IO_REPARSE_TAG_LX_FIFO`, `_LX_CHR` and `_LX_BLK` (a FIFO and two
+/// devices: none is file content, and a FIFO could block a read).
+const REFUSED_TAGS: [u32; 5] = [
+    0x8000_001B,
+    0x8000_0023,
+    0x8000_0024,
+    0x8000_0025,
+    0x8000_0026,
+];
+
+/// Whether a reparse point with tag `tag` is refused where a link must not be followed: a
+/// tag that names another file or folder ([`NAME_SURROGATE`]) or one of [`REFUSED_TAGS`].
+/// Every other tag keeps the file's own name and content (a OneDrive or other cloud file,
+/// deduplication, WOF compression), and is read like a plain file, as Rust's `is_symlink`
+/// and Git for Windows' `lstat` read it.
+pub(super) fn reparse_tag_refused(tag: u32) -> bool {
+    tag & NAME_SURROGATE != 0 || REFUSED_TAGS.contains(&tag)
+}
+
+/// `full` (a full path in UTF-16, as `std::path::absolute` gives it: normalised, `\`
+/// separators) in the form a file call accepts at any length, with no NUL: a drive path
+/// `C:\…` as `\\?\C:\…`, a share `\\server\share\…` as `\\?\UNC\server\share\…`; a path
+/// already in a `\\?\` or `\\.\` form, or any other, as it is. The system does not
+/// normalise a `\\?\` path, which is why `full` must be normalised first.
+pub(super) fn long_form(full: &[u16]) -> Vec<u16> {
+    let starts = |text: &str| full.starts_with(&text.encode_utf16().collect::<Vec<u16>>());
+    let letter =
+        |u: u16| (unit('A')..=unit('Z')).contains(&u) || (unit('a')..=unit('z')).contains(&u);
+    let mut out: Vec<u16> = Vec::with_capacity(full.len() + 8);
+    if starts(r"\\?\") || starts(r"\\.\") {
+        out.extend_from_slice(full);
+    } else if full.len() >= 3 && letter(full[0]) && full[1] == unit(':') && full[2] == unit('\\') {
+        out.extend(r"\\?\".encode_utf16());
+        out.extend_from_slice(full);
+    } else if starts(r"\\") {
+        out.extend(r"\\?\UNC\".encode_utf16());
+        out.extend_from_slice(&full[2..]);
+    } else {
+        out.extend_from_slice(full);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -660,6 +719,23 @@ mod tests {
         assert!(result.is_ok());
         assert_eq!(calls, 2);
 
+        // ReplaceFileW's "nothing changed" is retried too.
+        let mut calls = 0;
+        let result = super::retry_transient(
+            || {
+                calls += 1;
+                match calls {
+                    1 => Err(std::io::Error::from_raw_os_error(
+                        super::ERROR_UNABLE_TO_REMOVE_REPLACED_CODE,
+                    )),
+                    _ => Ok(()),
+                }
+            },
+            |_| {},
+        );
+        assert!(result.is_ok());
+        assert_eq!(calls, 2);
+
         let mut calls = 0;
         let result = super::retry_transient(
             || {
@@ -689,6 +765,44 @@ mod tests {
             ["meld.EXE", "meld.cmd", "meld"]
         );
         assert_eq!(super::program_names("tool.exe", None), ["tool.exe"]);
+    }
+
+    #[test]
+    fn only_reparse_points_that_name_another_file_or_are_no_file_are_refused() {
+        let cases = [
+            (0xA000_000C, true),  // IO_REPARSE_TAG_SYMLINK
+            (0xA000_0003, true),  // IO_REPARSE_TAG_MOUNT_POINT (a junction)
+            (0xA000_001D, true),  // IO_REPARSE_TAG_LX_SYMLINK
+            (0x8000_001B, true),  // IO_REPARSE_TAG_APPEXECLINK
+            (0x8000_0023, true),  // IO_REPARSE_TAG_AF_UNIX
+            (0x8000_0024, true),  // IO_REPARSE_TAG_LX_FIFO
+            (0x8000_0025, true),  // IO_REPARSE_TAG_LX_CHR
+            (0x8000_0026, true),  // IO_REPARSE_TAG_LX_BLK
+            (0x9000_001A, false), // IO_REPARSE_TAG_CLOUD
+            (0x9000_301A, false), // IO_REPARSE_TAG_CLOUD_3 (OneDrive)
+            (0x8000_0017, false), // IO_REPARSE_TAG_WOF
+            (0x8000_0013, false), // IO_REPARSE_TAG_DEDUP
+        ];
+        for (tag, refused) in cases {
+            assert_eq!(super::reparse_tag_refused(tag), refused, "{tag:#x}");
+        }
+    }
+
+    #[test]
+    fn a_path_takes_the_long_form_any_file_call_accepts() {
+        let cases = [
+            (r"C:\Users\a\f.txt", r"\\?\C:\Users\a\f.txt"),
+            (r"d:\", r"\\?\d:\"),
+            (r"\\srv\share\x", r"\\?\UNC\srv\share\x"),
+            (r"\\?\C:\already", r"\\?\C:\already"),
+            (r"\\?\UNC\srv\s", r"\\?\UNC\srv\s"),
+            (r"\\.\pipe\x", r"\\.\pipe\x"),
+            (r"relative\x", r"relative\x"),
+            ("C:", "C:"),
+        ];
+        for (full, want) in cases {
+            assert_eq!(super::long_form(&wide(full)), wide(want), "{full:?}");
+        }
     }
 
     #[test]
