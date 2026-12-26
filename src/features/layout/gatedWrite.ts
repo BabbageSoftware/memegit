@@ -66,7 +66,7 @@ export function onConflictStop(cb: (repoId: RepoId) => void): void {
 export function gatedWrite<T>(repoId: RepoId, label: string, op: (opId: string) => Promise<T>, options: GatedOptions = {}): Promise<WriteResult<T> | null> {
   const running = writeInFlight(repoId);
   return runWrite(repoId, label, op, options.hold).then((r) => {
-    // The same action again (a fast double click) is already running, as the band shows.
+    // The same action again (a fast double click) is already running, as the running indicator shows.
     if (r === null) {
       if (running !== label) notifyBusy(repoId, running);
     } else if (!r.ok && r.error.kind !== "Cancelled" && !options.handled?.(r.error)) notifyError(r.error);

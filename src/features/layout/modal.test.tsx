@@ -47,7 +47,9 @@ import { Menu } from "../menu/Menu";
 import { NameDialog } from "../refs/BranchDialog";
 import { CloneDialog } from "../remotes/CloneDialog";
 import { cloneRepo, resetOpsForTests } from "../remotes/ops";
-import { ProgressToast } from "../remotes/ProgressToast";
+import { RunningIndicator } from "../status/RunningIndicator";
+import { STATUS_BAR_HEIGHT } from "../status/StatusBar";
+import { CLEAR_OF_STATUS_BAR, STATUS_BAR_PX } from "./bars";
 import { PromptLayer, resetPromptsForTests } from "../remotes/PromptDialog";
 
 const settle = async () => {
@@ -230,17 +232,17 @@ test("an open menu closes when a layer comes up", async () => {
   expect(onClose).toHaveBeenCalled();
 });
 
-test("the progress toast's Cancel stays reachable above every layer", async () => {
+test("the running indicator's Cancel stays reachable above every layer", async () => {
   commands.clone.mockReturnValue(new Promise(() => {}));
   render(
     <>
       <Name />
-      <ProgressToast />
+      <RunningIndicator repoId={null} />
     </>,
   );
   act(() => void cloneRepo("https://git.example.com/team/app.git", "/tmp/dest"));
   await settle();
-  const cancel = within(screen.getByRole("list", { name: "Running operations" })).getByRole("button", { name: "Cancel" });
+  const cancel = within(screen.getByRole("group", { name: "Running operations" })).getByRole("button", { name: "Cancel Cloning into /tmp/dest" });
   expect(inert(cancel)).toBe(false);
   const field = screen.getByLabelText("Branch name");
   expect(document.activeElement).toBe(field);
@@ -251,33 +253,32 @@ test("the progress toast's Cancel stays reachable above every layer", async () =
   expect(commands.opCancel).toHaveBeenCalled();
 });
 
-test("while a layer is open the toast is docked in the top band, which no dialog box reaches", async () => {
+test("a layer's dialog box keeps clear of the status bar, where the running indicator stays; nothing docks along the top", async () => {
   commands.clone.mockReturnValue(new Promise(() => {}));
-  const { rerender } = render(<ProgressToast />);
-  act(() => void cloneRepo("https://git.example.com/team/app.git", "/tmp/dest"));
-  await settle();
-  const list = () => screen.getByRole("list", { name: "Running operations" });
-  // No layer: the bottom-right corner.
-  expect(list().dataset.placement).toBe("corner");
-  rerender(
+  render(
     <>
       <Name />
-      <ProgressToast />
+      <RunningIndicator repoId={null} />
     </>,
   );
+  act(() => void cloneRepo("https://git.example.com/team/app.git", "/tmp/dest"));
   await settle();
-  expect(list().dataset.placement).toBe("top-band");
-  // The band is 40 px high; every layer keeps its box 56 px below the top, and within its bounds.
-  expect(list().className).toContain("h-10");
-  expect(list().className).toContain("top-0");
-  const layer = document.querySelector("[data-mg-layer]")!;
-  expect(layer.className).toContain("pt-14");
+  const layer = document.querySelector<HTMLElement>("[data-mg-layer]")!;
+  // The box is centred in the layer's padding and never taller than it (`max-h-full`): its
+  // bottom edge stays at least the bottom padding above the window's bottom edge.
+  expect(layer.className).toContain(CLEAR_OF_STATUS_BAR);
+  expect(layer.className).not.toContain("pt-14");
   expect((layer.firstElementChild as HTMLElement).className).toContain("max-h-full");
-  // The Cancel button is still there and reachable.
-  expect(inert(within(list()).getByRole("button", { name: "Cancel" }))).toBe(false);
-  rerender(<ProgressToast />);
-  await settle();
-  expect(list().dataset.placement).toBe("corner");
+  const reserve = Number(/^pb-(\d+)$/.exec(CLEAR_OF_STATUS_BAR)![1]) * 4;
+  expect(reserve).toBeGreaterThan(STATUS_BAR_PX);
+  expect(STATUS_BAR_HEIGHT).toBe(`h-${STATUS_BAR_PX / 4}`);
+  // The indicator stands on the status bar's line, at the window's bottom edge, no higher.
+  const indicator = screen.getByRole("group", { name: "Running operations" });
+  expect(indicator.className).toMatch(/\bbottom-0\b/);
+  expect(indicator.className).toMatch(/\bh-6\b/);
+  // No band along the top edge any more.
+  expect(document.querySelector("[data-placement]")).toBeNull();
+  expect(inert(within(indicator).getByRole("button", { name: "Cancel Cloning into /tmp/dest" }))).toBe(false);
 });
 
 test("Escape or Tab during an input method's composition is left to it: the dialog stays, with what was typed (B62)", () => {

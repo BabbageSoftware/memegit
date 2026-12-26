@@ -107,7 +107,7 @@ const isFolder = (path: string) => path.endsWith("/");
  * tooltip (`DiffBar`), the note on an untracked folder, the two notices (a file changed
  * while a Discard was asked about, unsaved edits dropped) and the confirmations; the top
  * line's branch too. The write labels hold paths as they are and are shown through
- * `oneLine` (among them the disabled reasons, the running line and its Cancel button, the
+ * `oneLine` (among them the disabled reasons, the running indicator and its Cancel button, the
  * busy notice and the merge tool button's tip).
  */
 export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Props) {

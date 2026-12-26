@@ -1,8 +1,10 @@
 /**
- * The window's last line: the active branch with its ahead and behind counts on the
- * left, and on the right the newest result. One line of fixed height; not a live region,
- * so commands and failures are not announced here (a failure is announced once, on its
- * toast).
+ * The window's last line: at its left end what is running, with Cancel (the running
+ * indicator, `RunningIndicator.tsx`, drawn first and only while something runs), then the
+ * active branch with its ahead and behind counts, and on the right the newest result. One
+ * line of fixed height; not a live region, so commands and failures are not announced here
+ * (a failure is announced once, on its toast; the running indicator speaks through a
+ * region of its own).
  *
  * The newest result is the receipt of the active repository's newest step (its main
  * command and its duration), or the newest unread error when that is newer: an error is
@@ -29,10 +31,11 @@ import { oneLine, shortCommand, visibleText } from "../oplog/text";
 import type { HeadState, RepoId, Refs_Serialize } from "../../ipc/bindings";
 import { useSteps, type StepInfo } from "../steps/store";
 import { useActiveRefs } from "./activeRefs";
+import { RunningIndicator } from "./RunningIndicator";
 import { branchSpoken, branchText } from "./head";
 import { middleCut, RECEIPT_MAX_CHARS, stepReceipt } from "./receipt";
 
-/** The status bar's fixed height, as a class: one line whatever it holds. */
+/** The status bar's fixed height, as a class: one line whatever it holds (`STATUS_BAR_PX`). */
 export const STATUS_BAR_HEIGHT = "h-6";
 
 /**
@@ -111,6 +114,7 @@ export function StatusBar({ repoId, head, refs }: { repoId: RepoId | null; head:
       aria-label="Status bar"
       className={`flex ${STATUS_BAR_HEIGHT} shrink-0 items-center gap-3 overflow-hidden border-t border-line bg-surface px-3 text-xs whitespace-nowrap`}
     >
+      <RunningIndicator repoId={repoId} />
       <span className="min-w-0 truncate text-fg-muted">
         {spoken === null ? (
           branchText(head, refs)

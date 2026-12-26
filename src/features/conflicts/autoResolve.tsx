@@ -30,7 +30,7 @@
  * looks for is there. Names from the file reach the sentences here through `oneLine`. The
  * labels of the writes on one file (`Accepting …`, `Putting the conflict back in …`) hold
  * the path as it is; where they are shown, `oneLine` cleans them (among them the disabled
- * reasons, `busyText`, the workspace's running line and its Cancel button, the busy notice
+ * reasons, `busyText`, the status bar's running indicator and its Cancel button, the busy notice
  * and the merge tool button's tip).
  */
 import { useEffect, useSyncExternalStore } from "react";

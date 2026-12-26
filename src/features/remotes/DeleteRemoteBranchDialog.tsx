@@ -9,7 +9,7 @@
  * lease), and refuses, deleting nothing, when it moved. The workspace withdraws the dialog
  * when a references read shows the branch gone or moved. Cancel has the focus when it
  * opens; the danger button is never the default (no Enter presses it). The dialog closes as
- * the deletion starts, which runs as an operation (progress toast, Cancel); a failure is
+ * the deletion starts, which runs as an operation (progress and Cancel in the running indicator); a failure is
  * the usual notice. Names are shown as text only.
  */
 import { useId, useRef } from "react";

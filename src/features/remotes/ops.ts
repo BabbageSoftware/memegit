@@ -4,8 +4,9 @@
  * Each run is named by an `op_id` made here (a UUID) and passed to its command; the
  * core's `OpProgress` events carry it, and `op_cancel(op_id)` stops the run, which then
  * ends as `Cancelled`. The running operations live in a store outside React, so the
- * progress display (`ProgressToast`) shows them whichever tab is open, a clone included,
- * which has no tab yet.
+ * status bar's running indicator (`status/RunningIndicator.tsx`) shows them whichever tab
+ * is open, a clone included, which has no tab yet. A clone whose address held a password
+ * that the core did not use says so once, in an information notice.
  *
  * Fetch, pull and push of a repository each go through its write gate (`writeGate.ts`):
  * pull and push write the repository, and a fetch holds the core's write queue of the
@@ -16,23 +17,24 @@
  * stays available while the gate is held.
  *
  * A cancellation is a result, not a failure: no error notice, a short "cancelled" line
- * in the progress display that clears by itself. A run whose repository goes away
+ * in the running indicator that clears by itself. A run whose repository goes away
  * (`RepoGone`) or whose tab is closed is cancelled. Nothing typed into a credential
  * prompt passes through here.
  */
-import { useCallback, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { commands, events, type CoreError, type ForcedPush, type PullMode, type PushTo, type RepoId, type RepoInfo } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onRepoGone, type Unlisten } from "../../ipc/events";
 import { gatedWrite } from "../layout/gatedWrite";
+import { cancelWrite, runningWrite } from "../layout/writeGate";
 import { notifyError, notifyInfo } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { shownName } from "./shownName";
 
-/** The remote operations the progress display shows. */
+/** The remote operations the running indicator shows. */
 export type OpKind = "Fetch" | "Pull" | "Push" | "Clone";
 
-/** A running (or just ended) operation, as the progress display shows it. */
+/** A running (or just ended) operation, as the running indicator shows it. */
 export type RemoteOp = {
   /** The run's id, made here; the core's progress events carry it, and Cancel sends it. */
   opId: string;
@@ -48,13 +50,13 @@ export type RemoteOp = {
   percent: number | null;
   /** Cancel was asked for and the run has not ended yet. */
   cancelling: boolean;
-  /** A clone whose pasted address held a password, which the core did not use. */
+  /** A clone whose pasted address held a password, which the core did not use (said once, in a notice). */
   passwordIgnored: boolean;
   /** Set once the run ended as cancelled: shown briefly, then removed. */
   ended: "Cancelled" | null;
 };
 
-/** How long a "cancelled" line stays in the progress display. */
+/** How long a "cancelled" line stays in the running indicator. */
 export const ENDED_SHOWN_MS = 5000;
 
 /** The running operations, replaced whole on each change so a render sees a new value. */
@@ -74,6 +76,17 @@ function update(opId: string, change: Partial<RemoteOp>) {
   // Progress that repeats what is held (the same phase and percent) publishes nothing.
   if (!op || (Object.keys(change) as (keyof RemoteOp)[]).every((k) => op[k] === change[k])) return;
   publish(ops.map((o) => (o.opId === opId ? { ...o, ...change } : o)));
+}
+
+/** What a clone whose address held a password tells the person, once, as information. */
+export const PASSWORD_IGNORED = "The address held a password. It was not used and is not saved: Git asks for it instead.";
+
+/** The core did not use the password in clone `opId`'s address: said once, for a run of ours only. */
+function passwordIgnored(opId: string) {
+  const op = ops.find((o) => o.opId === opId);
+  if (!op || op.passwordIgnored) return;
+  update(opId, { passwordIgnored: true });
+  notifyInfo(PASSWORD_IGNORED);
 }
 
 /** Drops operation `opId`, if it is held. */
@@ -109,7 +122,7 @@ function listenWhileRunning(): Promise<void> {
   if (eventStops) return ready;
   const started = [
     events.opProgress.listen(({ payload }) => update(payload.op_id, { phase: payload.phase, percent: payload.percent ?? null })),
-    events.clonePasswordIgnored.listen(({ payload }) => update(payload.op_id, { passwordIgnored: true })),
+    events.clonePasswordIgnored.listen(({ payload }) => passwordIgnored(payload.op_id)),
   ];
   let stopped = false;
   const fns: (() => void)[] = [];
@@ -155,33 +168,18 @@ export function cancelRepoOps(repoId: RepoId): void {
   for (const o of ops) if (o.repoId === repoId) cancelOp(o.opId);
 }
 
-/** What Cancel needs of a repository's running operation: which one, and whether it is cancelling. */
-export type OpCancel = { opId: string; cancelling: boolean };
-
-/** The last snapshot handed out per repository: the same object while its two fields stay. */
-const cancelShown = new Map<RepoId, OpCancel>();
-
-/** The Cancel snapshot of `repoId`: the same object while the running operation and its cancelling stay. */
-function repoOpCancel(repoId: RepoId): OpCancel | null {
-  const op = ops.find((o) => o.repoId === repoId && o.ended === null);
-  const held = cancelShown.get(repoId);
-  if (!op) {
-    cancelShown.delete(repoId);
-    return null;
-  }
-  if (held && held.opId === op.opId && held.cancelling === op.cancelling) return held;
-  const next = { opId: op.opId, cancelling: op.cancelling };
-  cancelShown.set(repoId, next);
-  return next;
-}
-
 /**
- * The running operation of `repoId` as Cancel needs it, null when none; re-renders only when
- * the operation or its cancelling changes, not on its progress.
+ * Cancel of the write running in `repoId`: as its remote operation (`cancelOp`) when it is a
+ * fetch, pull or push, else through the write gate (`cancelWrite`, whose failure to ask goes
+ * to `onError`). With `opId` (the run a Cancel button was drawn for), only that run is asked
+ * to stop, or a later write of the same hold: one that started after it ended is left running.
  */
-export function useRepoOpCancel(repoId: RepoId): OpCancel | null {
-  const snapshot = useCallback(() => repoOpCancel(repoId), [repoId]);
-  return useSyncExternalStore(subscribeOps, snapshot);
+export function cancelRunning(repoId: RepoId, onError: (e: unknown) => void, opId?: string): void {
+  const write = runningWrite(repoId);
+  if (write === null) return;
+  const op = ops.find((o) => o.opId === write.opId && o.ended === null);
+  if (op === undefined) cancelWrite(repoId, onError, opId ?? write.opId);
+  else if (opId === undefined || opId === op.opId) cancelOp(op.opId);
 }
 
 /**
@@ -235,7 +233,7 @@ function repoOp<T>(
   call: (opId: string) => Promise<T>,
   handled?: (e: CoreError) => boolean,
 ): Promise<RemoteResult<T>> {
-  // The write's own operation id: Cancel in the toast and in the running band stop the same run.
+  // The write's own operation id: the indicator's Cancel and the palette's stop the same run.
   return gatedWrite(repoId, label, (opId) => track(kind, repoId, label, call, opId), { handled });
 }
 
@@ -261,7 +259,7 @@ export const matchedBranches = (n: number, remote: string) =>
 /**
  * Fetches remote `remote` of `repoId` straight after it was added (`Add a remote`, either
  * tab, or `Fork and add remote…`), once the add's write has ended: as `Fetch NAME` does, its
- * own operation with the progress toast and Cancel; a failure says what a failed `Fetch NAME`
+ * own operation with its progress and Cancel in the running indicator; a failure says what a failed `Fetch NAME`
  * says, and the remote stays added. When the fetch ended well and it is still the only
  * remote, the core matches its branches by name (it decides; only the name is sent), and
  * one notice says how many when any were. A match that failed after the fetch ended well
@@ -375,6 +373,5 @@ function cloneFailed(retry: (() => void) | undefined): (e: unknown) => null {
 export function resetOpsForTests(): void {
   eventStops?.forEach((s) => s());
   eventStops = null;
-  cancelShown.clear();
   publish([]);
 }

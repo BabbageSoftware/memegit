@@ -20,8 +20,12 @@
  *
  * Item labels go through `oneLine`; an item's title (its tooltip) and the menu's own
  * accessible name are shown as the caller gives them.
+ *
+ * It is kept inside the window above the status bar (`STATUS_BAR_PX`): the bar's running
+ * indicator draws above menus, so no item may lie under it.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { STATUS_BAR_PX } from "../layout/bars";
 import { subscribeLayers, topLayer } from "../layout/layers";
 import { oneLine } from "../oplog/text";
 
@@ -50,7 +54,7 @@ export type MenuItem =
 type Props = {
   /** The menu's accessible name. */
   label: string;
-  /** Where it opens, in window pixels; moved left or up to stay inside the window. */
+  /** Where it opens, in window pixels; moved left or up to stay inside the window, above the status bar. */
   x: number;
   /** See `x`. */
   y: number;
@@ -73,14 +77,14 @@ export function Menu({ label, x, y, items, onClose, onItemFocus }: Props) {
 
   const buttons = () => [...(box.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]:not(:disabled), [role=menuitemradio]:not(:disabled)") ?? [])];
 
-  // Kept inside the window, measured before it is painted.
+  // Kept inside the window and above the status bar, measured before it is painted.
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
     const { width, height } = el.getBoundingClientRect();
     setAt({
       x: Math.max(0, Math.min(x, window.innerWidth - width - 4)),
-      y: Math.max(0, Math.min(y, window.innerHeight - height - 4)),
+      y: Math.max(0, Math.min(y, window.innerHeight - STATUS_BAR_PX - height - 4)),
     });
   }, [x, y]);
 

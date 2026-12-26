@@ -76,3 +76,18 @@ test("the scroll its opener made just before (a row scrolled into view) does not
   fireEvent.scroll(graph);
   expect(screen.queryByRole("menu")).toBeNull();
 });
+
+test("a menu opened at the window's bottom edge is moved up above the status bar, where the running indicator stays", () => {
+  const rect = HTMLElement.prototype.getBoundingClientRect;
+  HTMLElement.prototype.getBoundingClientRect = function () {
+    return this.getAttribute("role") === "menu" ? ({ width: 200, height: 100 } as DOMRect) : rect.call(this);
+  };
+  try {
+    render(<Menu label="Actions" x={10} y={window.innerHeight} items={disabled} onClose={() => {}} />);
+    const menu = screen.getByRole("menu", { name: "Actions" });
+    // Its bottom edge ends 4 px above the status bar's 24 px.
+    expect(parseFloat(menu.style.top) + 100).toBe(window.innerHeight - 24 - 4);
+  } finally {
+    HTMLElement.prototype.getBoundingClientRect = rect;
+  }
+});

@@ -80,7 +80,8 @@ import { clearNotices, Notices } from "../oplog/Notice";
 import { notifications } from "../notify/store";
 import type { Workbench } from "../refs/actions";
 import { fetchRepo, pushRepo, resetOpsForTests } from "./ops";
-import { ProgressToast } from "./ProgressToast";
+import { RunningIndicator } from "../status/RunningIndicator";
+import { PASSWORD_IGNORED } from "./ops";
 import { KEYBOARD_CLOSE_QUIET_MS, PromptLayer, resetPromptsForTests } from "./PromptDialog";
 import { Toolbar } from "./Toolbar";
 import { loadDialogs } from "../layout/lazyDialog";
@@ -148,7 +149,7 @@ function Repo() {
       <ConflictBanner repoId={1} />
       <ConfirmDialog />
       <PromptLayer />
-      <ProgressToast />
+      <RunningIndicator repoId={1} />
     </>
   );
 }
@@ -166,7 +167,9 @@ const prompt = (over: Partial<PromptRequest> = {}): PromptRequest => ({
   ...over,
 });
 
-const toast = () => screen.queryByRole("list", { name: "Running operations" });
+const toast = () => screen.queryByRole("group", { name: "Running operations" });
+/** The one region the running indicator speaks through. */
+const spokenRegion = () => document.querySelector<HTMLElement>("[data-mg-indicator] [role=status]")!;
 const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
 
 commands.headOid.mockImplementation(headOidFromRefs(commands.refsList));
@@ -213,12 +216,12 @@ test("Fetch, Pull and Push each create an op_id, show progress, and clear on com
     expect(opId).toMatch(UUID);
     seen.push(opId);
 
-    expect(within(toast()!).getByText("Starting…")).toBeTruthy();
+    expect(toast()!.textContent).toContain("Starting…");
     await emit("progress", { op_id: opId, phase: "Receiving objects", percent: 42 });
-    expect(within(toast()!).getByText("Receiving objects 42%")).toBeTruthy();
+    expect(toast()!.textContent).toContain("Receiving objects 42%");
     // Another operation's progress is not this one's.
     await emit("progress", { op_id: "11111111-2222-4333-8444-555555555555", phase: "Writing objects", percent: 99 });
-    expect(within(toast()!).queryByText(/Writing objects/)).toBeNull();
+    expect(toast()!.textContent).not.toContain("Writing objects");
 
     await act(async () => run.resolve(c.result));
     await settle();
@@ -237,9 +240,11 @@ test("Cancel calls op_cancel with that op_id", async () => {
   await settle();
   const opId = commands.fetchAll.mock.calls[0][1];
 
-  fireEvent.click(within(toast()!).getByRole("button", { name: "Cancel" }));
+  fireEvent.click(within(toast()!).getByRole("button", { name: "Cancel Fetching app" }));
   expect(commands.opCancel).toHaveBeenCalledWith(opId);
-  expect(within(toast()!).getByRole("button", { name: "Cancelling…" })).toHaveProperty("disabled", true);
+  const cancelling = within(toast()!).getByRole("button", { name: "Cancel Fetching app" });
+  expect(cancelling.textContent).toBe("Cancelling…");
+  expect(cancelling).toHaveProperty("disabled", true);
 
   // A cancellation the person asked for is a result, not an error.
   await act(async () => run.reject({ kind: "Cancelled", message: "The Git command was cancelled.", detail: null }));
@@ -890,7 +895,7 @@ test("toolbar buttons are disabled while an operation runs on that repository", 
   for (const name of ["Fetch", "Pull", "Push", "Branch", "Stash"]) expect(button(name).disabled).toBe(true);
   expect(button("Pull").title).toBe("Wait for “Fetching app” to finish");
   // Cancel is not a write: it stays available.
-  expect(within(toast()!).getByRole("button", { name: "Cancel" })).toHaveProperty("disabled", false);
+  expect(within(toast()!).getByRole("button", { name: "Cancel Fetching app" })).toHaveProperty("disabled", false);
   await act(async () => run.resolve(null));
   await settle();
   for (const name of ["Fetch", "Pull", "Push", "Stash"]) expect(button(name).disabled).toBe(false);
@@ -942,7 +947,7 @@ test("CloneDialog takes a URL, picks a destination through pick_directory, and o
   expect(opId).toMatch(UUID);
   expect(screen.queryByRole("dialog")).toBeNull();
   // Its progress and Cancel have a home with no tab of their own.
-  expect(within(toast()!).getByText("Cloning into /Users/me/src")).toBeTruthy();
+  expect(toast()!.textContent).toContain("Cloning into /Users/me/src");
 
   commands.sessionRestore.mockResolvedValue({ tabs: [tab(1, "alpha"), tab(2, "app")], active: 1, recent: [], dropped: [] });
   await act(async () => run.resolve(tab(2, "app")));
@@ -978,10 +983,12 @@ test("a password pasted in a clone address is said not to be used, and a user na
   await settle();
   const opId = commands.clone.mock.calls[0][2];
   await emit("passwordIgnored", { op_id: "11111111-2222-4333-8444-555555555555" });
-  expect(toast()!.textContent).not.toContain("not used");
+  expect(document.body.textContent).not.toContain("not used");
+  // Said once, as information, through the notices (the card showed it before).
   await emit("passwordIgnored", { op_id: opId });
-  expect(toast()!.textContent).toContain("The address held a password. It was not used and is not saved: Git asks for it instead.");
-  expect(toast()!.textContent).not.toContain("s3cret");
+  expect(PASSWORD_IGNORED).toBe("The address held a password. It was not used and is not saved: Git asks for it instead.");
+  expect(screen.getAllByRole("status").filter((r) => r.textContent?.includes(PASSWORD_IGNORED))).toHaveLength(1);
+  expect(document.body.textContent).not.toContain("s3cret");
 
   // The clone's prompt says which clone asks.
   await emit("promptRequested", prompt({
@@ -998,7 +1005,7 @@ test("a password pasted in a clone address is said not to be used, and a user na
   expect(screen.queryByRole("tab")).toBeNull();
 });
 
-test("the toast's spoken progress changes at most once a second; the visible text follows every report", async () => {
+test("the indicator's spoken progress changes at most once a second; the visible text follows every report", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   render(<Repo />);
   await act(async () => {});
@@ -1007,11 +1014,11 @@ test("the toast's spoken progress changes at most once a second; the visible tex
   fireEvent.click(button("Fetch"));
   await act(async () => {});
   const opId = commands.fetchAll.mock.calls[0][1];
-  const spoken = () => within(toast()!).getByRole("status").textContent;
+  const spoken = () => spokenRegion().textContent;
   const first = spoken();
   await emit("progress", { op_id: opId, phase: "Receiving objects", percent: 10 });
   await emit("progress", { op_id: opId, phase: "Receiving objects", percent: 20 });
-  expect(within(toast()!).getByText("Receiving objects 20%")).toBeTruthy();
+  expect(toast()!.textContent).toContain("Receiving objects 20%");
   expect(spoken()).toBe(first);
   await act(async () => vi.advanceTimersByTime(1000));
   expect(spoken()).toContain("Receiving objects 20%");
@@ -1046,26 +1053,27 @@ test("a clone the core refuses can be tried again from its notice, with the addr
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-test("an entry that ends cancelled while its spoken text waits leaves no timer of its own behind", async () => {
+test("a run that ends cancelled while its spoken text waits leaves no timer behind once its line has gone", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   render(<Repo />);
   await act(async () => {});
+  const idle = vi.getTimerCount();
   const run = deferred<null>();
   commands.fetchAll.mockReturnValueOnce(run.promise);
   fireEvent.click(button("Fetch"));
   await act(async () => {});
   const opId = commands.fetchAll.mock.calls[0][1];
-  const idle = vi.getTimerCount();
   await emit("progress", { op_id: opId, phase: "Receiving objects", percent: 10 });
-  // The spoken text waits for its second.
+  // The spoken text waits for its second: one timer.
   expect(vi.getTimerCount()).toBe(idle + 1);
   await act(async () => run.reject({ kind: "Cancelled", message: "The Git command was cancelled.", detail: null }));
   await act(async () => {});
-  expect(within(toast()!).getByText(/cancelled\./)).toBeTruthy();
-  // Only the removal of the cancelled entry is pending.
-  expect(vi.getTimerCount()).toBe(idle + 1);
+  expect(toast()!.textContent).toMatch(/cancelled\./);
+  // The spoken text's wait and the removal of the cancelled line.
+  expect(vi.getTimerCount()).toBe(idle + 2);
   await act(async () => vi.advanceTimersByTime(10_000));
   expect(toast()).toBeNull();
+  expect(vi.getTimerCount()).toBe(idle);
 });
 
 test("a clone retried from its notice never shows or keeps a password typed in the address", async () => {
@@ -1160,27 +1168,26 @@ describe("the active remote", () => {
     expect(commands.pushBranch).toHaveBeenCalledExactlyOnceWith(1, null, null, null, expect.stringMatching(UUID));
   });
 
-  test("a label with a direction override is shown, named and spoken on one line, with its code point", async () => {
-    render(<ProgressToast />);
+  test("a label with a direction override is shown, titled and named on one line, with its code point", async () => {
+    render(<RunningIndicator repoId={1} />);
     const run = deferred<null>();
     commands.pushBranch.mockReturnValueOnce(run.promise);
     let done!: Promise<unknown>;
     act(() => void (done = pushRepo(1, "feat\u202Eevil", "feat\u202Eevil", null, null)));
     await settle();
     const shown = "Pushing feat[U+202E]evil";
-    const item = within(toast()!).getByRole("listitem", { name: shown });
-    expect(item.textContent).toContain(shown);
-    expect(item.innerHTML).not.toContain("\u202E");
-    expect(within(item).getByTitle(shown)).toBeTruthy();
-    expect(within(item).getByRole("progressbar", { name: `${shown} progress` })).toBeTruthy();
-    expect(within(item).getByRole("status").textContent).toContain(shown);
+    const box = toast()!;
+    expect(box.textContent).toContain(shown);
+    expect(box.innerHTML).not.toContain("\u202E");
+    expect(within(box).getByTitle(`${shown} · Starting…`)).toBeTruthy();
+    expect(within(box).getByRole("button", { name: `Cancel ${shown}` })).toBeTruthy();
     await act(async () => run.resolve(null));
     await settle();
     await done;
   });
 
   test("Fetch runs fetch_all as the repository's write, with its progress shown", async () => {
-    render(<ProgressToast />);
+    render(<RunningIndicator repoId={1} />);
     const run = deferred<null>();
     commands.fetchAll.mockReturnValueOnce(run.promise);
     let done!: Promise<unknown>;

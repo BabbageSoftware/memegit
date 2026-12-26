@@ -48,8 +48,7 @@ vi.mock("../layout/panelState", async (original) => ({
 
 import { showStep } from "../layout/panelState";
 import { shortCommand } from "../oplog/text";
-import { ProgressToast } from "../remotes/ProgressToast";
-import { cloneRepo, resetOpsForTests } from "../remotes/ops";
+import { resetOpsForTests } from "../remotes/ops";
 import { branchText } from "./head";
 import { resetStepsForTests, type StepInfo, type StepList } from "../steps/store";
 import { middleCut, stepReceipt } from "./receipt";
@@ -127,17 +126,6 @@ test("the bar is one line of fixed height and announces nothing", () => {
   expect(bar.className).toMatch(/\bbg-surface\b/);
   expect(bar.className).toMatch(/\bborder-line\b/);
   expect(bar.querySelector("[aria-live],[role=status],[role=alert]")).toBeNull();
-});
-
-test("the progress toast's corner placement sits above the status bar", async () => {
-  commands.clone.mockReturnValue(new Promise(() => {}));
-  render(<ProgressToast />);
-  act(() => void cloneRepo("https://git.example.com/team/app.git", "/tmp/dest"));
-  await settle();
-  const list = screen.getByRole("list", { name: "Running operations" });
-  expect(list.dataset.placement).toBe("corner");
-  expect(list.className).toContain("bottom-9");
-  expect(list.className).not.toContain("bottom-3");
 });
 
 test("the counts are said in words to a screen reader; the visible text is unchanged", () => {

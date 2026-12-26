@@ -535,11 +535,14 @@ function Active({ ctx }: { ctx: WorkspaceContext | null }) {
 
 const navigation = () => screen.getByRole("navigation", { name: "Settings" });
 
-test("the screen fills the window: Close, then Preferences, and no repository group with no repository; it opens on General", async () => {
+test("the screen fills the window down to the status bar: Close, then Preferences, and no repository group with no repository; it opens on General", async () => {
   render(<SettingsDialog onClose={() => {}} />);
   await settle();
   const dialog = screen.getByRole("dialog", { name: "Settings" });
-  expect(dialog.className).toContain("inset-0");
+  // Down to the status bar (h-6), whose running indicator stays live above every layer.
+  expect(dialog.className).toMatch(/\binset-x-0\b/);
+  expect(dialog.className).toMatch(/\btop-0\b/);
+  expect(dialog.className).toMatch(/\bbottom-6\b/);
   const nav = navigation();
   const buttons = within(nav).getAllByRole("button");
   expect(buttons.map((b) => b.textContent)).toEqual(["Close", "General", "Appearance", "GitHub"]);

@@ -12,12 +12,16 @@
  * closes with focus inside it or nowhere, focus returns to what had it before (or to
  * `returnFocus`), when that is still reachable (see `layers.ts`).
  *
+ * The dialog box keeps clear of the status bar (`CLEAR_OF_STATUS_BAR`): the bar's running
+ * indicator stays live above every layer, so a press meant for the dialog never lands on it.
+ *
  * Children get `top` (whether this layer is on top now) and `armed()` (whether it has
  * been on top for `ARMING_MS`), for actions that must not be reached by input meant for
  * something else.
  */
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { CLEAR_OF_STATUS_BAR } from "./bars";
 import { armed, openLayer, subscribeLayers, topLayer, type Rank } from "./layers";
 
 /** Each rank's stacking class, so a higher rank draws above a lower one. */
@@ -74,7 +78,7 @@ export function Modal(props: Props) {
     <div
       ref={scrim}
       data-mg-layer=""
-      className={`fixed inset-0 ${Z[props.rank]} flex items-center justify-center bg-fg/30 p-6 pt-14`}
+      className={`fixed inset-0 ${Z[props.rank]} flex items-center justify-center bg-fg/30 p-6 ${CLEAR_OF_STATUS_BAR}`}
       onMouseDown={(e) => e.target === e.currentTarget && e.preventDefault()}
     >
       {props.children({ top: onTop, armed: () => id !== null && armed(id) })}

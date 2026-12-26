@@ -185,7 +185,7 @@ export function RebaseDialog({ bench, from, ontoName, preset, onClose }: Props) 
     void write(bench, `Rebasing ${list.branch} interactively`, (opId) => commands.rebaseInteractive(repoId, sent, opId), here).then((r) => {
       if (!alive.current) return;
       if (r?.ok) return onClose();
-      // A cancel from the palette or the band is the core's answer too: said here, since
+      // A cancel from the palette or the running indicator is the core's answer too: said here, since
       // Git may have begun.
       if (r && !r.ok && r.error.kind === "Cancelled") setRefusal(CANCELLED);
       focusRebase.current = true;

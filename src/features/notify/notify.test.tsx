@@ -20,7 +20,7 @@ vi.mock("../../ipc/bindings", () => {
 import { Modal } from "../layout/Modal";
 import { installContextGuard } from "../menu/contextGuard";
 import { checkStartupNotices, clearNotices, notifyError, notifyInfo, withdrawNotice } from "../oplog/Notice";
-import { ProgressToast } from "../remotes/ProgressToast";
+import { RunningIndicator } from "../status/RunningIndicator";
 import { cloneRepo, resetOpsForTests } from "../remotes/ops";
 import { TabBar } from "../tabs/TabBar";
 import { closeInbox, Inbox, inboxOpen, openInbox } from "./Inbox";
@@ -86,8 +86,6 @@ test("the column never runs past the window: it is bounded and its cards scroll 
   expect(dock.className).toContain("max-h-[calc(100vh-3rem)]");
   expect(stack().className).toMatch(/\bmin-h-0\b/);
   expect(stack().className).toMatch(/\boverflow-y-auto\b/);
-  // What is under the cards keeps its height.
-  expect((dock.lastElementChild as HTMLElement).className).toMatch(/\bshrink-0\b/);
 });
 
 test("an error is announced once on its card; information politely", () => {
@@ -369,24 +367,21 @@ test("the same failure again while unread shows ×2 on its card, raised again", 
   expect(cards()[0].textContent).toContain("×2");
 });
 
-test("cards stack above the progress toast in one corner column", async () => {
+test("the corner's column holds the cards alone: what runs is in the status bar's indicator, not here", async () => {
   commands.clone.mockReturnValue(new Promise(() => {}));
   render(
     <>
       <Toasts />
-      <ProgressToast />
+      <RunningIndicator repoId={null} />
     </>,
   );
   act(() => void cloneRepo("https://git.example.com/team/app.git", "/tmp/dest"));
   await settle();
   fail("disk full");
-  const progress = screen.getByRole("list", { name: "Running operations" });
+  const running = screen.getByRole("group", { name: "Running operations" });
   const dock = stack().closest("[data-mg-corner]")!;
-  expect(dock.contains(progress)).toBe(true);
-  expect(stack().compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  // In the column it is not positioned on its own, so the two never overlap.
-  expect(progress.className).not.toMatch(/\bfixed\b/);
-  expect(progress.dataset.placement).toBe("corner");
+  expect(dock.contains(running)).toBe(false);
+  expect([...dock.children].map((c) => c.tagName)).toEqual(["UL"]);
 });
 
 test("with a dialog open the cards stay live, work by pointer, and leave focus in the dialog", async () => {

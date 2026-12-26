@@ -106,7 +106,7 @@ type Phase =
  * through the gate too). The file's path is shown through `oneLine` in the bar and its
  * title, the section's and the editor's labels, the `Reading …` line and tip, the notice of
  * dropped edits and the confirmations. The write labels hold it as it is and are shown
- * through `oneLine` (among them the disabled reasons, the running line and its Cancel
+ * through `oneLine` (among them the disabled reasons, the running indicator and its Cancel
  * button, the busy notice and the merge tool button's tip).
  */
 export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Props) {

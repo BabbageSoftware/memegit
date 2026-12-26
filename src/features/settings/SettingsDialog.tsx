@@ -1,5 +1,6 @@
 /**
- * The settings screen: a layer that fills the window, a navigation column on the left and
+ * The settings screen: a layer that fills the window down to the status bar (whose running
+ * indicator stays live above it), a navigation column on the left and
  * the chosen section on the right, its name as the heading. Mounted only while open; a
  * choice takes effect once the core has saved it.
  *
@@ -132,7 +133,7 @@ export function SettingsDialog({ onClose, onError }: Props) {
   return (
     <Modal rank="dialog" initialFocus={current} onEscape={onClose}>
       {({ top }) => (
-        <div ref={box} role="dialog" aria-modal="true" aria-label="Settings" className="fixed inset-0 flex bg-bg text-sm text-fg">
+        <div ref={box} role="dialog" aria-modal="true" aria-label="Settings" className="fixed inset-x-0 top-0 bottom-6 flex bg-bg text-sm text-fg">
           <nav aria-label="Settings" onKeyDown={onNavKey} className="flex w-60 shrink-0 flex-col gap-5 overflow-y-auto border-r border-line bg-surface p-3">
             <button type="button" className={`${ENTRY} text-fg-muted`} onClick={onClose}>
               <ExitIcon className="size-4 shrink-0" />
