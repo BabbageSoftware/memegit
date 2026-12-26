@@ -1376,7 +1376,9 @@ mod tests {
         assert!(!*super::lock(&entry.unreaped));
         // The entry still holds the tree: end `ping` too, not only `cmd.exe`.
         entry.tree.end();
-        let _ = child.kill().await;
+        // Bounded: a test never waits without a limit.
+        let killed = tokio::time::timeout(super::Duration::from_secs(10), child.kill()).await;
+        assert!(killed.is_ok(), "cmd.exe was not reaped within 10 s");
     }
 
     /// [`exited_leaves_the_child_unreaped_until_wait`] on Windows, with `cmd.exe /c exit 0`
@@ -1392,10 +1394,17 @@ mod tests {
         super::lead_own_group(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         let group = super::ChildGroup::adopt(&child).unwrap();
-        group.exited().await;
+        // Each wait bounded: a test never waits without a limit.
+        let limit = super::Duration::from_secs(10);
+        tokio::time::timeout(limit, group.exited())
+            .await
+            .expect("cmd.exe was not seen to exit within 10 s");
         assert!(*super::lock(&group.0.unreaped));
         assert!(super::os::child_exited(group.0.pid).unwrap());
-        assert!(group.wait(&mut child).await.unwrap().success());
+        let status = tokio::time::timeout(limit, group.wait(&mut child))
+            .await
+            .expect("cmd.exe was not reaped within 10 s");
+        assert!(status.unwrap().success());
         assert!(!*super::lock(&group.0.unreaped));
     }
 

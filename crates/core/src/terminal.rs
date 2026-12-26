@@ -177,6 +177,11 @@ impl TermSession {
         let pair = portable_pty::native_pty_system()
             .openpty(size(cols, rows))
             .map_err(|e| failed("open a pseudo-terminal", &e))?;
+        // The master first, the slave second: dropped in reverse, the slave goes first, as
+        // `PtyPair`'s own drop does. Every early return closes the master through
+        // `platform::drop_master` (in place on Unix).
+        let master = Closing(Some(pair.master));
+        let slave = pair.slave;
         let mut cmd = CommandBuilder::new(shell);
         cmd.args(args);
         cmd.cwd(cwd);
@@ -187,7 +192,7 @@ impl TermSession {
             cmd.env(key, value);
         }
         cmd.env("TERM", TERM);
-        let child = pair.slave.spawn_command(cmd).map_err(|e| CoreError {
+        let child = slave.spawn_command(cmd).map_err(|e| CoreError {
             kind: ErrorKind::Io,
             message: format!(
                 "The terminal could not start the shell {}.",
@@ -197,7 +202,7 @@ impl TermSession {
             log_entry: None,
         })?;
         // Only the shell holds the terminal's other side, so its end is seen.
-        drop(pair.slave);
+        drop(slave);
         let process = match TermProcess::adopt(child) {
             Some(process) => process,
             None => {
@@ -207,8 +212,8 @@ impl TermSession {
                 ));
             }
         };
-        let streams = platform::pty_reader(&*pair.master).and_then(|r| {
-            let w = platform::pty_writer(&*pair.master)?;
+        let streams = platform::pty_reader(master.get()).and_then(|r| {
+            let w = platform::pty_writer(master.get())?;
             Ok((r, w, platform::pty_wake()?))
         });
         let (reader, writer, (waker, wake)) = match streams {
@@ -267,7 +272,7 @@ impl TermSession {
             return Err(failed("start watching its shell", &e));
         }
         Ok(TermSession {
-            master: Mutex::new(Some(pair.master)),
+            master: Mutex::new(master.take()),
             writer: Mutex::new(writer),
             process,
             ended,
@@ -387,7 +392,40 @@ impl Drop for TermSession {
     /// Unix, as the field's own drop did; on Windows off this thread).
     fn drop(&mut self) {
         self.end();
-        if let Some(master) = lock(&self.master).take() {
+        let master = self
+            .master
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(master) = master {
+            platform::drop_master(master);
+        }
+    }
+}
+
+/// A terminal's master side while [`TermSession::open_shell`] sets the session up: if it
+/// returns early, the drop closes the terminal through [`platform::drop_master`] (in place
+/// on Unix; on Windows off the calling thread).
+struct Closing(Option<Box<dyn MasterPty + Send>>);
+
+impl Closing {
+    /// The master side. Present until [`Closing::take`], which consumes the guard.
+    fn get(&self) -> &dyn MasterPty {
+        match &self.0 {
+            Some(master) => &**master,
+            None => unreachable!("the master is taken only by `take`, which consumes the guard"),
+        }
+    }
+
+    /// The master side, for the session to keep; the guard then closes nothing.
+    fn take(mut self) -> Option<Box<dyn MasterPty + Send>> {
+        self.0.take()
+    }
+}
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        if let Some(master) = self.0.take() {
             platform::drop_master(master);
         }
     }
