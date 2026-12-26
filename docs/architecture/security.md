@@ -58,6 +58,15 @@ Four sources are untrusted, and each is handled the same way wherever it enters.
   (`active_remote.rs`, a name not listed) and
   `a_remote_outside_this_repositorys_settings_or_starting_with_a_dash_is_refused`
   (`remote_manage.rs`). No test is named here for the stash part.
+- **Windows form (written, not yet built or run there):** a worktree path is compared after a
+  fixed rewrite of both sides: a leading `\\?\` is dropped, a leading `\\?\UNC\` becomes `\\`,
+  `/` becomes `\` and the drive letter is upper-cased (`platform::listed_path_matches`). Nothing
+  else changes, so the rest of the path is compared byte for byte, case and all. That is
+  stricter than port-spec 4: past the drive letter, case counts, and a lower-case `\\?\unc\` is
+  not rewritten, so such a path matches nothing and is refused. The path given back to Git after
+  `--` is the one Git listed. A conflicted path, or the conflicted file a merge tool is opened on, that
+  cannot be a path on Windows (`platform::listed_path_allowed`) is refused before anything
+  runs.
 
 ### A path inside the repository is checked by its text, then on disk before content is written
 
@@ -73,6 +82,15 @@ Four sources are untrusted, and each is handled the same way wherever it enters.
   checks on disk (see [What a removal may take](#what-a-removal-may-take)).
 - **Test:** `resolve_inside_rejects_a_symlink_that_leaves_the_repo`
   (`crates/core/tests/it/repo.rs`), `file_write_outside_the_repo_is_refused` (`conflict_ops.rs`).
+- **Windows form (written, not yet built or run there):** `check_relative` also splits on `\`
+  and refuses a component Windows cannot hold or reads as something else (Git's
+  `is_valid_win32_path` and NTFS `.git` rules, through `platform::path_allowed`).
+  `resolve_inside` compares two canonical paths with `platform::canonical_starts_with`: the drive
+  or share without letter case, every later component byte for byte. So in a case-sensitive
+  folder a sibling `C:\code\R` is not inside the repository `C:\code\r`, and `C:\code\repo2` is
+  never inside `C:\code\repo`. The `.git` check after it folds case, which only refuses more.
+  Tested by `windows_canonical_paths_are_inside_only_by_exact_components` (`platform` unit tests,
+  run on every system).
 
 ### A folder the core writes into is one a picker returned
 
@@ -130,6 +148,11 @@ Four sources are untrusted, and each is handled the same way wherever it enters.
   double-quoted for ssh. A key path holding `'`, `"`, `\`, `%`, `$` or a control character, or
   one that is not absolute or not UTF-8, gets no identity option (`runner::identity_option`).
   A change to that line keeps this: nothing but the key path is put in it.
+  On Windows (written, not yet built or run there) Git runs the line through the `sh` it ships,
+  and the key path is written with `/` and must also pass `platform::identity_path_rule`: a
+  drive letter, `:` and `/` first; no backtick, `\`, second `:` or `//`; no component that is
+  empty, `.`, `..`, ends in a dot or a space, or is a device name such as `NUL` or `COM1`. A path
+  that fails gets no identity option, as above.
 - **Test:** `arguments_are_never_interpreted_by_a_shell` (`crates/core/tests/it/runner.rs`).
 
 ### A name from the interface or a repository reaches Git after `--` or `--end-of-options`
@@ -416,6 +439,13 @@ must pass it.
   could set `http.*` or `url.*` past the repository-settings condition (`net.rs`,
   `SIGN_IN_ENV_REMOVE`).
 - **Where:** `net::SIGN_IN_ENV_REMOVE`, applied through `GitCmd::env_remove` and the read's probe.
+- **Hooks:** such a run also sets `core.hooksPath` to `platform::no_hooks_path()`, so no hook
+  starts while the sign-in answers. On Unix that is `/dev/null`, which is not a folder. On
+  Windows (written, not yet built or run there) it is an empty folder of memegit's own. When that
+  folder cannot be made safe or is not empty, the run is refused before Git starts
+  (`platform::REFUSES_WITHOUT_HOOKS_PATH`, `GitCmd`'s refusal). When the folder is not empty, the sentence
+  names it; otherwise it says the folder could not be prepared. The refusal is written to the operation log like a run that could not start. On Unix a
+  failure here leaves the run plain, as before.
 - **Test:** `traces_injected_settings_and_key_logs_are_removed_and_the_token_is_in_no_environment`
   (`crates/askpass/tests/sign_in.rs`).
 

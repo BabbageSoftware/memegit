@@ -21,7 +21,7 @@ use crate::steps::{
 use crate::write::history_ops::op_name;
 use crate::write::runner::display_command;
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
-use crate::{CoreError, ErrorKind, Repo, Result};
+use crate::{CoreError, ErrorKind, Repo, Result, platform};
 
 /// An action's check, on the repository as it is when it runs: `Ok` when what the action
 /// would overwrite is still what the step left. Every check of an undo runs up front, in
@@ -965,7 +965,7 @@ pub(crate) async fn run(writer: &RepoWriter, turn: &WriteTurn<'_>, step: u32) ->
     };
     let Some(t) = t else {
         mark_unchanged();
-        return Err(refused(TARGET_CHANGED));
+        return Err(refused(platform::with_undo_keys(TARGET_CHANGED)));
     };
     let repo = turn.repo().clone();
     let (t, prepared) = blocking(move || {
@@ -1024,8 +1024,9 @@ pub(crate) async fn run(writer: &RepoWriter, turn: &WriteTurn<'_>, step: u32) ->
         return Err(CoreError {
             kind: failure.kind,
             message: writer.redact(&format!(
-                "The undo stopped half-way: {} failed: {cause}. Press ⌘Z to finish it.",
-                action.shown()
+                "The undo stopped half-way: {} failed: {cause}. Press {} to finish it.",
+                action.shown(),
+                platform::UNDO_KEYS
             )),
             detail: Some(detail),
             log_entry: failure.log_entry,
@@ -1239,8 +1240,10 @@ fn staging_left(t: &Targeted) -> bool {
 /// The stuck sentence for `action`: what its guard could not look at.
 fn stuck_sentence(action: &Action) -> String {
     match action.late.as_ref().map(|late| late.reads) {
-        Some(Reads::StagingArea) => STUCK_STAGING.into(),
-        Some(Reads::Files | Reads::Nothing) | None => STUCK_FILES.into(),
+        Some(Reads::StagingArea) => platform::with_undo_keys(STUCK_STAGING).into_owned(),
+        Some(Reads::Files | Reads::Nothing) | None => {
+            platform::with_undo_keys(STUCK_FILES).into_owned()
+        }
     }
 }
 

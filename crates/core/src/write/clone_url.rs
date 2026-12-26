@@ -206,7 +206,11 @@ impl CloneUrl {
         if name.contains(':') {
             name = "";
         }
-        if matches!(name, "" | "." | ".." | ".git") || name.contains(['/', '\\']) {
+        // The system's own name rule too (Windows: no `CON`, no trailing dot or space).
+        if matches!(name, "" | "." | ".." | ".git")
+            || name.contains(['/', '\\'])
+            || !crate::platform::system_name_allowed(name)
+        {
             return Err(refused(
                 "Could not choose a folder name from the address: its path must end in a \
                  folder name.",

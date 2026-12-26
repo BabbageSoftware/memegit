@@ -702,6 +702,61 @@ pub(super) fn no_console(_cmd: &mut std::process::Command) {}
 /// [`super::no_console_tokio`]: nothing; a Unix child opens no window.
 pub(super) fn no_console_tokio(_cmd: &mut tokio::process::Command) {}
 
+/// [`super::compares_executable_bit`]: always; the undo's checks compared it before
+/// `core.fileMode` was read, and a repository may set it false on Unix too.
+pub(super) fn compares_executable_bit(_file_mode: bool) -> bool {
+    true
+}
+
+/// [`super::working_file_executable`]: the mode's executable bits ([`is_executable`]).
+pub(super) fn working_file_executable(path: &Path) -> bool {
+    is_executable(path)
+}
+
+/// [`super::LINKS_MAY_BE_FILES`]: no; a link entry is always a link on Unix.
+pub(super) const LINKS_MAY_BE_FILES: bool = false;
+
+/// [`super::MAKING_LINKS_MAY_BE_REFUSED`]: no; any user may make a link on Unix.
+pub(super) const MAKING_LINKS_MAY_BE_REFUSED: bool = false;
+
+/// [`super::canonical_starts_with`]: `Path::starts_with` (whole components, case counts).
+pub(super) fn canonical_starts_with(path: &Path, prefix: &Path) -> bool {
+    path.starts_with(prefix)
+}
+
+/// [`super::canonical_same`]: `==`, as [`same_path`].
+pub(super) fn canonical_same(a: &Path, b: &Path) -> bool {
+    a == b
+}
+
+/// [`super::listed_path_matches`]: byte for byte.
+pub(super) fn listed_path_matches(listed: &str, asked: &str) -> bool {
+    listed == asked
+}
+
+/// [`super::path_allowed`]'s separators: `/` only; `\` is a character of a name on Unix.
+pub(super) const NAME_SEPARATORS: &[char] = &['/'];
+
+/// [`super::listed_path_allowed`]: every path Git lists; Git refuses `..`, `.git` and empty
+/// components itself, and nothing else is special on Unix.
+pub(super) fn listed_path_allowed(_rel: &str) -> bool {
+    true
+}
+
+/// [`super::env_name_key`]: the name as it is; names are case-sensitive on Unix.
+pub(super) fn env_name_key(name: &str) -> std::borrow::Cow<'_, str> {
+    std::borrow::Cow::Borrowed(name)
+}
+
+/// [`super::identity_path_rule`]: nothing beyond the caller's own check.
+pub(super) fn identity_path_rule(_text: &str) -> bool {
+    true
+}
+
+/// [`super::REFUSES_WITHOUT_HOOKS_PATH`]: no; `/dev/null` cannot fail, and a sign-in run
+/// that could not get it would start plain, as before.
+pub(super) const REFUSES_WITHOUT_HOOKS_PATH: bool = false;
+
 #[cfg(test)]
 mod tests {
     use std::io;

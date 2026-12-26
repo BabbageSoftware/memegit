@@ -232,6 +232,11 @@ pub struct AppState {
     /// Where `settings.json` lives; `None` in measurement mode, which never reads
     /// or writes it.
     config_dir: Option<PathBuf>,
+    /// The app's local data folder, which never roams between machines (set at launch with
+    /// [`AppState::with_local_data_dir`]); `None` until then, and the settings folder is
+    /// used in its place. Only the SSH key folder's place reads it
+    /// ([`memegit_core::platform::key_parent`]; macOS keeps the key by the settings).
+    local_data_dir: Option<PathBuf>,
     /// Where the settings are saved: `config_dir`, unless the file could not be read at
     /// launch (then nothing is saved over it in this run).
     settings_dir: Option<PathBuf>,
@@ -657,6 +662,15 @@ impl AppState {
         }
     }
 
+    /// This state with the app's local data folder `dir` (Tauri's `app_local_data_dir`),
+    /// given at launch as the settings folder is: where the system keeps the app's SSH key
+    /// folder when it is not the settings folder ([`memegit_core::platform::key_parent`];
+    /// Windows' `%LOCALAPPDATA%`, which does not roam). Changes nothing on macOS.
+    pub fn with_local_data_dir(mut self, dir: PathBuf) -> Self {
+        self.local_data_dir = Some(dir);
+        self
+    }
+
     /// For measurement mode: default settings, nothing restored, nothing saved, so
     /// the person's session is untouched.
     pub fn without_settings(git: Result<GitLocation>) -> Self {
@@ -669,6 +683,7 @@ impl AppState {
         Self {
             settings_dir: config_dir.clone(),
             config_dir,
+            local_data_dir: None,
             notices: Mutex::new(Vec::new()),
             tabs_changes: std::sync::atomic::AtomicU64::new(0),
             merge_records: Default::default(),
@@ -873,12 +888,16 @@ impl AppState {
         Ok(writer.clone())
     }
 
-    /// The folder of the app's own SSH key, next to its settings; `None` in measurement
-    /// mode, which keeps no files.
+    /// The folder of the app's own SSH key, in the folder the system keeps it in
+    /// ([`memegit_core::platform::key_parent`] of the settings folder and the local data
+    /// folder: on macOS next to the settings); `None` in measurement mode, which keeps no
+    /// files.
     fn github_key_dir(&self) -> Option<PathBuf> {
-        self.config_dir
-            .as_ref()
-            .map(|dir| dir.join(memegit_core::github::key::KEY_FOLDER))
+        self.config_dir.as_ref().map(|config| {
+            let local_data = self.local_data_dir.as_deref().unwrap_or(config);
+            memegit_core::platform::key_parent(config, local_data)
+                .join(memegit_core::github::key::KEY_FOLDER)
+        })
     }
 
     /// The GitHub sign-in, made on first use: the token in the Keychain, each secret
@@ -989,7 +1008,7 @@ impl AppState {
     pub fn check_clone_dest(&self, dest: &Path) -> Result<()> {
         if lock(&self.clone_dest)
             .as_deref()
-            .is_some_and(|picked| memegit_core::platform::same_path(picked, dest))
+            .is_some_and(|picked| memegit_core::platform::canonical_same(picked, dest))
         {
             return Ok(());
         }
@@ -1009,7 +1028,7 @@ impl AppState {
     pub fn check_create_folder(&self, folder: &Path) -> Result<()> {
         if lock(&self.create_folder)
             .as_deref()
-            .is_some_and(|picked| memegit_core::platform::same_path(picked, folder))
+            .is_some_and(|picked| memegit_core::platform::canonical_same(picked, folder))
         {
             return Ok(());
         }
@@ -2447,6 +2466,21 @@ pub(crate) mod tests {
         pub(crate) fn state(&self) -> AppState {
             AppState::new(self.config(), memegit_core::platform::locate_git())
         }
+    }
+
+    /// macOS keeps the app's SSH key folder next to its settings, whether or not the local
+    /// data folder is given; measurement mode keeps none.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_key_folder_stays_next_to_the_settings_on_macos() {
+        let f = Fixture::new();
+        let expected = f.config().join("ssh");
+        assert_eq!(f.state().github_key_dir(), Some(expected.clone()));
+        let with_local = f.state().with_local_data_dir(f.base().join("local"));
+        assert_eq!(with_local.github_key_dir(), Some(expected));
+        let none = AppState::without_settings(memegit_core::platform::locate_git())
+            .with_local_data_dir(f.base().join("local"));
+        assert_eq!(none.github_key_dir(), None);
     }
 
     /// Without the askpass helper, or without the prompt service, Git cannot ask for a

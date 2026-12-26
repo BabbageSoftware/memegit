@@ -201,6 +201,7 @@ fn eligible(run: NetRun, address: &str) -> NetPlan {
         env_remove: SIGN_IN_ENV_REMOVE.map(String::from).to_vec(),
         sign_in: true,
         notice: None,
+        refusal: None,
     }
 }
 

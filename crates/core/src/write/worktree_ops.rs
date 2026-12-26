@@ -253,11 +253,13 @@ pub fn removal_list_read_thread(path: &str) -> Option<std::thread::ThreadId> {
 
 /// The linked worktree whose path is `path`, byte for byte (and UTF-8: a path that is not
 /// is never matched); never the main worktree. Any other path is refused with
-/// `NOT_LISTED`, which does not repeat it.
+/// `NOT_LISTED`, which does not repeat it. Windows compares the two in one normal form
+/// ([`platform::listed_path_matches`]: Git writes `C:/…`), still whole, never a prefix.
 fn linked_at(gix: &gix::Repository, path: &str) -> Result<Worktree> {
+    let listed = |text: &str| platform::listed_path_matches(text, path);
     worktrees::read(gix)
         .into_iter()
-        .find(|w| !w.info.is_main && w.folder.to_str() == Some(path) && w.info.path == path)
+        .find(|w| !w.info.is_main && w.folder.to_str().is_some_and(listed) && listed(&w.info.path))
         .ok_or_else(|| refused(NOT_LISTED))
 }
 
@@ -283,7 +285,8 @@ pub(crate) fn folder_name(path: &str) -> String {
 
 /// `folder` (a full path) without `.` and `..` parts, decided on the text: a `..` takes
 /// away the part before it. `None` when it is not a full path or a `..` would go above
-/// the root.
+/// the root. A leading drive or share (Windows' `C:`, `\\srv\share`) is kept; a prefix
+/// anywhere else is refused.
 fn normalised(folder: &Path) -> Option<PathBuf> {
     use std::path::Component;
     if !folder.is_absolute() {
@@ -300,6 +303,9 @@ fn normalised(folder: &Path) -> Option<PathBuf> {
                 }
             }
             Component::Normal(name) => out.push(name),
+            // Only first: `pop` never takes it away (`C:\` has no parent), so a `..` above
+            // the root is still refused.
+            Component::Prefix(_) if out.as_os_str().is_empty() => out.push(part),
             Component::Prefix(_) => return None,
         }
     }
@@ -486,6 +492,8 @@ async fn remove_in_turn(
         check_branch_name(turn, name).await?;
     }
     let git = turn.git_status();
+    // Git is given the path as the core listed it (on Unix the very bytes asked for).
+    let listed_path = worktree.info.path.clone();
     let now = blocking(move || look_at(&gix, &git, &worktree)).await??;
     let stale = now.head != confirmed.head
         || now.branch.as_deref() != branch
@@ -501,11 +509,45 @@ async fn remove_in_turn(
     if now.changed > 0 || now.submodules > 0 {
         args.push("--force");
     }
-    args.extend(["--", path]);
+    args.extend(["--", listed_path.as_str()]);
     turn.run(GitCmd::new(args)).await?;
     if let Some(name) = delete {
         turn.run(GitCmd::new(["branch", "-D", "--end-of-options", name]))
             .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    /// Unix: decided on the text as before; a `..` above the root and a relative path are
+    /// refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_is_normalised_on_its_text() {
+        let n = |s: &str| super::normalised(Path::new(s));
+        assert_eq!(n("/a/./b/../c"), Some(PathBuf::from("/a/c")));
+        assert_eq!(n("/a/.."), Some(PathBuf::from("/")));
+        assert_eq!(n("/.."), None);
+        assert_eq!(n("a/b"), None);
+    }
+
+    /// Windows: the leading drive or share is kept, and still nothing climbs above it.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_folder_keeps_its_drive_or_share() {
+        let n = |s: &str| super::normalised(Path::new(s));
+        assert_eq!(n(r"C:\a\..\b"), Some(PathBuf::from(r"C:\b")));
+        assert_eq!(n(r"C:\a\.\b"), Some(PathBuf::from(r"C:\a\b")));
+        assert_eq!(n(r"C:\.."), None);
+        assert_eq!(n(r"C:\a\.."), Some(PathBuf::from(r"C:\")));
+        assert_eq!(n(r"C:\a\..\.."), None);
+        assert_eq!(
+            n(r"\\srv\share\x\..\y"),
+            Some(PathBuf::from(r"\\srv\share\y"))
+        );
+        assert_eq!(n(r"C:a"), None);
+    }
 }

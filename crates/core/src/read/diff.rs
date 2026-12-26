@@ -480,6 +480,10 @@ pub(crate) enum TreeEntry {
 /// Looks at `path` (`/`-separated, already checked) below `workdir` without following a
 /// symbolic link anywhere on the way.
 pub(crate) fn tree_entry_at(workdir: &Path, path: &str) -> std::io::Result<TreeEntry> {
+    // A path the system cannot hold as a path is never looked up (Windows: `a\..\x`, `CON`).
+    if !crate::platform::listed_path_allowed(path) {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    }
     let mut full = workdir.to_path_buf();
     let mut names = path.split('/').peekable();
     while let Some(name) = names.next() {

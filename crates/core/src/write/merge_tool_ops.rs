@@ -263,6 +263,13 @@ async fn run(turn: &WriteTurn<'_>, path: &str, named: &str) -> Result<MergeToolO
              the terminal panel instead."
         )));
     }
+    // The file and its copies are found beside it on disk: only a name this system can
+    // hold as a path (always on Unix; Windows refuses `a\..\x`, `CON`, `a:b`).
+    if !platform::listed_path_allowed(path) {
+        return Err(refused(format!(
+            "{path:?} cannot be a path on this system."
+        )));
+    }
     let settings = tool_settings(repo, &tool);
     if let Some(why) = not_startable(turn, &tool, &settings).await? {
         return Err(refused(why));
@@ -454,9 +461,14 @@ fn found(program: &str, top: &Path, search: Option<&str>) -> bool {
     if program.contains('/') {
         return platform::is_executable(&top.join(program));
     }
+    // The system's own list separator (`:` on Unix; `;` on Windows, whose folders hold `:`).
     SHELL_WORDS.contains(&program)
-        || search.unwrap_or_default().split(':').any(|dir| {
-            let dir = if dir.is_empty() { top } else { Path::new(dir) };
+        || std::env::split_paths(search.unwrap_or_default()).any(|dir| {
+            let dir = if dir.as_os_str().is_empty() {
+                top
+            } else {
+                dir.as_path()
+            };
             platform::program_in(dir, program).is_some()
         })
 }
