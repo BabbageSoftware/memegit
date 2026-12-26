@@ -1,12 +1,11 @@
 #!/usr/bin/env node
 /**
- * Writes `src-tauri/resources/THIRD-PARTY-NOTICES.txt`, the list of every third-party
- * package whose code ships in the app, with each package's licence and every licence and
- * notice file it ships. The app bundle carries the file (`bundle.resources` in
- * `src-tauri/tauri.conf.json`), and it is committed, so a fresh clone builds with no
- * generation step.
+ * Writes `src-tauri/resources/THIRD-PARTY-NOTICES.txt`: the third-party packages whose code
+ * ships in the app, each with its licence and the licence and notice files found in its
+ * folder. The app bundle carries the file (`bundle.resources` in `src-tauri/tauri.conf.json`),
+ * and it is committed, so a fresh clone builds with no generation step.
  *
- * What counts as shipped:
+ * Which packages:
  * - Rust: the packages reached from the app crate `memegit` and the helper
  *   `memegit-askpass` in `cargo metadata`'s resolve graph, one graph per target
  *   (`--filter-platform aarch64-apple-darwin`, then `x86_64-apple-darwin`; the union of
@@ -14,41 +13,65 @@
  *   (`kind` null); an edge that is only `dev` or only `build` is not. A proc-macro crate is
  *   not listed and its own dependencies are not followed from it (it runs in the compiler
  *   and is not linked). The workspace's own crates are walked through but not listed; the
- *   vendored `weave-core` and `sem-core` are listed. The resolve graph's features are
- *   those of the whole workspace, build-dependencies' included, so a crate an optional
- *   feature brings can be listed when the app's own build does not compile it (`quote`,
- *   through `tauri-utils`): the list errs on the side of more.
+ *   vendored `weave-core` and `sem-core` are listed. The list is an upper bound: the
+ *   resolve graph's features are those of the whole workspace, build-dependencies'
+ *   included, so a crate can be listed that the app's build does not compile or the linker
+ *   leaves out.
  * - npm: the packages reached from `package.json` `dependencies` through `dependencies` and
  *   the `peerDependencies` not marked optional, resolved as `package-lock.json` (lockfile v3)
  *   resolves them; an entry marked `"dev": true` is left out and not followed. Added to
  *   them, each on its own and not followed: the build tools whose own code lands in the
- *   bundle (`BUILD_TOOLS` below).
+ *   bundle (`BUILD_TOOLS` below). Versions are the lockfile's; a `node_modules` copy of
+ *   another version stops the run.
  *
- * For each package: name, version, its licence as its manifest declares it, where its
- * source is, and every file at its root whose name starts (case ignored) with LICENSE,
- * LICENCE, COPYING, NOTICE, UNLICENSE or COPYRIGHT (a directory of that name: every file in
- * it). A text shipped byte for byte by several packages (after line endings become LF and
- * trailing whitespace at the end is trimmed) is written once. A package that ships no such
- * file gets, for each licence its expression names, the text another package of the list
- * ships for that licence alone, said to be borrowed and from where; with no such text the
- * entry says so. The output has no date, no absolute path and no other machine detail.
+ * Which files: the package's folder is walked (real folders only, never through a symbolic
+ * link), leaving out `tests`, `test`, `benches`, `examples`, `fuzz`, `docs`, `doc`,
+ * `target`, `.git`, `.github` and nested `node_modules` (code that does not ship, or other
+ * packages). A file is taken when its name starts, case ignored, with LICENSE, LICENCE,
+ * COPYING, NOTICE, UNLICENSE, COPYRIGHT, THIRD-PARTY / THIRD_PARTY or PATENTS and does not
+ * end in a source file's extension (`copying.rs` is code); every file in a folder whose name
+ * starts with one of the first six (`LICENSES/`, `LICENSE-THIRD-PARTY/`) is taken. A
+ * `third_party/` folder holds code and is walked like any other. A symbolic link or anything else that is not a regular
+ * file is never read (the entry says it was skipped). A crate's `license-file` is read only
+ * when it lies inside the crate's folder and no link is on the way. A file over
+ * `MAX_FILE_BYTES` stops the run. Manifest strings and file names are written with control
+ * characters and line breaks made visible (`visible`).
+ *
+ * A text shipped by several packages (after line endings become LF and trailing whitespace at
+ * the end is trimmed) is written once. A package that ships no such file gets, for each
+ * licence its expression names, a text borrowed from: another version of itself or a package
+ * of the same repository (whole); else the text most packages under that licence alone ship,
+ * with its copyright lines left out, under a statement naming the manifest's authors. With no
+ * text to borrow, the entry says so. The output has no date, no absolute path and no other
+ * machine detail.
  *
  * Usage: node scripts/third-party-notices.mjs           writes the file (`npm run notices`)
  *        node scripts/third-party-notices.mjs --check   writes nothing; exit 1 when the
  *                                                       committed file differs from what
- *                                                       would be written
- * Exit status 2 when the list cannot be made (no `node_modules`, `cargo metadata` failing,
- * a registry source folder missing), with one line naming what to run first, or on an
- * unknown argument. Runs
- * `cargo metadata --offline` twice; reads only local files.
+ *                                                       would be written, or is missing
+ *        node scripts/third-party-notices.mjs --bundle  runs `vite build` into
+ *                                                       target/notices-bundle and prints the
+ *                                                       packages that own its code; exit 1
+ *                                                       when one is not in the list
+ * Exit status 2, with one line, whenever the list cannot be made (no `node_modules` or a copy
+ * not at the locked version, `cargo metadata --offline --locked` failing, a registry source
+ * folder missing, a file over the cap, any read error) or on an unknown argument; exit 1
+ * only for a stale or missing file under `--check`. Runs `cargo metadata` twice; reads only
+ * local files.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 /** The file written, under the repository root. */
 export const OUTPUT = "src-tauri/resources/THIRD-PARTY-NOTICES.txt";
+
+/**
+ * The largest licence file read: 1 MiB. The largest found in the tree on 2026-12-26 is
+ * vite's `LICENSE.md`, 110,070 bytes; a file over this stops the run.
+ */
+export const MAX_FILE_BYTES = 1024 * 1024;
 
 /** The Rust crates whose binaries the bundle holds: the walk starts from them. */
 const RUST_ROOTS = ["memegit", "memegit-askpass"];
@@ -58,20 +81,50 @@ const TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
 
 /**
  * Packages from `devDependencies` (or brought by one) whose own code a production
- * `vite build` puts in `dist/`, as found by listing the modules of a build: Vite's
- * module-preload helper and polyfill, Rolldown's runtime helper, and the CSS Tailwind
- * generates (its preflight and utilities, under a Tailwind banner). Each is listed on its
- * own; its dependencies are not followed.
+ * `vite build` puts in `dist/`: Vite's module-preload helper and polyfill (virtual modules
+ * `\0vite/…`), Rolldown's runtime helper (`\0rolldown/runtime.js`), and the CSS Tailwind
+ * generates (its preflight and utilities, under a `/*! tailwindcss …` banner). These three
+ * were every owner of bundled code outside the npm walk on 2026-12-26. Re-verify with
+ * `node scripts/third-party-notices.mjs --bundle`, which builds the interface, reads the
+ * owner of every module and every stylesheet banner, and names any owner not listed.
+ * Each is found the way node finds it from the package in `via` (rolldown from vite's
+ * folder, tailwindcss from @tailwindcss/vite's), listed on its own, and not followed.
+ * rolldown's `THIRD-PARTY-LICENSE` (its own dependencies, none of them in the bundle) is
+ * taken by the file rule like any other.
  */
 export const BUILD_TOOLS = {
-  rolldown: "its runtime helper is in the bundled JavaScript",
-  tailwindcss: "the CSS it generates (its preflight and utilities) is in the bundled stylesheet",
-  vite: "its module-preload helper and polyfill are in the bundled JavaScript",
+  rolldown: { via: ["vite"], why: "its runtime helper is in the bundled JavaScript" },
+  tailwindcss: { via: ["@tailwindcss/vite"], why: "the CSS it generates (its preflight and utilities) is in the bundled stylesheet" },
+  vite: { via: [], why: "its module-preload helper and polyfill are in the bundled JavaScript" },
 };
 
-/** Whether a file or directory name at a package's root is a licence or notice file. */
+/** Folders not walked for licence files, by name (case ignored): code that does not ship, or other packages. */
+export const SKIPPED_FOLDERS = new Set(["tests", "test", "benches", "examples", "fuzz", "docs", "doc", "target", ".git", ".github", "node_modules"]);
+
+/** Extensions of source and data files: a name with one of them is code, not a licence file (`copying.rs`). */
+const CODE_EXTENSIONS = /\.(rs|c|h|cc|cpp|cxx|hh|hpp|s|asm|inc|go|py|pyi|java|js|mjs|cjs|jsx|ts|mts|cts|tsx|json|toml|ya?ml|sh|pl|pm|rb|lua|cmake|map|css|wasm|bin)$/i;
+
+/** Whether a file name is a licence or notice file. */
 export function isLicenceFileName(name) {
+  return /^(licen[cs]e|copying|notice|unlicense|copyright|third[-_]party|patents)/i.test(name) && !CODE_EXTENSIONS.test(name);
+}
+
+/**
+ * Whether a folder name is a folder of licence texts (`LICENSES/`, `LICENSE-THIRD-PARTY/`),
+ * every file in which is taken. A `third_party/` folder holds code, not texts: it is walked
+ * like any other.
+ */
+export function isLicenceFolderName(name) {
   return /^(licen[cs]e|copying|notice|unlicense|copyright)/i.test(name);
+}
+
+/**
+ * `text` with every control character, line or paragraph separator and bidirectional
+ * control written as `\u{<hex>}`, so a manifest string or a file name stays on its line and
+ * reads as it is.
+ */
+export function visible(text) {
+  return String(text).replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, (c) => `\\u{${c.codePointAt(0).toString(16)}}`);
 }
 
 /** Compares two versions: runs of digits as numbers, the rest as text. */
@@ -176,6 +229,25 @@ export function npmPackages(lock) {
   return [...seen].sort();
 }
 
+/**
+ * The lockfile paths of the `BUILD_TOOLS`, each found from the package its `via` names (in
+ * turn, from the root). Sorted. A tool the lockfile does not hold stops the run.
+ */
+export function buildToolPaths(lock) {
+  const packages = lock.packages ?? {};
+  const paths = [];
+  for (const [name, tool] of Object.entries(BUILD_TOOLS)) {
+    let from = "";
+    for (const step of [...tool.via, name]) {
+      const found = locate(packages, from, step);
+      if (found === null) throw new CannotGenerate(`package-lock.json has no ${step} (needed to find the build tool ${name}); run \`npm ci\` first`);
+      from = found;
+    }
+    paths.push(from);
+  }
+  return paths.sort();
+}
+
 /** A licence file's text as compared and written: LF line endings, no trailing whitespace at its end. */
 export function normalise(text) {
   return text.replace(/\r\n?/g, "\n").replace(/\s+$/, "");
@@ -200,11 +272,69 @@ export function licenceIds(expression) {
 }
 
 /**
+ * Whether a line of a licence text names a copyright holder: it starts with "©", with "(c)"
+ * and a digit, or with "Copyright" / "COPYRIGHT" not followed by a word of the terms
+ * ("notice", "license", "and", "holder", ...: a line of the terms wrapped there), and it
+ * is not a template placeholder such as Apache's `Copyright [yyyy] [name of copyright owner]`.
+ */
+function isHolderLine(line) {
+  if (/\[yyyy\]|\[year\]|\[name of copyright owner\]|\[fullname\]|<year>|<copyright holders?>|\{yyyy\}/i.test(line)) return false;
+  if (/^\s*©/.test(line) || /^\s*\(c\)\s*\d/i.test(line)) return true;
+  const m = /^\s*(?:Copyright|COPYRIGHT)\b\s*(\S*)/.exec(line);
+  return m !== null && !/^(notices?|licen[cs]es?|and|holders?|owners?|laws?|protection|statement|permission)\b/i.test(m[1]);
+}
+
+/**
+ * A licence text with its holder lines (`isHolderLine`) taken out, and every line that is
+ * only "All rights reserved". Blank lines left in a run are made one. Returns the text,
+ * normalised, and the lines taken out, trimmed.
+ */
+export function stripHolderLines(text) {
+  const removed = [];
+  const kept = [];
+  for (const line of normalise(text).split("\n")) {
+    if (isHolderLine(line) || /^\s*all rights reserved\.?\s*$/i.test(line)) removed.push(line.trim());
+    else kept.push(line);
+  }
+  if (!removed.length) return { text: normalise(text), removed };
+  return { text: kept.join("\n").replace(/\n{3,}/g, "\n\n").replace(/^\n+/, "").trimEnd(), removed };
+}
+
+/** A repository address reduced for comparison (no `git+`, scheme made https, no `.git` or trailing slash, lower case), or null. */
+function repositoryKey(address) {
+  if (!address) return null;
+  return address
+    .trim()
+    .toLowerCase()
+    .replace(/^git\+/, "")
+    .replace(/^(git|http):\/\//, "https://")
+    .replace(/\/+$/, "")
+    .replace(/\.git$/, "");
+}
+
+/**
+ * The root-level file of `pkg` that holds the text of licence `id`: its only root file when
+ * its expression is `id` alone, else the one root file whose name carries the licence's
+ * short name (`LICENSE-MIT`, `LICENSE-APACHE`, `LICENSE-BOOST`); null when there is none or
+ * more than one.
+ */
+function fileFor(pkg, id) {
+  const root = pkg.files.filter((f) => !f.name.includes("/"));
+  if (pkg.licence === id && root.length === 1) return root[0];
+  const short = id === "BSL-1.0" ? "(BSL|BOOST)" : id.split(/[-.]/)[0].replace(/[^A-Za-z0-9]/g, "");
+  if (!short) return null;
+  const re = new RegExp(`(^|[-_.])${short}([-_.]|$)`, "i");
+  const named = root.filter((f) => re.test(f.name));
+  return named.length === 1 ? named[0] : null;
+}
+
+/**
  * Builds the file's text from the packages, sorted here. Each package is
- * `{ ecosystem, name, version, licence, sources: string[], notes: string[],
- * files: [{ name, text, lossy }] }`, `licence` being the manifest's expression or null.
- * Returns `{ text, texts, missing }`: the file, the number of distinct texts, and the
- * packages (`name version`) left with no text at all.
+ * `{ ecosystem, name, version, licence, authors: string[], repository, sources: string[],
+ * notes: string[], files: [{ name, text, lossy }] }`, `licence` being the manifest's
+ * expression or null and `repository` its address or null. Returns `{ text, texts, missing }`:
+ * the file, the number of distinct texts, and the packages (`name version`) left with no
+ * text at all.
  */
 export function render(list) {
   const pkgs = [...list].sort(comparePackages);
@@ -220,20 +350,35 @@ export function render(list) {
     t.users.push(user);
     return t.n;
   };
+  const labelOf = (p) => `${visible(p.name)} ${visible(p.version)}`;
 
-  // The text each licence id would borrow: among packages whose expression is that id alone
-  // and that ship exactly one file, the text most of them ship (the first such package's on
-  // a tie).
+  // The same project's text for a licence: the first other package (in the list's order) of
+  // the same name, or of the same repository, that has a file for it.
+  const sameProject = (p, id) => {
+    const key = repositoryKey(p.repository);
+    for (const q of pkgs) {
+      if (q === p) continue;
+      const same = q.name === p.name ? "another version of the same package" : key && repositoryKey(q.repository) === key ? "published from the same repository" : null;
+      if (!same) continue;
+      const file = fileFor(q, id);
+      if (file) return { from: q, file, same };
+    }
+    return null;
+  };
+
+  // The text each licence id would borrow from another project: among packages whose
+  // expression is that id alone and that ship exactly one file, the text most of them give
+  // once holder lines are out (the first such package's on a tie).
   const donors = new Map();
   const donorFor = (id) => {
     if (donors.has(id)) return donors.get(id);
     const counts = new Map();
     for (const p of pkgs) {
       if (p.licence !== id || p.files.length !== 1) continue;
-      const body = normalise(p.files[0].text);
-      const c = counts.get(body) ?? { count: 0, from: p };
+      const stripped = stripHolderLines(p.files[0].text);
+      const c = counts.get(stripped.text) ?? { count: 0, from: p, removed: stripped.removed };
       c.count++;
-      counts.set(body, c);
+      counts.set(stripped.text, c);
     }
     let best = null;
     for (const [body, c] of counts) if (!best || c.count > best.count) best = { body, ...c };
@@ -244,28 +389,42 @@ export function render(list) {
   const entries = [];
   const missing = [];
   for (const p of pkgs) {
-    const label = `${p.name} ${p.version}`;
-    const lines = [`${label} (${p.ecosystem})`, `  Licence: ${p.licence ?? "none declared"}`];
-    for (const s of p.sources) lines.push(`  Source: ${s}`);
-    for (const note of p.notes) lines.push(`  ${note}`);
+    const label = labelOf(p);
+    const lines = [`${label} (${p.ecosystem})`, `  Licence: ${p.licence === null ? "none declared" : visible(p.licence)}`];
+    for (const s of p.sources) lines.push(`  Source: ${visible(s)}`);
+    for (const note of p.notes) lines.push(`  ${visible(note)}`);
     if (p.licence && licenceIds(p.licence).includes("MPL-2.0")) {
       lines.push("  MPL-2.0: the Source Code Form of this package is at the source addresses above.");
     }
     if (p.files.length) {
       for (const f of p.files) {
-        const n = textOf(normalise(f.text), `${label} (${f.name})`);
-        lines.push(`  File: ${f.name}, text ${n}${f.lossy ? " (not valid UTF-8; bytes that are not were replaced with U+FFFD)" : ""}`);
+        const n = textOf(normalise(f.text), `${label} (${visible(f.name)})`);
+        lines.push(`  File: ${visible(f.name)}, text ${n}${f.lossy ? " (not valid UTF-8; bytes that are not were replaced with U+FFFD)" : ""}`);
       }
     } else {
-      lines.push("  The package ships no licence file.");
+      const authors = p.authors.length ? `Its manifest names these authors: ${p.authors.map(visible).join(", ")}.` : "Its manifest names no authors.";
+      lines.push(`  The package ships no licence file. Its manifest declares ${p.licence === null ? "no licence" : visible(p.licence)}. ${authors}`);
       let none = true;
       for (const id of p.licence ? licenceIds(p.licence) : []) {
+        const own = sameProject(p, id);
+        if (own) {
+          none = false;
+          const from = labelOf(own.from);
+          const n = textOf(normalise(own.file.text), `${label} (the ${visible(id)} text of ${from}, the same project)`);
+          lines.push(`  ${visible(id)}: text ${n}, the licence text of ${from} (${visible(own.file.name)}), ${own.same}, taken whole.`);
+          continue;
+        }
         const d = donorFor(id);
         if (!d) continue;
         none = false;
-        const from = `${d.from.name} ${d.from.version} (${d.from.files[0].name})`;
-        const n = textOf(d.body, `${label} (the standard ${id} text, borrowed)`);
-        lines.push(`  ${id}: text ${n}, the licence's standard text, taken from the file of ${from}; any copyright line in it is that package's, not this one's.`);
+        const from = `${labelOf(d.from)} (${visible(d.from.files[0].name)})`;
+        if (d.removed.length) {
+          const n = textOf(d.body, `${label} (the standard ${visible(id)} terms, borrowed)`);
+          lines.push(`  ${visible(id)}: text ${n}, the standard text of ${visible(id)}, taken from the file of ${from} with that package's copyright line left out.`);
+        } else {
+          const n = textOf(d.body, `${label} (the standard ${visible(id)} text, borrowed)`);
+          lines.push(`  ${visible(id)}: text ${n}, the standard text of ${visible(id)}, taken whole from the file of ${from}, which names no copyright holder.`);
+        }
       }
       if (none) {
         lines.push("  No licence text shipped by the package, and none for its licence elsewhere in this list.");
@@ -281,25 +440,39 @@ export function render(list) {
     "memegit: third-party notices",
     "",
     "memegit itself is released under the MIT licence (see LICENSE, next to this file in the",
-    "app bundle). This file lists every third-party package whose code ships in the app, with",
+    "app bundle). This file lists the third-party packages whose code ships in the app, with",
     "each package's licence as its manifest declares it, where its source is, and every",
-    "licence and notice file the package ships. Where a package offers a choice of licences,",
-    "every text it ships is here.",
+    "licence and notice file found in the package's folder (the rule is below). Where a",
+    "package offers a choice of licences, every such text it ships is here.",
     "",
     "How the list is made: scripts/third-party-notices.mjs in memegit's repository writes",
     "it (`npm run notices`). Rust crates: those the app (memegit) and its helper",
     "(memegit-askpass) reach through normal dependencies in cargo's resolve graph for",
     "aarch64-apple-darwin and x86_64-apple-darwin, proc-macro crates and build-only and",
-    "dev-only dependencies left out. npm packages: those package.json's dependencies reach in",
-    "package-lock.json through dependencies and non-optional peer dependencies, development",
-    "entries left out, plus the build tools whose own code the interface bundle holds.",
+    "dev-only dependencies left out. That graph's features are those of the whole",
+    "workspace, so the Rust list is an upper bound: it can name a crate that the app's",
+    "build does not compile or the linker leaves out. npm packages: those package.json's",
+    "dependencies reach in package-lock.json through dependencies and non-optional peer",
+    "dependencies, development entries left out, plus the build tools whose own code the",
+    "interface bundle holds (vite, rolldown, tailwindcss).",
+    "",
+    "Files: each package's folder is walked, leaving out the folders tests, test, benches,",
+    "examples, fuzz, docs, doc, target, .git, .github and nested node_modules. A file is",
+    "taken when its name starts with LICENSE, LICENCE, COPYING, NOTICE, UNLICENSE, COPYRIGHT,",
+    "THIRD-PARTY, THIRD_PARTY or PATENTS (case ignored) and it is not a source file, and so",
+    "is every file in a folder named LICENSE..., LICENCE..., COPYING..., NOTICE...,",
+    "UNLICENSE... or COPYRIGHT...; each is named by its path in the package. Symbolic links",
+    "are not read.",
     "A licence text shipped by several packages is written once, under the list of the",
-    "packages it applies to.",
+    "packages it applies to. For a package that ships no licence file, the entry says so and",
+    "gives the text of each licence its manifest declares: from another version of the same",
+    "package or a package of the same repository, whole; otherwise the standard text as",
+    "another package ships it, with that package's copyright line left out.",
     "",
     `Packages: ${pkgs.length} (${rust} Rust crates, ${npm} npm packages). Distinct licence texts: ${texts.length}.`,
   ];
 
-  const cols = [["name", "version", "licence", "ecosystem"], ...pkgs.map((p) => [p.name, p.version, p.licence ?? "none declared", p.ecosystem])];
+  const cols = [["name", "version", "licence", "ecosystem"], ...pkgs.map((p) => [visible(p.name), visible(p.version), p.licence === null ? "none declared" : visible(p.licence), p.ecosystem])];
   // A column is as wide as its widest cell of up to 40 characters; a longer cell (one long
   // licence expression) runs over and pushes the rest of its row along.
   const widths = [0, 1, 2].map((i) => Math.max(...cols.map((r) => (r[i].length <= 40 ? r[i].length : 0))));
@@ -331,87 +504,162 @@ export function checkResult(committed, generated) {
   };
 }
 
-/** Thrown when the list cannot be made; its message names what to run first. */
-class CannotGenerate extends Error {}
+/** Thrown when the list cannot be made; its message says why, and what to run first when that helps. */
+export class CannotGenerate extends Error {}
 
-/** Every licence or notice file at `dir`'s root (a directory of such a name: every file in it), sorted, decoded. */
-function licenceFiles(dir) {
-  const out = [];
-  const read = (rel) => {
-    const bytes = readFileSync(join(dir, rel));
-    let text;
-    let lossy = false;
-    try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    } catch {
-      text = new TextDecoder("utf-8").decode(bytes);
-      lossy = true;
-    }
-    out.push({ name: rel, text, lossy });
-  };
-  for (const name of readdirSync(dir).sort()) {
-    if (!isLicenceFileName(name)) continue;
-    const st = statSync(join(dir, name));
-    if (st.isFile()) read(name);
-    else if (st.isDirectory()) {
-      for (const inner of readdirSync(join(dir, name)).sort()) if (statSync(join(dir, name, inner)).isFile()) read(`${name}/${inner}`);
-    }
+/** A file's bytes as text: UTF-8, with U+FFFD for bytes that are not (and `lossy` set). */
+function decode(name, bytes) {
+  try {
+    return { name, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes), lossy: false };
+  } catch {
+    return { name, text: new TextDecoder("utf-8").decode(bytes), lossy: true };
   }
-  return out;
 }
 
-/** `cargo metadata` for one target, parsed. */
+/** Reads a regular file of known size, or stops the run when it is over `maxBytes`. */
+function readCapped(full, name, size, maxBytes) {
+  if (size > maxBytes) throw new CannotGenerate(`${visible(name)} is ${size} bytes, over the cap of ${maxBytes} bytes`);
+  return decode(name, readFileSync(full));
+}
+
+/**
+ * The licence and notice files under `dir` (see the header's rule), as
+ * `{ files: [{ name, text, lossy }], skipped: string[] }`, names being paths under `dir`
+ * with `/`. Entries are read in sorted order, depth first, each checked with `lstat`: a
+ * symbolic link is never followed or read, and one with a licence name (or inside a licence
+ * folder) is reported in `skipped`, as is a non-regular file of such a name.
+ */
+export function licenceFiles(dir, maxBytes = MAX_FILE_BYTES) {
+  const files = [];
+  const skipped = [];
+  const walk = (rel, inLicenceFolder) => {
+    for (const name of readdirSync(rel ? join(dir, rel) : dir).sort()) {
+      const path = rel ? `${rel}/${name}` : name;
+      const full = join(dir, path);
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) {
+        if (inLicenceFolder || isLicenceFileName(name) || isLicenceFolderName(name)) skipped.push(`${path}: skipped, a symbolic link`);
+      } else if (st.isDirectory()) {
+        if (!SKIPPED_FOLDERS.has(name.toLowerCase())) walk(path, inLicenceFolder || isLicenceFolderName(name));
+      } else if (inLicenceFolder || isLicenceFileName(name)) {
+        if (st.isFile()) files.push(readCapped(full, path, st.size, maxBytes));
+        else skipped.push(`${path}: skipped, not a regular file`);
+      }
+    }
+  };
+  walk("", false);
+  return { files, skipped };
+}
+
+/**
+ * The file a crate's `license-file` names, as `{ file }`, or `{ note }` saying why it was not
+ * read: it resolves outside `dir`, a symbolic link is on its way, it is not a regular file,
+ * or it does not exist. Over `maxBytes` it stops the run.
+ */
+export function licenceFileNamed(dir, rel, maxBytes = MAX_FILE_BYTES) {
+  const say = (why) => ({ note: `The manifest's license-file (${visible(rel)}) ${why}` });
+  const inside = relative(dir, resolve(dir, rel));
+  if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return say("points outside the package and was not read.");
+  const parts = inside.split(sep);
+  let full = dir;
+  for (let i = 0; i < parts.length; i++) {
+    full = join(full, parts[i]);
+    let st;
+    try {
+      st = lstatSync(full);
+    } catch {
+      return say("names a file that does not exist.");
+    }
+    if (st.isSymbolicLink()) return say("is a symbolic link or passes through one, and was not read.");
+    const last = i === parts.length - 1;
+    if (!last && !st.isDirectory()) return say("names a file that does not exist.");
+    if (last && !st.isFile()) return say("is not a regular file, and was not read.");
+    if (last) return { file: readCapped(full, parts.join("/"), st.size, maxBytes) };
+  }
+  return say("names a file that does not exist.");
+}
+
+/** The npm package that owns a bundled module id (a path, or a build tool's virtual module), or null for the app's own. */
+export function ownerOfModule(id) {
+  const clean = id.replace(/^\0/, "").split("?")[0];
+  const at = clean.lastIndexOf("node_modules/");
+  if (at >= 0) {
+    const m = /^((?:@[^/]+\/)?[^/]+)/.exec(clean.slice(at + "node_modules/".length));
+    return m ? m[1] : null;
+  }
+  const virtual = /^(vite|rolldown)\//.exec(clean);
+  return virtual ? virtual[1] : null;
+}
+
+/** The tools a stylesheet's `/*! <name> v<version>` banners name. */
+export function bannerOwners(css) {
+  return [...css.matchAll(/\/\*! ([@\w./-]+) v\d/g)].map((m) => m[1]);
+}
+
+/** `cargo metadata --offline --locked` for one target, parsed. */
 function cargoMetadata(root, target) {
-  const r = spawnSync("cargo", ["metadata", "--offline", "--format-version", "1", "--filter-platform", target], {
+  const r = spawnSync("cargo", ["metadata", "--offline", "--locked", "--format-version", "1", "--filter-platform", target], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 256 * 1024 * 1024,
   });
   if (r.status !== 0) {
     const why = (r.stderr ?? "").split("\n").find((l) => l.startsWith("error")) ?? (r.error ? String(r.error.message) : "no error line");
-    throw new CannotGenerate(`\`cargo metadata --offline\` failed for ${target} (${why}); if a registry source is missing, run \`cargo fetch\` first`);
+    throw new CannotGenerate(`\`cargo metadata --offline --locked\` failed for ${target} (${why}); if a registry source is missing, run \`cargo fetch\` first`);
   }
   return JSON.parse(r.stdout);
 }
 
+/** Runs `read`, adding `label` to the message of a run-stopping error. */
+function about(label, read) {
+  try {
+    return read();
+  } catch (e) {
+    if (e instanceof CannotGenerate) throw new CannotGenerate(`${label}: ${e.message}`);
+    throw e;
+  }
+}
+
 /** The Rust entries, as `render` takes them. */
-function rustEntries(root) {
-  const metas = TARGETS.map((t) => cargoMetadata(root, t));
+function rustEntries(root, cargo) {
+  const metas = TARGETS.map((t) => cargo(root, t));
   return rustPackages(metas).map((p) => {
+    const label = `${visible(p.name)} ${visible(p.version)}`;
     const dir = dirname(p.manifest_path);
-    if (!existsSync(dir)) throw new CannotGenerate(`the source folder of ${p.name} ${p.version} is missing; run \`cargo fetch\` first`);
+    if (!existsSync(dir)) throw new CannotGenerate(`the source folder of ${label} is missing; run \`cargo fetch\` first`);
     const sources = [];
     const notes = [];
-    let files = licenceFiles(dir);
+    const { files, skipped } = about(label, () => licenceFiles(dir));
     if (p.source === null) {
-      const rel = dir.slice(root.length + 1).split("\\").join("/");
-      sources.push(`${rel}/ in memegit's repository (a modified copy; see vendor/README.md there)`);
+      const rel = relative(root, dir);
+      if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+        throw new CannotGenerate(`the path dependency ${label} is outside the repository`);
+      }
+      sources.push(`${rel.split(sep).join("/")}/ in memegit's repository (a modified copy; see vendor/README.md there)`);
       if (p.repository) notes.push(`Upstream: ${p.repository}`);
     } else if (p.repository) {
       sources.push(p.repository);
     }
     sources.push(`https://crates.io/crates/${p.name}/${p.version}`);
+    for (const s of skipped) notes.push(`File ${s}.`);
     if (!p.license && p.license_file) {
       notes.push(`The manifest gives no licence expression, only license-file = "${p.license_file}".`);
-      if (!files.some((f) => f.name === p.license_file)) {
-        files = [...files, ...licenceFilesNamed(dir, p.license_file)];
-      }
+      const named = about(label, () => licenceFileNamed(dir, p.license_file));
+      if (named.note) notes.push(named.note);
+      else if (!files.some((f) => f.name === named.file.name)) files.push(named.file);
     }
-    return { ecosystem: "crate", name: p.name, version: p.version, licence: p.license ?? null, sources, notes, files };
+    return {
+      ecosystem: "crate",
+      name: p.name,
+      version: p.version,
+      licence: p.license ?? null,
+      authors: p.authors ?? [],
+      repository: p.repository ?? null,
+      sources,
+      notes,
+      files,
+    };
   });
-}
-
-/** The file a crate's `license-file` names, decoded, as a one-element list. */
-function licenceFilesNamed(dir, rel) {
-  const bytes = readFileSync(join(dir, rel));
-  const text = new TextDecoder("utf-8").decode(bytes);
-  let lossy = false;
-  try {
-    new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    lossy = true;
-  }
-  return [{ name: rel, text, lossy }];
 }
 
 /** A manifest's `repository` field as an address, or null. */
@@ -420,59 +668,131 @@ function repositoryOf(repo) {
   return typeof repo === "string" ? repo : (repo.url ?? null);
 }
 
+/** An npm manifest's `author` as a list of names. */
+function authorsOf(author) {
+  if (!author) return [];
+  const name = typeof author === "string" ? author : author.name;
+  return name ? [name] : [];
+}
+
 /** The npm entries, as `render` takes them. */
 function npmEntries(root) {
   if (!existsSync(join(root, "node_modules"))) throw new CannotGenerate("node_modules is missing; run `npm ci` first");
   const lock = JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8"));
   const paths = npmPackages(lock);
-  const extra = Object.keys(BUILD_TOOLS).map((name) => `node_modules/${name}`);
-  return [...paths, ...extra.filter((p) => !paths.includes(p))].map((path) => {
+  const tools = buildToolPaths(lock).filter((p) => !paths.includes(p));
+  return [...paths, ...tools].map((path) => {
     const dir = join(root, path);
     if (!existsSync(join(dir, "package.json"))) throw new CannotGenerate(`${path} is missing; run \`npm ci\` first`);
     const manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+    const locked = lock.packages[path].version;
+    if (manifest.version !== locked) {
+      throw new CannotGenerate(`${path} is ${visible(manifest.version)} but package-lock.json says ${visible(locked)}; run \`npm ci\` first`);
+    }
+    const name = path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length);
     const declared = manifest.license ?? manifest.licenses;
     const licence = declared === undefined ? null : typeof declared === "string" ? declared : JSON.stringify(declared);
-    const sources = [];
-    const repo = repositoryOf(manifest.repository);
-    if (repo) sources.push(repo);
-    sources.push(`https://www.npmjs.com/package/${manifest.name}/v/${manifest.version}`);
-    const why = BUILD_TOOLS[manifest.name];
-    const notes = why && extra.includes(path) && !paths.includes(path) ? [`Listed as a build tool whose code ships: ${why}.`] : [];
-    return { ecosystem: "npm", name: manifest.name, version: manifest.version, licence, sources, notes, files: licenceFiles(dir) };
+    const repository = repositoryOf(manifest.repository);
+    const sources = [...(repository ? [repository] : []), `https://www.npmjs.com/package/${name}/v/${locked}`];
+    const notes = tools.includes(path) ? [`Listed as a build tool whose code ships: ${BUILD_TOOLS[name].why}.`] : [];
+    const { files, skipped } = about(`${name} ${locked}`, () => licenceFiles(dir));
+    for (const s of skipped) notes.push(`File ${s}.`);
+    return { ecosystem: "npm", name, version: locked, licence, authors: authorsOf(manifest.author), repository, sources, notes, files };
   });
 }
 
-/** Runs the script: writes the file, or with `--check` compares it. Returns the exit status. */
-function main(argv) {
-  const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-  const check = argv.includes("--check");
-  const unknown = argv.filter((a) => a !== "--check");
-  if (unknown.length) {
-    console.error(`third-party-notices: unknown argument ${unknown[0]}; usage: node scripts/third-party-notices.mjs [--check]`);
+/**
+ * `--bundle`: builds the interface into `target/notices-bundle` with a plugin that records
+ * every module, then prints each package owning a module or naming itself in a stylesheet
+ * banner, marked `listed` or `NOT LISTED` against the npm walk and `BUILD_TOOLS`. Returns 1
+ * when one is not listed.
+ */
+async function bundle(root, out) {
+  const { build } = await import("vite");
+  const ids = new Set();
+  const outDir = join(root, "target", "notices-bundle");
+  await build({
+    root,
+    configFile: join(root, "vite.config.ts"),
+    logLevel: "warn",
+    build: { outDir, emptyOutDir: true },
+    plugins: [
+      {
+        name: "notices-modules",
+        load(id) {
+          ids.add(id);
+          return null;
+        },
+        transform(_code, id) {
+          ids.add(id);
+          return null;
+        },
+        generateBundle(_options, output) {
+          for (const chunk of Object.values(output)) if (chunk.type === "chunk") for (const id of Object.keys(chunk.modules)) ids.add(id);
+        },
+      },
+    ],
+  });
+  const owners = new Set([...ids].map(ownerOfModule).filter(Boolean));
+  for (const f of readdirSync(join(outDir, "assets"))) {
+    if (f.endsWith(".css")) for (const o of bannerOwners(readFileSync(join(outDir, "assets", f), "utf8"))) owners.add(o);
+  }
+  const lock = JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8"));
+  const name = (p) => p.slice(p.lastIndexOf("node_modules/") + "node_modules/".length);
+  const listed = new Set([...npmPackages(lock).map(name), ...Object.keys(BUILD_TOOLS)]);
+  let missing = 0;
+  for (const o of [...owners].sort()) {
+    const ok = listed.has(o);
+    if (!ok) missing++;
+    out(`${ok ? "listed    " : "NOT LISTED"}  ${o}`);
+  }
+  out(`third-party-notices: ${owners.size} packages own code in the bundle; ${missing} not listed`);
+  return missing ? 1 : 0;
+}
+
+/**
+ * Runs the script: writes the file, or with `--check` compares it, or with `--bundle` reads
+ * the bundle's owners. `io` replaces, for tests, the repository root (`root`), the metadata
+ * reader (`cargo(root, target)`) and the output lines (`out`, `err`). Returns the exit status
+ * (a promise of it for `--bundle`).
+ */
+export function main(argv, io = {}) {
+  const root = io.root ?? join(dirname(fileURLToPath(import.meta.url)), "..");
+  const cargo = io.cargo ?? cargoMetadata;
+  const out = io.out ?? ((l) => console.log(l));
+  const err = io.err ?? ((l) => console.error(l));
+  const known = ["--check", "--bundle"];
+  const unknown = argv.filter((a) => !known.includes(a));
+  if (unknown.length || argv.length > 1) {
+    err(`third-party-notices: unknown argument ${visible(unknown[0] ?? argv.join(" "))}; usage: node scripts/third-party-notices.mjs [--check | --bundle]`);
     return 2;
   }
-  let result;
+  const cannot = (e) => {
+    err(`third-party-notices: cannot make the list: ${visible(e instanceof Error ? e.message : String(e))}`);
+    return 2;
+  };
+  if (argv[0] === "--bundle") return bundle(root, out).catch(cannot);
   try {
-    result = render([...rustEntries(root), ...npmEntries(root)]);
-  } catch (e) {
-    if (e instanceof CannotGenerate) {
-      console.error(`third-party-notices: cannot make the list: ${e.message}`);
-      return 2;
+    const result = render([...rustEntries(root, cargo), ...npmEntries(root)]);
+    const file = join(root, OUTPUT);
+    if (argv[0] === "--check") {
+      const r = checkResult(existsSync(file) ? readFileSync(file) : null, result.text);
+      for (const m of result.missing) err(`third-party-notices: ${m} ships no licence text and none is borrowed`);
+      out(r.line);
+      return r.code;
     }
-    throw e;
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, result.text);
+    for (const m of result.missing) err(`third-party-notices: ${m} ships no licence text and none is borrowed`);
+    out(`third-party-notices: wrote ${OUTPUT} (${Buffer.byteLength(result.text)} bytes, ${result.texts} distinct texts)`);
+    return 0;
+  } catch (e) {
+    return cannot(e);
   }
-  for (const m of result.missing) console.error(`third-party-notices: ${m} ships no licence text and none is borrowed`);
-  const out = join(root, OUTPUT);
-  if (check) {
-    const r = checkResult(existsSync(out) ? readFileSync(out) : null, result.text);
-    console.log(r.line);
-    return r.code;
-  }
-  writeFileSync(out, result.text);
-  console.log(`third-party-notices: wrote ${OUTPUT} (${Buffer.byteLength(result.text)} bytes, ${result.texts} distinct texts)`);
-  return 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exitCode = main(process.argv.slice(2));
+  Promise.resolve(main(process.argv.slice(2))).then((code) => {
+    process.exitCode = code;
+  });
 }
