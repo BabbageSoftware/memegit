@@ -46,7 +46,7 @@ In your working changes, when lines can be staged, each hunk starts with a heade
 and a **Stage hunk** or **Unstage hunk** button.
 See [Working changes](working-changes.md#stage-and-unstage-lines).
 
-To select the whole diff, press ⌘A with the diff focused.
+To select the whole diff, press ⌘A (Ctrl+A on Windows and Linux) with the diff focused.
 
 ## When the diff cannot show lines
 

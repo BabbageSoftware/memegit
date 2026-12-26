@@ -74,7 +74,7 @@ Above each conflict block is a line of actions:
 - `Take both`
 - `Take both, incoming first`
 
-Each action is one edit: ⌘Z in the editor undoes exactly it.
+Each action is one edit: ⌘Z (Ctrl+Z on Windows and Linux) in the editor undoes exactly it.
 You can also type in the text directly.
 
 Marker lines that do not read as one clear block get no actions.

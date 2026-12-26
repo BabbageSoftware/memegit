@@ -126,7 +126,7 @@ See [Worktrees](worktrees.md).
 
 The force delete question above is the app's shared confirmation.
 
-- Its top line says `You can undo this with ⌘Z.`, or `⚠ This cannot be undone.`, or `⚠ This
+- Its top line says `You can undo this with ⌘Z.` (Ctrl+Z on Windows and Linux), or `⚠ This cannot be undone.`, or `⚠ This
   cannot be undone:` followed by the reason.
 - Focus starts on **Cancel**.
   Enter confirms only when the action's own button has focus.

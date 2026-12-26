@@ -105,7 +105,8 @@ Click one to open it.
 ## The window
 
 The tab bar runs across the top.
-At its right are the **⌘K** button (the [command palette](command-palette.md)), the bell
+At its right are the **⌘K** button (**Ctrl+K** on Windows and Linux; the
+[command palette](command-palette.md)), the bell
 ([notifications](notifications.md)) and the gear ([settings](settings.md)).
 The GitHub profile button at the right of the toolbar opens settings at **GitHub**, or the GitHub
 sign-in; see [GitHub](github.md).

@@ -39,7 +39,7 @@ The menu then offers two-step entries:
 Their tip says: `Two steps: the switch and the action. Each can be undone on its own.`
 The second step runs only when the switch succeeded.
 When the switch ran and the second step did not, a notice says, for example, `You are on
-TARGET now: the switch ran, “Merging NAME” did not. Undo (⌘Z) switches back.`
+TARGET now: the switch ran, “Merging NAME” did not. Undo (⌘Z) switches back.` (Ctrl+Z on Windows and Linux)
 When the second step stopped and is still in progress, the notice says to abort it first,
 then undo.
 

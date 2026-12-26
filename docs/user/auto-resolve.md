@@ -165,7 +165,7 @@ A notice names the files, one sentence per kind:
 
 When some files were accepted, the notice begins with `Accepted b.ts.` (with the names).
 
-An accept can be undone with ⌘Z, as **Save and mark resolved** can, also while the operation is
+An accept can be undone with ⌘Z (Ctrl+Z on Windows and Linux), as **Save and mark resolved** can, also while the operation is
 stopped (see [Undo](undo.md)).
 The file is then conflicted again and keeps the resolved text.
 While it still holds exactly what was written, it is marked as resolved automatically again, and

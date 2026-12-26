@@ -8,7 +8,8 @@ commands, events and the terminal's channel of `src/ipc/bindings.ts` (see [layer
 
 | Path | What |
 | --- | --- |
-| `main.tsx` | entry: one settings read for the theme and the merge fast-forward and pull settings, the previews, the background fetch and merge listeners, then `Root` |
+| `main.tsx` | entry: one settings read for the theme and the merge fast-forward and pull settings, the previews, the background fetch and merge listeners, and alongside them the system the app runs on (`app_platform`), whose answer the first render of `Root` waits for |
+| `platform.ts` | the one place that knows the system (macOS, Windows, Linux): the shortcut modifier (`modPressed`: ⌘ on macOS, Ctrl elsewhere), the key labels (`keyLabel`), and on Windows the guard on the web engine's reload, print, find and inspect keys |
 | `Root.tsx` | marks the first frame and the first graph rows, then preloads the dialogs |
 | `App.tsx` | the startup check screens, the tab bar, the session as the core answers it, the active tab's workspace |
 | `ipc/` | the generated `bindings.ts`, `errors.ts` (`toCoreError`), `events.ts` (listen helpers by repository) |
@@ -16,7 +17,7 @@ commands, events and the terminal's channel of `src/ipc/bindings.ts` (see [layer
 | `styles/theme.css` | the one stylesheet: theme variables, base rules |
 | `measure/` | what the measurement mode of the speed scripts reads from the page |
 | `test/` | shared stand-ins for tests |
-| `*.test.tsx` at the top | the tests of the top-level files: `App.test.tsx`, `App.renders.test.tsx`, `app.whole.test.tsx`, `main.test.tsx`, `Root.test.tsx` |
+| `*.test.tsx` at the top | the tests of the top-level files: `App.test.tsx`, `App.renders.test.tsx`, `app.whole.test.tsx`, `main.test.tsx`, `Root.test.tsx`, `platform.test.ts`, `platform.whole.test.tsx` |
 
 A feature folder holds its components, its store if it has one, its pure helpers and their tests
 side by side. The folders are: `actions`, `changes`, `clipboard`, `commit`, `confirm`, `conflicts`,
@@ -109,7 +110,7 @@ not fetched in the background.
   (`DIALOG_NOT_LOADED`), and closes the dialog. A failed background load says nothing.
 - The conflict editor gives the sentence "The editor could not be loaded."
 - The command palette gives a `fallback`: opened before its code is in, it holds its layer at once,
-  empty (`Waiting`). Everything behind it is inert, Escape or a second ⌘K closes it, and other
+  empty (`Waiting`). Everything behind it is inert, Escape or a second press of the palette key closes it, and other
   keys are dropped (keys still being composed are left alone): the palette's input starts empty when the code arrives. Closed while
   waiting, the code arriving later shows nothing.
 - When the conflict editor opens over the graph while the focus is there, and its code is not in
@@ -190,10 +191,12 @@ the forecast shown while it is about to be chosen (`ghost/ghostStore.ts`).
 - The webview's own menu (Reload, Inspect Element) never shows. A right-click gets the system's
   edit menu only in text entry (`TEXT_ENTRY`) and in the terminal; everywhere else its
   `contextmenu` is cancelled, whether or not a component opens a menu of its own there.
-- Outside text entry a secondary press, and a Control-press (which macOS turns into a right-click),
-  has its `mousedown` default cancelled, so it does not move the focus. A Control-click's `click`
-  and `dblclick` are stopped too, and so is the `dblclick` of a click series a secondary or
-  Control-press began, until the next plain primary press that starts a new series.
+- Outside text entry a secondary press, and on macOS a Control-press (which macOS turns into a
+  right-click; `secondaryPress`), has its `mousedown` default cancelled, so it does not move the
+  focus. On macOS a Control-click's `click` and `dblclick` are stopped too, and so is the
+  `dblclick` of a click series a secondary or Control-press began, until the next plain primary
+  press that starts a new series. On Windows and Linux a Control-click is a plain click with
+  Control.
 
 `selection/guard.ts` is the one guard on text selection. One `selectstart` listener cancels every
 selection that does not start in text entry, a CodeMirror view (`.cm-editor`), the terminal
@@ -202,7 +205,7 @@ itself, so it is cancelled too.
 
 ### The palette
 
-`palette/Palette.tsx` is the command palette (Cmd+K, or the tab bar's ⌘K). It ranks every action,
+`palette/Palette.tsx` is the command palette (⌘K, Ctrl+K on Windows and Linux, or the tab bar's button). It ranks every action,
 reference, changed file, repository and loaded commit from what the interface already holds, as the
 person types.
 

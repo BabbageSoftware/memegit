@@ -18,7 +18,7 @@ It starts as a login shell, in the repository's folder.
 
 While the terminal has the focus, the keys go to the shell, including Control-C, Escape, Tab and
 the arrows.
-memegit keeps only two ⌘ combinations from the shell:
+On macOS, memegit keeps only two ⌘ combinations from the shell:
 
 - ⌘ Esc leaves the terminal and moves the focus to its panel.
 - ⌘K opens the [command palette](command-palette.md).
@@ -36,6 +36,16 @@ The terminal keeps 2000 lines above the screen.
 Links the shell prints open nothing.
 
 A right-click in the terminal gives the system's Copy and Paste menu.
+
+On Windows and Linux every key goes to the shell, Control-K, Control-Z, Control-C and Control-V
+included, except four Control-Shift keys:
+
+- Control-Shift-E leaves the terminal and moves the focus to its panel.
+- Control-Shift-K opens the [command palette](command-palette.md).
+- Control-Shift-C copies what you selected in the terminal.
+- Control-Shift-V, or Shift-Insert, pastes: the text reaches the shell as if you typed it.
+
+memegit is not released for Windows or Linux yet.
 
 ## Hide it and come back
 

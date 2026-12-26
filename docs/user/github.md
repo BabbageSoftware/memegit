@@ -206,7 +206,7 @@ Press **Disconnect** in the **Account** row.
 - `Could not delete the sign-in from the Keychain.`
   Disconnecting did not finish; check that the Keychain is unlocked, then press **Disconnect**
   again.
-- `Could not copy the code. Select it and press ⌘C.`
+- `Could not copy the code. Select it and press ⌘C.` (Ctrl+C on Windows and Linux)
 - `GitHub gave an answer memegit does not understand. Try again later.`
 - `Could not keep the sign-in in the Keychain, so memegit is not connected.`
   Check that the Keychain is unlocked, then connect again.
