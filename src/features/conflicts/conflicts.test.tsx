@@ -290,6 +290,27 @@ test("closing the editor with unsaved edits asks before dropping them", async ()
   expect(commands.fileWrite).not.toHaveBeenCalled();
 });
 
+test("closing over unsaved edits writes nothing, so a write of the repository does not hold its confirmation", async () => {
+  const onClose = await showEditor("x\n");
+  fireEvent.change(screen.getByRole("textbox", { name: "Resolve a.txt" }), { target: { value: "y\n" } });
+  let finish!: (v: null) => void;
+  act(() => void runWrite(1, "Fetching app", () => new Promise<null>((r) => (finish = r))));
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Close editor" }));
+    await settle();
+    passArming();
+    const discard = screen.getByRole("button", { name: "Discard edits" });
+    expect(discard.getAttribute("aria-disabled")).toBeNull();
+    expect(screen.getByRole("alertdialog").textContent).not.toContain("Wait for");
+    fireEvent.click(discard);
+    await settle();
+    expect(onClose).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => finish(null));
+    await settle();
+  }
+});
+
 test("unsaved edits are kept when the editor goes away and restored when it opens again", async () => {
   await showEditor("x\n");
   fireEvent.change(screen.getByRole("textbox", { name: "Resolve a.txt" }), { target: { value: "kept\n" } });

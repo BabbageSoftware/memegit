@@ -167,7 +167,8 @@ const prompt = (over: Partial<PromptRequest> = {}): PromptRequest => ({
   ...over,
 });
 
-const toast = () => screen.queryByRole("group", { name: "Running operations" });
+/** The running indicator's visible part, or null while nothing runs. */
+const indicator = () => screen.queryByRole("group", { name: "Running operations" });
 /** The one region the running indicator speaks through. */
 const spokenRegion = () => document.querySelector<HTMLElement>("[data-mg-indicator] [role=status]")!;
 const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
@@ -216,16 +217,16 @@ test("Fetch, Pull and Push each create an op_id, show progress, and clear on com
     expect(opId).toMatch(UUID);
     seen.push(opId);
 
-    expect(toast()!.textContent).toContain("Starting…");
+    expect(indicator()!.textContent).toContain("Starting…");
     await emit("progress", { op_id: opId, phase: "Receiving objects", percent: 42 });
-    expect(toast()!.textContent).toContain("Receiving objects 42%");
+    expect(indicator()!.textContent).toContain("Receiving objects 42%");
     // Another operation's progress is not this one's.
     await emit("progress", { op_id: "11111111-2222-4333-8444-555555555555", phase: "Writing objects", percent: 99 });
-    expect(toast()!.textContent).not.toContain("Writing objects");
+    expect(indicator()!.textContent).not.toContain("Writing objects");
 
     await act(async () => run.resolve(c.result));
     await settle();
-    expect(toast()).toBeNull();
+    expect(indicator()).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
   }
   expect(new Set(seen).size).toBe(3);
@@ -240,9 +241,9 @@ test("Cancel calls op_cancel with that op_id", async () => {
   await settle();
   const opId = commands.fetchAll.mock.calls[0][1];
 
-  fireEvent.click(within(toast()!).getByRole("button", { name: "Cancel Fetching app" }));
+  fireEvent.click(within(indicator()!).getByRole("button", { name: "Cancel Fetching app" }));
   expect(commands.opCancel).toHaveBeenCalledWith(opId);
-  const cancelling = within(toast()!).getByRole("button", { name: "Cancel Fetching app" });
+  const cancelling = within(indicator()!).getByRole("button", { name: "Cancel Fetching app" });
   expect(cancelling.textContent).toBe("Cancelling…");
   expect(cancelling).toHaveProperty("disabled", true);
 
@@ -250,7 +251,7 @@ test("Cancel calls op_cancel with that op_id", async () => {
   await act(async () => run.reject({ kind: "Cancelled", message: "The Git command was cancelled.", detail: null }));
   await settle();
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(within(toast()!).getByText(/cancelled\./)).toBeTruthy();
+  expect(within(indicator()!).getByText(/cancelled\./)).toBeTruthy();
   expect(button("Fetch").disabled).toBe(false);
 });
 
@@ -941,7 +942,7 @@ test("toolbar buttons are disabled while an operation runs on that repository", 
   for (const name of ["Fetch", "Pull", "Push", "Branch", "Stash"]) expect(button(name).disabled).toBe(true);
   expect(button("Pull").title).toBe("Wait for “Fetching app” to finish");
   // Cancel is not a write: it stays available.
-  expect(within(toast()!).getByRole("button", { name: "Cancel Fetching app" })).toHaveProperty("disabled", false);
+  expect(within(indicator()!).getByRole("button", { name: "Cancel Fetching app" })).toHaveProperty("disabled", false);
   await act(async () => run.resolve(null));
   await settle();
   for (const name of ["Fetch", "Pull", "Push", "Stash"]) expect(button(name).disabled).toBe(false);
@@ -993,12 +994,12 @@ test("CloneDialog takes a URL, picks a destination through pick_directory, and o
   expect(opId).toMatch(UUID);
   expect(screen.queryByRole("dialog")).toBeNull();
   // Its progress and Cancel have a home with no tab of their own.
-  expect(toast()!.textContent).toContain("Cloning into /Users/me/src");
+  expect(indicator()!.textContent).toContain("Cloning into /Users/me/src");
 
   commands.sessionRestore.mockResolvedValue({ tabs: [tab(1, "alpha"), tab(2, "app")], active: 1, recent: [], dropped: [] });
   await act(async () => run.resolve(tab(2, "app")));
   await settle();
-  expect(toast()).toBeNull();
+  expect(indicator()).toBeNull();
   expect(screen.getByRole("tab", { name: "app" }).getAttribute("aria-selected")).toBe("true");
 });
 
@@ -1047,7 +1048,7 @@ test("a password pasted in a clone address is said not to be used, and a user na
   await act(async () => run.reject({ kind: "GitFailed", message: "Authentication failed", detail: null }));
   await settle();
   expect(screen.getByRole("alert").textContent).toContain("Authentication failed");
-  expect(toast()).toBeNull();
+  expect(indicator()).toBeNull();
   expect(screen.queryByRole("tab")).toBeNull();
 });
 
@@ -1064,7 +1065,7 @@ test("the indicator's spoken progress changes at most once a second; the visible
   const first = spoken();
   await emit("progress", { op_id: opId, phase: "Receiving objects", percent: 10 });
   await emit("progress", { op_id: opId, phase: "Receiving objects", percent: 20 });
-  expect(toast()!.textContent).toContain("Receiving objects 20%");
+  expect(indicator()!.textContent).toContain("Receiving objects 20%");
   expect(spoken()).toBe(first);
   await act(async () => vi.advanceTimersByTime(1000));
   expect(spoken()).toContain("Receiving objects 20%");
@@ -1114,11 +1115,11 @@ test("a run that ends cancelled while its spoken text waits leaves no timer behi
   expect(vi.getTimerCount()).toBe(idle + 1);
   await act(async () => run.reject({ kind: "Cancelled", message: "The Git command was cancelled.", detail: null }));
   await act(async () => {});
-  expect(toast()!.textContent).toMatch(/cancelled\./);
+  expect(indicator()!.textContent).toMatch(/cancelled\./);
   // The spoken text's wait and the removal of the cancelled line.
   expect(vi.getTimerCount()).toBe(idle + 2);
   await act(async () => vi.advanceTimersByTime(10_000));
-  expect(toast()).toBeNull();
+  expect(indicator()).toBeNull();
   expect(vi.getTimerCount()).toBe(idle);
 });
 
@@ -1222,7 +1223,7 @@ describe("the active remote", () => {
     act(() => void (done = pushRepo(1, "feat\u202Eevil", "feat\u202Eevil", null, null)));
     await settle();
     const shown = "Pushing feat[U+202E]evil";
-    const box = toast()!;
+    const box = indicator()!;
     expect(box.textContent).toContain(shown);
     expect(box.innerHTML).not.toContain("\u202E");
     expect(within(box).getByTitle(`${shown} · Starting…`)).toBeTruthy();
@@ -1242,7 +1243,7 @@ describe("the active remote", () => {
     expect(commands.fetchAll).toHaveBeenCalledExactlyOnceWith(1, expect.stringMatching(UUID));
     expect(runningWrite(1)?.label).toBe("Fetching app");
     expect(runningWrite(1)?.opId).toBe(commands.fetchAll.mock.calls[0][1]);
-    expect(toast()).toBeTruthy();
+    expect(indicator()).toBeTruthy();
     await act(async () => run.resolve(null));
     await settle();
     await done;

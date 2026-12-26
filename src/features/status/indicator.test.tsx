@@ -5,7 +5,7 @@
  * and its place above the modal layers.
  */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 
 const commands = await vi.hoisted(async () => ({
   ...(await import("../../test/steps")).stepsStandIns(),
@@ -248,6 +248,45 @@ test("every run's first words wait a second after the region appears, not only t
   expect(spoken().textContent).toBe("");
   await act(async () => void vi.advanceTimersByTime(1));
   expect(spoken().textContent).toBe("Stashing changes");
+});
+
+test("reports every 100 ms do not hold back what it says: words after a second, then at most once a second, the last after they stop", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: false });
+  render(<StatusBar repoId={1} head={{ Branch: "main" }} refs={null} />);
+  const run = deferred<null>();
+  commands.fetchAll.mockReturnValueOnce(run.promise);
+  act(() => void fetchRepo(1, "origin"));
+  await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+  const opId = commands.fetchAll.mock.calls[0][1] as string;
+  // Ended whatever the outcome, so a failure here leaves no run for the tests after it.
+  onTestFinished(() => run.resolve(null));
+  const heard: { at: number; text: string }[] = [];
+  let text = spoken().textContent;
+  for (let t = 100; t <= 3000; t += 100) {
+    await emit("progress", { op_id: opId, phase: "Receiving objects", percent: t / 100 });
+    await act(async () => void vi.advanceTimersByTime(100));
+    if (spoken().textContent !== text) heard.push({ at: t, text: (text = spoken().textContent) });
+  }
+  // The first words come about a second after the run starts.
+  expect(heard[0].at).toBeLessThanOrEqual(1100);
+  expect(heard[0].text).toContain("Fetching origin: ");
+  // Then at most once a second.
+  for (let i = 1; i < heard.length; i++) expect(heard[i].at - heard[i - 1].at).toBeGreaterThanOrEqual(1000);
+  expect(heard.length).toBeGreaterThanOrEqual(2);
+  // The last report is said once the reports stop.
+  await act(async () => void vi.advanceTimersByTime(1000));
+  expect(spoken().textContent).toBe("Fetching origin: Receiving objects 30%");
+  await act(async () => run.resolve(null));
+});
+
+test("a wait for words still pending when the indicator goes is cleared", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: false });
+  const { unmount } = render(<StatusBar repoId={1} head={{ Branch: "main" }} refs={null} />);
+  hold(1, "Committing");
+  await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+  const pending = vi.getTimerCount();
+  unmount();
+  expect(vi.getTimerCount()).toBe(pending - 1);
 });
 
 test("the +N button says it expands its list; Escape closes the list first, even with a dialog open", async () => {

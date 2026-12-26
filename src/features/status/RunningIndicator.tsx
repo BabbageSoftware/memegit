@@ -40,9 +40,10 @@ import { oneLine } from "../oplog/text";
 import { cancelOp, cancelRunning, useRemoteOps, type RemoteOp } from "../remotes/ops";
 
 /**
- * The indicator's width, as a class: room for the spinner, a label cut short, Git's longest
- * usual phase whole (`· Resolving deltas 100%`), `Cancelling…` and a `+N`. The bar keeps a
- * place of it (`INDICATOR_PLACE`).
+ * The indicator's width, as a class: room for the spinner, `Cancelling…`, a `+N`, the
+ * longest phase of the core's list whole (`· Checking connectivity 100%`, `PHASES` in
+ * `crates/core/src/write/progress.rs`), and a few characters of the label, cut. The bar
+ * keeps a place of it (`INDICATOR_PLACE`).
  */
 const INDICATOR_WIDTH = "w-96";
 /** The bar's place for the indicator: its width (24rem) less the bar's left padding (`px-3`) and its gap (`gap-3`). */
@@ -272,30 +273,36 @@ function Row({ item }: { item: Item }): ReactNode {
 /** The least time between two changes of what a screen reader is told. */
 const SPEAK_EVERY_MS = 1000;
 
-/** `value`, changing at most once every `SPEAK_EVERY_MS`: the latest value wins. */
+/**
+ * `value`, changing at most once every `SPEAK_EVERY_MS`; when the wait ends the latest value
+ * is shown. A change from nothing (the region has just appeared, and a screen reader may miss
+ * words put in it at once) waits a full second too. A wait already pending is left alone,
+ * so reports faster than once a second never hold the words back.
+ */
 function useAtMostEverySecond(value: string): string {
   const [shown, setShown] = useState(value);
   const last = useRef(0);
+  const latest = useRef(value);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // A wait still pending when the indicator goes is cleared.
+  useEffect(
+    () => () => {
+      if (timer.current !== null) clearTimeout(timer.current);
+      timer.current = null;
+    },
+    [],
+  );
   useEffect(() => {
-    if (value === shown) return;
-    const wait = last.current + SPEAK_EVERY_MS - Date.now();
+    latest.current = value;
+    if (timer.current !== null || value === shown) return;
     const show = () => {
+      timer.current = null;
       last.current = Date.now();
-      setShown(value);
+      setShown(latest.current);
     };
-    if (last.current === 0 || shown === "") {
-      // A change from nothing waits a full second too: the region has just appeared, and a
-      // screen reader may miss words put in it at once.
-      last.current = Date.now();
-      const t = setTimeout(show, SPEAK_EVERY_MS);
-      return () => clearTimeout(t);
-    }
-    if (wait <= 0) {
-      show();
-      return;
-    }
-    const t = setTimeout(show, wait);
-    return () => clearTimeout(t);
+    const wait = last.current === 0 || shown === "" ? SPEAK_EVERY_MS : last.current + SPEAK_EVERY_MS - Date.now();
+    if (wait <= 0) show();
+    else timer.current = setTimeout(show, wait);
   }, [value, shown]);
   return shown;
 }

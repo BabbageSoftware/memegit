@@ -259,9 +259,16 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
     if (stopNumber(repoId) === stop.current) setLiveEdits(repoId, path, d);
   }
 
-  function ask(options: { title: string; body: string; action: string }) {
+  /**
+   * A confirmation bound to this editor's lifetime. One whose yes leads to a write (`writes`)
+   * waits while another write of the repository runs; closing over unsaved edits writes
+   * nothing and does not wait.
+   */
+  function ask(options: { title: string; body: string; action: string }, writes = true) {
     const life = lifetime.current;
-    return confirm({ ...options, danger: true, signal: life.signal, repoId }).then((yes) => yes && !life.signal.aborted && alive.current);
+    return confirm({ ...options, danger: true, signal: life.signal, repoId: writes ? repoId : undefined }).then(
+      (yes) => yes && !life.signal.aborted && alive.current,
+    );
   }
 
   /** The merge tool closed: `note` says what came of it, about the file as it is now. */
@@ -278,7 +285,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
       title: `Discard your unsaved edits to ${shown}?`,
       body: `The editor closes and your unsaved edits to ${shown} are lost. The file on disk stays as it is, still conflicted.`,
       action: "Discard edits",
-    }).then((yes) => {
+    }, false).then((yes) => {
       if (!yes) return;
       dirtyNow.current = false;
       dropDraft(repoId, path);
