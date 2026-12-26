@@ -216,7 +216,8 @@ pub(in crate::platform) fn copy_attributes(_from: &File, _to: &File) -> io::Resu
 /// First the target is opened again as [`open_no_follow`] opens it, and closed: by name it
 /// must still be a file reached without a link or junction, so the replace acts on what the
 /// caller checked (the caller has closed its own handle; the window left is the one
-/// `rename(2)` has on Unix).
+/// `rename(2)` has on Unix). That open is retried as the replace is, so a target another
+/// program holds for a moment waits; a refusal (a link on the path) is returned at once.
 ///
 /// The failures `ReplaceFileW` documents when no backup name is given, and what each leaves:
 /// - a sharing violation, access denied, or `ERROR_UNABLE_TO_REMOVE_REPLACED` (1175): nothing
@@ -234,7 +235,7 @@ pub(in crate::platform) fn replace_keeping_attributes(
     temp: &Path,
     target: &Path,
 ) -> io::Result<()> {
-    drop(open_no_follow(target)?);
+    rules::retry_transient(|| open_no_follow(target).map(drop), std::thread::sleep)?;
     let target_w: Vec<u16> = long_wide(target)?;
     let temp_w: Vec<u16> = long_wide(temp)?;
     let flags: u32 = REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS;

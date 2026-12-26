@@ -31,7 +31,8 @@
 //!   identity checked): `Listener` (`accept -> (Stream, _)`), `Stream` (`Read`, `Write`,
 //!   `set_read_timeout`, `set_write_timeout`), `MAX_SOCKET_PATH`, `listen`, `connect`,
 //!   `peer_is_same_user`, `prompt_endpoint` (a pipe name with 128 random bits),
-//!   `prompt_parent_dir`.
+//!   `prompt_parent_dir`, `listener_gone` (the error `accept` gives once the pipe can serve no
+//!   one again).
 //! - `process.rs`, processes: `Tree` (made by `Tree::adopt(pid, Spawned)` right after the
 //!   spawn: a job object, the child assigned, its main thread resumed; never fails outward),
 //!   with `ask_to_end` and `end` (`TerminateJobObject`), `has_live_member`
@@ -88,8 +89,8 @@ pub(super) use self::fs::{
     set_executable, shell_word_path, stat_fields, writable,
 };
 pub(super) use self::pipe::{
-    Listener, MAX_SOCKET_PATH, Stream, connect, listen, peer_is_same_user, prompt_endpoint,
-    prompt_parent_dir,
+    Listener, MAX_SOCKET_PATH, Stream, connect, listen, listener_gone, peer_is_same_user,
+    prompt_endpoint, prompt_parent_dir,
 };
 pub(super) use self::process::{
     Tree, at_exit, child_exited, lead_own_group, lead_own_group_std, no_console, no_console_tokio,

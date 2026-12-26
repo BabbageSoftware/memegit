@@ -746,6 +746,19 @@ mod tests {
         );
         assert_eq!(result.unwrap_err().raw_os_error(), Some(2));
         assert_eq!(calls, 1);
+
+        // A refusal with no system code (a link on the path, as `open_no_follow` gives it)
+        // is returned at once.
+        let mut calls = 0;
+        let result = super::retry_transient(
+            || {
+                calls += 1;
+                Err(std::io::Error::other("a link or junction is in the path"))
+            },
+            |_| panic!("no wait for a refusal"),
+        );
+        assert!(result.unwrap_err().raw_os_error().is_none());
+        assert_eq!(calls, 1);
     }
 
     #[test]
