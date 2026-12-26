@@ -49,8 +49,9 @@ impl EnvSource {
         Self::spawn(|| platform::login_shell_env(LOOKUP_TIMEOUT))
     }
 
-    /// [`EnvSource::start`] with a given shell and time limit.
-    #[cfg(any(test, feature = "test-support"))]
+    /// [`EnvSource::start`] with a given shell and time limit. Unix only: no other system
+    /// has a login-shell probe.
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     pub fn from_shell(shell: impl Into<std::path::PathBuf>, timeout: Duration) -> EnvSource {
         let shell = shell.into();
         Self::spawn(move || platform::login_shell_env_from(&shell, timeout))

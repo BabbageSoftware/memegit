@@ -11,7 +11,17 @@ use crate::{CoreError, ErrorKind, Result};
 pub use super::unix::{local_date, owner_only, private_folder};
 
 /// The one `ssh-keygen` used: the system's, never one found on `PATH`.
-pub(super) const SSH_KEYGEN: &str = "/usr/bin/ssh-keygen";
+const SSH_KEYGEN: &str = "/usr/bin/ssh-keygen";
+
+/// [`super::ssh_keygen`]'s program: [`SSH_KEYGEN`].
+pub(super) fn ssh_keygen_program() -> std::path::PathBuf {
+    std::path::PathBuf::from(SSH_KEYGEN)
+}
+
+/// What `ssh-keygen` gets in its otherwise empty environment: nothing on macOS.
+pub(super) fn ssh_keygen_env() -> Vec<(&'static str, std::ffi::OsString)> {
+    Vec::new()
+}
 
 /// The Keychain item's service and account.
 const KEYCHAIN_SERVICE: &str = "com.memegit.app.github";

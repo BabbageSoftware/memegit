@@ -118,9 +118,10 @@ pub(super) fn lead_own_group_std(cmd: &mut std::process::Command) {
 pub(super) struct Tree(u32);
 
 impl Tree {
-    /// The tree led by the child `pid`, which leads a process group (and, for a terminal or
-    /// the probe, a session) of its own.
-    pub(super) fn led_by(pid: u32) -> Tree {
+    /// The tree of the child `pid`, just spawned, which leads a process group (and, for a
+    /// terminal or the probe, a session) of its own: on Unix the id names it all, so the
+    /// child itself is not needed.
+    pub(super) fn adopt(pid: u32, _child: super::Spawned<'_>) -> Tree {
         Tree(pid)
     }
 
@@ -337,6 +338,18 @@ impl PtyFd {
         }
         Ok(None)
     }
+}
+
+/// The write end of [`wake_pipe`]: what [`super::PtyWaker`] holds.
+pub(super) type Waker = std::fs::File;
+/// The read end of [`wake_pipe`]: what [`super::PtyWake`] holds.
+pub(super) type Wake = std::fs::File;
+
+/// Wakes the reader polling `waker`'s pipe once: one byte, never blocking (the pipe is
+/// non-blocking; a full pipe already wakes it).
+pub(super) fn wake(waker: &Waker) {
+    use std::io::Write;
+    let _ = (&*waker).write(&[1]);
 }
 
 /// A pipe whose read end a reader polls beside its terminal ([`PtyFd::read_or_woken`]) and

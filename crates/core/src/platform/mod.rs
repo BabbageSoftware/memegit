@@ -21,8 +21,11 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(unix)]
 use std::sync::mpsc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::SystemTime;
 
 use crate::{CoreError, ErrorKind, Result};
 
@@ -162,8 +165,17 @@ pub fn dir_identity(path: &Path) -> DirIdentity {
 
 /// The environment of the user's login shell (`$SHELL -ilc`), so `git` children
 /// find the tools a terminal would. Fails after `timeout`, ending the shell.
+#[cfg(unix)]
 pub fn login_shell_env(timeout: Duration) -> Result<HashMap<String, String>> {
     login_shell_env_from(&os::user_shell(), timeout)
+}
+
+/// The environment `git` children get on Windows, which has no login shell: a GUI app's
+/// environment is the user's whole environment, so it is [`process_env`], at once. Never
+/// fails; `timeout` is not used.
+#[cfg(windows)]
+pub fn login_shell_env(_timeout: Duration) -> Result<HashMap<String, String>> {
+    Ok(process_env())
 }
 
 /// [`login_shell_env`] with the shell given, so tests never run the user's own.
@@ -175,12 +187,14 @@ pub fn login_shell_env(timeout: Duration) -> Result<HashMap<String, String>> {
 /// The environment is returned as soon as it has been read. The shell then has
 /// [`SHELL_GRACE`] to exit by itself (startup files may leave a worker it waits for);
 /// its process group is ended in the background either way; see [`end_shell`].
+#[cfg(unix)]
 pub fn login_shell_env_from(shell: &Path, timeout: Duration) -> Result<HashMap<String, String>> {
     probe_shell(shell, timeout).env
 }
 
 /// One run of the probe: its result, and the threads it leaves running (which only
 /// the tests watch).
+#[cfg(unix)]
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "the threads are watched by tests")
@@ -196,6 +210,7 @@ struct ShellProbe {
 }
 
 /// [`login_shell_env_from`], with the threads it starts, so tests can watch them.
+#[cfg(unix)]
 fn probe_shell(shell: &Path, timeout: Duration) -> ShellProbe {
     let nanos = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -220,7 +235,9 @@ fn probe_shell(shell: &Path, timeout: Duration) -> ShellProbe {
         }
     };
     let stdout = child.stdout.take();
-    let group = ShellGroup::register(child.id(), Box::new(child), Reach::Group);
+    let pid = child.id();
+    let tree = os::Tree::adopt(pid, Spawned::Std(&child));
+    let group = ShellGroup::register(pid, tree, Box::new(child), Reach::Group);
     let (tx, rx) = mpsc::channel();
     let reader = stdout.map(|mut stdout| {
         let marker = marker.clone();
@@ -276,6 +293,7 @@ fn probe_shell(shell: &Path, timeout: Duration) -> ShellProbe {
 }
 
 /// How long the login shell may go on by itself once it has printed its environment.
+#[cfg(unix)]
 const SHELL_GRACE: Duration = Duration::from_secs(2);
 
 /// How long the login shell's process group has between being asked to end and being ended
@@ -318,7 +336,12 @@ impl Reap for Box<dyn portable_pty::Child + Send + Sync> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reach {
     /// The shell's own process group, asked to end (on Unix, with `SIGTERM`): the probe's
-    /// shell runs no job control, so everything it starts stays in its group.
+    /// shell runs no job control, so everything it starts stays in its group. Only the
+    /// probe uses it, and only Unix has the probe.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "only the Unix login-shell probe")
+    )]
     Group,
     /// Every process group of the shell's session, asked to end as when its terminal
     /// closes (on Unix, with `SIGHUP`): an interactive shell puts each job in a group of its
@@ -349,13 +372,18 @@ struct ShellGroup {
 }
 
 impl ShellGroup {
-    /// Keeps `child` (whose process id is `pid`) until it is reaped, ending what
-    /// `reach` covers if this process exits first.
-    fn register(pid: u32, child: Box<dyn Reap>, reach: Reach) -> std::sync::Arc<ShellGroup> {
+    /// Keeps `child` (whose process id is `pid`, and whose processes `tree` reaches)
+    /// until it is reaped, ending what `reach` covers if this process exits first.
+    fn register(
+        pid: u32,
+        tree: os::Tree,
+        child: Box<dyn Reap>,
+        reach: Reach,
+    ) -> std::sync::Arc<ShellGroup> {
         ensure_exit_hook();
         let group = std::sync::Arc::new(ShellGroup {
             pid,
-            tree: os::Tree::led_by(pid),
+            tree,
             child: std::sync::Mutex::new(Some(child)),
             reach,
             ending: std::sync::atomic::AtomicBool::new(false),
@@ -545,8 +573,10 @@ impl TermProcess {
     /// leader). `None` if it has no process id.
     pub fn adopt(child: Box<dyn portable_pty::Child + Send + Sync>) -> Option<TermProcess> {
         let pid = child.process_id()?;
+        let tree = os::Tree::adopt(pid, Spawned::Pty(&*child));
         Some(TermProcess(ShellGroup::register(
             pid,
+            tree,
             Box::new(child),
             Reach::Session,
         )))
@@ -606,10 +636,10 @@ pub fn pty_writer(master: &dyn portable_pty::MasterPty) -> std::io::Result<PtyWr
 }
 
 /// Wakes a reader waiting in [`PtyReader::read_or_woken`].
-pub struct PtyWaker(std::fs::File);
+pub struct PtyWaker(os::Waker);
 
 /// What [`PtyReader::read_or_woken`] waits on beside the terminal.
-pub struct PtyWake(std::fs::File);
+pub struct PtyWake(os::Wake);
 
 /// A waker and what it wakes.
 pub fn pty_wake() -> std::io::Result<(PtyWaker, PtyWake)> {
@@ -619,8 +649,7 @@ pub fn pty_wake() -> std::io::Result<(PtyWaker, PtyWake)> {
 impl PtyWaker {
     /// Wakes the reader once (now, or at its next wait). Never blocks.
     pub fn wake(&self) {
-        use std::io::Write;
-        let _ = (&self.0).write(&[1]);
+        os::wake(&self.0);
     }
 }
 
@@ -658,6 +687,7 @@ impl std::io::Write for PtyWriter {
 
 /// Reads the `KEY=VALUE` records, separated by NUL, between the first two `marker`s.
 /// `None` until both markers have arrived.
+#[cfg(unix)]
 fn parse_marked_env(out: &[u8], marker: &str) -> Option<HashMap<String, String>> {
     let marker = marker.as_bytes();
     let start = find(out, marker)? + marker.len();
@@ -675,19 +705,22 @@ fn parse_marked_env(out: &[u8], marker: &str) -> Option<HashMap<String, String>>
 }
 
 /// Where `needle` first starts in `haystack`.
+#[cfg(unix)]
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 /// Starts the child as the leader of its own process group, with no terminal, so
-/// [`ChildGroup`] reaches its children and grandchildren.
+/// [`ChildGroup`] reaches its children and grandchildren; also without a console window
+/// ([`no_console`]). Windows: the child starts suspended and runs only once
+/// [`ChildGroup::adopt`] has put it in its tree, so adopt it at once.
 pub fn lead_own_group(cmd: &mut tokio::process::Command) {
     os::lead_own_group(cmd);
 }
 
 /// [`lead_own_group`] for a child run without the async runtime (the status read's
 /// `git status`): its own process group, started without giving up `posix_spawn`; see
-/// [`ChildGroup::adopt_std`].
+/// [`ChildGroup::adopt_std`]. Windows: suspended until adopted, as [`lead_own_group`].
 pub fn lead_own_group_std(cmd: &mut std::process::Command) {
     os::lead_own_group_std(cmd);
 }
@@ -696,6 +729,22 @@ pub fn lead_own_group_std(cmd: &mut std::process::Command) {
 /// between `SIGTERM` and `SIGKILL`): Git removes its lock files when asked to end, so a
 /// cancelled command leaves none behind.
 pub const CHILD_TERM_GRACE: Duration = Duration::from_millis(500);
+
+/// A child just spawned, as `os::Tree::adopt` receives it, so each system can take what it
+/// needs to reach the child's processes: Unix only its process id (given beside it), which
+/// leads its group or session; Windows its handle, to put it in a job object.
+#[cfg_attr(
+    unix,
+    allow(dead_code, reason = "Unix reaches a tree by the process id alone")
+)]
+enum Spawned<'a> {
+    /// A child of the async runtime ([`ChildGroup::adopt`]).
+    Tokio(&'a tokio::process::Child),
+    /// A child started with `std` ([`ChildGroup::adopt_std`], the login-shell probe).
+    Std(&'a std::process::Child),
+    /// A terminal's shell, started by `portable-pty` ([`TermProcess::adopt`]).
+    Pty(&'a (dyn portable_pty::Child + Send + Sync)),
+}
 
 /// Children started through [`lead_own_group`] (every `git` child of the runner) that
 /// have not been reaped: their groups are ended when this process exits.
@@ -752,22 +801,28 @@ impl ChildGroup {
     /// Registers `child`, started through [`lead_own_group`]. `None` when it has no
     /// process id (it has been reaped already).
     pub fn adopt(child: &tokio::process::Child) -> Option<ChildGroup> {
-        Some(Self::adopt_pid(child.id()?))
+        let pid = child.id()?;
+        Some(Self::register(
+            pid,
+            os::Tree::adopt(pid, Spawned::Tokio(child)),
+        ))
     }
 
     /// [`ChildGroup::adopt`] for a child run without the async runtime, started through
     /// [`lead_own_group_std`]; reap it only with [`ChildGroup::wait_std`] or
     /// [`ChildGroup::end_std`].
     pub fn adopt_std(child: &std::process::Child) -> ChildGroup {
-        Self::adopt_pid(child.id())
+        let pid = child.id();
+        Self::register(pid, os::Tree::adopt(pid, Spawned::Std(child)))
     }
 
-    /// Registers the child `pid` with the exit hook's list, installing the hook once.
-    fn adopt_pid(pid: u32) -> ChildGroup {
+    /// Registers the child `pid`, whose processes `tree` reaches, with the exit hook's
+    /// list, installing the hook once.
+    fn register(pid: u32, tree: os::Tree) -> ChildGroup {
         ensure_exit_hook();
         let entry = std::sync::Arc::new(ChildEntry {
             pid,
-            tree: os::Tree::led_by(pid),
+            tree,
             unreaped: std::sync::Mutex::new(true),
         });
         lock(&CHILD_GROUPS).push(entry.clone());
@@ -905,11 +960,13 @@ extern "C" fn exit_hook() {
 }
 
 /// What the exit hook does: ends every registered child's group and every shell not yet
-/// reaped. Public so a test can run it without exiting; the app never calls it.
+/// reaped. The exit hook runs it on every system; on Windows the app also calls it at the
+/// end of `RunEvent::Exit` (`src-tauri/src/lib.rs`), since the hook may not run there, and
+/// a second run finds its lists empty. Public for that, and so a test can run it without
+/// exiting.
 ///
 /// Children's groups are asked to end first (on Unix, `SIGTERM`, so Git removes its lock
-/// files),
-/// given at most [`CHILD_TERM_GRACE`] together, then killed; shells are ended as
+/// files), given at most [`CHILD_TERM_GRACE`] together, then killed; shells are ended as
 /// [`end_shells_at_exit`] says. Never panics (it runs inside `exit`).
 #[doc(hidden)]
 pub fn end_children_at_exit() {
@@ -1098,8 +1155,9 @@ pub fn canonical(path: &Path) -> std::io::Result<PathBuf> {
 }
 
 /// Whether `a` and `b` name the same path, component by component: `==` on Unix (case
-/// counts); Windows ignores case. Every comparison of two paths from different sources (Git,
-/// a picker, the disk) uses it.
+/// counts); Windows ignores case. For comparing paths from different sources (Git, a
+/// picker, the disk); a check that a rule wants byte for byte (R1, `linked_at`) does not
+/// use it.
 pub fn same_path(a: &Path, b: &Path) -> bool {
     os::same_path(a, b)
 }
@@ -1176,9 +1234,10 @@ pub fn program_in(dir: &Path, name: &str) -> Option<PathBuf> {
     os::program_in(dir, name)
 }
 
-/// Replaces the existing file `target` by `temp` (beside it) at once, keeping the target's
-/// access control list and other streams where the system can (Unix: `rename`, after
-/// [`copy_attributes`]); Windows retries a sharing error a few times.
+/// Replaces the existing file `target` by `temp` (beside it) at once. Unix: `rename`, which
+/// keeps nothing of the target, so the caller copies the attributes onto `temp` first
+/// ([`copy_attributes`]). Windows (stream S2): keeps the target's access control list and
+/// streams, and retries a sharing error a few times.
 pub fn replace_keeping_attributes(temp: &Path, target: &Path) -> std::io::Result<()> {
     os::replace_keeping_attributes(temp, target)
 }
@@ -1249,8 +1308,6 @@ fn git_version(path: &std::path::Path) -> Option<(u32, u32, u32)> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, SystemTime};
-
     /// A group dropped before its child was reaped is never signalled again: the
     /// exit hook may hold its entry, and the child's id may be reused once the runtime
     /// reaps it.
@@ -1284,6 +1341,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn marked_env_skips_banners_and_keeps_newlines() {
         let out = b"Welcome!\nlast login\nMARKA=1\0B=two\nlines\0C=x=y\0MARK trailing prompt$ ";
         let env = super::parse_marked_env(out, "MARK").unwrap();
@@ -1294,12 +1352,14 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn marked_env_needs_both_markers() {
         assert!(super::parse_marked_env(b"banner MARKA=1\0", "MARK").is_none());
         assert!(super::parse_marked_env(b"no markers", "MARK").is_none());
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn default_shell_is_dollar_shell_else_zsh() {
         use std::ffi::OsString;
         use std::path::PathBuf;
@@ -1320,6 +1380,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn process_start_time_is_before_now_and_within_a_minute() {
+        use std::time::{Duration, SystemTime};
         let started = super::process_start_time();
         let age = SystemTime::now()
             .duration_since(started)
@@ -1654,6 +1715,7 @@ mod shell_probe_tests {
 /// before the seam existed (port-spec 3.6, item 2).
 #[cfg(test)]
 mod seam_tests {
+    #[cfg(unix)]
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -1709,6 +1771,7 @@ mod seam_tests {
 
     /// The component rule `Repo::check_relative` and `Repo::resolve_inside` applied before
     /// the seam: no empty, `.`, `..` or `.git` in any letter case.
+    #[cfg(unix)]
     fn old_rule(name: &str) -> bool {
         !matches!(name, "" | "." | "..") && !name.eq_ignore_ascii_case(".git")
     }
@@ -1777,12 +1840,18 @@ mod seam_tests {
     }
 
     #[test]
-    fn the_prompt_endpoint_is_the_socket_beside_and_the_parent_is_temp() {
+    #[cfg(unix)]
+    fn the_prompt_endpoint_is_the_socket_in_the_folder() {
         let dir = Path::new("/private/tmp/memegit-abc");
         assert_eq!(
             super::prompt_endpoint(dir, "askpass.sock"),
             dir.join("askpass.sock")
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_prompt_folder_goes_in_the_temporary_folder_on_macos() {
         assert_eq!(super::prompt_parent_dir(), std::env::temp_dir());
     }
 
@@ -1846,7 +1915,7 @@ mod seam_tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     fn the_key_folder_goes_beside_the_settings() {
         let (config, local) = (Path::new("/c/config"), Path::new("/c/local"));
         assert_eq!(super::key_parent(config, local), config);

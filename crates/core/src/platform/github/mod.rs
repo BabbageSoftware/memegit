@@ -37,34 +37,42 @@ use self::windows as os;
 
 #[cfg(target_os = "macos")]
 pub use macos::KeychainStore;
-use os::SSH_KEYGEN;
 #[cfg(not(test))]
 pub use os::copy_text;
 #[cfg(not(test))]
 use os::open_in_browser;
-pub use os::{STORE_NAME, SystemStore, local_date, owner_only, private_folder};
+/// The system's secret store for the sign-in (the Keychain store on macOS), and its name
+/// in sentences ("the Keychain"): picked from `os`, the one file per system that touches
+/// the store.
+pub use os::{STORE_NAME, SystemStore};
+pub use os::{local_date, owner_only, private_folder};
 
-/// Runs `ssh-keygen` with `args`, no input and an empty environment; its standard output.
+/// Runs `ssh-keygen` (the system's, [`os::ssh_keygen_program`]) with `args`, no input and
+/// an empty environment but for what the system needs to start a program at all
+/// ([`os::ssh_keygen_env`]: nothing on macOS); its standard output.
 fn ssh_keygen(args: &[&std::ffi::OsStr], what: &str) -> Result<Vec<u8>> {
-    let mut cmd = Command::new(SSH_KEYGEN);
+    let program = os::ssh_keygen_program();
+    let program_name = program.display();
+    let mut cmd = Command::new(&program);
     super::no_console(&mut cmd);
     let out = cmd
         .args(args)
         .env_clear()
+        .envs(os::ssh_keygen_env())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
         .map_err(|e| CoreError {
             kind: ErrorKind::Io,
-            message: format!("Could not run {SSH_KEYGEN} to {what}."),
+            message: format!("Could not run {program_name} to {what}."),
             detail: Some(e.to_string()),
             log_entry: None,
         })?;
     if !out.status.success() {
         return Err(CoreError {
             kind: ErrorKind::Io,
-            message: format!("{SSH_KEYGEN} could not {what}."),
+            message: format!("{program_name} could not {what}."),
             detail: Some(String::from_utf8_lossy(&out.stderr).trim().to_string()),
             log_entry: None,
         });
