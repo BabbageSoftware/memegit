@@ -43,6 +43,11 @@ use linux as os;
 mod windows;
 #[cfg(windows)]
 use self::windows as os;
+// Windows' path and name rules are text work alone: compiled into the tests on every system,
+// so their tables run here too (on Windows they are `windows::rules`).
+#[cfg(all(test, not(windows)))]
+#[path = "windows/rules.rs"]
+mod windows_rules;
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 compile_error!("memegit builds for macOS, Linux and Windows only.");
 
@@ -1780,18 +1785,14 @@ mod seam_tests {
         for name in ["", ".", "..", ".git", ".GIT", ".Git"] {
             assert!(!super::name_allowed(name), "{name:?}");
         }
-        for name in [
-            "a",
-            "a b",
-            ".gitignore",
-            "git",
-            "..a",
-            "...",
-            ".github",
-            "ä",
-        ] {
+        for name in ["a", "a b", ".gitignore", "git", "..a", ".github", "ä"] {
             assert!(super::name_allowed(name), "{name:?}");
         }
+        // Allowed on Unix; Windows drops a final dot, so Git for Windows refuses it there.
+        #[cfg(unix)]
+        assert!(super::name_allowed("..."));
+        #[cfg(windows)]
+        assert!(!super::name_allowed("..."));
         #[cfg(unix)]
         for name in [
             "", ".", "..", ".git", ".GIT", "a", ".git.", ".git ", "GIT~1", "a:b", "a\\b", "CON",

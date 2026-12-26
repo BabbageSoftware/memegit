@@ -676,17 +676,20 @@ pub(crate) fn save_file_as(
             ));
         }
     }
-    replace_file(&full, bytes, meta.permissions(), Some(&opened), sync).map_err(failed)
+    replace_file(&full, bytes, meta.permissions(), Some(opened), sync).map_err(failed)
 }
 
 /// Writes `bytes` with `permissions` to a new file next to `target` (`sync`: and to the
-/// disk), with the extended attributes and ACL of `like` (the file it replaces, opened),
-/// then renames it over `target`. On any failure the new file is removed.
+/// disk), with the extended attributes and ACL of `like` (the file it replaces, opened;
+/// closed once they are copied, so no handle of ours is open on `target` during the
+/// replace), then renames it over `target`. On a failure the new file is removed, unless the
+/// failed replace left no file at `target` (Windows can, mid-replace): the new file then holds
+/// the only copy of the content, so it is kept and the error names it.
 fn replace_file(
     target: &Path,
     bytes: &[u8],
     permissions: std::fs::Permissions,
-    like: Option<&std::fs::File>,
+    like: Option<std::fs::File>,
     sync: bool,
 ) -> std::io::Result<()> {
     let dir = target
@@ -696,18 +699,28 @@ fn replace_file(
     // Kept where the volume can keep them; a volume that holds none (FAT, some network
     // shares) does not stop the save.
     if let Some(like) = like {
-        let _ = platform::copy_attributes(like, &file);
+        let _ = platform::copy_attributes(&like, &file);
     }
     let written = file
         .write_all(bytes)
         .and_then(|()| file.set_permissions(permissions))
         .and_then(|()| if sync { file.sync_all() } else { Ok(()) });
     drop(file);
-    let result = written.and_then(|()| platform::replace_keeping_attributes(&temp, target));
-    if result.is_err() {
+    if let Err(e) = written {
         let _ = std::fs::remove_file(&temp);
+        return Err(e);
     }
-    result
+    match platform::replace_keeping_attributes(&temp, target) {
+        Ok(()) => Ok(()),
+        Err(e) if target.symlink_metadata().is_err() => Err(std::io::Error::new(
+            e.kind(),
+            format!("{e}; the new text is kept at {}", temp.display()),
+        )),
+        Err(e) => {
+            let _ = std::fs::remove_file(&temp);
+            Err(e)
+        }
+    }
 }
 
 /// A new, randomly named file in `dir`, created only if nothing has that name (a
