@@ -193,6 +193,9 @@ function open(repoId: RepoId) {
       update(repoId, { status: "open", term: id });
       sent.set(id, { cols, rows, busy: false });
       sendAck();
+      // Input that came while the session started, such as xterm.js's reply to the cursor
+      // position query Windows' pseudo console sends first and waits on.
+      flush(repoId);
       // The panel may have been resized while the session started.
       sendSize(repoId);
     },
@@ -207,12 +210,15 @@ function open(repoId: RepoId) {
  * Sends typed or pasted input; in order, joined while a write is in flight. What the screen
  * hands in is all the shell receives from the interface: what xterm.js produces for keys
  * and pastes (as UTF-8), its mouse reports, and its replies to the running program's own
- * queries (among them cursor position, device attributes and focus reports). Dropped while
- * no session is open or after the core said it has ended.
+ * queries (among them cursor position, device attributes and focus reports). Held while the
+ * session starts (output, and the queries in it, can arrive before `termOpen` answers) and
+ * sent once it is open; dropped while no session is starting or open, or after the core said
+ * it has ended.
  */
 export function sendInput(repoId: RepoId, bytes: Uint8Array): void {
   const e = entries.get(repoId);
-  if (!e || e.term === null || !e.accepting) return;
+  if (!e || !e.accepting) return;
+  if (e.term === null && e.status !== "starting") return;
   for (const b of bytes) e.pending.push(b);
   flush(repoId);
 }

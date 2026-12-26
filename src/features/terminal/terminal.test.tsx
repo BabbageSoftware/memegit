@@ -252,6 +252,27 @@ test("an exited shell is reported and a new session starts only when asked", asy
   await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
 });
 
+test("input made while the session starts is sent once it is open", async () => {
+  restoring([tab(18, "sigma")]);
+  let answer = (_id: number) => {};
+  commands.termOpen.mockImplementationOnce(() => new Promise<number>((resolve) => (answer = resolve)));
+  render(<App />);
+  await screen.findByRole("tab", { name: "sigma" });
+  fireEvent.click(toggle());
+  await waitFor(() => expect(commands.termOpen).toHaveBeenCalledTimes(1));
+
+  // Windows' pseudo console asks for the cursor position before `termOpen` answers, and
+  // shows nothing until the screen replies.
+  act(() => channels[0].onmessage(bytes(27, 91, 54, 110)));
+  xterm.io!.input(new TextEncoder().encode("\x1b[1;1R"));
+  await act(async () => {});
+  expect(commands.termWrite).not.toHaveBeenCalled();
+
+  await act(async () => answer(181));
+  expect(commands.termWrite).toHaveBeenCalledTimes(1);
+  expect(commands.termWrite).toHaveBeenCalledWith(181, [...new TextEncoder().encode("\x1b[1;1R")]);
+});
+
 test("after the exit marker, typing sends nothing and shows no error", async () => {
   restoring([tab(12, "iota")]);
   commands.termOpen.mockResolvedValueOnce(121);
