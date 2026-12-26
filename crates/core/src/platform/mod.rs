@@ -611,7 +611,8 @@ impl TermProcess {
     /// Ends the shell's whole session on a thread of its own, so the caller does not
     /// wait: every process in it is asked to end (on Unix, `SIGHUP` and `SIGCONT` to every
     /// process group in it), whatever still runs after [`SHELL_TERM_GRACE`] is ended (on
-    /// Unix, `SIGKILL`), then the shell is reaped. Call once.
+    /// Unix, `SIGKILL`), then the shell is reaped. On Windows, which has no hang-up signal,
+    /// the shell's whole job is ended at once. Call once.
     pub fn end(&self) {
         let _ = end_shell(self.0.clone(), Duration::ZERO);
     }
@@ -625,14 +626,27 @@ pub struct PtyReader(os::PtyFd);
 /// block on a full terminal).
 pub struct PtyWriter(os::PtyFd);
 
-/// A reader for `master`'s output.
+/// A reader for `master`'s output. Windows: it starts draining the output at once, whether
+/// or not anything reads, so closing the terminal never waits on unread output.
 pub fn pty_reader(master: &dyn portable_pty::MasterPty) -> std::io::Result<PtyReader> {
-    os::pty_fd(master).map(PtyReader)
+    os::pty_reader_fd(master).map(PtyReader)
 }
 
-/// A writer for `master`'s input.
+/// A writer for `master`'s input. Windows: the input can be taken once per terminal.
 pub fn pty_writer(master: &dyn portable_pty::MasterPty) -> std::io::Result<PtyWriter> {
-    os::pty_fd(master).map(PtyWriter)
+    os::pty_writer_fd(master).map(PtyWriter)
+}
+
+/// After the shell has exited, how long each read of the output it left waits: zero on
+/// Unix, where the kernel holds that output by the time the exit is seen; on Windows a
+/// moment, since the pseudo console paints the last of it after the exit.
+pub const EXIT_DRAIN_WAIT: Duration = os::EXIT_DRAIN_WAIT;
+
+/// Drops a terminal's master side, closing the terminal: in place on Unix; on Windows on a
+/// thread of its own, since closing a pseudo console can wait until its output has been
+/// read, and no caller (the main thread at exit included) may wait on that.
+pub fn drop_master(master: Box<dyn portable_pty::MasterPty + Send>) {
+    os::drop_master(master);
 }
 
 /// Wakes a reader waiting in [`PtyReader::read_or_woken`].
@@ -879,9 +893,12 @@ impl ChildGroup {
     /// [`ChildGroup::wait`] reaps it, its process id stays its own, so its group can still
     /// be ended (what a hook left running in the background). Waits on a blocking thread.
     pub async fn exited(&self) {
-        let pid = self.0.pid;
+        // The entry, and with it the tree's hold on the child, lives until the wait returns:
+        // Windows gives a process id to another process only once the last handle on it has
+        // closed, and the wait opens the child by its id.
+        let entry = self.0.clone();
         // An error means it has been reaped already: exited.
-        let _ = tokio::task::spawn_blocking(move || os::wait_child_exited(pid)).await;
+        let _ = tokio::task::spawn_blocking(move || os::wait_child_exited(entry.pid)).await;
     }
 
     /// Ends the child's whole group and reaps the child: asks it to end (on Unix,
@@ -1311,6 +1328,7 @@ mod tests {
     /// exit hook may hold its entry, and the child's id may be reused once the runtime
     /// reaps it.
     #[tokio::test]
+    #[cfg(unix)]
     async fn a_dropped_child_group_is_never_signalled_again() {
         let mut cmd = tokio::process::Command::new("sleep");
         cmd.arg("30");
@@ -1327,8 +1345,50 @@ mod tests {
     /// `exited` returns once the child has exited, and leaves it unreaped: its group
     /// can still be signalled until `wait` reaps it.
     #[tokio::test]
+    #[cfg(unix)]
     async fn exited_leaves_the_child_unreaped_until_wait() {
         let mut cmd = tokio::process::Command::new("true");
+        super::lead_own_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let group = super::ChildGroup::adopt(&child).unwrap();
+        group.exited().await;
+        assert!(*super::lock(&group.0.unreaped));
+        assert!(super::os::child_exited(group.0.pid).unwrap());
+        assert!(group.wait(&mut child).await.unwrap().success());
+        assert!(!*super::lock(&group.0.unreaped));
+    }
+
+    /// [`a_dropped_child_group_is_never_signalled_again`] on Windows: `cmd.exe` running
+    /// `ping` on the loopback address stands in for `sleep`.
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn a_dropped_child_group_is_never_signalled_again_on_windows() {
+        let mut cmd = tokio::process::Command::new("cmd.exe");
+        cmd.args(["/d", "/c", "ping -n 30 127.0.0.1 >NUL"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        super::lead_own_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let group = super::ChildGroup::adopt(&child).unwrap();
+        let entry = group.0.clone();
+        drop(group);
+        assert!(!*super::lock(&entry.unreaped));
+        // The entry still holds the tree: end `ping` too, not only `cmd.exe`.
+        entry.tree.end();
+        let _ = child.kill().await;
+    }
+
+    /// [`exited_leaves_the_child_unreaped_until_wait`] on Windows, with `cmd.exe /c exit 0`
+    /// for `true`.
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn exited_leaves_the_child_unreaped_until_wait_on_windows() {
+        let mut cmd = tokio::process::Command::new("cmd.exe");
+        cmd.args(["/d", "/c", "exit 0"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
         super::lead_own_group(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         let group = super::ChildGroup::adopt(&child).unwrap();

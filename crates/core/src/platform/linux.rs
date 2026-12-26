@@ -10,8 +10,8 @@ compile_error!("memegit: Linux is not ported yet (stream S1).");
 //   has_live_member, hang_up_session, kill_session, session_has_live_member),
 //   lead_own_group, lead_own_group_std, spawn_login_shell, child_exited,
 //   wait_child_exited, process_alive, at_exit, no_console, no_console_tokio;
-// - terminal: PtyFd (read_within, read_or_woken, Write), pty_fd, Waker, Wake, wake,
-//   wake_pipe;
+// - terminal: PtyFd (read_within, read_or_woken, Write), pty_reader_fd, pty_writer_fd,
+//   Waker, Wake, wake, wake_pipe, EXIT_DRAIN_WAIT, drop_master;
 // - prompt transport: Listener (accept), Stream (Read, Write, set_read_timeout,
 //   set_write_timeout), MAX_SOCKET_PATH (107 on Linux), listen, connect,
 //   peer_is_same_user (SO_PEERCRED, already written), prompt_endpoint;

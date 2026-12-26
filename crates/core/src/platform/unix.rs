@@ -262,8 +262,27 @@ fn session_has_live_member(leader: u32) -> bool {
 /// A descriptor of a pseudo-terminal's master side, of its own: closed on drop.
 pub(super) struct PtyFd(std::fs::File);
 
+/// [`super::pty_reader`]'s descriptor: a new one for `master` ([`pty_fd`]).
+pub(super) fn pty_reader_fd(master: &dyn portable_pty::MasterPty) -> io::Result<PtyFd> {
+    pty_fd(master)
+}
+
+/// [`super::pty_writer`]'s descriptor: a new one for `master` ([`pty_fd`]).
+pub(super) fn pty_writer_fd(master: &dyn portable_pty::MasterPty) -> io::Result<PtyFd> {
+    pty_fd(master)
+}
+
+/// How long each read of the terminal's last output waits once the shell has exited: none,
+/// since the kernel holds everything the shell wrote by the time its exit is seen.
+pub(super) const EXIT_DRAIN_WAIT: std::time::Duration = std::time::Duration::ZERO;
+
+/// Drops a terminal's master side here and now: closing it never waits on Unix.
+pub(super) fn drop_master(master: Box<dyn portable_pty::MasterPty + Send>) {
+    drop(master);
+}
+
 /// A new descriptor for `master`, closed in children.
-pub(super) fn pty_fd(master: &dyn portable_pty::MasterPty) -> io::Result<PtyFd> {
+fn pty_fd(master: &dyn portable_pty::MasterPty) -> io::Result<PtyFd> {
     use std::os::fd::FromRawFd;
     let fd = master
         .as_raw_fd()
