@@ -150,6 +150,7 @@ The status bar stays visible and its **Cancel** works while a dialog is open.
 Buttons and menu items for other writes of that repository are disabled, and their tooltip says
 "Wait for “<name>” to finish".
 A dialog that is open keeps what you typed, and its button waits until the write ends.
+So does the button of a confirmation that would change the repository.
 A way with no button, such as ⌘Z or double-clicking a branch, does nothing then, and a notice
 says "Wait for “<name>” to finish."
 Nothing is kept for later: try again once the write has ended.

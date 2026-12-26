@@ -195,6 +195,12 @@ The app never forces a push any other way.
 If the branch or its remote branch moves while the confirmation is open, it is withdrawn, and a
 notice says `The remote branch moved. Push again to see what a forced push does now.`
 
+While another change of the repository runs, **Force push…** asks nothing: a notice says
+"Wait for “<name>” to finish.", and the refused push's notice keeps its button.
+If a change starts while the confirmation is open, **Force push** waits, with that reason, until
+it ends.
+The notice goes once the forced push is sent.
+
 ## If something goes wrong
 
 - `NAME has no upstream. Set one from its menu.`

@@ -267,7 +267,10 @@ caller of `runWrite` that reports by itself is the pull request create (`pulls/c
   notice. Cmd+Z, the operation log's Undo and the palette's Undo ask for the undo dialog
   (`requestUndo`); while a write runs the dialog's listener opens nothing, asks for no plan and
   gives the same notice (`undo/undoRequests.tsx`). A double click that would switch does the same
-  (`switchOnDoubleClick`).
+  (`switchOnDoubleClick`). A confirmation whose action writes to a repository names it (`repoId` in
+  `confirm/confirm.ts`): its action waits, disabled with the reason, while another write of that
+  repository runs. `Force push…` on a refused push's card asks nothing while one runs, and the
+  card goes only when the forced push is sent (`remotes/push.ts`).
 - Failed: the core's error is shown, unless the caller handles it. A cancellation is a result, not a
   failure, and is not shown.
 - In every case the status is read again afterwards, unless the caller passes `refresh: false`
