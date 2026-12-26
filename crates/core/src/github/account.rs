@@ -624,12 +624,7 @@ impl GithubAccount {
         let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         self.store
             .save(&stored(login.as_deref(), can_list, &token))
-            .map_err(|_| {
-                CoreError::new(
-                    ErrorKind::Io,
-                    "Could not keep the sign-in in the Keychain, so memegit is not connected.",
-                )
-            })?;
+            .map_err(|_| CoreError::new(ErrorKind::Io, not_kept()))?;
         let kept = self.update(generation, |s| {
             s.session = Some(Session {
                 login,
@@ -676,12 +671,9 @@ impl GithubAccount {
     pub fn disconnect(&self) -> Result<()> {
         self.connect_cancel(None);
         let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
-        self.store.delete().map_err(|_| {
-            CoreError::new(
-                ErrorKind::Io,
-                "Could not delete the sign-in from the Keychain.",
-            )
-        })?;
+        self.store
+            .delete()
+            .map_err(|_| CoreError::new(ErrorKind::Io, not_deleted()))?;
         let mut state = self.loaded();
         state.session = None;
         state.notice = None;
@@ -1046,8 +1038,38 @@ fn sleep_unless(d: Duration, cancel: &AtomicBool) -> bool {
     !cancel.load(Ordering::SeqCst)
 }
 
+/// The sentence when the system's store refuses to keep the sign-in.
+fn not_kept() -> String {
+    format!(
+        "Could not keep the sign-in in {}, so memegit is not connected.",
+        crate::platform::github::STORE_NAME
+    )
+}
+
+/// The sentence when the system's store refuses to delete the sign-in.
+fn not_deleted() -> String {
+    format!(
+        "Could not delete the sign-in from {}.",
+        crate::platform::github::STORE_NAME
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    /// On macOS the store's sentences name the Keychain, word for word as before the seam.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_store_sentences_name_the_keychain_on_macos() {
+        assert_eq!(
+            not_kept(),
+            "Could not keep the sign-in in the Keychain, so memegit is not connected."
+        );
+        assert_eq!(
+            not_deleted(),
+            "Could not delete the sign-in from the Keychain."
+        );
+    }
+
     use super::*;
     use crate::github::MemoryStore;
     use crate::github::repos::{self, ListProblem, ListState, ListedRepo, RepoPage};
