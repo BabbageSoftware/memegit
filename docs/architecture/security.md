@@ -64,8 +64,9 @@ Four sources are untrusted, and each is handled the same way wherever it enters.
   else changes, so the rest of the path is compared byte for byte, case and all. That is
   stricter than port-spec 4: past the drive letter, case counts, and a lower-case `\\?\unc\` is
   not rewritten, so such a path matches nothing and is refused. The path given back to Git after
-  `--` is the one Git listed. A conflicted path or a merge tool path that cannot be a path on
-  Windows (`platform::listed_path_allowed`) is refused before anything runs.
+  `--` is the one Git listed. A conflicted path, or the conflicted file a merge tool is opened on, that
+  cannot be a path on Windows (`platform::listed_path_allowed`) is refused before anything
+  runs.
 
 ### A path inside the repository is checked by its text, then on disk before content is written
 
@@ -442,8 +443,8 @@ must pass it.
   starts while the sign-in answers. On Unix that is `/dev/null`, which is not a folder. On
   Windows (written, not yet built or run there) it is an empty folder of memegit's own. When that
   folder cannot be made safe or is not empty, the run is refused before Git starts
-  (`platform::REFUSES_WITHOUT_HOOKS_PATH`, `GitCmd`'s refusal); the sentence names the folder,
-  and the refusal is written to the operation log like a run that could not start. On Unix a
+  (`platform::REFUSES_WITHOUT_HOOKS_PATH`, `GitCmd`'s refusal). When the folder is not empty, the sentence
+  names it; otherwise it says the folder could not be prepared. The refusal is written to the operation log like a run that could not start. On Unix a
   failure here leaves the run plain, as before.
 - **Test:** `traces_injected_settings_and_key_logs_are_removed_and_the_token_is_in_no_environment`
   (`crates/askpass/tests/sign_in.rs`).
