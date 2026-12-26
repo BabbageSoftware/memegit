@@ -210,9 +210,10 @@ impl Repo {
             .find(|p| p.symlink_metadata().is_ok())
             .ok_or_else(outside)?;
         let real = platform::canonical(existing).map_err(|_| outside())?;
-        // Whole components, compared as the system compares paths (Windows ignores case);
-        // what is left after the working tree's own components is the part inside it.
-        if !platform::path_starts_with(&real, &self.inner.workdir) {
+        // Whole components of two canonical paths (Windows: only the drive or share ignores
+        // case, so a case-sensitive folder's sibling `R` is not inside `r`); what is left
+        // after the working tree's own components is the part inside it.
+        if !platform::canonical_starts_with(&real, &self.inner.workdir) {
             return Err(outside());
         }
         let inside: PathBuf = real

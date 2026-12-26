@@ -462,9 +462,6 @@ impl GitRunner {
             sign_in_notice,
             refusal,
         } = cmd;
-        if let Some(sentence) = refusal {
-            return Err(CoreError::new(ErrorKind::Io, sentence));
-        }
         let display = log_command_as.unwrap_or_else(|| display_command(&args));
         let started_ms = epoch_ms();
         let clock = Instant::now();
@@ -486,6 +483,13 @@ impl GitRunner {
             }
             Some(seq)
         };
+        // Refused before Git starts: logged as a run that could not start is, with the
+        // sentence (which names no secret) as its output.
+        if let Some(sentence) = refusal {
+            let mut err = CoreError::new(ErrorKind::Io, sentence);
+            err.log_entry = log(None, err.message.as_str());
+            return Err(err);
+        }
 
         // Before a foreground run starts: once per repository (once for clones) per app run.
         if let (Some(notice), Prompts::Ask, Some(hub)) = (sign_in_notice, prompts, &self.prompts) {
@@ -907,10 +911,51 @@ impl GitRunner {
 /// Whether `name` is one of `remove`: equal to an entry, or starting with an entry's text
 /// before its final `*`.
 fn is_removed(name: &str, remove: &[impl AsRef<str>]) -> bool {
-    remove.iter().any(|r| match r.as_ref().strip_suffix('*') {
-        Some(prefix) => name.starts_with(prefix),
-        None => name == r.as_ref(),
+    // Both sides as the system compares names (Windows: without case).
+    let name = platform::env_name_key(name);
+    remove.iter().any(|r| {
+        let r = platform::env_name_key(r.as_ref());
+        match r.strip_suffix('*') {
+            Some(prefix) => name.starts_with(prefix),
+            None => name == r,
+        }
     })
+}
+
+/// [`GitRunner::probe`] for a caller off the async runtime that holds the Git and the
+/// source environment rather than a runner (an undo's check, which runs on the blocking
+/// pool): `git args` in `cwd` with the environment a run gets ([`child_env`], nothing
+/// removed, the program that answers nothing as its askpass), no console, no input, not
+/// logged. Its exit code and standard output; `None` when it cannot start or is ended by
+/// a signal.
+pub(crate) fn probe_blocking(
+    git: &GitLocation,
+    env: &HashMap<String, String>,
+    cwd: &Path,
+    args: &[&str],
+) -> Option<(i32, Vec<u8>)> {
+    let no_answer = platform::no_answer_program();
+    let mut cmd = std::process::Command::new(&git.path);
+    platform::no_console(&mut cmd);
+    let out = cmd
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .envs(child_env(
+            env,
+            &[],
+            &no_answer,
+            Vec::new(),
+            Vec::new(),
+            false,
+            Vec::new(),
+        ))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    Some((out.status.code()?, out.stdout))
 }
 
 /// The child's environment: the source less each variable `remove` names (an exact name,
@@ -2397,6 +2442,56 @@ mod tests {
         let entry = oplog.list().pop().unwrap();
         assert_eq!(entry.command, "git config --get gc.auto");
         assert_eq!(entry.repo, Some(1));
+    }
+
+    /// The remove list is compared as the system compares names: with case on Unix, without
+    /// it on Windows, entries and prefixes alike.
+    #[test]
+    fn the_remove_list_is_compared_as_the_system_compares_names() {
+        let remove = ["SSLKEYLOGFILE", "GIT_CONFIG_KEY_*"];
+        assert!(is_removed("SSLKEYLOGFILE", &remove));
+        assert!(is_removed("GIT_CONFIG_KEY_0", &remove));
+        assert!(!is_removed("SSLKEYLOG", &remove));
+        let folded = cfg!(windows);
+        assert_eq!(is_removed("SslKeyLogFile", &remove), folded);
+        assert_eq!(is_removed("git_config_key_3", &remove), folded);
+        assert_eq!(is_removed("SSLKEYLOGFILE", &["sslkeylogfile"]), folded);
+    }
+
+    /// A run refused before Git starts (Windows' hooks folder) fails with its sentence and
+    /// writes it to the operation log, as a run that could not start does.
+    #[tokio::test]
+    async fn a_run_refused_before_git_starts_is_logged() {
+        let dir = tempfile::tempdir().unwrap();
+        let oplog = Arc::new(OpLog::new(|_| {}));
+        let runner = GitRunner::new(
+            platform::locate_git().unwrap(),
+            EnvSource::fixed(crate::test_env::git_env(dir.path())),
+            oplog.clone(),
+            None,
+            None,
+        );
+        let mut cmd = GitCmd::new(["fetch", "origin"]);
+        let sentence = "memegit's empty hooks folder is not empty: C:\\x\\hooks";
+        cmd.refusal = Some(sentence.to_string());
+        let context = PromptContext {
+            op_id: None,
+            operation: crate::prompt::PromptOperation::Fetch,
+            asker: PromptAsker::Repository {
+                id: 1,
+                name: "x".into(),
+            },
+        };
+        let err = runner
+            .run(dir.path(), cmd, context, &CancelToken::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, sentence);
+        assert!(err.log_entry.is_some());
+        let entry = oplog.list().pop().unwrap();
+        assert_eq!(entry.command, "git fetch origin");
+        assert_eq!(entry.exit_code, None);
+        assert_eq!(entry.output, sentence);
     }
 
     #[test]

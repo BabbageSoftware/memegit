@@ -20,10 +20,17 @@ pub(in crate::platform) fn working_file_executable(_path: &Path) -> bool {
     false
 }
 
-/// [`super::super::writes_symlinks`]: only when `core.symlinks` is true; otherwise the
-/// target text is written as a file, which is what Git checks out.
-pub(in crate::platform) fn writes_symlinks(core_symlinks: bool) -> bool {
-    core_symlinks
+/// [`super::super::LINKS_MAY_BE_FILES`]: yes; with `core.symlinks` not true (Git for
+/// Windows' default) Git checks a link entry out as a file holding the link's text.
+pub(in crate::platform) const LINKS_MAY_BE_FILES: bool = true;
+
+/// [`super::super::canonical_starts_with`]: the drive or share without ASCII case, every
+/// later component byte for byte. A path that is not UTF-8 is never inside (fails closed).
+pub(in crate::platform) fn canonical_starts_with(path: &Path, prefix: &Path) -> bool {
+    match (path.to_str(), prefix.to_str()) {
+        (Some(path), Some(prefix)) => super::super::windows_canonical_starts_with(path, prefix),
+        _ => false,
+    }
 }
 
 /// [`super::super::listed_path_matches`]: the two paths in one normal form (separators,
@@ -87,8 +94,14 @@ mod tests {
         assert!(super::compares_executable_bit(true));
         assert!(!super::compares_executable_bit(false));
         assert!(!super::working_file_executable(Path::new(r"C:\x\tool.exe")));
-        assert!(super::writes_symlinks(true));
-        assert!(!super::writes_symlinks(false));
+        assert!(super::canonical_starts_with(
+            Path::new(r"C:\code\r\x"),
+            Path::new(r"c:\code\r")
+        ));
+        assert!(!super::canonical_starts_with(
+            Path::new(r"C:\code\R\secret"),
+            Path::new(r"C:\code\r")
+        ));
     }
 
     #[test]

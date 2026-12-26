@@ -688,10 +688,12 @@ pub(super) fn working_file_executable(path: &Path) -> bool {
     is_executable(path)
 }
 
-/// [`super::writes_symlinks`]: always; links are written as links on Unix whatever
-/// `core.symlinks` says, as before it was read.
-pub(super) fn writes_symlinks(_core_symlinks: bool) -> bool {
-    true
+/// [`super::LINKS_MAY_BE_FILES`]: no; a link entry is always a link on Unix.
+pub(super) const LINKS_MAY_BE_FILES: bool = false;
+
+/// [`super::canonical_starts_with`]: `Path::starts_with` (whole components, case counts).
+pub(super) fn canonical_starts_with(path: &Path, prefix: &Path) -> bool {
+    path.starts_with(prefix)
 }
 
 /// [`super::listed_path_matches`]: byte for byte.

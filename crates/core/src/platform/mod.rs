@@ -1284,12 +1284,44 @@ pub fn working_file_executable(path: &Path) -> bool {
     os::working_file_executable(path)
 }
 
-/// Whether an undo writes a saved link back as a link, given `core.symlinks`
-/// (`core_symlinks`, true when unset): always on Unix (as before the setting was read); on
-/// Windows only when it is true. Otherwise the link's target text is written as a regular
-/// file, which is what Git checks out there.
-pub fn writes_symlinks(core_symlinks: bool) -> bool {
-    os::writes_symlinks(core_symlinks)
+/// Whether Git may check a link entry out as a plain file holding the link's text: never
+/// on Unix; on Windows when `core.symlinks` is not true (Git for Windows' default).
+pub const LINKS_MAY_BE_FILES: bool = os::LINKS_MAY_BE_FILES;
+
+/// Whether Git checks a link entry out as a link, given its own answer for `core.symlinks`
+/// (`core_symlinks`: `None` when unset or unreadable): always on Unix, which never asks;
+/// on Windows only when Git says true (unset counts as false, Git for Windows' default).
+pub fn links_checked_out(core_symlinks: Option<bool>) -> bool {
+    links_checked_out_for(LINKS_MAY_BE_FILES, core_symlinks)
+}
+
+/// [`links_checked_out`] for a system whose link entries may be files (`may_be_files`).
+fn links_checked_out_for(may_be_files: bool, core_symlinks: Option<bool>) -> bool {
+    !may_be_files || core_symlinks == Some(true)
+}
+
+/// Git's answer to `git config --type=bool --get <key>` as a probe returned it (exit code
+/// and standard output): `Some` only for exit 0 with `true` or `false`; unset (exit 1), an
+/// error or anything else is `None`.
+pub(crate) fn config_bool(probe: Option<(i32, Vec<u8>)>) -> Option<bool> {
+    match probe {
+        Some((0, out)) => match out.trim_ascii() {
+            b"true" => Some(true),
+            b"false" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether the canonical path `path` lies inside the canonical path `prefix`, by whole
+/// components: `Path::starts_with` on Unix; on Windows the drive or share compared without
+/// ASCII case and every later component byte for byte
+/// ([`windows_canonical_starts_with`]), because a canonical path already holds each name
+/// in its real case and a case-sensitive folder may hold siblings that differ only in case.
+/// For inside/outside decisions on canonical paths (rule R2).
+pub fn canonical_starts_with(path: &Path, prefix: &Path) -> bool {
+    os::canonical_starts_with(path, prefix)
 }
 
 /// Whether `asked`, a path from the interface, is `listed`, a path the core has just
@@ -1410,7 +1442,9 @@ fn windows_path_form(path: &str) -> String {
 /// characters): a drive letter, `:` and `/`, then more, with no backtick, no `\`, no
 /// other `:` (an alternate stream) and no `//` (so never a UNC, device or `\\?\` path, nor
 /// a drive-relative `C:x`), and no component that is empty, `.` or `..`. It starts with a
-/// letter, so never with `-`. Text only, compiled and tested on every system.
+/// letter, so never with `-`. No component ends in a dot or a space (Windows drops them, so
+/// the text would name another file) or is a reserved device name, with or without an
+/// extension ([`windows_reserved_name`]). Text only, compiled and tested on every system.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn windows_identity_path_allowed(text: &str) -> bool {
     let bytes = text.as_bytes();
@@ -1419,9 +1453,81 @@ pub(crate) fn windows_identity_path_allowed(text: &str) -> bool {
     drive
         && !text.contains(['`', '\\'])
         && !text[2..].contains(':')
-        && text[3..]
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..")
+        && text[3..].split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && !part.ends_with(['.', ' '])
+                && !windows_reserved_name(part)
+        })
+}
+
+/// Whether `name` is a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`-`COM9`,
+/// `LPT0`-`LPT9`, `CONIN$`, `CONOUT$`), in any case, alone or before a `.` or `:` (an
+/// extension or a stream) or trailing spaces.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_reserved_name(name: &str) -> bool {
+    let stem = name
+        .split(['.', ':'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    match upper.as_str() {
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" => true,
+        _ => {
+            let b = upper.as_bytes();
+            b.len() == 4
+                && (upper.starts_with("COM") || upper.starts_with("LPT"))
+                && b[3].is_ascii_digit()
+        }
+    }
+}
+
+/// [`canonical_starts_with`] on Windows, on the text of two canonical paths: the leading
+/// drive (`C:`) or share (`\\srv\share`) compared without ASCII case, then each component
+/// of `prefix` equal, byte for byte, to the component of `path` at its place (`\` or `/`
+/// separate; empty components are skipped). Never a match on a shared beginning of one
+/// name (`C:\code\repo2` is not inside `C:\code\repo`). Text only, compiled and tested on
+/// every system.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_canonical_starts_with(path: &str, prefix: &str) -> bool {
+    let (path_root, path_rest) = windows_split_root(path);
+    let (prefix_root, prefix_rest) = windows_split_root(prefix);
+    if !path_root.eq_ignore_ascii_case(&prefix_root) {
+        return false;
+    }
+    let path_parts: Vec<&str> = path_rest
+        .split(['\\', '/'])
+        .filter(|p| !p.is_empty())
+        .collect();
+    let prefix_parts: Vec<&str> = prefix_rest
+        .split(['\\', '/'])
+        .filter(|p| !p.is_empty())
+        .collect();
+    prefix_parts.len() <= path_parts.len()
+        && prefix_parts.iter().zip(&path_parts).all(|(a, b)| a == b)
+}
+
+/// The root of a Windows path's text and the rest: `C:` for a drive path, `\\srv\share`
+/// for a share (separators turned into `\`), empty when there is neither.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_split_root(path: &str) -> (String, &str) {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return (path[..2].to_string(), &path[2..]);
+    }
+    let unc = path
+        .strip_prefix("\\\\")
+        .or_else(|| path.strip_prefix("//"));
+    if let Some(rest) = unc {
+        let mut parts = rest.splitn(3, ['\\', '/']);
+        let server = parts.next().unwrap_or("");
+        let share = parts.next().unwrap_or("");
+        let tail = parts.next().unwrap_or("");
+        return (format!("\\\\{server}\\{share}"), tail);
+    }
+    (String::new(), path)
 }
 
 /// The form of an environment variable's name the filters compare on Windows: upper-cased
@@ -2158,11 +2264,94 @@ mod repository_rule_tests {
             "C:/a/k/",
             "C:/a`b/k",
             "C:/a/k:stream",
+            "C:/a./k",
+            "C:/a /k",
+            "C:/NUL/k",
+            "C:/a/con.txt",
+            "C:/a/Com1/k",
+            "C:/a/lpt9.x/k",
+            "C:/a/CONOUT$/k",
             "\\\\?\\C:/a/k",
             "rel/k",
             "",
         ] {
             assert!(!super::windows_identity_path_allowed(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn windows_reserved_names_are_known_in_any_case_and_with_an_extension() {
+        for name in [
+            "CON",
+            "nul",
+            "Aux.txt",
+            "com0",
+            "LPT9",
+            "conin$",
+            "NUL.tar.gz",
+            "con ",
+        ] {
+            assert!(super::windows_reserved_name(name), "{name}");
+        }
+        for name in ["CONS", "com10", "lpt", "nul_", "a", "COMx", "xcon"] {
+            assert!(!super::windows_reserved_name(name), "{name}");
+        }
+    }
+
+    /// Two canonical Windows paths: only the drive or share ignores case; the rest is byte
+    /// for byte, by whole components.
+    #[test]
+    fn windows_canonical_paths_are_inside_only_by_exact_components() {
+        let inside = [
+            (r"C:\code\r\x", r"C:\code\r"),
+            (r"c:\code\r\x", r"C:\code\r"),
+            (r"C:\code\r", r"C:\code\r"),
+            (r"C:\code\r\", r"c:\code\r"),
+            (r"\\srv\share\r\x", r"\\SRV\Share\r"),
+            ("C:/code/r/x", r"C:\code\r"),
+        ];
+        for (path, prefix) in inside {
+            assert!(
+                super::windows_canonical_starts_with(path, prefix),
+                "{path} in {prefix}"
+            );
+        }
+        let outside = [
+            (r"C:\code\R\secret", r"C:\code\r"),
+            (r"C:\code\repo2", r"C:\code\repo"),
+            (r"C:\code", r"C:\code\r"),
+            (r"D:\code\r\x", r"C:\code\r"),
+            (r"\\srv\other\r\x", r"\\srv\share\r"),
+            (r"\\srv\share\R\x", r"\\srv\share\r"),
+            (r"C:\code\r\x", r"\\srv\share\r"),
+        ];
+        for (path, prefix) in outside {
+            assert!(
+                !super::windows_canonical_starts_with(path, prefix),
+                "{path} in {prefix}"
+            );
+        }
+    }
+
+    /// Git's answer for `core.symlinks` and what it decides: Windows writes a link entry as
+    /// a link only when Git says true; unset, an error or junk counts as false there; Unix
+    /// never asks.
+    #[test]
+    fn git_s_symlinks_answer_decides_on_windows_only() {
+        let answer = |code: i32, out: &[u8]| super::config_bool(Some((code, out.to_vec())));
+        assert_eq!(answer(0, b"true\n"), Some(true));
+        assert_eq!(answer(0, b"false\n"), Some(false));
+        assert_eq!(answer(1, b""), None);
+        assert_eq!(answer(128, b"fatal\n"), None);
+        assert_eq!(answer(0, b"yes\n"), None);
+        assert_eq!(super::config_bool(None), None);
+        for (value, windows) in [(Some(true), true), (Some(false), false), (None, false)] {
+            assert_eq!(
+                super::links_checked_out_for(true, value),
+                windows,
+                "{value:?}"
+            );
+            assert!(super::links_checked_out_for(false, value), "{value:?}");
         }
     }
 
@@ -2238,7 +2427,21 @@ mod repository_rule_tests {
         assert!(super::listed_path_allowed("a/../x"));
         assert!(super::system_name_allowed("CON"));
         assert!(super::compares_executable_bit(false));
-        assert!(super::writes_symlinks(false));
+        assert!(super::links_checked_out(Some(false)));
+        assert!(super::links_checked_out(None));
+        const { assert!(!super::LINKS_MAY_BE_FILES) };
+        assert!(super::canonical_starts_with(
+            Path::new("/a/r/x"),
+            Path::new("/a/r")
+        ));
+        assert!(!super::canonical_starts_with(
+            Path::new("/a/R/x"),
+            Path::new("/a/r")
+        ));
+        assert!(!super::canonical_starts_with(
+            Path::new("/a/r2"),
+            Path::new("/a/r")
+        ));
         const { assert!(!super::REFUSES_WITHOUT_HOOKS_PATH) };
         assert!(super::identity_path_rule("//anything"));
         let dir = tempfile::tempdir().unwrap();

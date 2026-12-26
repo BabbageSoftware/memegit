@@ -8,16 +8,16 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 pub(super) use super::unix::{
-    CAT_PROGRAM, COPY_PROGRAM, Listener, MAX_SOCKET_PATH, NAME_SEPARATORS, NULL_DEVICE, PtyFd,
-    REFUSES_WITHOUT_HOOKS_PATH, SED_PROGRAM, Stream, Tree, Wake, Waker, at_exit, canonical,
-    child_exited, compares_executable_bit, connect, create_private_dir, dir_identity, env_name_key,
-    extra_name_rule, identity_path_rule, is_executable, lead_own_group, lead_own_group_std,
-    listed_path_allowed, listed_path_matches, listen, make_private_dir, make_symlink,
-    no_answer_program, no_console, no_console_tokio, no_hooks_path, path_starts_with,
-    peer_is_same_user, process_alive, process_env, program_in, prompt_endpoint, pty_fd,
-    random_bytes, rename_over, replace_keeping_attributes, same_path, set_executable,
-    shell_word_path, spawn_login_shell, stat_fields, wait_child_exited, wake, wake_pipe,
-    working_file_executable, write_private_file, writes_symlinks,
+    CAT_PROGRAM, COPY_PROGRAM, LINKS_MAY_BE_FILES, Listener, MAX_SOCKET_PATH, NAME_SEPARATORS,
+    NULL_DEVICE, PtyFd, REFUSES_WITHOUT_HOOKS_PATH, SED_PROGRAM, Stream, Tree, Wake, Waker,
+    at_exit, canonical, canonical_starts_with, child_exited, compares_executable_bit, connect,
+    create_private_dir, dir_identity, env_name_key, extra_name_rule, identity_path_rule,
+    is_executable, lead_own_group, lead_own_group_std, listed_path_allowed, listed_path_matches,
+    listen, make_private_dir, make_symlink, no_answer_program, no_console, no_console_tokio,
+    no_hooks_path, path_starts_with, peer_is_same_user, process_alive, process_env, program_in,
+    prompt_endpoint, pty_fd, random_bytes, rename_over, replace_keeping_attributes, same_path,
+    set_executable, shell_word_path, spawn_login_shell, stat_fields, wait_child_exited, wake,
+    wake_pipe, working_file_executable, write_private_file,
 };
 
 /// Install locations checked after `PATH`, in order.

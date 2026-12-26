@@ -285,7 +285,8 @@ pub(crate) fn folder_name(path: &str) -> String {
 
 /// `folder` (a full path) without `.` and `..` parts, decided on the text: a `..` takes
 /// away the part before it. `None` when it is not a full path or a `..` would go above
-/// the root.
+/// the root. A leading drive or share (Windows' `C:`, `\\srv\share`) is kept; a prefix
+/// anywhere else is refused.
 fn normalised(folder: &Path) -> Option<PathBuf> {
     use std::path::Component;
     if !folder.is_absolute() {
@@ -302,6 +303,9 @@ fn normalised(folder: &Path) -> Option<PathBuf> {
                 }
             }
             Component::Normal(name) => out.push(name),
+            // Only first: `pop` never takes it away (`C:\` has no parent), so a `..` above
+            // the root is still refused.
+            Component::Prefix(_) if out.as_os_str().is_empty() => out.push(part),
             Component::Prefix(_) => return None,
         }
     }
@@ -512,4 +516,38 @@ async fn remove_in_turn(
             .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    /// Unix: decided on the text as before; a `..` above the root and a relative path are
+    /// refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_is_normalised_on_its_text() {
+        let n = |s: &str| super::normalised(Path::new(s));
+        assert_eq!(n("/a/./b/../c"), Some(PathBuf::from("/a/c")));
+        assert_eq!(n("/a/.."), Some(PathBuf::from("/")));
+        assert_eq!(n("/.."), None);
+        assert_eq!(n("a/b"), None);
+    }
+
+    /// Windows: the leading drive or share is kept, and still nothing climbs above it.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_folder_keeps_its_drive_or_share() {
+        let n = |s: &str| super::normalised(Path::new(s));
+        assert_eq!(n(r"C:\a\..\b"), Some(PathBuf::from(r"C:\b")));
+        assert_eq!(n(r"C:\a\.\b"), Some(PathBuf::from(r"C:\a\b")));
+        assert_eq!(n(r"C:\.."), None);
+        assert_eq!(n(r"C:\a\.."), Some(PathBuf::from(r"C:\")));
+        assert_eq!(n(r"C:\a\..\.."), None);
+        assert_eq!(
+            n(r"\\srv\share\x\..\y"),
+            Some(PathBuf::from(r"\\srv\share\y"))
+        );
+        assert_eq!(n(r"C:a"), None);
+    }
 }
