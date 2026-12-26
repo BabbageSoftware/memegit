@@ -253,11 +253,13 @@ pub fn removal_list_read_thread(path: &str) -> Option<std::thread::ThreadId> {
 
 /// The linked worktree whose path is `path`, byte for byte (and UTF-8: a path that is not
 /// is never matched); never the main worktree. Any other path is refused with
-/// `NOT_LISTED`, which does not repeat it.
+/// `NOT_LISTED`, which does not repeat it. Windows compares the two in one normal form
+/// ([`platform::listed_path_matches`]: Git writes `C:/…`), still whole, never a prefix.
 fn linked_at(gix: &gix::Repository, path: &str) -> Result<Worktree> {
+    let listed = |text: &str| platform::listed_path_matches(text, path);
     worktrees::read(gix)
         .into_iter()
-        .find(|w| !w.info.is_main && w.folder.to_str() == Some(path) && w.info.path == path)
+        .find(|w| !w.info.is_main && w.folder.to_str().is_some_and(listed) && listed(&w.info.path))
         .ok_or_else(|| refused(NOT_LISTED))
 }
 
@@ -486,6 +488,8 @@ async fn remove_in_turn(
         check_branch_name(turn, name).await?;
     }
     let git = turn.git_status();
+    // Git is given the path as the core listed it (on Unix the very bytes asked for).
+    let listed_path = worktree.info.path.clone();
     let now = blocking(move || look_at(&gix, &git, &worktree)).await??;
     let stale = now.head != confirmed.head
         || now.branch.as_deref() != branch
@@ -501,7 +505,7 @@ async fn remove_in_turn(
     if now.changed > 0 || now.submodules > 0 {
         args.push("--force");
     }
-    args.extend(["--", path]);
+    args.extend(["--", listed_path.as_str()]);
     turn.run(GitCmd::new(args)).await?;
     if let Some(name) = delete {
         turn.run(GitCmd::new(["branch", "-D", "--end-of-options", name]))

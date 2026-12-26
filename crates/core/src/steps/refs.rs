@@ -1021,8 +1021,15 @@ fn nothing_in_the_way(goal: Goal) -> Shared {
 
 /// Whether writing `rel` would overwrite something Git does not track: `rel`, or a proper
 /// prefix of it, exists on disk (no link followed) as a file or link not in the index; or
-/// `rel` is a folder holding such a file.
+/// `rel` is a folder holding such a file. A path the system cannot hold as a path
+/// ([`crate::platform::listed_path_allowed`]) counts as occupied, and is never looked at.
 fn occupied(workdir: &Path, rel: &BStr, index: &gix::index::File) -> bool {
+    if rel
+        .to_str()
+        .is_ok_and(|rel| !crate::platform::listed_path_allowed(rel))
+    {
+        return true;
+    }
     let on_disk = |path: &BStr| {
         gix::path::from_bstr(path)
             .ok()
@@ -1234,8 +1241,11 @@ fn stash_paths_as_left(made: ObjectId, git: GitStatus) -> Shared {
 }
 
 /// Whether `rel` exists on disk (no link followed), or a proper prefix of it is a file or
-/// link.
+/// link. A path the system cannot hold as a path counts as there, and is never looked at.
 fn on_disk_or_beneath_a_file(workdir: &Path, rel: &str) -> bool {
+    if !crate::platform::listed_path_allowed(rel) {
+        return true;
+    }
     let meta = |p: &str| std::fs::symlink_metadata(workdir.join(p));
     meta(rel).is_ok()
         || rel

@@ -46,7 +46,9 @@
 //!
 //! No program other than Git's own transport may ask inside a sign-in run either:
 //!
-//! - A fetch runs no hook (`core.hooksPath=/dev/null`), no submodule fetch and no
+//! - A fetch runs no hook (`core.hooksPath` set to [`crate::platform::no_hooks_path`]:
+//!   `/dev/null` on Unix; when the system cannot give one, the run starts plain on Unix and
+//!   is refused with the reason on Windows), no submodule fetch and no
 //!   maintenance (`maintenance.auto=false`, `gc.auto=0`: auto-maintenance would run gc,
 //!   which runs programs the configuration names).
 //! - A push is not eligible when the effective hooks folder (as `git rev-parse --git-path
@@ -108,6 +110,12 @@ pub struct NetPlan {
     /// A notice to raise before the run, when it is a foreground run (see
     /// [`GitCmd::sign_in_notice`]). Only on a plain plan.
     pub notice: Option<SignInNotice>,
+    /// Why the run is refused before Git starts, a sentence the person sees as its error
+    /// (see [`GitCmd::refusal`]): only when the sign-in would answer the run but no hooks
+    /// path where no hook can be found can be had, on a system where that can fail
+    /// ([`crate::platform::REFUSES_WITHOUT_HOOKS_PATH`]: Windows, whose empty hooks folder
+    /// can hold something). `None` otherwise, and always on Unix. Only on a plain plan.
+    pub refusal: Option<String>,
 }
 
 /// The username Git is told for `https://github.com`, so its one question is the password
@@ -246,8 +254,20 @@ pub async fn net_plan(
             None => return NetPlan::default(),
         }
     }
-    // A hooks path that cannot be made safe: started as before.
-    sign_in_plan(run, &addresses).unwrap_or_default()
+    // A hooks path that cannot be made safe: started as before (Unix), or refused with the
+    // reason (Windows).
+    sign_in_plan(run, &addresses)
+        .unwrap_or_else(|why| without_hooks_path(why, crate::platform::REFUSES_WITHOUT_HOOKS_PATH))
+}
+
+/// The plan of a run the sign-in would answer when no hooks path can be had (`why`, the
+/// sentence that says so): plain, as before, unless the system `refuses` such a run, when
+/// it is refused with `why` and Git never starts.
+fn without_hooks_path(why: String, refuses: bool) -> NetPlan {
+    NetPlan {
+        refusal: refuses.then_some(why),
+        ..NetPlan::default()
+    }
 }
 
 /// Whether the hooks folder Git uses in `cwd` (with the environment a run gets, less
@@ -317,13 +337,15 @@ pub async fn check_out_cloned(
 /// configuration names for gc) out of a fetch or a clone the sign-in answers.
 const NO_MAINTENANCE: [(&str, &str); 2] = [("maintenance.auto", "false"), ("gc.auto", "0")];
 
-/// The plan of an eligible `run` whose addresses are `addresses`; `None` when no hooks path
-/// where no hook can be found ([`crate::platform::no_hooks_path`]) can be had.
-fn sign_in_plan(run: NetRun, addresses: &[String]) -> Option<NetPlan> {
-    let no_hooks = || {
-        crate::platform::no_hooks_path()
-            .ok()
-            .and_then(|path| path.to_str().map(str::to_string))
+/// The plan of an eligible `run` whose addresses are `addresses`; `Err` with the sentence
+/// that says why when no hooks path where no hook can be found
+/// ([`crate::platform::no_hooks_path`]) can be had.
+fn sign_in_plan(run: NetRun, addresses: &[String]) -> std::result::Result<NetPlan, String> {
+    let no_hooks = || -> std::result::Result<String, String> {
+        let path = crate::platform::no_hooks_path().map_err(|e| e.message)?;
+        path.to_str()
+            .map(str::to_string)
+            .ok_or_else(|| "Could not prepare the empty hooks folder.".to_string())
     };
     let mut config = sign_in_settings(addresses);
     let mut args = Vec::new();
@@ -342,12 +364,13 @@ fn sign_in_plan(run: NetRun, addresses: &[String]) -> Option<NetPlan> {
             args.push("--no-recurse-submodules".into());
         }
     }
-    Some(NetPlan {
+    Ok(NetPlan {
         config,
         args,
         env_remove: SIGN_IN_ENV_REMOVE.map(String::from).to_vec(),
         sign_in: true,
         notice: None,
+        refusal: None,
     })
 }
 
@@ -545,6 +568,7 @@ impl NetPlan {
             env_remove,
             sign_in,
             notice,
+            refusal,
         } = self;
         let mut at = 0;
         while cmd.args.get(at).is_some_and(|a| a == "-c") {
@@ -564,6 +588,7 @@ impl NetPlan {
         cmd.env_remove.extend(env_remove);
         cmd.sign_in = sign_in;
         cmd.sign_in_notice = notice;
+        cmd.refusal = refusal;
         cmd
     }
 }
@@ -611,6 +636,7 @@ mod tests {
             env_remove: strings(&["GIT_SSL_NO_VERIFY"]),
             sign_in: false,
             notice: None,
+            refusal: None,
         };
         let cmd = plan.apply(GitCmd::new(FETCH));
         assert_eq!(
@@ -644,5 +670,18 @@ mod tests {
         };
         let cmd = plan.apply(GitCmd::new(["fetch", "--all"]));
         assert_eq!(cmd.args, strings(&["-c", "a.b=c", "fetch", "--all", "--x"]));
+    }
+
+    /// Without a hooks path a run the sign-in would answer starts plain where the system
+    /// does not refuse it (Unix: as before, with no word), and is refused with the reason
+    /// where it does (Windows); the refusal reaches the command.
+    #[test]
+    fn without_a_hooks_path_the_run_is_plain_or_refused_with_the_reason() {
+        let why = "memegit's empty hooks folder is not empty: C:\\x\\no-hooks".to_string();
+        assert_eq!(without_hooks_path(why.clone(), false), NetPlan::default());
+        let refused = without_hooks_path(why.clone(), true);
+        assert_eq!(refused.refusal.as_deref(), Some(why.as_str()));
+        assert!(!refused.sign_in && refused.config.is_empty() && refused.notice.is_none());
+        assert_eq!(refused.apply(GitCmd::new(FETCH)).refusal, Some(why));
     }
 }

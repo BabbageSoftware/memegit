@@ -210,9 +210,15 @@ impl Repo {
             .find(|p| p.symlink_metadata().is_ok())
             .ok_or_else(outside)?;
         let real = platform::canonical(existing).map_err(|_| outside())?;
-        let Ok(inside) = real.strip_prefix(&self.inner.workdir) else {
+        // Whole components, compared as the system compares paths (Windows ignores case);
+        // what is left after the working tree's own components is the part inside it.
+        if !platform::path_starts_with(&real, &self.inner.workdir) {
             return Err(outside());
-        };
+        }
+        let inside: PathBuf = real
+            .components()
+            .skip(self.inner.workdir.components().count())
+            .collect();
         // A symlink may lead into this repository's or a submodule's `.git`.
         if platform::path_starts_with(&real, &self.inner.git_dir)
             || inside.components().any(|c| is_dot_git(c.as_os_str()))
@@ -228,10 +234,10 @@ impl Repo {
     /// before writing file content.
     ///
     /// `PathOutsideRepo` for an empty or absolute path, a NUL byte, or any component that is
-    /// empty, `.`, `..` or `.git` in any letter case.
+    /// empty, `.`, `..` or `.git` in any letter case, or that the system's own rule refuses
+    /// (Windows: `\` separates components too; reserved names and characters).
     pub fn check_relative(&self, rel: &str) -> Result<()> {
-        let valid =
-            !rel.is_empty() && !rel.contains('\0') && rel.split('/').all(platform::name_allowed);
+        let valid = !rel.is_empty() && !rel.contains('\0') && platform::path_allowed(rel);
         if valid {
             Ok(())
         } else {

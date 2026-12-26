@@ -454,9 +454,14 @@ fn found(program: &str, top: &Path, search: Option<&str>) -> bool {
     if program.contains('/') {
         return platform::is_executable(&top.join(program));
     }
+    // The system's own list separator (`:` on Unix; `;` on Windows, whose folders hold `:`).
     SHELL_WORDS.contains(&program)
-        || search.unwrap_or_default().split(':').any(|dir| {
-            let dir = if dir.is_empty() { top } else { Path::new(dir) };
+        || std::env::split_paths(search.unwrap_or_default()).any(|dir| {
+            let dir = if dir.as_os_str().is_empty() {
+                top
+            } else {
+                dir.as_path()
+            };
             platform::program_in(dir, program).is_some()
         })
 }

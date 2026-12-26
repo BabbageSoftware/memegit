@@ -209,6 +209,11 @@ pub struct GitCmd {
     /// foreground run (its prompts go to the person: [`Prompts::Ask`]); set only by
     /// [`NetPlan::apply`](crate::write::net::NetPlan::apply). `None` by default.
     pub sign_in_notice: Option<SignInNotice>,
+    /// The run is refused before Git starts, with this sentence as its error (`Io`): set
+    /// only by [`NetPlan::apply`](crate::write::net::NetPlan::apply), when a run the
+    /// sign-in would answer cannot be made safe on this system. Nothing is logged, no
+    /// notice is raised and no prompt token is issued. `None` by default.
+    pub refusal: Option<String>,
 }
 
 /// Who answers the credential prompts of one command.
@@ -250,6 +255,7 @@ impl GitCmd {
             env_remove: Vec::new(),
             sign_in: false,
             sign_in_notice: None,
+            refusal: None,
         }
     }
 }
@@ -454,7 +460,11 @@ impl GitRunner {
             env_remove,
             sign_in,
             sign_in_notice,
+            refusal,
         } = cmd;
+        if let Some(sentence) = refusal {
+            return Err(CoreError::new(ErrorKind::Io, sentence));
+        }
         let display = log_command_as.unwrap_or_else(|| display_command(&args));
         let started_ms = epoch_ms();
         let clock = Instant::now();
@@ -922,7 +932,9 @@ fn child_env(
     let mut env: Vec<(String, String)> = base
         .iter()
         .filter(|(k, _)| {
-            let k = k.as_str();
+            // As the system compares names: on Windows `git_dir` is `GIT_DIR`.
+            let k = platform::env_name_key(k);
+            let k = k.as_ref();
             !REDIRECT_VARS.contains(&k)
                 && !GIT_CHILD_VARS.contains(&k)
                 && k != "LC_ALL"
@@ -933,8 +945,14 @@ fn child_env(
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    // What the child inherits of `name`: nothing when the command removes it.
-    let inherited = |name: &str| base.get(name).filter(|_| !is_removed(name, remove));
+    // What the child inherits of `name`: nothing when the command removes it. Found as the
+    // system compares names (Unix: exactly `name`; Windows: in any case).
+    let inherited = |name: &str| {
+        base.iter()
+            .find(|(k, _)| platform::env_name_key(k) == name)
+            .map(|(_, v)| v)
+            .filter(|_| !is_removed(name, remove))
+    };
     // LC_ALL would override LC_MESSAGES; keep its choice for everything else.
     if let Some(all) = inherited("LC_ALL") {
         env.push(("LANG".into(), all.clone()));
@@ -966,7 +984,7 @@ fn child_env(
         let n: u32 = inherited("GIT_CONFIG_COUNT")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
-        env.retain(|(k, _)| k != "GIT_CONFIG_COUNT");
+        env.retain(|(k, _)| platform::env_name_key(k) != "GIT_CONFIG_COUNT");
         for (i, (key, value)) in settings.iter().enumerate() {
             let at = n + i as u32;
             env.push((format!("GIT_CONFIG_KEY_{at}"), key.clone()));
@@ -1317,17 +1335,25 @@ fn is_github_ssh(address: &str) -> bool {
 /// `-o 'IdentityFile="<key>"'`: single quotes for the shell Git runs the command with,
 /// double quotes for ssh's own reading of the option, so a path with spaces stays one
 /// path. `None` for a path neither quoting can carry as it is (a quote, a backslash, `%`
-/// or `$`, which ssh expands, a control character, or text that is not UTF-8).
+/// or `$`, which ssh expands, a control character, or text that is not UTF-8), or one the
+/// system's own rule refuses ([`platform::identity_path_rule`]: on Windows the path is
+/// written with `/` and must be a plain drive path).
 fn identity_option(key: &Path) -> Option<String> {
     let path = platform::shell_word_path(key)?;
     if !key.is_absolute()
         || path
             .chars()
             .any(|c| c.is_control() || matches!(c, '\'' | '"' | '\\' | '%' | '$'))
+        || !platform::identity_path_rule(&path)
     {
         return None;
     }
-    Some(format!("-o 'IdentityFile=\"{path}\"'"))
+    Some(identity_word(&path))
+}
+
+/// The identity option for the checked key path text `path` (see [`identity_option`]).
+fn identity_word(path: &str) -> String {
+    format!("-o 'IdentityFile=\"{path}\"'")
 }
 
 /// `ssh`, with batch mode and then the identity option, each when given.
@@ -2525,6 +2551,60 @@ mod tests {
         ] {
             assert_eq!(identity_option(Path::new(bad)), None, "{bad}");
         }
+    }
+
+    /// macOS keeps its rule exactly: a backtick (literal inside the shell's single quotes)
+    /// and a path starting `//` still get the identity on Unix; only Windows refuses them.
+    #[cfg(unix)]
+    #[test]
+    fn unix_keeps_its_identity_rule_unchanged() {
+        for good in ["/a`b/k", "//srv/k", "/a b/c/k"] {
+            assert_eq!(
+                identity_option(Path::new(good)),
+                Some(format!("-o 'IdentityFile=\"{good}\"'")),
+                "{good}"
+            );
+        }
+    }
+
+    /// The Windows key path, written with `/` as `shell_word_path` writes it there, passes
+    /// the Windows rule and survives the shell and ssh's own reading as one path, its space
+    /// included (run here through this system's `sh` and `ssh`, the same quoting).
+    #[cfg(unix)]
+    #[test]
+    fn a_windows_key_path_is_offered_with_forward_slashes() {
+        let text = "C:/Users/a b/AppData/Local/com.memegit.app/ssh/memegit_ed25519";
+        assert!(crate::platform::windows_identity_path_allowed(text));
+        let command = ssh_command_value(true, Some(&identity_word(text)));
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("{command} -G -F /dev/null github.com"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let printed = String::from_utf8_lossy(&out.stdout);
+        let files: Vec<&str> = printed
+            .lines()
+            .filter_map(|l| l.strip_prefix("identityfile "))
+            .collect();
+        assert_eq!(files, [text], "{printed}");
+    }
+
+    /// On Unix variable names keep their case: a lower-case `git_dir` is another variable
+    /// there and is passed on (Windows drops it, see `platform::env_name_key`).
+    #[cfg(unix)]
+    #[test]
+    fn unix_compares_variable_names_with_case() {
+        let base: HashMap<String, String> = [("git_dir", "/x"), ("GIT_DIR", "/y")]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let env: HashMap<_, _> =
+            child_env(&base, &[], Path::new("/ask"), vec![], vec![], false, vec![])
+                .into_iter()
+                .collect();
+        assert_eq!(env.get("git_dir").map(String::as_str), Some("/x"));
+        assert!(!env.contains_key("GIT_DIR"));
     }
 
     #[test]

@@ -828,7 +828,9 @@ fn put_index_back_checked(
         let check: Check = Box::new(move |repo: &Repo| {
             let now = index_now(repo).map_err(Refusal::Failed)?;
             if !same_entries(now.as_deref(), captured.as_deref()) {
-                return Err(Refusal::Moved(STAGING_CHANGED_SINCE_STOP.into()));
+                return Err(Refusal::Moved(
+                    platform::with_undo_keys(STAGING_CHANGED_SINCE_STOP).into_owned(),
+                ));
             }
             saved_data_exists(repo, b.as_deref(), captured.as_deref())?;
             keep(&p, captured.clone());
@@ -1024,9 +1026,15 @@ fn recorded(now: &Now) -> (PathState, Option<Shape>) {
 /// What a check expects at a path: as recorded, or nothing known (never equal).
 type Expected = Option<(PathState, Option<Shape>)>;
 
-/// What is at `rel` in `workdir` now.
+/// What is at `rel` in `workdir` now. A path the system cannot hold as a path
+/// ([`platform::listed_path_allowed`]) is never looked at: an error.
 fn state_now(workdir: &Path, hash: gix::hash::Kind, rel: &str) -> Result<Now> {
     let failed = |e: std::io::Error| io_error(format!("Could not look at {rel:?}."), e);
+    if !platform::listed_path_allowed(rel) {
+        return Err(failed(std::io::Error::from(
+            std::io::ErrorKind::InvalidInput,
+        )));
+    }
     let mut full = workdir.to_path_buf();
     let mut walked = String::new();
     let mut names = rel.split('/').peekable();
@@ -1095,7 +1103,7 @@ fn read_raw(
         Some(bound) => file.take(bound.saturating_add(1)).read_to_end(&mut bytes)?,
         None => (&file).read_to_end(&mut bytes)?,
     };
-    let kind = match platform::is_executable(full) {
+    let kind = match platform::working_file_executable(full) {
         true => SavedKind::Executable,
         false => SavedKind::File,
     };
@@ -1576,6 +1584,11 @@ fn write_back(
         writable(repo, path, true).map_err(WorkFailed::unchanged)?;
     }
     let gix = repo.gix_for_read().map_err(WorkFailed::unchanged)?;
+    let links = platform::writes_symlinks(
+        gix.config_snapshot()
+            .boolean("core.symlinks")
+            .unwrap_or(true),
+    );
     for (path, kind, id) in present {
         parents(repo, path, true)?;
         let full = repo.workdir().join(path);
@@ -1587,7 +1600,7 @@ fn write_back(
         let blob = gix
             .find_blob(*id)
             .map_err(|e| io_error(format!("The saved content of {path:?} is gone."), e))?;
-        write_one(repo, path, *kind, &blob.data)?;
+        write_one(repo, path, *kind, &blob.data, links)?;
     }
     Ok(present
         .iter()
@@ -1596,8 +1609,11 @@ fn write_back(
         .join("\n"))
 }
 
-/// Writes `bytes` at `rel` as `kind`, replacing a file or link there.
-fn write_one(repo: &Repo, rel: &str, kind: SavedKind, bytes: &[u8]) -> Result<()> {
+/// Writes `bytes` at `rel` as `kind`, replacing a file or link there. A link is written as
+/// a link only when `links` ([`platform::writes_symlinks`]); otherwise its target text is
+/// written as a regular file, which is what Git checks out where links are off. Either way
+/// the one path `rel` is written, and nothing beyond it.
+fn write_one(repo: &Repo, rel: &str, kind: SavedKind, bytes: &[u8], links: bool) -> Result<()> {
     let full = repo.workdir().join(rel);
     let failed = |e: std::io::Error| io_error(format!("Could not write {rel:?} back."), e);
     let there = match std::fs::symlink_metadata(&full) {
@@ -1612,13 +1628,13 @@ fn write_one(repo: &Repo, rel: &str, kind: SavedKind, bytes: &[u8]) -> Result<()
         Err(e) => return Err(failed(e)),
     };
     match kind {
-        SavedKind::Link => {
+        SavedKind::Link if links => {
             if there.is_some() {
                 std::fs::remove_file(&full).map_err(failed)?;
             }
             platform::make_symlink(bytes, &full).map_err(failed)
         }
-        SavedKind::File | SavedKind::Executable => {
+        SavedKind::Link | SavedKind::File | SavedKind::Executable => {
             let regular = there.as_ref().is_some_and(|meta| meta.is_file());
             if !regular {
                 if there.is_some() {
@@ -1734,7 +1750,8 @@ pub(crate) fn remove_left_by_git(
 fn not_known_as_gits(path: &str) -> Refusal {
     Refusal::Moved(format!(
         "memegit cannot tell whether {path} is the file Git wrote back. {path} was not there \
-         before this step: delete it and press ⌘Z to finish the undo, or keep it."
+         before this step: delete it and press {} to finish the undo, or keep it.",
+        platform::UNDO_KEYS
     ))
 }
 
@@ -1883,6 +1900,9 @@ fn folder_where_a_tracked_file_was_among(
             .filter_map(|entry| entry.path(&index).to_str().ok().map(str::to_owned)),
     );
     for path in tracked {
+        if !platform::listed_path_allowed(&path) {
+            continue;
+        }
         let full = repo.workdir().join(&path);
         if !std::fs::symlink_metadata(&full).is_ok_and(|meta| meta.is_dir()) {
             continue;
@@ -1977,6 +1997,10 @@ fn remove_paths(
         }
     }
     for folder in folders {
+        // Never a folder outside the working tree, whatever the record says.
+        if repo.check_relative(folder).is_err() {
+            continue;
+        }
         let full = repo.workdir().join(folder);
         // Only a real folder, and only when empty.
         if std::fs::symlink_metadata(&full).is_ok_and(|meta| meta.is_dir()) {
@@ -2299,6 +2323,14 @@ fn hard_reset_copy_set_from(
         let Ok(path) = entry.filepath.to_str() else {
             continue;
         };
+        // A name the system cannot hold as a path (committed elsewhere): the copy set
+        // cannot be known, so the step is refused rather than promised.
+        if !platform::listed_path_allowed(path) {
+            return Err(list_failed(
+                FAILED,
+                &format!("{path:?} cannot be a path on this system."),
+            ));
+        }
         let mut at = 0;
         while let Some(slash) = path[at..].find('/') {
             let prefix = &path[..at + slash];
@@ -2429,6 +2461,10 @@ fn changes_by_times(repo: &Repo) -> Result<Changes> {
     let gix = repo.gix_for_read()?;
     let index_path = gix.index_path();
     let index = read_index(&index_path, gix.object_hash())?;
+    let file_mode = gix
+        .config_snapshot()
+        .boolean("core.fileMode")
+        .unwrap_or(true);
     let index_secs = std::fs::metadata(&index_path)
         .and_then(|meta| meta.modified())
         .ok()
@@ -2465,7 +2501,7 @@ fn changes_by_times(repo: &Repo) -> Result<Changes> {
                 tracked.insert(path.to_owned());
             }
             if entry.mode != gix::index::entry::Mode::COMMIT
-                && differs_by_times(repo.workdir(), path, entry, index_secs)
+                && differs_by_times(repo.workdir(), path, entry, index_secs, file_mode)
             {
                 tracked.insert(path.to_owned());
             }
@@ -2483,14 +2519,21 @@ fn changes_by_times(repo: &Repo) -> Result<Changes> {
 /// stat field the index holds differs (kind, executable bit, size, mtime, ctime, inode,
 /// owner, group, each truncated to 32 bits as Git writes it), or the file is not
 /// older than the index. A nanosecond field of 0 in the index means its writer kept none,
-/// so it is not compared. Never misses a change Git's stat check would see.
+/// so it is not compared. The executable bit is compared as the system's Git compares it
+/// given `core.fileMode` (`file_mode`, see [`platform::compares_executable_bit`]). A path
+/// the system cannot hold as a path ([`platform::listed_path_allowed`]) differs. Never
+/// misses a change Git's stat check would see.
 fn differs_by_times(
     workdir: &Path,
     path: &str,
     entry: &gix::index::Entry,
     index_secs: u64,
+    file_mode: bool,
 ) -> bool {
     use gix::index::entry::Mode;
+    if !platform::listed_path_allowed(path) {
+        return true;
+    }
     let Ok(meta) = std::fs::symlink_metadata(workdir.join(path)) else {
         return true;
     };
@@ -2499,7 +2542,9 @@ fn differs_by_times(
         return true;
     }
     if !link
-        && (entry.mode == Mode::FILE_EXECUTABLE) != platform::is_executable(&workdir.join(path))
+        && platform::compares_executable_bit(file_mode)
+        && (entry.mode == Mode::FILE_EXECUTABLE)
+            != platform::working_file_executable(&workdir.join(path))
     {
         return true;
     }
@@ -3170,11 +3215,36 @@ mod tests {
         )
         .unwrap();
         let mut entry = index.entries()[0].clone();
-        assert!(!differs_by_times(&dir, "a.txt", &entry, u64::MAX));
+        assert!(!differs_by_times(&dir, "a.txt", &entry, u64::MAX, true));
         entry.stat.dev ^= 1;
-        assert!(!differs_by_times(&dir, "a.txt", &entry, u64::MAX));
+        assert!(!differs_by_times(&dir, "a.txt", &entry, u64::MAX, true));
         entry.stat.ino ^= 1;
-        assert!(differs_by_times(&dir, "a.txt", &entry, u64::MAX));
+        assert!(differs_by_times(&dir, "a.txt", &entry, u64::MAX, true));
+    }
+
+    /// The executable bit is compared on Unix whatever `core.fileMode` says, as before the
+    /// setting was read (macOS's form; Windows compares it only when the setting is true).
+    #[cfg(unix)]
+    #[test]
+    fn the_executable_bit_is_compared_on_unix_even_with_file_mode_off() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        write(&dir, "a.txt", b"a\n");
+        git(&dir, &["add", "a.txt"]);
+        let index = gix::index::File::at(
+            dir.join(".git/index"),
+            gix::hash::Kind::Sha1,
+            true,
+            Default::default(),
+        )
+        .unwrap();
+        let mut entry = index.entries()[0].clone();
+        assert!(!differs_by_times(&dir, "a.txt", &entry, u64::MAX, false));
+        // The index says executable; the file on disk is not, and nothing else differs.
+        entry.mode = gix::index::entry::Mode::FILE_EXECUTABLE;
+        assert!(differs_by_times(&dir, "a.txt", &entry, u64::MAX, true));
+        assert!(differs_by_times(&dir, "a.txt", &entry, u64::MAX, false));
     }
 
     #[tokio::test]
