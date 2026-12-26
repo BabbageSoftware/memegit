@@ -19,12 +19,14 @@
 // the clippy lint whenever clippy runs.
 #![deny(missing_docs, clippy::missing_docs_in_private_items)]
 
+mod transport;
+
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
+
+use transport::Conn;
 
 /// The largest frame either side sends or accepts.
 const MAX_FRAME: usize = 64 * 1024;
@@ -60,10 +62,10 @@ fn ask() -> Option<Vec<u8>> {
     let socket = std::env::var_os("MEMEGIT_ASKPASS_SOCK")?;
     let token = std::env::var_os("MEMEGIT_ASKPASS_TOKEN")?;
 
-    let mut stream = UnixStream::connect(socket).ok()?;
-    stream.set_write_timeout(Some(SEND_TIMEOUT)).ok()?;
-    write_frame(&mut stream, token.as_bytes()).ok()?;
-    let text = prompt.as_bytes();
+    let mut stream = transport::connect(&socket).ok()?;
+    transport::set_send_timeout(&stream, SEND_TIMEOUT).ok()?;
+    write_frame(&mut stream, transport::os_bytes(&token)).ok()?;
+    let text = transport::os_bytes(&prompt);
     write_frame(&mut stream, &text[..text.len().min(MAX_FRAME)]).ok()?;
 
     let answer = read_frame(&mut stream, Instant::now() + REPLY_TIMEOUT)?;
@@ -79,7 +81,7 @@ fn ask() -> Option<Vec<u8>> {
 /// Sends one frame: the 4-byte big-endian length, then `bytes`. The caller cuts the
 /// prompt to `MAX_FRAME`; the token, as memegit set it in the environment, is sent as it
 /// is.
-fn write_frame(stream: &mut UnixStream, bytes: &[u8]) -> io::Result<()> {
+fn write_frame(stream: &mut Conn, bytes: &[u8]) -> io::Result<()> {
     let mut frame = Vec::with_capacity(4 + bytes.len());
     frame.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
     frame.extend_from_slice(bytes);
@@ -88,7 +90,7 @@ fn write_frame(stream: &mut UnixStream, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// One frame, all of it before `deadline`; `None` if it is too long, cut short, or late.
-fn read_frame(stream: &mut UnixStream, deadline: Instant) -> Option<Vec<u8>> {
+fn read_frame(stream: &mut Conn, deadline: Instant) -> Option<Vec<u8>> {
     let mut len = [0u8; 4];
     read_exact_by(stream, &mut len, deadline)?;
     let len = u32::from_be_bytes(len) as usize;
@@ -105,7 +107,7 @@ fn read_frame(stream: &mut UnixStream, deadline: Instant) -> Option<Vec<u8>> {
 
 /// Fills `buf` from `stream` before `deadline`; `None` when the app closes the connection
 /// first (its way of refusing), on any error, or when the deadline passes.
-fn read_exact_by(stream: &mut UnixStream, mut buf: &mut [u8], deadline: Instant) -> Option<()> {
+fn read_exact_by(stream: &mut Conn, mut buf: &mut [u8], deadline: Instant) -> Option<()> {
     while !buf.is_empty() {
         let left = deadline.checked_duration_since(Instant::now())?;
         if left.is_zero() {
@@ -113,7 +115,7 @@ fn read_exact_by(stream: &mut UnixStream, mut buf: &mut [u8], deadline: Instant)
         }
         // Fails once the app has closed its end (macOS); the data it sent can still
         // be read, under the earlier, longer limit.
-        let _ = stream.set_read_timeout(Some(left));
+        let _ = transport::set_read_timeout(stream, left);
         match stream.read(buf) {
             Ok(0) => return None,
             Ok(n) => buf = &mut buf[n..],
