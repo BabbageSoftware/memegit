@@ -24,6 +24,10 @@ pub(in crate::platform) fn working_file_executable(_path: &Path) -> bool {
 /// Windows' default) Git checks a link entry out as a file holding the link's text.
 pub(in crate::platform) const LINKS_MAY_BE_FILES: bool = true;
 
+/// [`super::super::MAKING_LINKS_MAY_BE_REFUSED`]: yes; making a link needs Developer Mode
+/// or an elevated process.
+pub(in crate::platform) const MAKING_LINKS_MAY_BE_REFUSED: bool = true;
+
 /// [`super::super::canonical_starts_with`]: the drive or share without ASCII case, every
 /// later component byte for byte. A path that is not UTF-8 is never inside (fails closed).
 pub(in crate::platform) fn canonical_starts_with(path: &Path, prefix: &Path) -> bool {
@@ -31,6 +35,11 @@ pub(in crate::platform) fn canonical_starts_with(path: &Path, prefix: &Path) -> 
         (Some(path), Some(prefix)) => super::super::windows_canonical_starts_with(path, prefix),
         _ => false,
     }
+}
+
+/// [`super::super::canonical_same`]: [`canonical_starts_with`] both ways.
+pub(in crate::platform) fn canonical_same(a: &Path, b: &Path) -> bool {
+    canonical_starts_with(a, b) && canonical_starts_with(b, a)
 }
 
 /// [`super::super::listed_path_matches`]: the two paths in one normal form (separators,

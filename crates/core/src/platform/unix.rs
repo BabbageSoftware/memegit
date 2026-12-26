@@ -691,9 +691,17 @@ pub(super) fn working_file_executable(path: &Path) -> bool {
 /// [`super::LINKS_MAY_BE_FILES`]: no; a link entry is always a link on Unix.
 pub(super) const LINKS_MAY_BE_FILES: bool = false;
 
+/// [`super::MAKING_LINKS_MAY_BE_REFUSED`]: no; any user may make a link on Unix.
+pub(super) const MAKING_LINKS_MAY_BE_REFUSED: bool = false;
+
 /// [`super::canonical_starts_with`]: `Path::starts_with` (whole components, case counts).
 pub(super) fn canonical_starts_with(path: &Path, prefix: &Path) -> bool {
     path.starts_with(prefix)
+}
+
+/// [`super::canonical_same`]: `==`, as [`same_path`].
+pub(super) fn canonical_same(a: &Path, b: &Path) -> bool {
+    a == b
 }
 
 /// [`super::listed_path_matches`]: byte for byte.

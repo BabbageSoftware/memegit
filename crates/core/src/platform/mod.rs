@@ -1288,6 +1288,10 @@ pub fn working_file_executable(path: &Path) -> bool {
 /// on Unix; on Windows when `core.symlinks` is not true (Git for Windows' default).
 pub const LINKS_MAY_BE_FILES: bool = os::LINKS_MAY_BE_FILES;
 
+/// Whether the system may refuse memegit a link it makes: never on Unix; on Windows
+/// without Developer Mode or elevation.
+pub const MAKING_LINKS_MAY_BE_REFUSED: bool = os::MAKING_LINKS_MAY_BE_REFUSED;
+
 /// Whether Git checks a link entry out as a link, given its own answer for `core.symlinks`
 /// (`core_symlinks`: `None` when unset or unreadable): always on Unix, which never asks;
 /// on Windows only when Git says true (unset counts as false, Git for Windows' default).
@@ -1322,6 +1326,14 @@ pub(crate) fn config_bool(probe: Option<(i32, Vec<u8>)>) -> Option<bool> {
 /// For inside/outside decisions on canonical paths (rule R2).
 pub fn canonical_starts_with(path: &Path, prefix: &Path) -> bool {
     os::canonical_starts_with(path, prefix)
+}
+
+/// Whether `a` and `b` are the same path with case counting past the drive or share:
+/// `==` on Unix (as [`same_path`] there); on Windows [`canonical_starts_with`] both ways.
+/// For a rule that accepts a path only when it is one memegit was given (a picker's
+/// folder): stricter than [`same_path`], which ignores case on Windows.
+pub fn canonical_same(a: &Path, b: &Path) -> bool {
+    os::canonical_same(a, b)
 }
 
 /// Whether `asked`, a path from the interface, is `listed`, a path the core has just
@@ -1463,7 +1475,8 @@ pub(crate) fn windows_identity_path_allowed(text: &str) -> bool {
 }
 
 /// Whether `name` is a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`-`COM9`,
-/// `LPT0`-`LPT9`, `CONIN$`, `CONOUT$`), in any case, alone or before a `.` or `:` (an
+/// `LPT0`-`LPT9`, `COM¹`-`COM³` and `LPT¹`-`LPT³` with superscript digits, `CONIN$`,
+/// `CONOUT$`), in any case, alone or before a `.` or `:` (an
 /// extension or a stream) or trailing spaces.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn windows_reserved_name(name: &str) -> bool {
@@ -1476,10 +1489,14 @@ fn windows_reserved_name(name: &str) -> bool {
     match upper.as_str() {
         "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" => true,
         _ => {
-            let b = upper.as_bytes();
-            b.len() == 4
-                && (upper.starts_with("COM") || upper.starts_with("LPT"))
-                && b[3].is_ascii_digit()
+            let digit = upper
+                .strip_prefix("COM")
+                .or_else(|| upper.strip_prefix("LPT"));
+            let mut digit = digit.unwrap_or("").chars();
+            matches!(
+                (digit.next(), digit.next()),
+                (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
+            )
         }
     }
 }
@@ -2271,6 +2288,8 @@ mod repository_rule_tests {
             "C:/a/Com1/k",
             "C:/a/lpt9.x/k",
             "C:/a/CONOUT$/k",
+            "C:/a/COM\u{b9}/k",
+            "C:/a/lpt\u{b3}.log",
             "\\\\?\\C:/a/k",
             "rel/k",
             "",
@@ -2290,10 +2309,24 @@ mod repository_rule_tests {
             "conin$",
             "NUL.tar.gz",
             "con ",
+            "COM\u{b9}",
+            "com\u{b2}.txt",
+            "LPT\u{b3}",
+            "lpt\u{b9}",
         ] {
             assert!(super::windows_reserved_name(name), "{name}");
         }
-        for name in ["CONS", "com10", "lpt", "nul_", "a", "COMx", "xcon"] {
+        for name in [
+            "CONS",
+            "com10",
+            "lpt",
+            "nul_",
+            "a",
+            "COMx",
+            "xcon",
+            "COM\u{2074}",
+            "LPT\u{b9}\u{b2}",
+        ] {
             assert!(!super::windows_reserved_name(name), "{name}");
         }
     }
@@ -2331,6 +2364,15 @@ mod repository_rule_tests {
                 "{path} in {prefix}"
             );
         }
+        // The same path both ways (what `canonical_same` asks on Windows): a picker's
+        // folder and a sibling that differs only in case past the drive are not the same.
+        let same = |a: &str, b: &str| {
+            super::windows_canonical_starts_with(a, b) && super::windows_canonical_starts_with(b, a)
+        };
+        assert!(same(r"c:\Users\a\Clones", r"C:\Users\a\Clones"));
+        assert!(same(r"C:\Users\a\Clones\", "C:/Users/a/Clones"));
+        assert!(!same(r"C:\Users\a\clones", r"C:\Users\a\Clones"));
+        assert!(!same(r"C:\Users\a\Clones\x", r"C:\Users\a\Clones"));
     }
 
     /// Git's answer for `core.symlinks` and what it decides: Windows writes a link entry as
@@ -2442,6 +2484,20 @@ mod repository_rule_tests {
             Path::new("/a/r2"),
             Path::new("/a/r")
         ));
+        // `==`, as `same_path` on Unix.
+        for (a, b) in [
+            ("/a/r", "/a/r"),
+            ("/a/r/", "/a/r"),
+            ("/a/R", "/a/r"),
+            ("/a", "/a/r"),
+        ] {
+            let (a, b) = (Path::new(a), Path::new(b));
+            assert_eq!(
+                super::canonical_same(a, b),
+                super::same_path(a, b),
+                "{a:?} {b:?}"
+            );
+        }
         const { assert!(!super::REFUSES_WITHOUT_HOOKS_PATH) };
         assert!(super::identity_path_rule("//anything"));
         let dir = tempfile::tempdir().unwrap();

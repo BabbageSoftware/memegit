@@ -11,6 +11,7 @@
 //! guard: the in-process work never compares, because in a hard-reset undo `reset --keep`
 //! changes the index and the files before it runs.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -1212,11 +1213,13 @@ pub(crate) fn paths_late(ctx: &PlanCtx<'_>, paths: &[String]) -> Late {
             Some(reset) => reset.ran(repo)?,
             None => None,
         };
+        // Git's answer for `core.symlinks`: asked at most once in this run of the check.
+        let asked = Cell::new(None);
         compare_any(
             repo,
             either.iter().map(|(path, w)| (path, &w[..wants])),
             &|path, now| match commit {
-                Some(commit) => as_reset_left(repo, &git, commit, path, now),
+                Some(commit) => as_reset_left(repo, &git, &asked, commit, path, now),
                 None => Ok(false),
             },
         )
@@ -1270,6 +1273,7 @@ impl ResetRan {
 fn as_reset_left(
     repo: &Repo,
     git: &GitStatus,
+    asked: &Cell<Option<bool>>,
     commit: Option<ObjectId>,
     path: &str,
     now: &Now,
@@ -1286,7 +1290,7 @@ fn as_reset_left(
                 && (*id == blob
                     || (*kind != SavedKind::Link
                         && converted_is_one_of(repo, &gix, path, &[blob])?)))
-                || file_for_link(*kind, *id, mode, blob, &mut None, repo, git))
+                || file_for_link(*kind, *id, mode, blob, asked, repo, git))
         }
         _ => Ok(false),
     }
@@ -1390,9 +1394,16 @@ pub(crate) fn write_content_back(
         folders_hold_only_tracked(repo, &still, tracked.as_deref())
     });
     let kept = ids.clone();
+    let makes_link = links_to_prove(
+        platform::MAKING_LINKS_MAY_BE_REFUSED,
+        present.iter().map(|(_, kind, _)| *kind),
+    );
     let check: Check = Box::new(move |repo: &Repo| {
         blobs_exist(repo, &kept)?;
         as_left(repo)?;
+        if makes_link {
+            links_can_be_made(repo)?;
+        }
         if folders.is_empty() {
             return Ok(());
         }
@@ -1422,6 +1433,44 @@ pub(crate) fn write_content_back(
             check: late,
         }),
     }))
+}
+
+/// Whether an undo that writes back `kinds` must first prove the system lets memegit make
+/// a link: only where making one may be refused (`may_be_refused`, Windows; Unix never
+/// asks) and only when at least one of them is a link.
+fn links_to_prove(may_be_refused: bool, mut kinds: impl Iterator<Item = SavedKind>) -> bool {
+    may_be_refused && kinds.any(|kind| kind == SavedKind::Link)
+}
+
+/// `This undo would recreate a link, …`: the system did not let memegit make one.
+const LINKS_REFUSED: &str = "This undo would recreate a link, and Windows will not let memegit \
+                             make links here. Turn on Developer Mode, then try again.";
+
+/// Refuses, before anything is written, when the system will not let memegit make a link:
+/// makes one throw-away link in the undo store's own folder (inside the git directory,
+/// never the working tree; it holds the copies this undo writes back), then removes it.
+/// Reached only where making a link may be refused ([`links_to_prove`]).
+fn links_can_be_made(repo: &Repo) -> std::result::Result<(), Refusal> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let probe = repo
+        .git_dir()
+        .join(crate::steps::UNDO_DIR)
+        .join(format!(".link-check-{}-{nanos}", std::process::id()));
+    match platform::make_symlink(b"memegit", &probe) {
+        Ok(()) => {
+            // Never followed: removing a link removes the link itself.
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(e) => Err(Refusal::Failed(CoreError {
+            kind: ErrorKind::Io,
+            message: LINKS_REFUSED.into(),
+            detail: Some(e.to_string()),
+            log_entry: None,
+        })),
+    }
 }
 
 /// `Files Git does not track are where the undo would write: …`
@@ -1772,7 +1821,7 @@ fn git_wrote_or_nothing(
     let hash = gix.object_hash();
     let mut git_wrote = Vec::new();
     // Git's answer for `core.symlinks`, asked once, and only when a link entry meets a file.
-    let mut asked = None;
+    let asked = Cell::new(None);
     for path in paths {
         let (kind, id) = match state_now(repo.workdir(), hash, path).map_err(Refusal::Failed)? {
             Now::State(PathState::Absent) | Now::Folder => continue,
@@ -1786,7 +1835,7 @@ fn git_wrote_or_nothing(
             if let Some((mode, blob)) = blob_at(&gix, *commit, path)? {
                 if same_kind(kind, mode) {
                     blobs.push(blob);
-                } else if file_for_link(kind, id, mode, blob, &mut asked, repo, git) {
+                } else if file_for_link(kind, id, mode, blob, &asked, repo, git) {
                     link_text = true;
                 }
             }
@@ -1871,7 +1920,7 @@ fn file_for_link(
     id: ObjectId,
     mode: gix::object::tree::EntryKind,
     blob: ObjectId,
-    asked: &mut Option<bool>,
+    asked: &Cell<Option<bool>>,
     repo: &Repo,
     git: &GitStatus,
 ) -> bool {
@@ -1879,7 +1928,11 @@ fn file_for_link(
         && kind == SavedKind::File
         && mode == gix::object::tree::EntryKind::Link
         && id == blob
-        && !*asked.get_or_insert_with(|| links_checked_out(repo, git))
+        && !asked.get().unwrap_or_else(|| {
+            let links = links_checked_out(repo, git);
+            asked.set(Some(links));
+            links
+        })
 }
 
 /// Whether Git checks link entries out as links in `repo`: its own effective answer for
@@ -3352,6 +3405,37 @@ mod tests {
             false,
             false
         ));
+    }
+
+    /// Only where the system may refuse a link, and only when a link is to be written, is
+    /// making one proved first.
+    #[test]
+    fn a_link_is_proved_makeable_only_where_it_may_be_refused() {
+        use SavedKind::{Executable, File, Link};
+        assert!(links_to_prove(true, [File, Link].into_iter()));
+        assert!(!links_to_prove(true, [File, Executable].into_iter()));
+        assert!(!links_to_prove(true, std::iter::empty()));
+        assert!(!links_to_prove(false, [Link].into_iter()));
+        #[cfg(unix)]
+        const {
+            assert!(!platform::MAKING_LINKS_MAY_BE_REFUSED)
+        };
+    }
+
+    /// The proof makes a throw-away link in the undo store's folder and leaves nothing
+    /// behind; where no link can be made there, the undo refuses with the sentence.
+    #[test]
+    fn the_link_proof_leaves_nothing_and_refuses_where_no_link_can_be_made() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, writer) = repo_and_writer(&root);
+        let store = dir.join(".git").join(crate::steps::UNDO_DIR);
+        assert!(matches!(
+            links_can_be_made(writer.repo()),
+            Err(Refusal::Failed(e)) if e.message == LINKS_REFUSED
+        ));
+        std::fs::create_dir_all(&store).unwrap();
+        assert!(links_can_be_made(writer.repo()).is_ok());
+        assert_eq!(std::fs::read_dir(&store).unwrap().count(), 0);
     }
 
     /// Git's own answer for `core.symlinks`, read as the app runs Git: unset is `None`,

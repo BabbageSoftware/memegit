@@ -1008,7 +1008,7 @@ impl AppState {
     pub fn check_clone_dest(&self, dest: &Path) -> Result<()> {
         if lock(&self.clone_dest)
             .as_deref()
-            .is_some_and(|picked| memegit_core::platform::same_path(picked, dest))
+            .is_some_and(|picked| memegit_core::platform::canonical_same(picked, dest))
         {
             return Ok(());
         }
@@ -1028,7 +1028,7 @@ impl AppState {
     pub fn check_create_folder(&self, folder: &Path) -> Result<()> {
         if lock(&self.create_folder)
             .as_deref()
-            .is_some_and(|picked| memegit_core::platform::same_path(picked, folder))
+            .is_some_and(|picked| memegit_core::platform::canonical_same(picked, folder))
         {
             return Ok(());
         }
