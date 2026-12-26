@@ -5,12 +5,25 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# Started by Git and SSH many times: standard library only.
+# Started by Git and SSH many times: the standard library only, and on Windows `windows-sys`
+# (Windows API declarations only) for the named pipe and the server's user check.
 [[bin]]
 name = "memegit-askpass"
 path = "src/main.rs"
 # No unit tests in the binary; the tests in tests/ still build it (CARGO_BIN_EXE_*).
 test = false
+
+# Exactly the features `src/pipe_conn.rs` uses (its `use` lines and the types their signatures
+# name); the version is the one the core uses, already in Cargo.lock.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 # The test seams (forced eligibility, an expected question for a local listener).
