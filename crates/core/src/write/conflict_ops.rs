@@ -703,7 +703,7 @@ fn replace_file(
         .and_then(|()| file.set_permissions(permissions))
         .and_then(|()| if sync { file.sync_all() } else { Ok(()) });
     drop(file);
-    let result = written.and_then(|()| std::fs::rename(&temp, target));
+    let result = written.and_then(|()| platform::replace_keeping_attributes(&temp, target));
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
     }

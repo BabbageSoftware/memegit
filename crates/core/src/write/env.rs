@@ -138,9 +138,7 @@ impl EnvSource {
 /// The environment this process was started with; entries that are not valid
 /// UTF-8 are left out.
 fn inherited() -> HashMap<String, String> {
-    std::env::vars_os()
-        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-        .collect()
+    platform::process_env()
 }
 
 #[cfg(test)]

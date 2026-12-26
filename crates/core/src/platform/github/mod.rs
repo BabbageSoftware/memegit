@@ -46,7 +46,9 @@ pub use os::{STORE_NAME, SystemStore, local_date, owner_only, private_folder};
 
 /// Runs `ssh-keygen` with `args`, no input and an empty environment; its standard output.
 fn ssh_keygen(args: &[&std::ffi::OsStr], what: &str) -> Result<Vec<u8>> {
-    let out = Command::new(SSH_KEYGEN)
+    let mut cmd = Command::new(SSH_KEYGEN);
+    super::no_console(&mut cmd);
+    let out = cmd
         .args(args)
         .env_clear()
         .stdin(Stdio::null())

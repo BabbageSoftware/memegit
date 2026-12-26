@@ -643,7 +643,9 @@ impl GitRunner {
     ) -> Option<(i32, Vec<u8>)> {
         let env = self.env.get().await;
         let no_answer = platform::no_answer_program();
-        let out = tokio::process::Command::new(&self.git.path)
+        let mut cmd = tokio::process::Command::new(&self.git.path);
+        platform::no_console_tokio(&mut cmd);
+        let out = cmd
             .args(args)
             .current_dir(cwd)
             .env_clear()
@@ -769,7 +771,9 @@ impl GitRunner {
             return None;
         }
         // Git's own answer, from the configuration it would read for this command.
-        let probe = tokio::process::Command::new(&self.git.path)
+        let mut cmd = tokio::process::Command::new(&self.git.path);
+        platform::no_console_tokio(&mut cmd);
+        let probe = cmd
             .args(["config", "--get", "core.sshCommand"])
             .current_dir(cwd)
             .env_clear()
@@ -1315,7 +1319,7 @@ fn is_github_ssh(address: &str) -> bool {
 /// path. `None` for a path neither quoting can carry as it is (a quote, a backslash, `%`
 /// or `$`, which ssh expands, a control character, or text that is not UTF-8).
 fn identity_option(key: &Path) -> Option<String> {
-    let path = key.to_str()?;
+    let path = platform::shell_word_path(key)?;
     if !key.is_absolute()
         || path
             .chars()

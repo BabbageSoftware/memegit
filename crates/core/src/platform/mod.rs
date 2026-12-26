@@ -534,11 +534,6 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The shell a terminal runs: `$SHELL`, else `/bin/zsh`.
-pub fn default_shell() -> PathBuf {
-    os::user_shell()
-}
-
 /// A terminal's shell: the leader of a session (and process group) of its own, which
 /// [`TermProcess::end`] ends with everything in it, and the exit hook ends if the app
 /// exits first.
@@ -1243,11 +1238,9 @@ pub fn parse_git_version(s: &str) -> Option<(u32, u32, u32)> {
 
 /// Runs `<path> --version`; `None` if it does not run or prints no version.
 fn git_version(path: &std::path::Path) -> Option<(u32, u32, u32)> {
-    let out = Command::new(path)
-        .arg("--version")
-        .env("LC_MESSAGES", "C")
-        .output()
-        .ok()?;
+    let mut cmd = Command::new(path);
+    no_console(&mut cmd);
+    let out = cmd.arg("--version").env("LC_MESSAGES", "C").output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -1318,7 +1311,10 @@ mod tests {
         assert_eq!(rule(Some(OsString::new())), PathBuf::from("/bin/zsh"));
         assert_eq!(rule(None), PathBuf::from("/bin/zsh"));
         // Nothing is launched: the rule applied to this process's own `$SHELL`.
-        assert_eq!(super::default_shell(), rule(std::env::var_os("SHELL")));
+        assert_eq!(
+            super::terminal_shell().program,
+            rule(std::env::var_os("SHELL"))
+        );
     }
 
     #[test]
