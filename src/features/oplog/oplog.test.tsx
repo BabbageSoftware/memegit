@@ -36,6 +36,7 @@ vi.mock("../steps/words", async (original) => {
 });
 
 import { BottomPanel } from "../layout/BottomPanel";
+import { runWrite } from "../layout/writeGate";
 import { stateText } from "../steps/words";
 import { resetBottomPanel, showStep } from "../layout/panelState";
 import { onUndoRequest, resetStepsForTests, type StepInfo, type StepList } from "../steps/store";
@@ -400,6 +401,31 @@ test("with no repository only entries of no step are listed", async () => {
 
 /** The row of step `title`. */
 const stepRow = (title: string) => screen.getByText(title).closest("li")!;
+
+test("the Undo button is disabled with the reason while a write of the repository runs, and asks for nothing", async () => {
+  commands.oplogList.mockResolvedValue([]);
+  commands.stepsList.mockResolvedValue({
+    steps: [step(3, { kind: "Discard", title: "Discard 3 files" })],
+    target: { Step: { number: 3, title: "Discard 3 files", finish: false, first_command: null } },
+  });
+  const asked: number[] = [];
+  const stop = onUndoRequest((id) => asked.push(id));
+  render(<OpLogPanel repoId={1} />);
+  await settle();
+  let release!: () => void;
+  act(() => void runWrite(1, "Pushing main", () => new Promise<null>((r) => (release = () => r(null)))));
+  const undo = within(stepRow("Discard 3 files")).getByRole("button", { name: "Undo: Discard 3 files" }) as HTMLButtonElement;
+  expect(undo.disabled).toBe(true);
+  expect(undo.title).toBe("Wait for “Pushing main” to finish");
+  fireEvent.click(undo);
+  expect(asked).toEqual([]);
+  await act(async () => release());
+  await settle();
+  expect(undo.disabled).toBe(false);
+  fireEvent.click(undo);
+  expect(asked).toEqual([1]);
+  stop();
+});
 
 test("rows show title, time, duration and state as text; the target has an Undo button that asks for the dialog", async () => {
   commands.oplogList.mockResolvedValue([]);

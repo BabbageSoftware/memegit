@@ -13,6 +13,8 @@
  * (`droppable`), also Drop step, which drops that step from what undo can do once a
  * confirmation that names what is given up (the saved changes not yet put back) is
  * answered.
+ * A write of the repository that starts while the dialog is open (none can start it from
+ * the dialog) blocks Undo, Enter and Drop step, which say why (`busyText`), until it ends.
  * Afterwards the dialog closes either way: success is announced as a notice ("Undone:
  * …"), a failure is the write's own notice, and an undone commit's message goes back to
  * an empty commit box.
@@ -25,7 +27,9 @@ import { commands, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { askChanges } from "../changes/requests";
 import { confirm } from "../confirm/confirm";
+import { busyText } from "../actions/types";
 import { gatedWrite } from "../layout/gatedWrite";
+import { useWriteInFlight, writeInFlight } from "../layout/writeGate";
 import { Modal } from "../layout/Modal";
 import { notifyError, notifyInfo } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
@@ -95,9 +99,12 @@ export function UndoView({ id, plan, onClose, onReplan }: UndoViewProps) {
   const [dropping, setDropping] = useState(false);
   const titleId = useId();
   const step = plan.refusal === null ? plan.step : null;
+  // Another write of the repository runs (not this dialog's own): Undo and Drop step wait.
+  const inFlight = useWriteInFlight(id);
+  const busy = running.current ? null : busyText(inFlight);
 
   function undo() {
-    if (step === null || running.current) return;
+    if (step === null || running.current || writeInFlight(id) !== null) return;
     running.current = true;
     gatedWrite(id, runLabel(plan.title), (opId) => commands.undoRun(id, step, opId)).then((r) => {
       const done = r?.ok ? r.value : null;
@@ -116,7 +123,7 @@ export function UndoView({ id, plan, onClose, onReplan }: UndoViewProps) {
    * the gate. Nothing in the repository changes, so the status is not read again. */
   function dropStep() {
     const stuck = plan.step;
-    if (stuck === null || running.current) return;
+    if (stuck === null || running.current || writeInFlight(id) !== null) return;
     running.current = true;
     const title = stepTitle(plan.title);
     void confirm({ title: `Drop the step “${oneLine(title)}”?`, body: dropBody(plan.gives_up, plan.gives_up_staging), action: "Drop step", danger: true }).then((yes) => {
@@ -185,6 +192,7 @@ export function UndoView({ id, plan, onClose, onReplan }: UndoViewProps) {
             </ul>
           )}
           {plan.refusal !== null && <p className="break-words">{oneLine(refusalText(plan.refusal, stepsOf(id)))}</p>}
+          {busy && <p className="text-xs text-fg-muted">{busy}.</p>}
           <div className="flex justify-end gap-2">
             {step === null ? (
               <>
@@ -192,7 +200,8 @@ export function UndoView({ id, plan, onClose, onReplan }: UndoViewProps) {
                   <button
                     ref={drop}
                     type="button"
-                    aria-disabled={dropping || undefined}
+                    aria-disabled={dropping || busy !== null || undefined}
+                    title={busy ?? undefined}
                     className={`${button} border-border hover:bg-surface aria-disabled:opacity-60`}
                     onClick={() => top && dropStep()}
                   >
@@ -211,7 +220,9 @@ export function UndoView({ id, plan, onClose, onReplan }: UndoViewProps) {
                 <button
                   ref={first}
                   type="button"
-                  className={`${button} border-accent bg-accent font-semibold text-bg hover:opacity-90`}
+                  aria-disabled={busy !== null || undefined}
+                  title={busy ?? undefined}
+                  className={`${button} border-accent bg-accent font-semibold text-bg hover:opacity-90 aria-disabled:opacity-60`}
                   onClick={() => top && undo()}
                 >
                   Undo

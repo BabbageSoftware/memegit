@@ -380,14 +380,15 @@ test("a double-click on the current branch, a tag or a stash does nothing", asyn
   expect(bench.openDialog).not.toHaveBeenCalled();
 });
 
-test("a double-click on a branch while another write runs says which one, as the menu's switch does, and sends nothing", async () => {
+test("a double-click on a branch while another write runs says, as information, which one to wait for, and sends nothing", async () => {
   render(<Notices />);
   let finish!: () => void;
   const first = write(bench, "Fetching origin", () => new Promise<null>((r) => (finish = () => r(null))));
   switchOnDoubleClick(bench, { kind: "Local", name: "feat", oid: oid("b"), isHead: false });
   await settle();
   expect(commands.branchSwitch).not.toHaveBeenCalled();
-  expect(screen.getByRole("alert").textContent).toContain("Fetching origin is still running");
+  expect(screen.getByText("Wait for “Fetching origin” to finish.")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
   finish();
   await first;
 });

@@ -651,7 +651,8 @@ test("a confirmed Abort that meets another write says which write is running", a
   fireEvent.click(within(dialog).getByRole("button", { name: "Abort the merge" }));
   await settle();
   expect(commands.opAbort).not.toHaveBeenCalled();
-  expect(screen.getByRole("alert").textContent).toContain("Fetching app is still running");
+  expect(screen.getByText("Wait for “Fetching app” to finish.")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
   await act(async () => finish());
 });
 

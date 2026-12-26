@@ -11,6 +11,7 @@
  */
 import { memo, type RefObject } from "react";
 import type { OpLogEntry, RepoId } from "../../ipc/bindings";
+import { useBusyTitle } from "../actions/busyTitle";
 import { requestUndo, type StepInfo } from "../steps/store";
 import { failedText, stateText } from "../steps/words";
 import { entryStatus, oneLine, visibleText } from "./text";
@@ -120,7 +121,8 @@ function sameStepRow(a: StepProps, b: StepProps): boolean {
 /**
  * One step: its start time, its title (through `oneLine`, struck through once undone), its
  * duration, why it failed and its undo state, the Undo button when Cmd+Z means it (it asks
- * for the undo dialog, `requestUndo`), and when opened its entries.
+ * for the undo dialog, `requestUndo`; disabled, saying why, while a write of the repository
+ * runs), and when opened its entries.
  */
 export const StepRow = memo(function StepRow({ repoId, step, entries, undoLabel, finish, expanded, marked, markedSeq, open, markRef, onToggle, onToggleEntry }: StepProps) {
   const state = stateText(step);
@@ -146,15 +148,7 @@ export const StepRow = memo(function StepRow({ repoId, step, entries, undoLabel,
           {failed !== null && <span className="shrink-0 font-sans text-danger">{failed}</span>}
           {state !== "" && <span className={`shrink-0 font-sans ${cannot ? "text-danger" : "text-fg-muted"}`}>{state}</span>}
         </button>
-        {undoLabel !== null && (
-          <button
-            aria-label={undoLabel}
-            className="mx-2 shrink-0 rounded border border-border px-2 font-sans hover:bg-surface"
-            onClick={() => requestUndo(repoId)}
-          >
-            {finish ? "Finish undo" : "Undo"}
-          </button>
-        )}
+        {undoLabel !== null && <UndoButton repoId={repoId} label={undoLabel} finish={finish} />}
       </div>
       {expanded && (
         <ul aria-label={`Commands of ${oneLine(step.title)}`} className="pl-4">
@@ -166,3 +160,22 @@ export const StepRow = memo(function StepRow({ repoId, step, entries, undoLabel,
     </li>
   );
 }, sameStepRow);
+
+/**
+ * The Undo (or Finish undo) button of the step Cmd+Z means, named `label`: it asks for the
+ * undo dialog; while a write of `repoId` runs it is disabled, the write gate's reason its tip.
+ */
+function UndoButton({ repoId, label, finish }: { repoId: RepoId; label: string; finish: boolean }) {
+  const busy = useBusyTitle(repoId);
+  return (
+    <button
+      aria-label={label}
+      title={busy ?? undefined}
+      disabled={busy !== null}
+      className="mx-2 shrink-0 rounded border border-border px-2 font-sans hover:bg-surface disabled:opacity-50 disabled:hover:bg-transparent"
+      onClick={() => requestUndo(repoId)}
+    >
+      {finish ? "Finish undo" : "Undo"}
+    </button>
+  );
+}

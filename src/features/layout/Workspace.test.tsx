@@ -695,6 +695,11 @@ test("while one write runs, the others wait and the status bar's indicator says 
   // The working changes and the toolbar wait.
   const stage = await screen.findByRole("button", { name: "Stage w.txt" });
   expect((stage as HTMLButtonElement).disabled).toBe(true);
+  // Each disabled control says why.
+  const reason = "Wait for “Merging feat/x” to finish";
+  expect(stage.title).toBe(reason);
+  expect(screen.getByRole("button", { name: "Discard w.txt" }).title).toBe(reason);
+  expect(screen.getByRole("button", { name: "Commit" }).title).toBe(reason);
   fireEvent.click(stage);
   expect(commands.stage).not.toHaveBeenCalled();
   expect((screen.getByRole("button", { name: "Stash" }) as HTMLButtonElement).disabled).toBe(true);

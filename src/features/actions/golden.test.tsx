@@ -1963,13 +1963,13 @@ test("working changes, while a write runs", async () => {
         "danger": false,
         "disabled": true,
         "text": "↺",
-        "title": "Discard u.txt",
+        "title": "Wait for “Merging feat” to finish",
       },
       {
         "danger": false,
         "disabled": true,
         "text": "+",
-        "title": "Stage u.txt",
+        "title": "Wait for “Merging feat” to finish",
       },
       {
         "danger": false,
@@ -1987,13 +1987,13 @@ test("working changes, while a write runs", async () => {
         "danger": false,
         "disabled": true,
         "text": "−",
-        "title": "Unstage s.txt",
+        "title": "Wait for “Merging feat” to finish",
       },
       {
         "danger": false,
         "disabled": true,
         "text": "Commit",
-        "title": "Write a message first",
+        "title": "Wait for “Merging feat” to finish",
       },
     ]
   `);

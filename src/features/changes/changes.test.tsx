@@ -543,15 +543,15 @@ test("an unrelated status refresh keeps the Discard dialog, which then discards"
 test("a closed tab's commit message draft is forgotten", () => {
   const write = () => Promise.resolve(true);
   const box = summary;
-  const first = render(<CommitBox repoId={41} hasStaged busy={false} write={write} />);
+  const first = render(<CommitBox repoId={41} hasStaged busy={null} write={write} />);
   fireEvent.change(box(), { target: { value: "Half written" } });
   first.unmount();
   // Kept while the tab is open: switching away and back shows it again.
-  const again = render(<CommitBox repoId={41} hasStaged busy={false} write={write} />);
+  const again = render(<CommitBox repoId={41} hasStaged busy={null} write={write} />);
   expect(box().value).toBe("Half written");
   again.unmount();
   forgetCommitDraft(41);
-  render(<CommitBox repoId={41} hasStaged busy={false} write={write} />);
+  render(<CommitBox repoId={41} hasStaged busy={null} write={write} />);
   expect(box().value).toBe("");
 });
 
@@ -677,7 +677,8 @@ test("a confirmed Discard that meets another write says which write is running",
   fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));
   await settle();
   expect(commands.discard).not.toHaveBeenCalled();
-  expect(screen.getByRole("alert").textContent).toContain("Pulling into app is still running");
+  expect(screen.getByText("Wait for “Pulling into app” to finish.")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
   await act(async () => finish());
 });
 
@@ -697,8 +698,9 @@ function lists() {
   const names = (label: string) =>
     within(screen.getByRole("list", { name: label }))
       .queryAllByRole("button")
-      .map((b) => b.title)
-      .filter((t) => !/^(Stage|Unstage|Discard) /.test(t));
+      // A row's own buttons are named for what they do; their tip may be the busy reason.
+      .filter((b) => !/^(Stage|Unstage|Discard) /.test(b.getAttribute("aria-label") ?? b.title))
+      .map((b) => b.title);
   return { unstaged: names("Unstaged changes"), staged: names("Staged changes") };
 }
 

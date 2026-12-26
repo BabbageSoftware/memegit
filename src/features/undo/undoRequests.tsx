@@ -2,7 +2,10 @@
  * The undo dialog's listener, in the launch chunk: Cmd+Z, the operation log's Undo button
  * and the palette open the dialog through `requestUndo`; a request for a repository that is
  * not the active one opens nothing, and a second one while a plan is being read or the dialog
- * is open does nothing. It reads the plan (`undo_plan`) and shows the dialog (`UndoDialog.tsx`,
+ * is open does nothing. A request while a write of the repository runs opens nothing and asks
+ * nothing: one information notice says which write to wait for (`notifyBusy`), as for every
+ * route with no control to disable (the palette's Undo and the log's Undo button are
+ * disabled meanwhile). It reads the plan (`undo_plan`) and shows the dialog (`UndoDialog.tsx`,
  * its own chunk in the app: see `UndoLayer`).
  *
  * The dialog belongs to the repository it showed: when the active repository changes it
@@ -11,7 +14,9 @@
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import { commands, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
+import { notifyBusy } from "../layout/gatedWrite";
 import { lazyDialog } from "../layout/lazyDialog";
+import { writeInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
 import { onUndoRequest, type UndoPlan } from "../steps/store";
 
@@ -43,6 +48,8 @@ export function UndoRequests({ activeId, View }: { activeId: RepoId | null; View
     () =>
       onUndoRequest((id) => {
         if (id !== active.current || asking.current !== null || open.current !== null) return;
+        // An undo is a write: while another runs it is not offered, and nothing is queued.
+        if (writeInFlight(id) !== null) return notifyBusy(id);
         const n = ++reads.current;
         asking.current = n;
         commands.undoPlan(id).then(
