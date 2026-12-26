@@ -1,6 +1,7 @@
 /**
- * The undo key, ⌘Z on macOS and Ctrl+Z on Windows and Linux: undo of the newest step in the active repository, from anywhere in the window
- * where nothing else owns the key: it asks the undo dialog to open (`requestUndo`).
+ * The undo key, ⌘Z on macOS and Ctrl+Z on Windows and Linux: undo of the newest step in
+ * the active repository, from anywhere in the window where nothing else owns the key: it
+ * asks the undo dialog to open (`requestUndo`).
  *
  * It does nothing, and leaves the key to whoever has it, when focus is where text is
  * edited (a text field, the commit box, the diff or conflict editor, the terminal) or in
