@@ -148,6 +148,37 @@ pub fn prompt_helper_missing(state: State<'_, AppState>) -> Option<String> {
     state.prompt_notice()
 }
 
+/// The operating system the app runs on.
+#[derive(Serialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Os {
+    /// macOS.
+    Macos,
+    /// Linux.
+    Linux,
+    /// Windows.
+    Windows,
+}
+
+/// What the interface needs to know of the system: which one it is, for its keys and labels.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub struct AppPlatform {
+    /// The operating system, from `memegit_core::platform::OS_NAME`.
+    pub os: Os,
+}
+
+/// The system the app runs on, read once by the interface before its first render. Reads
+/// nothing at run time: the answer is fixed when the app is built.
+#[tauri::command]
+pub fn app_platform() -> AppPlatform {
+    let os = match memegit_core::platform::OS_NAME {
+        "linux" => Os::Linux,
+        "windows" => Os::Windows,
+        _ => Os::Macos,
+    };
+    AppPlatform { os }
+}
+
 /// The Git command template of every write variant, for the interface's previews; read
 /// once at start.
 #[tauri::command]
@@ -158,6 +189,17 @@ pub fn preview_templates() -> Vec<PreviewTemplate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The interface learns the system from this answer, as the JSON the bindings carry.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn app_platform_says_macos_on_macos() {
+        assert_eq!(app_platform(), AppPlatform { os: Os::Macos });
+        assert_eq!(
+            serde_json::to_string(&app_platform()).unwrap(),
+            r#"{"os":"macos"}"#
+        );
+    }
 
     #[test]
     fn the_settings_are_read_with_one_take_of_the_session_lock() {
