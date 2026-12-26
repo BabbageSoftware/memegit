@@ -48,9 +48,9 @@ code signing and Apple notarisation.
        git push origin v0.2.0
 
 3. `.github/workflows/release.yml` checks the tag matches the version, builds Windows (on
-   GitHub's runner) and macOS (on the project's self-hosted Mac runner, labels `self-hosted`
-   and `macOS`; off for now, see the comment in the workflow), signs the update packages, uploads
-   the installers, the update packages and `latest.json` to a draft release, and publishes
+   GitHub's runner) and macOS on Apple silicon (on GitHub's hosted Mac), signs the
+   update packages, uploads the installers, the update packages and `latest.json` to a
+   draft release, and publishes
    it once every build passed.
    Running copies see it at their next look.
 
@@ -62,4 +62,4 @@ key. To make them locally, set `TAURI_SIGNING_PRIVATE_KEY` to the key file's pat
 
 - The installers are not code-signed (Windows) or notarised (macOS): Windows SmartScreen
   and macOS Gatekeeper warn at the first install. Updates install without that warning.
-- macOS is built for the architecture of the self-hosted Mac only.
+- macOS on Intel is not built by the workflow.
