@@ -204,7 +204,20 @@ impl Pending {
     /// Deletes this pending pair; files already gone are not an error. The files that could
     /// not be removed, when any.
     pub fn discard(&self) -> std::result::Result<(), Vec<PathBuf>> {
-        let left: Vec<PathBuf> = [&self.private, &self.public]
+        #[cfg(not(windows))]
+        let paths: [&PathBuf; 2] = [&self.private, &self.public];
+        // Windows' `owner_only` leaves `<private>.owner-only` only when it could not remove
+        // it; the name holds this run's random pending name, so it is never another's file.
+        // The suffix is the one `platform/github/windows.rs` `owner_only` adds.
+        #[cfg(windows)]
+        let copy: PathBuf = {
+            let mut name: std::ffi::OsString = self.private.clone().into_os_string();
+            name.push(".owner-only");
+            PathBuf::from(name)
+        };
+        #[cfg(windows)]
+        let paths: [&PathBuf; 3] = [&self.private, &self.public, &copy];
+        let left: Vec<PathBuf> = paths
             .into_iter()
             .filter(|p| remove_file(p).is_err())
             .cloned()
