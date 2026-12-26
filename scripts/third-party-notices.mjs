@@ -8,8 +8,9 @@
  * Which packages:
  * - Rust: the packages reached from the app crate `memegit` and the helper
  *   `memegit-askpass` in `cargo metadata`'s resolve graph, one graph per target
- *   (`--filter-platform aarch64-apple-darwin`, then `x86_64-apple-darwin`; the union of
- *   the two). An edge is followed when one of its `dep_kinds` is a normal dependency
+ *   (`--filter-platform aarch64-apple-darwin`, then `x86_64-apple-darwin`, then
+ *   `x86_64-pc-windows-msvc`; the union of the three: one file for every system's
+ *   bundle). An edge is followed when one of its `dep_kinds` is a normal dependency
  *   (`kind` null); an edge that is only `dev` or only `build` is not. A proc-macro crate is
  *   not listed and its own dependencies are not followed from it (it runs in the compiler
  *   and is not linked). The workspace's own crates are walked through but not listed; the
@@ -56,7 +57,7 @@
  * Exit status 2, with one line, whenever the list cannot be made (no `node_modules` or a copy
  * not at the locked version, `cargo metadata --offline --locked` failing, a registry source
  * folder missing, a file over the cap, any read error) or on an unknown argument; exit 1
- * only for a stale or missing file under `--check`. Runs `cargo metadata` twice; reads only
+ * only for a stale or missing file under `--check`. Runs `cargo metadata` once per target; reads only
  * local files.
  */
 import { spawnSync } from "node:child_process";
@@ -77,7 +78,7 @@ export const MAX_FILE_BYTES = 1024 * 1024;
 const RUST_ROOTS = ["memegit", "memegit-askpass"];
 
 /** The targets the app is built for; the list is the union of their graphs. */
-const TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
+const TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"];
 
 /**
  * Packages from `devDependencies` (or brought by one) whose own code a production
@@ -448,13 +449,14 @@ export function render(list) {
     "How the list is made: scripts/third-party-notices.mjs in memegit's repository writes",
     "it (`npm run notices`). Rust crates: those the app (memegit) and its helper",
     "(memegit-askpass) reach through normal dependencies in cargo's resolve graph for",
-    "aarch64-apple-darwin and x86_64-apple-darwin, proc-macro crates and build-only and",
-    "dev-only dependencies left out. That graph's features are those of the whole",
-    "workspace, so the Rust list is an upper bound: it can name a crate that the app's",
-    "build does not compile or the linker leaves out. npm packages: those package.json's",
-    "dependencies reach in package-lock.json through dependencies and non-optional peer",
-    "dependencies, development entries left out, plus the build tools whose own code the",
-    "interface bundle holds (vite, rolldown, tailwindcss).",
+    "aarch64-apple-darwin, x86_64-apple-darwin and x86_64-pc-windows-msvc (one file for",
+    "every system's bundle), proc-macro crates and build-only and dev-only dependencies",
+    "left out. That graph's features are those of the whole workspace, so the Rust list",
+    "is an upper bound: it can name a crate that the app's build does not compile, that the",
+    "linker leaves out, or that only another system's build uses. npm packages: those",
+    "package.json's dependencies reach in package-lock.json through dependencies and",
+    "non-optional peer dependencies, development entries left out, plus the build tools",
+    "whose own code the interface bundle holds (vite, rolldown, tailwindcss).",
     "",
     "Files: each package's folder is walked, leaving out the folders tests, test, benches,",
     "examples, fuzz, docs, doc, target, .git, .github and nested node_modules. A file is",
