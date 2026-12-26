@@ -2,8 +2,9 @@
  * The toasts: a column in the bottom-right corner, above the status bar, floating over the
  * window (a portal, so nothing in the app moves). Notification cards are newest first, at
  * most {@link MAX_CARDS}; with more, a line under them says `+N more` and opens the inbox.
- * What is running is not here: it is the status bar's (its running indicator). The column never runs past the window:
- * it is bounded by the window's height, and the cards scroll inside it.
+ * What is running is not here: it is the status bar's (its running indicator). The column
+ * never runs past the window: it is bounded by the window's height, and the cards scroll
+ * inside it.
  *
  * A card stays until dismissed unless its notification `leaves` (by default information
  * does and an error does not; a caller may choose otherwise, as information with a button
