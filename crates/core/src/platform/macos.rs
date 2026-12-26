@@ -4,18 +4,43 @@
 //! control list. Everything else of the contract comes from `unix.rs`, re-exported here,
 //! so `mod.rs` reaches all of it as `os::…`.
 
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 pub(super) use super::unix::{
     Listener, MAX_SOCKET_PATH, NO_ANSWER, PtyFd, Stream, at_exit, child_exited, connect,
-    create_private_dir, dir_identity, git_candidates, group_has_live_member, hang_up_session,
-    is_executable, kill_group, kill_session, lead_own_group, lead_own_group_std, listen,
-    make_private_dir, make_symlink, peer_is_same_user, process_alive, pty_fd, random_bytes,
-    session_has_live_member, set_executable, spawn_login_shell, terminate_group, user_shell,
-    wait_child_exited, wake_pipe, write_private_file,
+    create_private_dir, dir_identity, group_has_live_member, hang_up_session, is_executable,
+    kill_group, kill_session, lead_own_group, lead_own_group_std, listen, make_private_dir,
+    make_symlink, peer_is_same_user, process_alive, pty_fd, random_bytes, session_has_live_member,
+    set_executable, spawn_login_shell, terminate_group, wait_child_exited, wake_pipe,
+    write_private_file,
 };
-#[cfg(test)]
-pub(super) use super::unix::shell_or_default;
+
+/// Install locations checked after `PATH`, in order.
+const FALLBACKS: [&str; 3] = [
+    "/opt/homebrew/bin/git",
+    "/usr/local/bin/git",
+    "/usr/bin/git",
+];
+
+/// Every place `git` may be, in search order, without duplicates: `PATH` first.
+pub(super) fn git_candidates() -> Vec<PathBuf> {
+    super::unix::git_candidates_with(&FALLBACKS)
+}
+
+/// The user's login shell: `$SHELL`, else the macOS default.
+pub(super) fn user_shell() -> PathBuf {
+    shell_or_default(std::env::var_os("SHELL"))
+}
+
+/// The rule of [`user_shell`], given the value of `$SHELL`: it, unless unset or
+/// empty; else `/bin/zsh`.
+pub(super) fn shell_or_default(shell: Option<std::ffi::OsString>) -> PathBuf {
+    shell
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/bin/zsh"))
+}
 
 /// When the kernel created this process, from `proc_pidinfo(PROC_PIDTBSDINFO)`.
 pub(super) fn process_start_time() -> SystemTime {

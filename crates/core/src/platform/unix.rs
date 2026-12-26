@@ -10,15 +10,9 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-/// Install locations checked after `PATH`, in order.
-const FALLBACKS: [&str; 3] = [
-    "/opt/homebrew/bin/git",
-    "/usr/local/bin/git",
-    "/usr/bin/git",
-];
-
-/// Every place `git` may be, in search order, without duplicates: `PATH` first.
-pub(super) fn git_candidates() -> Vec<PathBuf> {
+/// Every place `git` may be, in search order, without duplicates: `PATH` first, then
+/// `fallbacks` (the system's install locations, in order).
+pub(super) fn git_candidates_with(fallbacks: &[&str]) -> Vec<PathBuf> {
     let from_path: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| {
             std::env::split_paths(&p)
@@ -29,7 +23,7 @@ pub(super) fn git_candidates() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     for candidate in from_path
         .into_iter()
-        .chain(FALLBACKS.iter().map(PathBuf::from))
+        .chain(fallbacks.iter().map(PathBuf::from))
     {
         if candidate.is_absolute() && !out.contains(&candidate) {
             out.push(candidate);
@@ -76,20 +70,6 @@ pub(super) fn dir_identity(path: &Path) -> super::DirIdentity {
 
 /// A program that answers nothing and exits non-zero, for prompts no one may answer.
 pub(super) const NO_ANSWER: &str = "/usr/bin/false";
-
-/// The user's login shell: `$SHELL`, else the macOS default.
-pub(super) fn user_shell() -> PathBuf {
-    shell_or_default(std::env::var_os("SHELL"))
-}
-
-/// The rule of [`user_shell`], given the value of `$SHELL`: it, unless unset or
-/// empty; else `/bin/zsh`.
-pub(super) fn shell_or_default(shell: Option<std::ffi::OsString>) -> PathBuf {
-    shell
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/bin/zsh"))
-}
 
 /// Starts `shell -ilc script` with stdout piped, in a session of its own so it has no
 /// terminal to wait on and [`kill_group`] reaches everything it starts.
