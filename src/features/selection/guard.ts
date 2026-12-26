@@ -1,8 +1,9 @@
 /**
  * The window's one guard on text selection. The style rules (`styles/theme.css`,
  * `@layer base`) keep a press and drag from selecting text outside text entry, the
- * editors and text marked `select-text`; Select All (⌘A, the Edit menu) with the focus
- * outside a field still asks to select the whole page. Every selection starts with a
+ * editors and text marked `select-text`; Select All (⌘A and the Edit menu on macOS, the
+ * web engine's Ctrl+A on Windows and Linux) with the focus outside a field still asks to
+ * select the whole page. Every selection starts with a
  * `selectstart`, so one listener cancels each that does not start in a place where text
  * may be selected: text entry, a CodeMirror view, the terminal (xterm keeps its own
  * selection), and text marked `select-text` (a refusal carries the mark itself; being an

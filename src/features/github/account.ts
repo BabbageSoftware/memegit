@@ -11,7 +11,7 @@
  * answer kept; a call to the core, never to GitHub), asked by the Connect dialog when a
  * connect ends approved (wherever it was opened from) and by the pull requests store on
  * its first `Ready` answer while nothing is known. Null until then: at launch nothing
- * reads it (the first read may open the Keychain), so the profile button says `Sign in`
+ * reads it (the first read may open the system store), so the profile button says `Sign in`
  * until an answer of the core's has used the token.
  *
  * It also holds the ask that the settings, opened next, open at a section (`askSettingsAt`):

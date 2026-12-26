@@ -251,7 +251,7 @@ export function reset(bench: Workbench, c: CommitTarget, mode: ResetMode) {
   const at = headOid(refs);
   return confirmWhile(bench, (now) => JSON.stringify(now.head) === head && headOid(now) === at, { ResetHard: { oid: c.oid } }, {
     title: `Reset ${branch} to ${short(c.oid)} and discard all uncommitted changes?`,
-    // Under "You can undo this with ⌘Z." nothing is called lost.
+    // Under the line that names the undo key ("You can undo this with …") nothing is called lost.
     body: (undoable) =>
       `${branch} moves to commit ${short(c.oid)} “${oneLine(c.summary)}”.\n\n` +
       `All uncommitted changes in the working tree and the index are ${undoable ? "removed" : "lost"}: every staged change, and every ` +

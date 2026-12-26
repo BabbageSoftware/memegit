@@ -672,7 +672,7 @@ function listed(s: Status, c: Chosen): boolean {
  */
 function discardWording(file: FileChange, s: Status, undoable: boolean) {
   const staged = isStaged(s, file.path);
-  // Under "You can undo this with ⌘Z." nothing is called lost.
+  // Under the line that names the undo key ("You can undo this with …") nothing is called lost.
   const lost = undoable ? "removed" : "lost";
   // The path as shown in the sentences: it cannot add lines or reorder them.
   const f = { ...file, path: oneLine(file.path) };
