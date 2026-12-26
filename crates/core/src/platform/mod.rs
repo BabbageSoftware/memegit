@@ -1,13 +1,21 @@
 //! Everything that differs between operating systems lives under this module.
 //!
-//! This file holds the portable part of locating Git, of reading the login shell's
-//! environment, of ending shells (the probe's and the terminal's) and `git` children
-//! (one exit hook ends what is left of both), and of the credential-prompt transport;
-//! `unix.rs` supplies the places to look, how to tell a
-//! file is executable, how children are grouped and killed, the terminal's descriptors
-//! and the prompt socket; `macos.rs` the process start time, the process list and the
-//! file calls only macOS has; `github.rs` what the GitHub sign-in needs of the system (the
-//! Keychain, the browser, the pasteboard, `ssh-keygen`).
+//! This file holds the portable part and the public API: locating Git, reading the login
+//! shell's environment, ending shells (the probe's and the terminal's) and `git` children
+//! (one exit hook ends what is left of both), and the credential-prompt transport. It picks
+//! the system's module once, as `os`, and every wrapper here calls `os::…`:
+//!
+//! - `unix.rs` is shared by every Unix: how to tell a file is executable, how children are
+//!   grouped and ended, the terminal's descriptors, the prompt socket, private files and
+//!   folders, random bytes;
+//! - `macos.rs` re-exports those and adds what only macOS has: Git's install locations, the
+//!   default shell, the process start time, the process list and its file calls;
+//! - `linux.rs` and `windows/` are stubs that stop the build until their streams port them;
+//!   each lists the items it must supply;
+//! - `github/` what the GitHub sign-in needs of the system (the secret store, the browser,
+//!   the clipboard, `ssh-keygen`).
+//!
+//! A missing item is a compile error on that system alone, so the contract checks itself.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -18,23 +26,24 @@ use std::time::{Duration, SystemTime};
 
 use crate::{CoreError, ErrorKind, Result};
 
-#[cfg(not(target_os = "macos"))]
-compile_error!(
-    "memegit builds only for macOS. Another target needs, in src/platform: a process start \
-     time, a process list and opening a file without following links (macos.rs), and, \
-     outside Unix, Git's install locations, the test for an executable file, child process \
-     groups and how to end them, the terminal's descriptors and the credential-prompt \
-     socket (unix.rs)."
-);
-
 #[cfg(unix)]
 mod unix;
-#[cfg(unix)]
-use unix as imp;
-#[cfg(target_os = "macos")]
-pub mod github;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+use macos as os;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as os;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use self::windows as os;
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+compile_error!("memegit builds for macOS, Linux and Windows only.");
+
+pub mod github;
 
 /// The `git` executable memegit runs, and its version.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,8 +63,8 @@ pub const MIN_GIT: (u32, u32, u32) = (2, 35, 0);
 /// `GitMissing` when no `git` runs at all; `GitTooOld` when every one found is older.
 pub fn locate_git() -> Result<GitLocation> {
     let mut too_old: Option<GitLocation> = None;
-    for path in imp::git_candidates() {
-        if !imp::is_executable(&path) {
+    for path in os::git_candidates() {
+        if !os::is_executable(&path) {
             continue;
         }
         let Some(version) = git_version(&path) else {
@@ -87,9 +96,8 @@ pub fn locate_git() -> Result<GitLocation> {
 
 /// When the operating system created this process, so a launch time measured from it
 /// includes everything before `main` (loading, linking, static initialisers).
-#[cfg(target_os = "macos")]
 pub fn process_start_time() -> std::time::SystemTime {
-    macos::process_start_time()
+    os::process_start_time()
 }
 
 /// Opens `path` for reading without following a symlink anywhere in it and without
@@ -97,45 +105,42 @@ pub fn process_start_time() -> std::time::SystemTime {
 /// FIFO, after it was checked cannot redirect or hang the read. `path` must contain no
 /// symlink itself (a canonical working tree root qualifies). The caller checks the opened
 /// file's type before reading it.
-#[cfg(target_os = "macos")]
 pub fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    macos::open_no_follow(path)
+    os::open_no_follow(path)
 }
 
 /// Whether this process may write the file at `path`, as the system decides (mode bits,
 /// owner and access control list alike).
-#[cfg(target_os = "macos")]
 pub fn writable(path: &Path) -> bool {
-    macos::writable(path)
+    os::writable(path)
 }
 
 /// Copies the extended attributes and the access control list of the open file `from` onto
 /// the open file `to` (a file that replaces it), so saving a file over another keeps them.
-#[cfg(target_os = "macos")]
 pub fn copy_attributes(from: &std::fs::File, to: &std::fs::File) -> std::io::Result<()> {
-    macos::copy_attributes(from, to)
+    os::copy_attributes(from, to)
 }
 
 /// A regular file with an execute bit set; follows a symbolic link.
 pub fn is_executable(path: &Path) -> bool {
-    imp::is_executable(path)
+    os::is_executable(path)
 }
 
 /// Turns the execute bits of the file at `path` on (for each read bit) or off. Follows no
 /// symbolic link: `path` must be a regular file.
 pub fn set_executable(path: &Path, on: bool) -> std::io::Result<()> {
-    imp::set_executable(path, on)
+    os::set_executable(path, on)
 }
 
 /// Creates a symbolic link at `at` whose target is `target`, as raw bytes.
 pub fn make_symlink(target: &[u8], at: &Path) -> std::io::Result<()> {
-    imp::make_symlink(target, at)
+    os::make_symlink(target, at)
 }
 
 /// Whether a process with id `pid` exists now (a zombie counts; so does one this user may
 /// not signal). Used to tell a folder of a process that has ended from one still in use.
 pub fn process_alive(pid: u32) -> bool {
-    imp::process_alive(pid)
+    os::process_alive(pid)
 }
 
 /// What [`dir_identity`] found at a path.
@@ -152,13 +157,13 @@ pub enum DirIdentity {
 
 /// The identity of the folder at `path`, read without following a symbolic link.
 pub fn dir_identity(path: &Path) -> DirIdentity {
-    imp::dir_identity(path)
+    os::dir_identity(path)
 }
 
 /// The environment of the user's login shell (`$SHELL -ilc`), so `git` children
 /// find the tools a terminal would. Fails after `timeout`, ending the shell.
 pub fn login_shell_env(timeout: Duration) -> Result<HashMap<String, String>> {
-    login_shell_env_from(&imp::user_shell(), timeout)
+    login_shell_env_from(&os::user_shell(), timeout)
 }
 
 /// [`login_shell_env`] with the shell given, so tests never run the user's own.
@@ -198,7 +203,7 @@ fn probe_shell(shell: &Path, timeout: Duration) -> ShellProbe {
         .as_nanos();
     let marker = format!("_memegit_env_{}_{nanos}_", std::process::id());
     let script = format!("printf '%s' {marker}; command env -0; printf '%s' {marker}");
-    let mut child = match imp::spawn_login_shell(shell, &script) {
+    let mut child = match os::spawn_login_shell(shell, &script) {
         Ok(child) => child,
         Err(e) => {
             let error = CoreError {
@@ -384,7 +389,7 @@ impl ShellGroup {
         if child.is_none() {
             return true;
         }
-        match imp::child_exited(pid) {
+        match os::child_exited(pid) {
             Ok(exited) => exited,
             Err(_) => {
                 *child = None;
@@ -407,8 +412,8 @@ impl ShellGroup {
         let child = lock(&self.child);
         if child.is_some() {
             match self.reach {
-                Reach::Group => imp::terminate_group(self.pid),
-                Reach::Session => imp::hang_up_session(self.pid),
+                Reach::Group => os::terminate_group(self.pid),
+                Reach::Session => os::hang_up_session(self.pid),
             }
         }
     }
@@ -419,8 +424,8 @@ impl ShellGroup {
         let child = lock(&self.child);
         child.is_some()
             && match self.reach {
-                Reach::Group => imp::group_has_live_member(self.pid),
-                Reach::Session => imp::session_has_live_member(self.pid),
+                Reach::Group => os::group_has_live_member(self.pid),
+                Reach::Session => os::session_has_live_member(self.pid),
             }
     }
 
@@ -431,8 +436,8 @@ impl ShellGroup {
         let mut child = lock(&self.child);
         if let Some(mut shell) = child.take() {
             match self.reach {
-                Reach::Group => imp::kill_group(self.pid),
-                Reach::Session => imp::kill_session(self.pid),
+                Reach::Group => os::kill_group(self.pid),
+                Reach::Session => os::kill_session(self.pid),
             }
             shell.reap();
         }
@@ -526,7 +531,7 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// The shell a terminal runs: `$SHELL`, else `/bin/zsh`.
 pub fn default_shell() -> PathBuf {
-    imp::user_shell()
+    os::user_shell()
 }
 
 /// A terminal's shell: the leader of a session (and process group) of its own, which
@@ -569,7 +574,7 @@ impl TermProcess {
     /// once when it has been reaped already. For a thread that only waits for the exit.
     pub fn wait_exited(&self) {
         if !self.reaped() {
-            let _ = imp::wait_child_exited(self.0.pid);
+            let _ = os::wait_child_exited(self.0.pid);
         }
     }
 
@@ -582,21 +587,21 @@ impl TermProcess {
 }
 
 /// Reads a terminal's output: a descriptor of its own for the master side.
-pub struct PtyReader(imp::PtyFd);
+pub struct PtyReader(os::PtyFd);
 
 /// Writes a terminal's input: a descriptor of its own for the master side. Closing it
 /// writes nothing (unlike `portable-pty`'s writer, which sends end-of-file, and could
 /// block on a full terminal).
-pub struct PtyWriter(imp::PtyFd);
+pub struct PtyWriter(os::PtyFd);
 
 /// A reader for `master`'s output.
 pub fn pty_reader(master: &dyn portable_pty::MasterPty) -> std::io::Result<PtyReader> {
-    imp::pty_fd(master).map(PtyReader)
+    os::pty_fd(master).map(PtyReader)
 }
 
 /// A writer for `master`'s input.
 pub fn pty_writer(master: &dyn portable_pty::MasterPty) -> std::io::Result<PtyWriter> {
-    imp::pty_fd(master).map(PtyWriter)
+    os::pty_fd(master).map(PtyWriter)
 }
 
 /// Wakes a reader waiting in [`PtyReader::read_or_woken`].
@@ -607,7 +612,7 @@ pub struct PtyWake(std::fs::File);
 
 /// A waker and what it wakes.
 pub fn pty_wake() -> std::io::Result<(PtyWaker, PtyWake)> {
-    imp::wake_pipe().map(|(read, write)| (PtyWaker(write), PtyWake(read)))
+    os::wake_pipe().map(|(read, write)| (PtyWaker(write), PtyWake(read)))
 }
 
 impl PtyWaker {
@@ -676,14 +681,14 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// Starts the child as the leader of its own process group, with no terminal, so
 /// [`ChildGroup`] reaches its children and grandchildren.
 pub fn lead_own_group(cmd: &mut tokio::process::Command) {
-    imp::lead_own_group(cmd);
+    os::lead_own_group(cmd);
 }
 
 /// [`lead_own_group`] for a child run without the async runtime (the status read's
 /// `git status`): its own process group, started without giving up `posix_spawn`; see
 /// [`ChildGroup::adopt_std`].
 pub fn lead_own_group_std(cmd: &mut std::process::Command) {
-    imp::lead_own_group_std(cmd);
+    os::lead_own_group_std(cmd);
 }
 
 /// How long a child's group has between `SIGTERM` and `SIGKILL` when it is ended: Git
@@ -718,15 +723,15 @@ impl ChildEntry {
         let unreaped = lock(&self.unreaped);
         if *unreaped {
             match signal {
-                GroupSignal::Terminate => imp::terminate_group(self.pid),
-                GroupSignal::Kill => imp::kill_group(self.pid),
+                GroupSignal::Terminate => os::terminate_group(self.pid),
+                GroupSignal::Kill => os::kill_group(self.pid),
             }
         }
     }
 
     /// True while a process of the group, other than an exited leader, is running.
     fn has_live_member(&self) -> bool {
-        *lock(&self.unreaped) && imp::group_has_live_member(self.pid)
+        *lock(&self.unreaped) && os::group_has_live_member(self.pid)
     }
 }
 
@@ -772,7 +777,7 @@ impl ChildGroup {
         child: &mut std::process::Child,
     ) -> std::io::Result<std::process::ExitStatus> {
         // An error means it has been reaped already; `wait` then says so.
-        let _ = imp::wait_child_exited(self.0.pid);
+        let _ = os::wait_child_exited(self.0.pid);
         let mut unreaped = lock(&self.0.unreaped);
         let status = child.wait();
         *unreaped = false;
@@ -816,7 +821,7 @@ impl ChildGroup {
     pub async fn exited(&self) {
         let pid = self.0.pid;
         // An error means it has been reaped already: exited.
-        let _ = tokio::task::spawn_blocking(move || imp::wait_child_exited(pid)).await;
+        let _ = tokio::task::spawn_blocking(move || os::wait_child_exited(pid)).await;
     }
 
     /// Ends the child's whole group and reaps the child: `SIGTERM`, then `SIGKILL` to
@@ -886,7 +891,7 @@ pub fn run_exit_tidies() {
 /// Registers [`end_children_at_exit`] with `atexit`, once.
 fn ensure_exit_hook() {
     static AT_EXIT: std::sync::Once = std::sync::Once::new();
-    AT_EXIT.call_once(|| imp::at_exit(exit_hook));
+    AT_EXIT.call_once(|| os::at_exit(exit_hook));
 }
 
 /// The function `atexit` calls: `end_children_at_exit`.
@@ -920,7 +925,7 @@ pub fn end_children_at_exit() {
 /// A program that prints nothing and exits non-zero: the prompt helper used when
 /// no prompt may be answered.
 pub fn no_answer_program() -> PathBuf {
-    PathBuf::from(imp::NO_ANSWER)
+    PathBuf::from(os::NO_ANSWER)
 }
 
 /// Listens for credential prompts on a local socket at `path`. The folder holding it
@@ -930,12 +935,12 @@ pub fn no_answer_program() -> PathBuf {
 /// `Io` when the path is too long for a socket, or the folder cannot be made private.
 pub fn prompt_listen(path: &Path) -> Result<PromptListener> {
     let len = path.as_os_str().len();
-    if len > imp::MAX_SOCKET_PATH {
+    if len > os::MAX_SOCKET_PATH {
         return Err(CoreError {
             kind: ErrorKind::Io,
             message: format!(
                 "The prompt socket path is too long ({len} bytes; at most {} fit).",
-                imp::MAX_SOCKET_PATH
+                os::MAX_SOCKET_PATH
             ),
             detail: Some(path.display().to_string()),
             log_entry: None,
@@ -950,30 +955,30 @@ pub fn prompt_listen(path: &Path) -> Result<PromptListener> {
     let dir = path
         .parent()
         .ok_or_else(|| io_error("use the socket folder", std::io::ErrorKind::NotFound.into()))?;
-    imp::make_private_dir(dir).map_err(|e| io_error("make the socket folder private", e))?;
-    let listener = imp::listen(path).map_err(|e| io_error("listen", e))?;
+    os::make_private_dir(dir).map_err(|e| io_error("make the socket folder private", e))?;
+    let listener = os::listen(path).map_err(|e| io_error("listen", e))?;
     Ok(PromptListener(listener))
 }
 
 /// Connects to the prompt socket at `path`.
 pub fn prompt_connect(path: &Path) -> std::io::Result<PromptStream> {
-    imp::connect(path).map(PromptStream)
+    os::connect(path).map(PromptStream)
 }
 
 /// A socket accepting prompt connections.
-pub struct PromptListener(imp::Listener);
+pub struct PromptListener(os::Listener);
 
 impl PromptListener {
     /// Waits for the next connection. `Ok(None)` when the process at the other end
     /// runs as another user: that connection is closed without a word.
     pub fn accept(&self) -> std::io::Result<Option<PromptStream>> {
         let (stream, _) = self.0.accept()?;
-        Ok(imp::peer_is_same_user(&stream).then_some(PromptStream(stream)))
+        Ok(os::peer_is_same_user(&stream).then_some(PromptStream(stream)))
     }
 }
 
 /// One prompt connection.
-pub struct PromptStream(imp::Stream);
+pub struct PromptStream(os::Stream);
 
 impl PromptStream {
     /// Limits how long any one read or write may wait; `None` waits forever.
@@ -1000,7 +1005,7 @@ impl std::io::Write for PromptStream {
 
 /// Fills `buf` from the operating system's secure random generator.
 pub fn random_bytes(buf: &mut [u8]) -> Result<()> {
-    imp::random_bytes(buf).map_err(|e| CoreError {
+    os::random_bytes(buf).map_err(|e| CoreError {
         kind: ErrorKind::Internal,
         message: "The system random generator failed.".into(),
         detail: Some(e.to_string()),
@@ -1017,7 +1022,7 @@ pub fn create_private_dir(parent: &Path, prefix: &str) -> Result<PathBuf> {
         random_bytes(&mut bytes)?;
         let name: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         let path = parent.join(format!("{prefix}{name}"));
-        match imp::create_private_dir(&path) {
+        match os::create_private_dir(&path) {
             Ok(()) => return Ok(path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
             Err(e) => {
@@ -1037,7 +1042,7 @@ pub fn create_private_dir(parent: &Path, prefix: &str) -> Result<PathBuf> {
 /// Creates the folder `path`, which only this user can enter (mode 0700). Fails when
 /// anything is there already.
 pub fn create_private_dir_at(path: &Path) -> std::io::Result<()> {
-    imp::create_private_dir(path)
+    os::create_private_dir(path)
 }
 
 /// Writes `bytes` to a new file at `path` that only this user can read or write (mode
@@ -1049,7 +1054,7 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    imp::write_private_file(path, bytes)
+    os::write_private_file(path, bytes)
 }
 
 /// Programs a command Git runs through the shell may name, by their full paths: copying a
@@ -1119,7 +1124,7 @@ mod tests {
         let group = super::ChildGroup::adopt(&child).unwrap();
         group.exited().await;
         assert!(*super::lock(&group.0.unreaped));
-        assert!(super::imp::child_exited(group.0.pid).unwrap());
+        assert!(super::os::child_exited(group.0.pid).unwrap());
         assert!(group.wait(&mut child).await.unwrap().success());
         assert!(!*super::lock(&group.0.unreaped));
     }
@@ -1144,7 +1149,7 @@ mod tests {
     fn default_shell_is_dollar_shell_else_zsh() {
         use std::ffi::OsString;
         use std::path::PathBuf;
-        let rule = super::imp::shell_or_default;
+        let rule = super::os::shell_or_default;
         assert_eq!(
             rule(Some(OsString::from("/usr/local/bin/fish"))),
             PathBuf::from("/usr/local/bin/fish")

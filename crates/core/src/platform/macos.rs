@@ -1,9 +1,21 @@
 //! macOS specifics: the kernel's record of when this process was created, the list of
 //! every process, opening a file without following a link anywhere in its path, whether
 //! this process may write a file, and copying a file's extended attributes and access
-//! control list.
+//! control list. Everything else of the contract comes from `unix.rs`, re-exported here,
+//! so `mod.rs` reaches all of it as `os::…`.
 
 use std::time::{Duration, SystemTime};
+
+pub(super) use super::unix::{
+    Listener, MAX_SOCKET_PATH, NO_ANSWER, PtyFd, Stream, at_exit, child_exited, connect,
+    create_private_dir, dir_identity, git_candidates, group_has_live_member, hang_up_session,
+    is_executable, kill_group, kill_session, lead_own_group, lead_own_group_std, listen,
+    make_private_dir, make_symlink, peer_is_same_user, process_alive, pty_fd, random_bytes,
+    session_has_live_member, set_executable, spawn_login_shell, terminate_group, user_shell,
+    wait_child_exited, wake_pipe, write_private_file,
+};
+#[cfg(test)]
+pub(super) use super::unix::shell_or_default;
 
 /// When the kernel created this process, from `proc_pidinfo(PROC_PIDTBSDINFO)`.
 pub(super) fn process_start_time() -> SystemTime {

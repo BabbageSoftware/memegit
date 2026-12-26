@@ -24,8 +24,16 @@ use crate::{CoreError, ErrorKind, Result};
 mod macos;
 #[cfg(target_os = "macos")]
 use macos as os;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as os;
 #[cfg(unix)]
 mod unix;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use self::windows as os;
 
 #[cfg(target_os = "macos")]
 pub use macos::KeychainStore;
