@@ -12,8 +12,9 @@
  * alone first, then opens its menu. With no run a right click selects nothing. A right click on a branch's or a tag's pill
  * (found as a press finds it, the current branch's ticked pill included) opens that
  * reference's menu instead (`onRefMenu`); on HEAD's pill, the count, a ghost's pill, the
- * scrollbar's column or below the last row nothing opens. A secondary or a Control-press
- * starts no drag, hides no card and cancels no reveal.
+ * scrollbar's column or below the last row nothing opens. A secondary press, and on macOS
+ * a Control-press, starts no drag, hides no card and cancels no reveal; on Windows and
+ * Linux a Control-press is a modified press, which drags and sweeps nothing either.
  *
  * A graph holds at most the newest N commits (the core's limit). When the completed walk
  * stopped there with older history left, one line below the last row says so; it
@@ -136,6 +137,7 @@ import { createRowCache, type RowCache } from "./rowCache";
 import type { Run } from "./run";
 import { RunAsks } from "./runAsks";
 import { edgeStep, watchSweep } from "./sweep";
+import { secondaryPress } from "../menu/contextGuard";
 
 /**
  * What the graph in place was built with, as the core reports it: its scope, its commit
@@ -378,8 +380,8 @@ export function GraphCanvas({
         // Scrolling by hand (wheel or scrollbar) cancels a pending reveal.
         onWheel={() => viewRef.current?.wheeled()}
         onPointerDown={(e: PointerEvent) => {
-          // A secondary or a Control-press is a right click: its menu is all it does.
-          if (e.button !== 0 || e.ctrlKey) return;
+          // A secondary press, or on macOS a Control-press, is a right click: its menu is all it does.
+          if (secondaryPress(e)) return;
           viewRef.current?.cancelReveal();
           viewRef.current?.press(e.nativeEvent);
         }}

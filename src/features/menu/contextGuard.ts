@@ -4,11 +4,12 @@
  * the terminal; everywhere else its `contextmenu` is cancelled, whether or not a component
  * opens a menu of its own there, so a place nobody thought of gets no menu at all.
  *
- * A secondary press (and a Control-press, which macOS turns into a right-click) outside
- * text entry also has its `mousedown` default cancelled, so the press does not move the
- * focus. The `contextmenu` that follows still comes (WebKit sends it whatever the press's
- * default). A Control-click's `click` and `dblclick` are stopped there too, so the
- * right-click it is selects, jumps and switches nothing.
+ * A secondary press (and, on macOS only, a Control-press, which macOS turns into a
+ * right-click: `secondaryPress`) outside text entry also has its `mousedown` default
+ * cancelled, so the press does not move the focus. The `contextmenu` that follows still
+ * comes (WebKit sends it whatever the press's default). On macOS a Control-click's `click`
+ * and `dblclick` are stopped there too, so the right-click it is selects, jumps and
+ * switches nothing. On Windows and Linux a Control-click is a plain click with Control.
  *
  * macOS counts a Control-click in the click count as it counts any left press, so a plain
  * click soon after one arrives as the second of a series (`detail` 2) and is followed by a
@@ -24,6 +25,12 @@
  * handles the right button on its own element: it moves its hidden textarea under the
  * pointer during the `contextmenu`, which then gives the textarea's Copy and Paste.
  */
+import { isMac } from "../../platform";
+
+/** Whether a press is a right click: a secondary button, or on macOS a Control-press. */
+export function secondaryPress(e: { button: number; ctrlKey: boolean }): boolean {
+  return e.button !== 0 || (isMac() && e.ctrlKey);
+}
 
 /** Text entry: keep equal to the text cursor's rule in `styles/theme.css`'s `@layer base`. */
 export const TEXT_ENTRY =
@@ -63,8 +70,7 @@ export function installContextGuard(): () => void {
   // The click series under way began with a right click (a secondary or a Control-press).
   let rightSeries = false;
   const press = (e: MouseEvent) => {
-    const right = e.button !== 0 || e.ctrlKey;
-    if (!right) {
+    if (!secondaryPress(e)) {
       if (e.detail <= 1) rightSeries = false;
       return;
     }
@@ -74,7 +80,8 @@ export function installContextGuard(): () => void {
   };
   const click = (e: MouseEvent) => {
     const ofRightSeries = rightSeries && e.type === "dblclick";
-    if ((!e.ctrlKey && !ofRightSeries) || keepsSystemMenu(e.target)) return;
+    const controlClick = isMac() && e.ctrlKey;
+    if ((!controlClick && !ofRightSeries) || keepsSystemMenu(e.target)) return;
     e.preventDefault();
     e.stopPropagation();
   };

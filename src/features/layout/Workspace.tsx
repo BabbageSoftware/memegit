@@ -95,6 +95,7 @@ import { reachable } from "./layers";
 import { saveView, viewOf } from "./viewState";
 import { cancelRunning } from "../remotes/ops";
 import { withdrawn, WorkspaceDialogs, type OpenMenu } from "./WorkspaceDialogs";
+import { secondaryPress } from "../menu/contextGuard";
 
 /** The narrowest the references and details panes may be made, in CSS pixels. */
 const MIN_PANE = 140;
@@ -743,8 +744,8 @@ function Resizer({ label, value, onChange, invert }: ResizerProps) {
       tabIndex={0}
       className="relative z-10 -mx-0.5 w-[5px] shrink-0 cursor-col-resize bg-line bg-clip-content px-0.5 outline-none hover:bg-accent focus-visible:bg-accent focus-visible:bg-clip-border"
       onPointerDown={(e: PointerEvent<HTMLDivElement>) => {
-        // A right click (a Control-click included) resizes nothing.
-        if (e.button !== 0 || e.ctrlKey) return;
+        // A right click (on macOS a Control-click included) resizes nothing.
+        if (secondaryPress(e)) return;
         e.currentTarget.setPointerCapture(e.pointerId);
         drag.current = { x: e.clientX, width: value };
       }}

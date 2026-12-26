@@ -45,6 +45,7 @@ import { currentDrag, dropAt, setDropTarget, type DragSource, type DropAt } from
 import { drawGraph, graphColumnWidth, labelAt, ROW_HEIGHT, TextFitter, type DrawInput } from "./draw";
 import { PAGE_SIZE } from "./rowCache";
 import { idsOf, type Run } from "./run";
+import { setOsForTests } from "../../platform";
 
 function row(index: number, tag = ""): GraphRow {
   return {
@@ -2941,6 +2942,21 @@ describe("hovering the branch column", () => {
     fireEvent.pointerDown(scroller(), { button: 0, ctrlKey: true, buttons: 1, clientX: 400, clientY: at(3), pointerId: 1 });
     expect(card()).toBe(shown);
     expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  test("off macOS a Control-press outside the card is a primary press: it hides the card; on macOS it does not", async () => {
+    await show();
+    move(40, at(4));
+    await wait(120);
+    fireEvent.pointerDown(document.body, { button: 0, ctrlKey: true });
+    expect(card()).not.toBeNull();
+    setOsForTests("windows");
+    try {
+      fireEvent.pointerDown(document.body, { button: 0, ctrlKey: true });
+      expect(card()).toBeNull();
+    } finally {
+      setOsForTests("macos");
+    }
   });
 
   test("a press outside the card hides it; a press on it does not", async () => {
