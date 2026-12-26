@@ -268,6 +268,7 @@ pub fn title() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     thread_local! {
@@ -285,6 +286,7 @@ mod tests {
         (tmp, dir)
     }
 
+    #[cfg(unix)]
     fn mode(path: &Path) -> u32 {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
@@ -312,10 +314,13 @@ mod tests {
         let (pending, line) = generate(&dir).unwrap();
         assert!(line.starts_with("ssh-ed25519 "), "{line}");
         assert!(line.ends_with(" memegit"), "{line}");
+        #[cfg(unix)]
         assert_eq!(mode(&dir), 0o700);
+        #[cfg(unix)]
         assert_eq!(mode(pending.private_path()), 0o600);
         pending.commit().unwrap();
         assert!(exists(&dir));
+        #[cfg(unix)]
         assert_eq!(mode(&private_path(&dir)), 0o600);
         assert_eq!(
             names(&dir),
@@ -414,6 +419,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_existing_folder_is_made_private() {
         let (_tmp, dir) = key_dir();
@@ -504,6 +510,7 @@ mod tests {
         assert_eq!(names(&dir), [format!("{KEY_FILE}.pub")]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_pending_file_that_cannot_be_removed_is_named() {
         let (_tmp, dir) = key_dir();
@@ -527,6 +534,7 @@ mod tests {
         assert!(!exists(&dir));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_key_in_place_with_a_pending_file_left_is_a_success_with_a_notice() {
         let (_tmp, dir) = key_dir();
@@ -566,6 +574,7 @@ mod tests {
         remove(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_linked_key_does_not_count() {
         let (tmp, dir) = key_dir();

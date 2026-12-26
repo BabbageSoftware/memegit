@@ -2526,6 +2526,7 @@ pub(crate) mod tests {
 
     /// B2: a settings file that is there and cannot be read is never saved over: the run
     /// uses the defaults, saves nothing, and says so once.
+    #[cfg(unix)]
     #[test]
     fn settings_that_cannot_be_read_are_left_alone_and_said_once() {
         use std::os::unix::fs::PermissionsExt;
@@ -2849,6 +2850,7 @@ pub(crate) mod tests {
 
     /// B31: a session change whose save fails still happens; the failure is said once,
     /// in the next session answer, and the next change tries the save again.
+    #[cfg(unix)]
     #[test]
     fn a_failed_save_keeps_the_change_and_says_so_once() {
         use std::os::unix::fs::PermissionsExt;
@@ -4351,6 +4353,7 @@ pub(crate) mod tests {
 
     /// B183: a saved tab that cannot be opened is told in the app's own words, never with
     /// an empty reason or the system's error text.
+    #[cfg(unix)]
     #[test]
     fn a_saved_tab_that_cannot_be_opened_or_reached_is_told_in_words() {
         use std::os::unix::fs::PermissionsExt;

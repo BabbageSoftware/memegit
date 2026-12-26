@@ -2165,6 +2165,7 @@ mod tests {
     /// The undo checks' status runs `git status` as the status panel's read does:
     /// the runner's Git with the runner's environment. A clean filter found only on the
     /// runner's `PATH` reads the file as clean in both.
+    #[cfg(unix)]
     #[test]
     fn the_undo_checks_status_runs_git_as_the_status_panel_does() {
         let root = tempfile::tempdir().unwrap();

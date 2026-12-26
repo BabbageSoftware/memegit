@@ -1399,6 +1399,8 @@ mod tests {
             "#!/bin/sh\ngit remote set-url origin https://github.com/o/other.git\n",
         )
         .unwrap();
+        // Git for Windows runs a hook through its own `sh`, with no executable bit.
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1430,6 +1432,8 @@ mod tests {
             "#!/bin/sh\ngit update-ref -d refs/remotes/origin/main\n",
         )
         .unwrap();
+        // Git for Windows runs a hook through its own `sh`, with no executable bit.
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
