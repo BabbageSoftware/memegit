@@ -29,6 +29,7 @@ import type { CommitTarget, Workbench } from "../refs/actions";
 import type { DragSource } from "../drag/drag";
 import { pairEntries } from "./pairActions";
 import { busyTitle } from "./busyTitle";
+import { setOsForTests } from "../../platform";
 import type { Action } from "./types";
 
 const oid = (c: string) => c.repeat(40);
@@ -362,6 +363,22 @@ describe("a run dropped", () => {
     await settle();
     await settle();
     expect(notice.notifyInfo.mock.calls).toEqual([["You are on release now: the switch ran, “Cherry-picking 3 commits” did not. Undo (⌘Z) switches back."]]);
+  });
+
+  test("on Windows and Linux the notice names Ctrl+Z", async () => {
+    for (const which of ["windows", "linux"] as const) {
+      setOsForTests(which);
+      try {
+        notice.notifyInfo.mockClear();
+        commands.cherryPickRun.mockRejectedValueOnce({ kind: "Git", message: "bad", detail: null });
+        pairEntries(bench, runOf(), null, { name: "release" })[0].run();
+        await settle();
+        await settle();
+        expect(notice.notifyInfo.mock.calls).toEqual([["You are on release now: the switch ran, “Cherry-picking 3 commits” did not. Undo (Ctrl+Z) switches back."]]);
+      } finally {
+        setOsForTests("macos");
+      }
+    }
   });
 });
 

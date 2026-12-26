@@ -144,6 +144,7 @@ import { PromptLayer, resetPromptsForTests } from "../remotes/PromptDialog";
 import { SettingsDialog } from "../settings/SettingsDialog";
 import { resetTheme, startTheme } from "../settings/theme";
 import { closeTerminal } from "./sessions";
+import { setOsForTests } from "../../platform";
 
 /** The window's size as the panel's elements see it: 0 for anything off the page. */
 let width = 400;
@@ -455,4 +456,21 @@ test("the terminal takes no key under a credential prompt, nor under its withdra
   fireEvent.click(screen.getByRole("button", { name: "Close" }), { detail: 1 });
   await settle();
   expect(inert()).toBe(false);
+});
+
+test("the panel names the key that leaves the terminal: ⌘ Esc on macOS, Ctrl+Shift+E on Windows and Linux", async () => {
+  await showTerminal();
+  expect(screen.getByText("⌘ Esc leaves the terminal")).toBeTruthy();
+  cleanup();
+  for (const which of ["windows", "linux"] as const) {
+    setOsForTests(which);
+    try {
+      render(<BottomPanel repoId={1} />);
+      await settle();
+      expect(screen.getByText("Ctrl+Shift+E leaves the terminal")).toBeTruthy();
+      cleanup();
+    } finally {
+      setOsForTests("macos");
+    }
+  }
 });

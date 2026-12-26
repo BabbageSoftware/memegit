@@ -10,22 +10,26 @@
  * xterm.js as text; nothing from the terminal becomes HTML, and links it prints
  * (OSC 8) open nothing.
  *
- * Keyboard: while the terminal has focus, a key without ⌘ goes to xterm.js and on to the
- * shell (Ctrl-C, Escape, Tab, arrows included) and stops at the screen's element, so no
- * shortcut of the app that listens as it bubbles sees it; listeners in the capture phase
- * still do. ⌘ Esc and ⌘K are held back from xterm.js and never reach the shell: ⌘ Esc
- * leaves the terminal, focusing its panel; ⌘K opens the command palette. Every other ⌘ key
- * goes to xterm.js. For most of them (⌘ with a letter, a digit or an arrow) it sends
- * nothing and the key goes on to the window; ⌘ Backspace, ⌘ Return, and ⌘ with Delete,
- * Home, End or a function key, among others, still send bytes to the shell. Text pasted
- * with ⌘V reaches the shell as input.
+ * Keyboard (`keys.ts` says which key does what on each system): while the terminal has
+ * focus, a key goes to xterm.js and on to the shell (Ctrl-C, Escape, Tab, arrows included)
+ * and stops at the screen's element, so no shortcut of the app that listens as it bubbles
+ * sees it; listeners in the capture phase still do. The leave key (⌘ Esc on macOS,
+ * Ctrl+Shift+E elsewhere) and the palette's key (⌘K; Ctrl+Shift+K) are held back from
+ * xterm.js and never reach the shell: the first focuses the terminal's panel, the second
+ * goes on to the window. On macOS every other ⌘ key goes to xterm.js and on to the
+ * window. For most of them (⌘ with a letter, a digit or an arrow) xterm.js sends nothing;
+ * ⌘ Backspace, ⌘ Return, and ⌘ with Delete, Home, End or a function key, among others,
+ * still send bytes to the shell. Text pasted with ⌘V reaches the shell as input. On
+ * Windows and Linux Ctrl+Shift+C copies the selection, and Ctrl+Shift+V and Shift+Insert
+ * paste the clipboard's text as input; the web engine's own paste is cancelled.
  */
 import { useEffect, useRef } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import type { RepoId } from "../../ipc/bindings";
-import { isPaletteShortcut } from "../palette/shortcut";
+import { copyText, readClipboard } from "../clipboard/copy";
+import { reachesWindow, terminalKey } from "./keys";
 import type { Sink } from "./sessions";
 
 /** Lines kept above the screen, per tab: about 12 bytes a cell, so ~3 MB at 120 columns. */
@@ -39,7 +43,7 @@ export type TerminalIo = {
   input: (bytes: Uint8Array) => void;
   /** The screen now has `cols` × `rows` (the panel was resized). */
   resize: (cols: number, rows: number) => void;
-  /** ⌘ Esc was pressed: move focus out of the terminal. */
+  /** The leave key was pressed: move focus out of the terminal. */
   leave: () => void;
 };
 
@@ -93,8 +97,9 @@ function theme(): ITheme {
 }
 
 /**
- * Makes tab `repoId`'s screen. Keys go to xterm.js and on to `io.input`, except ⌘ Esc
- * (`io.leave`) and Cmd+K (left to the window); a keydown without ⌘ stops at the screen's
+ * Makes tab `repoId`'s screen. Keys go to xterm.js and on to `io.input`, except the leave
+ * key (`io.leave`), the palette's key (left to the window) and, on Windows and Linux, the
+ * copy and paste keys; a keydown that `reachesWindow` does not pass stops at the screen's
  * element, so the app's shortcuts that listen as it bubbles do not see it.
  */
 function create(repoId: RepoId, io: TerminalIo): Live {
@@ -117,17 +122,27 @@ function create(repoId: RepoId, io: TerminalIo): Live {
   term.onBinary((data) => entry.io.input(Uint8Array.from(data, (c) => c.charCodeAt(0) & 0xff)));
   term.onResize(({ cols, rows }) => entry.io.resize(cols, rows));
   term.attachCustomKeyEventHandler((e) => {
-    if (e.key === "Escape" && e.metaKey) {
-      if (e.type === "keydown") entry.io.leave();
-      return false;
+    const what = terminalKey(e);
+    // The palette's key is the window's: the shell never receives it.
+    if (what === "shell" || what === "palette") return what === "shell";
+    const down = e.type === "keydown";
+    // Off macOS the web engine's own action for the chord (a paste, among others) is cancelled.
+    if (down && what !== "leave") e.preventDefault();
+    if (down && what === "leave") entry.io.leave();
+    if (down && what === "copy") {
+      const selected = term.getSelection();
+      if (selected !== "") void copyText(selected);
     }
-    // Cmd+K is the palette's, from the window: the shell never receives it.
-    if (isPaletteShortcut(e)) return false;
-    return true;
+    if (down && what === "paste") {
+      void readClipboard().then((text) => {
+        if (text !== null) term.paste(text);
+      });
+    }
+    return false;
   });
   // Keys typed in the terminal are the shell's: they never reach the app's shortcuts.
   element.addEventListener("keydown", (e) => {
-    if (!e.metaKey) e.stopPropagation();
+    if (!reachesWindow(e)) e.stopPropagation();
   });
   themeWatch ??= watchTheme();
   live.set(repoId, entry);

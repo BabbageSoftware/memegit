@@ -32,6 +32,7 @@ import { remoteOf } from "../refs/remoteOf";
 import { pushWithForceOffer } from "../remotes/push";
 import { oneLine } from "../oplog/text";
 import { notifyInfo } from "../oplog/Notice";
+import { keyLabel } from "../../platform";
 import type { WriteResult } from "../layout/writeGate";
 
 /** The drop menu's actions, in its order. */
@@ -122,8 +123,8 @@ function switchFirst(bench: Workbench, source: DragSource, busy: string | null, 
           if (s?.ok) return;
           // Undo is held while an operation is in progress: it cannot switch back until then.
           if (s && stillInProgress(s.error.message)) {
-            notifyInfo(`You are on ${oneLine(b)} now: the switch ran, “${oneLine(secondLabel)}” stopped and is still in progress. Abort it, then Undo (⌘Z) switches back.`);
-          } else notifyInfo(`You are on ${oneLine(b)} now: the switch ran, “${oneLine(secondLabel)}” did not. Undo (⌘Z) switches back.`);
+            notifyInfo(`You are on ${oneLine(b)} now: the switch ran, “${oneLine(secondLabel)}” stopped and is still in progress. Abort it, then Undo (${keyLabel("Z")}) switches back.`);
+          } else notifyInfo(`You are on ${oneLine(b)} now: the switch ran, “${oneLine(secondLabel)}” did not. Undo (${keyLabel("Z")}) switches back.`);
         });
       }),
   });
