@@ -170,9 +170,11 @@ All but the last two happen inside a write turn. Outside repositories the core w
 own files: the app's SSH key pair (`github/key.rs`), the prompt socket (`prompt/`), and the
 private folders and files of `platform/`.
 
-`platform/` is the one place that knows the operating system. The rest of the core and the app
-call only its public API (`mod.rs`); nothing outside it uses `std::os::unix`, `libc` or a fixed
-system path in code that ships.
+`platform/` is the one place in the core and the app that knows the operating system. The rest of
+both calls only its public API (`mod.rs`); outside it, code that ships uses no `std::os::unix`, no
+`libc` and no fixed system path, except the shell text Git runs (`2>/dev/null` in the rebase
+editors, `>/dev/null` in the merge-tool check). Tests still do (stream S5). The prompt helper
+keeps its own Unix socket code in `crates/askpass/src/transport.rs`.
 
 | File | What it holds |
 | --- | --- |

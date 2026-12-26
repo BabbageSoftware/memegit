@@ -172,9 +172,11 @@ pub struct AppPlatform {
 #[tauri::command]
 pub fn app_platform() -> AppPlatform {
     let os = match memegit_core::platform::OS_NAME {
+        "macos" => Os::Macos,
         "linux" => Os::Linux,
         "windows" => Os::Windows,
-        _ => Os::Macos,
+        // The platform module's gate stops a build for any other system.
+        other => unreachable!("an operating system memegit does not build for: {other}"),
     };
     AppPlatform { os }
 }

@@ -1056,6 +1056,14 @@ fn not_deleted() -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::github::MemoryStore;
+    use crate::github::repos::{self, ListProblem, ListState, ListedRepo, RepoPage};
+    use crate::github::test_server::{Reply, TestServer, closed_base};
+    use crate::oplog::OpLog;
+    use std::sync::atomic::AtomicU32;
+    use std::time::Instant;
+
     /// On macOS the store's sentences name the Keychain, word for word as before the seam.
     #[test]
     #[cfg(target_os = "macos")]
@@ -1069,14 +1077,6 @@ mod tests {
             "Could not delete the sign-in from the Keychain."
         );
     }
-
-    use super::*;
-    use crate::github::MemoryStore;
-    use crate::github::repos::{self, ListProblem, ListState, ListedRepo, RepoPage};
-    use crate::github::test_server::{Reply, TestServer, closed_base};
-    use crate::oplog::OpLog;
-    use std::sync::atomic::AtomicU32;
-    use std::time::Instant;
 
     const DEVICE: &str = "3584d83530557fdd1f46af8289938c8ef79f9dc5";
     const TOKEN: &str = "gho_KNOWNtokenFORtests0123456789abcdef";
