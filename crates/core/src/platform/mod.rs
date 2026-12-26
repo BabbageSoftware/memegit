@@ -278,7 +278,8 @@ fn probe_shell(shell: &Path, timeout: Duration) -> ShellProbe {
 /// How long the login shell may go on by itself once it has printed its environment.
 const SHELL_GRACE: Duration = Duration::from_secs(2);
 
-/// How long the login shell's process group has between `SIGTERM` and `SIGKILL`.
+/// How long the login shell's process group has between being asked to end and being ended
+/// (on Unix, between `SIGTERM` and `SIGKILL`).
 const SHELL_TERM_GRACE: Duration = Duration::from_secs(1);
 
 /// How a login shell started by the probe ended. Its group is ended either way.
@@ -316,11 +317,12 @@ impl Reap for Box<dyn portable_pty::Child + Send + Sync> {
 /// Which processes ending a shell reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reach {
-    /// The shell's own process group, asked with `SIGTERM`: the probe's shell runs no
-    /// job control, so everything it starts stays in its group.
+    /// The shell's own process group, asked to end (on Unix, with `SIGTERM`): the probe's
+    /// shell runs no job control, so everything it starts stays in its group.
     Group,
-    /// Every process group of the shell's session, asked with `SIGHUP`: an interactive
-    /// shell puts each job in a group of its own, and ignores `SIGTERM`.
+    /// Every process group of the shell's session, asked to end as when its terminal
+    /// closes (on Unix, with `SIGHUP`): an interactive shell puts each job in a group of its
+    /// own, and ignores `SIGTERM`.
     Session,
 }
 
@@ -432,8 +434,8 @@ impl ShellGroup {
             }
     }
 
-    /// Sends `SIGKILL` to every process the shell's [`Reach`] covers, then reaps the
-    /// shell; nothing once it is reaped.
+    /// Ends every process the shell's [`Reach`] covers at once (on Unix, `SIGKILL`), then
+    /// reaps the shell; nothing once it is reaped.
     fn kill_and_reap(&self) {
         self.ending.store(true, std::sync::atomic::Ordering::SeqCst);
         let mut child = lock(&self.child);
@@ -476,9 +478,9 @@ fn end_shell(
 }
 
 /// Waits up to `grace` for the shell to exit, without reaping it; then asks its group
-/// (or session) to end, and sends `SIGKILL` (which reaches only members still running)
-/// as soon as none is running or [`SHELL_TERM_GRACE`] has passed; only then reaps the
-/// shell. A worker the shell left behind when it exited is ended too, and no signal is
+/// (or session) to end, and ends it at once (on Unix, `SIGKILL`, which reaches only members
+/// still running) as soon as none is running or [`SHELL_TERM_GRACE`] has passed; only then
+/// reaps the shell. A worker the shell left behind when it exited is ended too, and no signal is
 /// ever sent after the reap.
 fn wait_then_end(group: &ShellGroup, grace: Duration) -> ShellEnd {
     let deadline = std::time::Instant::now() + grace;
@@ -511,7 +513,7 @@ fn wait_then_end(group: &ShellGroup, grace: Duration) -> ShellEnd {
 ///
 /// Enforced: nothing here waits on a consumer, and each reader drains for at most
 /// [`crate::terminal::DISCARD_LIMIT`]. Not enforced: reaping (`wait4`) has no time
-/// limit. Expected: a few milliseconds per shell, since `SIGKILL` cannot be caught and
+/// limit. Expected: a few milliseconds per shell, since ending (`SIGKILL`) cannot be caught and
 /// the only thing a killed process could wait on, its terminal output, is being read.
 fn end_shells_at_exit() {
     let shells = std::mem::take(&mut *lock(&SHELLS));
@@ -582,8 +584,9 @@ impl TermProcess {
     }
 
     /// Ends the shell's whole session on a thread of its own, so the caller does not
-    /// wait: `SIGHUP` and `SIGCONT` to every process group in it, `SIGKILL` to whatever
-    /// still runs after [`SHELL_TERM_GRACE`], then the shell is reaped. Call once.
+    /// wait: every process in it is asked to end (on Unix, `SIGHUP` and `SIGCONT` to every
+    /// process group in it), whatever still runs after [`SHELL_TERM_GRACE`] is ended (on
+    /// Unix, `SIGKILL`), then the shell is reaped. Call once.
     pub fn end(&self) {
         let _ = end_shell(self.0.clone(), Duration::ZERO);
     }
@@ -694,8 +697,9 @@ pub fn lead_own_group_std(cmd: &mut std::process::Command) {
     os::lead_own_group_std(cmd);
 }
 
-/// How long a child's group has between `SIGTERM` and `SIGKILL` when it is ended: Git
-/// removes its lock files when asked to end, so a cancelled command leaves none behind.
+/// How long a child's group has between being asked to end and being ended (on Unix,
+/// between `SIGTERM` and `SIGKILL`): Git removes its lock files when asked to end, so a
+/// cancelled command leaves none behind.
 pub const CHILD_TERM_GRACE: Duration = Duration::from_millis(500);
 
 /// Children started through [`lead_own_group`] (every `git` child of the runner) that
@@ -740,12 +744,12 @@ impl ChildEntry {
     }
 }
 
-/// The two signals a child's group is sent.
+/// The two ways a child's group is ended.
 #[derive(Clone, Copy)]
 enum GroupSignal {
-    /// `SIGTERM`: Git removes its lock files and ends.
+    /// Ask to end (on Unix, `SIGTERM`): Git removes its lock files and ends.
     Terminate,
-    /// `SIGKILL`: whatever still runs.
+    /// End at once (on Unix, `SIGKILL`): whatever still runs.
     Kill,
 }
 
@@ -830,9 +834,9 @@ impl ChildGroup {
         let _ = tokio::task::spawn_blocking(move || os::wait_child_exited(pid)).await;
     }
 
-    /// Ends the child's whole group and reaps the child: `SIGTERM`, then `SIGKILL` to
-    /// whatever still runs once the group has emptied or `grace` has passed. No signal is
-    /// sent once the child has been reaped.
+    /// Ends the child's whole group and reaps the child: asks it to end (on Unix,
+    /// `SIGTERM`), then ends whatever still runs (on Unix, `SIGKILL`) once the group has
+    /// emptied or `grace` has passed. No signal is sent once the child has been reaped.
     pub async fn end(&self, child: &mut tokio::process::Child, grace: Duration) {
         self.0.signal(GroupSignal::Terminate);
         let deadline = tokio::time::Instant::now() + grace;
@@ -843,8 +847,8 @@ impl ChildGroup {
         let _ = self.wait(child).await;
     }
 
-    /// Sends `SIGKILL` to the child's group at once, unless it has been reaped; for a
-    /// caller that cannot wait (a destructor). Whoever owns the child reaps it.
+    /// Ends the child's group at once (on Unix, `SIGKILL`), unless it has been reaped; for
+    /// a caller that cannot wait (a destructor). Whoever owns the child reaps it.
     pub fn kill(&self) {
         self.0.signal(GroupSignal::Kill);
     }
@@ -908,7 +912,8 @@ extern "C" fn exit_hook() {
 /// What the exit hook does: ends every registered child's group and every shell not yet
 /// reaped. Public so a test can run it without exiting; the app never calls it.
 ///
-/// Children's groups are asked to end first (`SIGTERM`, so Git removes its lock files),
+/// Children's groups are asked to end first (on Unix, `SIGTERM`, so Git removes its lock
+/// files),
 /// given at most [`CHILD_TERM_GRACE`] together, then killed; shells are ended as
 /// [`end_shells_at_exit`] says. Never panics (it runs inside `exit`).
 #[doc(hidden)]
