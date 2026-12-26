@@ -2564,10 +2564,15 @@ mod repository_rule_tests {
             r".\a",
         ] {
             assert!(!super::components_allowed(rel, both), "{rel}");
+            #[cfg(unix)]
             assert!(
                 super::components_allowed(rel, &['/']) || rel.contains("\\\\"),
                 "{rel}"
             );
+            // Windows: with `/` alone as the separator, the component holding `\` is still
+            // refused, by the name rule (`extra_name_rule` refuses the character itself).
+            #[cfg(windows)]
+            assert!(!super::components_allowed(rel, &['/']), "{rel}");
         }
         for rel in ["a/b.txt", r"a\b.txt", "a/b/c"] {
             assert!(super::components_allowed(rel, both), "{rel}");
