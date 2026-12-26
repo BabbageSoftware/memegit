@@ -13,7 +13,8 @@ npm run tauri dev
 ```
 
 [docs/develop/building.md](docs/develop/building.md) has the rest: the toolchain, the dependencies,
-the build profiles and what the app needs at run time.
+the build profiles and what the app needs at run time. Windows is not supported yet; the port is in progress,
+and [docs/develop/windows.md](docs/develop/windows.md) says how to build it on a Windows PC meanwhile.
 
 ## Before a pull request
 

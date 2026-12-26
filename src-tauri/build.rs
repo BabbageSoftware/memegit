@@ -26,7 +26,20 @@ fn build_askpass() {
         workspace.join("crates/askpass").display()
     );
 
-    let status = Command::new(env("CARGO"))
+    let mut cargo = Command::new(env("CARGO"));
+    // MSVC (Windows): the helper links the C runtime statically, as `tauri-build` makes the
+    // app do (`build > windows > staticVCRuntime`, on by default), so a Windows without the
+    // Visual C++ Redistributable can still start it beside the app. Added to the flags cargo
+    // gave this script, which the inner build otherwise inherits as they are.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        let mut flags = std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
+        if !flags.is_empty() {
+            flags.push('\x1f');
+        }
+        flags.push_str("-Ctarget-feature=+crt-static");
+        cargo.env("CARGO_ENCODED_RUSTFLAGS", flags);
+    }
+    let status = cargo
         .current_dir(workspace)
         .args([
             "build",
