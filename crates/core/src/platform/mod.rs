@@ -1033,6 +1033,13 @@ pub fn prompt_connect(path: &Path) -> std::io::Result<PromptStream> {
     os::connect(path).map(PromptStream)
 }
 
+/// True when `error`, from [`PromptListener::accept`], means the listener can serve no one
+/// again (Windows: no new pipe instance could be made). Never on Unix, where every accept error
+/// is transient.
+pub(crate) fn listener_gone(error: &std::io::Error) -> bool {
+    os::listener_gone(error)
+}
+
 /// A socket accepting prompt connections.
 pub struct PromptListener(os::Listener);
 
@@ -1857,6 +1864,18 @@ mod seam_tests {
     #[cfg(target_os = "macos")]
     fn the_prompt_folder_goes_in_the_temporary_folder_on_macos() {
         assert_eq!(super::prompt_parent_dir(), std::env::temp_dir());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn no_accept_error_means_the_listener_is_gone_on_unix() {
+        for kind in [
+            std::io::ErrorKind::BrokenPipe,
+            std::io::ErrorKind::Other,
+            std::io::ErrorKind::Interrupted,
+        ] {
+            assert!(!super::listener_gone(&std::io::Error::from(kind)));
+        }
     }
 
     #[test]

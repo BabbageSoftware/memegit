@@ -23,7 +23,6 @@
 //! for that client and the hub's loop sees it is closed. Once no new instance can be made,
 //! `accept` fails at once on every call and never waits again (see [`Next::Failed`]). A later
 //! start uses a new random name, so nothing left here can stand in its way.
-
 //!
 //! The visibility of the items `platform/mod.rs` reaches through `windows/mod.rs` is
 //! `pub(in crate::platform)` (the frame re-exports them one level up); helpers used only in
@@ -115,9 +114,7 @@ impl Listener {
     pub(in crate::platform) fn accept(&self) -> io::Result<(Stream, ())> {
         let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
         let Next::Waiting(mut instance) = std::mem::replace(&mut *next, Next::Failed) else {
-            return Err(io::Error::other(
-                "the prompt pipe is no longer served: no new instance of it could be made",
-            ));
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, ListenerGone));
         };
         // SAFETY: ConnectNamedPipe takes the pipe handle and the OVERLAPPED that `overlapped`
         // keeps alive until the operation has ended.
@@ -153,6 +150,29 @@ impl Listener {
         }
         Ok((instance, ()))
     }
+}
+
+/// The error [`Listener::accept`] gives once the pipe is no longer served ([`Next::Failed`]),
+/// which [`listener_gone`] recognises by its type (not by its kind alone, which a Windows error
+/// code could also map to).
+#[derive(Debug)]
+struct ListenerGone;
+
+impl std::fmt::Display for ListenerGone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the prompt pipe is no longer served: no new instance of it could be made")
+    }
+}
+
+impl std::error::Error for ListenerGone {}
+
+/// [`super::super::listener_gone`]: true for the error [`Listener::accept`] gives once no new
+/// instance of the pipe could be made, after which it can serve no one again.
+pub(in crate::platform) fn listener_gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::BrokenPipe
+        && error
+            .get_ref()
+            .is_some_and(|inner| inner.is::<ListenerGone>())
 }
 
 /// One new instance of the pipe `name`: duplex, overlapped, byte mode, remote clients
@@ -351,14 +371,25 @@ mod tests {
         }
     }
 
+    /// True when `accepted` is the error that says the pipe is no longer served.
+    fn listen_gone(accepted: io::Result<(Stream, ())>) -> bool {
+        accepted.err().is_some_and(|e| listener_gone(&e))
+    }
+
+    #[test]
+    fn other_errors_are_not_the_listener_gone() {
+        assert!(!listener_gone(&io::Error::from(io::ErrorKind::BrokenPipe)));
+        assert!(!listener_gone(&io::Error::other("x")));
+    }
+
     #[test]
     fn once_no_instance_can_be_made_accept_fails_at_once_and_claims_nothing() {
         let path = endpoint();
         let listener = listen(&path).unwrap();
         *listener.next.lock().unwrap() = Next::Failed;
         let started = Instant::now();
-        assert!(listener.accept().is_err());
-        assert!(listener.accept().is_err());
+        assert!(listen_gone(listener.accept()));
+        assert!(listen_gone(listener.accept()));
         assert!(started.elapsed() < Duration::from_secs(1));
         // The first instance is gone with the state, and nothing claimed the name again.
         assert!(connect(&path).is_err());

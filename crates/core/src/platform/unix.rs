@@ -544,6 +544,12 @@ pub(super) fn connect(path: &Path) -> io::Result<Stream> {
     Stream::connect(path)
 }
 
+/// [`super::listener_gone`]: never on Unix. A socket that accepts can always accept again; an
+/// accept error here is transient (the hub waits and retries).
+pub(super) fn listener_gone(_error: &io::Error) -> bool {
+    false
+}
+
 /// True when the process at the other end of `stream` runs as this user.
 pub(super) fn peer_is_same_user(stream: &Stream) -> bool {
     use std::os::fd::AsRawFd;

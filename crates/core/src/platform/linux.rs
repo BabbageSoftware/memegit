@@ -14,7 +14,8 @@ compile_error!("memegit: Linux is not ported yet (stream S1).");
 //   wake_pipe;
 // - prompt transport: Listener (accept), Stream (Read, Write, set_read_timeout,
 //   set_write_timeout), MAX_SOCKET_PATH (107 on Linux), listen, connect,
-//   peer_is_same_user (SO_PEERCRED, already written), prompt_endpoint;
+//   peer_is_same_user (SO_PEERCRED, already written), prompt_endpoint, listener_gone
+//   (unix.rs: always false);
 // - files: make_private_dir, create_private_dir, write_private_file, dir_identity,
 //   is_executable, set_executable, make_symlink, program_in, canonical, same_path,
 //   path_starts_with, extra_name_rule, stat_fields, replace_keeping_attributes,
