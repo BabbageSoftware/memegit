@@ -522,8 +522,9 @@ parse check and the cache clear). Why vendored: so that four changes can be made
 
 The copies carry `LICENSE-MIT` and `LICENSE-APACHE`, written in the repository (the published
 packages ship none); memegit uses the crates under MIT. The crates they bring into `Cargo.lock`
-are listed with their licences in `THIRD-PARTY-NOTICES.md`. The licence texts are not shipped
-inside the app bundle: `tauri.conf.json` names no resources.
+are listed with their licences in `THIRD-PARTY-NOTICES.md`. Both texts of each copy, and those of
+every crate they bring that ships in the app, are in `src-tauri/resources/THIRD-PARTY-NOTICES.txt`,
+which `bundle.resources` in `tauri.conf.json` puts in the app bundle's `Contents/Resources/`.
 
 The root `Cargo.toml` comment above `[patch.crates-io]` names all four changes, the facts store
 among them.
@@ -610,6 +611,4 @@ median under 150 ms.
   is what Git stages.
 - **`NotClean` has several causes** (a conflict, a warning, a line merge, a settling that drops a
   side); the interface says one sentence for all of them.
-- **Licence texts** are in `vendor/` and listed in `THIRD-PARTY-NOTICES.md`, not shipped inside
-  the app bundle.
 - **The soft time limit**: a file already in the library when 5 s pass runs to its end.

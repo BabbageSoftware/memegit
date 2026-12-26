@@ -25,7 +25,7 @@ npm run check
 
 It type checks the interface, checks its comments, runs the interface tests, builds the interface
 and checks the size it loads at launch; on the Rust side it runs `cargo fmt --check`, clippy with
-warnings as errors, and the Rust tests. While you work, run only the tests that prove the change.
+warnings as errors, the check that the third-party notices are current, and the Rust tests. While you work, run only the tests that prove the change.
 What each step proves, and how to run one test, is in
 [docs/develop/checks.md](docs/develop/checks.md). A change to the speed of the core passes the gates
 in [docs/develop/benchmarks-and-gates.md](docs/develop/benchmarks-and-gates.md).
@@ -44,6 +44,9 @@ The ones that matter most (all of them: [docs/develop/conventions.md](docs/devel
   and where it is kept. A new feature follows the rule it falls under.
 - **`src/ipc/bindings.ts` is generated.** Do not edit it by hand. After changing a command or a type
   that crosses to the interface, run `npm run bindings` and commit the result.
+- **`src-tauri/resources/THIRD-PARTY-NOTICES.txt` is generated.** Do not edit it by hand. After
+  adding, removing or updating a dependency (a crate or an npm package), run `npm run notices`
+  and commit the result.
 - **Commit messages** follow [the history's form](docs/develop/conventions.md#commit-messages).
 
 ## Where to start

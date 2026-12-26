@@ -112,11 +112,16 @@ The npm scripts, as `package.json` defines them:
 | `npm run build` | `vite build` | Builds the interface into `dist/`. It does not type check; `npm run check` runs `tsc --noEmit` separately. |
 | `npm run tauri dev` | `tauri` with `dev` | The Tauri CLI. It runs `beforeDevCommand` (`npm run dev`) and opens the app on `devUrl` (`http://localhost:5173`), both from `src-tauri/tauri.conf.json`. |
 | `npm run tauri build` | `tauri` with `build` | The Tauri CLI. It runs `beforeBuildCommand` (`npm run build`), builds the app from `frontendDist` (`../dist`) and bundles it. |
+| `npm run notices` | `node scripts/third-party-notices.mjs` | Writes `src-tauri/resources/THIRD-PARTY-NOTICES.txt`, the third-party packages that ship with their licence texts (see [checks.md](checks.md), "The third-party notices"). Run it, and commit the result, whenever a dependency changes. |
 
-`tauri.conf.json` sets the bundle: `targets` is `["app"]`, `minimumSystemVersion` is `13.3`, and
-`externalBin` is `["binaries/memegit-askpass"]`. The result lands at
+`tauri.conf.json` sets the bundle: `targets` is `["app"]`, `minimumSystemVersion` is `13.3`,
+`externalBin` is `["binaries/memegit-askpass"]`, and `resources` maps
+`resources/THIRD-PARTY-NOTICES.txt` and `../LICENSE` (paths from `src-tauri/`) to
+`THIRD-PARTY-NOTICES.txt` and `LICENSE`. The result lands at
 `target/release/bundle/macos/memegit.app`, with `memegit-askpass` beside the executable in
-`memegit.app/Contents/MacOS/`. It is not signed or notarised: `tauri.conf.json` names no signing
+`memegit.app/Contents/MacOS/`, and the two text files in `memegit.app/Contents/Resources/`.
+The app's build script (`tauri_build`) also copies them next to the binary in the cargo target
+folder (`target/debug/`, for example), and a build fails when one of them is missing. It is not signed or notarised: `tauri.conf.json` names no signing
 identity. The measurement scripts run the binary at `target/release/memegit`, which they say
 `npm run tauri build` makes.
 
@@ -209,8 +214,9 @@ How they are wired in:
 - Every other package outside the workspace, the crates the two copies depend on included, is the
   crates.io release `Cargo.lock` names. A build needs no network for the two copies; it needs the
   crates.io registry for the rest.
-- The copies carry `LICENSE-MIT` and `LICENSE-APACHE`. memegit uses them under MIT. The crates
-  they bring are listed with their licences in `THIRD-PARTY-NOTICES.md`.
+- The copies carry `LICENSE-MIT` and `LICENSE-APACHE`. memegit uses them under MIT. Both
+  texts of each copy, and those of the crates they bring, are in
+  `src-tauri/resources/THIRD-PARTY-NOTICES.txt`, which the app bundle carries.
 
 To move to a new version, follow "Redoing the changes on a new version" in `vendor/README.md`.
 Its last step runs the resolver's tests, which are modules of the `it` program and one program
