@@ -334,6 +334,8 @@ enum Reach {
 struct ShellGroup {
     /// The shell's process id, also its group's (and session's) id.
     pid: u32,
+    /// The processes ending the shell reaches: its group (and session).
+    tree: os::Tree,
     /// The shell while it is unreaped; `None` once reaped. Its lock is held to signal the
     /// shell's processes and to reap it.
     child: std::sync::Mutex<Option<Box<dyn Reap>>>,
@@ -351,6 +353,7 @@ impl ShellGroup {
         ensure_exit_hook();
         let group = std::sync::Arc::new(ShellGroup {
             pid,
+            tree: os::Tree::led_by(pid),
             child: std::sync::Mutex::new(Some(child)),
             reach,
             ending: std::sync::atomic::AtomicBool::new(false),
@@ -412,8 +415,8 @@ impl ShellGroup {
         let child = lock(&self.child);
         if child.is_some() {
             match self.reach {
-                Reach::Group => os::terminate_group(self.pid),
-                Reach::Session => os::hang_up_session(self.pid),
+                Reach::Group => self.tree.ask_to_end(),
+                Reach::Session => self.tree.hang_up_session(),
             }
         }
     }
@@ -424,8 +427,8 @@ impl ShellGroup {
         let child = lock(&self.child);
         child.is_some()
             && match self.reach {
-                Reach::Group => os::group_has_live_member(self.pid),
-                Reach::Session => os::session_has_live_member(self.pid),
+                Reach::Group => self.tree.has_live_member(),
+                Reach::Session => self.tree.session_has_live_member(),
             }
     }
 
@@ -436,8 +439,8 @@ impl ShellGroup {
         let mut child = lock(&self.child);
         if let Some(mut shell) = child.take() {
             match self.reach {
-                Reach::Group => os::kill_group(self.pid),
-                Reach::Session => os::kill_session(self.pid),
+                Reach::Group => self.tree.end(),
+                Reach::Session => self.tree.kill_session(),
             }
             shell.reap();
         }
@@ -713,6 +716,8 @@ pub struct ChildGroup(std::sync::Arc<ChildEntry>);
 struct ChildEntry {
     /// The child's process id, also its group's id.
     pid: u32,
+    /// The processes ending the child reaches: its group.
+    tree: os::Tree,
     /// True until the child has been reaped.
     unreaped: std::sync::Mutex<bool>,
 }
@@ -723,15 +728,15 @@ impl ChildEntry {
         let unreaped = lock(&self.unreaped);
         if *unreaped {
             match signal {
-                GroupSignal::Terminate => os::terminate_group(self.pid),
-                GroupSignal::Kill => os::kill_group(self.pid),
+                GroupSignal::Terminate => self.tree.ask_to_end(),
+                GroupSignal::Kill => self.tree.end(),
             }
         }
     }
 
     /// True while a process of the group, other than an exited leader, is running.
     fn has_live_member(&self) -> bool {
-        *lock(&self.unreaped) && os::group_has_live_member(self.pid)
+        *lock(&self.unreaped) && self.tree.has_live_member()
     }
 }
 
@@ -763,6 +768,7 @@ impl ChildGroup {
         ensure_exit_hook();
         let entry = std::sync::Arc::new(ChildEntry {
             pid,
+            tree: os::Tree::led_by(pid),
             unreaped: std::sync::Mutex::new(true),
         });
         lock(&CHILD_GROUPS).push(entry.clone());
@@ -923,9 +929,9 @@ pub fn end_children_at_exit() {
 }
 
 /// A program that prints nothing and exits non-zero: the prompt helper used when
-/// no prompt may be answered.
+/// no prompt may be answered. Safety: with it, no prompt can be answered.
 pub fn no_answer_program() -> PathBuf {
-    PathBuf::from(os::NO_ANSWER)
+    os::no_answer_program()
 }
 
 /// Listens for credential prompts on a local socket at `path`. The folder holding it
@@ -1057,13 +1063,13 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     os::write_private_file(path, bytes)
 }
 
-/// Programs a command Git runs through the shell may name, by their full paths: copying a
-/// file, printing one, and picking a line out of one.
-pub const COPY_PROGRAM: &str = "/bin/cp";
-/// The program that prints a file, by its full path.
-pub const CAT_PROGRAM: &str = "/bin/cat";
-/// The program that picks a line out of a file, by its full path.
-pub const SED_PROGRAM: &str = "/usr/bin/sed";
+/// Programs a command Git runs through the shell may name, by their full paths as Git's
+/// shell sees them: copying a file, printing one, and picking a line out of one.
+pub const COPY_PROGRAM: &str = os::COPY_PROGRAM;
+/// The program that prints a file, by its full path as Git's shell sees it.
+pub const CAT_PROGRAM: &str = os::CAT_PROGRAM;
+/// The program that picks a line out of a file, by its full path as Git's shell sees it.
+pub const SED_PROGRAM: &str = os::SED_PROGRAM;
 
 /// Reads `major.minor.patch` from `git --version` output; extra parts are ignored
 /// (`2.35.1.windows.2`) and a missing patch counts as 0.

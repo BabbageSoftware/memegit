@@ -8,12 +8,11 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 pub(super) use super::unix::{
-    Listener, MAX_SOCKET_PATH, NO_ANSWER, PtyFd, Stream, at_exit, child_exited, connect,
-    create_private_dir, dir_identity, group_has_live_member, hang_up_session, is_executable,
-    kill_group, kill_session, lead_own_group, lead_own_group_std, listen, make_private_dir,
-    make_symlink, peer_is_same_user, process_alive, pty_fd, random_bytes, session_has_live_member,
-    set_executable, spawn_login_shell, terminate_group, wait_child_exited, wake_pipe,
-    write_private_file,
+    CAT_PROGRAM, COPY_PROGRAM, Listener, MAX_SOCKET_PATH, PtyFd, SED_PROGRAM, Stream, Tree,
+    at_exit, child_exited, connect, create_private_dir, dir_identity, is_executable,
+    lead_own_group, lead_own_group_std, listen, make_private_dir, make_symlink, no_answer_program,
+    peer_is_same_user, process_alive, pty_fd, random_bytes, set_executable, spawn_login_shell,
+    wait_child_exited, wake_pipe, write_private_file,
 };
 
 /// Install locations checked after `PATH`, in order.
