@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 # Started by Git and SSH many times: the standard library only, and on Windows `windows-sys`
-# (Windows API declarations only) for the named pipe and the server's user check.
+# (Windows API declarations only) for the named pipe and the checks of the server's user.
 [[bin]]
 name = "memegit-askpass"
 path = "src/main.rs"
@@ -19,6 +19,7 @@ test = false
 windows-sys = { version = "0.61.2", features = [
   "Win32_Foundation",
   "Win32_Security",
+  "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",
   "Win32_System_IO",
   "Win32_System_Pipes",

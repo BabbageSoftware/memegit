@@ -18,13 +18,15 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, HANDLE,
-    INVALID_HANDLE_VALUE, WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    INVALID_HANDLE_VALUE, LocalFree, WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
 use windows_sys::Win32::Security::{
-    EqualSid, GetTokenInformation, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    EqualSid, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING, ReadFile,
+    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING, READ_CONTROL, ReadFile,
     SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
@@ -100,9 +102,11 @@ impl Stream {
     /// error; `TimedOut` when time ran out, after the operation is cancelled and has ended.
     ///
     /// Whatever `start` hands the kernel (a buffer) must stay valid until this returns: it
-    /// returns only once the operation has ended.
+    /// returns only once the operation has ended. `&mut self`: one operation at a time per
+    /// stream, since every operation signals the same event (a second thread woken by another
+    /// operation's end could return while its own was still running).
     pub(crate) fn overlapped(
-        &self,
+        &mut self,
         ms: u32,
         start: impl FnOnce(HANDLE, *mut OVERLAPPED) -> BOOL,
     ) -> io::Result<u32> {
@@ -127,11 +131,13 @@ impl Stream {
                     io::Error::last_os_error()
                 };
                 // SAFETY: cancels only the operation started on `overlapped`, which is live.
-                unsafe { CancelIoEx(pipe, &overlapped) };
+                // Raw pointers only: no reference to `overlapped` while the kernel may write it.
+                unsafe { CancelIoEx(pipe, &raw const overlapped) };
                 let mut moved: u32 = 0;
                 // SAFETY: waits until the operation has ended (cancelled, or done just before
                 // the cancel), so neither `overlapped` nor the buffer is used after this.
-                let done: BOOL = unsafe { GetOverlappedResult(pipe, &overlapped, &mut moved, 1) };
+                let done: BOOL =
+                    unsafe { GetOverlappedResult(pipe, &raw const overlapped, &mut moved, 1) };
                 if done != 0 {
                     return Ok(moved);
                 }
@@ -141,7 +147,7 @@ impl Stream {
         let mut moved: u32 = 0;
         // SAFETY: the operation has ended (at once, or its event is signalled); only reads
         // `overlapped`.
-        let done: BOOL = unsafe { GetOverlappedResult(pipe, &overlapped, &mut moved, 0) };
+        let done: BOOL = unsafe { GetOverlappedResult(pipe, &raw const overlapped, &mut moved, 0) };
         if done == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -220,8 +226,12 @@ fn wait_millis(timeout: Option<Duration>) -> io::Result<u32> {
 /// - Opened with `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`: the server may learn who
 ///   connected, never act as this user.
 /// - While every instance is busy, tries again every [`BUSY_RETRY`] for up to [`BUSY_WAIT`].
-/// - The server's process (`GetNamedPipeServerProcessId`) must run as this user's SID
-///   (`PermissionDenied` otherwise).
+/// - The pipe object's owner must be this user's SID (the server makes it so with `O:<sid>`;
+///   another user cannot create an object owned by our SID), then, as a second line, the
+///   server's process (`GetNamedPipeServerProcessId`) must run as this user. The owner check
+///   is what holds when the name has lapsed (the app is gone while a Git run lives) and another
+///   user has created a pipe of that name, counting on a process id reused by one of ours.
+///   `PermissionDenied` otherwise.
 pub(crate) fn connect(name: &str) -> io::Result<Stream> {
     if !super::pipe_name::is_local_pipe_name(name) {
         return Err(io::Error::new(
@@ -237,7 +247,7 @@ pub(crate) fn connect(name: &str) -> io::Result<Stream> {
         let handle: HANDLE = unsafe {
             CreateFileW(
                 wide_name.as_ptr(),
-                GENERIC_READ | GENERIC_WRITE,
+                GENERIC_READ | GENERIC_WRITE | READ_CONTROL,
                 FILE_SHARE_NONE,
                 std::ptr::null(),
                 OPEN_EXISTING,
@@ -257,6 +267,12 @@ pub(crate) fn connect(name: &str) -> io::Result<Stream> {
     // SAFETY: `handle` is a new, valid handle that nothing else owns.
     let pipe: OwnedHandle = unsafe { OwnedHandle::from_raw_handle(handle) };
     let stream = Stream::new(pipe)?;
+    if !owned_by_this_user(stream.handle()) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the prompt pipe is owned by another user",
+        ));
+    }
     let mut server: u32 = 0;
     // SAFETY: the handle is a live pipe handle; writes one integer we own.
     if unsafe { GetNamedPipeServerProcessId(stream.handle(), &mut server) } == 0 {
@@ -269,6 +285,40 @@ pub(crate) fn connect(name: &str) -> io::Result<Stream> {
         ));
     }
     Ok(stream)
+}
+
+/// True when the object open as `handle` (opened with `READ_CONTROL`) is owned by this
+/// process's user. `SE_KERNEL_OBJECT`: a query on the handle alone (`GetSecurityInfo` supports
+/// every kernel object type with it, a pipe end included), with none of `SE_FILE_OBJECT`'s
+/// file-system handling. False when the owner cannot be read.
+fn owned_by_this_user(handle: HANDLE) -> bool {
+    let Ok(me) = UserSid::of_this_process() else {
+        return false;
+    };
+    let mut owner: PSID = std::ptr::null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: `handle` is live for the call; writes two pointers, the descriptor ours to free,
+    // the owner into it. No group, DACL or SACL asked for.
+    let code: u32 = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if code != 0 {
+        return false;
+    }
+    // SAFETY: `owner` points into `descriptor`, live until it is freed below.
+    let same: bool = !owner.is_null() && unsafe { EqualSid(owner, me.as_psid()) } != 0;
+    // SAFETY: allocated by GetSecurityInfo, for LocalFree; not used after.
+    unsafe { LocalFree(descriptor) };
+    same
 }
 
 /// True when process `pid` runs as this process's user: both tokens' user SIDs are equal.
