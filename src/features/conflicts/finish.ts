@@ -97,7 +97,7 @@ function ask(repoId: RepoId, op: OpKind, options: { title: string; body: string;
   const p: Pending = { op, withdraw: new AbortController() };
   if (mount) mount.pending.add(p);
   else p.withdraw.abort();
-  return confirm({ ...options, danger: true, signal: p.withdraw.signal }).then((yes) => {
+  return confirm({ ...options, danger: true, signal: p.withdraw.signal, repoId }).then((yes) => {
     mount?.pending.delete(p);
     return yes && mount !== undefined && attached.get(repoId) === mount && !p.withdraw.signal.aborted;
   });

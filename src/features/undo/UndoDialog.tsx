@@ -126,7 +126,7 @@ export function UndoView({ id, plan, onClose, onReplan }: UndoViewProps) {
     if (stuck === null || running.current || writeInFlight(id) !== null) return;
     running.current = true;
     const title = stepTitle(plan.title);
-    void confirm({ title: `Drop the step “${oneLine(title)}”?`, body: dropBody(plan.gives_up, plan.gives_up_staging), action: "Drop step", danger: true }).then((yes) => {
+    void confirm({ title: `Drop the step “${oneLine(title)}”?`, body: dropBody(plan.gives_up, plan.gives_up_staging), action: "Drop step", danger: true, repoId: id }).then((yes) => {
       if (!yes) {
         running.current = false;
         return;
@@ -135,8 +135,15 @@ export function UndoView({ id, plan, onClose, onReplan }: UndoViewProps) {
       // Sent with exactly what the confirmation named: the core refuses when the drop
       // would now give up more, and the dialog then shows the plan as it is now.
       gatedWrite(id, `Dropping ${title}`, (opId) => commands.undoDrop(id, stuck, plan.gives_up, plan.gives_up_staging, opId), { refresh: false }).then((r) => {
-        if (r?.ok) notifyInfo(`Dropped: ${oneLine(title)}. It can no longer be undone.`);
-        if (r && !r.ok && r.error.message === DROP_CHANGED) {
+        // Refused (another write got in first, as the notice says): nothing was sent, and the
+        // dialog stays for another try.
+        if (r === null) {
+          running.current = false;
+          setDropping(false);
+          return;
+        }
+        if (r.ok) notifyInfo(`Dropped: ${oneLine(title)}. It can no longer be undone.`);
+        if (!r.ok && r.error.message === DROP_CHANGED) {
           commands.undoPlan(id).then(onReplan, (e) => {
             notifyError(toCoreError(e));
             onClose();

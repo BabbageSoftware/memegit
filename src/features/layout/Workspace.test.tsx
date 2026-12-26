@@ -1,6 +1,6 @@
 // One repository's workspace with the core mocked: the references, the graph and its runs,
-// menus and dialogs and their withdrawal on a references read, the write gate's running line
-// and Cancel, drag and drop onto the working row and branches, the diff cover over the
+// menus and dialogs and their withdrawal on a references read, the write gate's running write
+// in the status bar's running indicator and its Cancel, drag and drop onto the working row and branches, the diff cover over the
 // History section and its focus, the bottom panel, and a repository whose folder goes.
 import { headOidFromRefs } from "../../test/headOid";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";

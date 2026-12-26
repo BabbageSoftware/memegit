@@ -622,6 +622,52 @@ test("cancelling the force confirmation sends nothing, and the notice still offe
   expect(within(rejection()).getByRole("button", { name: "Force push…" })).toBeTruthy();
 });
 
+test("Force push… while another write runs asks nothing and keeps its card; it says, as information, what to wait for", async () => {
+  render(<Repo />);
+  await settle();
+  const notice = await rejectPush();
+  let finish!: (v: null) => void;
+  act(() => void runWrite(1, "Fetching app", () => new Promise<null>((r) => (finish = r))));
+  try {
+    fireEvent.click(within(notice).getByRole("button", { name: "Force push…" }));
+    await settle();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(commands.pushTarget).not.toHaveBeenCalled();
+    expect(notifications().find((n) => n.message === "Wait for “Fetching app” to finish.")?.kind).toBe("info");
+    expect(within(rejection()).getByRole("button", { name: "Force push…" })).toBeTruthy();
+  } finally {
+    await act(async () => finish(null));
+    await settle();
+  }
+});
+
+test("a write that starts while the force confirmation is open blocks Force push with the reason; the card stays until the push is sent", async () => {
+  render(<Repo />);
+  await settle();
+  const dialog = await openForceConfirmation();
+  let finish!: (v: null) => void;
+  act(() => void runWrite(1, "Fetching app", () => new Promise<null>((r) => (finish = r))));
+  passArming();
+  const action = within(dialog).getByRole("button", { name: "Force push" });
+  try {
+    expect(action.getAttribute("aria-disabled")).toBe("true");
+    expect(action.title).toBe("Wait for “Fetching app” to finish");
+    fireEvent.click(action);
+    await settle();
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    expect(commands.pushBranch).toHaveBeenCalledTimes(1);
+    expect(within(rejection()).getByRole("button", { name: "Force push…" })).toBeTruthy();
+  } finally {
+    await act(async () => finish(null));
+    await settle();
+  }
+  commands.pushBranch.mockResolvedValueOnce(null);
+  fireEvent.click(action);
+  await settle();
+  expect(commands.pushBranch).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("button", { name: "Force push…" })).toBeNull();
+});
+
 /** A references change of repository 1, read as `r`. */
 async function refsChange(r: Refs_Serialize) {
   commands.refsList.mockResolvedValue(r);
@@ -1096,7 +1142,7 @@ test("a clone retried from its notice never shows or keeps a password typed in t
   expect(document.body.innerHTML).not.toContain("s3cret");
 });
 
-test("a fetch's operation id is the write's own, so Cancel in the toast and in the running band stop the same run", async () => {
+test("a fetch's operation id is the write's own, so Cancel in the running indicator stops the same run", async () => {
   render(<Repo />);
   await settle();
   const run = deferred<null>();

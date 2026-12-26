@@ -159,7 +159,7 @@ function confirmWhile(
       if (asking.get(key)?.n !== n) return false;
       asking.delete(key);
       const body = typeof options.body === "string" ? options.body : options.body(undo.kind === "undoable");
-      return confirm({ ...options, body, danger: true, undo, signal: watch.signal });
+      return confirm({ ...options, body, danger: true, undo, signal: watch.signal, repoId: bench.repoId });
     })
     .then((yes) => {
       watch.stop();

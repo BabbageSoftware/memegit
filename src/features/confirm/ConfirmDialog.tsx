@@ -16,13 +16,18 @@
  * button are described by that line for screen readers.
  * The action does nothing until the dialog has been on top for `ARMING_MS`, by pointer
  * or keyboard, so a double click or a key meant for something else never confirms it.
+ * While another write of the confirmation's repository runs (`repoId`), the action is
+ * aria-disabled with `Wait for “…” to finish` as its tip and a line saying so, and does
+ * nothing; it is usable again when that write ends.
  *
  * A credential prompt is drawn above it. While one is shown this dialog is inert and
  * ignores every key and press, so nothing meant for the prompt can answer it. When the
  * prompt closes, focus comes back to Cancel.
  */
 import { useId, useRef, useSyncExternalStore } from "react";
+import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
+import { useWriteInFlight } from "../layout/writeGate";
 import { oneLine, visibleText } from "../oplog/text";
 import { confirmQueue, subscribeConfirm, type ConfirmRequest } from "./confirm";
 
@@ -58,6 +63,9 @@ function Dialog({ request, waiting }: { request: ConfirmRequest; waiting: number
   const dangerId = useId();
   const { options } = request;
   const undo = options.undo ?? { kind: "final", reason: null };
+  // No repository: no gate to wait for (a repository id is never negative).
+  const running = useWriteInFlight(options.repoId ?? -1);
+  const busy = options.repoId === undefined ? null : busyText(running);
 
   return (
     <Modal
@@ -91,6 +99,7 @@ function Dialog({ request, waiting }: { request: ConfirmRequest; waiting: number
           <p id={bodyId} className="min-h-0 select-text overflow-y-auto break-words whitespace-pre-wrap">
             {visibleText(options.body)}
           </p>
+          {busy && <p className="text-xs text-fg-muted">{busy}.</p>}
           {waiting > 0 && (
             <p className="text-xs text-fg-muted">
               {waiting} more waiting for an answer after this one.
@@ -108,8 +117,10 @@ function Dialog({ request, waiting }: { request: ConfirmRequest; waiting: number
             <button
               type="button"
               aria-describedby={dangerId}
-              className="rounded border border-danger bg-danger px-3 py-1 font-semibold text-bg hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-danger"
-              onClick={() => armed() && request.answer(true)}
+              aria-disabled={busy ? true : undefined}
+              title={busy ?? undefined}
+              className="rounded border border-danger bg-danger px-3 py-1 font-semibold text-bg hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-danger aria-disabled:opacity-50"
+              onClick={() => armed() && busy === null && request.answer(true)}
             >
               {options.action}
             </button>

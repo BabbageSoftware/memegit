@@ -261,7 +261,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
 
   function ask(options: { title: string; body: string; action: string }) {
     const life = lifetime.current;
-    return confirm({ ...options, danger: true, signal: life.signal }).then((yes) => yes && !life.signal.aborted && alive.current);
+    return confirm({ ...options, danger: true, signal: life.signal, repoId }).then((yes) => yes && !life.signal.aborted && alive.current);
   }
 
   /** The merge tool closed: `note` says what came of it, about the file as it is now. */
@@ -317,7 +317,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
       return false;
     };
     const ask = (options: { title: string; body: string; action: string }) =>
-      confirm({ ...options, danger: true, signal: attempt.signal }).then((yes) => (current() ? yes : false));
+      confirm({ ...options, danger: true, signal: attempt.signal, repoId }).then((yes) => (current() ? yes : false));
 
     // The file's text as read just before writing; the write is conditional on it.
     let expected: string | null = null;

@@ -424,7 +424,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
         if (askingNow.current.get(f.path)?.n !== n) return false;
         askingNow.current.delete(f.path);
         setAsking(new Set(askingNow.current.keys()));
-        return confirm({ ...discardWording(f, asked, undo.kind === "undoable"), undo, signal: withdraw.signal });
+        return confirm({ ...discardWording(f, asked, undo.kind === "undoable"), undo, signal: withdraw.signal, repoId });
       })
       .then((yes) => {
         life.signal.removeEventListener("abort", stopFollowing);

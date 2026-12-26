@@ -10,6 +10,8 @@ import { commands, type CoreError, type PushTo, type Refs_Serialize, type RepoId
 import { toCoreError } from "../../ipc/errors";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { confirm } from "../confirm/confirm";
+import { notifyBusy } from "../layout/gatedWrite";
+import { writeInFlight } from "../layout/writeGate";
 import { hasNoticeWith, notifyError, withdrawNotice, type NoticeAction } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { addNotification, notifications } from "../notify/store";
@@ -151,7 +153,9 @@ function watchRefs(repoId: RepoId, still: (r: Refs_Serialize) => boolean, wanted
  * The forced push is sent only on a yes, leased on the remote-tracking commit shown, from
  * the source and commit the core planned. An offer that no longer holds (`refusedAt`
  * differs) goes with `REMOTE_MOVED`; with no remote-tracking copy to lease on, the person
- * is told to fetch first.
+ * is told to fetch first. While another write of the repository runs, nothing is asked and
+ * the card keeps its offer (`notifyBusy`); the confirmation waits while one runs, and the
+ * card goes only when the forced push is sent.
  */
 function offerForce(
   repoId: RepoId,
@@ -162,6 +166,8 @@ function offerForce(
   refusedAt: string | null,
   dismiss: () => void,
 ): void {
+  // While another write runs nothing is asked, and the card keeps its offer.
+  if (writeInFlight(repoId) !== null) return notifyBusy(repoId);
   // A references change while the two reads run may not be in them, and the watch below
   // starts only once they answer: then they are made again.
   let moved = false;
@@ -234,6 +240,7 @@ function offerForce(
         action: "Force push",
         danger: true,
         signal: watch.signal,
+        repoId,
       }).then((yes) => {
         watch.stop();
         // Withdrawn because what it named moved: the offer goes with words. Withdrawn because
@@ -244,6 +251,8 @@ function offerForce(
           return;
         }
         if (!yes || watch.signal.aborted) return;
+        // The offer stays on its card unless the forced push is sent now.
+        if (writeInFlight(repoId) !== null) return notifyBusy(repoId);
         dismiss();
         return pushRepo(repoId, name, pushed, to, { lease, remote: target.remote, branch: target.branch, source: target.source, source_oid: target.source_oid }).then(
           () => undefined,
