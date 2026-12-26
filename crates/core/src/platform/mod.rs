@@ -1020,10 +1020,15 @@ pub fn prompt_listen(path: &Path) -> Result<PromptListener> {
         detail: Some(format!("{}: {e}", path.display())),
         log_entry: None,
     };
-    let dir = path
-        .parent()
-        .ok_or_else(|| io_error("use the socket folder", std::io::ErrorKind::NotFound.into()))?;
-    os::make_private_dir(dir).map_err(|e| io_error("make the socket folder private", e))?;
+    // A socket lives in a folder of ours; a Windows pipe name (`\\.\pipe\…`) lives in no
+    // folder, and the pipe's own DACL keeps others out.
+    #[cfg(unix)]
+    {
+        let dir = path.parent().ok_or_else(|| {
+            io_error("use the socket folder", std::io::ErrorKind::NotFound.into())
+        })?;
+        os::make_private_dir(dir).map_err(|e| io_error("make the socket folder private", e))?;
+    }
     let listener = os::listen(path).map_err(|e| io_error("listen", e))?;
     Ok(PromptListener(listener))
 }
@@ -1031,6 +1036,13 @@ pub fn prompt_listen(path: &Path) -> Result<PromptListener> {
 /// Connects to the prompt socket at `path`.
 pub fn prompt_connect(path: &Path) -> std::io::Result<PromptStream> {
     os::connect(path).map(PromptStream)
+}
+
+/// True when `error`, from [`PromptListener::accept`], means the listener can serve no one
+/// again (Windows: no new pipe instance could be made). Never on Unix, where every accept error
+/// is transient.
+pub(crate) fn listener_gone(error: &std::io::Error) -> bool {
+    os::listener_gone(error)
 }
 
 /// A socket accepting prompt connections.
@@ -1853,6 +1865,51 @@ mod seam_tests {
     #[cfg(target_os = "macos")]
     fn the_prompt_folder_goes_in_the_temporary_folder_on_macos() {
         assert_eq!(super::prompt_parent_dir(), std::env::temp_dir());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn no_accept_error_means_the_listener_is_gone_on_unix() {
+        for kind in [
+            std::io::ErrorKind::BrokenPipe,
+            std::io::ErrorKind::Other,
+            std::io::ErrorKind::Interrupted,
+        ] {
+            assert!(!super::listener_gone(&std::io::Error::from(kind)));
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn prompt_listen_makes_the_socket_folder_private_and_says_when_it_cannot() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        // A missing folder is made, mode 0700, and the socket listens in it.
+        let dir = tmp.path().join("p");
+        drop(super::prompt_listen(&dir.join("s")).unwrap());
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        // A file where the folder should be: the folder step's own sentence and detail.
+        let file = tmp.path().join("f");
+        std::fs::write(&file, b"").unwrap();
+        let socket = file.join("s");
+        let err = super::prompt_listen(&socket).err().unwrap();
+        assert_eq!(err.kind, crate::ErrorKind::Io);
+        assert_eq!(
+            err.message,
+            "Could not make the socket folder private for credential prompts."
+        );
+        assert_eq!(
+            err.detail,
+            Some(format!("{}: it is not a folder", socket.display()))
+        );
+        // No folder at all.
+        let err = super::prompt_listen(Path::new("/")).err().unwrap();
+        assert_eq!(
+            err.message,
+            "Could not use the socket folder for credential prompts."
+        );
+        assert_eq!(err.detail, Some("/: entity not found".to_string()));
     }
 
     #[test]
