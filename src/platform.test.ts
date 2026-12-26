@@ -6,14 +6,14 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
-import { installBrowserKeyGuard, isMac, keyLabel, modPressed, os, setOs, setOsForTests } from "./platform";
+import { installBrowserKeyGuard, isMac, keyLabel, modPressed, os, setOsForTests } from "./platform";
 
 afterEach(() => setOsForTests("macos"));
 
-test("the platform is macOS until it is told otherwise", () => {
+test("under Vitest the platform is macOS until a test injects another", () => {
   expect(os()).toBe("macos");
   expect(isMac()).toBe(true);
-  setOs("windows");
+  setOsForTests("windows");
   expect(os()).toBe("windows");
   expect(isMac()).toBe(false);
   setOsForTests("linux");

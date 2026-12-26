@@ -1884,3 +1884,6 @@ test("on macOS Ctrl+K opens nothing", async () => {
   expect(fireEvent.keyDown(document.body, { key: "k", ctrlKey: true })).toBe(true);
   expect(screen.queryByRole("combobox")).toBeNull();
 });
+
+// The tests above that inject another system set macOS back here.
+afterEach(() => setOsForTests("macos"));

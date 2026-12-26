@@ -5,7 +5,7 @@ The keys memegit handles, by where they work. Keys are written as macOS shows th
 ⌦ Forward Delete (fn-⌫ on a laptop keyboard). Home, End, Page Up and Page Down are fn-←,
 fn-→, fn-↑ and fn-↓ on a laptop keyboard.
 
-The interface asks the core which system it runs on (`src/platform.ts`). Where a key differs,
+The interface knows the system it was built for (`src/platform.ts`). Where a key differs,
 a table has a column per system: **macOS**, and **Windows and Linux**, written as those systems
 write keys (Ctrl, Shift, Alt, Enter, Esc). Elsewhere a key written with ⌘ is the same key with
 Ctrl on Windows and Linux, and the other keys (arrows, ↩, ⎋, ⇥) are the same on all three.

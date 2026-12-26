@@ -125,3 +125,20 @@ test("the scan finds ⌘ where it is printed: on macOS the tab bar names ⌘K", 
   await settle();
   expect(commandMarks()).toContain('BUTTON title="Command palette (⌘K)"');
 });
+
+test("the app switches the web engine's reload key off on Windows only", async () => {
+  const f5 = () => {
+    const e = new KeyboardEvent("keydown", { key: "F5", bubbles: true, cancelable: true });
+    document.body.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  render(<App />);
+  expect(await screen.findByRole("tab", { name: "alpha", selected: true })).toBeTruthy();
+  expect(f5()).toBe(true);
+  cleanup();
+  expect(f5()).toBe(false);
+  setOsForTests("macos");
+  render(<App />);
+  expect(await screen.findByRole("tab", { name: "alpha", selected: true })).toBeTruthy();
+  expect(f5()).toBe(false);
+});

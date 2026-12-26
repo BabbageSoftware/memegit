@@ -8,8 +8,8 @@ commands, events and the terminal's channel of `src/ipc/bindings.ts` (see [layer
 
 | Path | What |
 | --- | --- |
-| `main.tsx` | entry: one settings read for the theme and the merge fast-forward and pull settings, the previews, the background fetch and merge listeners, and alongside them the system the app runs on (`app_platform`), whose answer the first render of `Root` waits for |
-| `platform.ts` | the one place that knows the system (macOS, Windows, Linux): the shortcut modifier (`modPressed`: ⌘ on macOS, Ctrl elsewhere), the key labels (`keyLabel`), and on Windows the guard on the web engine's reload, print, find and inspect keys |
+| `main.tsx` | entry: one settings read for the theme and the merge fast-forward and pull settings, the previews, the background fetch and merge listeners, then `Root` |
+| `platform.ts` | the one place that knows the system (macOS, Windows, Linux), the one the interface was built for: `__MG_OS__`, compiled in by `vite.config.ts` from `buildOs.ts` (Tauri's `TAURI_ENV_PLATFORM`, else the building machine's `process.platform`; macOS under Vitest); the shortcut modifier (`modPressed`: ⌘ on macOS, Ctrl elsewhere), the key labels (`keyLabel`), and on Windows the guard on the web engine's reload, print, find and inspect keys |
 | `Root.tsx` | marks the first frame and the first graph rows, then preloads the dialogs |
 | `App.tsx` | the startup check screens, the tab bar, the session as the core answers it, the active tab's workspace |
 | `ipc/` | the generated `bindings.ts`, `errors.ts` (`toCoreError`), `events.ts` (listen helpers by repository) |
@@ -17,7 +17,7 @@ commands, events and the terminal's channel of `src/ipc/bindings.ts` (see [layer
 | `styles/theme.css` | the one stylesheet: theme variables, base rules |
 | `measure/` | what the measurement mode of the speed scripts reads from the page |
 | `test/` | shared stand-ins for tests |
-| `*.test.tsx` at the top | the tests of the top-level files: `App.test.tsx`, `App.renders.test.tsx`, `app.whole.test.tsx`, `main.test.tsx`, `Root.test.tsx`, `platform.test.ts`, `platform.whole.test.tsx` |
+| `*.test.tsx` at the top | the tests of the top-level files: `App.test.tsx`, `App.renders.test.tsx`, `app.whole.test.tsx`, `main.test.tsx`, `Root.test.tsx`, `platform.test.ts`, `platform.whole.test.tsx`, `buildOs.test.ts` |
 
 A feature folder holds its components, its store if it has one, its pure helpers and their tests
 side by side. The folders are: `actions`, `changes`, `clipboard`, `commit`, `confirm`, `conflicts`,

@@ -1,8 +1,9 @@
 /**
- * The one place that knows which system the app runs on. `main.tsx` asks the core once
- * (`app_platform`) before the first render and hands the answer to `setOs`; until then,
- * and in tests that inject nothing, the answer is macOS. No other source asks the web
- * engine (a test forbids it).
+ * The one place that knows which system the app runs on: the one it was built for,
+ * compiled in as `__MG_OS__` (`vite.config.ts`, `buildOs.ts`), so it is known from the
+ * first line of the first module and nothing is asked at launch. Under Vitest it is macOS
+ * unless a test injects another (`setOsForTests`). No other source asks the web engine (a
+ * test forbids it).
  *
  * The modifier of the app's shortcuts is ⌘ on macOS and Control on Windows and Linux
  * (`modPressed`), and every label that names one is made by `keyLabel`.
@@ -11,7 +12,7 @@ import type { Os } from "./ipc/bindings";
 
 export type { Os };
 
-let current: Os = "macos";
+let current: Os = __MG_OS__;
 
 /** The system the app runs on. */
 export function os(): Os {
@@ -21,11 +22,6 @@ export function os(): Os {
 /** Whether the app runs on macOS. */
 export function isMac(): boolean {
   return current === "macos";
-}
-
-/** Sets the system the app runs on: `main.tsx`, with the core's answer, before the first render. */
-export function setOs(next: Os): void {
-  current = next;
 }
 
 /** Sets the system for a test; tests set "macos" back when they end. */
@@ -66,7 +62,8 @@ function browserKey(e: KeyboardEvent): boolean {
  * On Windows, cancels the default of the web engine's own keys (F5, Ctrl+R, Ctrl+Shift+R,
  * Ctrl+P, Ctrl+F, Ctrl+G, Ctrl+Shift+I) before anything else hears them, and stops nothing:
  * every listener still gets the key, and the terminal still sends it to the shell. On
- * macOS and Linux it listens to nothing. Returns the function that stops.
+ * macOS and Linux it listens to nothing. `App` installs it with the window's other guards.
+ * Returns the function that stops.
  */
 export function installBrowserKeyGuard(): () => void {
   if (current !== "windows") return () => {};
