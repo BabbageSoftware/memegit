@@ -55,9 +55,19 @@ export default defineConfig({
     environment: "jsdom",
     // After each test the platform is macOS again (`src/test/setup.ts`).
     setupFiles: ["src/test/setup.ts"],
+    // On Windows a lazily loaded chunk (the conflict editor, the palette) can take seconds
+    // to arrive while every worker is busy: waits there get longer. Elsewhere the defaults.
+    ...(process.platform === "win32" ? { testTimeout: 20_000 } : {}),
     projects: [
       { extends: true, test: { name: "node", environment: "node", include: nodeTests } },
-      { extends: true, test: { name: "dom", exclude: [...configDefaults.exclude, ...nodeTests] } },
+      {
+        extends: true,
+        test: {
+          name: "dom",
+          exclude: [...configDefaults.exclude, ...nodeTests],
+          ...(process.platform === "win32" ? { setupFiles: ["src/test/setup.ts", "src/test/setupWindows.ts"] } : {}),
+        },
+      },
     ],
   },
 });
