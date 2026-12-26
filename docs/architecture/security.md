@@ -527,13 +527,13 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
 ## The Keychain
 
 - **Rule:** the GitHub sign-in is one generic password item in the login Keychain, service
-  `com.memegit.app.github`, account `github.com`; `platform/github.rs` is the only file that uses
-  the Keychain, and the Keychain's own messages are not shown.
+  `com.memegit.app.github`, account `github.com`; `platform/github/macos.rs` is the only file that
+  uses the Keychain, and the Keychain's own messages are not shown.
 - **Why:** the token is kept across runs only in the Keychain (`account.rs`); the Keychain's
-  message "says nothing the person can act on" (`platform/github.rs`).
-- **Where:** `KeychainStore` in `crates/core/src/platform/github.rs`; read once, on first use, by
-  `GithubAccount::loaded`. Starting the app does not read it, but a first use can come soon after
-  launch without the person asking (see [github.md](github.md#sign-in-by-the-device-flow)).
+  message "says nothing the person can act on" (`platform/github/macos.rs`).
+- **Where:** `KeychainStore` in `crates/core/src/platform/github/macos.rs`; read once, on first use,
+  by `GithubAccount::loaded`. Starting the app does not read it, but a first use can come soon
+  after launch without the person asking (see [github.md](github.md#sign-in-by-the-device-flow)).
 - **Test:** `connecting_keeps_the_token_in_the_store_only` (`account.rs`, with `MemoryStore`)
   holds what is stored.
 
@@ -557,7 +557,7 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
 - **Where:** `platform::github::open_device_page`, `open_github_page`, `is_github_page`; the
   comparison itself is in `web::GithubPage::parse` (`web.rs`), which rebuilds the address and
   accepts it only when it is the same bytes.
-- **Test:** the cases in `platform/github.rs`'s tests (`https://github.com/settings/tokens`,
+- **Test:** the cases in `platform/github/mod.rs`'s tests (`https://github.com/settings/tokens`,
   `https://github.com.evil.example/o/r/pull/1` and others are refused).
 
 ## Worktree paths
@@ -804,7 +804,7 @@ both sides, an empty blob into the object store (`git hash-object -w`).
   these seams keeps a test from reaching it.
 - **Clipboard and browser.** `copy_text` and the browser opener are not compiled into tests: their
   twins run nothing and fail (`No clipboard in tests.`, `No browser in tests.`). Tests:
-  `tests_open_no_browser_and_copy_nothing` (`platform/github.rs`),
+  `tests_open_no_browser_and_copy_nothing` (`platform/github/mod.rs`),
   `tests_start_with_no_browser_and_no_clipboard` (`src-tauri/src/commands/github.rs`).
 - **The sign-in's address check** has a test seam, `GitRunner::force_sign_in_for_tests`, and the
   hub's question one, `PromptHub::expect_sign_in_question_for_tests`; both exist only with the

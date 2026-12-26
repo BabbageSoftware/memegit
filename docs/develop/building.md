@@ -247,7 +247,7 @@ file that reaches that command, each file is left as it is, with `Automatic reso
 `run` in `src-tauri/src/lib.rs` looks for it on a thread of its own while the window is made,
 with `platform::locate_git`:
 
-1. The places to look come from `git_candidates` (`crates/core/src/platform/unix.rs`): `git` in
+1. The places to look come from `git_candidates` (`crates/core/src/platform/macos.rs`): `git` in
    each folder of `PATH`, in order, then `/opt/homebrew/bin/git`, `/usr/local/bin/git` and
    `/usr/bin/git`. A relative path and a repeated path are dropped. The comment says why the
    fixed places are there: "an app started from the Dock inherits only a minimal `PATH`".

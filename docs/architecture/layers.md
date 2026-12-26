@@ -107,7 +107,7 @@ without a window.
 | `prompt/` | the credential prompt hub and its socket |
 | `github/` | the GitHub sign-in and requests ([github.md](github.md)) |
 | `terminal.rs` | the embedded terminal's pseudo-terminal |
-| `platform/` | macOS specifics: finding Git, the login shell's environment, private folders |
+| `platform/` | everything that differs between systems (see below) |
 | `error.rs` | `CoreError` and `ErrorKind` |
 
 It may:
@@ -170,13 +170,30 @@ All but the last two happen inside a write turn. Outside repositories the core w
 own files: the app's SSH key pair (`github/key.rs`), the prompt socket (`prompt/`), and the
 private folders and files of `platform/`.
 
+`platform/` is the one place that knows the operating system. The rest of the core and the app
+call only its public API (`mod.rs`); nothing outside it uses `std::os::unix`, `libc` or a fixed
+system path in code that ships.
+
+| File | What it holds |
+| --- | --- |
+| `mod.rs` | the portable part and the public API: finding Git, the login shell's environment, ending children and shells, the terminal's reader and writer, the prompt transport, private files and folders, path helpers (`canonical`, `same_path`, `name_allowed`, `stat_fields`). It picks the system's module once, as `os`, and every function calls `os::…` |
+| `unix.rs` | shared by macOS and Linux: modes, process groups and sessions, `waitid`, the terminal's descriptors, the prompt socket, `getentropy` |
+| `macos.rs` | macOS only, plus the items of `unix.rs` it re-exports: Git's install locations, the default shell (`/bin/zsh`), the process start time, the process list, `O_NOFOLLOW_ANY`, `fcopyfile` |
+| `linux.rs`, `windows/` | stubs whose first line stops the build on that system, followed by the list of items it must supply |
+| `github/` | what the GitHub sign-in needs of the system: `mod.rs` the portable part (the page check, running `ssh-keygen`, the tests' twins), `unix.rs` owner-only modes and the date, `macos.rs` the Keychain (`SystemStore`), `/usr/bin/open`, `/usr/bin/pbcopy`; `linux.rs` and `windows.rs` stubs |
+
+A function a system lacks is a compile error on that system alone. The interface learns the
+system from the `app_platform` command.
+
 ### `crates/askpass/`: the prompt helper
 
 `memegit-askpass` is run by Git and SSH (as `GIT_ASKPASS` and `SSH_ASKPASS`) when they need a
 username, password or passphrase. It asks the running app over a private socket and prints the
 answer. It uses only the standard library and repeats the frame protocol of
 `memegit_core::prompt` (a 4-byte big-endian length, at most 64 KiB) instead of linking the core. On
-any failure it prints nothing and exits 1. It never prints its token. It ships as a bundled
+any failure it prints nothing and exits 1. It never prints its token. Its connection to the app
+(the Unix socket, its time limits) is in `src/transport.rs`, apart from the protocol in
+`src/main.rs`. It ships as a bundled
 binary (`bundle.externalBin` in `tauri.conf.json`). The rules around it are in
 [security.md](security.md).
 
