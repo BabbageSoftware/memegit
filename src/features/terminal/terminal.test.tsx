@@ -31,6 +31,8 @@ const commands = await vi.hoisted(async () => ({
   promptCurrent: vi.fn(() => Promise.resolve([])),
   shellEnvFallback: vi.fn(() => Promise.resolve(null)),
   promptHelperMissing: vi.fn(() => Promise.resolve(null)),
+  // No new version of memegit.
+  updateCheck: vi.fn(() => Promise.resolve(null)),
   // The active tab's references, read for the header and the status bar; not answered here.
   refsList: vi.fn(() => new Promise(() => {})),
   // HEAD's id, as the references above say it (`useWorkingRow` asks for it when the tree goes clean).

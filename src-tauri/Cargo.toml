@@ -30,6 +30,7 @@ tauri-plugin-dialog = "2.9.0"
 tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
 specta-typescript = "0.0.16"
 tokio.workspace = true
+tauri-plugin-updater = "2.14.1"
 
 [dev-dependencies]
 memegit-core = { workspace = true, features = ["test-support"] }

@@ -565,12 +565,12 @@ test("the screen fills the window down to the status bar: Close, then Preference
   expect(screen.queryByRole("radio", { name: "Dark" })).toBeNull();
 });
 
-test("General shows Auto fetch, Commits loaded per repository, Merging, Default pull and Conflicts, in that order", async () => {
+test("General shows Auto fetch, Commits loaded per repository, Merging, Default pull, Conflicts and Updates, in that order", async () => {
   render(<SettingsDialog onClose={() => {}} />);
   await settle();
   const section = screen.getByRole("region", { name: "General" });
   const labels = [...section.querySelectorAll("[data-row-label]")].map((l) => l.textContent);
-  expect(labels).toEqual(["Auto fetch", "Commits loaded per repository", "Merging", "Default pull", "Conflicts"]);
+  expect(labels).toEqual(["Auto fetch", "Commits loaded per repository", "Merging", "Default pull", "Conflicts", "Updates"]);
 });
 
 test("Appearance shows Theme with the note that System follows the system's appearance", async () => {

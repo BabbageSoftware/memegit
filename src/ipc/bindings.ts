@@ -128,7 +128,7 @@ export const commands = {
 	/** Every kept operation log entry, oldest first. New ones arrive as `OpLogAdded`. */
 	oplogList: (options?: InvokeOptions) => __TAURI_INVOKE<OpLogEntry_Serialize[]>("oplog_list", undefined, options),
 	/** The current settings, read off the main thread with one take of the session lock. */
-	settingsGet: (options?: InvokeOptions) => __TAURI_INVOKE<Settings>("settings_get", undefined, options),
+	settingsGet: (options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("settings_get", undefined, options),
 	/**
 	 * Saves `theme` and gives the window's own appearance the same theme, so the web
 	 * view's system colour scheme matches it from the next launch's first paint on.
@@ -161,6 +161,31 @@ export const commands = {
 	 * takes it.
 	 */
 	settingsSetAutoResolveConflicts: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_set_auto_resolve_conflicts", { on }, options),
+	/**
+	 * Saves whether updates install automatically; also the answer to the first start's
+	 * question, which is then not asked again.
+	 */
+	settingsSetAutoUpdate: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_set_auto_update", { on }, options),
+	/**
+	 * Asks the release for a newer version than the one running; `None` when there is none
+	 * (or when this run never looks, see the module's comment). A version found is kept for
+	 * [`update_download`] and [`update_install`]; a package already downloaded for the same
+	 * version is kept with it.
+	 */
+	updateCheck: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateFound_Serialize | null>("update_check", undefined, options),
+	/**
+	 * Downloads the update found last, checks its signature and keeps it, to be installed
+	 * when the app quits (when updates install automatically) or by [`update_install`].
+	 * Refused when no update was found.
+	 */
+	updateDownload: (options?: InvokeOptions) => __TAURI_INVOKE<null>("update_download", undefined, options),
+	/**
+	 * Installs the update found last now (downloading it first when needed) and starts the
+	 * new version: on Windows the installer ends the app and starts it again when done; on
+	 * macOS the app restarts once the new bundle is in place. Refused when no update was
+	 * found; a failure leaves the running version as it was.
+	 */
+	updateInstall: (options?: InvokeOptions) => __TAURI_INVOKE<null>("update_install", undefined, options),
 	/**
 	 * Waits for the login shell's environment lookup to finish, then says why Git runs
 	 * with the environment memegit was started with instead, or `None` when it does not.
@@ -5465,7 +5490,10 @@ export type SessionState_Serialize = {
 };
 
 /**  The settings the interface shows and changes. */
-export type Settings = {
+export type Settings = Settings_Serialize | Settings_Deserialize;
+
+/**  The settings the interface shows and changes. */
+export type Settings_Deserialize = {
 	/**  The interface's colours: light, dark, or following the system. */
 	theme: Theme,
 	/**  The most commits each repository's graph loads, newest first (100 to 100,000). */
@@ -5484,6 +5512,38 @@ export type Settings = {
 	 *  automatically when it stops; nothing is accepted without a press.
 	 */
 	auto_resolve_conflicts: boolean,
+	/**
+	 *  Whether a new version is downloaded in the background and installed when the app
+	 *  quits; null until the person answers the question asked at the first start.
+	 */
+	auto_update?: boolean | null,
+};
+
+/**  The settings the interface shows and changes. */
+export type Settings_Serialize = {
+	/**  The interface's colours: light, dark, or following the system. */
+	theme: Theme,
+	/**  The most commits each repository's graph loads, newest first (100 to 100,000). */
+	graph_commit_limit: number,
+	/**  Whether a merge fast-forwards when it can; off: every merge makes a merge commit. */
+	merge_fast_forward: boolean,
+	/**  How a pull joins the upstream when the person does not choose. */
+	pull_mode: PullMode,
+	/**
+	 *  Seconds between background fetches of the active tab's repository (10 to 3600);
+	 *  0: off.
+	 */
+	auto_fetch_seconds: number,
+	/**
+	 *  Whether the conflicted files of an operation the app ran are resolved
+	 *  automatically when it stops; nothing is accepted without a press.
+	 */
+	auto_resolve_conflicts: boolean,
+	/**
+	 *  Whether a new version is downloaded in the background and installed when the app
+	 *  quits; null until the person answers the question asked at the first start.
+	 */
+	auto_update: boolean | null,
 };
 
 /**  One side of a conflicted file, as the side-by-side view shows it. */
@@ -6068,6 +6128,29 @@ export type UndoTarget_Serialize =
 	/**  Older steps were dropped by the limit. */
 	older: boolean,
 } }) & { Blocked?: never; Step?: never };
+
+/**  A newer version of memegit than the one running, as its release announces it. */
+export type UpdateFound = UpdateFound_Serialize | UpdateFound_Deserialize;
+
+/**  A newer version of memegit than the one running, as its release announces it. */
+export type UpdateFound_Deserialize = {
+	/**  The new version, as `1.2.3`. */
+	version: string,
+	/**  The version running. */
+	current_version: string,
+	/**  The release's notes, when it has any; plain text. */
+	notes?: string | null,
+};
+
+/**  A newer version of memegit than the one running, as its release announces it. */
+export type UpdateFound_Serialize = {
+	/**  The new version, as `1.2.3`. */
+	version: string,
+	/**  The version running. */
+	current_version: string,
+	/**  The release's notes, when it has any; plain text. */
+	notes: string | null,
+};
 
 /**  Where a local branch's upstream is, once validated. */
 export type Upstream = 

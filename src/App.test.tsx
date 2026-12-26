@@ -15,6 +15,8 @@ const commands = await vi.hoisted(async () => ({
   promptCurrent: vi.fn(() => Promise.resolve([])),
   shellEnvFallback: vi.fn(() => Promise.resolve(null)),
   promptHelperMissing: vi.fn(() => Promise.resolve(null)),
+  // No new version of memegit.
+  updateCheck: vi.fn(() => Promise.resolve(null)),
   appVersion: vi.fn(),
   startupCheck: vi.fn(),
   sessionRestore: vi.fn(),

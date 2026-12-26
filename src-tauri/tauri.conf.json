@@ -36,5 +36,14 @@
     "macOS": {
       "minimumSystemVersion": "13.3"
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENCMTg2MjJFRjdCQUI0MkIKUldRcnRMcjNMbUlZeTlCd3N2TkJ2c2J4K3owejFkNElQYis4ZjZxdjZCVlJxVWFKNmpuQ3U4TUMK",
+      "endpoints": ["https://github.com/Nodios/memegit/releases/latest/download/latest.json"],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

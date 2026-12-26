@@ -18,6 +18,7 @@ import { startFastForward } from "./features/settings/fastForward";
 import { loadPreviews } from "./features/palette/previews";
 import { startAutoFetch } from "./features/remotes/autoFetch";
 import { startMergeNotRecorded } from "./features/pulls/mergeNotRecorded";
+import { readUpdateAnswer } from "./features/updates/updates";
 
 /**
  * The launch's one settings read, handed to each reader of it; each keeps its own guard, so a
@@ -31,6 +32,8 @@ function startSettings(report: (e: unknown) => void): void {
   // Whether a merge fast-forwards, for the merge's preview, and the saved pull, for the Pull
   // button's tip and the mark in its menu; the core reads its own copy.
   startFastForward(() => {}, read);
+  // Whether the first start's question about updates has been answered.
+  readUpdateAnswer(read);
 }
 startSettings((e) => notifyError(toCoreError(e)));
 

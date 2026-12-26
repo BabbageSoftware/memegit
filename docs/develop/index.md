@@ -23,6 +23,8 @@ and do not repeat it.
   are decided, what a new one needs, the cases to add and what to run.
 - [windows.md](windows.md): the Windows port in progress: what to install on a Windows PC,
   `scripts\windows\check.ps1` and the log it writes, the installer's settings, the known limits.
+- [releasing.md](releasing.md): how memegit updates itself from GitHub releases, the updater's
+  signing key, and how to make a release.
 
 ## Map of the repository
 

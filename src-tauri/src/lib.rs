@@ -13,6 +13,7 @@ mod measure;
 mod prompts;
 mod settings;
 mod state;
+mod updates;
 #[cfg(test)]
 mod test_git;
 
@@ -67,6 +68,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::misc::settings_set_pull_mode,
             commands::misc::settings_set_auto_fetch_seconds,
             commands::misc::settings_set_auto_resolve_conflicts,
+            commands::misc::settings_set_auto_update,
+            updates::update_check,
+            updates::update_download,
+            updates::update_install,
             commands::misc::shell_env_fallback,
             commands::misc::prompt_helper_missing,
             commands::misc::preview_templates,
@@ -240,6 +245,8 @@ pub fn run() {
     let builder = specta_builder();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::Updates::default())
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app)?;
@@ -348,28 +355,38 @@ pub fn run() {
         .expect("error while building memegit")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                // Before the exit hook ends what is left of their `git` children.
-                // Before the exit hook kills the shells: their output then drains.
-                if let Some(state) = app.try_state::<state::AppState>() {
-                    state.cancel_all_ops();
-                    state.end_all_terminals();
-                    // A connect still polling GitHub stops with the app.
-                    state.end_github_connect();
-                    // The active tab, which a tab click does not write at once.
-                    state.save_at_exit();
-                }
-                if let Some(prompts) = app.try_state::<Option<prompts::PromptService>>()
-                    && let Some(service) = prompts.inner()
-                {
-                    service.stop();
-                }
-                // Windows: the exit hook may not run after the event loop, so its work
-                // (ending children's trees, the exit tidies) is done here; a second run
-                // finds nothing left.
-                #[cfg(windows)]
-                memegit_core::platform::end_children_at_exit();
+                shut_down(app);
+                // Last: on Windows the installer it starts ends the process.
+                updates::install_at_exit(app);
             }
         });
+}
+
+/// What the app does as it exits: cancels running operations, ends terminals and a
+/// GitHub connect, writes unsaved settings and stops the prompt service. Run at the exit
+/// event, and by the Windows updater before it ends the process without one; a second run
+/// finds nothing left.
+fn shut_down(app: &tauri::AppHandle) {
+    // Before the exit hook ends what is left of their `git` children.
+    // Before the exit hook kills the shells: their output then drains.
+    if let Some(state) = app.try_state::<state::AppState>() {
+        state.cancel_all_ops();
+        state.end_all_terminals();
+        // A connect still polling GitHub stops with the app.
+        state.end_github_connect();
+        // The active tab, which a tab click does not write at once.
+        state.save_at_exit();
+    }
+    if let Some(prompts) = app.try_state::<Option<prompts::PromptService>>()
+        && let Some(service) = prompts.inner()
+    {
+        service.stop();
+    }
+    // Windows: the exit hook may not run after the event loop, so its work
+    // (ending children's trees, the exit tidies) is done here; a second run
+    // finds nothing left.
+    #[cfg(windows)]
+    memegit_core::platform::end_children_at_exit();
 }
 
 #[cfg(test)]
