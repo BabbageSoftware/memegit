@@ -43,6 +43,11 @@ use linux as os;
 mod windows;
 #[cfg(windows)]
 use self::windows as os;
+// Windows' path and name rules are text work alone: compiled into the tests on every system,
+// so their tables run here too (on Windows they are `windows::rules`).
+#[cfg(all(test, not(windows)))]
+#[path = "windows/rules.rs"]
+mod windows_rules;
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 compile_error!("memegit builds for macOS, Linux and Windows only.");
 
