@@ -1139,11 +1139,15 @@ pub const NULL_DEVICE: &str = os::NULL_DEVICE;
 ///
 /// `Io` when the system's form cannot be made safe.
 pub fn no_hooks_path() -> Result<PathBuf> {
-    os::no_hooks_path().map_err(|e| CoreError {
-        kind: ErrorKind::Io,
-        message: "Could not prepare the empty hooks folder.".into(),
-        detail: Some(e.to_string()),
-        log_entry: None,
+    os::no_hooks_path().map_err(|e| match e.kind() {
+        // The folder holds something: the sentence names it ([`hooks_folder_not_empty`]).
+        std::io::ErrorKind::DirectoryNotEmpty => CoreError::new(ErrorKind::Io, e.to_string()),
+        _ => CoreError {
+            kind: ErrorKind::Io,
+            message: "Could not prepare the empty hooks folder.".into(),
+            detail: Some(e.to_string()),
+            log_entry: None,
+        },
     })
 }
 
@@ -1262,6 +1266,171 @@ pub fn no_console_tokio(cmd: &mut tokio::process::Command) {
 /// `config`).
 pub fn key_parent(config: &Path, local_data: &Path) -> PathBuf {
     os::key_parent(config, local_data)
+}
+
+/// Whether a working file's executable bit is compared with the index, given
+/// `core.fileMode` (`file_mode`, true when unset): always on Unix (as before the setting
+/// was read; a repository there may set it false); on Windows only when it is true,
+/// as Git for Windows compares it.
+pub fn compares_executable_bit(file_mode: bool) -> bool {
+    os::compares_executable_bit(file_mode)
+}
+
+/// Whether the working file at `path` counts as executable for Git's stat check and the
+/// undo's records: its mode's executable bits on Unix; never on Windows, where a file has
+/// no such bit and Git for Windows reports none (not [`is_executable`], which says whether
+/// memegit may run a program).
+pub fn working_file_executable(path: &Path) -> bool {
+    os::working_file_executable(path)
+}
+
+/// Whether an undo writes a saved link back as a link, given `core.symlinks`
+/// (`core_symlinks`, true when unset): always on Unix (as before the setting was read); on
+/// Windows only when it is true. Otherwise the link's target text is written as a regular
+/// file, which is what Git checks out there.
+pub fn writes_symlinks(core_symlinks: bool) -> bool {
+    os::writes_symlinks(core_symlinks)
+}
+
+/// Whether `asked`, a path from the interface, is `listed`, a path the core has just
+/// listed (rule R1): byte for byte on Unix; on Windows the two compare in one normal form
+/// ([`windows_path_form`]: separators, the drive letter's case, no `\\?\`). Never a prefix
+/// match, never through a link: text only.
+pub fn listed_path_matches(listed: &str, asked: &str) -> bool {
+    os::listed_path_matches(listed, asked)
+}
+
+/// Whether one component of a repository-relative path passes the system's own rule alone
+/// (none on Unix; Windows refuses its reserved names and characters, `.git` with trailing
+/// dots or spaces, and `git~1`), without [`name_allowed`]'s common rule. For a name that
+/// becomes a path where the common rule has a meaning of its own (a clone's folder name).
+pub fn system_name_allowed(name: &str) -> bool {
+    os::extra_name_rule(name)
+}
+
+/// Whether every component of the repository-relative path `rel`, split at `/` (on
+/// Windows also at `\`, which is a separator there), passes [`name_allowed`]. Safety: a
+/// path inside the repository is checked by its text before the disk is touched (rule R2).
+pub fn path_allowed(rel: &str) -> bool {
+    components_allowed(rel, os::NAME_SEPARATORS)
+}
+
+/// [`path_allowed`] with the separators given.
+fn components_allowed(rel: &str, separators: &[char]) -> bool {
+    rel.split(separators).all(name_allowed)
+}
+
+/// Whether a repository-relative path Git listed (from the index, a tree, a record of one)
+/// may be joined onto the working folder: always on Unix, where Git refuses `..`, `.git`
+/// and empty components itself and nothing else is special; on Windows [`path_allowed`],
+/// so a name committed elsewhere (`a\..\x`, `CON`, `a:b`) never reaches the disk as a path.
+pub fn listed_path_allowed(rel: &str) -> bool {
+    os::listed_path_allowed(rel)
+}
+
+/// The form of an environment variable's name that the filters compare: the name as it is
+/// on Unix (case counts); upper-cased on Windows, where `Path` and `PATH`, `git_dir` and
+/// `GIT_DIR` are one variable.
+pub fn env_name_key(name: &str) -> std::borrow::Cow<'_, str> {
+    os::env_name_key(name)
+}
+
+/// The system's own rule for the text of the app's key path in the one shell line, beyond
+/// the caller's character check: none on Unix; on Windows a drive path with `/` separators
+/// only ([`windows_identity_path_allowed`]).
+pub fn identity_path_rule(text: &str) -> bool {
+    os::identity_path_rule(text)
+}
+
+/// Whether a run the sign-in would answer is refused when no hooks path can be had
+/// ([`no_hooks_path`] failed): never on Unix, where it cannot fail; on Windows, where it is
+/// a folder that can hold something, the run is refused with the reason rather than started
+/// plain without a word.
+pub const REFUSES_WITHOUT_HOOKS_PATH: bool = os::REFUSES_WITHOUT_HOOKS_PATH;
+
+/// The error the system's [`no_hooks_path`] gives when its empty hooks folder `folder`
+/// holds something: kind `DirectoryNotEmpty`, its text the sentence the person sees
+/// (`memegit's empty hooks folder is not empty: <folder>`). For Windows' `no_hooks_path`
+/// (stream W-A), which may build its own error instead, so it is allowed to go unused.
+#[allow(dead_code)]
+pub(crate) fn hooks_folder_not_empty(folder: &Path) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::DirectoryNotEmpty,
+        format!(
+            "memegit's empty hooks folder is not empty: {}",
+            folder.display()
+        ),
+    )
+}
+
+/// The keys that undo, as the core's sentences name them: `⌘Z` on macOS (Windows and
+/// Linux: `Ctrl+Z`).
+pub const UNDO_KEYS: &str = os::UNDO_KEYS;
+
+/// `text`, a sentence the core writes with `⌘Z`, with this system's [`UNDO_KEYS`] in its
+/// place: the very same text on macOS.
+pub fn with_undo_keys(text: &str) -> std::borrow::Cow<'_, str> {
+    keys_replaced(text, UNDO_KEYS)
+}
+
+/// `text` with every `⌘Z` replaced by `keys`; borrowed when nothing changes.
+fn keys_replaced<'a>(text: &'a str, keys: &str) -> std::borrow::Cow<'a, str> {
+    const WRITTEN: &str = "⌘Z";
+    if keys == WRITTEN || !text.contains(WRITTEN) {
+        std::borrow::Cow::Borrowed(text)
+    } else {
+        std::borrow::Cow::Owned(text.replace(WRITTEN, keys))
+    }
+}
+
+/// The one form two Windows paths compare in ([`listed_path_matches`]): a `\\?\` prefix
+/// taken away (`\\?\UNC\srv\share` becomes `\\srv\share`), every `/` turned into `\`, and a
+/// leading drive letter upper-cased. Nothing else changes: no `.` or `..` is resolved, no
+/// other letter's case, no trailing separator, and nothing on the disk is read. Text work
+/// only, so it is compiled and tested on every system.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_path_form(path: &str) -> String {
+    let path = if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path.to_string()
+    };
+    let mut out = path.replace('/', "\\");
+    let bytes = out.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        out[..1].make_ascii_uppercase();
+    }
+    out
+}
+
+/// Whether `text`, the app's key path as [`shell_word_path`] wrote it on Windows, may go in
+/// the one shell line (beyond the caller's check of quotes, `\`, `%`, `$` and control
+/// characters): a drive letter, `:` and `/`, then more, with no backtick, no `\`, no
+/// other `:` (an alternate stream) and no `//` (so never a UNC, device or `\\?\` path, nor
+/// a drive-relative `C:x`), and no component that is empty, `.` or `..`. It starts with a
+/// letter, so never with `-`. Text only, compiled and tested on every system.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn windows_identity_path_allowed(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let drive =
+        bytes.len() > 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/';
+    drive
+        && !text.contains(['`', '\\'])
+        && !text[2..].contains(':')
+        && text[3..]
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// The form of an environment variable's name the filters compare on Windows: upper-cased
+/// in full Unicode, so a name the system takes for one of the filters' (`git_dir`, and any
+/// spelling whose letters upper-case to it) is caught; it may catch more, which only drops
+/// more. Compiled and tested on every system.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_env_name_key(name: &str) -> String {
+    name.to_uppercase()
 }
 
 /// A program and its arguments.
@@ -1929,5 +2098,189 @@ mod seam_tests {
             super::os::shell_or_default(std::env::var_os("SHELL"))
         );
         assert_eq!(shell.args, vec![std::ffi::OsString::from("-l")]);
+    }
+}
+
+/// The repository rules of stream W-E: the text rules Windows uses, run on every system
+/// (table-driven, with the hostile names), and the forms macOS keeps.
+#[cfg(test)]
+mod repository_rule_tests {
+    use std::path::Path;
+
+    #[test]
+    fn windows_path_form_changes_only_separators_drive_case_and_the_long_prefix() {
+        let cases = [
+            ("C:/Users/a/wt", r"C:\Users\a\wt"),
+            (r"c:\Users\a\wt", r"C:\Users\a\wt"),
+            (r"\\?\C:\Users\a\wt", r"C:\Users\a\wt"),
+            (r"\\?\UNC\srv\share\wt", r"\\srv\share\wt"),
+            ("//srv/share/wt", r"\\srv\share\wt"),
+            (r"C:\Users\A\wt", r"C:\Users\A\wt"),
+            (r"C:\a\..\b", r"C:\a\..\b"),
+            (r"C:\a\", r"C:\a\"),
+            (r"\\.\C:\a", r"\\.\C:\a"),
+            ("relative/x", r"relative\x"),
+        ];
+        for (given, form) in cases {
+            assert_eq!(super::windows_path_form(given), form, "{given}");
+        }
+    }
+
+    #[test]
+    fn listed_paths_match_byte_for_byte_on_unix() {
+        #[cfg(unix)]
+        {
+            assert!(super::listed_path_matches("/a/wt", "/a/wt"));
+            for asked in ["/a/wt/", "/A/wt", "/a/wt/x", "/a", "/a/./wt", "/a//wt"] {
+                assert!(!super::listed_path_matches("/a/wt", asked), "{asked}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_windows_key_path_rule() {
+        for good in [
+            "C:/Users/a/AppData/Local/com.memegit.app/ssh/memegit_ed25519",
+            "d:/a b/k",
+        ] {
+            assert!(super::windows_identity_path_allowed(good), "{good}");
+        }
+        for bad in [
+            r"C:\Users\a\k",
+            "C:Users/a/k",
+            "C:/",
+            "//srv/share/k",
+            "/a/k",
+            "-C:/a/k",
+            "C:/a/../k",
+            "C:/a/./k",
+            "C:/a//k",
+            "C:/a/k/",
+            "C:/a`b/k",
+            "C:/a/k:stream",
+            "\\\\?\\C:/a/k",
+            "rel/k",
+            "",
+        ] {
+            assert!(!super::windows_identity_path_allowed(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn windows_variable_names_are_compared_upper_cased() {
+        for (name, key) in [
+            ("Path", "PATH"),
+            ("git_dir", "GIT_DIR"),
+            ("Git_Trace", "GIT_TRACE"),
+            ("ssh_askpass", "SSH_ASKPASS"),
+            ("GıT_DIR", "GIT_DIR"),
+            ("GIT_CONFIG_KEY_0", "GIT_CONFIG_KEY_0"),
+        ] {
+            assert_eq!(super::windows_env_name_key(name), key, "{name}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn unix_variable_names_keep_their_case() {
+        assert_eq!(super::env_name_key("git_dir"), "git_dir");
+        assert!(matches!(
+            super::env_name_key("PATH"),
+            std::borrow::Cow::Borrowed("PATH")
+        ));
+    }
+
+    #[test]
+    fn a_backslash_separates_where_the_system_says_so() {
+        let both: &[char] = &['/', '\\'];
+        for rel in [
+            r"..\x",
+            r"a\..\..\x",
+            r"a\.git\config",
+            r"a\\b",
+            r"a\",
+            r"\a",
+            r".\a",
+        ] {
+            assert!(!super::components_allowed(rel, both), "{rel}");
+            assert!(
+                super::components_allowed(rel, &['/']) || rel.contains("\\\\"),
+                "{rel}"
+            );
+        }
+        for rel in ["a/b.txt", r"a\b.txt", "a/b/c"] {
+            assert!(super::components_allowed(rel, both), "{rel}");
+        }
+        for rel in [
+            "../x",
+            "a/../x",
+            ".git/config",
+            "a//b",
+            "",
+            "a/",
+            "A/.GIT/x",
+        ] {
+            assert!(!super::components_allowed(rel, both), "{rel}");
+            assert!(!super::components_allowed(rel, &['/']), "{rel}");
+        }
+    }
+
+    /// macOS: the rules give today's answers (a `\` is part of a name; nothing Git lists
+    /// is refused; a link is a link and the executable bit is compared).
+    #[test]
+    #[cfg(unix)]
+    fn unix_keeps_today_s_answers() {
+        assert!(super::path_allowed(r"..\x"));
+        assert!(super::path_allowed(
+            "a:stream/NUL/con.txt/GIT~1/.git./x. /y "
+        ));
+        assert!(!super::path_allowed("a/../x"));
+        assert!(super::listed_path_allowed("a/../x"));
+        assert!(super::system_name_allowed("CON"));
+        assert!(super::compares_executable_bit(false));
+        assert!(super::writes_symlinks(false));
+        const { assert!(!super::REFUSES_WITHOUT_HOOKS_PATH) };
+        assert!(super::identity_path_rule("//anything"));
+        let dir = tempfile::tempdir().unwrap();
+        let tool = dir.path().join("t");
+        std::fs::write(&tool, b"").unwrap();
+        assert!(!super::working_file_executable(&tool));
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(super::working_file_executable(&tool));
+        assert_eq!(
+            super::working_file_executable(&tool),
+            super::is_executable(&tool)
+        );
+        assert!(!super::working_file_executable(Path::new("/no/such/file")));
+    }
+
+    #[test]
+    fn the_undo_keys_are_put_in_the_sentences() {
+        let text = "The newest step changed. Press ⌘Z again.";
+        assert!(matches!(
+            super::keys_replaced(text, "⌘Z"),
+            std::borrow::Cow::Borrowed(t) if t == text
+        ));
+        assert_eq!(
+            super::keys_replaced(text, "Ctrl+Z"),
+            "The newest step changed. Press Ctrl+Z again."
+        );
+        assert_eq!(super::keys_replaced("no keys", "Ctrl+Z"), "no keys");
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(super::UNDO_KEYS, "⌘Z");
+            assert_eq!(super::with_undo_keys(text), text);
+        }
+    }
+
+    #[test]
+    fn the_hooks_folder_sentence_names_the_folder() {
+        let e = super::hooks_folder_not_empty(Path::new("/x/memegit/no-hooks"));
+        assert_eq!(e.kind(), std::io::ErrorKind::DirectoryNotEmpty);
+        assert_eq!(
+            e.to_string(),
+            "memegit's empty hooks folder is not empty: /x/memegit/no-hooks"
+        );
     }
 }
