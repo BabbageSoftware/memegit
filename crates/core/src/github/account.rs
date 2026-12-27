@@ -433,21 +433,45 @@ impl GithubAccount {
         &self,
         f: impl FnOnce(&Endpoints, &Secret, &mut bool) -> std::result::Result<T, PullProblem>,
     ) -> std::result::Result<T, PullProblem> {
+        self.with_session_noting(|e, t, _, refused| f(e, t, refused))
+    }
+
+    /// [`with_token`](Self::with_token), `f` also given the login of the sign-in the token
+    /// is of (`None` when it has no login's shape), both read together, so an answer is
+    /// never put down to another account than the one that got it.
+    pub fn with_token_as<T>(
+        &self,
+        f: impl FnOnce(&Endpoints, &Secret, Option<&str>) -> std::result::Result<T, PullProblem>,
+    ) -> std::result::Result<T, PullProblem> {
+        self.with_session_noting(|e, t, login, _| f(e, t, login))
+    }
+
+    /// The body of [`with_token_noting`](Self::with_token_noting) and
+    /// [`with_token_as`](Self::with_token_as): the token and the login read under one lock.
+    fn with_session_noting<T>(
+        &self,
+        f: impl FnOnce(
+            &Endpoints,
+            &Secret,
+            Option<&str>,
+            &mut bool,
+        ) -> std::result::Result<T, PullProblem>,
+    ) -> std::result::Result<T, PullProblem> {
         if !self.set_up() {
             return Err(PullProblem::SignedOut);
         }
-        let token = {
+        let session = {
             let state = self.loaded();
             state
                 .session
                 .as_ref()
-                .map(|s| Secret::new(s.token.expose().to_string()))
+                .map(|s| (Secret::new(s.token.expose().to_string()), s.login.clone()))
         };
-        let Some(token) = token else {
+        let Some((token, login)) = session else {
             return Err(PullProblem::SignedOut);
         };
         let mut refused = false;
-        let result = f(&self.endpoints, &token, &mut refused);
+        let result = f(&self.endpoints, &token, login.as_deref(), &mut refused);
         if refused || matches!(result, Err(PullProblem::SignedOut)) {
             self.signed_out(&token);
         }

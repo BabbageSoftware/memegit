@@ -82,6 +82,8 @@ pub struct RemoteRun {
     pub op_id: Option<String>,
     /// The remote's name, one `git remote` listed and that may reach Git.
     pub remote: String,
+    /// Whether it was a push (else a fetch).
+    pub push: bool,
     /// Whether Git's run ended well.
     pub ok: bool,
 }
@@ -298,9 +300,9 @@ impl RepoWriter {
 }
 
 impl WriteTurn<'_> {
-    /// Notes a network run of operation `op_id` against remote `remote` that ended well
-    /// (`ok`) or not, for [`RepoWriter::take_remote_runs`].
-    pub(crate) fn note_remote_run(&self, op_id: Option<&str>, remote: &str, ok: bool) {
+    /// Notes a network run of operation `op_id` against remote `remote`, a push (`push`)
+    /// or a fetch, that ended well (`ok`) or not, for [`RepoWriter::take_remote_runs`].
+    pub(crate) fn note_remote_run(&self, op_id: Option<&str>, remote: &str, push: bool, ok: bool) {
         let mut runs = self
             .writer
             .remote_runs
@@ -312,6 +314,7 @@ impl WriteTurn<'_> {
         runs.push(RemoteRun {
             op_id: op_id.map(str::to_string),
             remote: remote.to_string(),
+            push,
             ok,
         });
     }

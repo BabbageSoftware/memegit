@@ -438,6 +438,9 @@ pub(crate) async fn create(
         )
         .await;
     after_push(id, pushed.is_ok());
+    // The account has just made this repository, so its access is not checked; the push's
+    // note of its remote is taken so none is left.
+    writer.take_remote_runs(Some(op.id()));
     match pushed {
         Ok(_) => outcome.pushed = true,
         // The one failure returned as an error, so that the interface can offer `Connect…`:

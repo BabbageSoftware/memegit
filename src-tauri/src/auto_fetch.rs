@@ -551,11 +551,14 @@ impl Host for AppHost {
             .and_then(|state| state.writer(id).ok());
         let app = self.0.clone();
         Box::pin(async move {
-            let outcome = fetch_with(writer.clone(), replaces, cancel).await;
+            let outcome = fetch_with(writer.clone(), replaces, cancel.clone()).await;
             // The runs' remotes: a success clears its access mark; a failure on a GitHub
-            // remote may find why (see `crate::access`).
+            // remote may find why (see `crate::access`), within the check's limit and
+            // stopped by the fetch's own cancel.
             match writer {
-                Some(writer) => crate::access::settle_background(&app, id, &writer, outcome).await,
+                Some(writer) => {
+                    crate::access::settle_background(&app, id, &writer, &cancel, outcome).await
+                }
                 None => outcome,
             }
         })
@@ -578,11 +581,19 @@ impl Host for AppHost {
         let Some(state) = self.0.try_state::<AppState>() else {
             return;
         };
-        // An access finding is told once per remote, until it changes or clears.
-        if let Some(note) = &error.access
-            && !state.access().tell(id, &note.remote)
-        {
-            return;
+        // Each access finding is told once per remote, until it changes or clears: only
+        // the findings not told yet stay on the notice, and a failure whose findings were
+        // all told is not told again.
+        let mut error = error;
+        if let Some(notes) = error.access.take() {
+            let untold: Vec<_> = notes
+                .into_iter()
+                .filter(|note| state.access().tell(id, &note.remote))
+                .collect();
+            if untold.is_empty() {
+                return;
+            }
+            error.access = Some(untold);
         }
         let Some(name) = state.repo(id).ok().map(|repo| repo.name()) else {
             return;
@@ -925,14 +936,14 @@ mod tests {
         let Script::Ends(BackgroundFetch::Failed(mut error)) = failure(entry) else {
             unreachable!()
         };
-        error.access = Some(Box::new(memegit_core::github::access::AccessNote {
+        error.access = Some(vec![memegit_core::github::access::AccessNote {
             tab: 1,
             remote: "origin".into(),
             owner: "acme".into(),
             name: "app".into(),
             login: None,
             finding: memegit_core::github::access::Finding::OrgNotApproved,
-        }));
+        }]);
         Script::Ends(BackgroundFetch::Failed(error))
     }
 

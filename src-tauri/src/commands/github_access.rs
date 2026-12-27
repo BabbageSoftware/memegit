@@ -13,14 +13,16 @@ use crate::state::{AppState, RepoId};
 /// Opens, in the browser, the page of the finding held for remote `remote` of tab `id`: the
 /// app's access page on GitHub (an organisation that has not approved memegit, a repository
 /// not visible), the organisation's sign-on page, or the repository's page (read only).
-/// `remote` is untrusted: only compared with the names the marks are held by. Refused when
-/// no finding is held for it.
+/// `remote` is untrusted: only compared with the names the marks are held by. `true` when
+/// a page was opened; `false`, with nothing opened, when no finding is held for it any more
+/// (a run on it succeeded, the remote changed, the tab closed, the account changed): the
+/// interface says so.
 #[tauri::command]
 pub async fn github_access_open(
     app: AppHandle,
     id: RepoId,
     remote: String,
-) -> Result<(), CoreError> {
+) -> Result<bool, CoreError> {
     off_main(app, move |state| open_for(state, id, &remote)).await
 }
 
@@ -32,14 +34,12 @@ pub async fn github_app_access_open(app: AppHandle) -> Result<(), CoreError> {
 }
 
 /// The body of [`github_access_open`].
-pub(crate) fn open_for(state: &AppState, id: RepoId, remote: &str) -> Result<(), CoreError> {
-    let page = state.access().page_for(id, remote).ok_or_else(|| {
-        CoreError::new(
-            ErrorKind::Internal,
-            "There is nothing to open on GitHub for this remote now.",
-        )
-    })?;
-    open_page(state, &page)
+pub(crate) fn open_for(state: &AppState, id: RepoId, remote: &str) -> Result<bool, CoreError> {
+    let Some(page) = state.access().page_for(id, remote) else {
+        return Ok(false);
+    };
+    open_page(state, &page)?;
+    Ok(true)
 }
 
 /// The body of [`github_app_access_open`].

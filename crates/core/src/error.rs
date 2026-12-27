@@ -31,12 +31,13 @@ pub struct CoreError {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<u32>)]
     pub log_entry: Option<u64>,
-    /// Set only on the failure of a network run against a repository on GitHub that the
+    /// Set only on the failure of a network run against repositories on GitHub that the
     /// connected sign-in cannot reach, as the access check found it (see
-    /// [`crate::github::access`]): the interface words the notice from it and offers the
-    /// page to open. The app sets it; the core's own failures never do.
+    /// [`crate::github::access`]): one note per remote with a finding, in remote order. The
+    /// interface words a notice from each and offers the page to open. The app sets it;
+    /// the core's own failures never do.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub access: Option<Box<crate::github::access::AccessNote>>,
+    pub access: Option<Vec<crate::github::access::AccessNote>>,
 }
 
 /// What went wrong, so the interface can choose how to present it.

@@ -538,7 +538,7 @@ impl RepoWriter {
                     let (cmd, pacer) = with_progress(cmd, on_progress);
                     let result = turn.run_as(cmd, PromptOperation::Pull, op_id, cancel).await;
                     flush(&pacer);
-                    turn.note_remote_run(op_id, remote, result.is_ok());
+                    turn.note_remote_run(op_id, remote, false, result.is_ok());
                     result?;
                     let fetched = commit_id(turn, "FETCH_HEAD", cancel)
                         .await?
@@ -1444,7 +1444,12 @@ pub(crate) async fn run_push(
     let result = turn.run_as(cmd, PromptOperation::Push, op_id, cancel).await;
     flush(&pacer);
     // Exit 1 (a ref not updated) is no push that went through.
-    turn.note_remote_run(op_id, remote, matches!(&result, Ok(out) if out.code == 0));
+    turn.note_remote_run(
+        op_id,
+        remote,
+        true,
+        matches!(&result, Ok(out) if out.code == 0),
+    );
     let out = result?;
     if out.code == 0 {
         return Ok(None);
@@ -1634,7 +1639,7 @@ async fn fetch_one(
     let (cmd, pacer) = with_progress(cmd, on_progress);
     let result = turn.run_as(cmd, operation, op_id, cancel).await;
     flush(&pacer);
-    turn.note_remote_run(op_id, name, result.is_ok());
+    turn.note_remote_run(op_id, name, false, result.is_ok());
     result.map(|_| ())
 }
 

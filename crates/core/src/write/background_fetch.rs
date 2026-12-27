@@ -157,9 +157,9 @@ async fn fetch_in(
         let (outcome, after) = fetch_one_in(turn, remote, replacing, refs.take()).await;
         refs = after;
         match &outcome {
-            BackgroundFetch::Failed(_) => turn.note_remote_run(None, remote, false),
+            BackgroundFetch::Failed(_) => turn.note_remote_run(None, remote, false, false),
             BackgroundFetch::Changed { .. } | BackgroundFetch::Unchanged => {
-                turn.note_remote_run(None, remote, true)
+                turn.note_remote_run(None, remote, false, true)
             }
             _ => {}
         }

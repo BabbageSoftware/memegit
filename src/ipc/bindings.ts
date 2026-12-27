@@ -807,7 +807,11 @@ export const commands = {
 	 * never fetched.
 	 */
 	fetchStatus: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<FetchStatus_Serialize>("fetch_status", { id }, options),
-	/** What the GitHub section shows. The first call reads the Keychain. */
+	/**
+	 * What the GitHub section shows. The first call reads the Keychain. When the sign-in is
+	 * no longer the one the access marks are of (it went, or another account signed in), the
+	 * marks go and each tab that had one is told (`crate::access::account_now`).
+	 */
 	githubStatus: (options?: InvokeOptions) => __TAURI_INVOKE<GithubStatus_Serialize>("github_status", undefined, options),
 	/**
 	 * Starts connecting; [`github_connect_status`] follows it. Returns the connect's id, for
@@ -843,7 +847,10 @@ export const commands = {
 	githubGenerateKey: (options?: InvokeOptions) => __TAURI_INVOKE<GithubStatus_Serialize>("github_generate_key", undefined, options),
 	/** Deletes the app's SSH key from this Mac; it stays listed on GitHub. */
 	githubRemoveKey: (options?: InvokeOptions) => __TAURI_INVOKE<GithubStatus_Serialize>("github_remove_key", undefined, options),
-	/** Forgets the sign-in; the key, if any, stays and keeps working. */
+	/**
+	 * Forgets the sign-in; the key, if any, stays and keeps working. Every access mark goes,
+	 * and each tab that had one is told (`crate::access::account_now`).
+	 */
 	githubDisconnect: (options?: InvokeOptions) => __TAURI_INVOKE<GithubStatus_Serialize>("github_disconnect", undefined, options),
 	/**
 	 * Starts listing the person's repositories for the picker, page by page in a thread of
@@ -924,10 +931,12 @@ export const commands = {
 	 * Opens, in the browser, the page of the finding held for remote `remote` of tab `id`: the
 	 * app's access page on GitHub (an organisation that has not approved memegit, a repository
 	 * not visible), the organisation's sign-on page, or the repository's page (read only).
-	 * `remote` is untrusted: only compared with the names the marks are held by. Refused when
-	 * no finding is held for it.
+	 * `remote` is untrusted: only compared with the names the marks are held by. `true` when
+	 * a page was opened; `false`, with nothing opened, when no finding is held for it any more
+	 * (a run on it succeeded, the remote changed, the tab closed, the account changed): the
+	 * interface says so.
 	 */
-	githubAccessOpen: (id: RepoId, remote: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("github_access_open", { id, remote }, options),
+	githubAccessOpen: (id: RepoId, remote: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("github_access_open", { id, remote }, options),
 	/**
 	 * Opens memegit's access page on GitHub (the OAuth App's page under the person's
 	 * settings, where each organisation is granted or asked for access). Takes nothing.
@@ -1810,12 +1819,13 @@ export type CoreError_Deserialize = {
 	 */
 	log_entry?: number | null,
 	/**
-	 *  Set only on the failure of a network run against a repository on GitHub that the
+	 *  Set only on the failure of a network run against repositories on GitHub that the
 	 *  connected sign-in cannot reach, as the access check found it (see
-	 *  [`crate::github::access`]): the interface words the notice from it and offers the
-	 *  page to open. The app sets it; the core's own failures never do.
+	 *  [`crate::github::access`]): one note per remote with a finding, in remote order. The
+	 *  interface words a notice from each and offers the page to open. The app sets it;
+	 *  the core's own failures never do.
 	 */
-	access?: AccessNote_Deserialize | null,
+	access?: AccessNote_Deserialize[] | null,
 };
 
 /**
@@ -1852,12 +1862,13 @@ export type CoreError_Serialize = {
 	 */
 	log_entry?: number,
 	/**
-	 *  Set only on the failure of a network run against a repository on GitHub that the
+	 *  Set only on the failure of a network run against repositories on GitHub that the
 	 *  connected sign-in cannot reach, as the access check found it (see
-	 *  [`crate::github::access`]): the interface words the notice from it and offers the
-	 *  page to open. The app sets it; the core's own failures never do.
+	 *  [`crate::github::access`]): one note per remote with a finding, in remote order. The
+	 *  interface words a notice from each and offers the page to open. The app sets it;
+	 *  the core's own failures never do.
 	 */
-	access?: AccessNote_Serialize,
+	access?: AccessNote_Serialize[],
 };
 
 /**  Whether the write asked about will be undoable, and if not, why. */

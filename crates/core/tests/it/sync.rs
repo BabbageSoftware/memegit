@@ -700,17 +700,17 @@ async fn fetch_all_fetches_every_remote_and_names_the_one_that_failed() {
     );
     assert!(!fetches.iter().any(|c| c.contains("--all")));
     // Each remote's run is noted, once, for the app to tell which failed.
-    let runs: Vec<(String, bool)> = writer
+    let runs: Vec<(String, bool, bool)> = writer
         .take_remote_runs(None)
         .into_iter()
-        .map(|r| (r.remote, r.ok))
+        .map(|r| (r.remote, r.push, r.ok))
         .collect();
     assert_eq!(
         runs,
         [
-            ("aaa-gone".to_string(), false),
-            ("fork".to_string(), true),
-            ("origin".to_string(), true),
+            ("aaa-gone".to_string(), false, false),
+            ("fork".to_string(), false, true),
+            ("origin".to_string(), false, true),
         ]
     );
     assert!(writer.take_remote_runs(None).is_empty());

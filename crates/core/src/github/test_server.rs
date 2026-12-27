@@ -165,6 +165,30 @@ impl TestServer {
         }
     }
 
+    /// Reads and records every request but never answers: each connection is held open,
+    /// silent, until the test process ends (a server that does not answer in time).
+    pub fn start_silent() -> TestServer {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                if let Some(request) = read_request(&mut stream) {
+                    log.lock().unwrap().push(request);
+                }
+                held.push(stream);
+            }
+        });
+        TestServer {
+            base,
+            seen,
+            connections: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }
+    }
+
     /// A copy of every request read so far, in order.
     pub fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()

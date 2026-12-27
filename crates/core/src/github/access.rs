@@ -15,9 +15,14 @@
 //! after a push only, the account can read but not push (`200` with `push` false). Any
 //! other answer finds nothing, and the run's own failure is shown as it is.
 //!
+//! A person waits on the failure while it is asked, so the asks of one failed run share
+//! one limit, [`DEADLINE`] ([`ask_within`]); past it the failure is shown as it is.
+//!
 //! The answers are kept in memory for [`KEPT_FOR`] per `owner/name`, letter case aside
-//! ([`AccessCache`]), so the minute's automatic fetch does not ask GitHub every minute; a
-//! run on the repository that succeeds forgets its answer. Nothing is written to disk.
+//! ([`AccessCache`]), so the minute's automatic fetch does not ask GitHub every minute; no
+//! answer at all (no connection, past the limit) is kept for [`UNANSWERED_FOR`], so the
+//! next failures do not wait again. A run on the repository that succeeds forgets its
+//! answer, and an answer asked before that is not kept. Nothing is written to disk.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -32,6 +37,14 @@ use super::web::{GithubPage, sign_on_page};
 
 /// How long an answer is kept before GitHub is asked again.
 pub const KEPT_FOR: Duration = Duration::from_secs(5 * 60);
+
+/// How long no answer (no connection, past the limit) is kept: GitHub is not asked about
+/// that repository again meanwhile, and nothing is found.
+pub const UNANSWERED_FOR: Duration = Duration::from_secs(60);
+
+/// The most the asks of one failed run may take together before its failure is shown
+/// without a finding.
+pub const DEADLINE: Duration = Duration::from_secs(5);
 
 /// Why memegit's sign-in cannot reach a repository, as the check found it.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -69,7 +82,8 @@ pub enum Answer {
     /// Nothing to say: a rate limit, a `429`, a `5xx`, any other status, a redirect, a body
     /// of another shape. Kept like a finding, so GitHub is not asked again at once.
     Unknown,
-    /// No answer at all: no connection, a timeout. Not kept: the next failure asks again.
+    /// No answer at all: no connection, past the time limit. Kept for [`UNANSWERED_FOR`]
+    /// only, so the next failures do not wait for it again.
     Unreachable,
     /// `401`: the sign-in is no longer accepted. Not kept; the caller drops the sign-in,
     /// as every `401` does.
@@ -88,9 +102,13 @@ impl Answer {
         }
     }
 
-    /// Whether the answer is kept in an [`AccessCache`].
-    fn is_kept(&self) -> bool {
-        !matches!(self, Answer::Unreachable | Answer::SignedOut)
+    /// How long the answer is kept in an [`AccessCache`]; `None`: not kept.
+    fn kept_for(&self) -> Option<Duration> {
+        match self {
+            Answer::SignedOut => None,
+            Answer::Unreachable => Some(UNANSWERED_FOR),
+            _ => Some(KEPT_FOR),
+        }
     }
 }
 
@@ -114,12 +132,29 @@ struct Permissions {
 /// percent-encoded, through the shared agent (its timeout, no redirect followed, only the
 /// API host). The token goes in the header only, never in the address.
 pub fn ask(endpoints: &Endpoints, token: &Secret, repo: &GithubRepo) -> Answer {
-    ask_at(endpoints, token, repo, SystemTime::now())
+    ask_within(endpoints, token, repo, Duration::MAX)
 }
 
-/// [`ask`] with the time a rate limit's reset is measured from.
-fn ask_at(endpoints: &Endpoints, token: &Secret, repo: &GithubRepo, now: SystemTime) -> Answer {
-    let answer = match endpoints.get(&repo_url(endpoints, repo), token) {
+/// [`ask`], the request given at most `within` (never more than the agent's timeout): past
+/// it, [`Answer::Unreachable`].
+pub fn ask_within(
+    endpoints: &Endpoints,
+    token: &Secret,
+    repo: &GithubRepo,
+    within: Duration,
+) -> Answer {
+    ask_at(endpoints, token, repo, within, SystemTime::now())
+}
+
+/// [`ask_within`] with the time a rate limit's reset is measured from.
+fn ask_at(
+    endpoints: &Endpoints,
+    token: &Secret,
+    repo: &GithubRepo,
+    within: Duration,
+    now: SystemTime,
+) -> Answer {
+    let answer = match endpoints.get_within(&repo_url(endpoints, repo), token, within) {
         Ok(answer) => answer,
         Err(Failure::Network | Failure::Timeout) => return Answer::Unreachable,
         Err(Failure::Redirect | Failure::Moved | Failure::TooLarge) => return Answer::Unknown,
@@ -150,6 +185,8 @@ fn ask_at(endpoints: &Endpoints, token: &Secret, repo: &GithubRepo, now: SystemT
 struct Kept {
     /// When GitHub gave it.
     at: Instant,
+    /// How long it is kept ([`Answer::kept_for`]).
+    kept_for: Duration,
     /// The login of the account it was given to, when known: another account's answer is
     /// not used.
     login: Option<String>,
@@ -157,12 +194,45 @@ struct Kept {
     answer: Answer,
 }
 
-/// The answers of [`ask`] kept for [`KEPT_FOR`], per `owner/name` in lower case. In memory
-/// only. Lock order: taken alone; no request is made while it is held.
+/// What an [`AccessCache`] holds.
+#[derive(Default)]
+struct Held {
+    /// The answers by key ([`AccessCache::key`]).
+    answers: HashMap<String, Kept>,
+    /// Per key, how many times its answer was forgotten: an ask begun before is not kept.
+    generations: HashMap<String, u64>,
+    /// How many times the whole cache was cleared: an ask begun before is not kept.
+    epoch: u64,
+}
+
+/// Leave to keep the answer of one ask ([`AccessCache::lookup`], [`AccessCache::store`]):
+/// worth nothing once the repository's answer was forgotten or the cache cleared since.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ticket {
+    /// The repository's key.
+    key: String,
+    /// The key's generation when the ask began.
+    generation: u64,
+    /// The cache's epoch when the ask began.
+    epoch: u64,
+}
+
+/// What [`AccessCache::lookup`] says about a repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lookup {
+    /// An answer still kept: GitHub is not asked.
+    Kept(Answer),
+    /// Nothing kept: ask, then [`AccessCache::store`] with this ticket.
+    Ask(Ticket),
+}
+
+/// The answers of [`ask`] kept for [`KEPT_FOR`] (no answer for [`UNANSWERED_FOR`]), per
+/// `owner/name` in lower case. In memory only. Lock order: taken alone; no request is
+/// made while it is held.
 #[derive(Default)]
 pub struct AccessCache {
-    /// The answers by key ([`AccessCache::key`]).
-    held: Mutex<HashMap<String, Kept>>,
+    /// The answers and their generations.
+    held: Mutex<Held>,
 }
 
 impl AccessCache {
@@ -176,10 +246,53 @@ impl AccessCache {
         format!("{}/{}", repo.owner, repo.name).to_ascii_lowercase()
     }
 
-    /// The answer about `repo` for the account `login`: the one kept when it is younger
-    /// than [`KEPT_FOR`] at `now` and was given to that account; else `ask`'s, kept when it
-    /// may be ([`Answer::Unreachable`] and [`Answer::SignedOut`] are not). `ask` runs with
-    /// no lock held.
+    /// The answer kept about `repo` for the account `login` when it is still kept at
+    /// `now` and was given to that account; else the ticket to ask with.
+    pub fn lookup(&self, repo: &GithubRepo, login: Option<&str>, now: Instant) -> Lookup {
+        let key = Self::key(repo);
+        let held = self.lock();
+        if let Some(kept) = held.answers.get(&key)
+            && now.saturating_duration_since(kept.at) < kept.kept_for
+            && kept.login.as_deref() == login
+        {
+            return Lookup::Kept(kept.answer.clone());
+        }
+        Lookup::Ask(Ticket {
+            generation: held.generations.get(&key).copied().unwrap_or(0),
+            epoch: held.epoch,
+            key,
+        })
+    }
+
+    /// Keeps `answer`, asked at `now` for the account `login` with `ticket`, when it may be
+    /// kept ([`Answer::SignedOut`] is not) and the repository's answer was neither
+    /// forgotten nor the cache cleared since the ticket was given.
+    pub fn store(&self, ticket: &Ticket, login: Option<&str>, now: Instant, answer: &Answer) {
+        let mut held = self.lock();
+        let current = held.generations.get(&ticket.key).copied().unwrap_or(0);
+        if current != ticket.generation || held.epoch != ticket.epoch {
+            return;
+        }
+        match answer.kept_for() {
+            Some(kept_for) => {
+                held.answers.insert(
+                    ticket.key.clone(),
+                    Kept {
+                        at: now,
+                        kept_for,
+                        login: login.map(str::to_string),
+                        answer: answer.clone(),
+                    },
+                );
+            }
+            None => {
+                held.answers.remove(&ticket.key);
+            }
+        }
+    }
+
+    /// The answer about `repo` for the account `login` ([`AccessCache::lookup`]), else
+    /// `ask`'s, kept as [`AccessCache::store`] says. `ask` runs with no lock held.
     pub fn answer(
         &self,
         repo: &GithubRepo,
@@ -187,38 +300,35 @@ impl AccessCache {
         now: Instant,
         ask: impl FnOnce() -> Answer,
     ) -> Answer {
-        let key = Self::key(repo);
-        let kept = self.lock().get(&key).cloned();
-        if let Some(kept) = kept
-            && now.saturating_duration_since(kept.at) < KEPT_FOR
-            && kept.login.as_deref() == login
-        {
-            return kept.answer;
+        match self.lookup(repo, login, now) {
+            Lookup::Kept(answer) => answer,
+            Lookup::Ask(ticket) => {
+                let answer = ask();
+                self.store(&ticket, login, now, &answer);
+                answer
+            }
         }
-        let answer = ask();
-        let mut held = self.lock();
-        if answer.is_kept() {
-            held.insert(
-                key,
-                Kept {
-                    at: now,
-                    login: login.map(str::to_string),
-                    answer: answer.clone(),
-                },
-            );
-        } else {
-            held.remove(&key);
-        }
-        answer
     }
 
-    /// Forgets the answer about `repo`: a run on it succeeded.
+    /// Forgets the answer about `repo` (a run on it succeeded, its remote changed); an ask
+    /// about it begun before is not kept.
     pub fn forget(&self, repo: &GithubRepo) {
-        self.lock().remove(&Self::key(repo));
+        let key = Self::key(repo);
+        let mut held = self.lock();
+        held.answers.remove(&key);
+        *held.generations.entry(key).or_insert(0) += 1;
     }
 
-    /// The map, whatever a panic left.
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Kept>> {
+    /// Forgets every answer (the account changed); no ask begun before is kept.
+    pub fn clear(&self) {
+        let mut held = self.lock();
+        held.answers.clear();
+        held.generations.clear();
+        held.epoch += 1;
+    }
+
+    /// The cache, whatever a panic left.
+    fn lock(&self) -> std::sync::MutexGuard<'_, Held> {
         self.held.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -450,20 +560,77 @@ mod tests {
     }
 
     #[test]
-    fn no_answer_and_a_401_are_not_kept() {
+    fn a_401_is_not_kept_and_no_answer_is_kept_for_a_minute() {
         let cache = AccessCache::new();
         let r = repo("acme", "app");
         let now = Instant::now();
-        for answer in [Answer::Unreachable, Answer::SignedOut] {
-            let asks = std::cell::Cell::new(0);
-            for _ in 0..2 {
-                cache.answer(&r, None, now, || {
-                    asks.set(asks.get() + 1);
-                    answer.clone()
-                });
-            }
-            assert_eq!(asks.get(), 2, "{answer:?}");
+        let asks = std::cell::Cell::new(0);
+        let ask = |answer: Answer| {
+            asks.set(asks.get() + 1);
+            answer
+        };
+        for _ in 0..2 {
+            cache.answer(&r, None, now, || ask(Answer::SignedOut));
         }
+        assert_eq!(asks.get(), 2);
+        // No answer: not asked again for a minute, and nothing is found meanwhile.
+        cache.answer(&r, None, now, || ask(Answer::Unreachable));
+        let kept = cache.answer(&r, None, now + Duration::from_secs(59), || {
+            ask(Answer::NotVisible)
+        });
+        assert_eq!(
+            (kept.clone(), kept.finding(true)),
+            (Answer::Unreachable, None)
+        );
+        assert_eq!(asks.get(), 3);
+        cache.answer(&r, None, now + UNANSWERED_FOR, || ask(Answer::NotVisible));
+        assert_eq!(asks.get(), 4);
+    }
+
+    #[test]
+    fn an_answer_asked_before_a_forget_or_a_clear_is_not_kept() {
+        let cache = AccessCache::new();
+        let r = repo("acme", "app");
+        let now = Instant::now();
+        let Lookup::Ask(ticket) = cache.lookup(&r, None, now) else {
+            panic!("nothing kept yet")
+        };
+        // A run on the repository succeeded while it was asked.
+        cache.forget(&repo("ACME", "app"));
+        cache.store(&ticket, None, now, &Answer::NotVisible);
+        let Lookup::Ask(ticket) = cache.lookup(&r, None, now) else {
+            panic!("the late answer was kept")
+        };
+        // The account changed while it was asked.
+        cache.clear();
+        cache.store(&ticket, None, now, &Answer::NotVisible);
+        let Lookup::Ask(ticket) = cache.lookup(&r, None, now) else {
+            panic!("the late answer was kept")
+        };
+        cache.store(&ticket, None, now, &Answer::NotVisible);
+        assert_eq!(
+            cache.lookup(&r, None, now),
+            Lookup::Kept(Answer::NotVisible)
+        );
+    }
+
+    #[test]
+    fn an_ask_within_a_limit_ends_there_with_no_answer() {
+        let server = TestServer::start_silent();
+        let start = Instant::now();
+        let answer = ask_within(
+            &Endpoints::local(&server.base),
+            &token(),
+            &repo("acme", "app"),
+            Duration::from_millis(300),
+        );
+        assert_eq!(answer, Answer::Unreachable);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(server.seen().len(), 1);
     }
 
     #[test]

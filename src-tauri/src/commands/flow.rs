@@ -210,7 +210,17 @@ pub async fn push_tag(
         .await;
     after_push(&app, id, result.is_ok());
     let ran = crate::access::Ran::Push;
-    crate::access::settle(&app, &state, id, &writer, op.id(), ran, result).await
+    crate::access::settle(
+        &app,
+        &state,
+        id,
+        &writer,
+        op.id(),
+        ran,
+        op.cancel_token(),
+        result,
+    )
+    .await
 }
 
 /// Adds `after` (the production branch, then the development branch, as just set up) at
