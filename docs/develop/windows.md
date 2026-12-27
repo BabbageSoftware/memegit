@@ -190,6 +190,23 @@ the Visual C++ Redistributable.
 The installer is not signed. Windows SmartScreen shows "Windows protected your PC" when it is
 started; choose "More info", then "Run anyway".
 
+## When the app quits
+
+When memegit quits without being asked to, read `crash.log` in the app's local data folder:
+`%LOCALAPPDATA%\com.memegit.app\crash.log` on Windows, `~/Library/Application
+Support/com.memegit.app/crash.log` on macOS. Each record starts with its UTC time and its kind:
+
+| Kind | What it means |
+| --- | --- |
+| `panic` | A Rust panic. The record names the version, the system, the thread, the source line, the message and a backtrace. |
+| `native crash` | Windows only: an exception nothing handled, such as an access violation (`code 0xC0000005`) in `unsafe` code. The address minus the module base is the place in `memegit.exe`. Windows Error Reporting still runs afterwards. |
+| `unclean end` | Written at the next start: the run named ended without a clean exit. When no `panic` or `native crash` record of the same run comes before it, the process was ended from outside (Task Manager, an installer) or by the system (shutdown, out of memory). |
+
+Each run keeps a marker, `session-<pid>.running`, beside the log while it runs; a second instance
+has its own. Over 256 KB at start the log becomes `crash.prev.log`. The log holds no secret: no
+environment, command line or file content, and a panic's message is redacted as the operation log
+is, on one line and capped. Nothing sends it anywhere: attach it to a report yourself.
+
 ## Known limits
 
 - **In progress.** Nothing on this page has been tried on Windows yet. Expect the first rounds to
