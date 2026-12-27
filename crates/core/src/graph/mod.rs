@@ -28,8 +28,8 @@ use serde::{Deserialize, Serialize};
 use crate::read::refs::RefLabel;
 
 pub use history::{
-    HISTORY_PAGE, HistoryMatch, HistoryPage, HistoryQuery, MAX_HISTORY_QUERY, history_position,
-    search_history,
+    HISTORY_PAGE, HistoryMatch, HistoryPage, HistoryPosition, HistoryQuery, MAX_HISTORY_QUERY,
+    history_position, search_history,
 };
 pub use run::{MAX_RUN, REACH, Run, RunCommit, RunTo, run};
 pub use store::{GraphStore, Matches};

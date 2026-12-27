@@ -118,28 +118,53 @@ pub fn search_history(
     Ok(page)
 }
 
-/// Commit `oid`'s place, from 0, in the walk of `scope` in `repo` (see [`HistoryMatch::position`]):
-/// `None` when the walk does not take it among its first `max` commits. `oid` must be a full
-/// id in hexadecimal (`Internal` otherwise). `Cancelled` once `cancel` fires.
+/// Where a commit is in the walk of a scope: see [`history_position`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HistoryPosition {
+    /// Its place, from 0: a graph of this scope loads it with a commit limit above this.
+    At(u32),
+    /// The walk took its first `max` commits without reaching it, and goes on: it may be
+    /// older still.
+    PastMax,
+    /// The walk ended without it: it is not in the scope's history (its branch was deleted,
+    /// or it is on another branch).
+    NotInHistory,
+}
+
+/// Commit `oid`'s place in the walk of `scope` in `repo` (see [`HistoryMatch::position`]),
+/// looking at most at the first `max` commits. `oid` must be a full id in hexadecimal
+/// (`Internal` otherwise, without the text given). `Io` when the walk meets a commit missing
+/// from the repository before it: the graph's walk ends there, so no limit loads the commit.
+/// `Cancelled` once `cancel` fires.
 pub fn history_position(
     repo: &Repo,
     scope: GraphScope,
     oid: &str,
     max: usize,
     cancel: &CancelToken,
-) -> Result<Option<u32>> {
-    let id = crate::read::commits::parse_oid(oid)?;
+) -> Result<HistoryPosition> {
+    let id = crate::read::commits::parse_oid(oid)
+        .map_err(|_| CoreError::new(ErrorKind::Internal, "The commit id is not valid."))?;
     let mut walk = HistoryWalk::start(repo, scope, cancel)?;
     let mut nothing: Option<Matcher> = None;
     while (walk.taken as usize) < max {
         let Some(taken) = walk.next(&mut nothing)? else {
-            break;
+            return Ok(HistoryPosition::NotInHistory);
         };
         if taken.oid == id {
-            return Ok(Some(walk.taken - 1));
+            return Ok(HistoryPosition::At(walk.taken - 1));
+        }
+        if let Some(missing) = walk.broken {
+            return Err(CoreError::new(
+                ErrorKind::Io,
+                format!(
+                    "Commit {missing} is missing from the repository, so the graph cannot load \
+                     the commits past it."
+                ),
+            ));
         }
     }
-    Ok(None)
+    Ok(HistoryPosition::PastMax)
 }
 
 /// What decides whether a commit matches.
@@ -168,7 +193,10 @@ impl Matcher {
         if query.text.len() > MAX_HISTORY_QUERY {
             return Err(CoreError::new(
                 ErrorKind::Internal,
-                "The search text is too long.",
+                format!(
+                    "Search all history takes at most {} bytes of text.",
+                    grouped(MAX_HISTORY_QUERY)
+                ),
             ));
         }
         if query.text.is_empty() {
@@ -207,6 +235,20 @@ impl Matcher {
             || contains(email, needle, &mut self.lowered)
             || contains(commit.message, needle, &mut self.lowered)
     }
+}
+
+/// `n` with a comma between each group of three digits, as the interface writes numbers in
+/// English (`1,024`).
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// `text` as hexadecimal digits, if it is 4 to 64 of them.
@@ -268,6 +310,9 @@ struct HistoryWalk<'a> {
     starts: Vec<ObjectId>,
     /// Commits taken.
     taken: u32,
+    /// The first parent found missing from the repository: the graph's walk ends at the
+    /// commit that names it, and so does this one (its other parents are still walked).
+    broken: Option<ObjectId>,
     /// Scratch for an object's bytes.
     buf: Vec<u8>,
 }
@@ -294,6 +339,7 @@ impl<'a> HistoryWalk<'a> {
             queue: BinaryHeap::new(),
             starts,
             taken: 0,
+            broken: None,
             buf: Vec::new(),
         })
     }
@@ -318,6 +364,9 @@ impl<'a> HistoryWalk<'a> {
             };
             for parent in pending.parents {
                 let Some(p) = self.reach(parent, time, matcher)? else {
+                    if !self.gix.has_object(parent) {
+                        self.broken.get_or_insert(parent);
+                    }
                     continue;
                 };
                 let p = p as usize;

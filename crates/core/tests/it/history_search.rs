@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::common::TestRepo;
 use memegit_core::graph::{
-    GraphOptions, GraphScope, GraphStore, HISTORY_PAGE, HistoryPage, HistoryQuery,
+    GraphOptions, GraphScope, GraphStore, HISTORY_PAGE, HistoryPage, HistoryPosition, HistoryQuery,
     history_position, search_history,
 };
 use memegit_core::write::CancelToken;
@@ -156,6 +156,12 @@ fn a_text_holding_nul_or_too_long_is_refused() {
         };
         let e = search_history(&repo, query, 0, HISTORY_PAGE, &cancel).unwrap_err();
         assert_eq!(e.kind, ErrorKind::Internal, "{}", e.message);
+        if text.len() > 3 {
+            assert_eq!(
+                e.message, "Search all history takes at most 1,024 bytes of text.",
+                "a plain sentence naming the limit"
+            );
+        }
     }
     let long = "x".repeat(1024);
     assert!(
@@ -327,9 +333,11 @@ fn a_commits_position_is_the_limit_a_graph_needs_to_load_it() {
     let repo = t.repo();
     let cancel = CancelToken::new();
     for target in [&ids[5], &side, &ids[29]] {
-        let position = history_position(&repo, GraphScope::All, target, 100_000, &cancel)
-            .unwrap()
-            .expect("taken");
+        let HistoryPosition::At(position) =
+            history_position(&repo, GraphScope::All, target, 100_000, &cancel).unwrap()
+        else {
+            panic!("taken");
+        };
         assert!(
             graph(&repo, position + 1).index_of(target).is_some(),
             "{position}"
@@ -345,14 +353,57 @@ fn a_commits_position_is_the_limit_a_graph_needs_to_load_it() {
     }
     assert_eq!(
         history_position(&repo, GraphScope::All, &ids[0], 10, &cancel).unwrap(),
-        None,
+        HistoryPosition::PastMax,
         "not among the first 10"
     );
     assert_eq!(
         history_position(&repo, GraphScope::CurrentBranch, &side, 100_000, &cancel).unwrap(),
-        None,
+        HistoryPosition::NotInHistory,
         "not in the current branch"
     );
-    let e = history_position(&repo, GraphScope::All, &ids[0][..10], 10, &cancel).unwrap_err();
+    // Its branch deleted: no longer in the history at all.
+    t.git(&["branch", "-D", "side"]);
+    assert_eq!(
+        history_position(&t.repo(), GraphScope::All, &side, 100_000, &cancel).unwrap(),
+        HistoryPosition::NotInHistory
+    );
+    let given = format!("{}\n\u{202e}", &ids[0][..10]);
+    let e = history_position(&repo, GraphScope::All, &given, 10, &cancel).unwrap_err();
     assert_eq!(e.kind, ErrorKind::Internal, "a full id only");
+    assert!(
+        !e.message.contains(&ids[0][..10]),
+        "the text given is not echoed: {}",
+        e.message
+    );
+}
+
+#[test]
+fn a_commit_past_a_missing_parent_cannot_be_placed() {
+    let t = TestRepo::new();
+    let ids: Vec<String> = (0..10)
+        .map(|i| t.commit_at(&format!("c{i}"), T + i))
+        .collect();
+    // A loose object removed: the history breaks between c6 and c4, as the graph's walk does.
+    let object = t
+        .path()
+        .join(".git/objects")
+        .join(&ids[5][..2])
+        .join(&ids[5][2..]);
+    std::fs::remove_file(object).expect("remove a commit's object");
+    let repo = t.repo();
+    let cancel = CancelToken::new();
+    assert_eq!(
+        history_position(&repo, GraphScope::All, &ids[7], 100_000, &cancel).unwrap(),
+        HistoryPosition::At(2),
+        "before the break"
+    );
+    let e = history_position(&repo, GraphScope::All, &ids[3], 100_000, &cancel).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Io, "{}", e.message);
+    assert!(
+        e.message.contains(&ids[5]),
+        "names the missing commit: {}",
+        e.message
+    );
+    // The search finds what can be read: past the missing commit nothing is reached.
+    assert_eq!(summaries(&search(&repo, "c")), ["c9", "c8", "c7", "c6"]);
 }
