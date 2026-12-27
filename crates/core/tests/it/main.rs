@@ -26,6 +26,7 @@ mod conflict_ops;
 mod conflict_sides;
 mod cpu_time;
 mod diff;
+mod file_history;
 mod first_remote;
 mod flow_ops;
 mod flow_plan;

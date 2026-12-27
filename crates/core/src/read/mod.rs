@@ -3,17 +3,21 @@
 //! use no text conversion or diff program (`diff`), and the status of a repository that
 //! configures a filter driver is not read in-process at all.
 //!
-//! Two reads run `git` instead: `status::status` for such a repository (`git status`, with
+//! Some reads run `git` instead: `status::status` for such a repository (`git status`, with
 //! the environment `git` children get, so the driver's program runs as Git runs it, under
-//! Git's own trust rules), and `status::status_with_git`, the reference for the status
-//! tests and benchmark.
+//! Git's own trust rules), `status::status_with_git`, the reference for the status
+//! tests and benchmark, and a file's history (`history`) and blame (`blame`), which use
+//! Git's own rename following and blame through the app's Git runner (`git_read`).
 
+pub mod blame;
 pub mod commits;
 mod conflict_sides;
 pub mod diff;
 mod file;
 pub mod flow;
 pub mod forecast;
+pub mod git_read;
+pub mod history;
 pub(crate) mod merge_tool;
 pub mod pull_request;
 pub mod rebase_list;
