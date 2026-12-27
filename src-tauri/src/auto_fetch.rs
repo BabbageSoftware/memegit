@@ -24,7 +24,9 @@
 //!   is sent from here only when no file watcher runs for the tab (`refresh_after_fetch`);
 //!   otherwise the watcher sees the fetch's reference writes and reports them.
 //! - Failures: the first of a streak is reported ([`Host::failed`]) and the status says
-//!   failing; the rest of the streak is quiet, each one's log line replacing the last.
+//!   failing; the rest of the streak is quiet, each one's log line replacing the last,
+//!   except a failure that carries an access finding (a GitHub remote the sign-in cannot
+//!   reach, see `crate::access`): the app tells each finding once per remote.
 //!   The status names the streak's current line, so the notification's link opens it.
 //!   The first success clears the status, and so does finding no remote left.
 //! - A tab closed or gone while its fetch runs has the fetch cancelled, and nothing is
@@ -75,7 +77,9 @@ pub trait Host: Send + Sync + 'static {
     fn changed(&self, id: RepoId);
     /// `id`'s fetch status changed.
     fn status(&self, id: RepoId, status: FetchStatus);
-    /// The first failure of a streak for `id`.
+    /// The first failure of a streak for `id`, or a later one that carries an access
+    /// finding (`CoreError::access`), which the host tells only once per finding and
+    /// remote (`crate::access::Access::tell`).
     fn failed(&self, id: RepoId, error: CoreError);
 }
 
@@ -324,7 +328,9 @@ impl AutoFetch {
                     }
                 }
                 BackgroundFetch::Failed(error) => {
-                    let first = !streak.status.failing;
+                    // The first of a streak is told; so is a later one that carries an
+                    // access finding, which the host tells once per finding and remote.
+                    let first = !streak.status.failing || error.access.is_some();
                     streak.status.failing = true;
                     streak.status.log_entry = error.log_entry;
                     Report::Failure {
@@ -543,7 +549,16 @@ impl Host for AppHost {
             .0
             .try_state::<AppState>()
             .and_then(|state| state.writer(id).ok());
-        fetch_with(writer, replaces, cancel)
+        let app = self.0.clone();
+        Box::pin(async move {
+            let outcome = fetch_with(writer.clone(), replaces, cancel).await;
+            // The runs' remotes: a success clears its access mark; a failure on a GitHub
+            // remote may find why (see `crate::access`).
+            match writer {
+                Some(writer) => crate::access::settle_background(&app, id, &writer, outcome).await,
+                None => outcome,
+            }
+        })
     }
 
     fn changed(&self, id: RepoId) {
@@ -560,12 +575,16 @@ impl Host for AppHost {
     }
 
     fn failed(&self, id: RepoId, error: CoreError) {
-        let Some(name) = self
-            .0
-            .try_state::<AppState>()
-            .and_then(|state| state.repo(id).ok())
-            .map(|repo| repo.name())
-        else {
+        let Some(state) = self.0.try_state::<AppState>() else {
+            return;
+        };
+        // An access finding is told once per remote, until it changes or clears.
+        if let Some(note) = &error.access
+            && !state.access().tell(id, &note.remote)
+        {
+            return;
+        }
+        let Some(name) = state.repo(id).ok().map(|repo| repo.name()) else {
             return;
         };
         let error = CoreError {
@@ -898,6 +917,44 @@ mod tests {
                 Seen::Changed(id),
                 Seen::Status(id, false, None),
             ]
+        );
+    }
+
+    /// A failure of `entry` that carries an access finding about remote `origin`.
+    fn access_failure(entry: u64) -> Script {
+        let Script::Ends(BackgroundFetch::Failed(mut error)) = failure(entry) else {
+            unreachable!()
+        };
+        error.access = Some(Box::new(memegit_core::github::access::AccessNote {
+            tab: 1,
+            remote: "origin".into(),
+            owner: "acme".into(),
+            name: "app".into(),
+            login: None,
+            finding: memegit_core::github::access::Finding::OrgNotApproved,
+        }));
+        Script::Ends(BackgroundFetch::Failed(error))
+    }
+
+    /// A later failure of a streak that carries an access finding goes to the host (which
+    /// tells each finding once); one without stays quiet.
+    #[tokio::test(start_paused = true)]
+    async fn a_later_failure_with_an_access_finding_goes_to_the_host() {
+        let host = Fake::new(&[1]);
+        host.then(failure(7));
+        host.then(access_failure(9));
+        host.then(failure(11));
+        let _timer = start(60, &host);
+        let id = RepoId(1);
+        pass(181).await;
+        let failed: Vec<Seen> = host
+            .seen()
+            .into_iter()
+            .filter(|s| matches!(s, Seen::Failed(..)))
+            .collect();
+        assert_eq!(
+            failed,
+            [Seen::Failed(id, Some(7)), Seen::Failed(id, Some(9))]
         );
     }
 

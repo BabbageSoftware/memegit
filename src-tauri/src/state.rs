@@ -349,6 +349,9 @@ pub struct AppState {
     opener: Mutex<Opener>,
     /// What a connect does with its code: [`DEVICE_PAGE`], replaced by tests.
     device_page: Mutex<DevicePage>,
+    /// The access findings: GitHub's answers about repositories a run failed against, and
+    /// the marks per tab and remote, in memory only (see `crate::access`).
+    access: Arc<crate::access::Access>,
 }
 
 /// Opens a page on GitHub, given the address the core built (`pulls::page_address`,
@@ -719,6 +722,7 @@ impl AppState {
             pull_lists: Mutex::new(HashMap::new()),
             opener: Mutex::new(OPENER),
             device_page: Mutex::new(DEVICE_PAGE),
+            access: Arc::new(crate::access::Access::default()),
             graphs: Mutex::new(Graphs::default()),
             graph_listener: Arc::new(OnceLock::new()),
             steps_listener: Arc::new(OnceLock::new()),
@@ -1101,6 +1105,22 @@ impl AppState {
     /// lock's order.
     pub fn pull_lists(&self) -> MutexGuard<'_, HashMap<RepoId, PullListHeld>> {
         lock(&self.pull_lists)
+    }
+
+    /// The access findings and marks (see `crate::access`).
+    pub fn access(&self) -> Arc<crate::access::Access> {
+        self.access.clone()
+    }
+
+    /// The sign-in the access check asks with: made on first use, as
+    /// [`AppState::github`] does, in the app. In tests only one a test put in place
+    /// ([`AppState::use_github_store`]), so no test reaches the Keychain through it.
+    pub fn github_for_access(&self) -> Option<Arc<GithubAccount>> {
+        if cfg!(test) {
+            self.github.get().cloned()
+        } else {
+            Some(self.github())
+        }
     }
 
     /// The function that opens a pull request's page.
@@ -1611,6 +1631,7 @@ impl AppState {
         lock(&self.gone).remove(&id);
         self.pulls().remove(&id);
         self.pr_kept().remove(&id);
+        self.access.forget_tab(id);
         self.pull_lists().remove(&id);
         self.end_terminals(id);
     }

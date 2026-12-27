@@ -921,6 +921,24 @@ export const commands = {
 	 */
 	githubOpen: (id: RepoId, what: Open, options?: InvokeOptions) => __TAURI_INVOKE<null>("github_open", { id, what }, options),
 	/**
+	 * The access marks tab `id` holds now, one per remote with a finding, by remote name.
+	 * Empty for a tab with none (or no longer open). A read of memory only: no request.
+	 */
+	githubAccessMarks: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<AccessNote_Serialize[]>("github_access_marks", { id }, options),
+	/**
+	 * Opens, in the browser, the page of the finding held for remote `remote` of tab `id`: the
+	 * app's access page on GitHub (an organisation that has not approved memegit, a repository
+	 * not visible), the organisation's sign-on page, or the repository's page (read only).
+	 * `remote` is untrusted: only compared with the names the marks are held by. Refused when
+	 * no finding is held for it.
+	 */
+	githubAccessOpen: (id: RepoId, remote: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("github_access_open", { id, remote }, options),
+	/**
+	 * Opens memegit's access page on GitHub (the OAuth App's page under the person's
+	 * settings, where each organisation is granted or asked for access). Takes nothing.
+	 */
+	githubAppAccessOpen: (options?: InvokeOptions) => __TAURI_INVOKE<null>("github_app_access_open", undefined, options),
+	/**
 	 * What the entry offers for repository `id` now. No request and no write turn: it reads
 	 * the repository in-process and keeps the owner and repository the dialog opens for,
 	 * which `pr_create` compares with.
@@ -1027,6 +1045,7 @@ export const events = {
 	autoFetchFailed: makeEvent<AutoFetchFailed_Serialize, AutoFetchFailed_Deserialize>("auto-fetch-failed"),
 	clonePasswordIgnored: makeEvent<ClonePasswordIgnored, ClonePasswordIgnored>("clone-password-ignored"),
 	fetchStatusChanged: makeEvent<FetchStatusChanged_Serialize, FetchStatusChanged_Deserialize>("fetch-status-changed"),
+	githubAccessChanged: makeEvent<GithubAccessChanged_Serialize, GithubAccessChanged_Deserialize>("github-access-changed"),
 	githubSignInBlocked: makeEvent<GithubSignInBlocked_Serialize, GithubSignInBlocked_Deserialize>("github-sign-in-blocked"),
 	githubSignInNeeded: makeEvent<GithubSignInNeeded_Serialize, GithubSignInNeeded_Deserialize>("github-sign-in-needed"),
 	githubSignInPushBlocked: makeEvent<GithubSignInPushBlocked_Serialize, GithubSignInPushBlocked_Deserialize>("github-sign-in-push-blocked"),
@@ -1085,6 +1104,59 @@ export type AcceptFailed = {
 	path: string,
 	/**  Why, in the app's words. */
 	message: string,
+};
+
+/**
+ *  What a failure's error carries when the check found something: the tab and the remote
+ *  it is about (the remote by its name, byte for byte one `git remote` listed), the
+ *  repository's owner and name as the address check read them, the account's login when
+ *  known, and the finding. The interface words it; owner, name and login are shown only
+ *  through its `oneLine`. Nothing of the remote's address but owner and name is in it.
+ */
+export type AccessNote = AccessNote_Serialize | AccessNote_Deserialize;
+
+/**
+ *  What a failure's error carries when the check found something: the tab and the remote
+ *  it is about (the remote by its name, byte for byte one `git remote` listed), the
+ *  repository's owner and name as the address check read them, the account's login when
+ *  known, and the finding. The interface words it; owner, name and login are shown only
+ *  through its `oneLine`. Nothing of the remote's address but owner and name is in it.
+ */
+export type AccessNote_Deserialize = {
+	/**  The tab the run was in. */
+	tab: number,
+	/**  The remote the run failed against. */
+	remote: string,
+	/**  The repository's owner on GitHub, of a login's shape or as the address check read it. */
+	owner: string,
+	/**  The repository's name on GitHub. */
+	name: string,
+	/**  The connected account's login, when known (of a login's shape). */
+	login?: string | null,
+	/**  What the check found. */
+	finding: Finding,
+};
+
+/**
+ *  What a failure's error carries when the check found something: the tab and the remote
+ *  it is about (the remote by its name, byte for byte one `git remote` listed), the
+ *  repository's owner and name as the address check read them, the account's login when
+ *  known, and the finding. The interface words it; owner, name and login are shown only
+ *  through its `oneLine`. Nothing of the remote's address but owner and name is in it.
+ */
+export type AccessNote_Serialize = {
+	/**  The tab the run was in. */
+	tab: number,
+	/**  The remote the run failed against. */
+	remote: string,
+	/**  The repository's owner on GitHub, of a login's shape or as the address check read it. */
+	owner: string,
+	/**  The repository's name on GitHub. */
+	name: string,
+	/**  The connected account's login, when known (of a login's shape). */
+	login: string | null,
+	/**  What the check found. */
+	finding: Finding,
 };
 
 /**  What [`fetch_added_remote`] answers once the fetch ended well. */
@@ -1742,6 +1814,13 @@ export type CoreError_Deserialize = {
 	 *  near 2^53.
 	 */
 	log_entry?: number | null,
+	/**
+	 *  Set only on the failure of a network run against a repository on GitHub that the
+	 *  connected sign-in cannot reach, as the access check found it (see
+	 *  [`crate::github::access`]): the interface words the notice from it and offers the
+	 *  page to open. The app sets it; the core's own failures never do.
+	 */
+	access?: AccessNote_Deserialize | null,
 };
 
 /**
@@ -1777,6 +1856,13 @@ export type CoreError_Serialize = {
 	 *  near 2^53.
 	 */
 	log_entry?: number,
+	/**
+	 *  Set only on the failure of a network run against a repository on GitHub that the
+	 *  connected sign-in cannot reach, as the access check found it (see
+	 *  [`crate::github::access`]): the interface words the notice from it and offers the
+	 *  page to open. The app sets it; the core's own failures never do.
+	 */
+	access?: AccessNote_Serialize,
 };
 
 /**  Whether the write asked about will be undoable, and if not, why. */
@@ -2195,6 +2281,29 @@ export type FileDiff_Serialize = {
 	stamp: string,
 };
 
+/**  Why memegit's sign-in cannot reach a repository, as the check found it. */
+export type Finding = 
+/**
+ *  `404`: the repository does not exist, this account cannot see it, or its
+ *  organisation has not approved memegit. Its button opens the app's access page.
+ */
+"NotVisible" | 
+/**
+ *  `200` after a failed push, `permissions.push` false: the account can read the
+ *  repository but not push to it. Its button opens the repository's page.
+ */
+"ReadOnly" | 
+/**
+ *  `403` with `X-GitHub-SSO`: the organisation asks for its single sign-on before
+ *  this sign-in may reach its repositories. Its button opens the sign-on page.
+ */
+"SignOnNeeded" | 
+/**
+ *  Any other `403` that is not a rate limit: the organisation restricts third-party
+ *  apps and has not approved memegit. Its button opens the app's access page.
+ */
+"OrgNotApproved";
+
 /**
  *  What is left of finishing a git flow branch, worked out from the repository as it is
  *  now: the settings, the references and which commit contains which. Nothing about a
@@ -2458,6 +2567,25 @@ export type ForecastKind =
 "Revert" | 
 /**  Resetting the current branch to `rev`. */
 "Reset";
+
+/**  The marks of tab `id` changed: the side panel shows the new list. */
+export type GithubAccessChanged = GithubAccessChanged_Serialize | GithubAccessChanged_Deserialize;
+
+/**  The marks of tab `id` changed: the side panel shows the new list. */
+export type GithubAccessChanged_Deserialize = {
+	/**  The tab. */
+	id: RepoId,
+	/**  Every mark the tab holds now, by remote name. */
+	marks: AccessNote_Deserialize[],
+};
+
+/**  The marks of tab `id` changed: the side panel shows the new list. */
+export type GithubAccessChanged_Serialize = {
+	/**  The tab. */
+	id: RepoId,
+	/**  Every mark the tab holds now, by remote name. */
+	marks: AccessNote_Serialize[],
+};
 
 /**
  *  What a create did. Anything that failed after something was made is in `notice`, the

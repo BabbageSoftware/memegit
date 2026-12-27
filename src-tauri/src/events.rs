@@ -187,6 +187,7 @@ pub fn all() -> tauri_specta::Events {
         AutoFetchFailed,
         ClonePasswordIgnored,
         FetchStatusChanged,
+        crate::access::GithubAccessChanged,
         GithubSignInBlocked,
         GithubSignInNeeded,
         GithubSignInPushBlocked,
