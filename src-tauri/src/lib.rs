@@ -8,14 +8,15 @@ mod auto_fetch;
 #[cfg(test)]
 mod bundle_tests;
 mod commands;
+mod crash_log;
 mod events;
 mod measure;
 mod prompts;
 mod settings;
 mod state;
-mod updates;
 #[cfg(test)]
 mod test_git;
+mod updates;
 
 use std::sync::Arc;
 
@@ -223,11 +224,13 @@ fn git_found(
     })
 }
 
-/// Runs the app until it exits: looks for Git while the window is made, reads the
-/// measurement arguments, sets up the state, the credential prompts, the watchers and the
+/// Runs the app until it exits: installs the crash log, looks for Git while the window is
+/// made, reads the measurement arguments, starts the crash log's session, sets up the state, the credential prompts, the watchers and the
 /// auto fetch timer, and at exit cancels running operations, ends terminals and a GitHub
 /// connect, writes unsaved settings and stops the prompt service.
 pub fn run() {
+    // First, before anything that can panic: a panic from here on leaves a record.
+    crash_log::install();
     // Git is looked for (it runs `git --version`) while the window and the web view are
     // made; `setup` waits for the answer.
     let git_lookup = std::thread::spawn(memegit_core::platform::locate_git);
@@ -242,6 +245,8 @@ pub fn run() {
             std::process::exit(2);
         }
     };
+    // After the arguments: a run refused for them above leaves no marker behind.
+    crash_log::begin_session();
     let builder = specta_builder();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -363,9 +368,9 @@ pub fn run() {
 }
 
 /// What the app does as it exits: cancels running operations, ends terminals and a
-/// GitHub connect, writes unsaved settings and stops the prompt service. Run at the exit
-/// event, and by the Windows updater before it ends the process without one; a second run
-/// finds nothing left.
+/// GitHub connect, writes unsaved settings, stops the prompt service and removes the crash
+/// log's session marker (the run ends cleanly). Run at the exit event, and by the Windows
+/// updater before it ends the process without one; a second run finds nothing left.
 fn shut_down(app: &tauri::AppHandle) {
     // Before the exit hook ends what is left of their `git` children.
     // Before the exit hook kills the shells: their output then drains.
@@ -387,6 +392,7 @@ fn shut_down(app: &tauri::AppHandle) {
     // finds nothing left.
     #[cfg(windows)]
     memegit_core::platform::end_children_at_exit();
+    crash_log::end_session();
 }
 
 #[cfg(test)]

@@ -171,6 +171,8 @@ pub async fn update_install(app: AppHandle) -> Result<(), CoreError> {
         });
         return Err(failed("Could not install the new version of memegit", e));
     }
+    // A deliberate end: Tauri may restart without the exit event.
+    crate::crash_log::end_session();
     app.restart();
 }
 

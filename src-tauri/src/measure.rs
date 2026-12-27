@@ -393,6 +393,8 @@ pub fn start_timeout(app: AppHandle, m: std::sync::Arc<Measurement>) {
         if let Outcome::Exit(code) = m.timeout() {
             app.exit(code);
             std::thread::sleep(Duration::from_secs(2));
+            // A deliberate end, without the exit event when the event loop hangs.
+            crate::crash_log::end_session();
             std::process::exit(code);
         }
     });
