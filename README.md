@@ -120,7 +120,7 @@ bursts of file events and typing are coalesced before anything is read
 
 ## Status
 
-memegit is at version 0.2.0. Releases are on [GitHub](https://github.com/Nodios/memegit/releases); you can also build it from source. The app
+memegit is at version 0.2.1. Releases are on [GitHub](https://github.com/Nodios/memegit/releases); you can also build it from source. The app
 you build is not signed or notarised.
 
 | Platform | Support |
