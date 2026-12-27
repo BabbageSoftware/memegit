@@ -1,6 +1,6 @@
 # memegit user guide
 
-memegit is a Git client for macOS.
+memegit is a Git client for Windows and macOS.
 It shows each repository in its own tab, with its history as a graph, its working changes and a
 terminal.
 Writes run real Git commands that you can read in the operation log, and most of them can be
@@ -8,6 +8,7 @@ undone with ⌘Z (Ctrl+Z on Windows and Linux).
 
 ## Start
 
+- [Installing memegit](installing.md): download and install memegit, and verify a download.
 - [Getting started](getting-started.md): open, create or clone a repository, and find your way
   around the window.
 - [Settings](settings.md): auto fetch, how many commits load, merging, the default pull,

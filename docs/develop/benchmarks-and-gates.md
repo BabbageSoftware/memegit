@@ -188,3 +188,32 @@ How the interface times them (`src/measure/measure.ts`):
 - The stage run waits for the login shell lookup to end (`shell_env_fallback`), then clicks the
   Stage button of the first unstaged file that is not a folder and times it until the staged list
   showing that file is presented.
+
+## The headline numbers, one run
+
+Being quick is the app's promise, and the repository holds it to numbers. The bench programs in
+`crates/core/benches/` time the core, and the scripts in `scripts/` start the release app and time
+what a person would see. A gate fails when its number reaches its limit, or for the scroll when
+fewer than 95% of the frame slots are on time. `npm run check` runs the bundle gate; the benches
+and the scripts are run by hand (there is no CI). The fixtures they read are generated
+repositories: a history of 100,000 commits and a tree of 50,000 files.
+
+| What is measured | Limit | One run |
+| --- | --- | --- |
+| Launch to the first frame shown, median of 5 runs | under 1,000 ms | 327 ms |
+| Idle memory after 30 s, the app and its web view processes | under 250 MB | 198 MB (4 processes) |
+| Scrolling the whole 100,000-commit graph, in 60 fps frame slots | 95% on time, no blank row | 1,200 slots, 0 missed, 0 blank rows |
+| A file staged in the 50,000-file tree, until it shows as staged | under 100 ms | 64 ms |
+| The first 2,000 graph rows of 100,000 commits, median of 5 | under 150 ms | 55 ms |
+| Status of the 50,000-file tree with 200 files changed, median of 15 | under 150 ms | 111 ms (`git status`: 239 ms) |
+| The interface code loaded at launch | under 1,500,000 bytes | 569,611 bytes |
+
+The last column is one run on one machine (an Apple silicon Mac, release build,
+25 December 2026). Your numbers will differ; the limits are what the repository holds itself to.
+Other gates cover a 2,000-line diff, the merge preview, the cost of undo and automatic
+resolution: see the sections above.
+
+How it stays quick: nothing runs at launch that can wait; reads of a repository run in-process
+with gitoxide; the graph draws only the rows in view and works out text, dates and counts once;
+bursts of file events and typing are coalesced before anything is read
+([the whole app on one page](../architecture/index.md)).
