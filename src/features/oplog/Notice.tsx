@@ -37,7 +37,7 @@ import {
   withdrawAction,
   type NoticeAction,
 } from "../notify/store";
-import { accessNotice } from "../github/access";
+import { accessNotices } from "../github/access";
 import { connectAction } from "../github/connect";
 
 export { Toasts as Notices } from "../notify/Toasts";
@@ -57,9 +57,12 @@ export function notifyError(err: CoreError, action: NoticeAction | null = null):
   // A sign-in failure always offers Connect…; an offer of the caller's stays beside it.
   const signIn = err.kind === "SignInFailed";
   const offer = signIn ? connectAction() : action;
-  const access = accessNotice(err, (e) => notifyError(e));
-  if (access) {
-    addNotification({ kind: "error", message: access.message, detail: access.detail, logEntry, action: access.action, also: offer });
+  // One notice per remote with an access finding, each with its own button.
+  const access = accessNotices(err, (e) => notifyError(e));
+  if (access.length > 0) {
+    for (const a of access) {
+      addNotification({ kind: "error", message: a.message, detail: a.detail, logEntry, action: a.action, also: a.also ?? offer });
+    }
     return;
   }
   const also = signIn ? action : null;

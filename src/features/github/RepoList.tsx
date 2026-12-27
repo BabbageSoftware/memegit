@@ -45,7 +45,7 @@ import { FILE_ROW_HEIGHT, FileList } from "../changes/FileList";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { openAppAccess } from "./access";
-import { MISSING_REPOSITORY } from "./sentences";
+import { GRANT_ACCESS, MISSING_REPOSITORY } from "./sentences";
 
 /** How often the list reads the core while pages are still coming. */
 export const POLL_MS = 150;
@@ -55,8 +55,8 @@ export const POLL_MS = 150;
  * a link-styled `Grant access on GitHub` that opens memegit's access page on GitHub.
  */
 export const HELP = MISSING_REPOSITORY;
-/** The button after `HELP`. */
-export const GRANT_ACCESS = "Grant access on GitHub";
+/** The button after `HELP` (the sentence `sentences.ts` keeps). */
+export { GRANT_ACCESS };
 /** Under the list when the core stopped listing at 1,000. */
 export const TRUNCATED = "Showing the first 1,000. Type the address for others.";
 /** Said when the core's listing kept stopping underneath the list. */

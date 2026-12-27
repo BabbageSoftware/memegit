@@ -2,10 +2,13 @@
  * What the interface shows of an access finding: a network run on a GitHub remote failed
  * and the core found memegit's sign-in cannot reach the repository (`CoreError.access`).
  *
- * - The failed run's notice (`accessNotice`): the finding's headline in place of Git's
- *   line, then its reason and Git's own words as the detail, and the finding's button
- *   (`accessAction`), which asks the core to open the page for that finding on that
- *   remote: the interface never sends an address, the core builds it from its own mark.
+ * - The failed run's notices (`accessNotices`), one per remote with a finding: the finding's
+ *   headline in place of Git's line, then its reason and Git's own words as the detail,
+ *   and the finding's button (`accessAction`), which asks the core to open the page for
+ *   that finding on that remote: the interface never sends an address, the core builds it
+ *   from its own mark. A read-only finding also offers `Grant access on GitHub` (GitHub may
+ *   answer so for an organisation that has not approved memegit). A button whose finding
+ *   is gone says so (`accessGone`) and opens nothing.
  * - The marks: per tab, one per remote with a finding, as the core sends them
  *   (`GithubAccessChanged`, listened to from the start, `startAccessMarks`). In memory only;
  *   the core clears a mark when a run on its remote succeeds. The side panel's remote line
@@ -17,8 +20,8 @@
 import { useSyncExternalStore } from "react";
 import { commands, events, type AccessNote, type CoreError, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
-import type { NoticeAction } from "../notify/store";
-import { accessButton, accessHeadline, accessReason } from "./sentences";
+import { addNotification, type NoticeAction } from "../notify/store";
+import { GRANT_ACCESS, accessButton, accessGone, accessHeadline, accessReason } from "./sentences";
 
 /** No marks: the same array each time, so a render sees no change. */
 const NONE: readonly AccessNote[] = [];
@@ -62,10 +65,17 @@ export function accessMarkOf(id: RepoId, remote: string): AccessNote | null {
   return marks.get(id)?.find((m) => m.remote === remote) ?? null;
 }
 
-/** Asks the core to open the page of `note`'s finding; a refusal is told to `onError`. */
+/**
+ * Asks the core to open the page of `note`'s finding; a refusal is told to `onError`. When
+ * the finding is gone (a run worked, the remote or the account changed), nothing opens and
+ * a plain sentence says so.
+ */
 export function openAccessPage(note: AccessNote, onError: (e: CoreError) => void): void {
   commands.githubAccessOpen(note.tab, note.remote).then(
-    () => {},
+    (opened) => {
+      // Information, not an error: it leaves by itself.
+      if (opened === false) addNotification({ kind: "info", message: accessGone(note), detail: null, leaves: true });
+    },
     (e) => onError(toCoreError(e)),
   );
 }
@@ -83,15 +93,27 @@ export function accessAction(note: AccessNote, onError: (e: CoreError) => void):
   return { label: accessButton(note.finding), repoId: note.tab, run: () => openAccessPage(note, onError) };
 }
 
-/** What a failure with an access finding shows: the headline, the reason then Git's words, and the button. */
-export type AccessNotice = { message: string; detail: string; action: NoticeAction };
+/** `Grant access on GitHub` beside a read-only finding's `Open on GitHub`: memegit's access page. */
+export function grantAction(note: AccessNote, onError: (e: CoreError) => void): NoticeAction {
+  return { label: GRANT_ACCESS, repoId: note.tab, run: () => openAppAccess(onError) };
+}
 
-/** The notice of `err` when it carries an access finding; null otherwise. */
-export function accessNotice(err: CoreError, onError: (e: CoreError) => void): AccessNotice | null {
-  const note = err.access;
-  if (!note) return null;
+/**
+ * What one finding of a failure shows: the headline, the reason then Git's words, the
+ * button, and for a read-only finding `Grant access on GitHub` beside it (`also`; null for
+ * the others, which leave that place to the caller's offer).
+ */
+export type AccessNotice = { message: string; detail: string; action: NoticeAction; also: NoticeAction | null };
+
+/** The notices of `err`, one per remote with an access finding, in remote order; empty when it carries none. */
+export function accessNotices(err: CoreError, onError: (e: CoreError) => void): AccessNotice[] {
   const git = [err.message, err.detail].filter((t): t is string => typeof t === "string" && t !== "").join("\n");
-  return { message: accessHeadline(note), detail: `${accessReason(note)}\n\n${git}`, action: accessAction(note, onError) };
+  return (err.access ?? []).map((note) => ({
+    message: accessHeadline(note),
+    detail: `${accessReason(note)}\n\n${git}`,
+    action: accessAction(note, onError),
+    also: note.finding === "ReadOnly" ? grantAction(note, onError) : null,
+  }));
 }
 
 /** Tests only: forgets every mark. */

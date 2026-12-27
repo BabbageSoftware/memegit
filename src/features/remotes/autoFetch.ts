@@ -26,7 +26,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { commands, events, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
-import { accessNotice } from "../github/access";
+import { accessNotices } from "../github/access";
 import { connectAction } from "../github/connect";
 import { addNotification, setLogEntry } from "../notify/store";
 import { notifyError } from "../oplog/Notice";
@@ -126,18 +126,18 @@ export function notifyAutoFetchFailed(id: RepoId, error: unknown): void {
   const err = toCoreError(error);
   // A streak because the sign-in could not answer: the same one notice offers Connect….
   const connect = err.kind === "SignInFailed" ? connectAction() : null;
-  // A GitHub remote the sign-in cannot reach: the core sends each finding once.
-  const access = accessNotice(err, (e) => notifyError(e));
-  const notice = addNotification({
-    kind: "error",
-    message: access?.message ?? err.message,
-    detail: access?.detail ?? err.detail ?? null,
-    logEntry: typeof err.log_entry === "number" ? err.log_entry : null,
-    action: access?.action ?? connect,
-    also: access ? connect : null,
-    inStatusBar: false,
-  });
-  streakNotice.set(id, notice);
+  // GitHub remotes the sign-in cannot reach: the core sends each finding once, one notice
+  // per remote; the streak's notice is the last.
+  const logEntry = typeof err.log_entry === "number" ? err.log_entry : null;
+  const access = accessNotices(err, (e) => notifyError(e));
+  const shown =
+    access.length > 0
+      ? access.map((a) => ({ message: a.message, detail: a.detail, action: a.action, also: a.also ?? connect }))
+      : [{ message: err.message, detail: err.detail ?? null, action: connect, also: null }];
+  for (const s of shown) {
+    const notice = addNotification({ kind: "error", ...s, logEntry, inStatusBar: false });
+    streakNotice.set(id, notice);
+  }
 }
 
 /**
