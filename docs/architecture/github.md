@@ -207,13 +207,14 @@ What GitHub answers is untrusted.
 tag's, a remote branch's delete, a pull request's, and the automatic fetch) fails, the writer has
 noted which remotes its Git runs failed against, and whether each was a push
 (`RepoWriter::take_remote_runs`, by operation id; the push after creating a repository on GitHub
-takes its note and checks nothing). The repository asked about is, for a fetch, the remote's
-stored address as the address check reads it (`repos_write::remote_repo`, which gives nothing for
-an address holding a password); for a push, where Git pushes (`repos_write::push_repo`: the
-`pushurl`, else the `url`, with `insteadOf` and `pushInsteadOf` applied as Git applies them, read
-by gix), only when that is exactly one address and it passes the same check. Only while an account
-is connected, the app sends one `GET /repos/OWNER/REPO` per remote with the token
-(`access::ask_within`), through the shared agent. Nothing is asked before a run, after a run that
+takes its note and checks nothing). The repository asked about is where Git really goes, read by
+gix: for a fetch the `url` with `insteadOf` applied (`repos_write::fetch_repo`); for a push the
+`pushurl`, else the `url`, with `insteadOf` and `pushInsteadOf` applied as Git applies them
+(`repos_write::push_repo`). Only when that is exactly one address and the address check reads it
+as a `github.com` repository (which it never does for an address holding a password). Only while
+an account is connected, the app sends one `GET /repos/OWNER/REPO` per remote with the token
+(`access::ask_within`), through the shared agent, for at most 8 remotes per failed run (the first
+with no kept answer, in Git's order; the others are left for a later failure). Nothing is asked before a run, after a run that
 worked, for a cancelled run or a push refused as behind, or for another host.
 
 The asks of one failed run run on their own threads at once and share one limit,
@@ -240,7 +241,7 @@ remote, owner, name, login, finding), and a mark per tab and remote is kept in m
 push works), when the remote is renamed, removed or given another address, when the tab closes,
 and every mark and kept answer goes when the sign-in goes or another account signs in (checked
 at each check, `githubStatus` and `githubDisconnect`). A check begun before any of these leaves no
-mark (a generation per tab and remote, an epoch for the rest). The button opens a page the app
+mark (a generation per tab and remote, an epoch per tab for its close, and one for the account). The button opens a page the app
 builds from its own mark (`githubAccessOpen`, which answers `false` and opens nothing once no
 finding is held): `GithubPage::AppAccess`
 (`https://github.com/settings/connections/applications/<client id>`, the client id checked to be

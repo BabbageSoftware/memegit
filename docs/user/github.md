@@ -144,9 +144,10 @@ The Publish and New repository forms check the fields as you type:
 
 When a fetch, pull or push (by hand, or the automatic fetch) fails on a remote whose address is
 a `github.com` repository while you are connected, memegit asks GitHub once whether your sign-in
-can reach that repository. For a push, that is the repository Git pushes to (the remote's push
-address, after your `insteadOf` rules); when Git pushes somewhere else than one `github.com`
-repository, nothing is asked. It asks nothing before a run, after a run that worked, when you are
+can reach that repository: the one Git really fetches from or pushes to (the remote's address, or
+its push address, after your `insteadOf` and `pushInsteadOf` rules); when that is not one
+`github.com` repository, nothing is asked. A run that fails on many remotes asks about at most 8
+of them; the others are asked about at a later failure. It asks nothing before a run, after a run that worked, when you are
 not connected, or for another server, and it remembers the answer for five minutes.
 
 The failure is never held up for long: memegit waits at most five seconds for GitHub's answers
