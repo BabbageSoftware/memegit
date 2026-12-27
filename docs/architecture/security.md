@@ -600,10 +600,12 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
 
 ## The access check
 
-- **Rule:** after a failed network run only, against a remote whose stored address passes the
-  address check as a `github.com` repository, and only while connected, the app sends one
-  `GET /repos/OWNER/REPO` with the token to the API host, through the shared agent (no redirect
-  followed, its timeout), off the main thread. Only `owner/name` of the address reaches the
+- **Rule:** after a failed network run only, against a remote whose stored address (for a push:
+  the one address Git pushes to, its rewrites applied) passes the address check as a `github.com`
+  repository, and only while connected, the app sends one `GET /repos/OWNER/REPO` with the token
+  to the API host, through the shared agent (no redirect followed, the shared 5 s limit of the
+  run's checks as its timeout), off the main thread. The configuration's values are only read
+  through that check, never shown. Only `owner/name` of the address reaches the
   request path, the error, the event and the marks; an address holding a password gives
   nothing. Only the status, `permissions.push`, `X-GitHub-SSO` and the rate limit's headers are
   read; no body text is kept. The answers and the marks stay in memory.

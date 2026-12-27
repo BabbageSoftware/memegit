@@ -266,7 +266,8 @@ All three have the payload `{ id: Option<RepoId>, op_id: Option<String> }` and c
 - **Payload:** `AutoFetchFailed { id, error: CoreError }`.
 - **Cause:** a background fetch failed after one that succeeded, or after none
   (`AppHost::failed`). Later failures of the same streak send nothing, except one that carries
-  an access finding (`error.access`, see `GithubAccessChanged`) not yet told for its remote.
+  an access finding (`error.access`, see `GithubAccessChanged`) not yet told for its remote; only
+  the findings not yet told stay on it, and a failure whose findings were all told is not sent.
 - **Listener:** `remotes/autoFetch.ts` (`notifyAutoFetchFailed`) raises one error
   notification, kept out of the status bar, linked to the log line; a `SignInFailed` failure
   offers `Connect…`.
@@ -286,8 +287,10 @@ All three have the payload `{ id: Option<RepoId>, op_id: Option<String> }` and c
   (`src-tauri/src/access.rs`). `AccessNote` is `{ tab, remote, owner, name, login, finding }`,
   `finding` one of `NotVisible`, `ReadOnly`, `SignOnNeeded`, `OrgNotApproved`.
 - **Cause:** a network run on a GitHub remote failed and the access check found why (a mark
-  added or changed), or a run on a marked remote worked (its mark removed). Every mark the tab
-  holds is sent.
+  added or changed); a run on a marked remote worked (its mark removed; a `ReadOnly` one only by
+  a push); the remote was renamed, removed or given another address; the sign-in went or another
+  account signed in (every tab that had marks). Every mark the tab holds is sent; `pr_create`
+  sends the tab's marks after each create.
 - **Listener:** `github/access.ts` (started once, in `main.tsx`) keeps the marks; the side
   panel's remote line shows a warning mark and the remote's menu the finding's button.
 - **Carries:** remote names `git remote` listed, the owner and repository as the address check

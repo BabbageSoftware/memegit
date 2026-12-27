@@ -144,26 +144,42 @@ The Publish and New repository forms check the fields as you type:
 
 When a fetch, pull or push (by hand, or the automatic fetch) fails on a remote whose address is
 a `github.com` repository while you are connected, memegit asks GitHub once whether your sign-in
-can reach that repository. It asks nothing before a run, after a run that worked, when you are
+can reach that repository. For a push, that is the repository Git pushes to (the remote's push
+address, after your `insteadOf` rules); when Git pushes somewhere else than one `github.com`
+repository, nothing is asked. It asks nothing before a run, after a run that worked, when you are
 not connected, or for another server, and it remembers the answer for five minutes.
+
+The failure is never held up for long: memegit waits at most five seconds for GitHub's answers
+(the remotes of one run are asked at the same time), and **Cancel** shows the failure at once.
+Without an answer by then, the failure is shown as Git said it, and memegit does not ask about
+that repository again for a minute.
 
 When the answer explains the failure, the failure's notice says so instead of Git's line, gives
 the reason, keeps Git's own words under it, and offers a button:
 
 | The notice says | Why | The button opens |
 | --- | --- | --- |
-| `memegit has no access to OWNER/REPO on GitHub`, with `The organisation OWNER restricts third-party apps and has not approved memegit…` | The organisation has turned on OAuth app access restrictions and has not approved memegit. | **Grant access on GitHub**: memegit's page in your GitHub settings (Settings › Applications › Authorized OAuth Apps › memegit). Each organisation is listed there with **Grant** (if you are an owner of it) or **Request** (an owner of the organisation then has to approve the request). |
+| `memegit has no access to OWNER/REPO on GitHub`, with `GitHub refused memegit access to OWNER/REPO. If it belongs to an organisation, the organisation may need to approve memegit…` | GitHub refused the sign-in: usually the organisation has turned on OAuth app access restrictions and has not approved memegit. | **Grant access on GitHub**: memegit's page in your GitHub settings (Settings › Applications › Authorized OAuth Apps › memegit). Each organisation is listed there with **Grant** (if you are an owner of it) or **Request** (an owner of the organisation then has to approve the request). |
 | `memegit has no access to OWNER/REPO on GitHub`, with `GitHub does not show this repository to your GitHub account…` | GitHub answers as if the repository did not exist: the address is wrong, your account has no access to it, or its organisation has not approved memegit. | **Grant access on GitHub**: the same settings page. If the organisation is not listed there, check the address and your access to the repository. |
 | `memegit has no access to OWNER/REPO on GitHub`, with `The organisation OWNER uses single sign-on…` | The organisation uses SAML single sign-on and your sign-in has not been authorised for it yet. | **Sign in to the organisation**: the organisation's single sign-on page on GitHub (`github.com/orgs/OWNER/sso`). |
-| `Your GitHub account cannot push to OWNER/REPO` | After a failed push only: your account can read the repository but not push to it. | **Open on GitHub**: the repository's page, where you can fork it or ask for access. |
+| `Your GitHub account, or memegit's access, does not allow pushing to OWNER/REPO` | After a failed push only: GitHub lets your sign-in read the repository but not push to it. Your account may lack write access, or (for a public repository) its organisation may not have approved memegit. | **Open on GitHub**: the repository's page, where you can fork it or ask for access. Beside it, **Grant access on GitHub** opens memegit's settings page. |
 
 The account is named by its login when memegit knows it. Any other answer, or no answer, leaves
-the failure as Git said it.
+the failure as Git said it. When a **Fetch all** finds something on several remotes, each gets a
+notice of its own, with its own repository and button.
 
 While a finding is held, the remote's line in the side panel shows a warning mark (its tip is the
-headline) and the remote's menu offers the same button, ending in `…`. The mark goes as soon as a
-fetch, pull or push on that remote works. The automatic fetch shows its notice once per finding
-and remote, not every minute. Nothing of this is saved: a restart starts without marks.
+headline) and the remote's menu offers the same buttons, ending in `…`. The mark goes:
+
+- as soon as a fetch, pull or push on that remote works; the "does not allow pushing" mark only
+  when a push works, since a fetch says nothing about pushing;
+- when the remote is renamed, removed or given another address;
+- for every remote, when you disconnect or connect another account.
+
+The automatic fetch shows its notice once per finding and remote, not every minute. Nothing of
+this is saved: a restart starts without marks. The button of an older notice whose finding has
+gone opens nothing and says `memegit no longer finds an access problem with OWNER/REPO. Fetch or
+push again to check.`
 
 The repository list (Add a remote's **GitHub** tab, **Choose from GitHub…**) ends with `Missing a
 repository? Its organisation may not have approved memegit.` and **Grant access on GitHub**,
