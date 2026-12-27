@@ -4,7 +4,7 @@ memegit updates itself from this repository's GitHub releases. The updater only 
 releases that are **published** in a **public** repository, through the address in
 `plugins.updater.endpoints` in `src-tauri/tauri.conf.json`:
 
-    https://github.com/Nodios/memegit/releases/latest/download/latest.json
+    https://github.com/BabbageSoftware/memegit/releases/latest/download/latest.json
 
 ## What the person sees
 
@@ -36,7 +36,7 @@ code signing and Apple notarisation.
   the app, which only a manual install delivers.
 - CI reads it from the repository secret `TAURI_SIGNING_PRIVATE_KEY`. To set it:
 
-      gh secret set TAURI_SIGNING_PRIVATE_KEY --repo Nodios/memegit < "$env:USERPROFILE\.tauri\memegit-updater.key"
+      gh secret set TAURI_SIGNING_PRIVATE_KEY --repo BabbageSoftware/memegit < "$env:USERPROFILE\.tauri\memegit-updater.key"
 
 ## Making a release
 
@@ -44,8 +44,8 @@ code signing and Apple notarisation.
    `package.json`, and commit it to `main`. The app's version comes from `Cargo.toml`.
 2. Tag and push:
 
-       git tag v0.2.0
-       git push origin v0.2.0
+       git tag v0.2.1
+       git push origin v0.2.1
 
 3. `.github/workflows/release.yml` checks the tag matches the version, builds Windows (on
    GitHub's runner) and macOS on Apple silicon (on GitHub's hosted Mac), signs the
@@ -56,10 +56,38 @@ code signing and Apple notarisation.
 
 A local `npm run tauri build` makes the installer without update packages and needs no
 key. To make them locally, set `TAURI_SIGNING_PRIVATE_KEY` to the key file's path and add
-`--config src-tauri/tauri.release.conf.json`.
+`--config src-tauri/tauri.release.conf.json`. On a Mac, making the `.dmg` drives Finder to
+lay out its window, and macOS asks once for permission to control Finder; with `CI=true` in
+the environment that step is skipped.
+
+## What a release holds
+
+- **Windows:** `memegit_<version>_x64-setup.exe`, the NSIS installer. It installs memegit and
+  is also the update package (with its `.sig`).
+- **macOS (Apple silicon):** `memegit_<version>_aarch64.dmg` for the first install, and the
+  app bundle packed as a `.app.tar.gz` (with its `.sig`), which is the update package. Both
+  hold the same app.
+- `latest.json`, which names the version and points each system at its update package.
+
+The Mac app is signed ad hoc (`bundle.macOS.signingIdentity` is `"-"` in `tauri.conf.json`):
+the whole bundle is sealed, `memegit-askpass` included, but with no Apple certificate and
+no notarisation. The build needs no certificate and no Apple account. What this means for
+the person:
+
+- At the first open, macOS says it cannot verify the app and does not open it. They open
+  **System Settings → Privacy & Security** and choose **Open Anyway** beside the message
+  about memegit. This is needed once.
+- The GitHub sign-in is a generic password item in the login Keychain
+  (`crates/core/src/platform/github/macos.rs`), and macOS lets the app that made the item
+  read it without asking. It knows that app by its signature, and an ad-hoc signature
+  changes with every build. After each update, macOS may ask once more for the Keychain
+  item; **Always Allow** answers it for that version.
 
 ## Not covered
 
-- The installers are not code-signed (Windows) or notarised (macOS): Windows SmartScreen
-  and macOS Gatekeeper warn at the first install. Updates install without that warning.
+- The Windows installer is not code-signed, and the Mac app is signed ad hoc but not
+  notarised: Windows SmartScreen and macOS Gatekeeper warn at the first install (see above).
+  Updates install without that warning.
+- The Mac app has no Developer ID signature, so macOS may ask again for the Keychain item
+  after an update.
 - macOS on Intel is not built by the workflow.

@@ -42,8 +42,10 @@ fn macos_reads_the_shared_file_alone() {
     assert_eq!(value, shared());
     assert_eq!(
         config.bundle.targets,
-        BundleTarget::List(vec![BundleType::App])
+        BundleTarget::List(vec![BundleType::App, BundleType::Dmg])
     );
+    // Ad-hoc: the whole bundle is sealed without a certificate.
+    assert_eq!(config.bundle.macos.signing_identity.as_deref(), Some("-"));
 }
 
 #[test]
