@@ -90,16 +90,24 @@ export const commands = {
 	graphSearchHistory: (id: RepoId, query: string, skip: number, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphHistory_Serialize>("graph_search_history", { id, query, skip, opId }, options),
 	/**
 	 * Raises the commit limit of tab `id`'s graph for this session just enough to load commit
-	 * `oid` (a full 40-character id, refused otherwise): the commit's place in the walk of the
-	 * graph's scope, plus one, and at least the smallest allowed limit. The graph is then
+	 * `oid` (a full 40-character id, refused otherwise without echoing it): the commit's place
+	 * in the walk of the tab's scope, plus one, and at least the smallest allowed limit. The graph is then
 	 * replaced, one generation later, and the tab's later graphs keep the raised limit until
-	 * it closes; the saved setting does not change. A commit the walk does not reach within
-	 * the largest allowed limit (`GRAPH_COMMIT_LIMITS`) changes nothing and answers `too_old`:
-	 * the graph never loads more than that. A commit the graph already loads changes nothing.
+	 * it closes or the saved setting is changed; raising does not change the setting. A commit the walk does not reach within
+	 * the largest allowed limit (`GRAPH_COMMIT_LIMITS`) changes nothing and answers `TooOld`:
+	 * the graph never loads more than that; one no longer in the scope's history answers
+	 * `NotInHistory`. A commit the graph already loads changes nothing. A commit past one missing
+	 * from the repository is refused (`Io`, naming the missing commit): no limit loads it.
 	 * 
 	 * Runs as operation `op_id`, which `op_cancel` ends (`Cancelled`). Runs no Git.
 	 */
 	graphLoadTo: (id: RepoId, oid: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphLoadTo_Serialize>("graph_load_to", { id, oid, opId }, options),
+	/**
+	 * The rows of commits `oids` (full ids; any other text has no row) in tab `id`'s current
+	 * graph, in the order asked, for the marks of a history search's matches. At most
+	 * [`MAX_INDEXES`] ids; more are refused.
+	 */
+	graphIndexesOf: (id: RepoId, oids: string[], options?: InvokeOptions) => __TAURI_INVOKE<GraphIndexes>("graph_indexes_of", { id, oids }, options),
 	/**
 	 * The row of commit `oid` (a full 40-character id) in the current graph, if it is known yet.
 	 * Text that is no known id answers with no row; it is not refused.
@@ -2795,6 +2803,11 @@ export type GraphIndex_Deserialize = {
 	 *  `GraphStore::needs_exact`): a commit it has no row for may be in the next one.
 	 */
 	needs_exact: boolean,
+	/**
+	 *  The graph's walk had ended when this was read: a commit with no row is not in this
+	 *  graph. While it has not, a commit not walked yet has no row.
+	 */
+	complete: boolean,
 };
 
 /**  Where a commit is in one generation of a repository's commit graph. */
@@ -2816,6 +2829,21 @@ export type GraphIndex_Serialize = {
 	 *  `GraphStore::needs_exact`): a commit it has no row for may be in the next one.
 	 */
 	needs_exact: boolean,
+	/**
+	 *  The graph's walk had ended when this was read: a commit with no row is not in this
+	 *  graph. While it has not, a commit not walked yet has no row.
+	 */
+	complete: boolean,
+};
+
+/**  Where each of several commits is in one generation of a repository's commit graph. */
+export type GraphIndexes = {
+	/**  The generation of the graph that answered. */
+	generation: number,
+	/**  The graph's walk had ended when this was read. */
+	complete: boolean,
+	/**  Each commit's row, in the order asked; `None` for one with no row (yet). */
+	rows: (number | null)[],
 };
 
 /**  How much of a repository's commit graph is known, and which graph that is. */
@@ -2838,6 +2866,11 @@ export type GraphLength_Deserialize = {
 	scope: GraphScope,
 	/**  The commit limit the graph was built with. */
 	limit: number,
+	/**
+	 *  `limit` is the tab's limit raised for this session, above the settings' limit. Left
+	 *  out when false.
+	 */
+	raised?: boolean,
 	/**  `user.email` when the graph started; `None` when Git has none. */
 	email?: string | null,
 };
@@ -2859,6 +2892,11 @@ export type GraphLength_Serialize = {
 	scope: GraphScope,
 	/**  The commit limit the graph was built with. */
 	limit: number,
+	/**
+	 *  `limit` is the tab's limit raised for this session, above the settings' limit. Left
+	 *  out when false.
+	 */
+	raised?: boolean,
 	/**  `user.email` when the graph started; `None` when Git has none. */
 	email: string | null,
 };
@@ -2869,29 +2907,33 @@ export type GraphLoadTo = GraphLoadTo_Serialize | GraphLoadTo_Deserialize;
 /**  What `graph_load_to` did. */
 export type GraphLoadTo_Deserialize = {
 	/**
-	 *  The graph now in place: replaced with a raised limit, or the one before when the
-	 *  commit is too old for the largest limit.
+	 *  The graph now in place: replaced with a raised limit, or the one before when nothing
+	 *  was raised.
 	 */
 	length: GraphLength_Deserialize,
+	/**  How it ended. */
+	outcome: LoadOutcome,
 	/**
-	 *  The commit is older than the largest commit limit allows (or not in the graph's
-	 *  scope): nothing was raised.
+	 *  The largest commit limit allowed (`GRAPH_COMMIT_LIMITS`): the commits a graph can
+	 *  load at most, which `TooOld` is about.
 	 */
-	too_old: boolean,
+	most: number,
 };
 
 /**  What `graph_load_to` did. */
 export type GraphLoadTo_Serialize = {
 	/**
-	 *  The graph now in place: replaced with a raised limit, or the one before when the
-	 *  commit is too old for the largest limit.
+	 *  The graph now in place: replaced with a raised limit, or the one before when nothing
+	 *  was raised.
 	 */
 	length: GraphLength_Serialize,
+	/**  How it ended. */
+	outcome: LoadOutcome,
 	/**
-	 *  The commit is older than the largest commit limit allows (or not in the graph's
-	 *  scope): nothing was raised.
+	 *  The largest commit limit allowed (`GRAPH_COMMIT_LIMITS`): the commits a graph can
+	 *  load at most, which `TooOld` is about.
 	 */
-	too_old: boolean,
+	most: number,
 };
 
 /**  The rows of one generation of a repository's commit graph that match a search. */
@@ -3017,6 +3059,11 @@ export type GraphProgress_Deserialize = {
 	scope: GraphScope,
 	/**  The commit limit the graph was built with. */
 	limit: number,
+	/**
+	 *  `limit` is the tab's limit raised for this session, above the settings' limit. Left
+	 *  out when false.
+	 */
+	raised?: boolean,
 	/**  `user.email` when the graph started; `None` when Git has none. */
 	email?: string | null,
 };
@@ -3042,6 +3089,11 @@ export type GraphProgress_Serialize = {
 	scope: GraphScope,
 	/**  The commit limit the graph was built with. */
 	limit: number,
+	/**
+	 *  `limit` is the tab's limit raised for this session, above the settings' limit. Left
+	 *  out when false.
+	 */
+	raised?: boolean,
 	/**  `user.email` when the graph started; `None` when Git has none. */
 	email: string | null,
 };
@@ -3456,6 +3508,18 @@ export type ListedRepo = {
 	/**  Whether GitHub says the repository is private. */
 	private: boolean,
 };
+
+/**  How `graph_load_to` ended. */
+export type LoadOutcome = 
+/**  The graph in place loads the commit, or will once its walk gets there. */
+"Loaded" | 
+/**  The commit is older than the largest commit limit allows: nothing was raised. */
+"TooOld" | 
+/**
+ *  The commit is no longer in the history of the tab's scope (its branch was deleted,
+ *  say): nothing was raised.
+ */
+"NotInHistory";
 
 /**  What measurement mode asks of the interface. */
 export type MeasureConfig = {

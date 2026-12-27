@@ -84,8 +84,12 @@ pub struct Graph {
     /// Read with the exact walk: this repository's commit times are out of order enough
     /// that the streaming walk could not lay it out, so every later graph is exact too.
     pub exact: bool,
-    /// The most commits it holds: the settings' limit when it started.
+    /// The most commits it holds: the settings' limit when it started, or the tab's raised
+    /// limit when that was larger.
     pub limit: u32,
+    /// `limit` is the tab's limit raised for this session (`AppState::raise_graph_limit`),
+    /// above the settings' limit.
+    pub raised: bool,
     /// The scope it was built in.
     pub scope: GraphScope,
     /// `user.email` when it started.
@@ -103,6 +107,8 @@ pub struct GraphInputs {
     pub scope: GraphScope,
     /// The most commits it holds.
     pub limit: u32,
+    /// `limit` is the tab's limit raised for this session, above the settings' limit.
+    pub raised: bool,
     /// `user.email` as read in-process when the graph started, trimmed; `None` when unset,
     /// empty or unreadable.
     pub email: Option<String>,
@@ -163,8 +169,9 @@ struct GraphSlot {
     /// in it.
     scope: GraphScope,
     /// The commit limit this tab's graphs were raised to for this session (see
-    /// [`AppState::raise_graph_limit`]): every graph started for the tab holds at least this
-    /// many commits, whatever the settings say. `None` until raised; never saved.
+    /// [`AppState::raise_graph_limit`]): every graph started for the tab holds this many
+    /// commits while it is above the settings' limit. `None` until raised, and again once
+    /// the settings' limit is changed; never saved.
     raised: Option<u32>,
 }
 
@@ -1230,10 +1237,21 @@ impl AppState {
         self.graph(id)
     }
 
+    /// The scope of tab `id`: the one last asked for, which the next graph is built in (the
+    /// graph in place may still be of the scope before). The closed-tab error when `id` has
+    /// no graph.
+    pub fn graph_scope(&self, id: RepoId) -> Result<GraphScope> {
+        self.lock_graphs()
+            .slots
+            .get(&id)
+            .map(|slot| slot.scope)
+            .ok_or_else(closed)
+    }
+
     /// Raises the commit limit of tab `id`'s graphs to `limit` for this session, so its
     /// graph loads an older commit: the graph is replaced with one read with the new limit,
-    /// one generation later, and every later graph of the tab holds as many (the saved
-    /// setting does not change). A limit outside [`settings::GRAPH_COMMIT_LIMITS`] is
+    /// one generation later, and every later graph of the tab holds as many until the saved
+    /// setting is changed (raising does not change it). A limit outside [`settings::GRAPH_COMMIT_LIMITS`] is
     /// refused and changes nothing; one no higher than the graph's own limit changes
     /// nothing either. Returns the graph now in place. The closed-tab error when `id` has
     /// no graph.
@@ -1396,9 +1414,12 @@ impl AppState {
         raised: Option<u32>,
         repo: &Repo,
     ) -> Arc<Graph> {
+        let setting = self.graph_commit_limit();
+        let raised = raised.filter(|&r| r > setting);
         let inputs = GraphInputs {
             scope,
-            limit: self.graph_commit_limit().max(raised.unwrap_or(0)),
+            limit: raised.unwrap_or(setting),
+            raised: raised.is_some(),
             email: repo.user_email(),
         };
         let priority = self.priority_of(repo);
@@ -1414,6 +1435,7 @@ impl AppState {
             priority,
         };
         let (limit, email) = (inputs.limit, inputs.email.clone());
+        let raised = inputs.raised;
         let listener = self.graph_listener.clone();
         let on_progress = move |len| {
             if let Some(listener) = listener.get() {
@@ -1430,6 +1452,7 @@ impl AppState {
             store,
             exact,
             limit,
+            raised,
             scope,
             email,
             #[cfg(test)]
@@ -1683,7 +1706,14 @@ impl AppState {
             next.graph_commit_limit = limit;
             self.keep_settings(&mut session, next)?;
         }
-        let open: Vec<RepoId> = self.lock_graphs().slots.keys().copied().collect();
+        // The person's latest choice wins: a limit raised for a tab's session goes with it.
+        let open: Vec<RepoId> = {
+            let mut graphs = self.lock_graphs();
+            for slot in graphs.slots.values_mut() {
+                slot.raised = None;
+            }
+            graphs.slots.keys().copied().collect()
+        };
         for id in open {
             // A tab closed meanwhile has nothing to replace.
             let _ = self.replace_graph(id);

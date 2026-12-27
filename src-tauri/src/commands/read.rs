@@ -11,7 +11,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
-use memegit_core::graph::{self, GraphRow, GraphScope, HistoryQuery, RunCommit, RunTo};
+use memegit_core::graph::{
+    self, GraphRow, GraphScope, HistoryPosition, HistoryQuery, RunCommit, RunTo,
+};
 use memegit_core::read::commits::{self, CommitDetails};
 use memegit_core::read::diff::{self, FileDiff, WorktreeSide};
 use memegit_core::read::forecast::{Forecast, ForecastKind};
@@ -46,6 +48,11 @@ pub struct GraphLength {
     pub scope: GraphScope,
     /// The commit limit the graph was built with.
     pub limit: u32,
+    /// `limit` is the tab's limit raised for this session, above the settings' limit. Left
+    /// out when false.
+    #[specta(optional)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub raised: bool,
     /// `user.email` when the graph started; `None` when Git has none.
     pub email: Option<String>,
 }
@@ -88,6 +95,9 @@ pub struct GraphIndex {
     /// The graph that answered is complete but is being replaced by the exact walk (see
     /// `GraphStore::needs_exact`): a commit it has no row for may be in the next one.
     pub needs_exact: bool,
+    /// The graph's walk had ended when this was read: a commit with no row is not in this
+    /// graph. While it has not, a commit not walked yet has no row.
+    pub complete: bool,
 }
 
 /// The commits a run takes in one generation of a repository's commit graph.
@@ -163,16 +173,44 @@ pub struct GraphHistory {
     pub more: bool,
 }
 
+/// How `graph_load_to` ended.
+#[derive(Serialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadOutcome {
+    /// The graph in place loads the commit, or will once its walk gets there.
+    Loaded,
+    /// The commit is older than the largest commit limit allows: nothing was raised.
+    TooOld,
+    /// The commit is no longer in the history of the tab's scope (its branch was deleted,
+    /// say): nothing was raised.
+    NotInHistory,
+}
+
 /// What `graph_load_to` did.
 #[derive(Serialize, specta::Type, Clone, Debug)]
 pub struct GraphLoadTo {
-    /// The graph now in place: replaced with a raised limit, or the one before when the
-    /// commit is too old for the largest limit.
+    /// The graph now in place: replaced with a raised limit, or the one before when nothing
+    /// was raised.
     pub length: GraphLength,
-    /// The commit is older than the largest commit limit allows (or not in the graph's
-    /// scope): nothing was raised.
-    pub too_old: bool,
+    /// How it ended.
+    pub outcome: LoadOutcome,
+    /// The largest commit limit allowed (`GRAPH_COMMIT_LIMITS`): the commits a graph can
+    /// load at most, which `TooOld` is about.
+    pub most: u32,
 }
+
+/// Where each of several commits is in one generation of a repository's commit graph.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub struct GraphIndexes {
+    /// The generation of the graph that answered.
+    pub generation: u32,
+    /// The graph's walk had ended when this was read.
+    pub complete: bool,
+    /// Each commit's row, in the order asked; `None` for one with no row (yet).
+    pub rows: Vec<Option<u32>>,
+}
+
+/// The most commits one `graph_indexes_of` asks about: two pages of a history search.
+pub const MAX_INDEXES: usize = 2 * graph::HISTORY_PAGE;
 
 /// HEAD, branches with their upstream counts, remote branches, tags and stashes.
 #[tauri::command]
@@ -396,7 +434,11 @@ fn run_of(graph: &Graph, repo: &Repo, anchor: &str, to: &RunTo) -> Result<GraphR
 
 /// Where commit `oid` is in `graph`, and why it has no row when it has none.
 fn index_of(graph: &Graph, oid: &str) -> GraphIndex {
+    // Read before the row, as `matches` reads before searching: a walk that ends in between
+    // is reported as not complete, never the other way round.
+    let complete = graph.store.len().complete;
     GraphIndex {
+        complete,
         generation: graph.generation,
         index: graph.store.index_of(oid),
         past_limit: graph.store.past_limit(oid),
@@ -426,6 +468,7 @@ fn length(graph: &Graph) -> GraphLength {
         truncated: len.truncated,
         scope: graph.scope,
         limit: graph.limit,
+        raised: graph.raised,
         email: graph.email.clone(),
     }
 }
@@ -555,12 +598,14 @@ fn history_of(
 }
 
 /// Raises the commit limit of tab `id`'s graph for this session just enough to load commit
-/// `oid` (a full 40-character id, refused otherwise): the commit's place in the walk of the
-/// graph's scope, plus one, and at least the smallest allowed limit. The graph is then
+/// `oid` (a full 40-character id, refused otherwise without echoing it): the commit's place
+/// in the walk of the tab's scope, plus one, and at least the smallest allowed limit. The graph is then
 /// replaced, one generation later, and the tab's later graphs keep the raised limit until
-/// it closes; the saved setting does not change. A commit the walk does not reach within
-/// the largest allowed limit (`GRAPH_COMMIT_LIMITS`) changes nothing and answers `too_old`:
-/// the graph never loads more than that. A commit the graph already loads changes nothing.
+/// it closes or the saved setting is changed; raising does not change the setting. A commit the walk does not reach within
+/// the largest allowed limit (`GRAPH_COMMIT_LIMITS`) changes nothing and answers `TooOld`:
+/// the graph never loads more than that; one no longer in the scope's history answers
+/// `NotInHistory`. A commit the graph already loads changes nothing. A commit past one missing
+/// from the repository is refused (`Io`, naming the missing commit): no limit loads it.
 ///
 /// Runs as operation `op_id`, which `op_cancel` ends (`Cancelled`). Runs no Git.
 #[tauri::command]
@@ -596,19 +641,63 @@ fn load_to(
     cancel: &CancelToken,
 ) -> Result<GraphLoadTo, CoreError> {
     let least = *GRAPH_COMMIT_LIMITS.start();
-    let position = graph::history_position(repo, graph.scope, oid, most as usize, cancel)?;
-    let Some(position) = position else {
-        return Ok(GraphLoadTo {
-            length: length(graph),
-            too_old: true,
-        });
+    // The scope the next graph is built in: a scope change may still be on its way.
+    let scope = state.graph_scope(id)?;
+    let unchanged = |outcome| GraphLoadTo {
+        length: length(graph),
+        outcome,
+        most,
+    };
+    let position = match graph::history_position(repo, scope, oid, most as usize, cancel)? {
+        HistoryPosition::At(position) => position,
+        HistoryPosition::PastMax => return Ok(unchanged(LoadOutcome::TooOld)),
+        HistoryPosition::NotInHistory => return Ok(unchanged(LoadOutcome::NotInHistory)),
     };
     let needed = (position + 1).max(least);
     let graph = state.raise_graph_limit(id, needed)?;
     Ok(GraphLoadTo {
         length: length(&graph),
-        too_old: false,
+        outcome: LoadOutcome::Loaded,
+        most,
     })
+}
+
+/// The rows of commits `oids` (full ids; any other text has no row) in tab `id`'s current
+/// graph, in the order asked, for the marks of a history search's matches. At most
+/// [`MAX_INDEXES`] ids; more are refused.
+#[tauri::command]
+pub async fn graph_indexes_of(
+    state: State<'_, AppState>,
+    id: RepoId,
+    oids: Vec<String>,
+) -> Result<GraphIndexes, CoreError> {
+    graph_indexes_of_in(&state, id, oids).await
+}
+
+/// The body of `graph_indexes_of`.
+async fn graph_indexes_of_in(
+    state: &AppState,
+    id: RepoId,
+    oids: Vec<String>,
+) -> Result<GraphIndexes, CoreError> {
+    if oids.len() > MAX_INDEXES {
+        return Err(CoreError::new(
+            ErrorKind::Internal,
+            "Too many commits asked about at once.",
+        ));
+    }
+    let graph = live_graph(state, id)?;
+    off_thread(READ_STOPPED, move || Ok(indexes_of(&graph, &oids))).await
+}
+
+/// Where each of `oids` is in `graph`.
+fn indexes_of(graph: &Graph, oids: &[String]) -> GraphIndexes {
+    let complete = graph.store.len().complete;
+    GraphIndexes {
+        generation: graph.generation,
+        complete,
+        rows: oids.iter().map(|oid| graph.store.index_of(oid)).collect(),
+    }
 }
 
 /// One file's diff in commit `oid` against its first parent. `path` is repo-relative; the
@@ -881,6 +970,7 @@ mod tests {
             store,
             exact: false,
             limit,
+            raised: false,
             scope,
             email,
             priority,
@@ -1023,6 +1113,7 @@ mod tests {
                 past_limit: false,
                 outside_scope: false,
                 needs_exact: false,
+                complete: true,
             }
         );
         assert_eq!(index_of(&graph, &"0".repeat(40)).index, None);
@@ -1143,6 +1234,7 @@ mod tests {
             store,
             exact: false,
             limit,
+            raised: false,
             scope,
             email,
             priority,
@@ -1404,8 +1496,9 @@ mod tests {
         let cancel = CancelToken::new();
         // ids[20] is the 130th newest: position 129.
         let loaded = load_to(&state, id, &graph, &repo, &ids[20], 100_000, &cancel).unwrap();
-        assert!(!loaded.too_old);
+        assert_eq!(loaded.outcome, LoadOutcome::Loaded);
         assert_eq!(loaded.length.limit, 130, "just enough");
+        assert!(loaded.length.raised, "said to be raised for this session");
         assert_eq!(loaded.length.generation, graph.generation + 1);
         let raised = complete_graph(&state, id);
         assert!(raised.store.index_of(&ids[20]).is_some());
@@ -1423,7 +1516,44 @@ mod tests {
         // A commit already loaded changes nothing.
         let again = load_to(&state, id, &raised, &repo, &ids[100], 100_000, &cancel).unwrap();
         assert_eq!(again.length.limit, 130);
-        assert!(!again.too_old);
+        assert_eq!(again.outcome, LoadOutcome::Loaded);
+        // A new saved limit is the person's latest choice: the raise goes.
+        state.set_graph_commit_limit(110).unwrap();
+        let after = complete_graph(&state, id);
+        assert_eq!((after.limit, after.raised), (110, false));
+        assert!(!length(&after).raised);
+    }
+
+    #[test]
+    fn a_commit_no_longer_in_the_history_is_said_to_be_so() {
+        let (dir, state, id, side) = open_branched();
+        let path = dir.path().canonicalize().unwrap();
+        let graph = complete_graph(&state, id);
+        let repo = state.repo(id).unwrap();
+        let cancel = CancelToken::new();
+        git(&path, &["branch", "-D", "side"]);
+        let gone = load_to(&state, id, &graph, &repo, &side, 100_000, &cancel).unwrap();
+        assert_eq!(gone.outcome, LoadOutcome::NotInHistory);
+        assert_eq!(gone.length.generation, graph.generation, "nothing replaced");
+    }
+
+    #[test]
+    fn graph_index_of_says_whether_the_walk_had_ended() {
+        let (_dir, graph, oids) = graph_of(1, &["one"]);
+        assert!(index_of(&graph, &oids[0]).complete);
+        let (_dir, state, id, ids) = open_long(3);
+        complete_graph(&state, id);
+        let found = tauri::async_runtime::block_on(graph_indexes_of_in(
+            &state,
+            id,
+            vec![ids[2].clone(), "not an id".into(), ids[0].clone()],
+        ))
+        .unwrap();
+        assert_eq!(found.rows, [Some(0), None, Some(2)]);
+        assert!(found.complete);
+        let many = vec![ids[0].clone(); MAX_INDEXES + 1];
+        let e = tauri::async_runtime::block_on(graph_indexes_of_in(&state, id, many)).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Internal);
     }
 
     #[test]
@@ -1434,7 +1564,7 @@ mod tests {
         let cancel = CancelToken::new();
         // With 120 as the largest limit, the 150th newest is too old.
         let refused = load_to(&state, id, &graph, &repo, &ids[0], 120, &cancel).unwrap();
-        assert!(refused.too_old);
+        assert_eq!((refused.outcome, refused.most), (LoadOutcome::TooOld, 120));
         assert_eq!(
             (refused.length.generation, refused.length.limit),
             (graph.generation, 100),
@@ -1444,8 +1574,13 @@ mod tests {
             panic!("a limit past the largest is refused");
         };
         assert_eq!(e.kind, ErrorKind::Internal);
-        let e = load_to(&state, id, &graph, &repo, "not an id", 120, &cancel).unwrap_err();
+        let e = load_to(&state, id, &graph, &repo, "not an id\u{202e}", 120, &cancel).unwrap_err();
         assert_eq!(e.kind, ErrorKind::Internal);
+        assert!(
+            !e.message.contains("not an id"),
+            "not echoed: {}",
+            e.message
+        );
     }
 
     #[test]
@@ -1517,6 +1652,7 @@ mod tests {
                 store,
                 exact,
                 limit: options.limit,
+                raised: false,
                 scope: options.scope,
                 email: None,
                 priority: Vec::new(),
@@ -1547,6 +1683,7 @@ mod tests {
                 past_limit: false,
                 outside_scope: true,
                 needs_exact: false,
+                complete: true,
             }
         );
         let past = index_of(&graph, &oids[2]);
