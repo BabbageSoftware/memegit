@@ -11,7 +11,7 @@ administrator rights.
   winget install BabbageSoftware.memegit
   ```
 
-- With [Scoop](https://scoop.sh) (from the release after v0.2.1):
+- With [Scoop](https://scoop.sh):
 
   ```powershell
   scoop install https://github.com/BabbageSoftware/memegit/releases/latest/download/memegit.json
@@ -26,7 +26,7 @@ administrator rights.
 
 **macOS 13.3 or later on Apple silicon.**
 
-- In Terminal (from the release after v0.2.1):
+- In Terminal:
 
   ```sh
   curl -fsSL https://raw.githubusercontent.com/BabbageSoftware/memegit/main/install.sh | sh
@@ -48,7 +48,7 @@ A Mac with an Intel processor has no download: build it from source ([Building a
 
 ## Verify a download
 
-From the release after v0.2.1, each release carries `SHA256SUMS`. With it in the same folder as the downloaded file:
+From v0.2.2 on, each release carries `SHA256SUMS`. With it in the same folder as the downloaded file:
 
 ```sh
 shasum -a 256 -c SHA256SUMS --ignore-missing

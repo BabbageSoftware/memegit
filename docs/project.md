@@ -4,7 +4,7 @@ Where memegit stands, and the projects it is built on.
 
 ## Status
 
-memegit is at version 0.2.1. Releases are on [GitHub](https://github.com/BabbageSoftware/memegit/releases); you can also build it from source.
+memegit is at version 0.2.2. Releases are on [GitHub](https://github.com/BabbageSoftware/memegit/releases); you can also build it from source.
 The Windows installer is not signed. The Mac app is signed ad hoc (no Apple certificate) and is not
 notarised.
 
