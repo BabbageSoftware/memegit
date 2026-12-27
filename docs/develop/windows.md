@@ -41,7 +41,7 @@ limits a path to 260 characters unless long paths are on (the script reports
 `LongPathsEnabled` and `core.longpaths`; it changes neither).
 
 ```powershell
-git clone https://github.com/Nodios/memegit.git C:\src\memegit
+git clone https://github.com/BabbageSoftware/memegit.git C:\src\memegit
 cd C:\src\memegit
 ```
 

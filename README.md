@@ -120,14 +120,29 @@ bursts of file events and typing are coalesced before anything is read
 
 ## Status
 
-memegit is at version 0.2.1. Releases are on [GitHub](https://github.com/Nodios/memegit/releases); you can also build it from source. The app
-you build is not signed or notarised.
+memegit is at version 0.2.1. Releases are on [GitHub](https://github.com/BabbageSoftware/memegit/releases); you can also build it from source.
+The Windows installer is not signed. The Mac app is signed ad hoc (no Apple certificate) and is not
+notarised.
 
 | Platform | Support |
 | --- | --- |
 | macOS 13.3 or later | Supported. |
 | Linux | Does not build. The core's platform module stops the build: "memegit: Linux is not ported yet". |
 | Windows 10 or 11 (x64) | Supported: an installer is on each release. [Building on Windows](docs/develop/windows.md) says what a Windows build needs. |
+
+## Install
+
+Download from the [latest release](https://github.com/BabbageSoftware/memegit/releases/latest).
+After that, memegit updates itself.
+
+- **Windows 10 or 11 (x64):** run `memegit_<version>_x64-setup.exe`. It installs for you alone and
+  asks for no administrator rights. SmartScreen warns about an unknown publisher the first time:
+  choose **More info**, then **Run anyway**.
+- **macOS 13.3 or later on Apple silicon:** open `memegit_<version>_aarch64.dmg` and drag memegit
+  into Applications. At the first open, macOS says it cannot verify the app and does not open it.
+  Open **System Settings → Privacy & Security**, choose **Open Anyway** beside the message about
+  memegit, and confirm. This is needed once. A Mac with an Intel processor has no download: build
+  it from source.
 
 ## Getting started
 
@@ -144,15 +159,18 @@ you build is not signed or notarised.
 ### Build and run
 
 ```sh
-git clone https://github.com/Nodios/memegit.git
+git clone https://github.com/BabbageSoftware/memegit.git
 cd memegit
 npm ci
 npm run tauri dev       # run in development
 npm run tauri build     # build the app
 ```
 
-The built app is `target/release/bundle/macos/memegit.app`. The credential helper
-`memegit-askpass` is bundled beside the executable; without it, Git cannot ask you for passwords.
+The built app is `target/release/bundle/macos/memegit.app`, and the disk image is in
+`target/release/bundle/dmg/`. Making the disk image drives Finder to lay out its window, so macOS
+asks once for permission to control Finder; `CI=true npm run tauri build` skips that step. The
+credential helper `memegit-askpass` is bundled beside the executable; without it, Git cannot ask
+you for passwords.
 What to do once the window opens is in [Getting started](docs/user/getting-started.md).
 
 ## Documentation
