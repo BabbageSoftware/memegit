@@ -26,6 +26,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const REPO = "https://github.com/BabbageSoftware/memegit";
 const PACKAGE_ID = "BabbageSoftware.memegit";
@@ -95,68 +96,73 @@ function wingetHeader(version, schema) {
 }
 
 /**
- * The winget manifest set, by file name. Every value is a plain scalar that YAML reads as
- * the string it shows, so no quoting is needed.
+ * A YAML scalar for `value`: a JSON string, which YAML reads as the same string whatever it
+ * holds, so a `: ` or ` #` in a description cannot change the file's meaning.
  */
-function winget(version, setup) {
+export function yamlString(value) {
+  return JSON.stringify(String(value));
+}
+
+/**
+ * The winget manifest set, by file name. Every value is quoted (`yamlString`). `description`
+ * is a parameter so a test can pass one that would break an unquoted file.
+ */
+export function winget(version, setup, description = DESCRIPTION) {
+  const q = yamlString;
   const url = `${REPO}/releases/download/v${version}/${setup.name}`;
   return {
     [`${PACKAGE_ID}.yaml`]:
       wingetHeader(version, "version") +
-      `PackageIdentifier: ${PACKAGE_ID}\n` +
-      `PackageVersion: ${version}\n` +
-      `DefaultLocale: en-US\n` +
-      `ManifestType: version\n` +
-      `ManifestVersion: ${MANIFEST_VERSION}\n`,
+      `PackageIdentifier: ${q(PACKAGE_ID)}\n` +
+      `PackageVersion: ${q(version)}\n` +
+      `DefaultLocale: ${q("en-US")}\n` +
+      `ManifestType: ${q("version")}\n` +
+      `ManifestVersion: ${q(MANIFEST_VERSION)}\n`,
     // The installer is Tauri's NSIS one, per user (tauri.windows.conf.json). Its entry in
     // Apps & features is the key `memegit` with Publisher `memegit`: Tauri's template names
     // the key after the product and, with no `bundle.publisher` set, the publisher after the
     // identifier's second part. Naming them lets winget match an installed copy.
     [`${PACKAGE_ID}.installer.yaml`]:
       wingetHeader(version, "installer") +
-      `PackageIdentifier: ${PACKAGE_ID}\n` +
-      `PackageVersion: ${version}\n` +
-      `MinimumOSVersion: 10.0.17763.0\n` +
-      `InstallerType: nullsoft\n` +
-      `Scope: user\n` +
+      `PackageIdentifier: ${q(PACKAGE_ID)}\n` +
+      `PackageVersion: ${q(version)}\n` +
+      `MinimumOSVersion: ${q("10.0.17763.0")}\n` +
+      `InstallerType: ${q("nullsoft")}\n` +
+      `Scope: ${q("user")}\n` +
       `InstallModes:\n` +
-      `- interactive\n` +
-      `- silent\n` +
-      `- silentWithProgress\n` +
-      `UpgradeBehavior: install\n` +
-      `ProductCode: memegit\n` +
+      `- ${q("interactive")}\n` +
+      `- ${q("silent")}\n` +
+      `- ${q("silentWithProgress")}\n` +
+      `UpgradeBehavior: ${q("install")}\n` +
+      `ProductCode: ${q("memegit")}\n` +
       `AppsAndFeaturesEntries:\n` +
-      `- DisplayName: memegit\n` +
-      `  Publisher: memegit\n` +
-      `  ProductCode: memegit\n` +
+      `- DisplayName: ${q("memegit")}\n` +
+      `  Publisher: ${q("memegit")}\n` +
+      `  ProductCode: ${q("memegit")}\n` +
       `Installers:\n` +
-      `- Architecture: x64\n` +
-      `  InstallerUrl: ${url}\n` +
-      `  InstallerSha256: ${setup.sha256.toUpperCase()}\n` +
-      `ManifestType: installer\n` +
-      `ManifestVersion: ${MANIFEST_VERSION}\n`,
+      `- Architecture: ${q("x64")}\n` +
+      `  InstallerUrl: ${q(url)}\n` +
+      `  InstallerSha256: ${q(setup.sha256.toUpperCase())}\n` +
+      `ManifestType: ${q("installer")}\n` +
+      `ManifestVersion: ${q(MANIFEST_VERSION)}\n`,
     [`${PACKAGE_ID}.locale.en-US.yaml`]:
       wingetHeader(version, "defaultLocale") +
-      `PackageIdentifier: ${PACKAGE_ID}\n` +
-      `PackageVersion: ${version}\n` +
-      `PackageLocale: en-US\n` +
-      `Publisher: Babbage Software\n` +
-      `PublisherUrl: https://github.com/BabbageSoftware\n` +
-      `PublisherSupportUrl: ${REPO}/issues\n` +
-      `PackageName: memegit\n` +
-      `PackageUrl: ${REPO}\n` +
-      `License: MIT\n` +
-      `LicenseUrl: ${REPO}/blob/main/LICENSE\n` +
-      `ShortDescription: ${DESCRIPTION}\n` +
+      `PackageIdentifier: ${q(PACKAGE_ID)}\n` +
+      `PackageVersion: ${q(version)}\n` +
+      `PackageLocale: ${q("en-US")}\n` +
+      `Publisher: ${q("Babbage Software")}\n` +
+      `PublisherUrl: ${q("https://github.com/BabbageSoftware")}\n` +
+      `PublisherSupportUrl: ${q(`${REPO}/issues`)}\n` +
+      `PackageName: ${q("memegit")}\n` +
+      `PackageUrl: ${q(REPO)}\n` +
+      `License: ${q("MIT")}\n` +
+      `LicenseUrl: ${q(`${REPO}/blob/main/LICENSE`)}\n` +
+      `ShortDescription: ${q(description)}\n` +
       `Tags:\n` +
-      `- git\n` +
-      `- git-client\n` +
-      `- git-gui\n` +
-      `- version-control\n` +
-      `- tauri\n` +
-      `ReleaseNotesUrl: ${REPO}/releases/tag/v${version}\n` +
-      `ManifestType: defaultLocale\n` +
-      `ManifestVersion: ${MANIFEST_VERSION}\n`,
+      ["git", "git-client", "git-gui", "version-control", "tauri"].map((t) => `- ${q(t)}\n`).join("") +
+      `ReleaseNotesUrl: ${q(`${REPO}/releases/tag/v${version}`)}\n` +
+      `ManifestType: ${q("defaultLocale")}\n` +
+      `ManifestVersion: ${q(MANIFEST_VERSION)}\n`,
   };
 }
 
@@ -176,7 +182,9 @@ const FIND_INSTALL_DIR = [
  * and the installer script runs it silently; the app lands in its own per-user folder, so
  * uninstalling runs the app's own uninstaller. It is run in place (`_?=`) so the wait
  * covers the whole uninstall, as Tauri's installer does when it replaces an older copy;
- * run so, it cannot delete itself, which the last line does.
+ * run so, it cannot delete itself, which the script does, but only after an uninstall that
+ * succeeded: a failed one (a memegit it could not close, say) leaves the app in place, and
+ * its uninstaller with it. Scoop runs this uninstaller before each `scoop update` too.
  */
 function scoop(version, setup) {
   const url = (v) => `${REPO}/releases/download/v${v}/memegit_${v}_x64-setup.exe#/setup.exe`;
@@ -186,16 +194,16 @@ function scoop(version, setup) {
     homepage: REPO,
     license: "MIT",
     notes: [
-      "memegit's own installer put it in %LOCALAPPDATA%\\memegit (not in Scoop's folder), with a Start menu entry.",
+      "memegit's own installer put it in its own folder (normally %LOCALAPPDATA%\\memegit, not Scoop's), with a Start menu shortcut and a desktop shortcut.",
       "memegit updates itself, so the version Scoop lists can be older than the one installed.",
-      "`scoop uninstall memegit` runs memegit's own uninstaller.",
+      "`scoop uninstall memegit` and `scoop update memegit` run memegit's own uninstaller, which closes a running memegit.",
     ],
     architecture: { "64bit": { url: url(version), hash: setup.sha256 } },
     installer: {
       script: [
         "$setup = Join-Path $dir 'setup.exe'",
         "$process = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru",
-        "if ($process.ExitCode -ne 0) { throw \"The memegit installer ended with exit code $($process.ExitCode).\" }",
+        "if ($process.ExitCode -ne 0) { throw \"The memegit installer ended with exit code $($process.ExitCode). Quit memegit, then try again.\" }",
       ],
     },
     uninstaller: {
@@ -203,7 +211,8 @@ function scoop(version, setup) {
         ...FIND_INSTALL_DIR,
         "$uninstaller = Join-Path $installDir 'uninstall.exe'",
         "if (Test-Path -LiteralPath $uninstaller) {",
-        "    Start-Process -FilePath $uninstaller -ArgumentList '/S', \"_?=$installDir\" -Wait",
+        "    $process = Start-Process -FilePath $uninstaller -ArgumentList '/S', \"_?=$installDir\" -Wait -PassThru",
+        "    if ($process.ExitCode -ne 0) { throw \"memegit's uninstaller ended with exit code $($process.ExitCode), and memegit is still installed. Quit memegit, then try again.\" }",
         "    Remove-Item -LiteralPath $uninstaller -Force -ErrorAction SilentlyContinue",
         "    Remove-Item -LiteralPath $installDir -ErrorAction SilentlyContinue",
         "}",
@@ -281,4 +290,7 @@ function main(args) {
   }
 }
 
-process.exitCode = main(process.argv.slice(2));
+// Run as a command, not when a test imports `winget` or `yamlString`.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = main(process.argv.slice(2));
+}

@@ -3,13 +3,15 @@
  * manifest, winget manifests and notes from its installers. Each test runs the script with
  * Node over a folder of small fake assets under the repository's ignored `target/`, and
  * reads what it wrote: the exact files, the sums recomputed from the assets, the same bytes
- * from a second run, and the refusals of a bad version or a missing or stray asset.
+ * from a second run, and the refusals of a bad version or a missing or stray asset. One test
+ * imports the winget writer to pass it a description that would break an unquoted file.
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, expect, test } from "vitest";
+import { winget, yamlString } from "./release-files.mjs";
 
 const repo = join(import.meta.dirname, "..");
 const script = join(import.meta.dirname, "release-files.mjs");
@@ -108,11 +110,11 @@ test("the winget version manifest is exact", () => {
   expect(readFileSync(join(out, "winget/BabbageSoftware.memegit.yaml"), "utf8")).toBe(
     `# Written by scripts/release-files.mjs for memegit 0.2.1.
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.6.0.schema.json
-PackageIdentifier: BabbageSoftware.memegit
-PackageVersion: 0.2.1
-DefaultLocale: en-US
-ManifestType: version
-ManifestVersion: 1.6.0
+PackageIdentifier: "BabbageSoftware.memegit"
+PackageVersion: "0.2.1"
+DefaultLocale: "en-US"
+ManifestType: "version"
+ManifestVersion: "1.6.0"
 `,
   );
 });
@@ -123,27 +125,27 @@ test("the winget installer manifest is exact, with the versioned address and the
   expect(readFileSync(join(out, "winget/BabbageSoftware.memegit.installer.yaml"), "utf8")).toBe(
     `# Written by scripts/release-files.mjs for memegit 0.2.1.
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
-PackageIdentifier: BabbageSoftware.memegit
-PackageVersion: 0.2.1
-MinimumOSVersion: 10.0.17763.0
-InstallerType: nullsoft
-Scope: user
+PackageIdentifier: "BabbageSoftware.memegit"
+PackageVersion: "0.2.1"
+MinimumOSVersion: "10.0.17763.0"
+InstallerType: "nullsoft"
+Scope: "user"
 InstallModes:
-- interactive
-- silent
-- silentWithProgress
-UpgradeBehavior: install
-ProductCode: memegit
+- "interactive"
+- "silent"
+- "silentWithProgress"
+UpgradeBehavior: "install"
+ProductCode: "memegit"
 AppsAndFeaturesEntries:
-- DisplayName: memegit
-  Publisher: memegit
-  ProductCode: memegit
+- DisplayName: "memegit"
+  Publisher: "memegit"
+  ProductCode: "memegit"
 Installers:
-- Architecture: x64
-  InstallerUrl: https://github.com/BabbageSoftware/memegit/releases/download/v0.2.1/memegit_0.2.1_x64-setup.exe
-  InstallerSha256: ${setupSha.toUpperCase()}
-ManifestType: installer
-ManifestVersion: 1.6.0
+- Architecture: "x64"
+  InstallerUrl: "https://github.com/BabbageSoftware/memegit/releases/download/v0.2.1/memegit_0.2.1_x64-setup.exe"
+  InstallerSha256: "${setupSha.toUpperCase()}"
+ManifestType: "installer"
+ManifestVersion: "1.6.0"
 `,
   );
 });
@@ -154,26 +156,26 @@ test("the winget locale manifest is exact", () => {
   expect(readFileSync(join(out, "winget/BabbageSoftware.memegit.locale.en-US.yaml"), "utf8")).toBe(
     `# Written by scripts/release-files.mjs for memegit 0.2.1.
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
-PackageIdentifier: BabbageSoftware.memegit
-PackageVersion: 0.2.1
-PackageLocale: en-US
-Publisher: Babbage Software
-PublisherUrl: https://github.com/BabbageSoftware
-PublisherSupportUrl: https://github.com/BabbageSoftware/memegit/issues
-PackageName: memegit
-PackageUrl: https://github.com/BabbageSoftware/memegit
-License: MIT
-LicenseUrl: https://github.com/BabbageSoftware/memegit/blob/main/LICENSE
-ShortDescription: A quick desktop Git client, with a Rust core, that runs your own Git.
+PackageIdentifier: "BabbageSoftware.memegit"
+PackageVersion: "0.2.1"
+PackageLocale: "en-US"
+Publisher: "Babbage Software"
+PublisherUrl: "https://github.com/BabbageSoftware"
+PublisherSupportUrl: "https://github.com/BabbageSoftware/memegit/issues"
+PackageName: "memegit"
+PackageUrl: "https://github.com/BabbageSoftware/memegit"
+License: "MIT"
+LicenseUrl: "https://github.com/BabbageSoftware/memegit/blob/main/LICENSE"
+ShortDescription: "A quick desktop Git client, with a Rust core, that runs your own Git."
 Tags:
-- git
-- git-client
-- git-gui
-- version-control
-- tauri
-ReleaseNotesUrl: https://github.com/BabbageSoftware/memegit/releases/tag/v0.2.1
-ManifestType: defaultLocale
-ManifestVersion: 1.6.0
+- "git"
+- "git-client"
+- "git-gui"
+- "version-control"
+- "tauri"
+ReleaseNotesUrl: "https://github.com/BabbageSoftware/memegit/releases/tag/v0.2.1"
+ManifestType: "defaultLocale"
+ManifestVersion: "1.6.0"
 `,
   );
 });
@@ -189,9 +191,9 @@ test("the Scoop manifest is exact", () => {
     homepage: "https://github.com/BabbageSoftware/memegit",
     license: "MIT",
     notes: [
-      "memegit's own installer put it in %LOCALAPPDATA%\\memegit (not in Scoop's folder), with a Start menu entry.",
+      "memegit's own installer put it in its own folder (normally %LOCALAPPDATA%\\memegit, not Scoop's), with a Start menu shortcut and a desktop shortcut.",
       "memegit updates itself, so the version Scoop lists can be older than the one installed.",
-      "`scoop uninstall memegit` runs memegit's own uninstaller.",
+      "`scoop uninstall memegit` and `scoop update memegit` run memegit's own uninstaller, which closes a running memegit.",
     ],
     architecture: {
       "64bit": {
@@ -203,7 +205,7 @@ test("the Scoop manifest is exact", () => {
       script: [
         "$setup = Join-Path $dir 'setup.exe'",
         "$process = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru",
-        'if ($process.ExitCode -ne 0) { throw "The memegit installer ended with exit code $($process.ExitCode)." }',
+        'if ($process.ExitCode -ne 0) { throw "The memegit installer ended with exit code $($process.ExitCode). Quit memegit, then try again." }',
       ],
     },
     uninstaller: {
@@ -213,7 +215,8 @@ test("the Scoop manifest is exact", () => {
         "if ($installDir) { $installDir = $installDir.Trim('\"') } else { $installDir = Join-Path $env:LOCALAPPDATA 'memegit' }",
         "$uninstaller = Join-Path $installDir 'uninstall.exe'",
         "if (Test-Path -LiteralPath $uninstaller) {",
-        "    Start-Process -FilePath $uninstaller -ArgumentList '/S', \"_?=$installDir\" -Wait",
+        "    $process = Start-Process -FilePath $uninstaller -ArgumentList '/S', \"_?=$installDir\" -Wait -PassThru",
+        `    if ($process.ExitCode -ne 0) { throw "memegit's uninstaller ended with exit code $($process.ExitCode), and memegit is still installed. Quit memegit, then try again." }`,
         "    Remove-Item -LiteralPath $uninstaller -Force -ErrorAction SilentlyContinue",
         "    Remove-Item -LiteralPath $installDir -ErrorAction SilentlyContinue",
         "}",
@@ -295,4 +298,20 @@ test("a missing assets folder and a wrong argument count are refused", () => {
   const usage = run("0.2.1");
   expect(usage.status).toBe(2);
   expect(usage.stderr).toContain("usage:");
+});
+
+test("every winget value is quoted, so a description with `: `, ` #` or quotes reads back unchanged", () => {
+  const description = 'Fast: really # not a comment, "quoted" and \\ back-slashed';
+  const files = winget("0.2.1", { name: "memegit_0.2.1_x64-setup.exe", sha256: "ab".repeat(32) }, description);
+  const locale = files["BabbageSoftware.memegit.locale.en-US.yaml"];
+  const line = locale.split("\n").find((l) => l.startsWith("ShortDescription: "));
+  expect(line).toBe(`ShortDescription: ${yamlString(description)}`);
+  expect(JSON.parse(line!.slice("ShortDescription: ".length))).toBe(description);
+  // Every line but comments and keys that open a list or map holds one double-quoted value.
+  for (const text of Object.values(files)) {
+    for (const l of text.trimEnd().split("\n")) {
+      if (l.startsWith("#") || /^[A-Za-z]+:$/.test(l)) continue;
+      expect(l).toMatch(/^(- |  )?([A-Za-z0-9]+: )?"(?:[^"\\]|\\.)*"$/);
+    }
+  }
 });
