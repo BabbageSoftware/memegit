@@ -15,16 +15,22 @@
 //! lines is on the first. Every other commit and line stays right of those lanes. With
 //! no such branch the rows are exactly those without the list.
 
+mod history;
 mod layout;
 mod priority;
 mod run;
 mod search;
 mod store;
+mod tips;
 
 use serde::{Deserialize, Serialize};
 
 use crate::read::refs::RefLabel;
 
+pub use history::{
+    HISTORY_PAGE, HistoryMatch, HistoryPage, HistoryQuery, MAX_HISTORY_QUERY, history_position,
+    search_history,
+};
 pub use run::{MAX_RUN, REACH, Run, RunCommit, RunTo, run};
 pub use store::{GraphStore, Matches};
 
