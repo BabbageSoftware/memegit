@@ -473,6 +473,10 @@ fn retry_interrupted<T>(mut call: impl FnMut() -> io::Result<T>) -> io::Result<T
     }
 }
 
+/// [`super::record_native_crashes`]: nothing; the system keeps its own crash report (macOS:
+/// `~/Library/Logs/DiagnosticReports`). `_log` is closed.
+pub(super) fn record_native_crashes(_log: std::fs::File) {}
+
 /// Runs `hook` when this process exits through `exit` (which is how the app's event
 /// loop ends) or returns from `main`; not when a signal ends it.
 pub(super) fn at_exit(hook: extern "C" fn()) {

@@ -1,7 +1,7 @@
 //! macOS specifics: the kernel's record of when this process was created, the list of
 //! every process, opening a file without following a link anywhere in its path, whether
-//! this process may write a file, and copying a file's extended attributes and access
-//! control list. Everything else of the contract comes from `unix.rs`, re-exported here,
+//! this process may write a file, copying a file's extended attributes and access control
+//! list, and where the app keeps its local data. Everything else of the contract comes from `unix.rs`, re-exported here,
 //! so `mod.rs` reaches all of it as `os::…`.
 
 use std::path::PathBuf;
@@ -17,10 +17,24 @@ pub(super) use super::unix::{
     listed_path_matches, listen, listener_gone, make_private_dir, make_symlink, no_answer_program,
     no_console, no_console_tokio, no_hooks_path, path_starts_with, peer_is_same_user,
     process_alive, process_env, program_in, prompt_endpoint, pty_reader_fd, pty_writer_fd,
-    random_bytes, rename_over, replace_keeping_attributes, same_path, set_executable,
-    shell_word_path, spawn_login_shell, stat_fields, wait_child_exited, wake, wake_pipe,
-    working_file_executable, write_private_file,
+    random_bytes, record_native_crashes, rename_over, replace_keeping_attributes, same_path,
+    set_executable, shell_word_path, spawn_login_shell, stat_fields, wait_child_exited, wake,
+    wake_pipe, working_file_executable, write_private_file,
 };
+
+/// The app's identifier (`tauri.conf.json`): the name of its folder under Application
+/// Support, as Tauri names it.
+const APP_IDENTIFIER: &str = "com.memegit.app";
+
+/// [`super::app_local_data_dir`]: `Library/Application Support/com.memegit.app` in the home
+/// folder, as Tauri resolves its local data folder (the `dirs` crate's `data_local_dir`: the
+/// home folder from `$HOME`, else the account's); `None` when no home folder is known.
+pub(super) fn app_local_dir() -> Option<PathBuf> {
+    std::env::home_dir().map(|home| {
+        home.join("Library/Application Support")
+            .join(APP_IDENTIFIER)
+    })
+}
 
 /// Install locations checked after `PATH`, in order.
 const FALLBACKS: [&str; 3] = [
