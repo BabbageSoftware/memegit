@@ -14,6 +14,8 @@ const commands = vi.hoisted(() => ({
   graphSearchHistory: vi.fn(),
   graphIndexOf: vi.fn(),
   graphLoadTo: vi.fn(),
+  graphLen: vi.fn(),
+  graphIndexesOf: vi.fn(),
   opCancel: vi.fn(() => Promise.resolve(null)),
 }));
 const progress = vi.hoisted(() => ({ listeners: [] as ((e: { payload: GraphProgress }) => void)[] }));
@@ -34,7 +36,8 @@ vi.mock("../oplog/Notice", () => ({ notifyError: (e: unknown) => notices.errors.
 import { createRef } from "react";
 import type { GraphHandle } from "./GraphCanvas";
 import { HISTORY_PAGE, NOT_LOADED, SEARCH_ALL } from "./historySearch";
-import { LOAD_UP_TO, OlderCommit, TOO_OLD } from "./OlderCommit";
+import { endLine } from "./limitText";
+import { LOAD_UP_TO, NOT_IN_HISTORY, OlderCommit, tooOld } from "./OlderCommit";
 import { SEARCH_PAUSE_MS, SearchBox } from "./SearchBox";
 
 /** The instant search's answer for a graph of generation 1, cut at 1,000 commits when `truncated`. */
@@ -50,6 +53,18 @@ function hit(n: number, row: number | null): HistoryHit {
 /** A page of the whole history's search. */
 function page(hits: HistoryHit[], more = false): GraphHistory {
   return { generation: 1, scope: "All", limit: 1000, matches: hits, more };
+}
+
+/** Where a commit is: at row `index` (or none), in a graph whose walk is `complete` or not. */
+function where(index: number | null, complete = true, generation = 1) {
+  return { generation, index, past_limit: index === null, outside_scope: false, needs_exact: false, complete };
+}
+
+/** Tells every progress listener that graph `generation` in `scope` knows rows. */
+function tell(generation: number, complete: boolean, scope: GraphProgress["scope"] = "All", limit = 1000) {
+  return act(async () => {
+    for (const l of progress.listeners) l({ payload: { id: 3, generation, known: 10, complete, truncated: true, scope, limit, email: null } as GraphProgress });
+  });
 }
 
 /** Each pending ask of `graph_search_history`: its arguments and how to answer it. */
@@ -105,7 +120,7 @@ test("Search all history is offered only when the graph was cut at its limit", a
   commands.graphSearch.mockImplementation(() => Promise.resolve(matches(true)));
   await type(input, "fixe");
   const button = screen.getByRole("button", { name: SEARCH_ALL });
-  expect(button.getAttribute("title")).toBe("Search all history (⌘↩)");
+  expect(button.getAttribute("title")).toBe("Search all history (⌥↓)");
   expect(commands.graphSearchHistory).not.toHaveBeenCalled();
 });
 
@@ -148,17 +163,26 @@ test("repository text in a row is shown on one line", async () => {
   expect(row).toContain("x[U+000A]y");
 });
 
-test("⌘↩ in the field runs the search; arrows and Enter pick a row", async () => {
+test("⌥↓ in the field runs the search; ⌘↩ still steps to the next match; arrows and Enter pick a row", async () => {
   vi.useFakeTimers();
   const { input, handle } = renderBox();
   await type(input, "fix");
+  // ⌘↩ keeps the instant search's meaning: the next loaded match.
   fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+  expect(handle.showRow).toHaveBeenCalledWith(2, 1);
+  expect(asks).toHaveLength(0);
+  fireEvent.keyDown(input, { key: "ArrowDown", altKey: true });
   expect(asks).toHaveLength(1);
   asks[0].resolve(page([hit(1, 4), hit(2, null)]));
   await settle();
-  commands.graphIndexOf.mockResolvedValue({ generation: 1, index: 4, past_limit: false, outside_scope: false, needs_exact: false });
+  // While listed, the field is the list's combobox.
+  const box = screen.getByRole("combobox", { name: "Search commits" });
+  expect(box.getAttribute("aria-expanded")).toBe("true");
+  expect(box.getAttribute("aria-controls")).toBe(screen.getByRole("listbox").id);
+  commands.graphIndexOf.mockResolvedValue(where(4));
   fireEvent.keyDown(input, { key: "ArrowDown" });
   expect(screen.getAllByRole("option")[0].getAttribute("aria-selected")).toBe("true");
+  expect(box.getAttribute("aria-activedescendant")).toBe(screen.getAllByRole("option")[0].id);
   fireEvent.keyDown(input, { key: "Enter" });
   await settle();
   expect(commands.graphIndexOf).toHaveBeenCalledWith(3, hit(1, 4).oid);
@@ -172,13 +196,13 @@ test("a row the graph has loaded is selected there; any other is handed over for
   fireEvent.click(screen.getByRole("button", { name: SEARCH_ALL }));
   asks[0].resolve(page([hit(1, 0), hit(2, null)]));
   await settle();
-  commands.graphIndexOf.mockResolvedValueOnce({ generation: 1, index: 0, past_limit: false, outside_scope: false, needs_exact: false });
+  commands.graphIndexOf.mockResolvedValueOnce(where(0));
   fireEvent.click(screen.getAllByRole("option")[0]);
   await settle();
   expect(handle.reveal).toHaveBeenCalledWith(hit(1, 0).oid);
   expect(older).not.toHaveBeenCalled();
 
-  commands.graphIndexOf.mockResolvedValueOnce({ generation: 1, index: null, past_limit: true, outside_scope: false, needs_exact: false });
+  commands.graphIndexOf.mockResolvedValueOnce(where(null));
   fireEvent.click(screen.getAllByRole("option")[1]);
   await settle();
   expect(older).toHaveBeenCalledWith(hit(2, null).oid, 1000);
@@ -242,15 +266,14 @@ test("another scope cancels the running search; a graph replaced in the same sco
   await type(input, "fix");
   fireEvent.click(screen.getByRole("button", { name: SEARCH_ALL }));
   const opId = asks[0].args[3];
-  const tell = (scope: GraphProgress["scope"], generation: number) =>
-    act(async () => {
-      // The instant search asks again in the new graph, which answers with its generation.
-      commands.graphSearch.mockImplementation(() => Promise.resolve({ ...matches(true, scope), generation }));
-      for (const l of progress.listeners) l({ payload: { id: 3, generation, known: 0, complete: false, truncated: false, scope, limit: 1000, email: null } as GraphProgress });
-    });
-  await tell("All", 2);
+  const told = (scope: GraphProgress["scope"], generation: number) => {
+    // The instant search asks again in the new graph, which answers with its generation.
+    commands.graphSearch.mockImplementation(() => Promise.resolve({ ...matches(true, scope), generation }));
+    return tell(generation, false, scope);
+  };
+  await told("All", 2);
   expect(commands.opCancel).not.toHaveBeenCalled();
-  await tell("CurrentBranch", 3);
+  await told("CurrentBranch", 3);
   expect(commands.opCancel).toHaveBeenCalledWith(opId);
 });
 
@@ -276,7 +299,7 @@ test("a failed search is told", async () => {
 
 test("an older commit's line offers to load the graph up to it, then hands it over", async () => {
   const loaded = vi.fn();
-  commands.graphLoadTo.mockResolvedValue({ length: {}, too_old: false });
+  commands.graphLoadTo.mockResolvedValue({ length: {}, outcome: "Loaded", most: 100000 });
   render(<OlderCommit repoId={3} oid={hit(9, null).oid} limit={1000} onLoaded={loaded} />);
   expect(screen.getByText("This commit is older than the 1,000 commits the graph shows.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: LOAD_UP_TO }));
@@ -288,12 +311,12 @@ test("an older commit's line offers to load the graph up to it, then hands it ov
 
 test("a commit past the largest limit stays in the details, and the line says why", async () => {
   const loaded = vi.fn();
-  commands.graphLoadTo.mockResolvedValue({ length: {}, too_old: true });
+  commands.graphLoadTo.mockResolvedValue({ length: {}, outcome: "TooOld", most: 100000 });
   render(<OlderCommit repoId={3} oid={hit(9, null).oid} limit={1000} onLoaded={loaded} />);
   fireEvent.click(screen.getByRole("button", { name: LOAD_UP_TO }));
   await settle();
-  expect(screen.getByText(TOO_OLD)).toBeTruthy();
-  expect(TOO_OLD).toContain("100,000");
+  expect(screen.getByText(tooOld(100000))).toBeTruthy();
+  expect(tooOld(100000)).toContain("100,000");
   expect(screen.queryByRole("button", { name: LOAD_UP_TO })).toBeNull();
   expect(loaded).not.toHaveBeenCalled();
 });
@@ -305,4 +328,115 @@ test("leaving an older commit while it loads cancels the load", async () => {
   const opId = commands.graphLoadTo.mock.calls[0][2];
   unmount();
   expect(commands.opCancel).toHaveBeenCalledWith(opId);
+});
+
+test("a commit picked while the graph is being rebuilt waits for the walk, then is selected there", async () => {
+  vi.useFakeTimers();
+  const { input, handle, older } = renderBox();
+  await type(input, "fix");
+  fireEvent.click(screen.getByRole("button", { name: SEARCH_ALL }));
+  asks[0].resolve(page([hit(1, 0)]));
+  await settle();
+  // A rebuild: generation 2 walks and has not reached the commit yet.
+  commands.graphIndexOf.mockResolvedValueOnce(where(null, false, 2));
+  commands.graphLen.mockResolvedValue({ generation: 2, known: 5, complete: false });
+  fireEvent.click(screen.getByRole("option"));
+  await settle();
+  expect(older).not.toHaveBeenCalled();
+  expect(handle.reveal).not.toHaveBeenCalled();
+  commands.graphIndexOf.mockResolvedValueOnce(where(0, true, 2));
+  commands.graphSearch.mockImplementation(() => Promise.resolve({ ...matches(true), generation: 2 }));
+  await tell(2, true);
+  await settle();
+  expect(handle.reveal).toHaveBeenCalledWith(hit(1, 0).oid);
+  expect(older).not.toHaveBeenCalled();
+});
+
+test("a commit the finished graph does not hold, after a rebuild, opens its details", async () => {
+  vi.useFakeTimers();
+  const { input, handle, older } = renderBox();
+  await type(input, "fix");
+  fireEvent.click(screen.getByRole("button", { name: SEARCH_ALL }));
+  asks[0].resolve(page([hit(1, null)]));
+  await settle();
+  commands.graphIndexOf.mockResolvedValueOnce(where(null, false, 1)).mockResolvedValueOnce(where(null, true, 1));
+  // The walk has ended by the time the box listens: found so by asking.
+  commands.graphLen.mockResolvedValue({ generation: 1, known: 10, complete: true });
+  fireEvent.click(screen.getByRole("option"));
+  await settle();
+  await settle();
+  expect(older).toHaveBeenCalledWith(hit(1, null).oid, 1000);
+  expect(handle.reveal).not.toHaveBeenCalled();
+});
+
+test("the marks and the limit follow the graph of the same scope", async () => {
+  vi.useFakeTimers();
+  const { input } = renderBox();
+  await type(input, "fix");
+  fireEvent.click(screen.getByRole("button", { name: SEARCH_ALL }));
+  asks[0].resolve(page([hit(1, null), hit(2, null)]));
+  await settle();
+  expect(screen.getAllByRole("option")[0].textContent).toContain(NOT_LOADED);
+  // The limit raised to 5,000: commit 1 is loaded now.
+  commands.graphIndexesOf.mockResolvedValue({ generation: 2, complete: true, rows: [700, null] });
+  commands.graphSearch.mockImplementation(() => Promise.resolve({ ...matches(true), generation: 2, limit: 5000 }));
+  await tell(2, true, "All", 5000);
+  await settle();
+  expect(commands.graphIndexesOf).toHaveBeenCalledWith(3, [hit(1, null).oid, hit(2, null).oid]);
+  const options = screen.getAllByRole("option");
+  expect(options[0].textContent).not.toContain(NOT_LOADED);
+  expect(options[1].querySelector("[title]")?.getAttribute("title")).toBe("Older than the 5,000 commits the graph shows");
+});
+
+test("a commit a later page repeats is listed once", async () => {
+  vi.useFakeTimers();
+  const { input } = renderBox();
+  await type(input, "fix");
+  fireEvent.click(screen.getByRole("button", { name: SEARCH_ALL }));
+  asks[0].resolve(page([hit(1, null), hit(2, null)], true));
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+  asks[1].resolve(page([hit(2, null), hit(3, null)], true));
+  await settle();
+  expect(screen.getAllByRole("option").map((o) => o.textContent?.slice(0, 5))).toEqual(["fix 1", "fix 2", "fix 3"]);
+  // The next page starts after every match the pages held, the repeat included.
+  fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+  expect(asks[2].args[2]).toBe(4);
+});
+
+test("a text the core refuses is said under the field in its sentence, not as a notice", async () => {
+  vi.useFakeTimers();
+  const { input } = renderBox();
+  await type(input, "é".repeat(513));
+  fireEvent.click(screen.getByRole("button", { name: SEARCH_ALL }));
+  const sentence = "Search all history takes at most 1,024 bytes of text.";
+  asks[0].reject({ kind: "Internal", message: sentence, detail: null });
+  await settle();
+  expect(screen.getByText(sentence)).toBeTruthy();
+  expect(notices.errors).toEqual([]);
+});
+
+test("a commit no longer in the history is said to be so", async () => {
+  commands.graphLoadTo.mockResolvedValue({ length: {}, outcome: "NotInHistory", most: 100000 });
+  render(<OlderCommit repoId={3} oid={hit(9, null).oid} limit={1000} onLoaded={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: LOAD_UP_TO }));
+  await settle();
+  expect(screen.getByText(NOT_IN_HISTORY)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: LOAD_UP_TO })).toBeNull();
+});
+
+test("a load that fails is told as a failed command is", async () => {
+  commands.graphLoadTo.mockRejectedValue({ kind: "Io", message: "Commit abc is missing from the repository.", detail: null });
+  render(<OlderCommit repoId={3} oid={hit(9, null).oid} limit={1000} onLoaded={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: LOAD_UP_TO }));
+  await settle();
+  expect(notices.errors).toHaveLength(1);
+  expect(screen.getByRole("button", { name: LOAD_UP_TO })).toBeTruthy();
+});
+
+test("the end line says when the limit is raised for this tab", () => {
+  expect(endLine("All", 5000, true)).toBe("Showing the newest 5,000 commits, loaded for this tab. Change the limit in Settings.");
+  expect(endLine("CurrentBranch", 5000, true)).toBe("Showing the newest 5,000 commits of this branch, loaded for this tab. Change the limit in Settings.");
+  expect(endLine("Mine", 5000, true)).toBe("Showing your commits among the newest 5,000, loaded for this tab. Change the limit in Settings.");
+  expect(endLine("All", 1000)).toBe("Showing the newest 1,000 commits. Change the limit in Settings.");
 });

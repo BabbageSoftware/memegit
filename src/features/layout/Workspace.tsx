@@ -686,7 +686,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               >
                 {back.short ?? back.label}
               </button>
-              <OlderCommit repoId={repoId} oid={older.oid} limit={older.limit} onLoaded={(oid) => graph.current?.reveal(oid)} />
+              <OlderCommit repoId={repoId} oid={older.oid} limit={graphInfo?.limit ?? older.limit} onLoaded={(oid) => graph.current?.reveal(oid)} />
               <div className="min-h-0 flex-1">
                 <CommitDetails repoId={repoId} oid={older.oid} onError={onError} diffHost={diffHost} onDiffOpen={onDiffOpen} />
               </div>

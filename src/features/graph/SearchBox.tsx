@@ -27,24 +27,26 @@
  * The bar holds what the owner puts before the field (the scope chips), in one row.
  *
  * When the graph was cut at its commit limit (and only then: a graph that holds every commit
- * has nothing more to find), the count is followed by Search all history, which ⌘↩ (Ctrl+Enter
- * on Windows and Linux) in the field also runs: a search of the whole history of the graph's
- * scope (`historySearch.tsx`), listed under the bar. In the field, the arrow keys move through
- * that list and Enter on a row chosen so picks it; a row is picked by a click too. A commit the
- * graph has loaded is selected and scrolled to (`reveal`); any other is handed to the owner
+ * has nothing more to find), the count is followed by Search all history, which ⌥↓ (Alt+Down
+ * on Windows and Linux) in the field also runs; every Enter keeps its meaning above. It is a
+ * search of the whole history of the graph's scope (`historySearch.tsx`), listed under the
+ * bar; a text the core refuses (too long) is said there in its own sentence. While the list is shown the
+ * field is its combobox: the arrow keys move through it and Enter on a row chosen so picks it;
+ * a row is picked by a click too. A commit the graph has loaded is selected and scrolled to
+ * (`reveal`). While the graph's walk is still going (a rebuild), the pick waits for it to end
+ * and asks again; only a commit the finished graph does not hold is handed to the owner
  * (`onOlder`), which shows its details. Typing, Escape, another scope and leaving the tab end
  * a search of the whole history still running, and drop its results.
  */
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from "react";
 import { commands, type GraphMatches, type HistoryHit, type RepoId } from "../../ipc/bindings";
-import { isMac, modPressed } from "../../platform";
 import { toCoreError } from "../../ipc/errors";
 import { onGraphProgress } from "../../ipc/events";
 import { notifyError } from "../oplog/Notice";
 import { BAR_FIELD, BAR_FIELD_CLASS, FIRST_BAR } from "../layout/bars";
 import { saveView, viewOf } from "../layout/viewState";
 import type { GraphHandle } from "./GraphCanvas";
-import { HistoryResults, moveActive, SEARCH_ALL, searchAllKey, useHistorySearch } from "./historySearch";
+import { HistoryResults, isSearchAllKey, moveActive, SEARCH_ALL, searchAllKey, useHistorySearch } from "./historySearch";
 import { commitCount, searchWhere } from "./limitText";
 
 /** How long typing must pause before the query is sent. */
@@ -94,6 +96,13 @@ export function SearchBox({ repoId, graph, inputRef, before, onOlder }: Props) {
   const [active, setActive] = useState(-1);
   const older = useRef(onOlder);
   older.current = onOlder;
+  // The newest pick, and how to stop its wait for the graph's walk.
+  const picked = useRef(0);
+  const waiting = useRef<(() => void) | null>(null);
+  // A list cleared (another scope, Close) has no row chosen.
+  useEffect(() => {
+    if (all.history === null) setActive(-1);
+  }, [all.history === null]);
 
   function search(q: string) {
     const n = ++asked.current.n;
@@ -131,17 +140,53 @@ export function SearchBox({ repoId, graph, inputRef, before, onOlder }: Props) {
     all.start(query, found.scope, found.limit);
   }
 
-  /** Shows `hit`: selected in the graph when loaded there, else handed to the owner. */
-  function pick(hit: HistoryHit) {
-    const limit = all.history?.limit ?? 0;
-    commands.graphIndexOf(repoId, hit.oid).then(
-      (where) => {
-        if (!alive.current) return;
-        if (where.index !== null) graph.current?.reveal(hit.oid);
-        else older.current?.(hit.oid, limit);
-      },
-      (e) => alive.current && notifyError(toCoreError(e)),
+  /** Stops waiting for the graph's walk for an earlier pick. */
+  function stopWaiting() {
+    waiting.current?.();
+    waiting.current = null;
+  }
+
+  /**
+   * Calls `then` once a graph after generation `after` (or `after` itself, when `same`) has
+   * completed: told by its progress, or found so by asking right after listening.
+   */
+  function whenWalked(after: number, same: boolean, then: () => void) {
+    stopWaiting();
+    let done = false;
+    const fire = (generation: number, complete: boolean) => {
+      if (done || !complete || generation < after || (!same && generation === after)) return;
+      done = true;
+      stopWaiting();
+      then();
+    };
+    const off = onGraphProgress(repoId, (p) => fire(p.generation, p.complete));
+    waiting.current = () => {
+      done = true;
+      off();
+    };
+    commands.graphLen(repoId).then(
+      (len) => fire(len.generation, len.complete),
+      () => {},
     );
+  }
+
+  /** Shows `hit`: selected in the graph when loaded there, else handed to the owner once the graph's walk has ended without it. */
+  function pick(hit: HistoryHit) {
+    const n = ++picked.current;
+    stopWaiting();
+    const ask = () =>
+      commands.graphIndexOf(repoId, hit.oid).then(
+        (where) => {
+          if (!alive.current || n !== picked.current) return;
+          if (where.index !== null) return graph.current?.reveal(hit.oid);
+          // A graph still walking may reach it; one being replaced by the exact walk may hold it.
+          if (!where.complete) return whenWalked(where.generation, true, ask);
+          if (where.needs_exact) return whenWalked(where.generation, false, ask);
+          older.current?.(hit.oid, all.history?.limit ?? 0);
+        },
+        (e) => alive.current && n === picked.current && notifyError(toCoreError(e)),
+      );
+    ask();
   }
 
   useEffect(() => {
@@ -163,6 +208,7 @@ export function SearchBox({ repoId, graph, inputRef, before, onOlder }: Props) {
     return () => {
       alive.current = false;
       stop();
+      stopWaiting();
       if (timer.current) clearTimeout(timer.current);
     };
   }, [repoId]);
@@ -187,6 +233,11 @@ export function SearchBox({ repoId, graph, inputRef, before, onOlder }: Props) {
       graph.current?.focus();
       return;
     }
+    if (isSearchAllKey(e)) {
+      if (!offered) return;
+      e.preventDefault();
+      return searchAll();
+    }
     const results = all.history?.matches ?? [];
     const moved = moveActive(e, active, results.length);
     if (moved !== null) {
@@ -196,7 +247,6 @@ export function SearchBox({ repoId, graph, inputRef, before, onOlder }: Props) {
     }
     if (e.key !== "Enter") return;
     e.preventDefault();
-    if (modPressed(e)) return searchAll();
     if (active >= 0 && active < results.length) return pick(results[active]);
     if (!found || found.query !== query || found.rows.length === 0 || found.generation !== newest.current) return;
     const n = found.rows.length;
@@ -205,6 +255,8 @@ export function SearchBox({ repoId, graph, inputRef, before, onOlder }: Props) {
     graph.current?.showRow(found.rows[at], found.generation);
   }
 
+  const listed = !!all.history && all.history.matches.length > 0;
+
   return (
     <div className="flex shrink-0 flex-col">
       <div style={{ height: FIRST_BAR }} className="flex shrink-0 items-center gap-2 border-b border-line bg-surface px-2 text-xs">
@@ -212,10 +264,14 @@ export function SearchBox({ repoId, graph, inputRef, before, onOlder }: Props) {
         <input
           ref={inputRef}
           type="search"
+          // The combobox of the whole history's matches while they are listed, as the
+          // palette's field is of its results; a search field otherwise.
+          role={listed ? "combobox" : undefined}
+          aria-expanded={listed ? true : undefined}
           aria-label="Search commits"
           aria-describedby={countId}
-          aria-controls={all.history && all.history.matches.length > 0 ? listId : undefined}
-          aria-activedescendant={active >= 0 ? `${listId}-${active}` : undefined}
+          aria-controls={listed ? listId : undefined}
+          aria-activedescendant={listed && active >= 0 ? `${listId}-${active}` : undefined}
           placeholder="Search messages, authors, ids"
           value={query}
           spellCheck={false}
@@ -233,7 +289,7 @@ export function SearchBox({ repoId, graph, inputRef, before, onOlder }: Props) {
           <button
             type="button"
             title={`${SEARCH_ALL} (${searchAllKey()})`}
-            aria-keyshortcuts={isMac() ? "Meta+Enter" : "Control+Enter"}
+            aria-keyshortcuts="Alt+ArrowDown"
             className="shrink-0 rounded border border-border px-2 py-0.5 text-fg hover:bg-raised"
             onClick={searchAll}
           >

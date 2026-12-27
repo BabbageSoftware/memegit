@@ -4,20 +4,24 @@
  * not only the loaded ones, and answers with the newest {@link HISTORY_PAGE} matches;
  * Show more asks for the next page, after the last match shown.
  *
- * Nothing starts it but the person (the bar's Search all history, or ⌘↩ / Ctrl+Enter in
+ * Nothing starts it but the person (the bar's Search all history, or ⌥↓ / Alt+Down in
  * the field): typing stays the instant search of the loaded rows. Each search runs as an
  * operation of its own; typing, clearing the field, a new search, another scope and leaving
  * the tab end it at once (`op_cancel`), and its answer, if one still comes, is dropped.
  *
  * The results are listed under the bar, a virtual list of rows of fixed height: each row
  * shows the commit's subject and author (through `oneLine`), its date as the graph writes
- * it, its short id, and "Not loaded" when the graph has not loaded it.
+ * it, its short id, and "Not loaded" when the graph has not loaded it. Each page reflects the
+ * history when it was searched; a commit a later page repeats (the references moved) is
+ * listed once. The marks and the limit they name follow the graph: each graph of the same
+ * scope that completes (a reload, or the limit raised) marks the rows again
+ * (`graph_indexes_of`).
  */
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { commands, type GraphScope, type HistoryHit, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onGraphProgress } from "../../ipc/events";
-import { keyLabel } from "../../platform";
+import { isMac } from "../../platform";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { relativeTime } from "./draw";
@@ -29,8 +33,18 @@ export const HISTORY_PAGE = 500;
 /** The action that searches the whole history. */
 export const SEARCH_ALL = "Search all history";
 
-/** The key that runs it from the search field, as the app writes it (`⌘↩`, `Ctrl+Enter`). */
-export const searchAllKey = () => keyLabel("Enter");
+/**
+ * The key that runs it from the search field: Option-↓ on macOS, Alt+Down elsewhere (the
+ * combobox convention for opening a list). Every Enter of the field keeps the instant
+ * search's meaning (the next or previous match).
+ */
+export const searchAllKey = () => (isMac() ? "⌥↓" : "Alt+Down");
+
+/** Whether a key event is the key of {@link searchAllKey}. */
+export function isSearchAllKey(e: { key: string; altKey?: boolean; metaKey?: boolean; ctrlKey?: boolean }): boolean {
+  return e.key === "ArrowDown" && !!e.altKey && !e.metaKey && !e.ctrlKey;
+}
+
 
 /** Each result row's height, in pixels. */
 export const RESULT_HEIGHT = 26;
@@ -53,6 +67,13 @@ export type History = {
   matches: HistoryHit[];
   /** Another page follows the matches shown. */
   more: boolean;
+  /** Matches the pages so far held, repeats included: where the next page starts. */
+  taken: number;
+  /**
+   * Why the core refused the text (one holding NUL, or longer than it takes), in its own
+   * plain sentence, shown in the results line in place of a notice; null when it did not.
+   */
+  refused: string | null;
   /** A page is being searched for. */
   running: boolean;
 };
@@ -81,6 +102,29 @@ export function useHistorySearch(repoId: RepoId): HistorySearch {
   // other are dropped.
   const op = useRef<string | null>(null);
   const asked = useRef(0);
+  // The graph generation the rows' marks were read in.
+  const marked = useRef(-1);
+
+  /** Reads the marks of every row again in the graph now in place (generation `generation`), and its limit. */
+  async function mark(generation: number, limit: number) {
+    const h = now.current;
+    if (h === null || h.matches.length === 0) return;
+    marked.current = generation;
+    const oids = h.matches.map((m) => m.oid);
+    const rows: (number | null)[] = [];
+    try {
+      for (let at = 0; at < oids.length; at += 2 * HISTORY_PAGE) {
+        const answer = await commands.graphIndexesOf(repoId, oids.slice(at, at + 2 * HISTORY_PAGE));
+        if (answer.generation !== generation) return;
+        rows.push(...answer.rows);
+      }
+    } catch {
+      return; // The marks stay as they were; a pick asks afresh anyway.
+    }
+    // Only if the list is still the one read (no new search, no page added meanwhile).
+    if (now.current !== h) return;
+    setHistory({ ...h, limit, matches: h.matches.map((m, i) => ({ ...m, row: rows[i] ?? null })) });
+  }
 
   /** Ends the operation running, if any; its answer will be dropped. */
   function stop() {
@@ -101,15 +145,21 @@ export function useHistorySearch(repoId: RepoId): HistorySearch {
       (page) => {
         if (n !== asked.current) return;
         op.current = null;
-        const matches = skip === 0 ? page.matches : [...base.matches, ...page.matches];
-        setHistory({ query: base.query, scope: page.scope, limit: page.limit, matches, more: page.more, running: false });
+        // A commit already listed (the references moved between pages) is listed once.
+        const seen = new Set(skip === 0 ? [] : base.matches.map((m) => m.oid));
+        const fresh = page.matches.filter((m) => !seen.has(m.oid) && (seen.add(m.oid), true));
+        const matches = skip === 0 ? fresh : [...base.matches, ...fresh];
+        marked.current = page.generation;
+        setHistory({ query: base.query, scope: page.scope, limit: page.limit, matches, more: page.more, running: false, taken: skip + page.matches.length, refused: null });
       },
       (e) => {
         if (n !== asked.current) return;
         op.current = null;
-        setHistory({ ...base, running: false });
         const err = toCoreError(e);
-        if (err.kind !== "Cancelled") notifyError(err);
+        // The text refused before anything was read: said at the field, not as a notice.
+        const refused = err.kind === "Internal" && skip === 0 ? err.message : null;
+        setHistory({ ...base, running: false, refused });
+        if (err.kind !== "Cancelled" && refused === null) notifyError(err);
       },
     );
   }
@@ -123,7 +173,10 @@ export function useHistorySearch(repoId: RepoId): HistorySearch {
     // Another scope makes another history: what was found is not of it.
     const off = onGraphProgress(repoId, (p) => {
       const h = now.current;
-      if (h !== null && p.scope !== h.scope) clear();
+      if (h === null) return;
+      if (p.scope !== h.scope) return clear();
+      // Another graph of the same scope (reloaded, or loaded further): its marks and limit.
+      if (p.complete && p.generation > marked.current && !h.running) void mark(p.generation, p.limit);
     });
     return () => {
       off();
@@ -134,10 +187,10 @@ export function useHistorySearch(repoId: RepoId): HistorySearch {
 
   return {
     history,
-    start: (query, scope, limit) => ask({ query, scope, limit, matches: [], more: false, running: true }, 0),
+    start: (query, scope, limit) => ask({ query, scope, limit, matches: [], more: false, running: true, taken: 0, refused: null }, 0),
     more: () => {
       const h = now.current;
-      if (h !== null && h.more && !h.running) ask(h, h.matches.length);
+      if (h !== null && h.more && !h.running) ask(h, h.taken);
     },
     clear,
   };
@@ -157,6 +210,7 @@ function whereSearched(scope: GraphScope): string {
 
 /** The line above the results: how many were found, and where. */
 export function historyLine(h: History): string {
+  if (h.refused !== null) return h.refused;
   const n = h.matches.length;
   if (h.running && n === 0) return "Searching all history…";
   const count = n === 0 ? "No matches" : n === 1 ? "1 match" : `${commitCount(n)}${h.more ? "+" : ""} matches`;
@@ -222,7 +276,6 @@ export function HistoryResults({ history, active, id, onPick, onMore, onClose }:
           id={id}
           role="listbox"
           aria-label="All history matches"
-          aria-activedescendant={active >= 0 ? optionId(active) : undefined}
           style={{ height: view }}
           className="overflow-x-hidden overflow-y-auto"
           onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
