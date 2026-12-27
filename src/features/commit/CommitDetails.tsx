@@ -4,6 +4,9 @@
  * it, in `diffHost` when one is given (the workspace's layer over the History section), else
  * below the files; `onDiffOpen` hears whether one is shown, with how to close it.
  *
+ * A file's context menu offers its history as of this commit; the diff's bar offers Blame
+ * (of the file in this commit) and, in its own context menu, the file's history.
+ *
  * Answers can arrive after the selection has moved on. Each answer is kept with the
  * commit (and file) it was asked for and shown only while that is still the selection,
  * and an answer that a newer request has replaced is dropped, so a newer selection
@@ -14,8 +17,9 @@ import { createPortal } from "react-dom";
 import { saveView, viewOf } from "../layout/viewState";
 import { commands, type ChangeKind, type CommitDetails as Details, type FileDiff, type RepoId } from "../../ipc/bindings";
 import { FileList } from "../changes/FileList";
-import { closeOnEscape, DiffBar, type CentreShown } from "../diff/DiffBar";
-import { DiffView } from "../diff/DiffView";
+import { closeOnEscape, DiffBar, type CentreShown, type OpenFile } from "../diff/DiffBar";
+import { blameRefusal, DiffView } from "../diff/DiffView";
+import { FileMenu, fileMenuEvents, type OpenFileMenu } from "../history/FileMenu";
 import { oneLine, visibleText } from "../oplog/text";
 
 /** What the workspace hands the details of the selected commit. */
@@ -30,6 +34,10 @@ type Props = {
   diffHost?: HTMLElement | null;
   /** Told what the centre shows whenever that changes (see `CentreShown`). */
   onDiffOpen?: (shown: CentreShown) => void;
+  /** Opens a file's history as of commit `from` (null: HEAD); no file menu and no history entry when absent. */
+  onFileHistory?: (path: string, from: string | null) => void;
+  /** Selects commit `oid` in the graph: blame's `Show commit`. */
+  onShowCommit?: (oid: string) => void;
 };
 
 /** `details` is null when reading them failed. */
@@ -41,7 +49,8 @@ type Shown = { oid: string; path: string; diff: FileDiff | null; failed?: boolea
  * The details of commit `oid` (see the file's header): its header, its changed files, and the
  * diff of the file chosen, reopened when this tab was last showing one of this commit's files.
  */
-export function CommitDetails({ repoId, oid, onError, diffHost, onDiffOpen }: Props) {
+export function CommitDetails({ repoId, oid, onError, diffHost, onDiffOpen, onFileHistory, onShowCommit }: Props) {
+  const [fileMenu, setFileMenu] = useState<OpenFileMenu | null>(null);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   // A failed read is for that request only: once the selection moves, the commit chosen again
   // is read again, and says Loading until it answers (not the old failure).
@@ -129,8 +138,12 @@ export function CommitDetails({ repoId, oid, onError, diffHost, onDiffOpen }: Pr
   closeNow.current = close;
   // The one place the workspace hears what the centre shows. Before paint, so the graph
   // is never shown covered without being inert, or the reverse.
+  const openNow = useRef<OpenFile | null>(null);
+  openNow.current = current ? { path: current.path, from: oid } : null;
   useLayoutEffect(() => {
-    tellOpen.current?.(showing || restoring !== null ? { close: () => closeNow.current(), waiting: showing ? null : restoring } : null);
+    tellOpen.current?.(
+      showing || restoring !== null ? { close: () => closeNow.current(), waiting: showing ? null : restoring, file: () => openNow.current } : null,
+    );
   }, [showing, restoring]);
   useLayoutEffect(() => () => tellOpen.current?.(null), []);
 
@@ -154,9 +167,14 @@ export function CommitDetails({ repoId, oid, onError, diffHost, onDiffOpen }: Pr
                 : "Compared with the first parent"
         }
         onClose={closeByPerson}
+        blameRepo={repoId}
+        blameRefused={current.diff ? blameRefusal(current.diff) : current.failed ? "The diff could not be read" : "Loading diff…"}
+        onFileHistory={onFileHistory && (() => onFileHistory(current.path, oid))}
       />
       <div className="min-h-0 flex-1">
-        {current.diff && <DiffView diff={current.diff} />}
+        {current.diff && (
+          <DiffView diff={current.diff} blame={{ repoId, of: { Commit: oid }, onShowCommit, onFileHistory }} />
+        )}
         {current.failed && (
           <p role="note" className="px-3 py-1 text-xs text-fg-muted">
             Could not read this diff.
@@ -186,6 +204,7 @@ export function CommitDetails({ repoId, oid, onError, diffHost, onDiffOpen }: Pr
                 title={f.old_path ? `${oneLine(f.old_path)} → ${oneLine(f.path)}` : oneLine(f.path)}
                 className="flex h-full w-full items-center gap-2 px-3 text-left hover:bg-raised aria-[current=true]:bg-raised aria-[current=true]:text-accent"
                 onClick={() => show(f.path)}
+                {...(onFileHistory ? fileMenuEvents((x, y) => setFileMenu({ path: f.path, from: oid, disabled: null, x, y })) : {})}
               >
                 <span aria-label={f.kind} className={KIND_LETTER_CLASS[f.kind]}>
                   {KIND_LETTER[f.kind]}
@@ -199,6 +218,7 @@ export function CommitDetails({ repoId, oid, onError, diffHost, onDiffOpen }: Pr
         <p className="p-3 text-fg-muted">{ours ? "Could not read this commit." : "Loading commit…"}</p>
       )}
       {diffPanel && (diffHost ? createPortal(diffPanel, diffHost) : <div className="h-1/2 shrink-0 border-t border-line">{diffPanel}</div>)}
+      {fileMenu && onFileHistory && <FileMenu menu={fileMenu} onFileHistory={onFileHistory} onClose={() => setFileMenu(null)} />}
     </div>
   );
 }

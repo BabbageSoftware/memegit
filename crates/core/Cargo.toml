@@ -126,3 +126,7 @@ harness = false
 [[bench]]
 name = "runner"
 harness = false
+
+[[bench]]
+name = "history_search"
+harness = false

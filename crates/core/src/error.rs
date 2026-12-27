@@ -119,6 +119,10 @@ pub enum ErrorKind {
     GithubNoPermission,
     /// GitHub's rate limit refused a request about a repository.
     GithubRateLimited,
+    /// A search of the whole history refused its text before reading anything: one holding
+    /// NUL, or longer than `graph::MAX_HISTORY_QUERY` bytes. The interface says it at the
+    /// search field, not as a notice.
+    SearchTextRefused,
 }
 
 /// `text` made one line for a sentence shown to the person: each character of the hidden

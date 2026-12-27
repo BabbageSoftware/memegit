@@ -46,8 +46,9 @@ import { confirm } from "../confirm/confirm";
 import { askCover } from "../confirm/cover";
 import { useAutoResolved } from "../conflicts/autoState";
 import { dropDraft, getDraft, storedDraftPaths, useStopNumber } from "../conflicts/drafts";
-import { closeOnEscape, DiffBar, type CentreShown } from "../diff/DiffBar";
-import { DiffView } from "../diff/DiffView";
+import { closeOnEscape, DiffBar, type CentreShown, type OpenFile } from "../diff/DiffBar";
+import { blameRefusal, DiffView } from "../diff/DiffView";
+import { FileMenu, fileMenuEvents, type OpenFileMenu } from "../history/FileMenu";
 import { FIRST_BAR, SECOND_BAR } from "../layout/bars";
 import { saveView, viewOf } from "../layout/viewState";
 import { gatedWrite } from "../layout/gatedWrite";
@@ -80,6 +81,12 @@ type Props = {
   onDiffOpen?: (shown: CentreShown) => void;
   /** HEAD as the workspace last read it, for the top line; null until it has. */
   head?: HeadState | null;
+  /** Opens a file's history (from HEAD: `from` is null); no file menu when absent. */
+  onFileHistory?: (path: string, from: string | null) => void;
+  /** Selects commit `oid` in the graph: blame's `Show commit`. */
+  onShowCommit?: (oid: string) => void;
+  /** HEAD's commit as the workspace last read it: blame is read again when it moves. */
+  headCommit?: string | null;
 };
 
 /** The list a file was chosen from, which decides which diff is read for it. */
@@ -110,7 +117,25 @@ const isFolder = (path: string) => path.endsWith("/");
  * `oneLine` (among them the disabled reasons, the running indicator and its Cancel button, the
  * busy notice and the merge tool button's tip).
  */
-export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Props) {
+export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null, onFileHistory, onShowCommit, headCommit = null }: Props) {
+  // A file's context menu, open at a point.
+  const [fileMenu, setFileMenu] = useState<OpenFileMenu | null>(null);
+  /**
+   * The menu handlers of a file's row: none for an untracked folder, which is not a file. A
+   * staged rename's history is its old path's: HEAD, where the history starts, has only that.
+   */
+  const menuFor = (path: string, kind: FileChange["kind"] | null, oldPath: string | null = null) =>
+    onFileHistory && !isFolder(path)
+      ? fileMenuEvents((x, y) =>
+          setFileMenu({
+            path: kind === "Renamed" && oldPath !== null ? oldPath : path,
+            from: null,
+            disabled: kind === "Untracked" || kind === "Added" ? "This file is in no commit yet" : null,
+            x,
+            y,
+          }),
+        )
+      : {};
   const [status, setStatus] = useState<Status | null>(null);
   const [statusFailed, setStatusFailed] = useState(false);
   const running = useWriteInFlight(repoId);
@@ -335,8 +360,12 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
   };
   // The one place the workspace hears what the centre shows, so no status can contradict
   // it. Before paint, so the graph is never shown covered without being inert, or the reverse.
+  const openNow = useRef<OpenFile | null>(null);
+  openNow.current = covering && conflict === null && shown && !isFolder(shown.path) ? { path: shown.path, from: null } : null;
   useLayoutEffect(() => {
-    tellOpen.current?.(covering || restoring !== null ? { close: () => closeShown.current(), waiting: covering ? null : restoring } : null);
+    tellOpen.current?.(
+      covering || restoring !== null ? { close: () => closeShown.current(), waiting: covering ? null : restoring, file: () => openNow.current } : null,
+    );
   }, [covering, restoring]);
   useLayoutEffect(() => () => tellOpen.current?.(null), []);
 
@@ -454,6 +483,13 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
         path={current.path}
         sentence={current.side === "Unstaged" ? "Not staged: the working tree compared with the index" : "Staged: the index compared with the last commit"}
         onClose={closeByPerson}
+        blameRepo={isFolder(current.path) ? undefined : repoId}
+        blameRefused={current.diff ? blameRefusal(current.diff) : current.failed ? "The diff could not be read" : "Loading diff…"}
+        onFileHistory={
+          onFileHistory && !isFolder(current.path)
+            ? () => onFileHistory(current.diff?.kind === "Renamed" && current.diff.old_path ? current.diff.old_path : current.path, null)
+            : undefined
+        }
       />
       <div className="min-h-0 flex-1">
         {current.diff && (
@@ -463,6 +499,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
             onApply={applyLines}
             busy={lineBusy || writing}
             why={busy}
+            blame={{ repoId, of: { Worktree: current.side }, head: headCommit, onShowCommit, onFileHistory }}
           />
         )}
         {isFolder(current.path) && (
@@ -528,6 +565,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
                   title={`Resolve ${oneLine(path)}`}
                   className="flex h-full min-w-0 flex-1 items-center gap-2 pr-3 pl-3 text-left aria-[current=true]:text-accent"
                   onClick={() => openConflict(path)}
+                  {...menuFor(path, null)}
                 >
                   <span aria-label="Conflicted" className={KIND_LETTER_CLASS.Conflicted}>
                     {KIND_LETTER.Conflicted}
@@ -565,6 +603,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
               intentToAdd={f.kind === "Added"}
               chosen={current?.side === "Unstaged" && current.path === f.path}
               onOpen={() => show({ side: "Unstaged", path: f.path })}
+              menu={menuFor(f.path, f.kind)}
             >
               <RowButton label={`Discard ${oneLine(f.path)}`} disabled={busy} busy={asking.has(f.path) ? ASKING_COVER : null} onClick={() => discard(f)}>
                 ↺
@@ -592,7 +631,12 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
           scroller={scroller}
           rowClassName="group flex items-center hover:bg-raised"
           row={(f) => (
-            <FileRow file={f} chosen={current?.side === "Staged" && current.path === f.path} onOpen={() => show({ side: "Staged", path: f.path })}>
+            <FileRow
+              file={f}
+              chosen={current?.side === "Staged" && current.path === f.path}
+              onOpen={() => show({ side: "Staged", path: f.path })}
+              menu={menuFor(f.path, f.kind, f.old_path)}
+            >
               <RowButton
                 label={`Unstage ${oneLine(f.path)}`}
                 disabled={busy}
@@ -607,6 +651,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
       </div>
       <CommitBox repoId={repoId} hasStaged={status.staged.length > 0} busy={busy} write={(op) => write("Committing", op)} />
       {bottom && (diffHost ? createPortal(bottom, diffHost) : <div className="h-1/2 shrink-0 border-t border-line">{bottom}</div>)}
+      {fileMenu && onFileHistory && <FileMenu menu={fileMenu} onFileHistory={onFileHistory} onClose={() => setFileMenu(null)} />}
     </div>
   );
 }
@@ -757,12 +802,14 @@ type FileRowProps = {
   chosen: boolean;
   /** Shows its diff. */
   onOpen: () => void;
+  /** The handlers that open its context menu; none when it has no menu. */
+  menu?: ReturnType<typeof fileMenuEvents> | Record<string, never>;
   /** Its buttons, at the end of the row. */
   children: React.ReactNode;
 };
 
 /** One file: choosing it shows its diff; its actions sit at the end of the row. */
-function FileRow({ file, intentToAdd, chosen, onOpen, children }: FileRowProps) {
+function FileRow({ file, intentToAdd, chosen, onOpen, menu = {}, children }: FileRowProps) {
   const described = intentToAdd ? "Added with intent to add: none of its content is staged" : file.kind;
   return (
     <>
@@ -771,6 +818,7 @@ function FileRow({ file, intentToAdd, chosen, onOpen, children }: FileRowProps) 
         title={file.old_path ? `${oneLine(file.old_path)} → ${oneLine(file.path)}` : oneLine(file.path)}
         className="flex h-full min-w-0 flex-1 items-center gap-2 pl-3 text-left aria-[current=true]:text-accent"
         onClick={onOpen}
+        {...menu}
       >
         <span aria-label={described} title={described} className={KIND_LETTER_CLASS[file.kind]}>
           {KIND_LETTER[file.kind]}

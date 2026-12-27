@@ -806,3 +806,23 @@ describe("the active remote", () => {
     expect(byLabel(paletteActions(app, ws), "Set the active remote…")!.disabled).toBe("Wait for “Pushing alpha” to finish");
   });
 });
+
+// The open file's history and blame.
+
+test("with a file open, the palette offers its history and blame; with none, neither", () => {
+  const openFileHistory = vi.fn();
+  const toggleBlame = vi.fn();
+  const none = workspace({ openFile: () => null, openFileHistory, toggleBlame });
+  expect(viewActions(none).filter((a) => a.id === "view.fileHistory" || a.id === "view.blame")).toEqual([]);
+
+  const ws = workspace({ openFile: () => ({ path: "src/a b.ts", from: oid("d") }), openFileHistory, toggleBlame });
+  const history = viewActions(ws).find((a) => a.id === "view.fileHistory")!;
+  const blame = viewActions(ws).find((a) => a.id === "view.blame")!;
+  expect(history.label).toBe("File history: src/a b.ts");
+  expect(blame.label).toBe("Blame: src/a b.ts");
+  expect(history.disabled).toBeNull();
+  if (history.kind === "run") history.run();
+  expect(openFileHistory).toHaveBeenCalledWith("src/a b.ts", oid("d"));
+  if (blame.kind === "run") blame.run();
+  expect(toggleBlame).toHaveBeenCalled();
+});

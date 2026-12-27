@@ -1,6 +1,7 @@
 # Builds memegit for Windows and macOS when a version tag (v1.2.3) is pushed, signs the
-# update packages, and publishes a GitHub release with the installers and the latest.json
-# the app's updater reads (plugins.updater in src-tauri/tauri.conf.json).
+# update packages, attests where each built file came from, and publishes a GitHub release
+# with the installers, the latest.json the app's updater reads (plugins.updater in
+# src-tauri/tauri.conf.json), SHA256SUMS, and the Scoop and winget manifests.
 #
 # Needs the repository secret TAURI_SIGNING_PRIVATE_KEY: the updater's private key, whose
 # public half is in tauri.conf.json. See docs/develop/releasing.md.
@@ -10,8 +11,9 @@ on:
   push:
     tags: ["v*"]
 
+# Read-only unless a job says otherwise: each job names only what it needs.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   version:
@@ -33,13 +35,25 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # `bundles`: the files this system's build makes and the release carries, which
+          # the build attests.
           - name: windows
             runs-on: [windows-latest]
+            bundles: target/release/bundle/nsis/*.exe
           # GitHub's hosted Mac (Apple silicon), free for a public repository.
           - name: macos
             runs-on: [macos-latest]
+            bundles: |
+              target/release/bundle/dmg/*.dmg
+              target/release/bundle/macos/*.app.tar.gz
     name: build (${{ matrix.name }})
     runs-on: ${{ matrix.runs-on }}
+    # A job's permissions replace the workflow's, so `contents: write` (the upload to the
+    # draft release) is named again beside the two the attestation needs.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -65,14 +79,61 @@ jobs:
           prerelease: false
           includeUpdaterJson: true
           args: --config src-tauri/tauri.release.conf.json
+      # A signed statement, kept by GitHub, that this workflow at this commit built these
+      # files: `gh attestation verify <file> -R BabbageSoftware/memegit` checks a download
+      # against it. A failed attestation fails the job, so the release is never published
+      # with a file that has none.
+      - name: Attest the built files
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: ${{ matrix.bundles }}
 
   # Published only when every build succeeded: the updater reads the latest published
-  # release, so a half-built one is never offered.
+  # release, so a half-built one is never offered. Before that, it adds the files written
+  # from the draft's own assets (scripts/release-files.mjs) and the release's notes.
   publish:
     needs: build
     runs-on: ubuntu-latest
+    # Uploads to the draft release and publishes it.
+    permissions:
+      contents: write
     steps:
+      # The tag's commit, for scripts/release-files.mjs.
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # Only the installers and update packages: the script reads nothing else, and a file
+      # an earlier attempt of this job uploaded (SHA256SUMS, say) is not read back.
+      - name: Download the draft's installers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --dir "$RUNNER_TEMP/assets" \
+            --pattern '*-setup.exe' --pattern '*.dmg' --pattern '*.app.tar.gz'
+      - name: Write the checksums and the manifests
+        shell: bash
+        run: node scripts/release-files.mjs "${GITHUB_REF_NAME#v}" "$RUNNER_TEMP/assets" "$RUNNER_TEMP/out"
+      # The winget files go up as three plain assets, not a zip: each can be read in the
+      # browser, and the person who submits them copies them as they are into the folder
+      # winget-pkgs wants. `--clobber` lets a re-run of this job replace them.
+      - name: Upload them and set the notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          out="$RUNNER_TEMP/out"
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
+            "$out/SHA256SUMS" \
+            "$out/memegit.json" \
+            "$out/winget/BabbageSoftware.memegit.yaml" \
+            "$out/winget/BabbageSoftware.memegit.installer.yaml" \
+            "$out/winget/BabbageSoftware.memegit.locale.en-US.yaml"
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file "$out/release-notes.md"
       - name: Publish the release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest

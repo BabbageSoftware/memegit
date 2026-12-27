@@ -57,7 +57,7 @@ A core operation that can fail returns `memegit_core::Result<T>`, whose error is
 - `detail`: more about the failure, often Git's own output, shown under the message;
 - `log_entry`: the operation log entry of the Git command that failed, when one ran.
 
-`ErrorKind` has 23 variants. Each variant's doc comment in `error.rs` says when it is used; read
+`ErrorKind` has 24 variants. Each variant's doc comment in `error.rs` says when it is used; read
 them there before choosing one. A new failure takes the kind whose comment fits it; `GitFailed` is
 for "a reason no other kind names". `CoreError::new(kind, message)` makes one with no detail.
 

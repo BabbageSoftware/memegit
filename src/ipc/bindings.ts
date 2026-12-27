@@ -76,6 +76,39 @@ export const commands = {
 	 */
 	graphSearch: (id: RepoId, query: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphMatches_Serialize>("graph_search", { id, query }, options),
 	/**
+	 * Matches `skip..skip + 500`, newest first, of a search of the whole history of tab `id`'s
+	 * graph's scope for `query` (see `memegit_core::graph::search_history`): every commit, not
+	 * only the loaded ones, whose message, author name or e-mail contains `query` (taken
+	 * literally, ignoring case), or whose id starts with it (4 to 64 hexadecimal digits). Each
+	 * match says its row in the current graph, if it has one.
+	 * 
+	 * Runs as operation `op_id` (a UUID, checked by `AppState::op_begin`), which `op_cancel`
+	 * ends at once (`Cancelled`). A `query` holding NUL, or longer than
+	 * `memegit_core::graph::MAX_HISTORY_QUERY` bytes, is refused before anything is read. The
+	 * scope and e-mail are the graph's, never the interface's. Runs no Git and logs nothing.
+	 */
+	graphSearchHistory: (id: RepoId, query: string, skip: number, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphHistory_Serialize>("graph_search_history", { id, query, skip, opId }, options),
+	/**
+	 * Raises the commit limit of tab `id`'s graph for this session just enough to load commit
+	 * `oid` (a full 40-character id, refused otherwise without echoing it): the commit's place
+	 * in the walk of the tab's scope, plus one, and at least the smallest allowed limit. The graph is then
+	 * replaced, one generation later, and the tab's later graphs keep the raised limit until
+	 * it closes or the saved setting is changed; raising does not change the setting. A commit the walk does not reach within
+	 * the largest allowed limit (`GRAPH_COMMIT_LIMITS`) changes nothing and answers `TooOld`:
+	 * the graph never loads more than that; one no longer in the scope's history answers
+	 * `NotInHistory`. A commit the graph already loads changes nothing. A commit past one missing
+	 * from the repository is refused (`Io`, naming the missing commit): no limit loads it.
+	 * 
+	 * Runs as operation `op_id`, which `op_cancel` ends (`Cancelled`). Runs no Git.
+	 */
+	graphLoadTo: (id: RepoId, oid: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphLoadTo_Serialize>("graph_load_to", { id, oid, opId }, options),
+	/**
+	 * The rows of commits `oids` (full ids; any other text has no row) in tab `id`'s current
+	 * graph, in the order asked, for the marks of a history search's matches. At most
+	 * [`MAX_INDEXES`] ids; more are refused.
+	 */
+	graphIndexesOf: (id: RepoId, oids: string[], options?: InvokeOptions) => __TAURI_INVOKE<GraphIndexes>("graph_indexes_of", { id, oids }, options),
+	/**
 	 * The row of commit `oid` (a full 40-character id) in the current graph, if it is known yet.
 	 * Text that is no known id answers with no row; it is not refused.
 	 */
@@ -109,6 +142,29 @@ export const commands = {
 	 * checks `path` by its text (`Repo::check_relative`) before reading.
 	 */
 	diffWorktreeFile: (id: RepoId, path: string, side: WorktreeSide, options?: InvokeOptions) => __TAURI_INVOKE<FileDiff_Serialize>("diff_worktree_file", { id, path, side }, options),
+	/**
+	 * One page of the history of `path` (repo-relative), newest first, with renames followed:
+	 * at most 200 commits, starting `skip` commits into the walk from commit `from` (a full
+	 * id; `None`: HEAD). Pass the page's `start` as `from` for the pages after it. Runs in
+	 * the repository's history lane: a newer page request cancels this one (`Cancelled`);
+	 * `ask` is the interface's number for the request, which `read_cancel` names.
+	 * A path that never existed gives an empty page.
+	 */
+	fileHistory: (id: RepoId, path: string, from: string | null, skip: number, ask: number, options?: InvokeOptions) => __TAURI_INVOKE<HistoryPage_Serialize>("file_history", { id, path, from, skip, ask }, options),
+	/**
+	 * Which commit last changed each line of `path` (repo-relative), in the version `of`
+	 * names: a commit's, or the new side of a working-tree diff. A file larger than the diff
+	 * view shows, binary or not a file is refused (`Refused`, with why), with no Git run.
+	 * Runs in the repository's blame lane: a newer blame request cancels this one; `ask` is
+	 * the interface's number for the request, which `read_cancel` names.
+	 */
+	blameFile: (id: RepoId, path: string, of: BlameOf, ask: number, options?: InvokeOptions) => __TAURI_INVOKE<BlameAnswer>("blame_file", { id, path, of, ask }, options),
+	/**
+	 * Cancels the read running in lane `lane` of repository `id` when it is request `ask`:
+	 * the view that asked for it closed, or blame was turned off. Nothing happens when none
+	 * runs or a newer request has replaced it.
+	 */
+	readCancel: (id: RepoId, lane: ReadLane, ask: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("read_cancel", { id, lane, ask }, options),
 	/**
 	 * Staged, unstaged and conflicted files, and the operation in progress. A repository
 	 * that configures a filter driver (Git LFS, say) is read with `git status`, with the
@@ -1396,6 +1452,92 @@ export type AutoResolved_Serialize = {
 	check: string[],
 };
 
+/**  Which commit owns each line of the file. */
+export type Blame = {
+	/**  The file's lines. */
+	lines: number,
+	/**  Each commit that owns a line, once. */
+	commits: BlameCommit[],
+	/**
+	 *  Every line in exactly one block, in line order; two blocks next to each other
+	 *  never have the same commit.
+	 */
+	blocks: BlameBlock[],
+};
+
+/**  What a blame read answers: the blame, or why there is none. */
+export type BlameAnswer = 
+/**  Which commit owns each line. */
+({ Blamed: Blame }) & { Refused?: never } | 
+/**  The file is not blamed, and why. */
+({ Refused: BlameRefusal }) & { Blamed?: never };
+
+/**  Consecutive lines that one commit owns. */
+export type BlameBlock = {
+	/**  The first line, 1-based, in the version blamed. */
+	start: number,
+	/**  How many lines; at least 1. */
+	lines: number,
+	/**  The owner: an index into `Blame::commits`. */
+	commit: number,
+};
+
+/**  A commit that owns lines of the file. */
+export type BlameCommit = {
+	/**  The full id; all zeros for lines not committed yet. */
+	oid: string,
+	/**  The author's name, decoded lossily: repository text. Empty when `uncommitted`. */
+	author: string,
+	/**
+	 *  The author's e-mail without its angle brackets, decoded lossily. Empty when
+	 *  `uncommitted`.
+	 */
+	email: string,
+	/**  Author time, seconds since the Unix epoch. */
+	time: number,
+	/**  The message's subject, decoded lossily. Empty when `uncommitted`. */
+	summary: string,
+	/**  The lines are in the working tree or the index only, not in a commit. */
+	uncommitted: boolean,
+};
+
+/**  Which version of the file is blamed. */
+export type BlameOf = 
+/**  The file in this commit (a full id). */
+({ Commit: string }) & { Worktree?: never } | 
+/**
+ *  The new side of a working-tree diff: the working tree (`Unstaged`) or the index
+ *  (`Staged`).
+ */
+({ Worktree: WorktreeSide }) & { Commit?: never };
+
+/**  Why a file is not blamed. */
+export type BlameRefusal = 
+/**  Larger than the diff view shows: `bytes` is its size. */
+{ TooLarge: {
+	/**  The size in bytes (as on disk for a working-tree file not read). */
+	bytes: number,
+} } | 
+/**  More lines than the diff view compares ([`MAX_DIFF_INPUT_LINES`]). */
+"TooManyLines" | 
+/**  Binary content (a NUL byte in its first 8,000 bytes, Git's test). */
+"Binary" | 
+/**  Not a file there: absent, a folder, a symbolic link, a submodule or a special file. */
+"NotAFile" | 
+/**
+ *  A filter driver (`filter.<name>.clean`, `smudge` or `process`, such as Git LFS's)
+ *  applies to the path, and the version is the working tree's or the index's: Git
+ *  would run the driver on it.
+ */
+"Filtered" | 
+/**
+ *  The repository is a partial clone and Git failed, most likely for objects it does not
+ *  have: memegit never lets a read fetch them.
+ */
+"PartialClone" | 
+/**  Git printed more than [`MAX_OUTPUT`] for it. */
+"TooMuchOutput";
+
 /**  What stops Cmd+Z. */
 export type Block = 
 /**  A push: everything before it is published. */
@@ -2127,7 +2269,13 @@ export type ErrorKind =
 /**  GitHub refused for want of a permission of the sign-in: connect again in Settings. */
 "GithubNoPermission" | 
 /**  GitHub's rate limit refused a request about a repository. */
-"GithubRateLimited";
+"GithubRateLimited" | 
+/**
+ *  A search of the whole history refused its text before reading anything: one holding
+ *  NUL, or longer than `graph::MAX_HISTORY_QUERY` bytes. The interface says it at the
+ *  search field, not as a notice.
+ */
+"SearchTextRefused";
 
 /**  What the interface shows of a repository's fetches. */
 export type FetchStatus = FetchStatus_Serialize | FetchStatus_Deserialize;
@@ -2851,6 +2999,37 @@ export type GithubStatus_Serialize = {
 	key_notice?: string,
 };
 
+/**  One page of a search of the whole history of a graph's scope. */
+export type GraphHistory = GraphHistory_Serialize | GraphHistory_Deserialize;
+
+/**  One page of a search of the whole history of a graph's scope. */
+export type GraphHistory_Deserialize = {
+	/**  The generation of the graph whose scope was searched and whose rows `row` names. */
+	generation: number,
+	/**  The scope searched: the graph's. */
+	scope: GraphScope,
+	/**  The graph's commit limit: a match with no row is older than its newest `limit`. */
+	limit: number,
+	/**  The matches after the `skip` asked for, newest first, at most [`graph::HISTORY_PAGE`]. */
+	matches: HistoryHit_Deserialize[],
+	/**  Another match follows: the next page, from `skip + matches.length`, has one. */
+	more: boolean,
+};
+
+/**  One page of a search of the whole history of a graph's scope. */
+export type GraphHistory_Serialize = {
+	/**  The generation of the graph whose scope was searched and whose rows `row` names. */
+	generation: number,
+	/**  The scope searched: the graph's. */
+	scope: GraphScope,
+	/**  The graph's commit limit: a match with no row is older than its newest `limit`. */
+	limit: number,
+	/**  The matches after the `skip` asked for, newest first, at most [`graph::HISTORY_PAGE`]. */
+	matches: HistoryHit_Serialize[],
+	/**  Another match follows: the next page, from `skip + matches.length`, has one. */
+	more: boolean,
+};
+
 /**  Where a commit is in one generation of a repository's commit graph. */
 export type GraphIndex = GraphIndex_Serialize | GraphIndex_Deserialize;
 
@@ -2873,6 +3052,11 @@ export type GraphIndex_Deserialize = {
 	 *  `GraphStore::needs_exact`): a commit it has no row for may be in the next one.
 	 */
 	needs_exact: boolean,
+	/**
+	 *  The graph's walk had ended when this was read: a commit with no row is not in this
+	 *  graph. While it has not, a commit not walked yet has no row.
+	 */
+	complete: boolean,
 };
 
 /**  Where a commit is in one generation of a repository's commit graph. */
@@ -2894,6 +3078,21 @@ export type GraphIndex_Serialize = {
 	 *  `GraphStore::needs_exact`): a commit it has no row for may be in the next one.
 	 */
 	needs_exact: boolean,
+	/**
+	 *  The graph's walk had ended when this was read: a commit with no row is not in this
+	 *  graph. While it has not, a commit not walked yet has no row.
+	 */
+	complete: boolean,
+};
+
+/**  Where each of several commits is in one generation of a repository's commit graph. */
+export type GraphIndexes = {
+	/**  The generation of the graph that answered. */
+	generation: number,
+	/**  The graph's walk had ended when this was read. */
+	complete: boolean,
+	/**  Each commit's row, in the order asked; `None` for one with no row (yet). */
+	rows: (number | null)[],
 };
 
 /**  How much of a repository's commit graph is known, and which graph that is. */
@@ -2916,6 +3115,11 @@ export type GraphLength_Deserialize = {
 	scope: GraphScope,
 	/**  The commit limit the graph was built with. */
 	limit: number,
+	/**
+	 *  `limit` is the tab's limit raised for this session, above the settings' limit. Left
+	 *  out when false.
+	 */
+	raised?: boolean,
 	/**  `user.email` when the graph started; `None` when Git has none. */
 	email?: string | null,
 };
@@ -2937,8 +3141,48 @@ export type GraphLength_Serialize = {
 	scope: GraphScope,
 	/**  The commit limit the graph was built with. */
 	limit: number,
+	/**
+	 *  `limit` is the tab's limit raised for this session, above the settings' limit. Left
+	 *  out when false.
+	 */
+	raised?: boolean,
 	/**  `user.email` when the graph started; `None` when Git has none. */
 	email: string | null,
+};
+
+/**  What `graph_load_to` did. */
+export type GraphLoadTo = GraphLoadTo_Serialize | GraphLoadTo_Deserialize;
+
+/**  What `graph_load_to` did. */
+export type GraphLoadTo_Deserialize = {
+	/**
+	 *  The graph now in place: replaced with a raised limit, or the one before when nothing
+	 *  was raised.
+	 */
+	length: GraphLength_Deserialize,
+	/**  How it ended. */
+	outcome: LoadOutcome,
+	/**
+	 *  The largest commit limit allowed (`GRAPH_COMMIT_LIMITS`): the commits a graph can
+	 *  load at most, which `TooOld` is about.
+	 */
+	most: number,
+};
+
+/**  What `graph_load_to` did. */
+export type GraphLoadTo_Serialize = {
+	/**
+	 *  The graph now in place: replaced with a raised limit, or the one before when nothing
+	 *  was raised.
+	 */
+	length: GraphLength_Serialize,
+	/**  How it ended. */
+	outcome: LoadOutcome,
+	/**
+	 *  The largest commit limit allowed (`GRAPH_COMMIT_LIMITS`): the commits a graph can
+	 *  load at most, which `TooOld` is about.
+	 */
+	most: number,
 };
 
 /**  The rows of one generation of a repository's commit graph that match a search. */
@@ -3064,6 +3308,11 @@ export type GraphProgress_Deserialize = {
 	scope: GraphScope,
 	/**  The commit limit the graph was built with. */
 	limit: number,
+	/**
+	 *  `limit` is the tab's limit raised for this session, above the settings' limit. Left
+	 *  out when false.
+	 */
+	raised?: boolean,
 	/**  `user.email` when the graph started; `None` when Git has none. */
 	email?: string | null,
 };
@@ -3089,6 +3338,11 @@ export type GraphProgress_Serialize = {
 	scope: GraphScope,
 	/**  The commit limit the graph was built with. */
 	limit: number,
+	/**
+	 *  `limit` is the tab's limit raised for this session, above the settings' limit. Left
+	 *  out when false.
+	 */
+	raised?: boolean,
 	/**  `user.email` when the graph started; `None` when Git has none. */
 	email: string | null,
 };
@@ -3154,6 +3408,125 @@ export type HeadState =
 ({ Detached: string }) & { Branch?: never; Unborn?: never } | 
 /**  On a branch with no commits yet: its short name. */
 ({ Unborn: string }) & { Branch?: never; Detached?: never };
+
+/**  One commit that changed the file. */
+export type HistoryCommit = HistoryCommit_Serialize | HistoryCommit_Deserialize;
+
+/**  One commit that changed the file. */
+export type HistoryCommit_Deserialize = {
+	/**  The commit's full id. */
+	oid: string,
+	/**  The author's name, decoded lossily: repository text. */
+	author: string,
+	/**  The author's e-mail, decoded lossily: repository text. */
+	email: string,
+	/**  Author time, seconds since the Unix epoch. */
+	time: number,
+	/**  The message's subject (its first paragraph on one line), decoded lossily. */
+	summary: string,
+	/**
+	 *  The file's path in this commit (after a rename, the new path), with `/` separators,
+	 *  decoded lossily: the path to ask this commit's diff of the file with.
+	 */
+	path: string,
+	/**  The path the commit renamed the file from; `None` when it did not rename it. */
+	renamed_from?: string | null,
+	/**
+	 *  How the commit changed the file; `None` when Git showed no change of its own for it
+	 *  (a merge).
+	 */
+	change?: ChangeKind | null,
+};
+
+/**  One commit that changed the file. */
+export type HistoryCommit_Serialize = {
+	/**  The commit's full id. */
+	oid: string,
+	/**  The author's name, decoded lossily: repository text. */
+	author: string,
+	/**  The author's e-mail, decoded lossily: repository text. */
+	email: string,
+	/**  Author time, seconds since the Unix epoch. */
+	time: number,
+	/**  The message's subject (its first paragraph on one line), decoded lossily. */
+	summary: string,
+	/**
+	 *  The file's path in this commit (after a rename, the new path), with `/` separators,
+	 *  decoded lossily: the path to ask this commit's diff of the file with.
+	 */
+	path: string,
+	/**  The path the commit renamed the file from; `None` when it did not rename it. */
+	renamed_from: string | null,
+	/**
+	 *  How the commit changed the file; `None` when Git showed no change of its own for it
+	 *  (a merge).
+	 */
+	change: ChangeKind | null,
+};
+
+/**  One commit a search of the whole history found, with its row in the graph that answered. */
+export type HistoryHit = HistoryHit_Serialize | HistoryHit_Deserialize;
+
+/**  One commit a search of the whole history found, with its row in the graph that answered. */
+export type HistoryHit_Deserialize = {
+	/**  The full id, in hexadecimal. */
+	oid: string,
+	/**  The message's first paragraph on one line, decoded lossily. */
+	summary: string,
+	/**  The author's name, decoded lossily. */
+	author: string,
+	/**  Author time, seconds since the Unix epoch. */
+	time: number,
+	/**  The commit's row in the graph that answered; `None` when the graph has not loaded it. */
+	row?: number | null,
+};
+
+/**  One commit a search of the whole history found, with its row in the graph that answered. */
+export type HistoryHit_Serialize = {
+	/**  The full id, in hexadecimal. */
+	oid: string,
+	/**  The message's first paragraph on one line, decoded lossily. */
+	summary: string,
+	/**  The author's name, decoded lossily. */
+	author: string,
+	/**  Author time, seconds since the Unix epoch. */
+	time: number,
+	/**  The commit's row in the graph that answered; `None` when the graph has not loaded it. */
+	row: number | null,
+};
+
+/**  One page of a file's history. */
+export type HistoryPage = HistoryPage_Serialize | HistoryPage_Deserialize;
+
+/**  One page of a file's history. */
+export type HistoryPage_Deserialize = {
+	/**
+	 *  The commit the walk starts at (its full id), to ask the next page from, so that the
+	 *  pages are of one walk even when HEAD moves meanwhile; `None` when HEAD has no commit.
+	 */
+	start?: string | null,
+	/**  The page's commits, newest first; empty for a file that never existed there. */
+	commits: HistoryCommit_Deserialize[],
+	/**  Older commits follow: ask the next page with `skip` set to `skip + commits.length`. */
+	more: boolean,
+	/**  The walk was not listed past [`MAX_HISTORY`] commits: older ones are not offered. */
+	capped: boolean,
+};
+
+/**  One page of a file's history. */
+export type HistoryPage_Serialize = {
+	/**
+	 *  The commit the walk starts at (its full id), to ask the next page from, so that the
+	 *  pages are of one walk even when HEAD moves meanwhile; `None` when HEAD has no commit.
+	 */
+	start: string | null,
+	/**  The page's commits, newest first; empty for a file that never existed there. */
+	commits: HistoryCommit_Serialize[],
+	/**  Older commits follow: ask the next page with `skip` set to `skip + commits.length`. */
+	more: boolean,
+	/**  The walk was not listed past [`MAX_HISTORY`] commits: older ones are not offered. */
+	capped: boolean,
+};
 
 /**
  *  A run of changed lines with their context. The numbers follow a `git diff` hunk
@@ -3472,6 +3845,18 @@ export type ListedRepo = {
 	/**  Whether GitHub says the repository is private. */
 	private: boolean,
 };
+
+/**  How `graph_load_to` ended. */
+export type LoadOutcome = 
+/**  The graph in place loads the commit, or will once its walk gets there. */
+"Loaded" | 
+/**  The commit is older than the largest commit limit allows: nothing was raised. */
+"TooOld" | 
+/**
+ *  The commit is no longer in the history of the tab's scope (its branch was deleted,
+ *  say): nothing was raised.
+ */
+"NotInHistory";
 
 /**  What measurement mode asks of the interface. */
 export type MeasureConfig = {
@@ -4809,6 +5194,13 @@ export type PutBack =
  *  `even_if_changed`, it is put back anyway.
  */
 "Changed";
+
+/**  Which of a repository's read lanes a request runs in. */
+export type ReadLane = 
+/**  Pages of a file's history. */
+"History" | 
+/**  A file's blame. */
+"Blame";
 
 /**  What happens to one commit. */
 export type RebaseAction = 

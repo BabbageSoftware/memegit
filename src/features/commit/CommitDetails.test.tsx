@@ -273,7 +273,7 @@ test("choosing a file shows its diff in the host and leaves the bottom panel as 
   expect(pressed("Operation log")).toBe(true);
   // Mounted with nothing remembered: null; then the chosen file's diff, with how to close it.
   expect(told.mock.calls[0]).toEqual([null]);
-  expect(told.mock.calls[1][0]).toEqual({ close: expect.any(Function), waiting: null });
+  expect(told.mock.calls[1][0]).toEqual({ close: expect.any(Function), waiting: null, file: expect.any(Function) });
   expect(told).toHaveBeenCalledTimes(2);
 
   fireEvent.click(screen.getByRole("button", { name: "Collapse the bottom panel" }));
@@ -307,7 +307,7 @@ test("the diff's bar names the file, then what is compared; a failed read names 
   await screen.findByText("Could not read this diff.");
   const bar = screen.getByRole("button", { name: "Close diff" }).parentElement!;
   expect(bar.style.height).toBe("30px");
-  expect(bar.textContent).toBe("src/a.ts×");
+  expect(bar.textContent).toBe("src/a.tsBlame×");
   expect(within(screen.getByRole("region", { name: "Diff" })).getAllByText("src/a.ts")).toHaveLength(1);
 
   fireEvent.click(screen.getByRole("button", { name: /src\/b\.ts/ }));
@@ -391,4 +391,15 @@ test("the message keeps its line breaks and shows hidden characters as code poin
   expect(screen.getByText(/A\[U\+202E\]na/).textContent).toContain("A[U+202E]na[U+000A] <a[U+200B]@example.com>");
   expect(screen.getByText(/committed by/).textContent).toBe("committed by C[U+202E]o <c[U+000A]@example.com>");
   expect(container.querySelector("header")!.textContent).not.toMatch(HIDDEN);
+});
+
+test("a changed file's context menu offers its history as of this commit; the heading has none", async () => {
+  commands.commitDetails.mockResolvedValue(details(A, "subject", ["src/a.ts", "src/b.ts"]));
+  const onFileHistory = vi.fn();
+  render(<CommitDetails repoId={3} oid={A} onError={() => {}} onFileHistory={onFileHistory} />);
+  fireEvent.contextMenu(await screen.findByRole("button", { name: /src\/b\.ts/ }), { clientX: 5, clientY: 5 });
+  fireEvent.click(screen.getByRole("menuitem", { name: "File history" }));
+  expect(onFileHistory).toHaveBeenCalledWith("src/b.ts", A);
+  fireEvent.contextMenu(screen.getByText("Changed files"), { clientX: 5, clientY: 5 });
+  expect(screen.queryByRole("menu")).toBeNull();
 });

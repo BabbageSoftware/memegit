@@ -46,6 +46,11 @@ pub struct GraphProgress {
     pub scope: GraphScope,
     /// The commit limit the graph was built with.
     pub limit: u32,
+    /// `limit` is the tab's limit raised for this session, above the settings' limit. Left
+    /// out when false.
+    #[specta(optional)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub raised: bool,
     /// `user.email` when the graph started; `None` when Git has none.
     pub email: Option<String>,
 }
@@ -61,6 +66,7 @@ impl GraphProgress {
             truncated: len.truncated,
             scope: inputs.scope,
             limit: inputs.limit,
+            raised: inputs.raised,
             email: inputs.email.clone(),
         }
     }

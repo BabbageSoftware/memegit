@@ -11,6 +11,10 @@
  *
  * With `hunks` each hunk starts with a header line (its text, and a button that acts on
  * the whole hunk: staging or unstaging it), drawn as a block above its first line.
+ *
+ * With `blame` a gutter left of the line numbers shows which commit owns each block of
+ * lines (`blameGutter.ts`). It comes and goes without the view being built again: the
+ * text is shown first, and blame fills in when it arrives.
  */
 import { defaultKeymap, history, historyKeymap, selectAll } from "@codemirror/commands";
 import { EditorState, RangeSetBuilder, Text } from "@codemirror/state";
@@ -29,6 +33,7 @@ import {
 } from "@codemirror/view";
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
 import { diffPainted } from "../../measure/measure";
+import { blameCompartment, blameExtension, type BlameView } from "./blameGutter";
 import type { BlockAction } from "../conflicts/blocks";
 import { conflictBlocks, conflictsField, type ConflictHooks, moveToBlock, revealBlock, takeBlock } from "./conflictBlocks";
 import type { LineMeta } from "./toDocument";
@@ -48,6 +53,8 @@ type Props = {
   onSelectionChange?: (fromLine: number, toLine: number) => void;
   /** A header above each hunk, with a button acting on it. */
   hunks?: HunkHeaders;
+  /** The blame gutter's blame and what it reports; absent or null: no gutter. */
+  blame?: BlameView | null;
 };
 
 /** The hunks' header lines and what their buttons do. */
@@ -64,14 +71,29 @@ export type HunkHeaders = {
   why?: string | null;
 };
 
+/** Chooses `blame`'s block at `view`'s cursor; false (the key not used) with no blame or no block there. */
+function pickBlockAtCursor(view: EditorView, blame: BlameView | null): boolean {
+  if (!blame) return false;
+  const line = view.state.doc.lineAt(view.state.selection.main.head).number - 1;
+  const block = blame.layout.blockOf[line] ?? -1;
+  if (block < 0) return false;
+  blame.onPick(block);
+  return true;
+}
+
 /**
  * The read-only diff of one file in a CodeMirror view: old and new line numbers, signs, line
  * colours, a spoken kind per changed line, and the hunks' headers when given. The view is built
  * again when the document, its meta, the label, whether it is selectable or the headers change;
  * a change of `busy` (or `why`) only enables or disables the hunk buttons, and sets their tip, in place.
+ * With blame shown, ⌥B (Alt+B) chooses the block at the cursor.
  */
-export default function DiffEditor({ text, lineMeta, label = "Diff", onSelectionChange, hunks }: Props) {
+export default function DiffEditor({ text, lineMeta, label = "Diff", onSelectionChange, hunks, blame = null }: Props) {
   const host = useRef<HTMLDivElement>(null);
+  const view = useRef<EditorView | null>(null);
+  const blameSlot = useRef(blameCompartment());
+  const blameNow = useRef(blame);
+  blameNow.current = blame;
   const report = useRef(onSelectionChange);
   report.current = onSelectionChange;
   const selectable = onSelectionChange !== undefined;
@@ -89,7 +111,7 @@ export default function DiffEditor({ text, lineMeta, label = "Diff", onSelection
     // Split on `\n` only: a lone `\r` inside a line stays in it, so the document keeps
     // exactly one line per entry of `lineMeta`.
     const doc = Text.of(text.split("\n"));
-    const view = new EditorView({
+    const built = new EditorView({
       parent: host.current!,
       state: EditorState.create({
         doc,
@@ -100,12 +122,17 @@ export default function DiffEditor({ text, lineMeta, label = "Diff", onSelection
           EditorView.editable.of(selectable),
           selectable ? selectionReporter((from, to) => report.current?.(from, to)) : [],
           // Select All selects the diff, never the page around it.
-          keymap.of([{ key: "Mod-a", run: selectAll }]),
+          keymap.of([
+            { key: "Mod-a", run: selectAll },
+            // Chooses the blame block at the cursor, as a click on its gutter entry does.
+            { key: "Alt-b", run: (v) => pickBlockAtCursor(v, blameNow.current) },
+          ]),
           // Control characters and every bidirectional embedding, override and isolate
           // (U+202A–202E, U+2066–2069; CodeMirror's default misses some) are shown as
           // visible marks, never left to reorder or hide text from the reviewer.
           highlightSpecialChars({ addSpecialChars: /[\u202a-\u202e\u2066-\u2069]/ }),
           EditorView.contentAttributes.of({ tabindex: "0", "aria-label": label, "aria-readonly": "true" }),
+          blameSlot.current.of(blameExtension(blameNow.current)),
           numberGutter("mg-old-no", lineMeta, (m) => m.oldNo),
           numberGutter("mg-new-no", lineMeta, (m) => m.newNo),
           signGutter(lineMeta),
@@ -116,9 +143,20 @@ export default function DiffEditor({ text, lineMeta, label = "Diff", onSelection
         ],
       }),
     });
+    view.current = built;
     diffPainted();
-    return () => view.destroy();
+    return () => {
+      view.current = null;
+      built.destroy();
+    };
   }, [text, lineMeta, label, selectable, headers, action]);
+
+  // Blame arriving, a block chosen, or blame turned off: only the gutter is replaced.
+  useEffect(() => {
+    const v = view.current;
+    if (!v) return;
+    v.dispatch({ effects: blameSlot.current.reconfigure(blameExtension(blame)) });
+  }, [blame]);
 
   return <div ref={host} className="h-full" />;
 }
@@ -357,6 +395,10 @@ const diffTheme = EditorView.theme({
   ".mg-hunk-action:disabled": { opacity: "0.5" },
   ".mg-hunk-action:focus-visible": { outline: "2px solid var(--mg-accent)", outlineOffset: "1px" },
   ".cm-specialChar": { color: "var(--mg-accent)" },
+  ".mg-blame .cm-gutterElement": { textAlign: "left", whiteSpace: "pre", overflow: "hidden", cursor: "default" },
+  ".mg-blame .mg-blame-b": { backgroundColor: "var(--mg-raised)" },
+  ".mg-blame .mg-blame-first": { boxShadow: "inset 0 1px var(--mg-border)" },
+  ".mg-blame .mg-blame-on": { backgroundColor: "color-mix(in srgb, var(--mg-accent) 22%, transparent)", color: "var(--mg-fg)" },
   ".mg-no-newline::after": {
     content: '"  no newline at end of file"',
     color: "var(--mg-fg-muted)",

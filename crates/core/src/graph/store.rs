@@ -53,6 +53,7 @@ use gix::prelude::Find;
 
 use super::layout::{Column, Lanes, Log, Packed, TooManyLanes};
 use super::priority::Lines;
+use super::tips::Tips;
 use super::{GraphLen, GraphOptions, GraphRow, GraphScope, search};
 use crate::read::read_error;
 use crate::read::refs::{RefKind, RefLabel};
@@ -1299,61 +1300,26 @@ impl<'a> Walk<'a> {
     /// `CurrentBranch`: HEAD's commit, then the commit of the checked-out branch's
     /// upstream (see [`upstream_of`]) when it has one.
     fn tips(&mut self) -> Vec<ObjectId> {
-        let mut tips = Vec::new();
+        let shared = self.shared;
+        let Some(read) = Tips::read(&self.gix, self.scope, || {
+            shared.stop.load(Ordering::Relaxed)
+        }) else {
+            return Vec::new();
+        };
+        let tips = read.starts(self.scope);
         let mut labels: HashMap<ObjectId, Vec<RefLabel>> = HashMap::new();
-        let every_ref = self.scope != GraphScope::CurrentBranch;
-        if let Ok(head) = self.gix.head() {
-            if let Some(id) = head.id() {
-                let id = id.detach();
-                tips.push(id);
-                labels.entry(id).or_default().push(RefLabel {
-                    name: "HEAD".into(),
-                    kind: RefKind::Head,
-                });
-            }
-            if !every_ref
-                && let Some(branch) = head.referent_name()
-                && let Some(upstream) = upstream_of(&self.gix, branch)
-            {
-                tips.push(upstream);
-            }
+        if let Some(id) = read.head {
+            labels.entry(id).or_default().push(RefLabel {
+                name: "HEAD".into(),
+                kind: RefKind::Head,
+            });
         }
-        let mut refs = Vec::new();
-        if let Ok(platform) = self.gix.references() {
-            let lists = [
-                (platform.local_branches(), RefKind::Local),
-                (platform.remote_branches(), RefKind::Remote),
-                (platform.tags(), RefKind::Tag),
-            ];
-            for (iter, kind) in lists {
-                let Ok(iter) = iter else { continue };
-                // A reference that cannot be read has no label; the rest still show.
-                for mut reference in iter.flatten() {
-                    if self.stopped() {
-                        return Vec::new();
-                    }
-                    // `origin/HEAD` only names another remote branch.
-                    if kind == RefKind::Remote && reference.target().try_name().is_some() {
-                        continue;
-                    }
-                    // Peeling fails for a missing object: keep the id so the walk reports it.
-                    let target = reference.target().try_id().map(ToOwned::to_owned);
-                    let Some(id) = reference.peel_to_id().ok().map(|id| id.detach()).or(target)
-                    else {
-                        continue;
-                    };
-                    let full = reference.name().as_bstr().to_owned();
-                    let name = reference.name().shorten().to_str_lossy().into_owned();
-                    refs.push((full, kind.clone(), name, id));
-                }
-            }
-        }
-        refs.sort_by(|a, b| a.0.cmp(&b.0));
         if !self.priority.is_empty() {
-            let locals: HashMap<&str, (&gix::bstr::BString, ObjectId)> = refs
+            let locals: HashMap<&str, (&gix::bstr::BString, ObjectId)> = read
+                .refs
                 .iter()
-                .filter(|r| r.1 == RefKind::Local)
-                .map(|(full, _, name, id)| (name.as_str(), (full, *id)))
+                .filter(|r| r.kind == RefKind::Local)
+                .map(|r| (r.name.as_str(), (&r.full, r.id)))
                 .collect();
             let branch = |name: &str| {
                 let &(full, id) = locals.get(name)?;
@@ -1362,30 +1328,17 @@ impl<'a> Walk<'a> {
             self.lines = Lines::new(&self.gix, &self.priority, branch, self.limit);
         }
         self.lanes.reserve(self.lines.len());
-        for (_, kind, name, id) in refs {
-            if every_ref {
-                tips.push(id);
-            }
-            labels.entry(id).or_default().push(RefLabel { name, kind });
+        for tip in read.refs {
+            labels.entry(tip.id).or_default().push(RefLabel {
+                name: tip.name,
+                kind: tip.kind,
+            });
         }
         // Every other worktree's HEAD: a label, and a tip (a detached one may be the only
         // way to its commits).
-        for worktree in crate::read::worktrees::list(&self.gix) {
-            let Some(id) = worktree
-                .head
-                .as_deref()
-                .and_then(|h| ObjectId::from_hex(h.as_bytes()).ok())
-            else {
-                continue;
-            };
-            if worktree.is_current {
-                continue;
-            }
-            if every_ref {
-                tips.push(id);
-            }
+        for (path, id) in read.worktrees {
             labels.entry(id).or_default().push(RefLabel {
-                name: worktree.path,
+                name: path,
                 kind: RefKind::Worktree,
             });
         }

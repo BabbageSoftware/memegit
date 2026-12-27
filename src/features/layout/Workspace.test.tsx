@@ -45,6 +45,8 @@ const commands = await vi.hoisted(async () => ({
   githubReposStart: vi.fn(),
   githubReposRead: vi.fn(),
   githubReposCancel: vi.fn(),
+  fileHistory: vi.fn(),
+  readCancel: vi.fn(() => Promise.resolve()),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const { listeners, event } = vi.hoisted(() => {
@@ -2385,4 +2387,32 @@ describe("the working row steps aside (spec, Part 4)", () => {
     expect(amends()).toHaveLength(1);
     expect(amends()[0]).toMatchObject({ label: "Amend last commit…", preview: "CommitAmend" });
   });
+});
+
+test("File history from the palette takes the diff's place with the focus; Show in graph closes it and selects the commit", async () => {
+  commands.diffWorktreeFile.mockResolvedValue(WORKTREE_DIFF);
+  commands.fileHistory.mockResolvedValue({
+    start: oidOf(9_000),
+    commits: [{ oid: oidOf(9_000), author: "a", email: "a@x", time: 0, summary: "message of 9000", path: "w.txt", renamed_from: null, change: "Modified" }],
+    more: false,
+    capped: false,
+  });
+  render(<Workspace repoId={5} onError={() => {}} />);
+  fireEvent.click(await within(await screen.findByRole("list", { name: "Unstaged changes" })).findByText("w.txt"));
+  await screen.findByTestId("diff-editor");
+  const history = viewActions(workspaceContext()!).find((a) => a.id === "view.fileHistory")!;
+  expect(history.label).toBe("File history: w.txt");
+  await act(async () => history.kind === "run" && history.run());
+  const region = screen.getByRole("region", { name: "File history" });
+  expect(document.activeElement).toBe(region);
+  expect(covered()).toBe(true);
+  expect(commands.fileHistory).toHaveBeenCalledWith(5, "w.txt", null, 0, expect.any(Number));
+  await screen.findByRole("button", { name: /message of 9000/ });
+
+  fireEvent.click(within(region).getByRole("button", { name: "Show in graph" }));
+  expect(screen.queryByRole("region", { name: "File history" })).toBeNull();
+  expect(covered()).toBe(false);
+  await frame();
+  await frame();
+  expect(commands.commitDetails).toHaveBeenCalledWith(5, oidOf(9_000));
 });

@@ -62,6 +62,16 @@ export type WorkspaceContext = {
    * contexts in tests need not have it; the workspace's always does.
    */
   openCreatePull?: (target?: string) => void;
+  /**
+   * The file the diff in the centre shows, and the commit it is of (null: the working tree
+   * or the index); null when no diff is shown. Optional in the type only so stand-in
+   * contexts in tests need not have it; the workspace's always does.
+   */
+  openFile?: () => { path: string; from: string | null } | null;
+  /** Opens `path`'s history as of commit `from` (null: HEAD) in the centre. Optional as `openFile`. */
+  openFileHistory?: (path: string, from: string | null) => void;
+  /** Turns blame on or off for the repository's diffs. Optional as `openFile`. */
+  toggleBlame?: () => void;
 };
 
 /** What the app offers the palette, with or without a workspace shown. */

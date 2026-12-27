@@ -146,8 +146,11 @@ On the working changes row, ↓ moves to the graph (`working/WorkingRow.tsx`).
 
 | Keys | Where | What it does |
 | --- | --- | --- |
-| ↩ | the graph's search field | Shows the next match. |
+| ↩ | the graph's search field | Shows the next match; ⌘↩ (Ctrl+Enter) does the same. |
 | ⇧↩ | the graph's search field | Shows the previous match. |
+| ⌥↓ (Alt+Down on Windows and Linux) | the graph's search field, when Search all history is offered | Searches all history. |
+| ↓ ↑ | the graph's search field, with all history's matches listed | Chooses a match in the list. |
+| ↩ | the graph's search field, with a match chosen in the list | Shows that match. |
 | ⎋ | the graph's search field | Clears the search and moves to the graph. |
 | ← → ↑ ↓ | a scope chip (All, Current branch, Mine) | Moves to the next available scope, coming round, and chooses it. |
 | ← → | the divider of the branch column | Narrows or widens the column by 16 px. |
@@ -159,6 +162,7 @@ On the working changes row, ↓ moves to the graph (`working/WorkingRow.tsx`).
 | ← → | a divider between panes (**Resize references**, **Resize details**) | Moves it by 16 px. |
 | ⎋ | a diff (of a commit's file or of a working change) | Closes the diff, unless the editor used the key or a layer is open. |
 | ⌘A (Ctrl+A on Windows and Linux) | a diff | Selects the diff's text, not the page around it. |
+| ⌥B (Alt+B on Windows and Linux) | a diff with blame on | Chooses the block of lines at the cursor, as a click on its blame entry does; its bar (**Show commit**, **File history**) is then above the text, reached with ⇧⇥. Nothing when the cursor is on a removed line. |
 
 ## The commit message
 

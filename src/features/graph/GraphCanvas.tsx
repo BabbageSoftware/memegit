@@ -466,6 +466,8 @@ class GraphView extends RunAsks {
   private scope: GraphScope | null = null;
   /** The commit limit the current generation was built with. */
   private limit = 0;
+  /** That limit is the tab's, raised for this session above the one in Settings. */
+  private raised = false;
   /** The `user.email` the current generation was built with; null when Git has none. */
   private email: string | null = null;
   /**
@@ -769,6 +771,7 @@ class GraphView extends RunAsks {
     const told = len.scope !== this.scope || len.limit !== this.limit || email !== this.email;
     this.scope = len.scope;
     this.limit = len.limit;
+    this.raised = !!len.raised;
     this.email = email;
     if (told) this.hooks.current.onInfo?.({ scope: len.scope, limit: len.limit, email });
     this.generation = len.generation;
@@ -820,7 +823,7 @@ class GraphView extends RunAsks {
     if (this.complete && this.known === 0 && this.scope === "Mine") {
       return { row: 0, text: this.email === null ? NO_EMAIL : noneMine(this.limit, this.truncated, this.email) };
     }
-    return this.truncated ? { row: this.known, text: endLine(this.scope ?? "All", this.limit) } : null;
+    return this.truncated ? { row: this.known, text: endLine(this.scope ?? "All", this.limit, this.raised) } : null;
   }
 
   /**
@@ -1565,7 +1568,7 @@ class GraphView extends RunAsks {
         if (this.truncated && at >= 0 && index === this.known) {
           // Past the last row of a cut graph: its end line, read out and scrolled to.
           this.scrollIntoView(index);
-          this.hooks.current.onLive(endLine(this.scope ?? "All", this.limit));
+          this.hooks.current.onLive(endLine(this.scope ?? "All", this.limit, this.raised));
           return true;
         }
         if (index < 0 || index >= this.known) return true;

@@ -9,6 +9,7 @@
 //! changed with `events::repo_changed`; the exceptions are named on the command.
 
 pub mod auto_fetch;
+pub mod file_history;
 pub mod flow;
 pub mod github;
 pub mod github_access;

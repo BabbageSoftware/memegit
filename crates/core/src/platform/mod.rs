@@ -1438,6 +1438,19 @@ fn components_allowed(rel: &str, separators: &[char]) -> bool {
     rel.split(separators).all(name_allowed)
 }
 
+/// The repository-relative path `rel` as Git is given it: its components joined with `/`.
+/// On Windows `\` is a separator too, as [`path_allowed`] splits it, so `src\a` becomes
+/// `src/a`; on Unix `\` is a character of a name and is kept. The one place a path from the
+/// interface is put in Git's form.
+pub fn git_path_form(rel: &str) -> String {
+    joined_with_slashes(rel, os::NAME_SEPARATORS)
+}
+
+/// `rel` split at `separators` and joined with `/`.
+fn joined_with_slashes(rel: &str, separators: &[char]) -> String {
+    rel.split(separators).collect::<Vec<_>>().join("/")
+}
+
 /// Whether a repository-relative path Git listed (from the index, a tree, a record of one)
 /// may be joined onto the working folder: always on Unix, where Git refuses `..`, `.git`
 /// and empty components itself and nothing else is special; on Windows [`path_allowed`],
@@ -1673,6 +1686,21 @@ fn git_version(path: &std::path::Path) -> Option<(u32, u32, u32)> {
 
 #[cfg(test)]
 mod tests {
+    /// Both systems' rules, tested on either: Windows turns `\` into `/`, Unix keeps it.
+    #[test]
+    fn a_path_reaches_git_with_slashes_between_its_parts() {
+        let windows: &[char] = &['/', '\\'];
+        let unix: &[char] = &['/'];
+        assert_eq!(
+            super::joined_with_slashes("src\\a b\\c.txt", windows),
+            "src/a b/c.txt"
+        );
+        assert_eq!(super::joined_with_slashes("src/a\\b", windows), "src/a/b");
+        assert_eq!(super::joined_with_slashes("src\\a", unix), "src\\a");
+        assert_eq!(super::joined_with_slashes("src/a", unix), "src/a");
+        assert_eq!(super::git_path_form("dir/naïve.txt"), "dir/naïve.txt");
+    }
+
     /// A group dropped before its child was reaped is never signalled again: the
     /// exit hook may hold its entry, and the child's id may be reused once the runtime
     /// reaps it.

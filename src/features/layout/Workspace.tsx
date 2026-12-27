@@ -5,7 +5,10 @@
  * along the bottom the collapsible panel (`BottomPanel`) with the terminal or the
  * operation log. A file chosen on the right opens its diff in the centre, on a layer over
  * the whole History section; the graph stays mounted at its size under it, inert, and is
- * as it was when the diff closes. `Search commits` closes an open diff first. The side
+ * as it was when the diff closes. A file's history (`history/FileHistory.tsx`), asked for
+ * from a file's menu, a diff's bar, blame or the palette, opens on the same layer in place of
+ * a diff; `Show in graph` there closes it and selects the commit in the graph, as a reference
+ * chosen in the list does. `Search commits` closes an open diff first. The side
  * panes are resizable; the graph has its scope chips and
  * search box above it, then its heading line, whose divider resizes the graph's branch
  * column. That width is set on the History section as `--mg-refs-col`; the graph sets the
@@ -50,10 +53,16 @@
  * line. The menu of the commit HEAD points at offers `Amend last commit…`. A selected commit
  * the graph drops (no longer in the history) gives way to HEAD's commit on a clean, idle
  * tree, else to none; HEAD's commit itself is kept until the references read says HEAD moved.
+ *
+ * A match of the search of the whole history that the graph has not loaded is shown on the
+ * right in place of the selection (`older`): its details under the line that says it is older
+ * than the graph shows and offers to load the graph up to it (`graph/OlderCommit.tsx`). Any
+ * selection, Back included, puts the selection's own panel back; loading the graph up to the
+ * commit selects it in the graph once the graph holds it.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
-import { commands, type HeadState, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
+import { commands, type GraphScope, type HeadState, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { onScrollMeasured, runDiffScript } from "../../measure/measure";
 import { backAction, backOffered } from "../actions/appActions";
@@ -64,7 +73,9 @@ import { currentStatus } from "../changes/statusStore";
 import { ChangesPanel } from "../changes/ChangesPanel";
 import { CommitDetails } from "../commit/CommitDetails";
 import { RunDetails } from "../commit/RunDetails";
-import { closeOnEscape, DiffBar, type CentreShown } from "../diff/DiffBar";
+import { closeOnEscape, DiffBar, type CentreShown, type OpenFile } from "../diff/DiffBar";
+import { toggleBlame } from "../diff/blameStore";
+import { FileHistory } from "../history/FileHistory";
 import { ConflictBanner } from "../conflicts/ConflictBanner";
 import { discardAll } from "../conflicts/drafts";
 import { CommitMenu } from "../graph/CommitMenu";
@@ -73,6 +84,7 @@ import { GraphCanvas, type GraphHandle, type GraphInfo } from "../graph/GraphCan
 import { GraphHeader } from "../graph/GraphHeader";
 import type { Run } from "../graph/run";
 import { ScopeChips } from "../graph/ScopeChips";
+import { OlderCommit } from "../graph/OlderCommit";
 import { SearchBox } from "../graph/SearchBox";
 import { DragChip } from "../drag/DragChip";
 import { dragRefsRead, useDropTarget } from "../drag/drag";
@@ -128,6 +140,10 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   // As this tab was left; a new tab starts from the defaults.
   const [initial] = useState(() => viewOf(repoId));
   const [selectedOid, setSelected] = useState<string | null>(initial.selectedOid);
+  // A commit the graph has not loaded, picked from a search of the whole history, with the
+  // commit limit the graph had then and the scope it was found in: its details are shown
+  // until anything is selected or the graph's scope changes.
+  const [older, setOlder] = useState<{ oid: string; limit: number; scope: GraphScope } | null>(null);
   // The run the graph selected, anchored at the selected commit; not kept with the tab.
   const [run, setRun] = useState<Run | null>(null);
   const runNow = useRef(run);
@@ -153,6 +169,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   };
   /** Selects one commit (or none); a run that commit does not anchor goes. */
   const setSelectedOid = (oid: string | null) => {
+    setOlder(null);
     keptDrop.current = null;
     dropPick.current = null;
     // A palette ask not yet taken by the working changes never fires later (`requests.ts`).
@@ -220,8 +237,12 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     const path = initial.selectedOid !== null ? (initial.commitFile?.oid === initial.selectedOid ? initial.commitFile.path : null) : (initial.changesFile?.path ?? null);
     return path !== null ? { waiting: path } : null;
   });
-  const diffOpen = cover !== null;
+  // The file history shown on the layer, in place of a diff; null when none.
+  const [history, setHistory] = useState<OpenFile | null>(null);
+  const diffOpen = cover !== null || history !== null;
   const closeDiff = useRef<(() => void) | null>(null);
+  // Reads the file the diff on the layer shows, as the panel gave it: the palette's open file.
+  const openFile = useRef<(() => OpenFile | null) | null>(null);
   // The graph, its bars and the working row: what the cover makes inert.
   const covered = useRef<HTMLDivElement>(null);
   // Focus was under the cover when it came: it goes into the diff once the cover is shown,
@@ -229,6 +250,9 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   const focusIntoDiff = useRef(false);
   const onDiffOpen = useCallback((shown: CentreShown) => {
     closeDiff.current = shown?.close ?? null;
+    openFile.current = shown?.file ?? null;
+    // A diff opened from a panel takes the layer from a file history.
+    if (shown !== null) setHistory(null);
     focusIntoDiff.current = shown !== null && shown.waiting === null && (covered.current?.contains(document.activeElement) ?? false);
     setCover(shown ? { waiting: shown.waiting } : null);
   }, []);
@@ -238,6 +262,26 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     if (close) close();
     else setCover(null);
   };
+  /** Opens `path`'s history as of commit `from` (null: HEAD) on the layer, closing a diff shown there. */
+  const openHistory = useCallback((path: string, from: string | null) => {
+    const close = closeDiff.current;
+    closeDiff.current = null;
+    openFile.current = null;
+    focusIntoHistory.current = true;
+    flushSync(() => {
+      close?.();
+      setCover(null);
+      setHistory({ path, from });
+    });
+  }, []);
+  // A file history just opened takes the focus.
+  const focusIntoHistory = useRef(false);
+  useLayoutEffect(() => {
+    if (history === null || !focusIntoHistory.current) return;
+    focusIntoHistory.current = false;
+    historyLayer.current?.querySelector<HTMLElement>('[aria-label="File history"]')?.focus();
+  }, [history]);
+  const historyLayer = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (cover === null || cover.waiting !== null || !focusIntoDiff.current) return;
     focusIntoDiff.current = false;
@@ -359,14 +403,20 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
         flushSync(() => {
           close?.();
           setCover(null);
+          setHistory(null);
         });
         searchInput.current?.focus();
       },
       backToWorkingChanges: selectNone,
       cancelRunning: () => cancelRunning(repoId, onErrorNow.current),
       openCreatePull: (target) => openCreatePull(bench, target),
+      openFile: () => openFile.current?.() ?? null,
+      openFileHistory: (path, from) => openHistoryNow.current(path, from),
+      toggleBlame: () => toggleBlame(repoId),
     };
   }, [repoId]);
+  const openHistoryNow = useRef(openHistory);
+  openHistoryNow.current = openHistory;
   // Provided only while the repository's own view is shown, not while checking or gone.
   useProvideWorkspace(gone === false ? context : null);
   // Requests held for the working changes go with the context: a later mount of the
@@ -521,6 +571,18 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     graph.current?.reveal(oid);
   }
 
+  /** `Show in graph`, `Show commit`: closes what covers the graph and selects commit `oid` there, as `jump` does. */
+  function showInGraph(oid: string) {
+    const close = closeDiff.current;
+    closeDiff.current = null;
+    flushSync(() => {
+      close?.();
+      setCover(null);
+      setHistory(null);
+    });
+    jump(oid);
+  }
+
   if (gone === null && goneUnknown) {
     return (
       <>
@@ -591,6 +653,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               repoId={repoId}
               graph={graph}
               inputRef={searchInput}
+              onOlder={(oid, limit, scope) => setOlder({ oid, limit, scope })}
               before={<ScopeChips info={graphInfo} onChoose={(scope) => graph.current?.setScope(scope)} />}
             />
             <GraphHeader refsWidth={refsCol} onRefsWidth={setRefsCol} preview={rowShown ? null : <PreviewLine repoId={repoId} />} />
@@ -645,8 +708,19 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               }
             />
           </div>
-          {/* Filled by the commit details or the working changes. */}
-          <div hidden={!diffOpen} className="absolute inset-0 z-10 flex flex-col bg-bg">
+          {/* Filled by the commit details or the working changes, or the file history. */}
+          <div ref={historyLayer} hidden={!diffOpen} className="absolute inset-0 z-10 flex flex-col bg-bg">
+            {history !== null && (
+              <FileHistory
+                key={`${history.path}\u0000${history.from ?? ""}`}
+                repoId={repoId}
+                path={history.path}
+                from={history.from}
+                onClose={() => setHistory(null)}
+                onShowInGraph={showInGraph}
+                onError={onError}
+              />
+            )}
             {cover?.waiting != null && (
               <section
                 aria-label="Diff"
@@ -662,11 +736,31 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
         </section>
         <Resizer label="Resize details" value={right} onChange={setRight} invert />
         <aside
-          aria-label={selectedOid ? "Commit details" : "Working changes"}
+          aria-label={selectedOid || older ? "Commit details" : "Working changes"}
           style={{ width: right }}
           className="flex shrink-0 flex-col bg-surface"
         >
-          {backOffered(selectedOid) ? (
+          {older !== null ? (
+            <>
+              <button
+                className="shrink-0 border-b border-line px-3 py-1 text-left text-xs text-fg-muted hover:bg-raised hover:text-fg"
+                onClick={() => back.run()}
+              >
+                {back.short ?? back.label}
+              </button>
+              <OlderCommit
+                repoId={repoId}
+                oid={older.oid}
+                limit={graphInfo?.limit ?? older.limit}
+                scope={older.scope}
+                onScopeChanged={() => setOlder(null)}
+                onLoaded={(oid) => graph.current?.reveal(oid)}
+              />
+              <div className="min-h-0 flex-1">
+                <CommitDetails repoId={repoId} oid={older.oid} onError={onError} diffHost={diffHost} onDiffOpen={onDiffOpen} />
+              </div>
+            </>
+          ) : backOffered(selectedOid) ? (
             <>
               <button
                 className="shrink-0 border-b border-line px-3 py-1 text-left text-xs text-fg-muted hover:bg-raised hover:text-fg"
@@ -678,12 +772,28 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
                 {run !== null ? (
                   <RunDetails run={run} />
                 ) : (
-                  <CommitDetails repoId={repoId} oid={selectedOid} onError={onError} diffHost={diffHost} onDiffOpen={onDiffOpen} />
+                  <CommitDetails
+                    repoId={repoId}
+                    oid={selectedOid}
+                    onError={onError}
+                    diffHost={diffHost}
+                    onDiffOpen={onDiffOpen}
+                    onFileHistory={openHistory}
+                    onShowCommit={showInGraph}
+                  />
                 )}
               </div>
             </>
           ) : (
-            <ChangesPanel repoId={repoId} diffHost={diffHost} onDiffOpen={onDiffOpen} head={refsShown?.head ?? head} />
+            <ChangesPanel
+              repoId={repoId}
+              diffHost={diffHost}
+              onDiffOpen={onDiffOpen}
+              head={refsShown?.head ?? head}
+              onFileHistory={openHistory}
+              onShowCommit={showInGraph}
+              headCommit={headOid(refsShown)}
+            />
           )}
         </aside>
       </div>
