@@ -17,10 +17,18 @@ use tauri::{AppHandle, State};
 use super::repo::off_main;
 use crate::state::AppState;
 
-/// What the GitHub section shows. The first call reads the Keychain.
+/// What the GitHub section shows. The first call reads the Keychain. When the sign-in is
+/// no longer the one the access marks are of (it went, or another account signed in), the
+/// marks go and each tab that had one is told (`crate::access::account_now`).
 #[tauri::command]
 pub async fn github_status(app: AppHandle) -> Result<GithubStatus, CoreError> {
-    off_main(app, |state| Ok(state.github().status())).await
+    let handle = app.clone();
+    off_main(app, move |state| {
+        let status = state.github().status();
+        crate::access::account_now(&handle, state);
+        Ok(status)
+    })
+    .await
 }
 
 /// Starts connecting; [`github_connect_status`] follows it. Returns the connect's id, for
@@ -93,12 +101,16 @@ pub async fn github_remove_key(app: AppHandle) -> Result<GithubStatus, CoreError
     .await
 }
 
-/// Forgets the sign-in; the key, if any, stays and keeps working.
+/// Forgets the sign-in; the key, if any, stays and keeps working. Every access mark goes,
+/// and each tab that had one is told (`crate::access::account_now`).
 #[tauri::command]
 pub async fn github_disconnect(app: AppHandle) -> Result<GithubStatus, CoreError> {
-    off_main(app, |state| {
+    let handle = app.clone();
+    off_main(app, move |state| {
         let github = state.github();
-        github.disconnect()?;
+        let result = github.disconnect();
+        crate::access::account_now(&handle, state);
+        result?;
         Ok(github.status())
     })
     .await

@@ -255,6 +255,7 @@ fn run_git_status(
             message: "git status failed.".into(),
             detail,
             log_entry: None,
+            access: None,
         });
     }
     let mut status = parse_porcelain_v2(&output)?;
@@ -311,6 +312,7 @@ fn parse_porcelain_v2(out: &[u8]) -> Result<Status> {
         message: "git status printed something memegit does not understand.".into(),
         detail: Some(String::from_utf8_lossy(record).into_owned()),
         log_entry: None,
+        access: None,
     };
     let mut status = Status::default();
     let mut records = out.split(|b| *b == 0).filter(|r| !r.is_empty());

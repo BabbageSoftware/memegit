@@ -146,6 +146,7 @@ fn ending(error: &str, description: Option<&str>) -> CoreError {
                 None => String::new(),
             }),
             log_entry: None,
+            access: None,
         },
     }
 }

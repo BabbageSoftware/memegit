@@ -355,6 +355,7 @@ fn conflicted_paths(repo: &Repo) -> Result<Vec<String>> {
         message: "Could not read the index.".into(),
         detail: Some(e.to_string()),
         log_entry: None,
+        access: None,
     })?;
     let mut paths: Vec<String> = Vec::new();
     for entry in index.entries() {
@@ -580,6 +581,7 @@ async fn try_file(
             message: format!("Resolving {path:?} automatically stopped unexpectedly."),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         }),
         Ok(Verdict::Left { reason }) => left(reason),
         Ok(Verdict::Resolved { text, kept, check }) => {
@@ -668,6 +670,7 @@ fn candidate(
             message: format!("Could not read the versions of {path:?} from the repository."),
             detail: Some(e),
             log_entry: None,
+            access: None,
         })
     };
     for id in ids.iter().flatten() {
@@ -903,6 +906,7 @@ fn io_failure(path: &str, e: std::io::Error) -> CoreError {
         ),
         detail: Some(e.to_string()),
         log_entry: None,
+        access: None,
     }
 }
 
@@ -1024,6 +1028,7 @@ async fn blocking<T: Send + 'static>(
             message: "Resolving conflicts automatically stopped unexpectedly.".into(),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })?
 }
 

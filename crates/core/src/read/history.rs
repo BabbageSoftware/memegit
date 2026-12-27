@@ -222,6 +222,7 @@ impl HistoryJob {
                     message: HISTORY_NOT_HERE.into(),
                     detail: Some(detail),
                     log_entry: None,
+                    access: None,
                 });
             }
         };

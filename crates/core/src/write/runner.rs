@@ -87,6 +87,7 @@ pub(crate) fn sign_in_failure(log_entry: Option<u64>) -> CoreError {
         message: SIGN_IN_FAILED.to_string(),
         detail: None,
         log_entry,
+        access: None,
     }
 }
 
@@ -98,6 +99,7 @@ pub(crate) fn push_denied_failure(log_entry: Option<u64>) -> CoreError {
         message: PUSH_DENIED.to_string(),
         detail: None,
         log_entry,
+        access: None,
     }
 }
 
@@ -515,6 +517,7 @@ impl GitRunner {
                 message: "memegit can no longer ask for passwords. Restart memegit.".into(),
                 detail: None,
                 log_entry: None,
+                access: None,
             });
         }
         // Valid while this command runs; dropped on every return below, which
@@ -770,6 +773,7 @@ impl GitRunner {
                 ),
                 detail: Some(shown),
                 log_entry,
+                access: None,
             };
         }
         CoreError {
@@ -777,6 +781,7 @@ impl GitRunner {
             message: self.oplog.redact(&failure_message(args, exit_code, &shown)),
             detail: Some(shown),
             log_entry,
+            access: None,
         }
     }
 
@@ -1806,6 +1811,7 @@ fn spawn_error(cwd: &Path, git: &Path, e: std::io::Error) -> CoreError {
         message,
         detail: Some(e.to_string()),
         log_entry: None,
+        access: None,
     }
 }
 

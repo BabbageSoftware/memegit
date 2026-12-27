@@ -105,7 +105,7 @@ pub(crate) enum Method {
 pub(crate) enum Failure {
     /// No connection, or a TLS failure.
     Network,
-    /// The request took longer than [`TIMEOUT`].
+    /// The request took longer than [`TIMEOUT`], or than the shorter limit it was given.
     Timeout,
     /// The answer was a redirect, which is never followed.
     Redirect,
@@ -116,14 +116,16 @@ pub(crate) enum Failure {
     TooLarge,
 }
 
-/// The answer's headers memegit reads (the listing of repositories, see `repos`), by
-/// their lower-case names; every other header is dropped unread.
-const KEPT_HEADERS: [&str; 5] = [
+/// The answer's headers memegit reads (the listing of repositories, see `repos`; the
+/// access check, see `access`, reads `x-github-sso`), by their lower-case names; every
+/// other header is dropped unread.
+const KEPT_HEADERS: [&str; 6] = [
     "x-oauth-scopes",
     "x-ratelimit-remaining",
     "x-ratelimit-reset",
     "retry-after",
     "link",
+    "x-github-sso",
 ];
 
 /// An answer: its status, the headers of [`KEPT_HEADERS`] it had, and its body (at most
@@ -179,12 +181,41 @@ impl Endpoints {
         token: &Secret,
         limit: u64,
     ) -> Result<Answer, Failure> {
+        self.get_bounded(url, token, limit, TIMEOUT)
+    }
+
+    /// `GET url` as [`Endpoints::get`], the whole request given at most `within` (never
+    /// more than the agent's own timeout): past it, it fails as `Failure::Timeout`. For a
+    /// request a person is waiting on with a shorter limit (the access check).
+    pub(crate) fn get_within(
+        &self,
+        url: &str,
+        token: &Secret,
+        within: Duration,
+    ) -> Result<Answer, Failure> {
+        self.get_bounded(url, token, MAX_BODY, within.min(TIMEOUT))
+    }
+
+    /// The body of [`Endpoints::get_limited`] and [`Endpoints::get_within`].
+    fn get_bounded(
+        &self,
+        url: &str,
+        token: &Secret,
+        limit: u64,
+        within: Duration,
+    ) -> Result<Answer, Failure> {
         if !self.on_api(url) {
             return Err(Failure::Network);
+        }
+        if within.is_zero() {
+            return Err(Failure::Timeout);
         }
         let sent = self
             .agent
             .get(url)
+            .config()
+            .timeout_global(Some(within))
+            .build()
             .header("Accept", "application/vnd.github+json")
             .header("Authorization", &format!("Bearer {}", token.expose()))
             .call();

@@ -12,6 +12,7 @@ pub mod auto_fetch;
 pub mod file_history;
 pub mod flow;
 pub mod github;
+pub mod github_access;
 pub mod github_repos;
 pub mod history;
 pub mod index;
@@ -42,6 +43,7 @@ pub(crate) async fn off_thread<T: Send + 'static>(
             message: message.into(),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })?
 }
 

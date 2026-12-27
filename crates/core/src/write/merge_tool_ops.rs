@@ -315,6 +315,7 @@ async fn run(turn: &WriteTurn<'_>, path: &str, named: &str) -> Result<MergeToolO
                     message: format!("git mergetool ended before {tool} closed."),
                     detail: None,
                     log_entry: e.log_entry,
+                    access: None,
                 },
             });
         }
@@ -324,6 +325,7 @@ async fn run(turn: &WriteTurn<'_>, path: &str, named: &str) -> Result<MergeToolO
         message,
         detail: None,
         log_entry: Some(out.log_entry),
+        access: None,
     };
     // 128 is a fatal error of Git's (a repository it does not trust, say): Git refused.
     // Above that the `git mergetool` script ended by a signal (128 + its number; 129 is a

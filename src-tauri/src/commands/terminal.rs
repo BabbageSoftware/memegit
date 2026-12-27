@@ -199,6 +199,7 @@ fn spawn_pump(
             message: "The terminal could not start sending its output.".into(),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })?;
     Ok(tx)
 }

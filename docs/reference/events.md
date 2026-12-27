@@ -3,7 +3,7 @@
 Events go from the command layer (`src-tauri/src/`) to the interface (`src/`), one way.
 Each is a Rust type registered in `events::all()` (`src-tauri/src/events.rs`). Registration
 also puts it in the generated `src/ipc/bindings.ts` as `events.<name>`, with a `listen`
-function and its wire name. There are 16. How state and events fit together, and the path
+function and its wire name. There are 17. How state and events fit together, and the path
 from a change on disk to the screen, is on
 [../architecture/state-and-events.md](../architecture/state-and-events.md).
 
@@ -30,7 +30,8 @@ the window is gone". The interface listens to none of Tauri's built-in window ev
 | `GithubSignInNeeded` | `github-sign-in-needed` | one repository, or clones | once per working folder per run; once for clones |
 | `GithubSignInPushBlocked` | `github-sign-in-push-blocked` | one repository | once per working folder per run |
 | `FetchStatusChanged` | `fetch-status-changed` | one repository | only when the status changed |
-| `AutoFetchFailed` | `auto-fetch-failed` | one repository | once per failure streak |
+| `AutoFetchFailed` | `auto-fetch-failed` | one repository | once per failure streak, and once per access finding and remote |
+| `GithubAccessChanged` | `github-access-changed` | one repository | only when its marks changed |
 | `MergeNotRecorded` | `merge-not-recorded` | one repository | once per merge record |
 
 `RepoId` is the tab's id (`state::RepoId`, a `u32`). The `src/ipc/events.ts` helpers
@@ -264,7 +265,9 @@ All three have the payload `{ id: Option<RepoId>, op_id: Option<String> }` and c
 
 - **Payload:** `AutoFetchFailed { id, error: CoreError }`.
 - **Cause:** a background fetch failed after one that succeeded, or after none
-  (`AppHost::failed`). Later failures of the same streak send nothing.
+  (`AppHost::failed`). Later failures of the same streak send nothing, except one that carries
+  an access finding (`error.access`, see `GithubAccessChanged`) not yet told for its remote; only
+  the findings not yet told stay on it, and a failure whose findings were all told is not sent.
 - **Listener:** `remotes/autoFetch.ts` (`notifyAutoFetchFailed`) raises one error
   notification, kept out of the status bar, linked to the log line; a `SignInFailed` failure
   offers `Connect…`.
@@ -277,6 +280,22 @@ All three have the payload `{ id: Option<RepoId>, op_id: Option<String> }` and c
   - when `git remote` failed while listing the remotes, its error's detail, redacted;
   - when Git could not start or was ended by a signal, that error's detail, redacted
     (`failed_early`).
+
+### `GithubAccessChanged`
+
+- **Payload:** `GithubAccessChanged { id: RepoId, marks: Vec<AccessNote> }`
+  (`src-tauri/src/access.rs`). `AccessNote` is `{ tab, remote, owner, name, login, finding }`,
+  `finding` one of `NotVisible`, `ReadOnly`, `SignOnNeeded`, `OrgNotApproved`.
+- **Cause:** a network run on a GitHub remote failed and the access check found why (a mark
+  added or changed); a run on a marked remote worked (its mark removed; a `ReadOnly` one only by
+  a push); the remote was renamed, removed or given another address; the sign-in went or another
+  account signed in (every tab that had marks). Every mark the tab holds is sent; `pr_create`
+  sends the tab's marks after each create.
+- **Listener:** `github/access.ts` (started once, in `main.tsx`) keeps the marks; the side
+  panel's remote line shows a warning mark and the remote's menu the finding's button.
+- **Carries:** remote names `git remote` listed, the owner and repository as the address check
+  read them (nothing else of the address), the account's login when known. Shown only through
+  `oneLine`. In memory only.
 
 ## Pull requests
 

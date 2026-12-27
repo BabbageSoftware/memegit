@@ -72,6 +72,7 @@ fn head_of(gix: &gix::Repository) -> Result<HeadRecord> {
         message: "Could not read HEAD.".into(),
         detail: Some(e),
         log_entry: None,
+        access: None,
     };
     let head = gix.head().map_err(|e| failed(e.to_string()))?;
     let name = head.referent_name().map(|name| name.shorten().to_string());
@@ -240,6 +241,7 @@ impl UndoStore {
             message: format!("Could not create {}.", self.dir.display()),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })
     }
 

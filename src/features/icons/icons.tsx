@@ -289,6 +289,17 @@ export function ErrorMarkIcon({ className }: IconProps) {
   );
 }
 
+/** A triangle with a line and a dot in it: a warning's mark (a remote memegit cannot reach). */
+export function WarningMarkIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M8 2.25l6 10.5H2z" />
+      <path d="M8 6.5v2.75" />
+      <circle cx="8" cy="11.25" r="0.6" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}
+
 /** A ring with a filled dot in it: information's mark. */
 export function InfoMarkIcon({ className }: IconProps) {
   return (

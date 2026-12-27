@@ -87,6 +87,7 @@ impl RepoWriter {
                     message: refused_message(&output),
                     detail: Some(output),
                     log_entry: Some(out.log_entry),
+                    access: None,
                 }));
             }
             head_id(turn.repo())
@@ -103,6 +104,7 @@ fn head_id(repo: &crate::Repo) -> Result<String> {
         message: "The commit was made, but HEAD could not be read.".into(),
         detail: Some(e.to_string()),
         log_entry: None,
+        access: None,
     })?;
     Ok(id.to_string())
 }

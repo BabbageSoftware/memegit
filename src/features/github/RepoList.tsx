@@ -11,6 +11,10 @@
  * through `heading`) and `Retry` ask the core for a new list. Going away stops a listing
  * still loading, by its id.
  *
+ * Under the list, always: a repository may be missing because its organisation has not
+ * approved memegit, with `Grant access on GitHub`, which asks the core to open memegit's
+ * access page on GitHub (the core builds the address).
+ *
  * The filter narrows by any part of `owner/name`, in memory. Only the lines in view are in
  * the document (`FileList`), so a thousand cost the same as twenty. The `SSH` / `HTTPS`
  * switch is remembered until the app quits. Names are shown as plain text on one line, as
@@ -40,12 +44,19 @@ import { toCoreError } from "../../ipc/errors";
 import { FILE_ROW_HEIGHT, FileList } from "../changes/FileList";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
+import { openAppAccess } from "./access";
+import { GRANT_ACCESS, MISSING_REPOSITORY } from "./sentences";
 
 /** How often the list reads the core while pages are still coming. */
 export const POLL_MS = 150;
 
-/** Always under the list: why a repository the person expects may be missing. */
-export const HELP = "Repositories of an organisation that has not approved memegit are not listed.";
+/**
+ * Always under the list: why a repository the person expects may be missing, followed by
+ * a link-styled `Grant access on GitHub` that opens memegit's access page on GitHub.
+ */
+export const HELP = MISSING_REPOSITORY;
+/** The button after `HELP` (the sentence `sentences.ts` keeps). */
+export { GRANT_ACCESS };
 /** Under the list when the core stopped listing at 1,000. */
 export const TRUNCATED = "Showing the first 1,000. Type the address for others.";
 /** Said when the core's listing kept stopping underneath the list. */
@@ -336,7 +347,16 @@ export function RepoList({ take, onTake, related, heading, footer, filterRef, on
       </div>
       {loading && repos.length > 0 && <p className="text-xs text-fg-muted">Loading more…</p>}
       {truncated && <p className="text-xs text-fg-muted">{TRUNCATED}</p>}
-      <p className="text-xs text-fg-muted">{HELP}</p>
+      <p className="text-xs text-fg-muted">
+        {HELP}{" "}
+        <button
+          type="button"
+          className="text-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+          onClick={() => openAppAccess((e) => notifyError(e))}
+        >
+          {GRANT_ACCESS}
+        </button>
+      </p>
       <div className="flex items-center justify-between gap-2">
         <select
           aria-label="Address form"

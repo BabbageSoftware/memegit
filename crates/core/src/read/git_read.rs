@@ -108,6 +108,7 @@ impl GitJob {
                 message: format!("Git could not read {}.", self.what),
                 detail: Some(read.runner.redact(output.stderr.trim())),
                 log_entry: None,
+                access: None,
             });
         }
         Ok(GitPrinted(Printed::Out(output.stdout)))

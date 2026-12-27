@@ -1,10 +1,10 @@
 # Commands
 
-The interface can call 160 commands. This page lists each of them, grouped by what it is for. The
+The interface can call 162 commands. This page lists each of them, grouped by what it is for. The
 count is the length of the `collect_commands!` list in `specta_builder` (`src-tauri/src/lib.rs`).
 It equals the number of functions under `src-tauri/src/` with the `#[tauri::command]` attribute
 and the number of entries in the `commands` object of the generated `src/ipc/bindings.ts`. The
-three lists name the same 160 commands.
+three lists name the same 162 commands.
 
 Events are listed on [events.md](events.md), the settings file on [settings.md](settings.md), the
 Git configuration keys on [git-config.md](git-config.md). The other reference pages are listed on
@@ -23,7 +23,7 @@ Git configuration keys on [git-config.md](git-config.md). The other reference pa
 - [Stashes](#stashes) (4)
 - [Merging, rebase and conflicts](#merging-rebase-and-conflicts) (17)
 - [Remotes and sync](#remotes-and-sync) (23)
-- [GitHub](#github) (18)
+- [GitHub](#github) (20)
 - [Pull requests](#pull-requests) (10)
 - [Worktrees](#worktrees) (5)
 - [Git flow](#git-flow) (5)
@@ -582,6 +582,8 @@ fingerprint.
 | `githubFork` | `id`, `remote`, `name`, `opId` | `GithubForked` | GitHub; step | Forks the remote's GitHub repository into the account, waits for it (up to 30 s) and adds it as remote `name`. The active remote does not change. |
 | `githubRelated` | `id` | `Related` | GitHub | The repository this one's GitHub repository was forked from and its first 100 forks. Empty, with no request, when there is no GitHub remote or no account that can list. |
 | `githubOpen` | `id`, `what: Open` | `null` | app | Opens a remote's repository, a branch or a commit on GitHub in the browser, the address built by the core from checked parts. |
+| `githubAccessOpen` | `id`, `remote` | `boolean` | app | Opens the page of the access finding held for remote `remote` (`crate::access`): memegit's access page in the person's GitHub settings, the organisation's sign-on page, or the repository's page, and answers `true`. `remote` is only compared with the names the marks are held by; with none held for it, opens nothing and answers `false`. The address is built by `GithubPage` from the app's own mark. |
+| `githubAppAccessOpen` | | `null` | app | Opens memegit's access page in the person's GitHub settings (`https://github.com/settings/connections/applications/<client id>`), for the repository list's **Grant access on GitHub**. |
 
 `githubConnectStart` and `githubReposStart` are synchronous on purpose, so starts and cancels run in
 the order the interface sent them; neither reads the Keychain or makes a request itself. Both refuse

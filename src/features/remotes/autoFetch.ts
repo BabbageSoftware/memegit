@@ -13,7 +13,10 @@
  *   streak replaces that line, and the status names the new one, so the notification's
  *   link follows it. It stays out of the status bar, so the receipt of the person's last
  *   action stays there. When the streak's error is `SignInFailed` (the GitHub sign-in
- *   could not answer), that one notification offers `Connect…`;
+ *   could not answer), that one notification offers `Connect…`. When it carries an access
+ *   finding (a GitHub remote memegit's sign-in cannot reach), it is worded as the failed
+ *   run's notice is (`github/access.ts`), with the finding's button; the core sends each
+ *   finding once per remote, not every minute;
  * - whether the window is visible: once at the start (the timer fetches nothing before),
  *   then on each `visibilitychange`; the timer pauses while it is hidden.
  *
@@ -23,8 +26,10 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { commands, events, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
+import { accessNotices } from "../github/access";
 import { connectAction } from "../github/connect";
 import { addNotification, setLogEntry } from "../notify/store";
+import { notifyError } from "../oplog/Notice";
 import { clockTime } from "../oplog/text";
 
 /** One repository's fetch status, as the status bar and the Fetch button read it. */
@@ -119,16 +124,20 @@ export function autoFetchAfterFirstFrame(): void {
 /** The one notification of a failure streak: kept out of the status bar's receipt. */
 export function notifyAutoFetchFailed(id: RepoId, error: unknown): void {
   const err = toCoreError(error);
-  const notice = addNotification({
-    kind: "error",
-    message: err.message,
-    detail: err.detail ?? null,
-    logEntry: typeof err.log_entry === "number" ? err.log_entry : null,
-    // A streak because the sign-in could not answer: the same one notice offers Connect….
-    action: err.kind === "SignInFailed" ? connectAction() : null,
-    inStatusBar: false,
-  });
-  streakNotice.set(id, notice);
+  // A streak because the sign-in could not answer: the same one notice offers Connect….
+  const connect = err.kind === "SignInFailed" ? connectAction() : null;
+  // GitHub remotes the sign-in cannot reach: the core sends each finding once, one notice
+  // per remote; the streak's notice is the last.
+  const logEntry = typeof err.log_entry === "number" ? err.log_entry : null;
+  const access = accessNotices(err, (e) => notifyError(e));
+  const shown =
+    access.length > 0
+      ? access.map((a) => ({ message: a.message, detail: a.detail, action: a.action, also: a.also ?? connect }))
+      : [{ message: err.message, detail: err.detail ?? null, action: connect, also: null }];
+  for (const s of shown) {
+    const notice = addNotification({ kind: "error", ...s, logEntry, inStatusBar: false });
+    streakNotice.set(id, notice);
+  }
 }
 
 /**

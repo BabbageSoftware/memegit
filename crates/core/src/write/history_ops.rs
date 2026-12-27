@@ -336,6 +336,7 @@ pub(crate) fn still_in_progress(err: CoreError, kind: OpKind) -> CoreError {
         ),
         detail: err.detail,
         log_entry: err.log_entry,
+        access: None,
     }
 }
 
@@ -351,6 +352,7 @@ pub(crate) async fn read_status(turn: &WriteTurn<'_>) -> Result<Status> {
             message: "Reading the status stopped unexpectedly.".into(),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })?
 }
 

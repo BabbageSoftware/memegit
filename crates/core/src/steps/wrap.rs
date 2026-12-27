@@ -470,6 +470,7 @@ fn refusal(kind: StepKind, promised: bool, before: &Before) -> Option<CoreError>
             message: format!("{NO_RECORD} {}", cause.message),
             detail: Some(detail),
             log_entry: None,
+            access: None,
         });
     }
     if !promised {
@@ -485,6 +486,7 @@ fn refusal(kind: StepKind, promised: bool, before: &Before) -> Option<CoreError>
         message: format!("{NO_RECORD} {why}"),
         detail: None,
         log_entry: None,
+        access: None,
     })
 }
 

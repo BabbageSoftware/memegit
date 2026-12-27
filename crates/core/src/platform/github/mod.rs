@@ -68,6 +68,7 @@ fn ssh_keygen(args: &[&std::ffi::OsStr], what: &str) -> Result<Vec<u8>> {
             message: run_failed,
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })?;
     if !out.status.success() {
         return Err(CoreError {
@@ -75,6 +76,7 @@ fn ssh_keygen(args: &[&std::ffi::OsStr], what: &str) -> Result<Vec<u8>> {
             message: failed,
             detail: Some(String::from_utf8_lossy(&out.stderr).trim().to_string()),
             log_entry: None,
+            access: None,
         });
     }
     Ok(out.stdout)
@@ -173,7 +175,8 @@ pub fn copy_text(_text: &str) -> Result<()> {
 
 /// Whether `address` is exactly the address of a page memegit builds on GitHub, every
 /// part checked ([`GithubPage::parse`](crate::github::web::GithubPage::parse)): a
-/// repository, a branch, a commit, a pull request, or a repository's pull requests.
+/// repository, a branch, a commit, a pull request, a repository's pull requests, the app's
+/// own access page, or an organisation's sign-on page.
 pub fn is_github_page(address: &str) -> bool {
     crate::github::web::GithubPage::parse(address).is_some()
 }

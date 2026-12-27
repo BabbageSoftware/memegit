@@ -461,6 +461,7 @@ fn write_folder(staging: &Path, prepared: &Prepared) -> Result<()> {
         message: "Could not prepare the rebase in the repository's Git folder.".into(),
         detail: Some(e.to_string()),
         log_entry: None,
+        access: None,
     };
     platform::create_private_dir_at(staging).map_err(failed)?;
     let written = platform::write_private_file(&staging.join(TODO), prepared.todo.as_bytes())
@@ -1244,6 +1245,7 @@ mod tests {
                 message: message.into(),
                 detail: None,
                 log_entry: None,
+                access: None,
             })
         };
         let message = |o: Result<OpOutcome>| o.unwrap_err().message;

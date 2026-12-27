@@ -18,7 +18,9 @@
  * A failure of the kind `SignInFailed` (the GitHub sign-in could not answer a run) always
  * offers `Connect…`, which opens the Connect dialog: that is what its sentence asks for. Any
  * other offer stays beside it (a clone's "Edit and try again…", so the address is not typed
- * again).
+ * again). A failure that carries an access finding (a GitHub remote memegit's sign-in cannot
+ * reach, `github/access.ts`) is shown with the finding's headline, its reason and Git's own
+ * words, and the finding's button first (`Connect…` or the caller's offer beside it).
  *
  * `checkShellEnv` asks the core once per run whether Git runs without the login shell's
  * environment; if so, an informational notice says so and does not leave by itself.
@@ -35,6 +37,7 @@ import {
   withdrawAction,
   type NoticeAction,
 } from "../notify/store";
+import { accessNotices } from "../github/access";
 import { connectAction } from "../github/connect";
 
 export { Toasts as Notices } from "../notify/Toasts";
@@ -54,6 +57,14 @@ export function notifyError(err: CoreError, action: NoticeAction | null = null):
   // A sign-in failure always offers Connect…; an offer of the caller's stays beside it.
   const signIn = err.kind === "SignInFailed";
   const offer = signIn ? connectAction() : action;
+  // One notice per remote with an access finding, each with its own button.
+  const access = accessNotices(err, (e) => notifyError(e));
+  if (access.length > 0) {
+    for (const a of access) {
+      addNotification({ kind: "error", message: a.message, detail: a.detail, logEntry, action: a.action, also: a.also ?? offer });
+    }
+    return;
+  }
   const also = signIn ? action : null;
   addNotification({ kind: "error", message: err.message, detail: err.detail ?? null, logEntry, action: offer, also });
 }

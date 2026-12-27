@@ -101,6 +101,7 @@ pub fn locate_git() -> Result<GitLocation> {
                 message: format!("memegit needs Git {major}.{minor} or newer; found {a}.{b}.{c}."),
                 detail: Some(old.path.display().to_string()),
                 log_entry: None,
+                access: None,
             })
         }
         None => Err(CoreError::new(
@@ -264,6 +265,7 @@ fn probe_shell(shell: &Path, timeout: Duration) -> ShellProbe {
                 message: format!("Could not start the login shell {}.", shell.display()),
                 detail: Some(e.to_string()),
                 log_entry: None,
+                access: None,
             };
             return ShellProbe {
                 env: Err(error),
@@ -1062,6 +1064,7 @@ pub fn prompt_listen(path: &Path) -> Result<PromptListener> {
             ),
             detail: Some(path.display().to_string()),
             log_entry: None,
+            access: None,
         });
     }
     let io_error = |what: &str, e: std::io::Error| CoreError {
@@ -1069,6 +1072,7 @@ pub fn prompt_listen(path: &Path) -> Result<PromptListener> {
         message: format!("Could not {what} for credential prompts."),
         detail: Some(format!("{}: {e}", path.display())),
         log_entry: None,
+        access: None,
     };
     // A socket lives in a folder of ours; a Windows pipe name (`\\.\pipe\…`) lives in no
     // folder, and the pipe's own DACL keeps others out.
@@ -1140,6 +1144,7 @@ pub fn random_bytes(buf: &mut [u8]) -> Result<()> {
         message: "The system random generator failed.".into(),
         detail: Some(e.to_string()),
         log_entry: None,
+        access: None,
     })
 }
 
@@ -1166,6 +1171,7 @@ pub fn create_private_dir(parent: &Path, prefix: &str) -> Result<PathBuf> {
         message: format!("Could not create a private folder in {}.", parent.display()),
         detail: last.map(|e| e.to_string()),
         log_entry: None,
+        access: None,
     })
 }
 
@@ -1214,6 +1220,7 @@ pub fn no_hooks_path() -> Result<PathBuf> {
             message: "Could not prepare the empty hooks folder.".into(),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         },
     })
 }

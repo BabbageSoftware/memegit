@@ -15,7 +15,9 @@
  * and Left / Right on the line, fold and open it. A remote's line has a menu and a
  * double-click (both handed to the owner), no click, and is neither dragged nor dropped
  * on. A remote branch that belongs to no configured remote comes after the last remote,
- * flat, with its full name.
+ * flat, with its full name. A remote memegit's GitHub sign-in cannot reach (an access
+ * finding the core holds after a failed run, `github/access.ts`) shows a warning mark after
+ * its name, its tip the finding's headline; its menu offers the finding's button.
  *
  * Under LOCAL and under each remote, branches that share a prefix group into folders
  * (`tree.ts`): a folder's line is a button named `NAME, folder, N branches` that folds by
@@ -81,11 +83,13 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { commands, type RepoId, type Refs_Serialize } from "../../ipc/bindings";
+import { commands, type AccessNote, type RepoId, type Refs_Serialize } from "../../ipc/bindings";
 import { addDropSurface, inertNow, redoDropTarget, useDrag, watchPress, type DropAt } from "../drag/drag";
 import { BAR_FIELD, BAR_FIELD_CLASS, FIRST_BAR } from "../layout/bars";
 import { HostIcon } from "../icons/HostIcon";
-import { ChevronDownIcon, ChevronRightIcon, HomeIcon, LocalIcon, PlusIcon, PullRequestIcon, RemoteIcon, StashesIcon, TagIcon, WorktreeIcon } from "../icons/icons";
+import { ChevronDownIcon, ChevronRightIcon, HomeIcon, LocalIcon, PlusIcon, PullRequestIcon, RemoteIcon, StashesIcon, TagIcon, WarningMarkIcon, WorktreeIcon } from "../icons/icons";
+import { useAccessMarks } from "../github/access";
+import { accessHeadline, accessTip } from "../github/sentences";
 import { oneLine, visibleText } from "../oplog/text";
 import { hostOf, serverName } from "../remotes/host";
 import { isUnborn } from "../status/head";
@@ -378,9 +382,11 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
   const filtered = text !== "";
   // The sections no fold changes, built apart: a fold rebuilds LOCAL's and REMOTE's lines only.
   const rest = useMemo(() => (kept ? restLines(kept, acts, hasMenu, hasSwitch) : null), [kept, hasMenu, hasSwitch]);
+  // The remotes memegit's GitHub sign-in cannot reach, as the core found after a failed run.
+  const marks = useAccessMarks(repoId);
   const built = useMemo(
-    () => (kept && grouped && rest ? lines(kept, grouped, rest, numbers, filtered ? foldsFiltered : folds, filtered, acts, hasMenu, hasSwitch) : null),
-    [kept, grouped, rest, numbers, filtered, foldsFiltered, folds, hasMenu, hasSwitch],
+    () => (kept && grouped && rest ? lines(kept, grouped, rest, numbers, filtered ? foldsFiltered : folds, filtered, acts, hasMenu, hasSwitch, marks) : null),
+    [kept, grouped, rest, numbers, filtered, foldsFiltered, folds, hasMenu, hasSwitch, marks],
   );
   // The pull requests' section: where its list lives, and whether it is shown at all.
   const held = useHeldList(repoId);
@@ -726,7 +732,8 @@ function treeOf(names: readonly string[], section: "Local" | "Remote", remote: s
  * Every line of every section, each drawn on demand. `numbers` holds each priority
  * branch's number; when it holds any, every local line starts with the number's slot,
  * empty on a line that has none. `folded` holds the folded folders and remotes; `flat`:
- * the field has text, and the lists have no folders.
+ * the field has text, and the lists have no folders. `marks`: the remotes with an access
+ * finding, each line marked.
  */
 function lines(
   refs: Refs_Serialize,
@@ -738,6 +745,7 @@ function lines(
   acts: { current: Acts },
   hasMenu: boolean,
   hasSwitch: boolean,
+  marks: readonly AccessNote[],
 ): Built {
   const { onJump, press, menu, switchTo, fold } = handlers(acts, hasMenu, hasSwitch);
   const slot = (n: number | undefined, current: boolean) =>
@@ -838,7 +846,7 @@ function lines(
     currentWorktree: rest.currentWorktree,
     sections: {
       Local: local,
-      Remote: remoteLines(refs, grouped, folded, flat, onJump, press, menu, switchTo, fold),
+      Remote: remoteLines(refs, grouped, folded, flat, onJump, press, menu, switchTo, fold, marks),
       // Drawn from the pull requests' own list, not from the references (`pullLines`).
       [PULLS]: [],
       Tags: rest.Tags,
@@ -935,7 +943,9 @@ function restLines(refs: Refs_Serialize, acts: { current: Acts }, hasMenu: boole
  * without the remote's name, in folders), in name order; then the branches of no configured
  * remote, flat, full name. A remote's line says `active` on the active remote, then how many
  * branches it has, or `no branches yet` (no arrow, no number) when none of its branches is
- * listed (with a filter too: a remote kept by its name keeps all its branches).
+ * listed (with a filter too: a remote kept by its name keeps all its branches). A remote with
+ * an access finding in `marks` shows the warning mark after its name, its tip the finding's
+ * headline and where to act (its menu's item).
  */
 function remoteLines(
   refs: Refs_Serialize,
@@ -947,6 +957,7 @@ function remoteLines(
   menu: (target: RefTarget) => ((x: number, y: number) => void) | undefined,
   switchTo: (target: RefTarget) => (() => void) | undefined,
   fold: (key: FoldKey) => void,
+  marks: readonly AccessNote[],
 ): Line[] {
   const branchLine = (r: Refs_Serialize["remotes"][number], nested: boolean, depth: number, short: string): Line => ({
     remote: r.name,
@@ -976,6 +987,7 @@ function remoteLines(
     // Its server, read from that address only: its icon, and its name for a screen reader.
     const server = hostOf(address);
     const said = serverName(server);
+    const mark = marks.find((m) => m.remote === name);
     const key = foldKey("Remote", name, "");
     const open = !folded.has(key);
     const count = branches.length;
@@ -1006,6 +1018,12 @@ function remoteLines(
           <HostIcon kind={server.kind} className="size-3.5 shrink-0" />
           <span className="truncate">{oneLine(name)}</span>
           {said !== null && <span className="sr-only">, on {said}</span>}
+          {mark && (
+            <span data-testid="access-mark" className="flex shrink-0 items-center text-danger" title={accessTip(mark)}>
+              <WarningMarkIcon className="size-3.5" />
+              <span className="sr-only">, {accessHeadline(mark)}</span>
+            </span>
+          )}
           {count === 0 && <span className="shrink-0 text-xs text-fg-muted">no branches yet</span>}
           {active && <ActiveMark />}
           {count > 0 && <span className={`${active ? "" : "ml-auto"} shrink-0 text-xs text-fg-muted tabular-nums`}>{count}<span className="sr-only">{count === 1 ? " branch" : " branches"}</span></span>}

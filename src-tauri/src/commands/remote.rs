@@ -5,6 +5,12 @@
 //! arrives as `OpProgress` events with that id, and `op_cancel` stops it, ending it as
 //! `Cancelled`. A `RepoChanged` "whatever the outcome" below is sent once the tab is found
 //! (and a required `op_id` registered), whether the write then succeeds or fails.
+//!
+//! Fetch, Fetch all, the fetch after an add, Pull and Push end with `crate::access::settle`:
+//! a run that failed against a GitHub remote while an account is connected may carry an
+//! access finding on its error (`CoreError::access`, one request to GitHub, after the run,
+//! off the main thread); a remote a run reached well loses its access mark. Nothing else
+//! of the outcome changes.
 
 use std::path::{Path, PathBuf};
 
@@ -19,6 +25,7 @@ use memegit_core::write::{OpOutcome, RepoWriter};
 use memegit_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
 
+use crate::access::{Ran, settle};
 use crate::auto_fetch::ByHand;
 use crate::events::{ClonePasswordIgnored, op_progress, repo_changed};
 use crate::state::{AppState, RepoId, RepoInfo};
@@ -147,6 +154,17 @@ pub async fn fetch_all(
         .fetch_all(Some(op.id()), op_progress(&app, &op_id), op.cancel_token())
         .await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
+    let result = settle(
+        &app,
+        &state,
+        id,
+        &writer,
+        op.id(),
+        Ran::Fetch,
+        op.cancel_token(),
+        result,
+    )
+    .await;
     crate::auto_fetch::by_hand(&app, id, ByHand::fetch(result.is_ok()));
     result
 }
@@ -178,6 +196,17 @@ pub async fn fetch_remote(
         )
         .await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
+    let result = settle(
+        &app,
+        &state,
+        id,
+        &writer,
+        op.id(),
+        Ran::Fetch,
+        op.cancel_token(),
+        result,
+    )
+    .await;
     crate::auto_fetch::by_hand(&app, id, ByHand::fetch(result.is_ok()));
     result
 }
@@ -214,6 +243,17 @@ pub async fn fetch_added_remote(
     )
     .await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
+    let result = settle(
+        &app,
+        &state,
+        id,
+        &writer,
+        op.id(),
+        Ran::Fetch,
+        op.cancel_token(),
+        result,
+    )
+    .await;
     crate::auto_fetch::by_hand(&app, id, ByHand::fetch(fetched));
     result
 }
@@ -289,6 +329,17 @@ pub async fn pull(
         id,
         vec![ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs],
     );
+    let result = settle(
+        &app,
+        &state,
+        id,
+        &writer,
+        op.id(),
+        Ran::Fetch,
+        op.cancel_token(),
+        result,
+    )
+    .await;
     crate::auto_fetch::by_hand(&app, id, ByHand::fetch(result.is_ok()));
     result
 }
@@ -330,6 +381,17 @@ pub async fn pull_branch(
         id,
         vec![ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs],
     );
+    let result = settle(
+        &app,
+        &state,
+        id,
+        &writer,
+        op.id(),
+        Ran::Fetch,
+        op.cancel_token(),
+        result,
+    )
+    .await;
     crate::auto_fetch::by_hand(&app, id, ByHand::fetch(result.is_ok()));
     result
 }
@@ -375,7 +437,17 @@ pub async fn push_branch(
         )
         .await;
     after_push(&app, id, result.is_ok());
-    result
+    settle(
+        &app,
+        &state,
+        id,
+        &writer,
+        op.id(),
+        Ran::Push,
+        op.cancel_token(),
+        result,
+    )
+    .await
 }
 
 /// What follows a push of repository `id`, whether it succeeded (`ok`) or not, for
@@ -528,7 +600,17 @@ pub async fn delete_remote_branch(
         )
         .await;
     after_push(&app, id, result.is_ok());
-    result
+    settle(
+        &app,
+        &state,
+        id,
+        &writer,
+        op.id(),
+        Ran::Push,
+        op.cancel_token(),
+        result,
+    )
+    .await
 }
 
 /// Switches repository `id` to the local branch for remote branch `name` (`origin/x`):
@@ -634,6 +716,10 @@ pub async fn remote_rename(
         .run_as_op(op_id.as_deref(), writer.remote_rename(&old, &new))
         .await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
+    if result.is_ok() {
+        // The remote now names another repository, or none: its access mark goes.
+        crate::access::forget_remote(&app, &state, id, &old);
+    }
     result
 }
 
@@ -661,6 +747,10 @@ pub async fn remote_set_address(
         .run_as_op(op_id.as_deref(), writer.remote_set_address(&name, &url))
         .await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
+    if result.is_ok() {
+        // The remote now names another repository, or none: its access mark goes.
+        crate::access::forget_remote(&app, &state, id, &name);
+    }
     result
 }
 
@@ -683,6 +773,7 @@ pub async fn remote_look(
             message: "A repository read stopped unexpectedly.".into(),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })?
 }
 
@@ -709,6 +800,10 @@ pub async fn remote_remove(
         .run_as_op(op_id.as_deref(), writer.remote_remove(&name, &confirmed))
         .await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
+    if result.is_ok() {
+        // The remote now names another repository, or none: its access mark goes.
+        crate::access::forget_remote(&app, &state, id, &name);
+    }
     result
 }
 

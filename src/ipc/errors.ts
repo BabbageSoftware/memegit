@@ -12,9 +12,11 @@ import type { CoreError } from "./bindings";
  */
 export function toCoreError(e: unknown): CoreError {
   if (typeof e === "object" && e !== null && "kind" in e && "message" in e) {
-    const { kind, message, detail, log_entry } = e as CoreError;
+    const { kind, message, detail, log_entry, access } = e as CoreError;
     // The operation log entry of the Git command that failed, when one ran.
-    return typeof log_entry === "number" ? { kind, message, detail: detail ?? null, log_entry } : { kind, message, detail: detail ?? null };
+    const err: CoreError = typeof log_entry === "number" ? { kind, message, detail: detail ?? null, log_entry } : { kind, message, detail: detail ?? null };
+    // The access finding of a run that failed on a GitHub remote, when the core made one.
+    return access ? { ...err, access } : err;
   }
   const message = e instanceof Error ? e.message : String(e);
   return { kind: "Internal", message, detail: null };

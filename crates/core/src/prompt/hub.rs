@@ -704,6 +704,7 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<()> {
             message: "Could not start the credential prompt service.".into(),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })
 }
 

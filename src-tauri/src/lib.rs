@@ -4,6 +4,7 @@
 // test build compiles); the clippy half is checked only when clippy runs.
 #![cfg_attr(not(test), deny(missing_docs, clippy::missing_docs_in_private_items))]
 
+mod access;
 mod auto_fetch;
 #[cfg(test)]
 mod bundle_tests;
@@ -185,6 +186,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::github_repos::github_fork,
             commands::github_repos::github_related,
             commands::github_repos::github_open,
+            commands::github_access::github_access_open,
+            commands::github_access::github_app_access_open,
             commands::pulls::pr_entry,
             commands::pulls::pr_people,
             commands::pulls::pr_labels,

@@ -303,6 +303,7 @@ pub fn match_failed(remote: &str, e: CoreError) -> CoreError {
             None => e.message,
         }),
         log_entry: e.log_entry,
+        access: None,
     }
 }
 
@@ -533,6 +534,7 @@ pub(crate) async fn delete_branch(turn: &WriteTurn<'_>, name: &str, force: bool)
                 ),
                 detail: e.detail,
                 log_entry: e.log_entry,
+                access: None,
             })
         }
         Err(e) => Err(e),
@@ -704,5 +706,6 @@ pub(crate) fn invalid_name(name: &str, detail: Option<String>) -> CoreError {
         message: format!("{name:?} is not a valid branch name."),
         detail,
         log_entry: None,
+        access: None,
     }
 }

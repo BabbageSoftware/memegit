@@ -77,6 +77,17 @@ A background fetch never asks for a password.
 If it needs one, it fails, and the status bar shows "Auto fetch failing".
 Fetch once with **Fetch** in the toolbar so that Git can ask you.
 
+## "memegit has no access to … on GitHub"
+
+A fetch, pull or push on a GitHub remote failed, and GitHub says your sign-in cannot reach the
+repository: its organisation has not approved memegit, it uses single sign-on, or your account
+cannot see the repository (or, after a push, GitHub does not let memegit push to it). Press the notice's button, or
+the same item on the remote's menu in the side panel: **Grant access on GitHub** opens memegit's
+page in your GitHub settings, where you grant the organisation or request access (an owner of the
+organisation then has to approve it); **Sign in to the organisation** opens its single sign-on
+page; **Open on GitHub** opens the repository. Then fetch again: the warning mark on the remote
+goes once a run works. See [GitHub](github.md#when-memegit-has-no-access-to-a-repository).
+
 ## Hooks or signing cannot find their tools
 
 memegit runs Git with your login shell's environment, so your `PATH` applies.

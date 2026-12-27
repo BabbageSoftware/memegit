@@ -581,14 +581,40 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
 ## The browser
 
 - **Rule:** the app opens only GitHub's device page and pages it builds itself (a repository, a
-  branch, a commit, a pull request, a repository's pull requests), each read back and rebuilt byte
-  for byte before `/usr/bin/open` runs.
+  branch, a commit, a pull request, a repository's pull requests, memegit's access page in the
+  person's settings, an organisation's sign-on page), each read back and rebuilt byte for byte
+  before `/usr/bin/open` runs. An access finding's button sends a tab and a remote's name, never
+  an address; the page is built from the app's own mark. GitHub's sign-on header is used only
+  when the address it names parses as exactly `https://github.com/orgs/<owner>/sso?
+  authorization_request=<value>` (the remote's owner, a value of unreserved bytes and `%XX`, at
+  most 512 bytes); anything else falls back to the plain sign-on page, and nothing of the header
+  is logged or shown.
 - **Why:** an address from an answer or the interface could lead anywhere (`web.rs`).
 - **Where:** `platform::github::open_device_page`, `open_github_page`, `is_github_page`; the
   comparison itself is in `web::GithubPage::parse` (`web.rs`), which rebuilds the address and
   accepts it only when it is the same bytes.
 - **Test:** the cases in `platform/github/mod.rs`'s tests (`https://github.com/settings/tokens`,
-  `https://github.com.evil.example/o/r/pull/1` and others are refused).
+  `https://github.com.evil.example/o/r/pull/1` and others are refused);
+  `the_sign_on_header_is_used_only_when_it_is_exactly_the_owners_page` and
+  `the_app_access_page_is_the_apps_own_and_parses_back` (`web.rs`).
+
+## The access check
+
+- **Rule:** after a failed network run only, against a remote whose one address Git fetches from
+  or pushes to (its rewrites applied) passes the address check as a `github.com` repository, for
+  at most 8 remotes per run, and only while connected, the app sends one `GET /repos/OWNER/REPO` with the token
+  to the API host, through the shared agent (no redirect followed, the shared 5 s limit of the
+  run's checks as its timeout), off the main thread. The configuration's values are only read
+  through that check, never shown. Only `owner/name` of the address reaches the
+  request path, the error, the event and the marks; an address holding a password gives
+  nothing. Only the status, `permissions.push`, `X-GitHub-SSO` and the rate limit's headers are
+  read; no body text is kept. The answers and the marks stay in memory.
+- **Why:** to say why a run failed without turning it into another failure, and without ever
+  sending the address, its credentials or the token anywhere else (`access.rs`).
+- **Where:** `github::access::ask`, `AccessCache`; `src-tauri/src/access.rs` (`settle_error`).
+- **Test:** `access.rs`'s tests in both crates
+  (`one_get_of_the_repository_with_the_token_in_the_header_only`,
+  `not_connected_another_host_or_credentials_in_the_address_send_no_request`).
 
 ## Worktree paths
 

@@ -137,6 +137,7 @@ impl RepoWriter {
                 ),
                 detail: err.detail,
                 log_entry: err.log_entry,
+                access: None,
             })
         })
         .await

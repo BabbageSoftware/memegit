@@ -62,6 +62,7 @@ fn io(message: impl Into<String>, e: std::io::Error) -> CoreError {
         message: message.into(),
         detail: Some(e.to_string()),
         log_entry: None,
+        access: None,
     }
 }
 

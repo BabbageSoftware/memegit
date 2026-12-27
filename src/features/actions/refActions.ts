@@ -58,6 +58,43 @@ import { DETACHED, detached } from "../rebase/open";
 import { branchRemoteActions, remoteDisabled, upstreamActions } from "./repoActions";
 import { localBranchOpen, remoteBranchOpen, remoteGithubEntries } from "../github/githubActions";
 import type { Action, Entry, RefPicker } from "./types";
+import type { CoreError } from "../../ipc/bindings";
+import { accessMarkOf, openAccessPage, openAppAccess } from "../github/access";
+import { GRANT_ACCESS, accessButton } from "../github/sentences";
+import { notifyError } from "../oplog/Notice";
+
+/**
+ * The access finding's items on remote `name`'s menu (`Grant access on GitHub…`, or the
+ * finding's own button; for a read-only finding `Grant access on GitHub…` too), while the
+ * core holds one for it: each opens a page the core builds. Not writes: never disabled by
+ * one running.
+ */
+function accessEntries(bench: Workbench, name: string): Action[] {
+  const mark = accessMarkOf(bench.repoId, name);
+  if (mark === null) return [];
+  const onError = (e: CoreError) => notifyError(e);
+  const entries: Action[] = [
+    {
+      kind: "run",
+      id: "remote.githubAccess",
+      label: `${accessButton(mark.finding)}…`,
+      disabled: null,
+      preview: null,
+      run: () => openAccessPage(mark, onError),
+    },
+  ];
+  if (mark.finding === "ReadOnly") {
+    entries.push({
+      kind: "run",
+      id: "remote.githubGrantAccess",
+      label: `${GRANT_ACCESS}…`,
+      disabled: null,
+      preview: null,
+      run: () => openAppAccess(onError),
+    });
+  }
+  return entries;
+}
 
 /** An entry before `w` adds its kind and its disabled reason. */
 type Item = Omit<Action, "kind" | "disabled">;
@@ -85,8 +122,9 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
       w({ id: "remote.rename", label: `Rename ${oneLine(name)}…`, preview: "RemoteRename", run: () => bench.openDialog({ kind: "RenameRemote", name }) }),
       w({ id: "remote.setAddress", label: "Change address…", preview: "RemoteSetAddress", run: () => bench.openDialog({ kind: "RemoteAddress", name }) }),
       w({ id: "remote.remove", label: `Remove ${oneLine(name)}…`, danger: true, preview: "RemoteRemove", run: () => bench.openDialog({ kind: "RemoveRemote", name }) }),
-      // Open on GitHub and Fork on GitHub…, on a remote whose address is on github.com.
-      ...withSeparator(remoteGithubEntries(bench, name, busy)),
+      // Open on GitHub and Fork on GitHub…, on a remote whose address is on github.com; and
+      // the access finding's button, on a remote memegit's sign-in cannot reach.
+      ...withSeparator([...accessEntries(bench, name), ...remoteGithubEntries(bench, name, busy)]),
     ];
   }
 
