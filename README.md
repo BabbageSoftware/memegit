@@ -35,7 +35,7 @@ memegit updates itself. [Installing memegit](docs/user/installing.md) has every 
 
 - Download `memegit_<version>_x64-setup.exe` from the [latest release](https://github.com/BabbageSoftware/memegit/releases/latest) and run it.
   SmartScreen warns about an unknown publisher the first time: choose **More info**, then **Run anyway**.
-- With [Scoop](https://scoop.sh) (from the release after v0.2.1):
+- With [Scoop](https://scoop.sh):
 
   ```powershell
   scoop install https://github.com/BabbageSoftware/memegit/releases/latest/download/memegit.json
@@ -49,7 +49,7 @@ memegit updates itself. [Installing memegit](docs/user/installing.md) has every 
 
 **macOS 13.3 or later on Apple silicon.**
 
-- In Terminal (from the release after v0.2.1):
+- In Terminal:
 
   ```sh
   curl -fsSL https://raw.githubusercontent.com/BabbageSoftware/memegit/main/install.sh | sh

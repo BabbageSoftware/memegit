@@ -41,13 +41,11 @@ code signing and Apple notarisation.
 ## Making a release
 
 1. Raise the version in the root `Cargo.toml` (`[workspace.package] version`) and in
-   `package.json`, and commit it to `main`. In the same commit of the first release after
-   v0.2.1, remove the "(from the release after v0.2.1)" notes in `README.md`'s Install
-   section and in `docs/user/installing.md`: the commands they mark work once that release is public. The app's version comes from `Cargo.toml`.
+   `package.json`, and commit it to `main`. The app's version comes from `Cargo.toml`.
 2. Tag and push:
 
-       git tag v0.2.1
-       git push origin v0.2.1
+       git tag v0.2.2
+       git push origin v0.2.2
 
 3. `.github/workflows/release.yml` checks the tag matches the version, builds Windows (on
    GitHub's runner) and macOS on Apple silicon (on GitHub's hosted Mac), signs the
