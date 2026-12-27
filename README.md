@@ -132,17 +132,66 @@ notarised.
 
 ## Install
 
-Download from the [latest release](https://github.com/BabbageSoftware/memegit/releases/latest).
-After that, memegit updates itself.
+memegit updates itself once installed.
 
-- **Windows 10 or 11 (x64):** run `memegit_<version>_x64-setup.exe`. It installs for you alone and
-  asks for no administrator rights. SmartScreen warns about an unknown publisher the first time:
-  choose **More info**, then **Run anyway**.
-- **macOS 13.3 or later on Apple silicon:** open `memegit_<version>_aarch64.dmg` and drag memegit
-  into Applications. At the first open, macOS says it cannot verify the app and does not open it.
-  Open **System Settings → Privacy & Security**, choose **Open Anyway** beside the message about
-  memegit, and confirm. This is needed once. A Mac with an Intel processor has no download: build
-  it from source.
+**Windows 10 or 11 (x64).** Each way installs memegit for you alone and asks for no
+administrator rights.
+
+- With winget, once the package is accepted into winget's community repository:
+
+  ```powershell
+  winget install BabbageSoftware.memegit
+  ```
+
+- With [Scoop](https://scoop.sh):
+
+  ```powershell
+  scoop install https://github.com/BabbageSoftware/memegit/releases/latest/download/memegit.json
+  ```
+
+  Scoop runs memegit's own installer, which puts it in `%LOCALAPPDATA%\memegit`, not in Scoop's
+  folder.
+- Or download `memegit_<version>_x64-setup.exe` from the
+  [latest release](https://github.com/BabbageSoftware/memegit/releases/latest) and run it.
+  SmartScreen warns about an unknown publisher the first time: choose **More info**, then
+  **Run anyway**.
+
+**macOS 13.3 or later on Apple silicon.**
+
+- In Terminal:
+
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/BabbageSoftware/memegit/main/install.sh | sh
+  ```
+
+  It downloads the latest release's app, checks its checksum and signature, and moves it into
+  Applications (`~/Applications` when `/Applications` is not writable); it never asks for your
+  password. You can read it first at
+  [that address](https://raw.githubusercontent.com/BabbageSoftware/memegit/main/install.sh).
+- Or download `memegit_<version>_aarch64.dmg` from the
+  [latest release](https://github.com/BabbageSoftware/memegit/releases/latest), open it and drag
+  memegit into Applications. At the first open, macOS says it cannot verify the app and does not
+  open it. Open **System Settings → Privacy & Security**, choose **Open Anyway** beside the
+  message about memegit, and confirm. This is needed once.
+
+A Mac with an Intel processor has no download: build it from source.
+
+### Verify a download
+
+Each release carries `SHA256SUMS`. With it in the same folder as the downloaded file:
+
+```sh
+shasum -a 256 -c SHA256SUMS --ignore-missing
+```
+
+(In PowerShell, compare `(Get-FileHash <file>).Hash` with the file's line.) Each installer and
+package also has a build provenance attestation: with the [GitHub CLI](https://cli.github.com),
+
+```sh
+gh attestation verify <file> -R BabbageSoftware/memegit
+```
+
+shows that the file was built from this repository by its release workflow.
 
 ## Getting started
 
