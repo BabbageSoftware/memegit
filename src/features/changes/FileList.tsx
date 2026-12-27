@@ -6,7 +6,8 @@
  * dozen rows as fifty.
  *
  * The list scrolls inside `scroller` (shared by several lists, as in the working
- * changes) or, without one, inside its own box. What is in view is worked out from the
+ * changes) or, without one, inside its own box. Rows are `FILE_ROW_HEIGHT` tall unless the
+ * caller gives another height (the file history's two-line rows). What is in view is worked out from the
  * list's place in its scroller whenever the scroller scrolls or is resized, and after
  * each render (a list above may have grown); state changes only when the range of rows
  * in view does.
@@ -36,16 +37,18 @@ type Props<T> = {
   className?: string;
   /** Classes added to every row's `li`. */
   rowClassName?: string;
+  /** Height of one row, in pixels; `FILE_ROW_HEIGHT` when absent. */
+  rowHeight?: number;
 };
 
 /**
  * The list of `items`, its rows drawn by `row`: what a row shows, what it does when chosen and
  * how it shows a file name are the caller's. This component only places the rows.
  */
-export function FileList<T>({ label, items, itemKey, row, scroller, className, rowClassName = "" }: Props<T>) {
+export function FileList<T>({ label, items, itemKey, row, scroller, className, rowClassName = "", rowHeight = FILE_ROW_HEIGHT }: Props<T>) {
   const list = useRef<HTMLUListElement>(null);
   const own = useRef<HTMLDivElement>(null);
-  const [range, setRange] = useState({ first: 0, last: Math.ceil(DEFAULT_VIEW / FILE_ROW_HEIGHT) + OVERSCAN });
+  const [range, setRange] = useState({ first: 0, last: Math.ceil(DEFAULT_VIEW / rowHeight) + OVERSCAN });
   const count = items.length;
 
   function measure() {
@@ -54,8 +57,8 @@ export function FileList<T>({ label, items, itemKey, row, scroller, className, r
     if (!el || !box) return;
     const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top;
     const view = box.clientHeight || DEFAULT_VIEW;
-    const first = Math.max(0, Math.floor(-top / FILE_ROW_HEIGHT) - OVERSCAN);
-    const last = Math.max(first, Math.ceil((view - top) / FILE_ROW_HEIGHT) + OVERSCAN);
+    const first = Math.max(0, Math.floor(-top / rowHeight) - OVERSCAN);
+    const last = Math.max(first, Math.ceil((view - top) / rowHeight) + OVERSCAN);
     setRange((r) => (r.first === first && r.last === last ? r : { first, last }));
   }
 
@@ -81,13 +84,13 @@ export function FileList<T>({ label, items, itemKey, row, scroller, className, r
   for (let i = range.first; i < Math.min(count, range.last); i++) {
     const item = items[i];
     rows.push(
-      <li key={itemKey(item)} style={{ top: i * FILE_ROW_HEIGHT, height: FILE_ROW_HEIGHT }} className={`absolute inset-x-0 ${rowClassName}`}>
+      <li key={itemKey(item)} style={{ top: i * rowHeight, height: rowHeight }} className={`absolute inset-x-0 ${rowClassName}`}>
         {row(item)}
       </li>,
     );
   }
   const ul = (
-    <ul ref={list} aria-label={label} className="relative" style={{ height: count * FILE_ROW_HEIGHT }}>
+    <ul ref={list} aria-label={label} className="relative" style={{ height: count * rowHeight }}>
       {rows}
     </ul>
   );
