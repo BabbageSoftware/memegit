@@ -143,6 +143,29 @@ export const commands = {
 	 */
 	diffWorktreeFile: (id: RepoId, path: string, side: WorktreeSide, options?: InvokeOptions) => __TAURI_INVOKE<FileDiff_Serialize>("diff_worktree_file", { id, path, side }, options),
 	/**
+	 * One page of the history of `path` (repo-relative), newest first, with renames followed:
+	 * at most 200 commits, starting `skip` commits into the walk from commit `from` (a full
+	 * id; `None`: HEAD). Pass the page's `start` as `from` for the pages after it. Runs in
+	 * the repository's history lane: a newer page request cancels this one (`Cancelled`);
+	 * `ask` is the interface's number for the request, which `read_cancel` names.
+	 * A path that never existed gives an empty page.
+	 */
+	fileHistory: (id: RepoId, path: string, from: string | null, skip: number, ask: number, options?: InvokeOptions) => __TAURI_INVOKE<HistoryPage_Serialize>("file_history", { id, path, from, skip, ask }, options),
+	/**
+	 * Which commit last changed each line of `path` (repo-relative), in the version `of`
+	 * names: a commit's, or the new side of a working-tree diff. A file larger than the diff
+	 * view shows, binary or not a file is refused (`Refused`, with why), with no Git run.
+	 * Runs in the repository's blame lane: a newer blame request cancels this one; `ask` is
+	 * the interface's number for the request, which `read_cancel` names.
+	 */
+	blameFile: (id: RepoId, path: string, of: BlameOf, ask: number, options?: InvokeOptions) => __TAURI_INVOKE<BlameAnswer>("blame_file", { id, path, of, ask }, options),
+	/**
+	 * Cancels the read running in lane `lane` of repository `id` when it is request `ask`:
+	 * the view that asked for it closed, or blame was turned off. Nothing happens when none
+	 * runs or a newer request has replaced it.
+	 */
+	readCancel: (id: RepoId, lane: ReadLane, ask: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("read_cancel", { id, lane, ask }, options),
+	/**
 	 * Staged, unstaged and conflicted files, and the operation in progress. A repository
 	 * that configures a filter driver (Git LFS, say) is read with `git status`, with the
 	 * environment `git` children get. Calls for one repository share runs (`StatusRuns`).
@@ -1352,6 +1375,92 @@ export type AutoResolved_Serialize = {
 	 */
 	check: string[],
 };
+
+/**  Which commit owns each line of the file. */
+export type Blame = {
+	/**  The file's lines. */
+	lines: number,
+	/**  Each commit that owns a line, once. */
+	commits: BlameCommit[],
+	/**
+	 *  Every line in exactly one block, in line order; two blocks next to each other
+	 *  never have the same commit.
+	 */
+	blocks: BlameBlock[],
+};
+
+/**  What a blame read answers: the blame, or why there is none. */
+export type BlameAnswer = 
+/**  Which commit owns each line. */
+({ Blamed: Blame }) & { Refused?: never } | 
+/**  The file is not blamed, and why. */
+({ Refused: BlameRefusal }) & { Blamed?: never };
+
+/**  Consecutive lines that one commit owns. */
+export type BlameBlock = {
+	/**  The first line, 1-based, in the version blamed. */
+	start: number,
+	/**  How many lines; at least 1. */
+	lines: number,
+	/**  The owner: an index into `Blame::commits`. */
+	commit: number,
+};
+
+/**  A commit that owns lines of the file. */
+export type BlameCommit = {
+	/**  The full id; all zeros for lines not committed yet. */
+	oid: string,
+	/**  The author's name, decoded lossily: repository text. Empty when `uncommitted`. */
+	author: string,
+	/**
+	 *  The author's e-mail without its angle brackets, decoded lossily. Empty when
+	 *  `uncommitted`.
+	 */
+	email: string,
+	/**  Author time, seconds since the Unix epoch. */
+	time: number,
+	/**  The message's subject, decoded lossily. Empty when `uncommitted`. */
+	summary: string,
+	/**  The lines are in the working tree or the index only, not in a commit. */
+	uncommitted: boolean,
+};
+
+/**  Which version of the file is blamed. */
+export type BlameOf = 
+/**  The file in this commit (a full id). */
+({ Commit: string }) & { Worktree?: never } | 
+/**
+ *  The new side of a working-tree diff: the working tree (`Unstaged`) or the index
+ *  (`Staged`).
+ */
+({ Worktree: WorktreeSide }) & { Commit?: never };
+
+/**  Why a file is not blamed. */
+export type BlameRefusal = 
+/**  Larger than the diff view shows: `bytes` is its size. */
+{ TooLarge: {
+	/**  The size in bytes (as on disk for a working-tree file not read). */
+	bytes: number,
+} } | 
+/**  More lines than the diff view compares ([`MAX_DIFF_INPUT_LINES`]). */
+"TooManyLines" | 
+/**  Binary content (a NUL byte in its first 8,000 bytes, Git's test). */
+"Binary" | 
+/**  Not a file there: absent, a folder, a symbolic link, a submodule or a special file. */
+"NotAFile" | 
+/**
+ *  A filter driver (`filter.<name>.clean`, `smudge` or `process`, such as Git LFS's)
+ *  applies to the path, and the version is the working tree's or the index's: Git
+ *  would run the driver on it.
+ */
+"Filtered" | 
+/**
+ *  The repository is a partial clone and Git failed, most likely for objects it does not
+ *  have: memegit never lets a read fetch them.
+ */
+"PartialClone" | 
+/**  Git printed more than [`MAX_OUTPUT`] for it. */
+"TooMuchOutput";
 
 /**  What stops Cmd+Z. */
 export type Block = 
@@ -3166,6 +3275,61 @@ export type HeadState =
 /**  On a branch with no commits yet: its short name. */
 ({ Unborn: string }) & { Branch?: never; Detached?: never };
 
+/**  One commit that changed the file. */
+export type HistoryCommit = HistoryCommit_Serialize | HistoryCommit_Deserialize;
+
+/**  One commit that changed the file. */
+export type HistoryCommit_Deserialize = {
+	/**  The commit's full id. */
+	oid: string,
+	/**  The author's name, decoded lossily: repository text. */
+	author: string,
+	/**  The author's e-mail, decoded lossily: repository text. */
+	email: string,
+	/**  Author time, seconds since the Unix epoch. */
+	time: number,
+	/**  The message's subject (its first paragraph on one line), decoded lossily. */
+	summary: string,
+	/**
+	 *  The file's path in this commit (after a rename, the new path), with `/` separators,
+	 *  decoded lossily: the path to ask this commit's diff of the file with.
+	 */
+	path: string,
+	/**  The path the commit renamed the file from; `None` when it did not rename it. */
+	renamed_from?: string | null,
+	/**
+	 *  How the commit changed the file; `None` when Git showed no change of its own for it
+	 *  (a merge).
+	 */
+	change?: ChangeKind | null,
+};
+
+/**  One commit that changed the file. */
+export type HistoryCommit_Serialize = {
+	/**  The commit's full id. */
+	oid: string,
+	/**  The author's name, decoded lossily: repository text. */
+	author: string,
+	/**  The author's e-mail, decoded lossily: repository text. */
+	email: string,
+	/**  Author time, seconds since the Unix epoch. */
+	time: number,
+	/**  The message's subject (its first paragraph on one line), decoded lossily. */
+	summary: string,
+	/**
+	 *  The file's path in this commit (after a rename, the new path), with `/` separators,
+	 *  decoded lossily: the path to ask this commit's diff of the file with.
+	 */
+	path: string,
+	/**  The path the commit renamed the file from; `None` when it did not rename it. */
+	renamed_from: string | null,
+	/**
+	 *  How the commit changed the file; `None` when Git showed no change of its own for it
+	 *  (a merge).
+	 */
+	change: ChangeKind | null,
+};
+
 /**  One commit a search of the whole history found, with its row in the graph that answered. */
 export type HistoryHit = HistoryHit_Serialize | HistoryHit_Deserialize;
 
@@ -3195,6 +3359,39 @@ export type HistoryHit_Serialize = {
 	time: number,
 	/**  The commit's row in the graph that answered; `None` when the graph has not loaded it. */
 	row: number | null,
+};
+
+/**  One page of a file's history. */
+export type HistoryPage = HistoryPage_Serialize | HistoryPage_Deserialize;
+
+/**  One page of a file's history. */
+export type HistoryPage_Deserialize = {
+	/**
+	 *  The commit the walk starts at (its full id), to ask the next page from, so that the
+	 *  pages are of one walk even when HEAD moves meanwhile; `None` when HEAD has no commit.
+	 */
+	start?: string | null,
+	/**  The page's commits, newest first; empty for a file that never existed there. */
+	commits: HistoryCommit_Deserialize[],
+	/**  Older commits follow: ask the next page with `skip` set to `skip + commits.length`. */
+	more: boolean,
+	/**  The walk was not listed past [`MAX_HISTORY`] commits: older ones are not offered. */
+	capped: boolean,
+};
+
+/**  One page of a file's history. */
+export type HistoryPage_Serialize = {
+	/**
+	 *  The commit the walk starts at (its full id), to ask the next page from, so that the
+	 *  pages are of one walk even when HEAD moves meanwhile; `None` when HEAD has no commit.
+	 */
+	start: string | null,
+	/**  The page's commits, newest first; empty for a file that never existed there. */
+	commits: HistoryCommit_Serialize[],
+	/**  Older commits follow: ask the next page with `skip` set to `skip + commits.length`. */
+	more: boolean,
+	/**  The walk was not listed past [`MAX_HISTORY`] commits: older ones are not offered. */
+	capped: boolean,
 };
 
 /**
@@ -4863,6 +5060,13 @@ export type PutBack =
  *  `even_if_changed`, it is put back anyway.
  */
 "Changed";
+
+/**  Which of a repository's read lanes a request runs in. */
+export type ReadLane = 
+/**  Pages of a file's history. */
+"History" | 
+/**  A file's blame. */
+"Blame";
 
 /**  What happens to one commit. */
 export type RebaseAction = 

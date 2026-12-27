@@ -606,7 +606,7 @@ test("the workspace is told when a diff comes into view and goes, with how to cl
   fireEvent.click(screen.getByText("b.txt"));
   await settle();
   expect(told).toHaveBeenCalledTimes(2);
-  expect(told.mock.calls[1][0]).toEqual({ close: expect.any(Function), waiting: null });
+  expect(told.mock.calls[1][0]).toEqual({ close: expect.any(Function), waiting: null, file: expect.any(Function) });
   const close = told.mock.calls[1][0].close as () => void;
   // Another file: still shown, nothing new to say.
   fireEvent.click(within(screen.getByRole("list", { name: "Staged changes" })).getByText("a.txt"));
@@ -1270,4 +1270,35 @@ test("Unstage and Discard of a path with hidden characters send the core the pat
   fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));
   await settle();
   expect(commands.discard).toHaveBeenCalledWith(1, [HOSTILE], expect.any(String));
+});
+
+test("a file's context menu offers its history; a folder and a heading have no menu", async () => {
+  const onFileHistory = vi.fn();
+  render(<ChangesPanel repoId={1} onFileHistory={onFileHistory} />);
+  await settle();
+  fireEvent.contextMenu(screen.getByText("b.txt"), { clientX: 5, clientY: 5 });
+  fireEvent.click(screen.getByRole("menuitem", { name: "File history" }));
+  expect(onFileHistory).toHaveBeenCalledWith("b.txt", null);
+
+  // A file in no commit yet: offered, but it cannot be chosen.
+  fireEvent.contextMenu(screen.getByText("a.txt"), { clientX: 5, clientY: 5 });
+  const item = screen.getByRole("menuitem", { name: "File history" }) as HTMLButtonElement;
+  expect(item.disabled).toBe(true);
+  fireEvent.keyDown(item, { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull();
+
+  fireEvent.contextMenu(screen.getByText("c/"), { clientX: 5, clientY: 5 });
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.contextMenu(screen.getByText("Unstaged"), { clientX: 5, clientY: 5 });
+  expect(screen.queryByRole("menu")).toBeNull();
+});
+
+test("a staged rename's history is its old path's, from HEAD", async () => {
+  commands.status.mockResolvedValue(status({ staged: [{ path: "new.txt", old_path: "old.txt", kind: "Renamed" }], unstaged: [] }));
+  const onFileHistory = vi.fn();
+  render(<ChangesPanel repoId={1} onFileHistory={onFileHistory} />);
+  await settle();
+  fireEvent.contextMenu(screen.getByText("new.txt"), { clientX: 5, clientY: 5 });
+  fireEvent.click(screen.getByRole("menuitem", { name: "File history" }));
+  expect(onFileHistory).toHaveBeenCalledWith("old.txt", null);
 });

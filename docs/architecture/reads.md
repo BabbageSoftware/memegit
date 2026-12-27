@@ -12,9 +12,10 @@ The module comment of `crates/core/src/read/mod.rs` sets the ground rules:
   repository's configuration names: diffs clear every filter driver and use no text conversion or
   diff program, and the status of a repository that configures a filter driver is not read
   in-process at all.
-- Two reads run `git` instead: `status::status` for a repository that configures a filter driver,
-  and `status::status_with_git`, the reference for the status tests and benchmark. In the first,
-  the driver's program does run, as Git runs it, under Git's own trust rules.
+- Four reads run `git` instead: `status::status` for a repository that configures a filter driver,
+  `status::status_with_git`, the reference for the status tests and benchmark, and a file's history
+  and blame (`history.rs`, `blame.rs`, see "File history and blame"). In the first, the driver's
+  program does run, as Git runs it, under Git's own trust rules.
 - No read changes the repository's data: the index, the references and the objects are never
   written. The one Git child a read starts (`git status`) runs with `GIT_OPTIONAL_LOCKS=0`, so it
   neither waits for nor blocks a write in progress. The one exception is the status read: once no
@@ -290,6 +291,87 @@ steps below HEAD takes under 5 ms (`NEAR_MS`) and a merge and a cherry-pick of t
 (past the walk's limit) each take under 50 ms (`FAR_MS`), medians of 21 calls on the 100,000-commit
 fixture.
 
+## File history and blame
+
+`history::file_history` (`history.rs`, command `file_history`) and `blame::blame` (`blame.rs`,
+command `blame_file`) read through Git itself, because `--follow` and blame are Git's own
+algorithms. Each is planned in-process (`plan_history`, `plan_blame`), run (`GitJob::run` in
+`git_read.rs`) and parsed (`finish`); the app plans and parses through `blocking`. The run uses
+the app's `GitRunner` (the writes' runner, `write/runner.rs`), set up by `git_read::guard`:
+
+- unlogged (nothing reaches the operation log), prompts refused, no hooks or pager, the runner's
+  environment and config guards, plus `-c core.fsmonitor=false -c log.showSignature=false
+  -c protocol.allow=never`, `GIT_OPTIONAL_LOCKS=0`, `GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL`
+  set empty, and `--literal-pathspecs`;
+- no network: in a partial clone Git would fetch a missing object from the promisor remote,
+  running the repository's `remote.*.uploadpack` or `core.sshCommand`. `GIT_NO_LAZY_FETCH`
+  stops the fetch (Git 2.44 and later); `protocol.allow=never` refuses every transport on older
+  Git, and `GIT_ALLOW_PROTOCOL` is set empty because an inherited value would override that
+  setting. A run that fails in a partial clone (`is_partial_clone`: `extensions.partialClone`
+  or a `remote.<name>.promisor`) is taken as most likely an object missing here: the history
+  answers `HISTORY_NOT_HERE` ("… may not be on this computer"), with Git's reason, redacted as
+  every failure's detail is, as its detail; blame answers `Refused(PartialClone)`;
+- an output limit (`GitCmd::max_stdout`, off for every other caller): past it the runner ends
+  Git as a cancel does and answers `stdout_cut`. A history page may print 16 MiB plus 2 KiB per
+  record listed (`page_output_limit`, about 114 MiB at the cap), blame `MAX_OUTPUT` = 64 MiB;
+  past it the history answers `HISTORY_TOO_LARGE`, blame `Refused(TooMuchOutput)`;
+- the path checked with `check_relative`, put in Git's form once (`platform::git_path_form`:
+  `\` is a separator on Windows only), and only after `--`;
+- a commit id accepted only as 40 or 64 lowercase hex digits (`is_full_oid`), else resolved from
+  HEAD by `head_oid`;
+- a failure's detail redacted by the runner; a cancel (`CancelToken`) kills the child.
+
+The history, newest first, `PAGE` = 200 commits a page:
+
+```
+git --literal-pathspecs log --follow -z --no-color --no-decorate --no-show-signature --no-mailmap
+    --no-ext-diff --no-textconv --encoding=UTF-8 --format=%H%x00%at%x00%an%x00%ae%x00%s%x00
+    --name-status -n<skip+201> <start> -- <path>
+```
+
+`--skip` cannot be used: with `--follow`, Git loses a rename it skips over. Each page walks again
+from the first page's `start` and drops the first `skip` commits, so page k costs O(k), and the
+whole list O(k²), up to the cap `MAX_HISTORY` = 50,000 commits (`capped`). That cost is accepted.
+`parse_log` is strict: a record that is not the expected fields is an error, not a guess.
+`--encoding=UTF-8` keeps a repository's `i18n.logOutputEncoding` from changing the output. An
+author time past the year 9999 is kept as its last second (`MAX_TIME`).
+
+Blame, of a commit's file, or of the index's or the working tree's version given on stdin:
+
+```
+git --literal-pathspecs blame --incremental --no-textconv --no-ignore-revs-file --encoding=UTF-8 <oid> -- <path>
+git --literal-pathspecs blame --incremental --no-textconv --no-ignore-revs-file --encoding=UTF-8 --contents - -- <path>
+```
+
+The content is read in-process first, as the diff reads it, and refused (`BlameAnswer::Refused`)
+when it is over `MAX_DIFF_BYTES` (by the object header), binary, over `MAX_DIFF_INPUT_LINES`
+lines, or not a file. For the index and the working tree it is also refused (`Filtered`) when a
+filter driver applies to the path (`diff::filter_driver_applies`): Git would run the driver on
+stdin as on a file. The bytes checked are the bytes blamed: they reach Git on stdin, so a file
+changed on disk meanwhile is not read again. A path not in HEAD (a new file, an uncommitted
+rename) is all "not committed" without running Git; an empty file has no blocks.
+`parse_incremental` checks every number and id, needs the author, time and summary the first
+time a commit appears, and requires the entries to cover lines 1 to the line count exactly once.
+`-w` is not passed. `--no-ignore-revs-file` keeps a configured `blame.ignoreRevsFile` from
+changing (or failing) the answer.
+
+The tests in `crates/core/tests/it/file_history.rs` pin each guard with marker scripts (Unix):
+a partial clone whose `uploadpack` and `core.sshCommand` would run, textconv, `diff.external`,
+`diff.<driver>.command`, `core.fsmonitor`, `gpg.program` with `log.showSignature`, pagers,
+filter drivers, `blame.ignoreRevsFile`, and `i18n.logOutputEncoding`. On Windows the same
+settings are pinned by `git_read`'s unit test, and a partial clone is blamed where its objects
+are present.
+
+What it keeps: nothing. In the app, `ReadLanes` (`commands/file_history.rs`) holds one running
+read per repository and lane (history, blame): a new request cancels the older one, and
+`read_cancel` cancels only the request whose `ask` number the interface names. The interface
+reads a working-tree blame again when HEAD's commit changes (`BlameSource.head`).
+
+Measured on 20,000 lines last changed by 500 commits (test
+`speed_on_a_20000_line_file_of_500_commits` in `crates/core/tests/it/file_history.rs`, ignored by
+default; debug build, 2026-12-27, Apple silicon): a history page about 12–14 ms; blame about
+312–317 ms, of which `git blame --incremental` itself takes about 290 ms (14,897 blocks).
+
 ## The other reads
 
 - `rebase_list.rs` (commands `rebase_list`, `rebase_starts`): the commits an interactive rebase
@@ -312,4 +394,5 @@ fixture.
 - A cache is keyed by what it was computed from, and bounded in size. Today there is one: the
   renames of one commit.
 - A path from the interface is checked with `check_relative` before anything is read (diffs,
-  conflict sides, file text); `file_text` also checks `resolve_inside`.
+  conflict sides, file text, history, blame); `file_text` also checks `resolve_inside`.
+- A read that runs `git` goes through `git_read::run`: no other way of starting Git.

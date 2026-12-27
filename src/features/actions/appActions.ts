@@ -1,7 +1,8 @@
 /**
  * The app's actions: opening, creating and cloning a repository, Settings and closing
  * a tab (the tab bar's buttons), showing the notifications (the bell), and the view's: the bottom panel's members, collapsing
- * or expanding it, commit search, the graph's scope and going back to the working changes.
+ * or expanding it, commit search, the open file's history and blame, the graph's scope and going
+ * back to the working changes.
  */
 import type { RepoId } from "../../ipc/bindings";
 import { NO_EMAIL, SCOPES } from "../graph/limitText";
@@ -90,6 +91,20 @@ function scopeActions(ws: WorkspaceContext): Action[] {
   }));
 }
 
+/**
+ * `File history: <file>` and `Blame: <file>` for the file the diff in the centre shows (its
+ * path shown through `oneLine` by the palette); none when no diff is shown.
+ */
+function fileActions(ws: WorkspaceContext): Action[] {
+  const file = ws.openFile?.() ?? null;
+  if (file === null) return [];
+  const view = (id: string, label: string, run: () => void): Action => ({ kind: "run", id, label, disabled: null, preview: null, run });
+  return [
+    ...(ws.openFileHistory ? [view("view.fileHistory", `File history: ${file.path}`, () => ws.openFileHistory?.(file.path, file.from))] : []),
+    ...(ws.toggleBlame ? [view("view.blame", `Blame: ${file.path}`, () => ws.toggleBlame?.())] : []),
+  ];
+}
+
 /** The view's actions in workspace `ws`. */
 export function viewActions(ws: WorkspaceContext): Action[] {
   const tab = ws.bench.repoId;
@@ -102,6 +117,7 @@ export function viewActions(ws: WorkspaceContext): Action[] {
       : view("view.collapse", "Collapse the bottom panel", () => setCollapsed(true)),
     view("view.search", "Search commits", ws.focusCommitSearch),
     ...scopeActions(ws),
+    ...fileActions(ws),
     ...(backOffered(ws.selectedOid ? ws.selectedOid() : (ws.selected()?.oid ?? null)) ? [backAction(ws.backToWorkingChanges)] : []),
   ];
 }

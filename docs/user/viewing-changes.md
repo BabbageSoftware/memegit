@@ -32,6 +32,10 @@ The bar above the diff shows the file's path and what is compared:
 A renamed file shows its old and new paths with an arrow between them.
 "CRLF" shows when the file uses Windows line endings.
 
+**Blame** in the bar shows who last changed each line.
+Right-click the path for **File history**.
+See [File history and blame](file-history.md).
+
 ## Read the diff
 
 The diff is one column, with the old and new text interleaved.
@@ -85,5 +89,6 @@ When the active remote is on GitHub, the commit's menu has **Open on GitHub**.
 
 ## What memegit never does here
 
-Reading a diff runs no Git command.
+Reading a diff runs no Git command (blame and a file's history do; see
+[File history and blame](file-history.md)).
 It starts no filter, text conversion or external diff program named in the repository's settings.
