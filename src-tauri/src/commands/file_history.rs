@@ -8,19 +8,23 @@
 //! newer request has replaced that one leaves the newer one running. The interface drops
 //! the answer of a request it has replaced. What the interface sends (the path, a commit id, how
 //! far into the history) is checked by the core before Git runs.
+//!
+//! Each read is planned (the repository read in-process) and parsed on a blocking thread,
+//! through [`blocking`] as every other read; only the Git run itself waits on the runtime.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use memegit_core::prompt::{PromptAsker, PromptContext, PromptOperation};
-use memegit_core::read::blame::{self, BlameAnswer, BlameOf};
+use memegit_core::read::blame::{self, BlameAnswer, BlameOf, BlameStep};
 use memegit_core::read::git_read::GitRead;
-use memegit_core::read::history::{self, HistoryPage};
+use memegit_core::read::history::{self, HistoryPage, HistoryPlan};
 use memegit_core::write::CancelToken;
 use memegit_core::{CoreError, Repo};
 use serde::Deserialize;
 use tauri::State;
 
+use crate::commands::read::blocking;
 use crate::state::{AppState, RepoId};
 
 /// Which of a repository's read lanes a request runs in.
@@ -168,7 +172,17 @@ pub(crate) async fn history_page(
         context: context(id, &repo),
         cancel: &ticket.cancel,
     };
-    history::file_history(&repo, &read, path, from, skip).await
+    let (owned_path, owned_from) = (path.to_string(), from.map(str::to_string));
+    let plan = blocking(repo.clone(), move |repo| {
+        history::plan_history(&repo, &owned_path, owned_from.as_deref(), skip)
+    })
+    .await?;
+    let job = match plan {
+        HistoryPlan::Done(page) => return Ok(page),
+        HistoryPlan::Run(job) => job,
+    };
+    let printed = job.run(&read).await?;
+    blocking(repo, move |_| job.finish(printed)).await
 }
 
 /// Which commit last changed each line of `path` (repo-relative), in the version `of`
@@ -205,7 +219,17 @@ pub(crate) async fn blame_of(
         context: context(id, &repo),
         cancel: &ticket.cancel,
     };
-    blame::blame(&repo, &read, path, of).await
+    let (owned_path, owned_of) = (path.to_string(), of.clone());
+    let step = blocking(repo.clone(), move |repo| {
+        blame::plan_blame(&repo, &owned_path, &owned_of)
+    })
+    .await?;
+    let job = match step {
+        BlameStep::Done(answer) => return Ok(answer),
+        BlameStep::Run(job) => job,
+    };
+    let printed = job.run(&read).await?;
+    blocking(repo, move |_| job.finish(printed)).await
 }
 
 /// Cancels the read running in lane `lane` of repository `id` when it is request `ask`:

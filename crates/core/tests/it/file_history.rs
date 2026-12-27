@@ -510,3 +510,341 @@ async fn speed_on_a_20000_line_file_of_500_commits() {
         raw.len()
     );
 }
+
+/// A folder for marker files, and `name`'s marker script in it: a program that only
+/// creates the file `name` there. Untouched when no Git runs the program.
+#[cfg(unix)]
+struct Markers {
+    /// The folder.
+    dir: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl Markers {
+    /// An empty folder.
+    fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    /// The path of a script that creates the marker `name` and exits with `code`.
+    fn script(&self, name: &str, code: u8) -> String {
+        let script = self.dir.path().join(format!("{name}.sh"));
+        let marker = self.dir.path().join(name);
+        crate::common::write_executable(
+            &script,
+            &format!("#!/bin/sh\ntouch '{}'\nexit {code}\n", marker.display()),
+        );
+        script.display().to_string()
+    }
+
+    /// The markers created so far (the scripts are not markers).
+    fn created(&self) -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(self.dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| !n.ends_with(".sh"))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Forgets the markers created so far.
+    fn clear(&self) {
+        for name in self.created() {
+            std::fs::remove_file(self.dir.path().join(name)).unwrap();
+        }
+    }
+}
+
+/// A partial clone (`--filter=blob:none`) of a history whose file was renamed with an
+/// edit, so `--follow` and blame need blobs the clone does not have.
+fn partial_clone() -> (TestRepo, TestRepo) {
+    let origin = TestRepo::new();
+    origin.git(&["config", "uploadpack.allowFilter", "true"]);
+    origin.write("g.txt", b"alpha\nbeta\ngamma\ndelta\n");
+    origin.commit("one");
+    origin.write("g.txt", b"alpha\nBETA\ngamma\ndelta\n");
+    origin.commit("two");
+    origin.git(&["mv", "g.txt", "h.txt"]);
+    origin.write("h.txt", b"alpha\nBETA\ngamma\ndelta\nepsilon\n");
+    origin.commit("rename with an edit");
+    origin.write("h.txt", b"alpha\nBETA\ngamma\nDELTA\nepsilon\n");
+    origin.commit("four");
+    let t = TestRepo::new();
+    t.git(&["remote", "add", "origin", &origin.url()]);
+    t.git(&["fetch", "-q", "--filter=blob:none", "origin", "main"]);
+    t.git(&["checkout", "-q", "-B", "main", "origin/main"]);
+    (origin, t)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_partial_clone_never_fetches_and_says_its_history_is_not_here() {
+    let (_origin, t) = partial_clone();
+    let markers = Markers::new();
+    t.git(&[
+        "config",
+        "remote.origin.uploadpack",
+        &markers.script("uploadpack", 1),
+    ]);
+    // The fixture is what it claims: a plain blame runs the repository's program.
+    assert!(!t.try_git(&["blame", "--", "h.txt"]));
+    assert_eq!(markers.created(), ["uploadpack"]);
+    markers.clear();
+
+    let (runner, _) = t.runner();
+    let head = t.git(&["rev-parse", "HEAD"]);
+    t.write("h.txt", b"alpha\nBETA\ngamma\nDELTA\nepsilon\nzeta\n");
+    for of in [
+        BlameOf::Commit(head.clone()),
+        BlameOf::Worktree(WorktreeSide::Unstaged),
+        BlameOf::Worktree(WorktreeSide::Staged),
+    ] {
+        let answer = blamed(&t, &runner, "h.txt", of.clone()).await.unwrap();
+        assert_eq!(
+            answer,
+            BlameAnswer::Refused(BlameRefusal::PartialClone),
+            "{of:?}"
+        );
+    }
+    let err = history(&t, &runner, "h.txt", None, 0).await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    assert_eq!(
+        err.message,
+        "This repository is a partial clone and the history of this file is not on this computer."
+    );
+    assert_eq!(markers.created(), Vec::<String>::new());
+
+    // Over SSH, with the repository's own SSH program: not run either.
+    t.git(&["config", "--unset", "remote.origin.uploadpack"]);
+    t.git(&["config", "remote.origin.url", "ssh://example.invalid/x"]);
+    t.git(&["config", "core.sshCommand", &markers.script("ssh", 1)]);
+    let answer = blamed(&t, &runner, "h.txt", BlameOf::Commit(head))
+        .await
+        .unwrap();
+    assert_eq!(answer, BlameAnswer::Refused(BlameRefusal::PartialClone));
+    history(&t, &runner, "h.txt", None, 0).await.unwrap_err();
+    assert_eq!(markers.created(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_partial_clone_still_blames_what_it_has() {
+    // Windows too: the guards are in every read's command, and a file whose blobs are all
+    // here is blamed as in any repository.
+    let (_origin, t) = partial_clone();
+    t.write("new.txt", b"x\n");
+    t.git(&["add", "new.txt"]);
+    t.commit("local");
+    let (runner, _) = t.runner();
+    let head = t.git(&["rev-parse", "HEAD"]);
+    let answer = blamed(&t, &runner, "new.txt", BlameOf::Commit(head))
+        .await
+        .unwrap();
+    assert_eq!(owners(&answer), [Some("local".to_string())]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn programs_the_repository_names_never_run_for_history_or_blame() {
+    let t = TestRepo::new();
+    t.write("f.txt", b"a\nb\nc\n");
+    t.commit("one");
+    t.write("f.txt", b"a\nB\nc\n");
+    let two = t.commit("two");
+    // A commit with a signature, so a signature check would have something to check.
+    t.write("f.txt", b"a\nB\nc\nd\n");
+    t.git(&["add", "f.txt"]);
+    let tree = t.git(&["write-tree"]);
+    let parent = t.git(&["rev-parse", "HEAD"]);
+    let signed = format!(
+        "tree {tree}\nparent {parent}\nauthor Test <test@example.com> 1700000000 +0000\n\
+         committer Test <test@example.com> 1700000000 +0000\n\
+         gpgsig -----BEGIN PGP SIGNATURE-----\n \n abcd\n -----END PGP SIGNATURE-----\n\nsigned\n"
+    );
+    let id = t.git_with_stdin(
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        signed.as_bytes(),
+    );
+    t.git(&["update-ref", "refs/heads/main", &id]);
+    t.git(&["reset", "-q", "--hard"]);
+
+    let markers = Markers::new();
+    let settings = [
+        ("diff.evil.textconv", markers.script("textconv", 0)),
+        ("diff.evil.command", markers.script("diff-command", 0)),
+        ("diff.external", markers.script("external", 0)),
+        ("core.fsmonitor", markers.script("fsmonitor", 0)),
+        ("log.showSignature", "true".into()),
+        ("gpg.program", markers.script("gpg", 0)),
+        ("core.pager", markers.script("pager", 0)),
+        ("pager.log", markers.script("pager-log", 0)),
+        ("pager.blame", markers.script("pager-blame", 0)),
+        ("core.hooksPath", markers.dir.path().display().to_string()),
+    ];
+    for (key, value) in &settings {
+        t.git(&["config", key, value]);
+    }
+    std::fs::write(t.path().join(".git/info/attributes"), "* diff=evil\n").unwrap();
+    // A revision to ignore, and a file of them that does not exist: neither changes blame.
+    std::fs::write(t.path().join("ignore-revs"), format!("{two}\n")).unwrap();
+    t.git(&["config", "blame.ignoreRevsFile", "ignore-revs"]);
+    t.git(&["config", "--add", "blame.ignoreRevsFile", "missing-file"]);
+
+    let (runner, _) = t.runner();
+    let s = |x: &str| Some(x.to_string());
+    let page = history(&t, &runner, "f.txt", None, 0).await.unwrap();
+    let subjects: Vec<&str> = page.commits.iter().map(|c| c.summary.as_str()).collect();
+    assert_eq!(subjects, ["signed", "two", "one"]);
+    let at_head = blamed(&t, &runner, "f.txt", BlameOf::Commit(id))
+        .await
+        .unwrap();
+    assert_eq!(
+        owners(&at_head),
+        [s("one"), s("two"), s("one"), s("signed")]
+    );
+    t.write("f.txt", b"a\nB\nc\nd\ne\n");
+    let unstaged = blamed(
+        &t,
+        &runner,
+        "f.txt",
+        BlameOf::Worktree(WorktreeSide::Unstaged),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        owners(&unstaged),
+        [s("one"), s("two"), s("one"), s("signed"), None]
+    );
+    // The test's own `git add` must not run the monitor either.
+    t.git(&["-c", "core.fsmonitor=false", "add", "f.txt"]);
+    let staged = blamed(
+        &t,
+        &runner,
+        "f.txt",
+        BlameOf::Worktree(WorktreeSide::Staged),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        owners(&staged),
+        [s("one"), s("two"), s("one"), s("signed"), None]
+    );
+    assert_eq!(markers.created(), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_a_filter_applies_to_is_not_blamed_and_no_filter_runs() {
+    let t = TestRepo::new();
+    t.write("l.txt", b"pointer one\n");
+    t.write("plain.txt", b"p\n");
+    t.commit("one");
+    t.write("l.txt", b"pointer two\n");
+    let head = t.commit("two");
+    let markers = Markers::new();
+    t.git(&["config", "filter.evil.clean", &markers.script("clean", 0)]);
+    t.git(&["config", "filter.evil.smudge", &markers.script("smudge", 0)]);
+    t.git(&[
+        "config",
+        "filter.evil.process",
+        &markers.script("process", 0),
+    ]);
+    std::fs::write(t.path().join(".git/info/attributes"), "l.txt filter=evil\n").unwrap();
+    let (runner, _) = t.runner();
+    for side in [WorktreeSide::Unstaged, WorktreeSide::Staged] {
+        let answer = blamed(&t, &runner, "l.txt", BlameOf::Worktree(side))
+            .await
+            .unwrap();
+        assert_eq!(
+            answer,
+            BlameAnswer::Refused(BlameRefusal::Filtered),
+            "{side:?}"
+        );
+    }
+    // The stored form in a commit, and the history: no filter is involved.
+    let at_head = blamed(&t, &runner, "l.txt", BlameOf::Commit(head))
+        .await
+        .unwrap();
+    assert_eq!(owners(&at_head), [Some("two".to_string())]);
+    assert_eq!(
+        history(&t, &runner, "l.txt", None, 0)
+            .await
+            .unwrap()
+            .commits
+            .len(),
+        2
+    );
+    // A file no filter applies to is blamed.
+    let plain = blamed(
+        &t,
+        &runner,
+        "plain.txt",
+        BlameOf::Worktree(WorktreeSide::Unstaged),
+    )
+    .await
+    .unwrap();
+    assert_eq!(owners(&plain), [Some("one".to_string())]);
+    assert_eq!(markers.created(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn the_repository_s_output_encoding_does_not_change_what_is_read() {
+    let t = TestRepo::new();
+    t.git(&["config", "user.name", "Zoë Ünal"]);
+    t.write("f.txt", b"a\n");
+    t.commit("café crème");
+    let (runner, _) = t.runner();
+    for encoding in ["ISO-8859-1", "UTF-16LE"] {
+        t.git(&["config", "i18n.logOutputEncoding", encoding]);
+        let page = history(&t, &runner, "f.txt", None, 0).await.unwrap();
+        assert_eq!(page.commits[0].summary, "café crème", "{encoding}");
+        assert_eq!(page.commits[0].author, "Zoë Ünal", "{encoding}");
+        let answer = blamed(
+            &t,
+            &runner,
+            "f.txt",
+            BlameOf::Worktree(WorktreeSide::Unstaged),
+        )
+        .await
+        .unwrap();
+        let BlameAnswer::Blamed(b) = answer else {
+            panic!("{encoding}: {answer:?}")
+        };
+        assert_eq!(b.commits[0].summary, "café crème", "{encoding}");
+        assert_eq!(b.commits[0].author, "Zoë Ünal", "{encoding}");
+    }
+}
+
+#[tokio::test]
+async fn the_working_file_blamed_is_the_one_checked_not_read_again() {
+    // The bytes checked go to Git on its standard input: a file changed on disk after the
+    // check cannot reach Git. Shown here by blaming a version that is not on disk at all.
+    let t = TestRepo::new();
+    t.write("f.txt", b"a\nb\n");
+    t.commit("one");
+    t.write("f.txt", b"a\nb\nc\n");
+    let (runner, _) = t.runner();
+    let repo = t.repo();
+    let of = BlameOf::Worktree(WorktreeSide::Unstaged);
+    let memegit_core::read::blame::BlameStep::Run(job) =
+        memegit_core::read::blame::plan_blame(&repo, "f.txt", &of).unwrap()
+    else {
+        panic!("not run")
+    };
+    // The file grows past what was checked; the blame is still of the checked version.
+    t.write("f.txt", b"a\nb\nc\nd\ne\nf\n");
+    let cancel = CancelToken::new();
+    let read = GitRead {
+        runner: &runner,
+        context: context(),
+        cancel: &cancel,
+    };
+    let printed = job.run(&read).await.unwrap();
+    let answer = job.finish(printed).unwrap();
+    assert_eq!(
+        owners(&answer),
+        [Some("one".into()), Some("one".into()), None]
+    );
+}

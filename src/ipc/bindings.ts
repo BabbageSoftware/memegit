@@ -1414,7 +1414,20 @@ export type BlameRefusal =
 /**  Binary content (a NUL byte in its first 8,000 bytes, Git's test). */
 "Binary" | 
 /**  Not a file there: absent, a folder, a symbolic link, a submodule or a special file. */
-"NotAFile";
+"NotAFile" | 
+/**
+ *  A filter driver (`filter.<name>.clean`, `smudge` or `process`, such as Git LFS's)
+ *  applies to the path, and the version is the working tree's or the index's: Git
+ *  would run the driver on it.
+ */
+"Filtered" | 
+/**
+ *  The repository is a partial clone and Git needs objects it does not have; memegit
+ *  never lets a read fetch them.
+ */
+"PartialClone" | 
+/**  Git printed more than [`MAX_OUTPUT`] for it. */
+"TooMuchOutput";
 
 /**  What stops Cmd+Z. */
 export type Block = 

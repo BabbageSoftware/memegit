@@ -6,27 +6,49 @@
 //! walk up to the page's end and keeps only the page: Git's `--skip` does not follow a
 //! rename among the commits it skips, so a page that begins past a rename would lose the
 //! older name. A page holds [`PAGE`] commits; the walk is never listed past
-//! [`MAX_HISTORY`] commits.
+//! [`MAX_HISTORY`] commits, so page k costs O(k), up to that cap. What Git prints for a
+//! page is read up to [`page_output_limit`]; past it the page is refused as too large.
 //!
 //! The command, run through [`git_read`](super::git_read):
 //!
 //! ```text
 //! git --literal-pathspecs log --follow -z --no-color --no-decorate --no-show-signature
-//!     --no-mailmap --no-ext-diff --no-textconv --format=%H%x00%at%x00%an%x00%ae%x00%s%x00
-//!     --name-status -n <skip + PAGE + 1> <start> -- <path>
+//!     --no-mailmap --no-ext-diff --no-textconv --encoding=UTF-8
+//!     --format=%H%x00%at%x00%an%x00%ae%x00%s%x00 --name-status
+//!     -n<skip + PAGE + 1> <start> -- <path>
 //! ```
 
 use gix::bstr::ByteSlice;
 use serde::Serialize;
 
 use super::commits::{ChangeKind, head_oid, parse_oid};
-use super::git_read::{self, GitRead, is_full_oid};
+use super::git_read::{self, GitJob, GitPrinted, GitRead, Printed, is_full_oid};
 use crate::{CoreError, ErrorKind, Repo, Result};
 
 /// The most commits one page holds.
 pub const PAGE: u32 = 200;
 /// The most commits of a file's history that are listed at all.
 pub const MAX_HISTORY: u32 = 50_000;
+/// What Git may print for a page beyond its records' share: 16 MiB.
+const OUTPUT_BASE: usize = 16 << 20;
+/// Each record's share of what Git may print for a page: 2 KiB, many times a usual
+/// record (an id, a time, a name, an e-mail, a subject, a status and one or two paths).
+const OUTPUT_PER_COMMIT: usize = 2 << 10;
+/// The latest author time kept: the last second of the year 9999. A later one (a
+/// repository can hold any) is shown as this.
+pub(crate) const MAX_TIME: i64 = 253_402_300_799;
+
+/// The most bytes Git may print for a page that lists `listed` records: [`OUTPUT_BASE`]
+/// and [`OUTPUT_PER_COMMIT`] for each, about 114 MiB at [`MAX_HISTORY`].
+pub(crate) fn page_output_limit(listed: u32) -> usize {
+    OUTPUT_BASE + listed as usize * OUTPUT_PER_COMMIT
+}
+
+/// The words of a page refused because Git printed more than [`page_output_limit`].
+pub const HISTORY_TOO_LARGE: &str = "This file's history is larger than memegit reads: its commits' subjects or names are too long.";
+/// The words of a page that needs objects a partial clone does not have.
+pub const HISTORY_NOT_HERE: &str =
+    "This repository is a partial clone and the history of this file is not on this computer.";
 
 /// One commit that changed the file.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
@@ -68,12 +90,15 @@ pub struct HistoryPage {
 }
 
 /// The page of `path`'s history (a repo-relative path from the interface) that begins
-/// `skip` commits into the walk from commit `from` (a full id; `None`: HEAD).
+/// `skip` commits into the walk from commit `from` (a full id; `None`: HEAD): planned,
+/// run and parsed in one go. The app plans and parses on a blocking thread instead
+/// ([`plan_history`], [`HistoryJob`]).
 ///
 /// `PathOutsideRepo` for a path [`Repo::check_relative`] refuses; `Internal` for a `from`
-/// that is not a full commit id or a `skip` past [`MAX_HISTORY`]; `Cancelled`,
-/// `GitFailed` or `Io` as [`git_read`](super::git_read) runs Git. A path that never
-/// existed has an empty page.
+/// that is not a full commit id or a `skip` past [`MAX_HISTORY`]; `GitFailed` with
+/// [`HISTORY_NOT_HERE`] when a partial clone lacks what the walk needs, or
+/// [`HISTORY_TOO_LARGE`] when Git prints too much; `Cancelled`, `GitFailed` or `Io` as
+/// [`git_read`](super::git_read) runs Git. A path that never existed has an empty page.
 pub async fn file_history(
     repo: &Repo,
     read: &GitRead<'_>,
@@ -81,7 +106,42 @@ pub async fn file_history(
     from: Option<&str>,
     skip: u32,
 ) -> Result<HistoryPage> {
+    match plan_history(repo, path, from, skip)? {
+        HistoryPlan::Done(page) => Ok(page),
+        HistoryPlan::Run(job) => {
+            let printed = job.run(read).await?;
+            job.finish(printed)
+        }
+    }
+}
+
+/// What a history page needs: nothing more (`Done`, a branch with no commit), or a Git run.
+pub enum HistoryPlan {
+    /// The page, read without Git.
+    Done(HistoryPage),
+    /// The run that lists it.
+    Run(HistoryJob),
+}
+
+/// A planned history page: its Git run, then [`HistoryJob::finish`] on what it printed.
+pub struct HistoryJob {
+    /// The run.
+    git: GitJob,
+    /// The path asked about, in Git's form.
+    path: String,
+    /// The walk's first commit.
+    start: String,
+    /// The commits before the page.
+    skip: u32,
+    /// The commits listed up to the page's end.
+    want: u32,
+}
+
+/// Plans `file_history`'s page, reading the repository in-process (blocking): the path
+/// and `from` checked, the walk's start found, the command built.
+pub fn plan_history(repo: &Repo, path: &str, from: Option<&str>, skip: u32) -> Result<HistoryPlan> {
     repo.check_relative(path)?;
+    let path = git_read::git_path(path);
     let start = match from {
         Some(oid) => Some(parse_oid(oid)?.to_string()),
         None => head_oid(repo)?,
@@ -93,13 +153,14 @@ pub async fn file_history(
         ));
     }
     let Some(start) = start else {
-        return Ok(HistoryPage {
+        return Ok(HistoryPlan::Done(HistoryPage {
             start: None,
             commits: Vec::new(),
             more: false,
             capped: false,
-        });
+        }));
     };
+    let partial = git_read::is_partial_clone(&repo.gix_for_read()?);
     let want = (skip + PAGE).min(MAX_HISTORY);
     let args: Vec<String> = [
         "log",
@@ -111,6 +172,7 @@ pub async fn file_history(
         "--no-mailmap",
         "--no-ext-diff",
         "--no-textconv",
+        "--encoding=UTF-8",
         "--format=%H%x00%at%x00%an%x00%ae%x00%s%x00",
         "--name-status",
     ]
@@ -121,21 +183,64 @@ pub async fn file_history(
         format!("-n{}", want + 1),
         start.clone(),
         "--".into(),
-        git_read::git_path(path),
+        path.clone(),
     ])
     .collect();
-    let out = git_read::run(read, repo.workdir(), args, None, "the file's history").await?;
-    let mut all = parse_log(&out.stdout, path)?;
-    let older = all.len() > want as usize;
-    all.truncate(want as usize);
-    let commits: Vec<HistoryCommit> = all.into_iter().skip(skip as usize).collect();
-    let capped = older && want == MAX_HISTORY;
-    Ok(HistoryPage {
-        start: Some(start),
-        commits,
-        more: older && !capped,
-        capped,
-    })
+    Ok(HistoryPlan::Run(HistoryJob {
+        git: GitJob {
+            workdir: repo.workdir().to_path_buf(),
+            args,
+            stdin: None,
+            max_stdout: page_output_limit(want + 1),
+            what: "the file's history",
+            partial,
+        },
+        path,
+        start,
+        skip,
+        want,
+    }))
+}
+
+impl HistoryJob {
+    /// Runs the page's Git command (see [`GitJob::run`]).
+    pub async fn run(&self, read: &GitRead<'_>) -> Result<GitPrinted> {
+        self.git.run(read).await
+    }
+
+    /// The page from what the run printed (blocking: parses up to [`MAX_HISTORY`] records).
+    pub fn finish(self, printed: GitPrinted) -> Result<HistoryPage> {
+        let out = match printed.0 {
+            Printed::Out(out) => out,
+            Printed::TooMuch => {
+                return Err(CoreError::new(ErrorKind::GitFailed, HISTORY_TOO_LARGE));
+            }
+            Printed::NotHere => return Err(CoreError::new(ErrorKind::GitFailed, HISTORY_NOT_HERE)),
+        };
+        let mut all = parse_log(&out, &self.path)?;
+        let older = all.len() > self.want as usize;
+        all.truncate(self.want as usize);
+        let commits: Vec<HistoryCommit> = all.into_iter().skip(self.skip as usize).collect();
+        let capped = older && self.want == MAX_HISTORY;
+        Ok(HistoryPage {
+            start: Some(self.start),
+            commits,
+            more: older && !capped,
+            capped,
+        })
+    }
+}
+
+/// An author time Git printed (`%at`, `author-time`): decimal digits only (up to 20), and
+/// past [`MAX_TIME`] taken as [`MAX_TIME`]; `None` for anything else.
+pub(crate) fn author_time(text: &[u8]) -> Option<i64> {
+    if text.is_empty() || text.len() > 20 || !text.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let value = text.iter().fold(0u64, |n, d| {
+        n.saturating_mul(10).saturating_add(u64::from(d - b'0'))
+    });
+    Some(i64::try_from(value).unwrap_or(i64::MAX).min(MAX_TIME))
 }
 
 /// Parses what the command in the module's documentation prints, starting with the file
@@ -172,11 +277,7 @@ pub(crate) fn parse_log(out: &[u8], path: &str) -> Result<Vec<HistoryCommit>> {
         if !is_full_oid(oid) || !empty.is_empty() {
             return Err(malformed());
         }
-        let time: i64 = std::str::from_utf8(time)
-            .ok()
-            .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
-            .and_then(|t| t.parse().ok())
-            .ok_or_else(malformed)?;
+        let time = author_time(time).ok_or_else(malformed)?;
         at += 6;
         let mut change = None;
         let mut renamed_from = None;
@@ -311,6 +412,27 @@ mod tests {
         let commits = parse_log(&out, "f").unwrap();
         assert_eq!(commits[0].change, None);
         assert_eq!(commits[0].path, "f");
+    }
+
+    #[test]
+    fn a_time_past_the_year_9999_is_kept_as_its_last_second() {
+        assert_eq!(author_time(b"1700000000"), Some(1_700_000_000));
+        assert_eq!(author_time(b"0"), Some(0));
+        assert_eq!(author_time(b"99999999999"), Some(99_999_999_999));
+        assert_eq!(author_time(b"999999999999999"), Some(MAX_TIME));
+        assert_eq!(author_time(b"99999999999999999999"), Some(MAX_TIME));
+        assert_eq!(author_time(b"999999999999999999999"), None);
+        assert_eq!(author_time(b"-1"), None);
+        assert_eq!(author_time(b""), None);
+        let far =
+            record(A, "s", &["M", "f"]).replace_first(b"\x0017\x00", b"\x0099999999999999\x00");
+        assert_eq!(parse_log(&far, "f").unwrap()[0].time, MAX_TIME);
+    }
+
+    #[test]
+    fn a_page_may_print_its_share_and_no_more() {
+        assert_eq!(page_output_limit(201), (16 << 20) + 201 * 2048);
+        assert!(page_output_limit(MAX_HISTORY + 1) < 120 << 20);
     }
 
     #[test]

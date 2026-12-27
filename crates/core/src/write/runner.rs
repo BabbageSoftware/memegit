@@ -214,6 +214,10 @@ pub struct GitCmd {
     /// sign-in would answer cannot be made safe on this system. Nothing is logged, no
     /// notice is raised and no prompt token is issued. `None` by default.
     pub refusal: Option<String>,
+    /// The most bytes of standard output the run collects. Past it the command and
+    /// everything it started are ended, as a cancel ends them, and the run answers with
+    /// [`GitOutput::stdout_cut`] set and no output. `None` (the default): no limit.
+    pub max_stdout: Option<usize>,
 }
 
 /// Who answers the credential prompts of one command.
@@ -256,6 +260,7 @@ impl GitCmd {
             sign_in: false,
             sign_in_notice: None,
             refusal: None,
+            max_stdout: None,
         }
     }
 }
@@ -289,6 +294,9 @@ pub struct GitOutput {
     pub push_denied: bool,
     /// The operation log entry this command made.
     pub log_entry: u64,
+    /// Standard output passed [`GitCmd::max_stdout`]: the command was ended, `stdout` is
+    /// empty and `code` is -1, whatever [`GitCmd::ok_codes`] holds. Never set without a limit.
+    pub stdout_cut: bool,
 }
 
 /// Asks a running command to stop. Cheap to clone; clones share the request.
@@ -461,6 +469,7 @@ impl GitRunner {
             sign_in,
             sign_in_notice,
             refusal,
+            max_stdout,
         } = cmd;
         let display = log_command_as.unwrap_or_else(|| display_command(&args));
         let started_ms = epoch_ms();
@@ -588,10 +597,24 @@ impl GitRunner {
         });
 
         let finished = tokio::select! {
-            done = child.run_io(io, on_stderr_line) => Some(done),
+            done = child.run_io(io, on_stderr_line, max_stdout) => Some(done),
             _ = cancel.cancelled() => None,
         };
-        let Some((exit_code, stdout, stderr)) = finished else {
+        if let Some(Ran::Cut) = finished {
+            child.end_and_reap().await;
+            let entry = log(None, "[ended: it printed more than memegit reads]");
+            return Ok(GitOutput {
+                code: -1,
+                stdout: Vec::new(),
+                stderr: String::new(),
+                prompt_refused: false,
+                sign_in_failed: false,
+                push_denied: false,
+                log_entry: entry.unwrap_or(0),
+                stdout_cut: true,
+            });
+        }
+        let Some(Ran::Exited(exit_code, stdout, stderr)) = finished else {
             child.end_and_reap().await;
             let entry = log(
                 None,
@@ -644,6 +667,7 @@ impl GitRunner {
                 sign_in_failed,
                 push_denied,
                 log_entry: entry.unwrap_or(0),
+                stdout_cut: false,
             });
         }
         if sign_in_failed {
@@ -1425,6 +1449,15 @@ fn ssh_command_value(batch: bool, identity: Option<&str>) -> String {
     command
 }
 
+/// How the child's pipes ended: at its exit, with the exit code (`None`: ended by a
+/// signal), standard output and standard error; or cut, its output past the limit.
+enum Ran {
+    /// The child exited (or its output stopped arriving after the exit).
+    Exited(Option<i32>, Vec<u8>, String),
+    /// Standard output passed [`GitCmd::max_stdout`]; the child is still running.
+    Cut,
+}
+
 /// The child's pipes, driven together so none can fill up and stall the others.
 struct ChildIo {
     /// The input pipe and the bytes to write to it; `None` once all is written, when the
@@ -1441,13 +1474,15 @@ impl ChildIo {
     /// exit code (`None`: ended by a signal), stdout and stderr. Output still
     /// arriving [`DRAIN_AFTER_EXIT`] after the exit is not waited for. With a group, the
     /// child is reaped only after that drain, so a cancel during it can still end the
-    /// processes it left running.
+    /// processes it left running. Once standard output passes `max_stdout`, it stops
+    /// at once with [`Ran::Cut`], leaving the child to the caller to end.
     async fn run(
         mut self,
         child: &mut Child,
         group: Option<&platform::ChildGroup>,
         on_line: Option<LineCallback>,
-    ) -> (Option<i32>, Vec<u8>, String) {
+        max_stdout: Option<usize>,
+    ) -> Ran {
         let (mut out, mut err) = (Vec::new(), CappedBytes::new());
         let mut lines = LineSplitter::new(on_line);
         let (mut out_open, mut err_open) = (true, true);
@@ -1468,6 +1503,9 @@ impl ChildIo {
                     },
                     n = self.stdout.read_buf(&mut out), if out_open => {
                         out_open = matches!(n, Ok(1..));
+                        if max_stdout.is_some_and(|max| out.len() > max) {
+                            return Ran::Cut;
+                        }
                     }
                     n = self.stderr.read(&mut chunk), if err_open => match n {
                         Ok(n @ 1..) => {
@@ -1489,7 +1527,7 @@ impl ChildIo {
         lines.finish();
         // A failed wait means the child is gone already, code unknown.
         let code = wait_for(child, group).await.ok().and_then(|s| s.code());
-        (code, out, err.into_string())
+        Ran::Exited(code, out, err.into_string())
     }
 }
 
@@ -1715,8 +1753,10 @@ impl ChildGuard {
         &mut self,
         io: ChildIo,
         on_line: Option<LineCallback>,
-    ) -> (Option<i32>, Vec<u8>, String) {
-        io.run(&mut self.child, self.group.as_ref(), on_line).await
+        max_stdout: Option<usize>,
+    ) -> Ran {
+        io.run(&mut self.child, self.group.as_ref(), on_line, max_stdout)
+            .await
     }
 
     /// Ends the child's group (`SIGTERM`, then `SIGKILL` after
@@ -2503,6 +2543,46 @@ mod tests {
         assert_eq!(entry.command, "git fetch origin");
         assert_eq!(entry.exit_code, None);
         assert_eq!(entry.output, sentence);
+    }
+
+    #[tokio::test]
+    async fn a_run_past_its_output_limit_is_ended_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let oplog = Arc::new(OpLog::new(|_| {}));
+        let runner = GitRunner::new(
+            platform::locate_git().unwrap(),
+            EnvSource::fixed(crate::test_env::git_env(dir.path())),
+            oplog.clone(),
+            None,
+            None,
+        );
+        let context = || PromptContext {
+            op_id: None,
+            operation: crate::prompt::PromptOperation::OtherGitCommand,
+            asker: PromptAsker::Repository {
+                id: 1,
+                name: "x".into(),
+            },
+        };
+        // `git help -a` prints far more than 64 bytes.
+        let mut cmd = GitCmd::new(["help", "-a"]);
+        cmd.unlogged = true;
+        cmd.max_stdout = Some(64);
+        let out = runner
+            .run(dir.path(), cmd, context(), &CancelToken::new())
+            .await
+            .unwrap();
+        assert!(out.stdout_cut);
+        assert!(out.stdout.is_empty());
+        // No limit: everything, as before.
+        let mut cmd = GitCmd::new(["help", "-a"]);
+        cmd.unlogged = true;
+        let out = runner
+            .run(dir.path(), cmd, context(), &CancelToken::new())
+            .await
+            .unwrap();
+        assert!(!out.stdout_cut);
+        assert!(out.stdout.len() > 64);
     }
 
     #[test]

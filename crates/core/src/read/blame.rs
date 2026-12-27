@@ -7,15 +7,22 @@
 //! side, given to Git on standard input). Lines not yet in a commit are marked
 //! `uncommitted`. The content is read first, in-process, and refused, with no Git run,
 //! when it is not text the diff would show: larger than [`MAX_DIFF_BYTES`] or with more
-//! than [`MAX_DIFF_INPUT_LINES`] lines, binary (Git's test), or not a file at all.
+//! than [`MAX_DIFF_INPUT_LINES`] lines, binary (Git's test), or not a file at all. The
+//! working tree's and the index's versions are refused too when a filter driver applies to
+//! the path ([`BlameRefusal::Filtered`]): Git would run it on them. The bytes checked are
+//! the bytes Git blames: they reach it on standard input (`--contents -`), so a file that
+//! changes on disk meanwhile is never read again.
+//!
+//! A path HEAD does not have (a new file, or one renamed and not committed yet) is not
+//! given to Git: every line is "not committed yet".
 //!
 //! The commands (`--incremental` prints which lines each commit owns and no line content,
-//! so a file's bytes, its line endings or its encoding never reach the parser):
+//! so a file's bytes, its line endings or its encoding never reach the parser), what they
+//! print read up to [`MAX_OUTPUT`]:
 //!
 //! ```text
-//! git --literal-pathspecs blame --incremental --no-textconv --no-ignore-revs-file <oid> -- <path>
-//! git --literal-pathspecs blame --incremental --no-textconv --no-ignore-revs-file -- <path>
-//! git --literal-pathspecs blame --incremental --no-textconv --no-ignore-revs-file --contents - -- <path>
+//! git --literal-pathspecs blame --incremental --no-textconv --no-ignore-revs-file --encoding=UTF-8 <oid> -- <path>
+//! git --literal-pathspecs blame --incremental --no-textconv --no-ignore-revs-file --encoding=UTF-8 --contents - -- <path>
 //! ```
 
 use std::collections::HashMap;
@@ -27,7 +34,8 @@ use serde::{Deserialize, Serialize};
 
 use super::commits::parse_oid;
 use super::diff::{self, Content, Disk, MAX_DIFF_BYTES, MAX_DIFF_INPUT_LINES, WorktreeSide};
-use super::git_read::{self, GitRead, is_full_oid};
+use super::git_read::{self, GitJob, GitPrinted, GitRead, Printed, is_full_oid};
+use super::history::author_time;
 use super::read_error;
 use crate::{CoreError, ErrorKind, Repo, Result};
 
@@ -100,7 +108,22 @@ pub enum BlameRefusal {
     Binary,
     /// Not a file there: absent, a folder, a symbolic link, a submodule or a special file.
     NotAFile,
+    /// A filter driver (`filter.<name>.clean`, `smudge` or `process`, such as Git LFS's)
+    /// applies to the path, and the version is the working tree's or the index's: Git
+    /// would run the driver on it.
+    Filtered,
+    /// The repository is a partial clone and Git needs objects it does not have; memegit
+    /// never lets a read fetch them.
+    PartialClone,
+    /// Git printed more than [`MAX_OUTPUT`] for it.
+    TooMuchOutput,
 }
+
+/// The most bytes `git blame --incremental` may print: 64 MiB. A blame prints about 130
+/// bytes for each run of lines of one commit, plus each commit's details once: 1.9 MB for
+/// 20,000 lines of 500 commits, about 26 MB for the [`MAX_DIFF_INPUT_LINES`] limit with
+/// every line its own run.
+pub const MAX_OUTPUT: usize = 64 << 20;
 
 /// What a blame read answers: the blame, or why there is none.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
@@ -111,7 +134,9 @@ pub enum BlameAnswer {
     Refused(BlameRefusal),
 }
 
-/// Blames `path` (a repo-relative path from the interface) as `of` says.
+/// Blames `path` (a repo-relative path from the interface) as `of` says: planned, run and
+/// parsed in one go. The app plans and parses on a blocking thread instead
+/// ([`plan_blame`], [`BlameJob`]).
 ///
 /// `PathOutsideRepo` for a path [`Repo::check_relative`] refuses; `Internal` for an id that
 /// is not a full commit id or a commit that is not there; a [`BlameAnswer::Refused`] for
@@ -124,30 +149,66 @@ pub async fn blame(
     path: &str,
     of: &BlameOf,
 ) -> Result<BlameAnswer> {
+    match plan_blame(repo, path, of)? {
+        BlameStep::Done(answer) => Ok(answer),
+        BlameStep::Run(job) => {
+            let printed = job.run(read).await?;
+            job.finish(printed)
+        }
+    }
+}
+
+/// What a blame needs: nothing more (`Done`: refused, empty, or all not committed), or a
+/// Git run.
+pub enum BlameStep {
+    /// The answer, found without Git.
+    Done(BlameAnswer),
+    /// The run that blames it.
+    Run(BlameJob),
+}
+
+/// A planned blame: its Git run, then [`BlameJob::finish`] on what it printed.
+pub struct BlameJob {
+    /// The run.
+    git: GitJob,
+    /// The lines of the version blamed.
+    lines: u32,
+}
+
+/// Plans `blame`, reading the repository in-process (blocking): the path checked, the
+/// version read and checked, the command built with the bytes to blame.
+pub fn plan_blame(repo: &Repo, path: &str, of: &BlameOf) -> Result<BlameStep> {
     repo.check_relative(path)?;
-    let content = match content_of(repo, path, of)? {
+    let path = git_read::git_path(path);
+    let refused = |r| Ok(BlameStep::Done(BlameAnswer::Refused(r)));
+    let gix = repo.gix_for_read()?;
+    let content = match content_of(repo, &gix, &path, of)? {
         Ok(content) => content,
-        Err(refusal) => return Ok(BlameAnswer::Refused(refusal)),
+        Err(refusal) => return refused(refusal),
     };
     let lines = line_count(&content.bytes);
     if lines as usize > MAX_DIFF_INPUT_LINES {
-        return Ok(BlameAnswer::Refused(BlameRefusal::TooManyLines));
+        return refused(BlameRefusal::TooManyLines);
     }
     if lines == 0 {
-        return Ok(BlameAnswer::Blamed(Blame {
+        return Ok(BlameStep::Done(BlameAnswer::Blamed(Blame {
             lines,
             commits: Vec::new(),
             blocks: Vec::new(),
-        }));
+        })));
     }
     if !content.in_head {
-        return Ok(BlameAnswer::Blamed(not_committed(lines, content.time)));
+        return Ok(BlameStep::Done(BlameAnswer::Blamed(not_committed(
+            lines,
+            content.time,
+        ))));
     }
     let mut args: Vec<String> = [
         "blame",
         "--incremental",
         "--no-textconv",
         "--no-ignore-revs-file",
+        "--encoding=UTF-8",
     ]
     .into_iter()
     .map(String::from)
@@ -155,15 +216,39 @@ pub async fn blame(
     let mut stdin = None;
     match of {
         BlameOf::Commit(oid) => args.push(parse_oid(oid)?.to_string()),
-        BlameOf::Worktree(WorktreeSide::Unstaged) => {}
-        BlameOf::Worktree(WorktreeSide::Staged) => {
+        BlameOf::Worktree(_) => {
             args.extend(["--contents".into(), "-".into()]);
             stdin = Some(content.bytes);
         }
     }
-    args.extend(["--".into(), git_read::git_path(path)]);
-    let out = git_read::run(read, repo.workdir(), args, stdin, "who changed each line").await?;
-    parse_incremental(&out.stdout, lines).map(BlameAnswer::Blamed)
+    args.extend(["--".into(), path]);
+    Ok(BlameStep::Run(BlameJob {
+        git: GitJob {
+            workdir: repo.workdir().to_path_buf(),
+            args,
+            stdin,
+            max_stdout: MAX_OUTPUT,
+            what: "who changed each line",
+            partial: git_read::is_partial_clone(&gix),
+        },
+        lines,
+    }))
+}
+
+impl BlameJob {
+    /// Runs the blame's Git command (see [`GitJob::run`]).
+    pub async fn run(&self, read: &GitRead<'_>) -> Result<GitPrinted> {
+        self.git.run(read).await
+    }
+
+    /// The answer from what the run printed (blocking: parses up to [`MAX_OUTPUT`]).
+    pub fn finish(self, printed: GitPrinted) -> Result<BlameAnswer> {
+        match printed.0 {
+            Printed::Out(out) => parse_incremental(&out, self.lines).map(BlameAnswer::Blamed),
+            Printed::TooMuch => Ok(BlameAnswer::Refused(BlameRefusal::TooMuchOutput)),
+            Printed::NotHere => Ok(BlameAnswer::Refused(BlameRefusal::PartialClone)),
+        }
+    }
 }
 
 /// The content blamed, and whether Git can blame it: whether HEAD (or, for a commit, the
@@ -177,13 +262,13 @@ struct Blamed {
     time: i64,
 }
 
-/// Reads the version of `path` that `of` names, or why it is not blamed.
+/// Reads the version of `path` (in Git's form) that `of` names, or why it is not blamed.
 fn content_of(
     repo: &Repo,
+    gix: &gix::Repository,
     path: &str,
     of: &BlameOf,
 ) -> Result<std::result::Result<Blamed, BlameRefusal>> {
-    let gix = repo.gix_for_read()?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
@@ -208,31 +293,36 @@ fn content_of(
                 .lookup_entry_by_path(path)
                 .map_err(|e| read_error(format!("Could not look up {path:?}."), e))?;
             match entry.filter(|e| is_file(e.mode().kind())) {
-                Some(e) => blob(&gix, e.object_id())?,
+                Some(e) => blob(gix, e.object_id())?,
                 None => return Ok(Err(BlameRefusal::NotAFile)),
             }
         }
-        BlameOf::Worktree(WorktreeSide::Staged) => {
+        BlameOf::Worktree(side) => {
             let index = gix
                 .index_or_empty()
                 .map_err(|e| read_error("Could not read the index.", e))?;
-            let entry = index
-                .entry_by_path_and_stage(key, Stage::Unconflicted)
-                .filter(|e| {
-                    e.mode
-                        .to_tree_entry_mode()
-                        .is_some_and(|m| is_file(m.kind()))
-                });
-            match entry {
-                Some(e) => blob(&gix, e.id)?,
-                None => return Ok(Err(BlameRefusal::NotAFile)),
+            if diff::filter_driver_applies(gix, &index, path)? {
+                return Ok(Err(BlameRefusal::Filtered));
             }
-        }
-        BlameOf::Worktree(WorktreeSide::Unstaged) => {
-            match diff::read_worktree(repo.workdir(), path)? {
-                Disk::File(Content::Bytes(data)) => Ok(data),
-                Disk::File(Content::TooLarge(bytes)) => Err(BlameRefusal::TooLarge { bytes }),
-                _ => return Ok(Err(BlameRefusal::NotAFile)),
+            match side {
+                WorktreeSide::Staged => {
+                    let entry = index
+                        .entry_by_path_and_stage(key, Stage::Unconflicted)
+                        .filter(|e| {
+                            e.mode
+                                .to_tree_entry_mode()
+                                .is_some_and(|m| is_file(m.kind()))
+                        });
+                    match entry {
+                        Some(e) => blob(gix, e.id)?,
+                        None => return Ok(Err(BlameRefusal::NotAFile)),
+                    }
+                }
+                WorktreeSide::Unstaged => match diff::read_worktree(repo.workdir(), path)? {
+                    Disk::File(Content::Bytes(data)) => Ok(data),
+                    Disk::File(Content::TooLarge(bytes)) => Err(BlameRefusal::TooLarge { bytes }),
+                    _ => return Ok(Err(BlameRefusal::NotAFile)),
+                },
             }
         }
     };
@@ -245,7 +335,7 @@ fn content_of(
     }
     let in_head = match of {
         BlameOf::Commit(_) => true,
-        BlameOf::Worktree(_) => in_head(&gix, path)?,
+        BlameOf::Worktree(_) => in_head(gix, path)?,
     };
     Ok(Ok(Blamed {
         bytes,
@@ -427,10 +517,7 @@ pub(crate) fn parse_incremental(out: &[u8], lines: u32) -> Result<Blame> {
                     .unwrap_or(value);
                 details.email = Some(lossy(inner));
             }
-            b"author-time" => {
-                let time = number(value).ok_or_else(malformed)?;
-                details.time = Some(i64::from(time));
-            }
+            b"author-time" => details.time = Some(author_time(value).ok_or_else(malformed)?),
             b"summary" => details.summary = Some(lossy(value)),
             b"previous" => {
                 let oid = value.split(|b| *b == b' ').next().unwrap_or_default();
@@ -581,6 +668,14 @@ mod tests {
             parse_incremental(out.as_bytes(), 1).unwrap().blocks.len(),
             1
         );
+    }
+
+    #[test]
+    fn an_author_time_past_the_year_9999_does_not_refuse_the_blame() {
+        let out =
+            entry(A, 1, 1, true).replace("author-time 1700000000", "author-time 99999999999999");
+        let blame = parse_incremental(out.as_bytes(), 1).unwrap();
+        assert_eq!(blame.commits[0].time, crate::read::history::MAX_TIME);
     }
 
     #[test]
