@@ -237,7 +237,7 @@ function releaseNotes(version) {
 
 **macOS 13.3 or later on Apple silicon**
 
-- In Terminal: \`curl -fsSL https://raw.githubusercontent.com/BabbageSoftware/memegit/main/install.sh | sh\` (read it first at that address). It checks the download's checksum and signature and installs memegit in Applications.
+- In Terminal: \`curl -fsSL https://raw.githubusercontent.com/BabbageSoftware/memegit/main/install.sh | sh\` (read it first at that address). It checks the download against this release's \`SHA256SUMS\` and checks the app's ad-hoc code seal, which catches a damaged or altered download, then installs memegit in Applications.
 - Or open [memegit_${version}_aarch64.dmg](${base}/memegit_${version}_aarch64.dmg) and drag memegit into Applications. At the first open, choose **Open Anyway** in System Settings → Privacy & Security.
 
 memegit updates itself after that.
@@ -245,7 +245,7 @@ memegit updates itself after that.
 ## Verify a download
 
 - Checksums: download \`SHA256SUMS\` beside the file, then \`shasum -a 256 -c SHA256SUMS --ignore-missing\`.
-- Build provenance: \`gh attestation verify <file> -R BabbageSoftware/memegit\` shows the file was built by this repository's release workflow.
+- Build provenance: \`gh attestation verify <file> -R BabbageSoftware/memegit\` shows the file was built by this repository's release workflow; this is the check that ties a file to this repository.
 
 See the commits since the last release.
 `;

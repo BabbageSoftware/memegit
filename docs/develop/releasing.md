@@ -41,7 +41,9 @@ code signing and Apple notarisation.
 ## Making a release
 
 1. Raise the version in the root `Cargo.toml` (`[workspace.package] version`) and in
-   `package.json`, and commit it to `main`. The app's version comes from `Cargo.toml`.
+   `package.json`, and commit it to `main`. In the same commit of the first release after
+   v0.2.1, remove the "(from the release after v0.2.1)" notes in `README.md`'s Install
+   section: the commands they mark work once that release is public. The app's version comes from `Cargo.toml`.
 2. Tag and push:
 
        git tag v0.2.1
@@ -76,7 +78,8 @@ the environment that step is skipped.
   it: the updater checks those.
 - `memegit.json`: the Scoop manifest. `scoop install <its latest/download address>` runs the
   setup silently (`/S`), so memegit lands in `%LOCALAPPDATA%\memegit` as with the setup, not
-  in Scoop's folder; `scoop uninstall memegit` runs memegit's own `uninstall.exe` silently.
+  in Scoop's folder; `scoop uninstall memegit` (and every `scoop update`) runs memegit's own `uninstall.exe`
+  silently, and stops with a sentence, leaving memegit in place, if that uninstall fails.
   `checkver` and `autoupdate` let a Scoop bucket follow new releases, if one ever lists it.
 - `BabbageSoftware.memegit.yaml`, `BabbageSoftware.memegit.installer.yaml` and
   `BabbageSoftware.memegit.locale.en-US.yaml`: the winget manifest set (version, installer,
@@ -106,11 +109,15 @@ holds. Tests: `scripts/release-files.test.ts`.
 `https://raw.githubusercontent.com/BabbageSoftware/memegit/main/install.sh`. It reads the
 latest release's `memegit_aarch64.app.tar.gz` and `SHA256SUMS`, and refuses unless the sum
 matches, `codesign --verify --deep --strict` passes on the unpacked app and its bundle
-identifier is `com.memegit.app`. It replaces an older copy only after those checks, and not
-while memegit runs. Because a change to it reaches everyone who runs the command at once,
+identifier is `com.memegit.app`. The sum ties the package to the release's own
+`SHA256SUMS` and the ad-hoc seal shows the bundle is intact, so together they catch a damaged
+or altered download, not a compromised release; the attestation is what ties a file to this
+workflow. It replaces an older copy only after those checks, and not while memegit runs; if
+the swap does not finish (a failed move, Ctrl-C), it puts the old copy back. Its whole body is
+in `main()`, called on the last line, so a download cut short runs nothing. Because a change to it reaches everyone who runs the command at once,
 review it as carefully as a release. Tests: `scripts/install.test.ts` (macOS only; they run
 it over a fake signed app with `MEMEGIT_INSTALL_FROM` and `MEMEGIT_INSTALL_DIR`, and stub
-`uname`, `sw_vers` and `pgrep` on `PATH`).
+`uname`, `sw_vers`, `pgrep` and, for the swap's failures, `mv` on `PATH`).
 
 ### Submitting to winget
 
@@ -124,6 +131,8 @@ needed.
        winget validate --manifest <folder>
 
    Optionally, install from them in a Windows Sandbox: `winget install --manifest <folder>`.
+   That needs local manifests turned on once, as administrator:
+   `winget settings --enable LocalManifestFiles`.
 2. In a fork of `microsoft/winget-pkgs`, put them under
    `manifests/b/BabbageSoftware/memegit/<version>/` and open a pull request. The files use
    schema 1.6.0, which winget accepts; a newer `ManifestVersion` (with its `$schema` line)
@@ -140,8 +149,9 @@ needed.
   entry (`HKCU\…\Uninstall\memegit`, Publisher `memegit`) come from the NSIS template in the
   Tauri CLI this repository pins, read offline, not from an installed copy.
 - The winget manifests have not been through `winget validate`.
-- `install.sh` has run only in its tests, over a fake app from a local folder; not over a
-  real release download. Whether macOS asks for **Open Anyway** after it (curl does not mark
+- `install.sh` has run in its tests over a fake app, and once over the real v0.2.1
+  `memegit_aarch64.app.tar.gz` from a local folder; it has not yet fetched from a release
+  over https. Whether macOS asks for **Open Anyway** after it (curl does not mark
   files as downloaded, as a browser does) is not checked on a clean Mac.
 
 The Mac app is signed ad hoc (`bundle.macOS.signingIdentity` is `"-"` in `tauri.conf.json`):
