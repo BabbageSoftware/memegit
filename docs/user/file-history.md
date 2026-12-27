@@ -14,6 +14,7 @@ Blame shows, next to each line of a file, the commit that last changed it.
 
 On the keyboard, the context menu opens with the menu key or Shift+F10.
 A file that is in no commit yet (untracked or newly added) has the entry, but it cannot be chosen.
+A staged rename opens the history of its old path, because the last commit has only that path.
 
 The history opens over the History section, in place of a diff.
 
@@ -32,6 +33,13 @@ Each row shows the commit's subject, then its short id, its author and how long 
   You see "Reading more as you scroll…" while more are left.
 - At most 50,000 commits are listed. Past that you see "Only the newest 50,000 commits are listed."
 - "No commit changed this file." means the file is not in the history at that point.
+- Deeper pages take longer: each page reads the history again from its start, up to the
+  page's end, because Git loses renames when it skips commits.
+- "This repository is a partial clone and the history of this file is not on this computer."
+  The repository was cloned without all of its files' past versions, and memegit never
+  downloads them for a read.
+- "This file's history is larger than memegit reads: its commits' subjects or names are too long."
+  Git's answer for one page passed memegit's limit (16 MiB, plus 2 KiB for each commit listed).
 
 ## Show a commit in the graph
 
@@ -58,6 +66,12 @@ What is blamed:
 - for an unstaged file, the file in the working tree;
 - for a staged file, the file as it is in the index.
 
+For an unstaged or staged file, "Not committed yet" marks every line that differs from the
+last commit, so in a staged file it includes the lines you staged.
+A file the last commit does not have (a new file, or one renamed and not committed yet) shows
+every line as "Not committed yet": its history before the rename is not followed.
+After you commit, amend or reset, blame is read again.
+
 The text shows at once. The blame gutter fills in when Git has answered.
 
 ## Read blame
@@ -75,6 +89,8 @@ Every other block is shaded, so blocks are easy to tell apart.
   **Show commit**, **File history** and **×**.
   **Show commit** selects the commit in the graph.
   Click the block again, or choose **×**, to unchoose it.
+- On the keyboard, put the cursor on a line and press ⌥B (Alt+B on Windows and Linux) to choose
+  its block. Then press Shift+Tab to reach the bar's buttons.
 
 Removed lines have no blame: a removed line ends a block.
 
@@ -88,11 +104,20 @@ After it is turned on, a notice may say:
 - "Blame is not shown: the file is too large." The file is larger than 8 MiB.
 - "Blame is not shown: the file has too many lines." The file has more than 200,000 lines.
 - "Blame is not shown: this is not a file."
+- "Blame is not shown for files that pass through a filter, such as Git LFS files."
+  A filter driver applies to the file. For an unstaged or staged file Git would run the
+  filter's program, so memegit does not blame it. A commit's version is still blamed.
+- "Blame is not shown: this repository is a partial clone and the history of this file is not on this computer."
+- "Blame is not shown: Git's answer for this file is larger than memegit reads." Git's answer
+  passed 64 MiB.
 - "Could not read blame for this file."
 
 ## What memegit runs here
 
 A file's history runs `git log --follow`, and blame runs `git blame`, in the repository.
 Both are read-only: they change nothing in the repository, run no hook and ask for no password.
-They use no text conversion or external diff program named in the repository's settings.
+They run no program named in the repository's settings: no text conversion, external diff,
+filter, file system monitor, signature check or pager.
+They never use the network. In a partial clone, Git would download missing versions; memegit
+does not let it, and says the history is not on this computer instead.
 Turning blame off, choosing another file or closing the history stops a read still running.

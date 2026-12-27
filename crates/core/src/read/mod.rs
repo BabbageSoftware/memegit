@@ -7,7 +7,11 @@
 //! the environment `git` children get, so the driver's program runs as Git runs it, under
 //! Git's own trust rules), `status::status_with_git`, the reference for the status
 //! tests and benchmark, and a file's history (`history`) and blame (`blame`), which use
-//! Git's own rename following and blame through the app's Git runner (`git_read`).
+//! Git's own rename following and blame through the app's Git runner (`git_read`). Those
+//! two start no program the repository names either: no text conversion, external diff,
+//! file system monitor, signature check or pager; no filter driver (a working-tree or
+//! index blame of a file a driver applies to is refused); and no fetch of a partial
+//! clone's missing objects, so no `remote.*.uploadpack` or `core.sshCommand` and no network.
 
 pub mod blame;
 pub mod commits;
