@@ -146,9 +146,9 @@ On the working changes row, ↓ moves to the graph (`working/WorkingRow.tsx`).
 
 | Keys | Where | What it does |
 | --- | --- | --- |
-| ↩ | the graph's search field | Shows the next match. |
+| ↩ | the graph's search field | Shows the next match; ⌘↩ (Ctrl+Enter) does the same. |
 | ⇧↩ | the graph's search field | Shows the previous match. |
-| ⌘↩ (Ctrl+Enter on Windows and Linux) | the graph's search field, when Search all history is offered | Searches all history. |
+| ⌥↓ (Alt+Down on Windows and Linux) | the graph's search field, when Search all history is offered | Searches all history. |
 | ↓ ↑ | the graph's search field, with all history's matches listed | Chooses a match in the list. |
 | ↩ | the graph's search field, with a match chosen in the list | Shows that match. |
 | ⎋ | the graph's search field | Clears the search and moves to the graph. |

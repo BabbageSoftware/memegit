@@ -90,6 +90,9 @@ When the history is longer, the end of the list says one of:
 - "Showing your commits among the newest 1,000. Change the limit in Settings."
 
 To load more, change **Commits loaded per repository** in [Settings](settings.md).
+After **Load the graph up to this commit** (see "Search all history" below), the line adds ", loaded
+for this tab", for example "Showing the newest 5,000 commits, loaded for this tab. Change the limit
+in Settings."
 
 ## Search commits
 
@@ -119,7 +122,8 @@ For example: "3 of 12 in the newest 1,000 commits of this branch".
 
 When the history is longer than the commits loaded, a **Search all history** button follows the
 count.
-Click it, or press ⌘↩ (Ctrl+Enter on Windows and Linux) in the search field.
+Click it, or press ⌥↓ (Alt+Down on Windows and Linux) in the search field.
+Enter keeps its meaning there, with or without ⌘ or Ctrl: the next match the graph shows.
 It searches every commit of the chip you chose (all branches, the current branch or your
 commits), not only the loaded ones.
 Nothing starts it but you, so typing stays instant on a large repository.
@@ -130,22 +134,37 @@ It matches the same three things, without regard to case:
 - any part of the author's name or email;
 - the start of a commit id, from 4 to 64 hexadecimal characters.
 
+"Without regard to case" means the same rule as the search of the loaded commits: each letter is
+lowercased on its own, so "Ä" finds "ä", but "ß" does not find "ss".
+The text can be at most 1,024 bytes long; a longer one is refused, and the line under the field
+says so.
+
 The matches are listed under the search field, newest first: each with its subject, author, date
 and short id, and "Not loaded" when the graph does not show it.
 The list shows 500 matches at a time.
 When there are more, it ends with "Showing the newest 500 matches" and **Show more**, which adds
 the next 500.
+Each 500 is the history as it was when it was searched: when branches moved in between, a match can
+be missing, and one already listed is not listed again.
+When the graph loads again (after **Load the graph up to this commit**, or a reload), the "Not
+loaded" marks are read again.
 
 To move through the list, use the Up and Down arrows in the search field, then press Enter, or
 click a match.
 A match the graph shows is selected and scrolled to.
+While the graph is still loading, the pick waits for it to finish.
 A match older than the graph shows opens its details on the right, under the line "This commit
 is older than the 1,000 commits the graph shows".
 Click **Load the graph up to this commit** to load just enough commits to show it, then it is
 selected.
-This lasts until you close the tab; it does not change the limit in Settings.
+This lasts until you close the tab, or until you change the limit in Settings; it does not change
+the limit in Settings.
 The graph never loads more than 100,000 commits: for a commit older than that, the line says so
 and its details stay.
+A commit no longer in the history the graph shows (its branch was deleted since the search) says
+"This commit is no longer in the history the graph shows" instead.
+When a commit on the way is missing from the repository, a notice says which, and nothing is
+loaded.
 
 Typing, Escape, choosing another chip or leaving the tab stops a search that is still running.
 **Close** above the list hides it.
