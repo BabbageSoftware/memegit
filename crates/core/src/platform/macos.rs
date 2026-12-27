@@ -14,12 +14,12 @@ pub(super) use super::unix::{
     canonical_same, canonical_starts_with, child_exited, compares_executable_bit, connect,
     create_private_dir, dir_identity, drop_master, env_name_key, extra_name_rule,
     identity_path_rule, is_executable, lead_own_group, lead_own_group_std, listed_path_allowed,
-    listed_path_matches, listen, listener_gone, make_private_dir, make_symlink, no_answer_program,
-    no_console, no_console_tokio, no_hooks_path, path_starts_with, peer_is_same_user,
-    process_alive, process_env, program_in, prompt_endpoint, pty_reader_fd, pty_writer_fd,
-    random_bytes, record_native_crashes, rename_over, replace_keeping_attributes, same_path,
-    set_executable, shell_word_path, spawn_login_shell, stat_fields, wait_child_exited, wake,
-    wake_pipe, working_file_executable, write_private_file,
+    listed_path_matches, listen, listener_gone, make_private_dir, make_symlink, module_base,
+    no_answer_program, no_console, no_console_tokio, no_hooks_path, path_starts_with,
+    peer_is_same_user, process_alive, process_env, program_in, prompt_endpoint, pty_reader_fd,
+    pty_writer_fd, random_bytes, record_native_crashes, rename_over, replace_keeping_attributes,
+    same_path, set_executable, shell_word_path, spawn_login_shell, stat_fields, wait_child_exited,
+    wake, wake_pipe, working_file_executable, write_private_file,
 };
 
 /// The app's identifier (`tauri.conf.json`): the name of its folder under Application

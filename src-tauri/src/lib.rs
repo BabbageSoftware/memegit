@@ -245,8 +245,9 @@ pub fn run() {
             std::process::exit(2);
         }
     };
-    // After the arguments: a run refused for them above leaves no marker behind.
-    crash_log::begin_session();
+    // After the arguments: a run refused for them above leaves no marker behind. A
+    // measurement run keeps no files: no marker, no session record.
+    crash_log::begin_session(measurement.is_some());
     let builder = specta_builder();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -358,12 +359,27 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building memegit")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(|app, event| match event {
+            // Each step of a deliberate end, in the crash log (nothing in a measurement run).
+            tauri::RunEvent::ExitRequested { code, .. } => {
+                crash_log::note_exit(&crash_log::exit_requested_reason(code));
+            }
+            tauri::RunEvent::WindowEvent { label, event, .. } => match event {
+                tauri::WindowEvent::CloseRequested { .. } => {
+                    crash_log::note_exit(&crash_log::window_reason(&label, "close requested"));
+                }
+                tauri::WindowEvent::Destroyed => {
+                    crash_log::note_exit(&crash_log::window_reason(&label, "destroyed"));
+                }
+                _ => {}
+            },
+            tauri::RunEvent::Exit => {
+                crash_log::note_exit("exit event");
                 shut_down(app);
                 // Last: on Windows the installer it starts ends the process.
                 updates::install_at_exit(app);
             }
+            _ => {}
         });
 }
 

@@ -47,6 +47,14 @@ pub(in crate::platform) fn record_native_crashes(log: std::fs::File) {
     unsafe { SetUnhandledExceptionFilter(Some(on_crash)) };
 }
 
+/// [`super::super::module_base`]: the executable's base address, from
+/// `GetModuleHandleW(NULL)`; `None` if the call answers null.
+pub(in crate::platform) fn module_base() -> Option<usize> {
+    // SAFETY: a null name asks for the executable's own module; no reference is taken.
+    let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+    (base != 0).then_some(base)
+}
+
 /// The unhandled-exception filter: appends one line naming the exception's code and
 /// address, the executable's base address, the thread and the time to the crash log, then
 /// lets the search go on (`EXCEPTION_CONTINUE_SEARCH`). Only system calls that are safe in

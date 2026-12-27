@@ -1,20 +1,30 @@
-//! The crash log: why the app's last run ended, when it did not end by quitting. One file,
-//! `crash.log`, in the app's local data folder ([`memegit_core::platform::app_local_data_dir`],
-//! the folder Tauri's `app_local_data_dir()` gives), with three kinds of record, each
-//! starting `[<UTC time>] <kind>:`:
+//! The crash log: how and why each run of the app ended. One file, `crash.log`, in the app's
+//! local data folder ([`memegit_core::platform::app_local_data_dir`], the folder Tauri's
+//! `app_local_data_dir()` gives), with five kinds of record, each starting
+//! `[<UTC time>] <kind>:`:
 //!
-//! - `panic`: a Rust panic on any thread, with the app's version, the system, the thread,
-//!   where it happened, its message (redacted as the operation log redacts, on one line,
-//!   capped) and a backtrace (capped). Written by a panic hook [`install`]ed first thing in
-//!   `run`, which then calls the hook it replaced (so the panic is still printed).
+//! - `start`: a run began (version, system, process id and, on Windows, the executable's
+//!   base address, so later addresses can be turned into offsets). Written with the session
+//!   marker ([`begin_session`]).
+//! - `exit`: one line per step of a deliberate end, in order, naming it: the app's exit
+//!   request (and whether the app asked or the last window closed), the main window's close
+//!   request and its destruction, the exit event, the updater's exit, the restart after an
+//!   update ([`note_exit`]). Then the marker is removed ([`end_session`]).
+//! - `panic`: a Rust panic on any thread, with the app's version, the system, the executable's
+//!   base address (Windows), the thread, where it happened, its message (redacted as the
+//!   operation log redacts, on one line, capped) and a backtrace (capped). Written by a panic
+//!   hook [`install`]ed first thing in `run`, which then calls the hook it replaced (so the
+//!   panic is still printed).
 //! - `native crash` (Windows only): an exception nothing handled, such as an access
 //!   violation, which a panic hook never sees (`platform::record_native_crashes`).
-//! - `unclean end`: a run that left its session marker behind. Each run writes a marker,
-//!   `session-<pid>.running`, at start ([`begin_session`]) and removes it on every clean way
-//!   out ([`end_session`]); the next start finds a marker whose process is gone and says so.
-//!   With no other record next to it, the process was ended from outside or by the system.
-//!   A marker is per process (nothing stops a second instance), and one whose process is
-//!   still alive belongs to a running instance and is left alone.
+//! - `unclean end`: a run that left its session marker behind, found by the next start.
+//!   With no `exit`, `panic` or `native crash` record of that run before it, the process
+//!   was ended from outside, by the system, or by an abort that skips every handler.
+//!   A marker, `session-<pid>.running`, is per process (nothing stops a second instance),
+//!   and one whose process is still alive belongs to a running instance and is left alone.
+//!
+//! A measurement run writes no marker and no `start` or `exit` record: it keeps no files.
+//! A normal run adds a handful of short lines.
 //!
 //! The log stays on this machine: nothing reads it back or sends it anywhere. It holds no
 //! secret: no environment, command line or file content is written, and a panic's message,
@@ -58,8 +68,17 @@ type PanicHook = dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static;
 /// The local data folder, once [`install`] made sure it exists.
 static DIR: OnceLock<PathBuf> = OnceLock::new();
 
-/// This run's session marker, once [`begin_session`] wrote it.
-static MARKER: OnceLock<PathBuf> = OnceLock::new();
+/// This run's session, once [`begin_session`] wrote its marker.
+static SESSION: OnceLock<Session> = OnceLock::new();
+
+/// A run's session: the folder its records go to and its marker.
+#[derive(Debug)]
+struct Session {
+    /// The local data folder.
+    dir: PathBuf,
+    /// This run's marker, `session-<pid>.running`.
+    marker: PathBuf,
+}
 
 /// Installs the panic hook that writes to the crash log, then makes sure the local data
 /// folder exists, sets an oversized log aside and, on Windows, starts recording native
@@ -85,32 +104,58 @@ pub fn install() {
     let _ = DIR.set(dir);
 }
 
-/// Reports a session left behind by a run that did not end cleanly, then writes this
-/// run's marker ([`begin_session_in`]). Does nothing before [`install`] found the folder,
-/// or a second time.
-pub fn begin_session() {
+/// Reports each session left behind by a run that did not end cleanly, then writes this
+/// run's `start` record and marker ([`start_session`]); nothing at all when `measuring` (a
+/// measurement run keeps no files). Does nothing before [`install`] found the folder, or a
+/// second time.
+pub fn begin_session(measuring: bool) {
     let Some(dir) = DIR.get() else {
         return;
     };
-    if MARKER.get().is_some() {
+    if SESSION.get().is_some() {
         return;
     }
-    let marker = begin_session_in(
+    if let Some(session) = start_session(
         dir,
+        measuring,
         std::process::id(),
         SystemTime::now(),
+        memegit_core::platform::module_base(),
         &memegit_core::platform::process_alive,
-    );
-    let _ = MARKER.set(marker);
+    ) {
+        let _ = SESSION.set(session);
+    }
+}
+
+/// Appends an `exit` record naming `reason`, one step of a deliberate end; nothing without
+/// a session (a measurement run, or before [`begin_session`]).
+pub fn note_exit(reason: &str) {
+    note_exit_to(SESSION.get(), SystemTime::now(), reason);
 }
 
 /// Removes this run's session marker: the run ends cleanly. Called on every deliberate way
-/// out (the app's exit event, the Windows updater's exit, measurement mode's exit, the
-/// restart after an update); a second call finds nothing left.
+/// out, after its [`note_exit`] (the exit event and the Windows updater's exit, both through
+/// `shut_down`; the restart after an update); a second call finds nothing left.
 pub fn end_session() {
-    if let Some(marker) = MARKER.get() {
-        let _ = std::fs::remove_file(marker);
+    if let Some(session) = SESSION.get() {
+        let _ = std::fs::remove_file(&session.marker);
     }
+}
+
+/// The `exit` reason for the app's exit request with `code`: Tauri gives no code when the
+/// request comes from the person (the last window closed), and one when the app asked
+/// (`AppHandle::exit`, or `AppHandle::restart` with `tauri::RESTART_EXIT_CODE`).
+pub fn exit_requested_reason(code: Option<i32>) -> String {
+    match code {
+        None => "exit requested: the last window closed".to_string(),
+        Some(tauri::RESTART_EXIT_CODE) => "exit requested by the app: restart".to_string(),
+        Some(code) => format!("exit requested by the app, code {code}"),
+    }
+}
+
+/// The `exit` reason for a window event `what` of the window `label`.
+pub fn window_reason(label: &str, what: &str) -> String {
+    format!("window '{}' {what}", one_line(label))
 }
 
 /// Sets a panic hook that appends a record to `log` and then calls the hook it replaced;
@@ -141,6 +186,7 @@ fn record_of(info: &std::panic::PanicHookInfo<'_>) -> String {
     panic_record(
         SystemTime::now(),
         std::process::id(),
+        memegit_core::platform::module_base(),
         &name,
         &location,
         message,
@@ -148,21 +194,22 @@ fn record_of(info: &std::panic::PanicHookInfo<'_>) -> String {
     )
 }
 
-/// A panic's record: a heading line (time, version, system, process, thread), where it
-/// happened, its message ([`message_line`]) and its backtrace (capped at
-/// [`MAX_BACKTRACE_BYTES`], indented).
+/// A panic's record: a heading line (time, version, system, process, the executable's base
+/// address when known, thread), where it happened, its message ([`message_line`]) and its
+/// backtrace (capped at [`MAX_BACKTRACE_BYTES`], indented).
 fn panic_record(
     time: SystemTime,
     pid: u32,
+    base: Option<usize>,
     thread: &str,
     location: &str,
     message: &str,
     backtrace: &str,
 ) -> String {
-    let (os, arch) = (memegit_core::platform::OS_NAME, std::env::consts::ARCH);
     let mut out = format!(
-        "[{}] panic: memegit {VERSION}, {os} {arch}, pid {pid}, thread {thread}\n",
-        utc_time(time)
+        "[{}] panic: {}, thread {thread}\n",
+        utc_time(time),
+        about_run(pid, base)
     );
     out.push_str(&format!("  at: {}\n", one_line(location)));
     out.push_str(&format!("  message: {}\n", message_line(message)));
@@ -178,6 +225,57 @@ fn panic_record(
         out.push_str("    … (the rest of the backtrace is left out)\n");
     }
     out
+}
+
+/// What every heading says of the run: `memegit <version>, <os> <arch>, pid <pid>` and, when
+/// known, `, module base 0x…` (as many hexadecimal digits as a pointer has, as the
+/// native-crash line writes it).
+fn about_run(pid: u32, base: Option<usize>) -> String {
+    let (os, arch) = (memegit_core::platform::OS_NAME, std::env::consts::ARCH);
+    let mut out = format!("memegit {VERSION}, {os} {arch}, pid {pid}");
+    if let Some(base) = base {
+        let digits = (usize::BITS / 4) as usize;
+        out.push_str(&format!(", module base 0x{base:0digits$X}"));
+    }
+    out
+}
+
+/// The `start` record of the run `pid` at `time`.
+fn start_record(time: SystemTime, pid: u32, base: Option<usize>) -> String {
+    format!("[{}] start: {}\n", utc_time(time), about_run(pid, base))
+}
+
+/// An `exit` record at `time` naming `reason` (on one line).
+fn exit_record(time: SystemTime, reason: &str) -> String {
+    format!("[{}] exit: {}\n", utc_time(time), one_line(reason))
+}
+
+/// The work of [`note_exit`] for `session` at `now`.
+fn note_exit_to(session: Option<&Session>, now: SystemTime, reason: &str) {
+    if let Some(session) = session {
+        append(&session.dir.join(FILE_NAME), &exit_record(now, reason));
+    }
+}
+
+/// The work of [`begin_session`] in `dir`: `None`, writing nothing, when `measuring`;
+/// else [`begin_session_in`], then this run's `start` record, as a [`Session`].
+fn start_session(
+    dir: &Path,
+    measuring: bool,
+    pid: u32,
+    now: SystemTime,
+    base: Option<usize>,
+    alive: &dyn Fn(u32) -> bool,
+) -> Option<Session> {
+    if measuring {
+        return None;
+    }
+    let marker = begin_session_in(dir, pid, now, alive);
+    append(&dir.join(FILE_NAME), &start_record(now, pid, base));
+    Some(Session {
+        dir: dir.to_path_buf(),
+        marker,
+    })
 }
 
 /// A panic's message as the log keeps it: redacted as the operation log redacts (secrets
@@ -388,6 +486,7 @@ mod tests {
         let record = panic_record(
             at(1_798_329_600),
             42,
+            None,
             "'main'",
             "src/lib.rs:10:5",
             "boom\nsecond line",
@@ -408,6 +507,93 @@ mod tests {
             "{}",
             record.len()
         );
+    }
+
+    /// Without a module base (Unix) the heading says nothing of one; with one (Windows) it
+    /// names it in pointer-wide upper-case hexadecimal.
+    #[test]
+    fn the_heading_names_the_module_base_only_when_known() {
+        let without = panic_record(at(0), 1, None, "'t'", "f.rs:1:1", "m", "");
+        assert!(!without.contains("module base"), "{without}");
+        let with = panic_record(at(0), 1, Some(0x7FF6_A1B0_0000), "'t'", "f.rs:1:1", "m", "");
+        let digits = (usize::BITS / 4) as usize;
+        let base = format!(
+            ", module base 0x{:0digits$X}, thread 't'\n",
+            0x7FF6_A1B0_0000_usize
+        );
+        assert!(with.contains(&base), "{with}");
+        #[cfg(unix)]
+        assert_eq!(memegit_core::platform::module_base(), None);
+    }
+
+    /// The two session records, one line each.
+    #[test]
+    fn start_and_exit_records_are_one_line() {
+        let (os, arch) = (memegit_core::platform::OS_NAME, std::env::consts::ARCH);
+        assert_eq!(
+            start_record(at(1_798_329_600), 77, None),
+            format!("[2026-12-27T00:00:00Z] start: memegit {VERSION}, {os} {arch}, pid 77\n")
+        );
+        assert_eq!(
+            exit_record(at(1_798_329_600), "window 'main'\nclose requested"),
+            "[2026-12-27T00:00:00Z] exit: window 'main' close requested\n"
+        );
+        assert_eq!(
+            exit_requested_reason(None),
+            "exit requested: the last window closed"
+        );
+        assert_eq!(
+            exit_requested_reason(Some(tauri::RESTART_EXIT_CODE)),
+            "exit requested by the app: restart"
+        );
+        assert_eq!(
+            exit_requested_reason(Some(1)),
+            "exit requested by the app, code 1"
+        );
+        assert_eq!(
+            window_reason("main", "destroyed"),
+            "window 'main' destroyed"
+        );
+    }
+
+    /// A run that starts and ends cleanly leaves its `start` and `exit` lines and no marker,
+    /// and the next start reports nothing of it.
+    #[test]
+    fn a_clean_session_leaves_start_and_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = start_session(dir.path(), false, 11, at(0), None, &|_| false).unwrap();
+        note_exit_to(
+            Some(&session),
+            at(1),
+            "exit requested: the last window closed",
+        );
+        note_exit_to(Some(&session), at(2), "exit event");
+        std::fs::remove_file(&session.marker).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
+        let kinds: Vec<&str> = text
+            .lines()
+            .map(|l| l.split("] ").nth(1).unwrap().split(':').next().unwrap())
+            .collect();
+        assert_eq!(kinds, ["start", "exit", "exit"], "{text}");
+        assert!(text.contains("] exit: exit event\n"));
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, [FILE_NAME]);
+        start_session(dir.path(), false, 12, at(3), None, &|_| false).unwrap();
+        let after = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
+        assert!(!after.contains("unclean end"), "{after}");
+    }
+
+    /// A measurement run writes no marker and no record; an exit without a session writes
+    /// nothing.
+    #[test]
+    fn a_measurement_run_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(start_session(dir.path(), true, 13, at(0), None, &|_| false).is_none());
+        note_exit_to(None, at(1), "exit event");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     /// The hook writes a record when a thread panics, then the hook it replaced runs; the

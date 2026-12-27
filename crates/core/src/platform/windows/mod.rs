@@ -26,7 +26,8 @@
 //! - `rules.rs`: the text work behind `fs.rs` and `env.rs` (names, case-blind comparison, the
 //!   `\\?\` prefix, retries, `PATHEXT`), compiled into the tests on every system.
 //! - `crash.rs`, the crash log's native-crash line: `record_native_crashes`
-//!   (`SetUnhandledExceptionFilter`, writing to a handle opened in advance); `crash_line.rs`
+//!   (`SetUnhandledExceptionFilter`, writing to a handle opened in advance), `module_base`
+//!   (`GetModuleHandleW(NULL)`); `crash_line.rs`
 //!   builds the line without allocating, compiled into the tests on every system.
 //! - `acl.rs`, owner-only folders and files (protected DACLs): `make_private_dir`,
 //!   `create_private_dir`, `write_private_file`.
@@ -81,7 +82,7 @@ mod repo;
 mod rules;
 
 pub(super) use self::acl::{create_private_dir, make_private_dir, write_private_file};
-pub(super) use self::crash::record_native_crashes;
+pub(super) use self::crash::{module_base, record_native_crashes};
 pub(super) use self::env::{
     CAT_PROGRAM, COPY_PROGRAM, SED_PROGRAM, app_local_dir, git_candidates, is_executable,
     key_parent, no_answer_program, process_env, program_in, random_bytes, terminal_shell,

@@ -22,7 +22,7 @@ compile_error!("memegit: Linux is not ported yet (stream S1).");
 //   rename_over;
 // - other: random_bytes, process_env, no_answer_program, COPY_PROGRAM, CAT_PROGRAM,
 //   SED_PROGRAM, NULL_DEVICE, no_hooks_path, shell_word_path, record_native_crashes
-//   (nothing: unix.rs).
+//   (nothing: unix.rs), module_base (None: unix.rs).
 // - repository rules (stream W-E): compares_executable_bit, working_file_executable,
 //   LINKS_MAY_BE_FILES, MAKING_LINKS_MAY_BE_REFUSED, canonical_starts_with, canonical_same,
 //   listed_path_matches, NAME_SEPARATORS, listed_path_allowed, env_name_key,

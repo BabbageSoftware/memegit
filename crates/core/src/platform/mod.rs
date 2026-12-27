@@ -177,6 +177,13 @@ pub fn record_native_crashes(log: std::fs::File) {
     os::record_native_crashes(log);
 }
 
+/// Where the app's executable is loaded in memory, for the crash log: an address it records
+/// minus this base is a place in the program, the same in every run (with the build's symbol
+/// file it names a function). Windows only (`GetModuleHandleW(NULL)`); `None` on Unix.
+pub fn module_base() -> Option<usize> {
+    os::module_base()
+}
+
 /// What [`dir_identity`] found at a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirIdentity {
