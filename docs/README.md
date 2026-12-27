@@ -14,6 +14,7 @@ Start with the part that fits what you want to do.
 
 For the person using the app:
 
+- [Installing memegit](user/installing.md)
 - [Getting started](user/getting-started.md)
 - [Conflicts](user/conflicts.md) and [Automatic conflict resolution](user/auto-resolve.md)
 - [Undo](user/undo.md)
@@ -29,6 +30,11 @@ For a developer:
 - [Building and running](develop/building.md) and [Checks](develop/checks.md)
 - [Adding a command](develop/adding-a-command.md) and
   [Adding a language to automatic resolution](develop/adding-a-language.md)
+
+## The project
+
+[project.md](project.md) says where memegit stands (its version and the systems it runs on) and
+names the projects it is built on.
 
 ## Manual checks
 

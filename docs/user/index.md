@@ -8,6 +8,7 @@ undone with ⌘Z (Ctrl+Z on Windows and Linux).
 
 ## Start
 
+- [Installing memegit](installing.md): download and install memegit, and verify a download.
 - [Getting started](getting-started.md): open, create or clone a repository, and find your way
   around the window.
 - [Settings](settings.md): auto fetch, how many commits load, merging, the default pull,
