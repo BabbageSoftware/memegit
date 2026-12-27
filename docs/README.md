@@ -1,6 +1,6 @@
 # memegit documentation
 
-memegit is a Git client for macOS. Its documentation has four parts, each for a different reader.
+memegit is a Git client for Windows and macOS. Its documentation has four parts, each for a different reader.
 Start with the part that fits what you want to do.
 
 | Part | For | What it holds |

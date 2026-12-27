@@ -1,7 +1,8 @@
 # Building on Windows
 
-Windows support is in progress. Nothing has been built or run on Windows yet, and the README
-still lists Windows as not supported. This page is for the person who builds memegit on a Windows
+Windows support is in progress. From v0.2.0 on, the release workflow
+(`.github/workflows/release.yml`) builds and releases it for Windows; it is not built on this
+project's Mac. This page is for the person who builds memegit on a Windows
 PC during the port: what to install, the one script to run, and the log file to send back.
 
 The code for Windows is written on a Mac that has no Windows compiler. Each round goes like this:

@@ -33,7 +33,7 @@ const PACKAGE_ID = "BabbageSoftware.memegit";
 // A schema version every current winget client reads; a newer one can be used when the
 // manifest is submitted (docs/develop/releasing.md).
 const MANIFEST_VERSION = "1.6.0";
-// The README's first line, without "for macOS": the packages below are Windows ones.
+// The README's tagline, without "for Windows and macOS": the packages below are Windows ones.
 const DESCRIPTION = "A quick desktop Git client, with a Rust core, that runs your own Git.";
 
 /** A refused input: its message is the one line printed. */

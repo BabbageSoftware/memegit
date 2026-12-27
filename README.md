@@ -55,27 +55,13 @@ memegit updates itself. [Installing memegit](docs/user/installing.md) has every 
   curl -fsSL https://raw.githubusercontent.com/BabbageSoftware/memegit/main/install.sh | sh
   ```
 
-  It checks the download and never asks for your password; it catches a damaged download, not a
-  compromised release (`gh attestation verify` below does). [Read the script](https://raw.githubusercontent.com/BabbageSoftware/memegit/main/install.sh) first.
+  It checks the download and never asks for your password. [Read the script](https://raw.githubusercontent.com/BabbageSoftware/memegit/main/install.sh) first.
 - Or download `memegit_<version>_aarch64.dmg` from the [latest release](https://github.com/BabbageSoftware/memegit/releases/latest) and drag memegit into Applications.
   macOS refuses the first open: in **System Settings → Privacy & Security**, choose **Open Anyway** beside the message about memegit, and confirm. This is needed once.
 
 An Intel Mac has no download: build from source.
 
-### Verify a download
-
-From the release after v0.2.1, each release carries `SHA256SUMS`. In the downloaded file's folder:
-
-```sh
-shasum -a 256 -c SHA256SUMS --ignore-missing
-```
-
-In PowerShell, `(Get-FileHash <file>).Hash -eq '<sum from the file's line>'` prints `True` if they match.
-The [GitHub CLI](https://cli.github.com) shows a file came from this repository's release workflow:
-
-```sh
-gh attestation verify <file> -R BabbageSoftware/memegit
-```
+To check a download's checksum or where it was built, see [Installing memegit](docs/user/installing.md#verify-a-download).
 
 ## Build from source
 
