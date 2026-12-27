@@ -18,6 +18,8 @@ undone with ⌘Z (Ctrl+Z on Windows and Linux).
 - [Commit graph](commit-graph.md): read the graph, choose which commits it shows, search it and
   select commits.
 - [Viewing changes](viewing-changes.md): read the diff of a file or of a commit.
+- [File history and blame](file-history.md): list the commits that changed a file, and see who last
+  changed each line.
 - [Command palette](command-palette.md): find any action, branch, file, repository or commit by
   typing.
 
