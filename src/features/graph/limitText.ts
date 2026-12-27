@@ -26,16 +26,21 @@ export function commitCount(n: number): string {
   return n.toLocaleString();
 }
 
-/** The line below the last row of a graph in `scope` cut at its limit of `limit` commits. */
-export function endLine(scope: GraphScope, limit: number): string {
+/**
+ * The line below the last row of a graph in `scope` cut at its limit of `limit` commits;
+ * `raised` when that limit is the tab's, raised for this session above the one in Settings
+ * (a new limit in Settings replaces it, so the advice stays true).
+ */
+export function endLine(scope: GraphScope, limit: number, raised = false): string {
   const n = commitCount(limit);
+  const tab = raised ? ", loaded for this tab" : "";
   switch (scope) {
     case "CurrentBranch":
-      return `Showing the newest ${n} commits of this branch. Change the limit in Settings.`;
+      return `Showing the newest ${n} commits of this branch${tab}. Change the limit in Settings.`;
     case "Mine":
-      return `Showing your commits among the newest ${n}. Change the limit in Settings.`;
+      return `Showing your commits among the newest ${n}${tab}. Change the limit in Settings.`;
     default:
-      return `Showing the newest ${n} commits. Change the limit in Settings.`;
+      return `Showing the newest ${n} commits${tab}. Change the limit in Settings.`;
   }
 }
 

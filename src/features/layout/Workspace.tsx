@@ -53,10 +53,16 @@
  * line. The menu of the commit HEAD points at offers `Amend last commit…`. A selected commit
  * the graph drops (no longer in the history) gives way to HEAD's commit on a clean, idle
  * tree, else to none; HEAD's commit itself is kept until the references read says HEAD moved.
+ *
+ * A match of the search of the whole history that the graph has not loaded is shown on the
+ * right in place of the selection (`older`): its details under the line that says it is older
+ * than the graph shows and offers to load the graph up to it (`graph/OlderCommit.tsx`). Any
+ * selection, Back included, puts the selection's own panel back; loading the graph up to the
+ * commit selects it in the graph once the graph holds it.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
-import { commands, type HeadState, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
+import { commands, type GraphScope, type HeadState, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { onScrollMeasured, runDiffScript } from "../../measure/measure";
 import { backAction, backOffered } from "../actions/appActions";
@@ -78,6 +84,7 @@ import { GraphCanvas, type GraphHandle, type GraphInfo } from "../graph/GraphCan
 import { GraphHeader } from "../graph/GraphHeader";
 import type { Run } from "../graph/run";
 import { ScopeChips } from "../graph/ScopeChips";
+import { OlderCommit } from "../graph/OlderCommit";
 import { SearchBox } from "../graph/SearchBox";
 import { DragChip } from "../drag/DragChip";
 import { dragRefsRead, useDropTarget } from "../drag/drag";
@@ -133,6 +140,10 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   // As this tab was left; a new tab starts from the defaults.
   const [initial] = useState(() => viewOf(repoId));
   const [selectedOid, setSelected] = useState<string | null>(initial.selectedOid);
+  // A commit the graph has not loaded, picked from a search of the whole history, with the
+  // commit limit the graph had then and the scope it was found in: its details are shown
+  // until anything is selected or the graph's scope changes.
+  const [older, setOlder] = useState<{ oid: string; limit: number; scope: GraphScope } | null>(null);
   // The run the graph selected, anchored at the selected commit; not kept with the tab.
   const [run, setRun] = useState<Run | null>(null);
   const runNow = useRef(run);
@@ -158,6 +169,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   };
   /** Selects one commit (or none); a run that commit does not anchor goes. */
   const setSelectedOid = (oid: string | null) => {
+    setOlder(null);
     keptDrop.current = null;
     dropPick.current = null;
     // A palette ask not yet taken by the working changes never fires later (`requests.ts`).
@@ -641,6 +653,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               repoId={repoId}
               graph={graph}
               inputRef={searchInput}
+              onOlder={(oid, limit, scope) => setOlder({ oid, limit, scope })}
               before={<ScopeChips info={graphInfo} onChoose={(scope) => graph.current?.setScope(scope)} />}
             />
             <GraphHeader refsWidth={refsCol} onRefsWidth={setRefsCol} preview={rowShown ? null : <PreviewLine repoId={repoId} />} />
@@ -723,11 +736,31 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
         </section>
         <Resizer label="Resize details" value={right} onChange={setRight} invert />
         <aside
-          aria-label={selectedOid ? "Commit details" : "Working changes"}
+          aria-label={selectedOid || older ? "Commit details" : "Working changes"}
           style={{ width: right }}
           className="flex shrink-0 flex-col bg-surface"
         >
-          {backOffered(selectedOid) ? (
+          {older !== null ? (
+            <>
+              <button
+                className="shrink-0 border-b border-line px-3 py-1 text-left text-xs text-fg-muted hover:bg-raised hover:text-fg"
+                onClick={() => back.run()}
+              >
+                {back.short ?? back.label}
+              </button>
+              <OlderCommit
+                repoId={repoId}
+                oid={older.oid}
+                limit={graphInfo?.limit ?? older.limit}
+                scope={older.scope}
+                onScopeChanged={() => setOlder(null)}
+                onLoaded={(oid) => graph.current?.reveal(oid)}
+              />
+              <div className="min-h-0 flex-1">
+                <CommitDetails repoId={repoId} oid={older.oid} onError={onError} diffHost={diffHost} onDiffOpen={onDiffOpen} />
+              </div>
+            </>
+          ) : backOffered(selectedOid) ? (
             <>
               <button
                 className="shrink-0 border-b border-line px-3 py-1 text-left text-xs text-fg-muted hover:bg-raised hover:text-fg"

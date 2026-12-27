@@ -1,10 +1,10 @@
 # Commands
 
-The interface can call 150 commands. This page lists each of them, grouped by what it is for. The
+The interface can call 160 commands. This page lists each of them, grouped by what it is for. The
 count is the length of the `collect_commands!` list in `specta_builder` (`src-tauri/src/lib.rs`).
 It equals the number of functions under `src-tauri/src/` with the `#[tauri::command]` attribute
 and the number of entries in the `commands` object of the generated `src/ipc/bindings.ts`. The
-three lists name the same 150 commands.
+three lists name the same 160 commands.
 
 Events are listed on [events.md](events.md), the settings file on [settings.md](settings.md), the
 Git configuration keys on [git-config.md](git-config.md). The other reference pages are listed on
@@ -15,8 +15,8 @@ Git configuration keys on [git-config.md](git-config.md). The other reference pa
 - [How to read this page](#how-to-read-this-page)
 - [Shared rules](#shared-rules)
 - [Repository and tabs](#repository-and-tabs) (8)
-- [Reading](#reading) (9)
-- [The graph](#the-graph) (6)
+- [Reading](#reading) (12)
+- [The graph](#the-graph) (9)
 - [Working changes and the index](#working-changes-and-the-index) (5)
 - [Commits and history](#commits-and-history) (6)
 - [Branches and tags](#branches-and-tags) (10)
@@ -29,7 +29,7 @@ Git configuration keys on [git-config.md](git-config.md). The other reference pa
 - [Git flow](#git-flow) (5)
 - [Undo steps](#undo-steps) (5)
 - [Terminal](#terminal) (5)
-- [Settings and misc](#settings-and-misc) (12)
+- [Settings and misc](#settings-and-misc) (16)
 - [Measurement](#measurement) (2)
 
 ## How to read this page
@@ -159,11 +159,20 @@ What each read asks of Git, caps and keeps is on [reads.md](../architecture/read
 | `forecast` | `id`, `kind: ForecastKind`, `rev` | `Forecast` | read | What a merge, rebase, cherry-pick, revert or reset of `rev` would do to the current branch, worked out without running Git. |
 | `rebaseList` | `id`, `from: RebaseFrom` | `RebaseList` | read | The commits an interactive rebase from `from` would rewrite, for its dialog. |
 | `rebaseStarts` | `id` | `RebaseStart[]` | read | The commits of the current branch an interactive rebase can start from, newest first. |
+| `fileHistory` | `id`, `path`, `from?`, `skip: number`, `ask: number` | `HistoryPage` | read | One page (200 commits) of the history of `path`, newest first, renames followed (`git log --follow`), from commit `from` or HEAD, `skip` commits into the walk. |
+| `blameFile` | `id`, `path`, `of: BlameOf`, `ask: number` | `BlameAnswer` | read | Which commit last changed each line of `path` in a commit's, the index's or the working tree's version (`git blame --incremental`), or why it is not blamed. |
+| `readCancel` | `id`, `lane: ReadLane`, `ask: number` | `null` | read | Cancels the history or blame read of request `ask`, when it is still the one running in that lane. |
 
 `status` coalesces calls: at most one runs per repository, and calls that arrive meanwhile share the
 one run queued behind it (`StatusRuns`). For a repository that configures a filter driver it runs
 `git status`. When no operation is in progress it may remove the app's leftover interactive-rebase
 folder, the one file change a read makes ([reads.md](../architecture/reads.md#status)).
+
+`fileHistory` and `blameFile` run Git through the app's runner (`src-tauri/src/commands/file_history.rs`),
+unlogged, with prompts refused, no network and no program the repository names; each runs in a lane
+of its own per repository, where a newer request cancels the older one. `ask` is the interface's
+number for the request, which `readCancel` names
+([reads.md](../architecture/reads.md#file-history-and-blame)).
 
 Checks: `oid` must be a full 40-character commit id in lower-case hexadecimal: otherwise `"OID" is
 not a full commit id.` (`parse_oid`). A `path` is checked by its text with `Repo::check_relative`
@@ -189,6 +198,9 @@ it; rows of an older generation are stale.
 | `graphSearch` | `id`, `query` | `GraphMatches` | read | Rows whose message or author contains `query` (ignoring case), or whose id starts with it (4 or more hexadecimal digits). At most 10,000 matches (`MAX_MATCHES`). |
 | `graphIndexOf` | `id`, `oid` | `GraphIndex` | read | The row of commit `oid`, if it is known yet, and why it has none (past the limit, outside the scope, or the graph is being replaced by the exact walk). |
 | `graphRun` | `id`, `anchor`, `to: RunTo` | `GraphRun` | read | The commits of the run from `anchor` toward `to`, newest first; `capped` when it stopped at 200 commits (`MAX_RUN`). |
+| `graphSearchHistory` | `id`, `query`, `skip: number`, `opId` | `GraphHistory` | read | Searches the whole history of the graph's scope, past the commits the graph loads, for `query`, from `skip` matches on. Runs as operation `opId`, which `opCancel` ends. |
+| `graphLoadTo` | `id`, `oid`, `opId` | `GraphLoadTo` | app | Raises the tab's commit limit for this session just enough to load commit `oid`, replacing the graph one generation later; `TooOld` past the largest allowed limit, `NotInHistory` outside the scope. Runs as operation `opId`. |
+| `graphIndexesOf` | `id`, `oids: string[]` | `GraphIndexes` | read | The rows of commits `oids` in the current graph, in the order asked, for a history search's marks. |
 | `graphSetScope` | `id`, `scope: GraphScope` | `GraphLength` | app | Makes `scope` the scope of the tab's graph: a new graph one generation later, unless `scope` is the one last asked for and `user.email` (read again for Mine, and when the graph has none) is as the graph has it. |
 
 `graphSetScope` answers with the new graph before any of its rows are known; its progress follows as
@@ -786,7 +798,7 @@ longer open.`
 
 ## Settings and misc
 
-`src-tauri/src/commands/misc.rs` and `lib.rs`. Each setting, its default and its range are on
+`src-tauri/src/commands/misc.rs`, `updates.rs` and `lib.rs`. Each setting, its default and its range are on
 [settings.md](settings.md).
 
 | Command | Arguments | Returns | Kind | What it does |
@@ -803,6 +815,10 @@ longer open.`
 | `promptHelperMissing` | | `string` or `null` | read | Why Git cannot ask for a password or passphrase in this run; `null` when prompts work. |
 | `previewTemplates` | | `PreviewTemplate[]` | read | The Git command template of each write variant, for the interface's previews. |
 | `oplogList` | | `OpLogEntry[]` | read | The kept operation log entries, oldest first. New ones arrive as `OpLogAdded`. |
+| `settingsSetAutoUpdate` | `on: boolean` | `null` | app | Saves whether updates install automatically; also the answer to the first start's question. |
+| `updateCheck` | | `UpdateFound` or `null` | GitHub | Asks the project's GitHub release for a newer version (`src-tauri/src/updates.rs`); `null` when there is none, and always in a debug build or a measurement run. |
+| `updateDownload` | | `null` | GitHub | Downloads the update found last and checks its signature, to be installed when the app quits or by `updateInstall`. |
+| `updateInstall` | | `null` | GitHub | Installs the update found last now (downloading it first when needed) and starts the new version. |
 
 The settings commands write the settings file at once, while the session lock is held; a failed
 write fails the command and changes nothing. Setting a value equal to the saved one writes nothing.

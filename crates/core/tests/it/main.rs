@@ -35,6 +35,7 @@ mod graph;
 mod graph_run;
 mod helpers;
 mod history_ops;
+mod history_search;
 mod index_ops;
 mod merge_tool;
 mod net_runs;

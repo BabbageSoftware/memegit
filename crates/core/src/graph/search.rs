@@ -90,7 +90,7 @@ fn starts_with(bytes: &[u8], digits: &[u8]) -> bool {
 }
 
 /// Whether `message` contains the lowercase `needle`, ignoring case.
-fn contains(message: &[u8], needle: &str, lowered: &mut Vec<u8>) -> bool {
+pub(super) fn contains(message: &[u8], needle: &str, lowered: &mut Vec<u8>) -> bool {
     if message.is_ascii() {
         if !needle.is_ascii() {
             return false;
