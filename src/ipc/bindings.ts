@@ -2068,7 +2068,13 @@ export type ErrorKind =
 /**  GitHub refused for want of a permission of the sign-in: connect again in Settings. */
 "GithubNoPermission" | 
 /**  GitHub's rate limit refused a request about a repository. */
-"GithubRateLimited";
+"GithubRateLimited" | 
+/**
+ *  A search of the whole history refused its text before reading anything: one holding
+ *  NUL, or longer than `graph::MAX_HISTORY_QUERY` bytes. The interface says it at the
+ *  search field, not as a notice.
+ */
+"SearchTextRefused";
 
 /**  What the interface shows of a repository's fetches. */
 export type FetchStatus = FetchStatus_Serialize | FetchStatus_Deserialize;

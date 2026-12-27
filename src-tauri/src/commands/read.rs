@@ -1430,7 +1430,7 @@ mod tests {
         let (_dir, state, id, _ids) = open_long(3);
         for query in ["a\0b".to_string(), "x".repeat(1025)] {
             let e = search_history_of(&state, id, &query, 0).unwrap_err();
-            assert_eq!(e.kind, ErrorKind::Internal, "{}", e.message);
+            assert_eq!(e.kind, ErrorKind::SearchTextRefused, "{}", e.message);
         }
         let e = tauri::async_runtime::block_on(graph_search_history_in(
             &state,

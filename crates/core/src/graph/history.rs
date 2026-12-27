@@ -186,13 +186,13 @@ impl Matcher {
     fn new(query: HistoryQuery<'_>) -> Result<Option<Matcher>> {
         if query.text.contains('\0') {
             return Err(CoreError::new(
-                ErrorKind::Internal,
+                ErrorKind::SearchTextRefused,
                 "The search text holds a NUL character.",
             ));
         }
         if query.text.len() > MAX_HISTORY_QUERY {
             return Err(CoreError::new(
-                ErrorKind::Internal,
+                ErrorKind::SearchTextRefused,
                 format!(
                     "Search all history takes at most {} bytes of text.",
                     grouped(MAX_HISTORY_QUERY)

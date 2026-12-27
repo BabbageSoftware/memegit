@@ -155,7 +155,7 @@ fn a_text_holding_nul_or_too_long_is_refused() {
             email: None,
         };
         let e = search_history(&repo, query, 0, HISTORY_PAGE, &cancel).unwrap_err();
-        assert_eq!(e.kind, ErrorKind::Internal, "{}", e.message);
+        assert_eq!(e.kind, ErrorKind::SearchTextRefused, "{}", e.message);
         if text.len() > 3 {
             assert_eq!(
                 e.message, "Search all history takes at most 1,024 bytes of text.",
