@@ -25,15 +25,26 @@
  * newest 1,000").
  *
  * The bar holds what the owner puts before the field (the scope chips), in one row.
+ *
+ * When the graph was cut at its commit limit (and only then: a graph that holds every commit
+ * has nothing more to find), the count is followed by Search all history, which ⌘↩ (Ctrl+Enter
+ * on Windows and Linux) in the field also runs: a search of the whole history of the graph's
+ * scope (`historySearch.tsx`), listed under the bar. In the field, the arrow keys move through
+ * that list and Enter on a row chosen so picks it; a row is picked by a click too. A commit the
+ * graph has loaded is selected and scrolled to (`reveal`); any other is handed to the owner
+ * (`onOlder`), which shows its details. Typing, Escape, another scope and leaving the tab end
+ * a search of the whole history still running, and drop its results.
  */
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from "react";
-import { commands, type GraphMatches, type RepoId } from "../../ipc/bindings";
+import { commands, type GraphMatches, type HistoryHit, type RepoId } from "../../ipc/bindings";
+import { isMac, modPressed } from "../../platform";
 import { toCoreError } from "../../ipc/errors";
 import { onGraphProgress } from "../../ipc/events";
 import { notifyError } from "../oplog/Notice";
 import { BAR_FIELD, BAR_FIELD_CLASS, FIRST_BAR } from "../layout/bars";
 import { saveView, viewOf } from "../layout/viewState";
 import type { GraphHandle } from "./GraphCanvas";
+import { HistoryResults, moveActive, SEARCH_ALL, searchAllKey, useHistorySearch } from "./historySearch";
 import { commitCount, searchWhere } from "./limitText";
 
 /** How long typing must pause before the query is sent. */
@@ -49,13 +60,19 @@ type Props = {
   inputRef?: Ref<HTMLInputElement>;
   /** Shown in the bar before the query box. */
   before?: ReactNode;
+  /**
+   * A match of the whole history the graph has not loaded was picked: commit `oid`, older
+   * than the newest `limit` commits the graph was built with. Without it such a pick does
+   * nothing.
+   */
+  onOlder?: (oid: string, limit: number) => void;
 };
 
 /** An answer taken: the core's matches, the query they answer, and the match reached (-1: none yet). */
 type Found = GraphMatches & { query: string; at: number };
 
 /** The search bar above the graph: `before`, the query box and the count, said in a live region. */
-export function SearchBox({ repoId, graph, inputRef, before }: Props) {
+export function SearchBox({ repoId, graph, inputRef, before, onOlder }: Props) {
   const [query, setQueryState] = useState(() => viewOf(repoId).query);
   const setQuery = (q: string) => {
     saveView(repoId, { query: q });
@@ -71,6 +88,12 @@ export function SearchBox({ repoId, graph, inputRef, before }: Props) {
   const foundNow = useRef<Found | null>(null);
   foundNow.current = found;
   const countId = useId();
+  const listId = useId();
+  const all = useHistorySearch(repoId);
+  // The row of the whole history's results chosen with the arrow keys; -1 for none.
+  const [active, setActive] = useState(-1);
+  const older = useRef(onOlder);
+  older.current = onOlder;
 
   function search(q: string) {
     const n = ++asked.current.n;
@@ -95,6 +118,30 @@ export function SearchBox({ repoId, graph, inputRef, before }: Props) {
     timer.current = null;
     asked.current = { query: "", n: asked.current.n + 1 };
     setFound(null);
+    all.clear();
+    setActive(-1);
+  }
+
+  /** Whether Search all history is offered: the count shown is of a graph cut at its limit, and its results are not listed. */
+  const offered = found !== null && found.query === query && found.truncated && all.history?.query !== query;
+
+  function searchAll() {
+    if (!offered || !found) return;
+    setActive(-1);
+    all.start(query, found.scope, found.limit);
+  }
+
+  /** Shows `hit`: selected in the graph when loaded there, else handed to the owner. */
+  function pick(hit: HistoryHit) {
+    const limit = all.history?.limit ?? 0;
+    commands.graphIndexOf(repoId, hit.oid).then(
+      (where) => {
+        if (!alive.current) return;
+        if (where.index !== null) graph.current?.reveal(hit.oid);
+        else older.current?.(hit.oid, limit);
+      },
+      (e) => alive.current && notifyError(toCoreError(e)),
+    );
   }
 
   useEffect(() => {
@@ -140,8 +187,17 @@ export function SearchBox({ repoId, graph, inputRef, before }: Props) {
       graph.current?.focus();
       return;
     }
+    const results = all.history?.matches ?? [];
+    const moved = moveActive(e, active, results.length);
+    if (moved !== null) {
+      e.preventDefault();
+      setActive(moved);
+      return;
+    }
     if (e.key !== "Enter") return;
     e.preventDefault();
+    if (modPressed(e)) return searchAll();
+    if (active >= 0 && active < results.length) return pick(results[active]);
     if (!found || found.query !== query || found.rows.length === 0 || found.generation !== newest.current) return;
     const n = found.rows.length;
     const at = found.at < 0 ? (e.shiftKey ? n - 1 : 0) : (found.at + (e.shiftKey ? n - 1 : 1)) % n;
@@ -150,26 +206,54 @@ export function SearchBox({ repoId, graph, inputRef, before }: Props) {
   }
 
   return (
-    <div style={{ height: FIRST_BAR }} className="flex shrink-0 items-center gap-2 border-b border-line bg-surface px-2 text-xs">
-      {before}
-      <input
-        ref={inputRef}
-        type="search"
-        aria-label="Search commits"
-        aria-describedby={countId}
-        placeholder="Search messages, authors, ids"
-        value={query}
-        spellCheck={false}
-        autoCapitalize="off"
-        autoCorrect="off"
-        onChange={(e) => change(e.target.value)}
-        onKeyDown={onKeyDown}
-        style={{ height: BAR_FIELD }}
-        className={`min-w-0 flex-1 ${BAR_FIELD_CLASS}`}
-      />
-      <span id={countId} aria-live="polite" className="shrink-0 text-fg-muted">
-        {found && found.query === query ? describe(found) : ""}
-      </span>
+    <div className="flex shrink-0 flex-col">
+      <div style={{ height: FIRST_BAR }} className="flex shrink-0 items-center gap-2 border-b border-line bg-surface px-2 text-xs">
+        {before}
+        <input
+          ref={inputRef}
+          type="search"
+          aria-label="Search commits"
+          aria-describedby={countId}
+          aria-controls={all.history && all.history.matches.length > 0 ? listId : undefined}
+          aria-activedescendant={active >= 0 ? `${listId}-${active}` : undefined}
+          placeholder="Search messages, authors, ids"
+          value={query}
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          onChange={(e) => change(e.target.value)}
+          onKeyDown={onKeyDown}
+          style={{ height: BAR_FIELD }}
+          className={`min-w-0 flex-1 ${BAR_FIELD_CLASS}`}
+        />
+        <span id={countId} aria-live="polite" className="shrink-0 text-fg-muted">
+          {found && found.query === query ? describe(found) : ""}
+        </span>
+        {offered && (
+          <button
+            type="button"
+            title={`${SEARCH_ALL} (${searchAllKey()})`}
+            aria-keyshortcuts={isMac() ? "Meta+Enter" : "Control+Enter"}
+            className="shrink-0 rounded border border-border px-2 py-0.5 text-fg hover:bg-raised"
+            onClick={searchAll}
+          >
+            {SEARCH_ALL}
+          </button>
+        )}
+      </div>
+      {all.history && (
+        <HistoryResults
+          history={all.history}
+          active={active}
+          id={listId}
+          onPick={pick}
+          onMore={all.more}
+          onClose={() => {
+            all.clear();
+            setActive(-1);
+          }}
+        />
+      )}
     </div>
   );
 }
