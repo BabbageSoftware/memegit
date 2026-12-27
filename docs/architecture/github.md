@@ -160,7 +160,8 @@ other network use is a Git run.
   repository, the pull request list, a branch's open pull requests, creating a pull request, and
   the pages of people and labels.
 - Only the headers in `KEPT_HEADERS` are kept (`x-oauth-scopes`, `x-ratelimit-remaining`,
-  `x-ratelimit-reset`, `retry-after`, `link`); every other header is dropped unread.
+  `x-ratelimit-reset`, `retry-after`, `link`, `x-github-sso`); every other header is dropped
+  unread.
 - No text of the request goes into a failure.
 
 Paging: the next page is asked for by its number, never by an address from the answer. Of the
@@ -199,6 +200,37 @@ What GitHub answers is untrusted.
   reason after `GitHub did not add the key`. Both pass through `shown_text`, which drops control
   and format characters and cuts at 200 characters. A pull request merge (`pull_merge.rs`) is
   decided by the status alone; its body is never read.
+
+## Access after a failed run
+
+`access.rs` (core) and `src-tauri/src/access.rs` (app). When a fetch, pull or push (a tag's
+included, and the automatic fetch) fails, the writer has noted which remotes its Git runs failed
+against (`RepoWriter::take_remote_runs`, by operation id). For each one whose stored address reads
+as a `github.com` repository through the address check (`repos_write::remote_repo`, which gives
+nothing for an address holding a password), and only while an account is connected, the app sends
+one `GET /repos/OWNER/REPO` with the token (`access::ask`), on a blocking thread, through the
+shared agent. Nothing is asked before a run, after a run that worked, for a cancelled run or a push
+refused as behind, or for another host.
+
+Read of the answer: the status; on a `200`, `permissions.push`; on a `403`, `X-GitHub-SSO`; the
+rate limit's headers. `200` with `push` false after a push is `ReadOnly`; `404` is `NotVisible`;
+`403` with `X-GitHub-SSO` is `SignOnNeeded`; a rate-limited `403` or a `429` finds nothing; any other
+`403` is `OrgNotApproved`; a `401` drops the sign-in as every `401` does; anything else, no answer
+or a timeout, finds nothing, and the run's failure is shown as Git said it. Answers are kept per
+`owner/name` (letter case aside) and account for five minutes (`AccessCache`), not a network
+failure or a `401`; a run on the repository that works forgets it.
+
+A finding goes on the run's error (`CoreError::access`: tab, remote, owner, name, login,
+finding), and a mark per tab and remote is kept in memory until a run on that remote works
+(`GithubAccessChanged`). The button opens a page the app builds from its own mark
+(`githubAccessOpen`): `GithubPage::AppAccess`
+(`https://github.com/settings/connections/applications/<client id>`, the client id checked to be
+ASCII letters and digits) for `OrgNotApproved` and `NotVisible`; `GithubPage::OrgSignOn`
+(`https://github.com/orgs/<org>/sso`) for `SignOnNeeded`; the repository's page for `ReadOnly`.
+The sign-on page carries GitHub's `?authorization_request=<value>` only when the header holds
+`required; url=<address>` and that address parses as exactly that page (`web::sign_on_page`):
+`<org>` equal to the remote's owner (ASCII letter case aside) and `<value>` of `A`–`Z`, `a`–`z`,
+`0`–`9`, `-`, `_`, `.`, `~` and `%XX`, at most 512 bytes. Nothing of the header is logged or shown.
 
 ## Repositories and pull requests
 

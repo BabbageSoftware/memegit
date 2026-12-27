@@ -84,8 +84,9 @@ The list:
 - says `The list stopped before it was complete. Try again.` with **Retry** when GitHub stopped
   answering;
 - shows at most 1,000 repositories: `Showing the first 1,000. Type the address for others.`
-- leaves out repositories of an organisation that has not approved memegit: `Repositories of an
-  organisation that has not approved memegit are not listed.`
+- leaves out repositories of an organisation that has not approved memegit: `Missing a repository?
+  Its organisation may not have approved memegit.`, with **Grant access on GitHub**, which opens
+  memegit's page in your GitHub settings (see [GitHub](github.md#when-memegit-has-no-access-to-a-repository));
 - shows, for a repository that already has a GitHub remote, a **Related** group first: the
   repository it was forked from, marked `parent`, then its forks.
 

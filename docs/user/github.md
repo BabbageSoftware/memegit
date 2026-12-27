@@ -140,6 +140,35 @@ The Publish and New repository forms check the fields as you type:
 - `This repository runs its own program when you push. memegit will not use your GitHub sign-in
   for pushes here.`
 
+## When memegit has no access to a repository
+
+When a fetch, pull or push (by hand, or the automatic fetch) fails on a remote whose address is
+a `github.com` repository while you are connected, memegit asks GitHub once whether your sign-in
+can reach that repository. It asks nothing before a run, after a run that worked, when you are
+not connected, or for another server, and it remembers the answer for five minutes.
+
+When the answer explains the failure, the failure's notice says so instead of Git's line, gives
+the reason, keeps Git's own words under it, and offers a button:
+
+| The notice says | Why | The button opens |
+| --- | --- | --- |
+| `memegit has no access to OWNER/REPO on GitHub`, with `The organisation OWNER restricts third-party apps and has not approved memegit…` | The organisation has turned on OAuth app access restrictions and has not approved memegit. | **Grant access on GitHub**: memegit's page in your GitHub settings (Settings › Applications › Authorized OAuth Apps › memegit). Each organisation is listed there with **Grant** (if you are an owner of it) or **Request** (an owner of the organisation then has to approve the request). |
+| `memegit has no access to OWNER/REPO on GitHub`, with `GitHub does not show this repository to your GitHub account…` | GitHub answers as if the repository did not exist: the address is wrong, your account has no access to it, or its organisation has not approved memegit. | **Grant access on GitHub**: the same settings page. If the organisation is not listed there, check the address and your access to the repository. |
+| `memegit has no access to OWNER/REPO on GitHub`, with `The organisation OWNER uses single sign-on…` | The organisation uses SAML single sign-on and your sign-in has not been authorised for it yet. | **Sign in to the organisation**: the organisation's single sign-on page on GitHub (`github.com/orgs/OWNER/sso`). |
+| `Your GitHub account cannot push to OWNER/REPO` | After a failed push only: your account can read the repository but not push to it. | **Open on GitHub**: the repository's page, where you can fork it or ask for access. |
+
+The account is named by its login when memegit knows it. Any other answer, or no answer, leaves
+the failure as Git said it.
+
+While a finding is held, the remote's line in the side panel shows a warning mark (its tip is the
+headline) and the remote's menu offers the same button, ending in `…`. The mark goes as soon as a
+fetch, pull or push on that remote works. The automatic fetch shows its notice once per finding
+and remote, not every minute. Nothing of this is saved: a restart starts without marks.
+
+The repository list (Add a remote's **GitHub** tab, **Choose from GitHub…**) ends with `Missing a
+repository? Its organisation may not have approved memegit.` and **Grant access on GitHub**,
+which opens the same settings page.
+
 ## The SSH key
 
 memegit can make an SSH key of its own and add it to your GitHub account, so that SSH addresses
