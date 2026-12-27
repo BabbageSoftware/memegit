@@ -17,7 +17,7 @@
  * diff, or the view closing cancels a blame still being read. Repository text in the card
  * and the bar goes through `oneLine`.
  */
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { commands, type BlameAnswer, type BlameOf, type FileDiff, type LineSelection, type RepoId } from "../../ipc/bindings";
 import { oneLine } from "../oplog/text";
 import type { BlameView } from "./blameGutter";
@@ -36,6 +36,12 @@ export type BlameSource = {
   repoId: RepoId;
   /** The version shown: a commit's, or the new side of a working-tree diff. */
   of: BlameOf;
+  /**
+   * HEAD's commit as the workspace last read it, for a working-tree version: a commit, an
+   * amend or a reset changes which lines are committed without changing the file, so a new
+   * HEAD reads the blame again. Unused for a commit's version.
+   */
+  head?: string | null;
   /** `Show commit`: selects commit `oid` in the graph. */
   onShowCommit?: (oid: string) => void;
   /** `File history`: opens the file's history as of commit `from`: the shown commit's, or null (HEAD) for a working-tree diff, whose path may be absent from an older commit a block names. */
@@ -192,6 +198,15 @@ type BlameParts = { gutter: BlameView | null; note: string | null; bar: React.Re
 /** The blame answer for one request, kept with what it was asked for (`key`); `answer` null when the read failed. */
 type Blamed = { key: string; answer: BlameAnswer | null };
 
+/**
+ * Where `File history` starts for `diff` shown as `of`: the path in the commit shown, from that
+ * commit; or, for a working-tree version, from HEAD, at the path HEAD has (a staged rename's old one).
+ */
+function historyOf(diff: FileDiff, of: BlameOf): [string, string | null] {
+  if ("Commit" in of && of.Commit) return [diff.path, of.Commit];
+  return [diff.kind === "Renamed" && diff.old_path ? diff.old_path : diff.path, null];
+}
+
 /** Words for why the core did not blame a file. */
 function refusedWords(answer: BlameAnswer): string | null {
   if (!("Refused" in answer) || !answer.Refused) return null;
@@ -199,6 +214,9 @@ function refusedWords(answer: BlameAnswer): string | null {
   if (r === "Binary") return "Blame is not shown: the file is binary.";
   if (r === "TooManyLines") return "Blame is not shown: the file has too many lines.";
   if (r === "NotAFile") return "Blame is not shown: this is not a file.";
+  if (r === "Filtered") return "Blame is not shown for files that pass through a filter, such as Git LFS files.";
+  if (r === "PartialClone") return "Blame is not shown: this repository is a partial clone and the history of this file is not on this computer.";
+  if (r === "TooMuchOutput") return "Blame is not shown: Git's answer for this file is larger than memegit reads.";
   return "Blame is not shown: the file is too large.";
 }
 
@@ -210,7 +228,8 @@ function refusedWords(answer: BlameAnswer): string | null {
 function useBlame(diff: FileDiff, lineMeta: LineMeta[], source: BlameSource | null): BlameParts {
   const on = useBlameOn(source?.repoId ?? null);
   const wanted = on && source !== null && lineMeta.length > 0 && blameRefusal(diff) === null;
-  const key = source ? `${source.repoId}\u0000${JSON.stringify(source.of)}\u0000${diff.path}\u0000${diff.stamp}` : "";
+  const head = source && "Worktree" in source.of ? (source.head ?? "") : "";
+  const key = source ? `${source.repoId}\u0000${JSON.stringify(source.of)}\u0000${diff.path}\u0000${diff.stamp}\u0000${head}` : "";
   const [blamed, setBlamed] = useState<Blamed | null>(null);
   const [selected, setSelected] = useState<{ key: string; block: number } | null>(null);
   const [hover, setHover] = useState<{ key: string; block: number; at: { x: number; y: number } } | null>(null);
@@ -285,7 +304,7 @@ function useBlame(diff: FileDiff, lineMeta: LineMeta[], source: BlameSource | nu
       {source.onFileHistory && (
         <button
           className="shrink-0 rounded border border-border px-2 py-px hover:bg-raised"
-          onClick={() => source.onFileHistory?.(diff.path, "Commit" in source.of ? (source.of.Commit ?? null) : null)}
+          onClick={() => source.onFileHistory?.(...historyOf(diff, source.of))}
         >
           File history
         </button>
@@ -298,11 +317,7 @@ function useBlame(diff: FileDiff, lineMeta: LineMeta[], source: BlameSource | nu
 
   const hovered = layout && hover?.key === key ? layout.blocks[hover.block] : null;
   const card = hovered && hover && (
-    <div
-      role="tooltip"
-      style={{ position: "fixed", left: hover.at.x + 8, top: hover.at.y }}
-      className="pointer-events-none z-30 max-w-[28rem] rounded border border-border bg-raised px-3 py-2 text-xs shadow-lg"
-    >
+    <HoverCard x={hover.at.x + 8} y={hover.at.y}>
       {hovered.commit.uncommitted ? (
         <p className="text-fg">{NOT_COMMITTED}</p>
       ) : (
@@ -314,9 +329,37 @@ function useBlame(diff: FileDiff, lineMeta: LineMeta[], source: BlameSource | nu
           <p className="font-mono break-all text-fg-muted">{hovered.commit.oid}</p>
         </>
       )}
-    </div>
+    </HoverCard>
   );
   return { gutter, note, bar: bar || null, card: card || null };
+}
+
+/** The room a hover card keeps from the window's edges, in pixels. */
+const CARD_MARGIN = 8;
+
+/**
+ * A hover card at `x`, `y` (window pixels), moved left or up as far as it must be to stay
+ * inside the window once its size is known.
+ */
+function HoverCard({ x, y, children }: { x: number; y: number; children: React.ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const { width, height } = el.getBoundingClientRect();
+    el.style.left = `${Math.max(CARD_MARGIN, Math.min(x, window.innerWidth - width - CARD_MARGIN))}px`;
+    el.style.top = `${Math.max(CARD_MARGIN, Math.min(y, window.innerHeight - height - CARD_MARGIN))}px`;
+  }, [x, y]);
+  return (
+    <div
+      ref={box}
+      role="tooltip"
+      style={{ position: "fixed", left: x, top: y }}
+      className="pointer-events-none z-30 max-w-[28rem] rounded border border-border bg-raised px-3 py-2 text-xs shadow-lg"
+    >
+      {children}
+    </div>
+  );
 }
 
 /** Each hunk's header: where it is in the old and new file, in words. */

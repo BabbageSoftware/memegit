@@ -85,6 +85,8 @@ type Props = {
   onFileHistory?: (path: string, from: string | null) => void;
   /** Selects commit `oid` in the graph: blame's `Show commit`. */
   onShowCommit?: (oid: string) => void;
+  /** HEAD's commit as the workspace last read it: blame is read again when it moves. */
+  headCommit?: string | null;
 };
 
 /** The list a file was chosen from, which decides which diff is read for it. */
@@ -115,14 +117,23 @@ const isFolder = (path: string) => path.endsWith("/");
  * `oneLine` (among them the disabled reasons, the running indicator and its Cancel button, the
  * busy notice and the merge tool button's tip).
  */
-export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null, onFileHistory, onShowCommit }: Props) {
+export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null, onFileHistory, onShowCommit, headCommit = null }: Props) {
   // A file's context menu, open at a point.
   const [fileMenu, setFileMenu] = useState<OpenFileMenu | null>(null);
-  /** The menu handlers of a file's row: none for an untracked folder, which is not a file. */
-  const menuFor = (path: string, kind: FileChange["kind"] | null) =>
+  /**
+   * The menu handlers of a file's row: none for an untracked folder, which is not a file. A
+   * staged rename's history is its old path's: HEAD, where the history starts, has only that.
+   */
+  const menuFor = (path: string, kind: FileChange["kind"] | null, oldPath: string | null = null) =>
     onFileHistory && !isFolder(path)
       ? fileMenuEvents((x, y) =>
-          setFileMenu({ path, from: null, disabled: kind === "Untracked" || kind === "Added" ? "This file is in no commit yet" : null, x, y }),
+          setFileMenu({
+            path: kind === "Renamed" && oldPath !== null ? oldPath : path,
+            from: null,
+            disabled: kind === "Untracked" || kind === "Added" ? "This file is in no commit yet" : null,
+            x,
+            y,
+          }),
         )
       : {};
   const [status, setStatus] = useState<Status | null>(null);
@@ -474,7 +485,11 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null, onFile
         onClose={closeByPerson}
         blameRepo={isFolder(current.path) ? undefined : repoId}
         blameRefused={current.diff ? blameRefusal(current.diff) : current.failed ? "The diff could not be read" : "Loading diff…"}
-        onFileHistory={onFileHistory && !isFolder(current.path) ? () => onFileHistory(current.path, null) : undefined}
+        onFileHistory={
+          onFileHistory && !isFolder(current.path)
+            ? () => onFileHistory(current.diff?.kind === "Renamed" && current.diff.old_path ? current.diff.old_path : current.path, null)
+            : undefined
+        }
       />
       <div className="min-h-0 flex-1">
         {current.diff && (
@@ -484,7 +499,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null, onFile
             onApply={applyLines}
             busy={lineBusy || writing}
             why={busy}
-            blame={{ repoId, of: { Worktree: current.side }, onShowCommit, onFileHistory }}
+            blame={{ repoId, of: { Worktree: current.side }, head: headCommit, onShowCommit, onFileHistory }}
           />
         )}
         {isFolder(current.path) && (
@@ -620,7 +635,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null, onFile
               file={f}
               chosen={current?.side === "Staged" && current.path === f.path}
               onOpen={() => show({ side: "Staged", path: f.path })}
-              menu={menuFor(f.path, f.kind)}
+              menu={menuFor(f.path, f.kind, f.old_path)}
             >
               <RowButton
                 label={`Unstage ${oneLine(f.path)}`}

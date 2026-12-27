@@ -759,6 +759,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               head={refsShown?.head ?? head}
               onFileHistory={openHistory}
               onShowCommit={showInGraph}
+              headCommit={headOid(refsShown)}
             />
           )}
         </aside>

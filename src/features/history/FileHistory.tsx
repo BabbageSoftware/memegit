@@ -67,10 +67,20 @@ function cancelled(e: unknown): boolean {
   return typeof e === "object" && e !== null && "kind" in e && (e as { kind: unknown }).kind === "Cancelled";
 }
 
+/**
+ * What to say when the history could not be read: the core's sentence (its own words, such as
+ * a partial clone's history not being on this computer), else a plain one.
+ */
+function failureWords(e: unknown): string {
+  const message = typeof e === "object" && e !== null && "message" in e ? (e as { message: unknown }).message : null;
+  return typeof message === "string" && message !== "" ? oneLine(message) : "Could not read this file's history.";
+}
+
 /** The history of `path` (see the file's comment). */
 export function FileHistory({ repoId, path, from, onClose, onShowInGraph, onError }: Props) {
   const [listed, setListed] = useState<Listed | null>(null);
-  const [failed, setFailed] = useState(false);
+  // Why the history could not be read (the core's own sentence); null while it can.
+  const [failed, setFailed] = useState<string | null>(null);
   const [chosen, setChosen] = useState<number | null>(null);
   const [shown, setShown] = useState<Shown | null>(null);
   // The page request out, if any: its number, for the cancel when the view closes.
@@ -104,7 +114,7 @@ export function FileHistory({ repoId, path, from, onClose, onShowInGraph, onErro
         if (pending.current !== ask) return;
         pending.current = null;
         if (cancelled(e)) return;
-        setFailed(true);
+        setFailed(failureWords(e));
         report.current(e);
       },
     );
@@ -165,7 +175,7 @@ export function FileHistory({ repoId, path, from, onClose, onShowInGraph, onErro
   const rows = useMemo(() => (listed?.commits ?? []).map((c, index) => ({ c, index })), [listed]);
   const current = chosen !== null ? commits[chosen] : undefined;
   let status: string | null = null;
-  if (failed) status = "Could not read this file's history.";
+  if (failed) status = failed;
   else if (!listed) status = "Reading history…";
   else if (commits.length === 0) status = "No commit changed this file.";
   else if (listed.more) status = "Reading more as you scroll…";

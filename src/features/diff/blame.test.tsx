@@ -4,7 +4,7 @@
  * hover card's text through `oneLine`, the chosen block's bar, turning blame off, and the
  * gutter drawing only the lines in view of a 20,000-line file.
  */
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import type { Blame, BlameAnswer, FileDiff_Serialize } from "../../ipc/bindings";
 
@@ -190,4 +190,76 @@ test("the gutter of a 20,000-line file draws only the lines in view", async () =
   expect(drawn).toBeGreaterThan(0);
   expect(drawn).toBeLessThan(200);
   expect(document.querySelectorAll(".cm-line").length).toBeLessThan(200);
+});
+
+test("each new refusal says why in its own words", async () => {
+  const words: [BlameAnswer, string][] = [
+    [{ Refused: "Filtered" }, "Blame is not shown for files that pass through a filter, such as Git LFS files."],
+    [{ Refused: "PartialClone" }, "Blame is not shown: this repository is a partial clone and the history of this file is not on this computer."],
+    [{ Refused: "TooMuchOutput" }, "Blame is not shown: Git's answer for this file is larger than memegit reads."],
+  ];
+  act(() => setBlameOn(1, true));
+  for (const [answer, sentence] of words) {
+    commands.blameFile.mockResolvedValueOnce(answer);
+    const { unmount } = render(<DiffView diff={diffOf(2)} blame={{ repoId: 1, of: { Worktree: "Unstaged" } }} />);
+    expect(await screen.findByText(sentence)).toBeTruthy();
+    unmount();
+  }
+});
+
+test("a working-tree blame is read again when HEAD moves; a commit's is not", async () => {
+  commands.blameFile.mockResolvedValue({ Blamed: blame });
+  act(() => setBlameOn(1, true));
+  const { rerender } = render(<DiffView diff={diffOf(4)} blame={{ repoId: 1, of: { Worktree: "Unstaged" }, head: A }} />);
+  await screen.findByRole("textbox");
+  await settle();
+  expect(commands.blameFile).toHaveBeenCalledTimes(1);
+  rerender(<DiffView diff={diffOf(4)} blame={{ repoId: 1, of: { Worktree: "Unstaged" }, head: B }} />);
+  await settle();
+  expect(commands.blameFile).toHaveBeenCalledTimes(2);
+  rerender(<DiffView diff={diffOf(4)} blame={{ repoId: 1, of: { Commit: A }, head: A }} />);
+  await settle();
+  expect(commands.blameFile).toHaveBeenCalledTimes(3);
+  rerender(<DiffView diff={diffOf(4)} blame={{ repoId: 1, of: { Commit: A }, head: B }} />);
+  await settle();
+  expect(commands.blameFile).toHaveBeenCalledTimes(3);
+});
+
+test("Alt+B chooses the block at the cursor", async () => {
+  commands.blameFile.mockResolvedValue({ Blamed: blame });
+  act(() => setBlameOn(1, true));
+  render(<DiffView diff={diffOf(4)} blame={{ repoId: 1, of: { Commit: A }, onShowCommit: () => {} }} />);
+  const text = await screen.findByRole("textbox");
+  await settle();
+  expect(entries()).toHaveLength(4);
+  // The cursor starts on line 1: commit A's block.
+  fireEvent.keyDown(text, { key: "b", code: "KeyB", keyCode: 66, altKey: true });
+  const bar = screen.getByRole("toolbar", { name: "Chosen lines" });
+  expect(bar.textContent).toContain("aaaaaaa");
+  expect(within(bar).getByRole("button", { name: "Show commit" })).toBeTruthy();
+});
+
+test("the hover card stays inside the window", async () => {
+  commands.blameFile.mockResolvedValue({ Blamed: blame });
+  act(() => setBlameOn(1, true));
+  render(<DiffView diff={diffOf(4)} blame={{ repoId: 1, of: { Commit: A } }} />);
+  await screen.findByRole("textbox");
+  await settle();
+  const [w, h] = [window.innerWidth, window.innerHeight];
+  const rect = (x: number, y: number, width: number, height: number) => ({ x, y, left: x, top: y, right: x + width, bottom: y + height, width, height, toJSON: () => ({}) });
+  const real = HTMLElement.prototype.getBoundingClientRect;
+  // The card, and the gutter entry near the window's bottom right corner; everything else as it is.
+  const spy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.getAttribute("role") === "tooltip") return rect(0, 0, 300, 100);
+    if (this.classList.contains("cm-gutterElement")) return rect(w - 20, h - 10, 20, 10);
+    return real.call(this);
+  });
+  try {
+    fireEvent.mouseMove(entries()[0]);
+    const card = await screen.findByRole("tooltip");
+    expect(card.style.left).toBe(`${w - 300 - 8}px`);
+    expect(card.style.top).toBe(`${h - 100 - 8}px`);
+  } finally {
+    spy.mockRestore();
+  }
 });

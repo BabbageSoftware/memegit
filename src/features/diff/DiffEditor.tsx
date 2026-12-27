@@ -71,11 +71,22 @@ export type HunkHeaders = {
   why?: string | null;
 };
 
+/** Chooses `blame`'s block at `view`'s cursor; false (the key not used) with no blame or no block there. */
+function pickBlockAtCursor(view: EditorView, blame: BlameView | null): boolean {
+  if (!blame) return false;
+  const line = view.state.doc.lineAt(view.state.selection.main.head).number - 1;
+  const block = blame.layout.blockOf[line] ?? -1;
+  if (block < 0) return false;
+  blame.onPick(block);
+  return true;
+}
+
 /**
  * The read-only diff of one file in a CodeMirror view: old and new line numbers, signs, line
  * colours, a spoken kind per changed line, and the hunks' headers when given. The view is built
  * again when the document, its meta, the label, whether it is selectable or the headers change;
  * a change of `busy` (or `why`) only enables or disables the hunk buttons, and sets their tip, in place.
+ * With blame shown, ⌥B (Alt+B) chooses the block at the cursor.
  */
 export default function DiffEditor({ text, lineMeta, label = "Diff", onSelectionChange, hunks, blame = null }: Props) {
   const host = useRef<HTMLDivElement>(null);
@@ -111,7 +122,11 @@ export default function DiffEditor({ text, lineMeta, label = "Diff", onSelection
           EditorView.editable.of(selectable),
           selectable ? selectionReporter((from, to) => report.current?.(from, to)) : [],
           // Select All selects the diff, never the page around it.
-          keymap.of([{ key: "Mod-a", run: selectAll }]),
+          keymap.of([
+            { key: "Mod-a", run: selectAll },
+            // Chooses the blame block at the cursor, as a click on its gutter entry does.
+            { key: "Alt-b", run: (v) => pickBlockAtCursor(v, blameNow.current) },
+          ]),
           // Control characters and every bidirectional embedding, override and isolate
           // (U+202A–202E, U+2066–2069; CodeMirror's default misses some) are shown as
           // visible marks, never left to reorder or hide text from the reviewer.

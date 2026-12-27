@@ -153,3 +153,12 @@ test("closing the view cancels the page still being read, by its number", async 
   unmount();
   expect(commands.readCancel).toHaveBeenCalledWith(1, "History", ask);
 });
+
+test("a history that is not on this computer says so in the core's words", async () => {
+  const message = "This repository is a partial clone and the history of this file is not on this computer.";
+  commands.fileHistory.mockRejectedValueOnce({ kind: "GitFailed", message, detail: null });
+  const onError = vi.fn();
+  render(<FileHistory repoId={1} path="h.txt" from={null} onClose={() => {}} onShowInGraph={() => {}} onError={onError} />);
+  expect(await screen.findByText(message)).toBeTruthy();
+  expect(onError).toHaveBeenCalled();
+});

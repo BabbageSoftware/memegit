@@ -1292,3 +1292,13 @@ test("a file's context menu offers its history; a folder and a heading have no m
   fireEvent.contextMenu(screen.getByText("Unstaged"), { clientX: 5, clientY: 5 });
   expect(screen.queryByRole("menu")).toBeNull();
 });
+
+test("a staged rename's history is its old path's, from HEAD", async () => {
+  commands.status.mockResolvedValue(status({ staged: [{ path: "new.txt", old_path: "old.txt", kind: "Renamed" }], unstaged: [] }));
+  const onFileHistory = vi.fn();
+  render(<ChangesPanel repoId={1} onFileHistory={onFileHistory} />);
+  await settle();
+  fireEvent.contextMenu(screen.getByText("new.txt"), { clientX: 5, clientY: 5 });
+  fireEvent.click(screen.getByRole("menuitem", { name: "File history" }));
+  expect(onFileHistory).toHaveBeenCalledWith("old.txt", null);
+});
