@@ -16,7 +16,8 @@
 //!   `core.sshCommand`. `GIT_NO_LAZY_FETCH=1` stops that fetch (Git 2.44 and later), and
 //!   no transport is allowed at all: `protocol.allow=never`, and `GIT_ALLOW_PROTOCOL` set
 //!   empty, because an inherited `GIT_ALLOW_PROTOCOL` would override that setting. A read
-//!   that then fails in a partial clone says so ([`Printed::NotHere`]);
+//!   that then fails in a partial clone says the history may not be here
+//!   ([`Printed::NotHere`], with Git's reason, redacted, kept);
 //! - a limit on what Git prints ([`GitJob::max_stdout`]): past it Git is ended and the
 //!   read answers [`Printed::TooMuch`], so a repository of huge subjects cannot fill memory;
 //! - cancellable: the token's cancel ends Git and everything it started;
@@ -69,9 +70,10 @@ pub(crate) enum Printed {
     Out(Vec<u8>),
     /// Git printed more than [`GitJob::max_stdout`] and was ended.
     TooMuch,
-    /// Git failed in a partial clone: an object it needed is not in this repository, and
-    /// it was not allowed to fetch it.
-    NotHere,
+    /// Git failed in a partial clone: most likely an object it needed is not in this
+    /// repository, and it was not allowed to fetch it. Holds Git's standard error, redacted
+    /// as every failure's detail is.
+    NotHere(String),
 }
 
 impl GitJob {
@@ -97,7 +99,9 @@ impl GitJob {
         }
         if output.code != 0 {
             if self.partial {
-                return Ok(GitPrinted(Printed::NotHere));
+                return Ok(GitPrinted(Printed::NotHere(
+                    read.runner.redact(output.stderr.trim()),
+                )));
             }
             return Err(CoreError {
                 kind: ErrorKind::GitFailed,

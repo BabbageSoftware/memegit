@@ -215,7 +215,7 @@ function refusedWords(answer: BlameAnswer): string | null {
   if (r === "TooManyLines") return "Blame is not shown: the file has too many lines.";
   if (r === "NotAFile") return "Blame is not shown: this is not a file.";
   if (r === "Filtered") return "Blame is not shown for files that pass through a filter, such as Git LFS files.";
-  if (r === "PartialClone") return "Blame is not shown: this repository is a partial clone and the history of this file is not on this computer.";
+  if (r === "PartialClone") return "Blame is not shown: this repository is a partial clone, and the history of this file may not be on this computer.";
   if (r === "TooMuchOutput") return "Blame is not shown: Git's answer for this file is larger than memegit reads.";
   return "Blame is not shown: the file is too large.";
 }

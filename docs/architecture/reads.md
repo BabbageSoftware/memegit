@@ -308,8 +308,9 @@ the app's `GitRunner` (the writes' runner, `write/runner.rs`), set up by `git_re
   stops the fetch (Git 2.44 and later); `protocol.allow=never` refuses every transport on older
   Git, and `GIT_ALLOW_PROTOCOL` is set empty because an inherited value would override that
   setting. A run that fails in a partial clone (`is_partial_clone`: `extensions.partialClone`
-  or a `remote.<name>.promisor`) is taken as an object missing here: the history answers
-  `HISTORY_NOT_HERE`, blame `Refused(PartialClone)`;
+  or a `remote.<name>.promisor`) is taken as most likely an object missing here: the history
+  answers `HISTORY_NOT_HERE` ("… may not be on this computer"), with Git's reason, redacted as
+  every failure's detail is, as its detail; blame answers `Refused(PartialClone)`;
 - an output limit (`GitCmd::max_stdout`, off for every other caller): past it the runner ends
   Git as a cancel does and answers `stdout_cut`. A history page may print 16 MiB plus 2 KiB per
   record listed (`page_output_limit`, about 114 MiB at the cap), blame `MAX_OUTPUT` = 64 MiB;

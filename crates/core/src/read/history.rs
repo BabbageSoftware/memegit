@@ -48,7 +48,7 @@ pub(crate) fn page_output_limit(listed: u32) -> usize {
 pub const HISTORY_TOO_LARGE: &str = "This file's history is larger than memegit reads: its commits' subjects or names are too long.";
 /// The words of a page that needs objects a partial clone does not have.
 pub const HISTORY_NOT_HERE: &str =
-    "This repository is a partial clone and the history of this file is not on this computer.";
+    "This repository is a partial clone, and the history of this file may not be on this computer.";
 
 /// One commit that changed the file.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
@@ -96,7 +96,8 @@ pub struct HistoryPage {
 ///
 /// `PathOutsideRepo` for a path [`Repo::check_relative`] refuses; `Internal` for a `from`
 /// that is not a full commit id or a `skip` past [`MAX_HISTORY`]; `GitFailed` with
-/// [`HISTORY_NOT_HERE`] when a partial clone lacks what the walk needs, or
+/// [`HISTORY_NOT_HERE`] (with Git's reason, redacted, as its detail) when Git fails in a
+/// partial clone, which may lack what the walk needs, or
 /// [`HISTORY_TOO_LARGE`] when Git prints too much; `Cancelled`, `GitFailed` or `Io` as
 /// [`git_read`](super::git_read) runs Git. A path that never existed has an empty page.
 pub async fn file_history(
@@ -215,7 +216,14 @@ impl HistoryJob {
             Printed::TooMuch => {
                 return Err(CoreError::new(ErrorKind::GitFailed, HISTORY_TOO_LARGE));
             }
-            Printed::NotHere => return Err(CoreError::new(ErrorKind::GitFailed, HISTORY_NOT_HERE)),
+            Printed::NotHere(detail) => {
+                return Err(CoreError {
+                    kind: ErrorKind::GitFailed,
+                    message: HISTORY_NOT_HERE.into(),
+                    detail: Some(detail),
+                    log_entry: None,
+                });
+            }
         };
         let mut all = parse_log(&out, &self.path)?;
         let older = all.len() > self.want as usize;

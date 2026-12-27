@@ -1455,8 +1455,8 @@ export type BlameRefusal =
  */
 "Filtered" | 
 /**
- *  The repository is a partial clone and Git needs objects it does not have; memegit
- *  never lets a read fetch them.
+ *  The repository is a partial clone and Git failed, most likely for objects it does not
+ *  have: memegit never lets a read fetch them.
  */
 "PartialClone" | 
 /**  Git printed more than [`MAX_OUTPUT`] for it. */

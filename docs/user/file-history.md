@@ -35,9 +35,9 @@ Each row shows the commit's subject, then its short id, its author and how long 
 - "No commit changed this file." means the file is not in the history at that point.
 - Deeper pages take longer: each page reads the history again from its start, up to the
   page's end, because Git loses renames when it skips commits.
-- "This repository is a partial clone and the history of this file is not on this computer."
+- "This repository is a partial clone, and the history of this file may not be on this computer."
   The repository was cloned without all of its files' past versions, and memegit never
-  downloads them for a read.
+  downloads them for a read. The notice's details give Git's own reason.
 - "This file's history is larger than memegit reads: its commits' subjects or names are too long."
   Git's answer for one page passed memegit's limit (16 MiB, plus 2 KiB for each commit listed).
 
@@ -107,7 +107,7 @@ After it is turned on, a notice may say:
 - "Blame is not shown for files that pass through a filter, such as Git LFS files."
   A filter driver applies to the file. For an unstaged or staged file Git would run the
   filter's program, so memegit does not blame it. A commit's version is still blamed.
-- "Blame is not shown: this repository is a partial clone and the history of this file is not on this computer."
+- "Blame is not shown: this repository is a partial clone, and the history of this file may not be on this computer."
 - "Blame is not shown: Git's answer for this file is larger than memegit reads." Git's answer
   passed 64 MiB.
 - "Could not read blame for this file."
@@ -119,5 +119,5 @@ Both are read-only: they change nothing in the repository, run no hook and ask f
 They run no program named in the repository's settings: no text conversion, external diff,
 filter, file system monitor, signature check or pager.
 They never use the network. In a partial clone, Git would download missing versions; memegit
-does not let it, and says the history is not on this computer instead.
+does not let it, and says the history may not be on this computer instead.
 Turning blame off, choosing another file or closing the history stops a read still running.

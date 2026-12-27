@@ -613,7 +613,13 @@ async fn a_partial_clone_never_fetches_and_says_its_history_is_not_here() {
     assert_eq!(err.kind, ErrorKind::GitFailed);
     assert_eq!(
         err.message,
-        "This repository is a partial clone and the history of this file is not on this computer."
+        "This repository is a partial clone, and the history of this file may not be on this computer."
+    );
+    // Git's own reason is kept, scrubbed as every failure's detail is.
+    assert!(
+        err.detail.as_deref().is_some_and(|d| !d.is_empty()),
+        "{:?}",
+        err.detail
     );
     assert_eq!(markers.created(), Vec::<String>::new());
 

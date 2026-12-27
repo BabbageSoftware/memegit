@@ -112,8 +112,8 @@ pub enum BlameRefusal {
     /// applies to the path, and the version is the working tree's or the index's: Git
     /// would run the driver on it.
     Filtered,
-    /// The repository is a partial clone and Git needs objects it does not have; memegit
-    /// never lets a read fetch them.
+    /// The repository is a partial clone and Git failed, most likely for objects it does not
+    /// have: memegit never lets a read fetch them.
     PartialClone,
     /// Git printed more than [`MAX_OUTPUT`] for it.
     TooMuchOutput,
@@ -246,7 +246,7 @@ impl BlameJob {
         match printed.0 {
             Printed::Out(out) => parse_incremental(&out, self.lines).map(BlameAnswer::Blamed),
             Printed::TooMuch => Ok(BlameAnswer::Refused(BlameRefusal::TooMuchOutput)),
-            Printed::NotHere => Ok(BlameAnswer::Refused(BlameRefusal::PartialClone)),
+            Printed::NotHere(_) => Ok(BlameAnswer::Refused(BlameRefusal::PartialClone)),
         }
     }
 }
