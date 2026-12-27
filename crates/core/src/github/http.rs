@@ -116,14 +116,16 @@ pub(crate) enum Failure {
     TooLarge,
 }
 
-/// The answer's headers memegit reads (the listing of repositories, see `repos`), by
-/// their lower-case names; every other header is dropped unread.
-const KEPT_HEADERS: [&str; 5] = [
+/// The answer's headers memegit reads (the listing of repositories, see `repos`; the
+/// access check, see `access`, reads `x-github-sso`), by their lower-case names; every
+/// other header is dropped unread.
+const KEPT_HEADERS: [&str; 6] = [
     "x-oauth-scopes",
     "x-ratelimit-remaining",
     "x-ratelimit-reset",
     "retry-after",
     "link",
+    "x-github-sso",
 ];
 
 /// An answer: its status, the headers of [`KEPT_HEADERS`] it had, and its body (at most

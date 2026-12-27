@@ -11,6 +11,8 @@
 //!   its assignees, labels and reviewers, and the people and labels to pick from.
 //! - [`pull_list`]: a repository's open pull requests with their state, in one request.
 //! - [`pull_merge`]: merging one on GitHub.
+//! - [`access`]: after a network run failed, whether the sign-in can reach the
+//!   repository, `GET /repos/OWNER/REPO`, its answers kept in memory for five minutes.
 //! - [`account`]: the sign-in's state, what the interface is told, and the order of
 //!   the steps; the token lives in a [`SecretStore`] (the Keychain) and nowhere else.
 //!
@@ -22,6 +24,7 @@
 //! sent to the interface, and registered with the operation log's redactions the moment
 //! they exist.
 
+pub mod access;
 pub mod account;
 pub mod api;
 pub mod device_flow;
