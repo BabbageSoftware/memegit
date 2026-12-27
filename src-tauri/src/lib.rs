@@ -58,6 +58,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::read::repo_gone,
             commands::read::diff_commit_file,
             commands::read::diff_worktree_file,
+            commands::file_history::file_history,
+            commands::file_history::blame_file,
+            commands::file_history::read_cancel,
             commands::read::status,
             measure::measure_mark,
             measure::measure_config,
@@ -354,6 +357,7 @@ pub fn run() {
                 measure::start_timeout(app.handle().clone(), m.clone());
             }
             app.manage(commands::read::StatusRuns::default());
+            app.manage(commands::file_history::ReadLanes::default());
             app.manage(measure::MeasureState(measurement.clone()));
             Ok(())
         })
