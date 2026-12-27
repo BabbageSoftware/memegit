@@ -1,22 +1,14 @@
-//! The access findings the interface shows (see `crate::access`): the marks of a tab, and
-//! opening the page a finding's button names. The interface sends a tab and a remote's
+//! Opening the page an access finding's button names (see `crate::access`; the marks reach
+//! the interface as `GithubAccessChanged`), and memegit's access page on GitHub. The interface sends a tab and a remote's
 //! name, never an address: the page is built by the core's `GithubPage` from the mark the
 //! app holds.
 
-use memegit_core::github::access::AccessNote;
 use memegit_core::github::web::GithubPage;
 use memegit_core::{CoreError, ErrorKind};
 use tauri::AppHandle;
 
 use crate::commands::repo::off_main;
 use crate::state::{AppState, RepoId};
-
-/// The access marks tab `id` holds now, one per remote with a finding, by remote name.
-/// Empty for a tab with none (or no longer open). A read of memory only: no request.
-#[tauri::command]
-pub async fn github_access_marks(app: AppHandle, id: RepoId) -> Result<Vec<AccessNote>, CoreError> {
-    off_main(app, move |state| Ok(state.access().marks_of(id))).await
-}
 
 /// Opens, in the browser, the page of the finding held for remote `remote` of tab `id`: the
 /// app's access page on GitHub (an organisation that has not approved memegit, a repository

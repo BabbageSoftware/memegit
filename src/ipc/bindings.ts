@@ -921,11 +921,6 @@ export const commands = {
 	 */
 	githubOpen: (id: RepoId, what: Open, options?: InvokeOptions) => __TAURI_INVOKE<null>("github_open", { id, what }, options),
 	/**
-	 * The access marks tab `id` holds now, one per remote with a finding, by remote name.
-	 * Empty for a tab with none (or no longer open). A read of memory only: no request.
-	 */
-	githubAccessMarks: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<AccessNote_Serialize[]>("github_access_marks", { id }, options),
-	/**
 	 * Opens, in the browser, the page of the finding held for remote `remote` of tab `id`: the
 	 * app's access page on GitHub (an organisation that has not approved memegit, a repository
 	 * not visible), the organisation's sign-on page, or the repository's page (read only).

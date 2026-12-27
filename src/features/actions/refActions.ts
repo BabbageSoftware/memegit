@@ -58,6 +58,29 @@ import { DETACHED, detached } from "../rebase/open";
 import { branchRemoteActions, remoteDisabled, upstreamActions } from "./repoActions";
 import { localBranchOpen, remoteBranchOpen, remoteGithubEntries } from "../github/githubActions";
 import type { Action, Entry, RefPicker } from "./types";
+import { accessMarkOf, openAccessPage } from "../github/access";
+import { accessButton } from "../github/sentences";
+import { notifyError } from "../oplog/Notice";
+
+/**
+ * The access finding's item on remote `name`'s menu (`Grant access on GitHub…`, or the
+ * finding's own button), while the core holds one for it: opens the finding's page, which
+ * the core builds. Not a write: never disabled by one running.
+ */
+function accessEntries(bench: Workbench, name: string): Action[] {
+  const mark = accessMarkOf(bench.repoId, name);
+  if (mark === null) return [];
+  return [
+    {
+      kind: "run",
+      id: "remote.githubAccess",
+      label: `${accessButton(mark.finding)}…`,
+      disabled: null,
+      preview: null,
+      run: () => openAccessPage(mark, (e) => notifyError(e)),
+    },
+  ];
+}
 
 /** An entry before `w` adds its kind and its disabled reason. */
 type Item = Omit<Action, "kind" | "disabled">;
@@ -85,8 +108,9 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
       w({ id: "remote.rename", label: `Rename ${oneLine(name)}…`, preview: "RemoteRename", run: () => bench.openDialog({ kind: "RenameRemote", name }) }),
       w({ id: "remote.setAddress", label: "Change address…", preview: "RemoteSetAddress", run: () => bench.openDialog({ kind: "RemoteAddress", name }) }),
       w({ id: "remote.remove", label: `Remove ${oneLine(name)}…`, danger: true, preview: "RemoteRemove", run: () => bench.openDialog({ kind: "RemoveRemote", name }) }),
-      // Open on GitHub and Fork on GitHub…, on a remote whose address is on github.com.
-      ...withSeparator(remoteGithubEntries(bench, name, busy)),
+      // Open on GitHub and Fork on GitHub…, on a remote whose address is on github.com; and
+      // the access finding's button, on a remote memegit's sign-in cannot reach.
+      ...withSeparator([...accessEntries(bench, name), ...remoteGithubEntries(bench, name, busy)]),
     ];
   }
 

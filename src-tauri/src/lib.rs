@@ -180,7 +180,6 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::github_repos::github_fork,
             commands::github_repos::github_related,
             commands::github_repos::github_open,
-            commands::github_access::github_access_marks,
             commands::github_access::github_access_open,
             commands::github_access::github_app_access_open,
             commands::pulls::pr_entry,

@@ -13,7 +13,7 @@ import type { RepoId } from "../../ipc/bindings";
 import { Modal } from "../layout/Modal";
 import { RepoList } from "./RepoList";
 
-export { HELP, POLL_MS, STOPPED, TRUNCATED, addressOf, type AddressForm } from "./RepoList";
+export { GRANT_ACCESS, HELP, POLL_MS, STOPPED, TRUNCATED, addressOf, type AddressForm } from "./RepoList";
 
 /** What the picker is opened with, by `ChooseFromGithub`. */
 type Props = {

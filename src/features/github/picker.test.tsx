@@ -14,6 +14,7 @@ const commands = vi.hoisted(() => ({
   githubReposRead: vi.fn(),
   githubReposCancel: vi.fn(),
   githubRelated: vi.fn(),
+  githubAppAccessOpen: vi.fn(() => Promise.resolve(null)),
 }));
 const notices = vi.hoisted(() => ({ errors: [] as unknown[] }));
 vi.mock("../../ipc/bindings", () => ({ commands }));
@@ -21,7 +22,7 @@ vi.mock("../oplog/Notice", () => ({ notifyError: (e: unknown) => notices.errors.
 
 import { resetAccountForTests, tellAccount } from "./account";
 import { ChooseFromGithub } from "./ChooseFromGithub";
-import { HELP, POLL_MS, RepoPicker, TRUNCATED, addressOf } from "./RepoPicker";
+import { GRANT_ACCESS, HELP, POLL_MS, RepoPicker, TRUNCATED, addressOf } from "./RepoPicker";
 
 type Repo = { owner: string; name: string; private: boolean };
 const repo = (owner: string, name: string, priv = false): Repo => ({ owner, name, private: priv });
@@ -58,6 +59,15 @@ test("the addresses are built from the two names", () => {
   expect(addressOf(repo("octocat", "app"), "HTTPS")).toBe("https://github.com/octocat/app.git");
 });
 
+test("the line under the list offers Grant access on GitHub, which asks the core to open the app's access page", async () => {
+  await open();
+  const grant = screen.getByRole("button", { name: GRANT_ACCESS });
+  expect(grant.closest("p")?.textContent).toBe(`${HELP} ${GRANT_ACCESS}`);
+  fireEvent.click(grant);
+  expect(commands.githubAppAccessOpen).toHaveBeenCalledTimes(1);
+  expect(commands.githubAppAccessOpen).toHaveBeenCalledWith();
+});
+
 test("its layout: title, Refresh, filter, lines with private, the help line, the switch and Cancel", async () => {
   await open();
   expect(commands.githubReposStart).toHaveBeenCalledWith(false);
@@ -67,8 +77,8 @@ test("its layout: title, Refresh, filter, lines with private, the help line, the
   expect(filter().placeholder).toBe("filter…");
   expect(document.activeElement).toBe(filter());
   expect(lines()).toEqual(["octocat/appprivate", "octocat/dotfiles", "some-org/serviceprivate"]);
-  expect(screen.getByText(HELP)).toBeTruthy();
-  expect(HELP).toBe("Repositories of an organisation that has not approved memegit are not listed.");
+  expect(screen.getByText(HELP, { exact: false })).toBeTruthy();
+  expect(HELP).toBe("Missing a repository? Its organisation may not have approved memegit.");
   expect(form().value).toBe("SSH");
   expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
   expect(screen.queryByText(TRUNCATED)).toBeNull();

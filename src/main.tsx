@@ -17,6 +17,7 @@ import { startTheme } from "./features/settings/theme";
 import { startFastForward } from "./features/settings/fastForward";
 import { loadPreviews } from "./features/palette/previews";
 import { startAutoFetch } from "./features/remotes/autoFetch";
+import { startAccessMarks } from "./features/github/access";
 import { startMergeNotRecorded } from "./features/pulls/mergeNotRecorded";
 import { readUpdateAnswer } from "./features/updates/updates";
 
@@ -44,6 +45,10 @@ loadPreviews(notifyError);
 // failure of a streak, and tells the core when the window is hidden or shown (from the
 // first frame on).
 startAutoFetch((e) => notifyError(toCoreError(e)));
+
+// The remotes memegit's GitHub sign-in cannot reach, as the core finds them after a failed
+// run: the side panel marks them.
+startAccessMarks((e) => notifyError(toCoreError(e)));
 
 // A merge GitHub made whose step could not be recorded: said at once, under its repository.
 startMergeNotRecorded((e) => notifyError(toCoreError(e)));

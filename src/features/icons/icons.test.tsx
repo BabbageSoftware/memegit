@@ -30,6 +30,7 @@ const NAMES = [
   "BellIcon",
   "ErrorMarkIcon",
   "InfoMarkIcon",
+  "WarningMarkIcon",
   "WorktreeIcon",
   "ArrowUpIcon",
   "ArrowDownIcon",
