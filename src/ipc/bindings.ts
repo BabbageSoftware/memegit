@@ -113,22 +113,25 @@ export const commands = {
 	 * One page of the history of `path` (repo-relative), newest first, with renames followed:
 	 * at most 200 commits, starting `skip` commits into the walk from commit `from` (a full
 	 * id; `None`: HEAD). Pass the page's `start` as `from` for the pages after it. Runs in
-	 * the repository's history lane: a newer page request cancels this one (`Cancelled`).
+	 * the repository's history lane: a newer page request cancels this one (`Cancelled`);
+	 * `ask` is the interface's number for the request, which `read_cancel` names.
 	 * A path that never existed gives an empty page.
 	 */
-	fileHistory: (id: RepoId, path: string, from: string | null, skip: number, options?: InvokeOptions) => __TAURI_INVOKE<HistoryPage_Serialize>("file_history", { id, path, from, skip }, options),
+	fileHistory: (id: RepoId, path: string, from: string | null, skip: number, ask: number, options?: InvokeOptions) => __TAURI_INVOKE<HistoryPage_Serialize>("file_history", { id, path, from, skip, ask }, options),
 	/**
 	 * Which commit last changed each line of `path` (repo-relative), in the version `of`
 	 * names: a commit's, or the new side of a working-tree diff. A file larger than the diff
 	 * view shows, binary or not a file is refused (`Refused`, with why), with no Git run.
-	 * Runs in the repository's blame lane: a newer blame request cancels this one.
+	 * Runs in the repository's blame lane: a newer blame request cancels this one; `ask` is
+	 * the interface's number for the request, which `read_cancel` names.
 	 */
-	blameFile: (id: RepoId, path: string, of: BlameOf, options?: InvokeOptions) => __TAURI_INVOKE<BlameAnswer>("blame_file", { id, path, of }, options),
+	blameFile: (id: RepoId, path: string, of: BlameOf, ask: number, options?: InvokeOptions) => __TAURI_INVOKE<BlameAnswer>("blame_file", { id, path, of, ask }, options),
 	/**
-	 * Cancels the read running in lane `lane` of repository `id`: the view that asked for it
-	 * closed, or blame was turned off. Nothing happens when none runs.
+	 * Cancels the read running in lane `lane` of repository `id` when it is request `ask`:
+	 * the view that asked for it closed, or blame was turned off. Nothing happens when none
+	 * runs or a newer request has replaced it.
 	 */
-	readCancel: (id: RepoId, lane: ReadLane, options?: InvokeOptions) => __TAURI_INVOKE<void>("read_cancel", { id, lane }, options),
+	readCancel: (id: RepoId, lane: ReadLane, ask: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("read_cancel", { id, lane, ask }, options),
 	/**
 	 * Staged, unstaged and conflicted files, and the operation in progress. A repository
 	 * that configures a filter driver (Git LFS, say) is read with `git status`, with the
