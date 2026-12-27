@@ -166,8 +166,10 @@ A commit no longer in the history the graph shows (its branch was deleted since 
 When a commit on the way is missing from the repository, a notice says which, and nothing is
 loaded.
 
-Typing, Escape, choosing another chip or leaving the tab stops a search that is still running.
-**Close** above the list hides it.
+Typing, Escape, choosing another chip or leaving the tab stops a search that is still running, and
+a pick still waiting for the graph to finish loading.
+Choosing another chip also closes an older commit's details.
+**Close** above the list hides it, and stops a pick still waiting.
 
 ## Select commits
 

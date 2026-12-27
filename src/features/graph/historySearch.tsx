@@ -102,8 +102,10 @@ export function useHistorySearch(repoId: RepoId): HistorySearch {
   // other are dropped.
   const op = useRef<string | null>(null);
   const asked = useRef(0);
-  // The graph generation the rows' marks were read in.
+  // The graph generation the rows' marks were read in, and a newer one that completed while
+  // a page was searched (its marks are read once the page is in).
   const marked = useRef(-1);
+  const due = useRef<{ generation: number; limit: number } | null>(null);
 
   /** Reads the marks of every row again in the graph now in place (generation `generation`), and its limit. */
   async function mark(generation: number, limit: number) {
@@ -149,23 +151,36 @@ export function useHistorySearch(repoId: RepoId): HistorySearch {
         const seen = new Set(skip === 0 ? [] : base.matches.map((m) => m.oid));
         const fresh = page.matches.filter((m) => !seen.has(m.oid) && (seen.add(m.oid), true));
         const matches = skip === 0 ? fresh : [...base.matches, ...fresh];
-        marked.current = page.generation;
-        setHistory({ query: base.query, scope: page.scope, limit: page.limit, matches, more: page.more, running: false, taken: skip + page.matches.length, refused: null });
+        const next = { query: base.query, scope: page.scope, limit: page.limit, matches, more: page.more, running: false, taken: skip + page.matches.length, refused: null };
+        now.current = next;
+        setHistory(next);
+        markDue();
       },
       (e) => {
         if (n !== asked.current) return;
         op.current = null;
         const err = toCoreError(e);
         // The text refused before anything was read: said at the field, not as a notice.
-        const refused = err.kind === "Internal" && skip === 0 ? err.message : null;
-        setHistory({ ...base, running: false, refused });
+        const refused = err.kind === "SearchTextRefused" ? err.message : null;
+        const next = { ...base, running: false, refused };
+        now.current = next;
+        setHistory(next);
         if (err.kind !== "Cancelled" && refused === null) notifyError(err);
+        markDue();
       },
     );
   }
 
+  /** Reads the marks of a graph that completed while a page was searched, if one did. */
+  function markDue() {
+    const d = due.current;
+    due.current = null;
+    if (d !== null && d.generation > marked.current) void mark(d.generation, d.limit);
+  }
+
   function clear() {
     stop();
+    due.current = null;
     setHistory(null);
   }
 
@@ -175,8 +190,11 @@ export function useHistorySearch(repoId: RepoId): HistorySearch {
       const h = now.current;
       if (h === null) return;
       if (p.scope !== h.scope) return clear();
-      // Another graph of the same scope (reloaded, or loaded further): its marks and limit.
-      if (p.complete && p.generation > marked.current && !h.running) void mark(p.generation, p.limit);
+      // Another graph of the same scope (reloaded, or loaded further): its marks and limit,
+      // now, or once the page being searched is in.
+      if (!p.complete || p.generation <= marked.current) return;
+      if (h.running) due.current = { generation: p.generation, limit: p.limit };
+      else void mark(p.generation, p.limit);
     });
     return () => {
       off();

@@ -205,7 +205,7 @@ test("a row the graph has loaded is selected there; any other is handed over for
   commands.graphIndexOf.mockResolvedValueOnce(where(null));
   fireEvent.click(screen.getAllByRole("option")[1]);
   await settle();
-  expect(older).toHaveBeenCalledWith(hit(2, null).oid, 1000);
+  expect(older).toHaveBeenCalledWith(hit(2, null).oid, 1000, "All");
   expect(handle.reveal).toHaveBeenCalledTimes(1);
 });
 
@@ -300,7 +300,7 @@ test("a failed search is told", async () => {
 test("an older commit's line offers to load the graph up to it, then hands it over", async () => {
   const loaded = vi.fn();
   commands.graphLoadTo.mockResolvedValue({ length: {}, outcome: "Loaded", most: 100000 });
-  render(<OlderCommit repoId={3} oid={hit(9, null).oid} limit={1000} onLoaded={loaded} />);
+  render(<OlderCommit repoId={3} oid={hit(9, null).oid} limit={1000} scope="All" onScopeChanged={vi.fn()} onLoaded={loaded} />);
   expect(screen.getByText("This commit is older than the 1,000 commits the graph shows.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: LOAD_UP_TO }));
   expect(commands.graphLoadTo).toHaveBeenCalledWith(3, hit(9, null).oid, expect.any(String));
@@ -312,7 +312,7 @@ test("an older commit's line offers to load the graph up to it, then hands it ov
 test("a commit past the largest limit stays in the details, and the line says why", async () => {
   const loaded = vi.fn();
   commands.graphLoadTo.mockResolvedValue({ length: {}, outcome: "TooOld", most: 100000 });
-  render(<OlderCommit repoId={3} oid={hit(9, null).oid} limit={1000} onLoaded={loaded} />);
+  render(<OlderCommit repoId={3} oid={hit(9, null).oid} limit={1000} scope="All" onScopeChanged={vi.fn()} onLoaded={loaded} />);
   fireEvent.click(screen.getByRole("button", { name: LOAD_UP_TO }));
   await settle();
   expect(screen.getByText(tooOld(100000))).toBeTruthy();
@@ -323,7 +323,7 @@ test("a commit past the largest limit stays in the details, and the line says wh
 
 test("leaving an older commit while it loads cancels the load", async () => {
   commands.graphLoadTo.mockImplementation(() => new Promise(() => {}));
-  const { unmount } = render(<OlderCommit repoId={3} oid={hit(9, null).oid} limit={1000} onLoaded={vi.fn()} />);
+  const { unmount } = render(<OlderCommit repoId={3} oid={hit(9, null).oid} limit={1000} scope="All" onScopeChanged={vi.fn()} onLoaded={vi.fn()} />);
   fireEvent.click(screen.getByRole("button", { name: LOAD_UP_TO }));
   const opId = commands.graphLoadTo.mock.calls[0][2];
   unmount();
@@ -365,7 +365,7 @@ test("a commit the finished graph does not hold, after a rebuild, opens its deta
   fireEvent.click(screen.getByRole("option"));
   await settle();
   await settle();
-  expect(older).toHaveBeenCalledWith(hit(1, null).oid, 1000);
+  expect(older).toHaveBeenCalledWith(hit(1, null).oid, 1000, "All");
   expect(handle.reveal).not.toHaveBeenCalled();
 });
 
@@ -410,15 +410,27 @@ test("a text the core refuses is said under the field in its sentence, not as a 
   await type(input, "é".repeat(513));
   fireEvent.click(screen.getByRole("button", { name: SEARCH_ALL }));
   const sentence = "Search all history takes at most 1,024 bytes of text.";
-  asks[0].reject({ kind: "Internal", message: sentence, detail: null });
+  asks[0].reject({ kind: "SearchTextRefused", message: sentence, detail: null });
   await settle();
   expect(screen.getByText(sentence)).toBeTruthy();
   expect(notices.errors).toEqual([]);
 });
 
+test("any other error of the first page is a notice, not a line under the field", async () => {
+  vi.useFakeTimers();
+  const { input } = renderBox();
+  await type(input, "fix");
+  fireEvent.click(screen.getByRole("button", { name: SEARCH_ALL }));
+  const sentence = "A repository read stopped unexpectedly.";
+  asks[0].reject({ kind: "Internal", message: sentence, detail: null });
+  await settle();
+  expect(notices.errors).toHaveLength(1);
+  expect(screen.queryByText(sentence)).toBeNull();
+});
+
 test("a commit no longer in the history is said to be so", async () => {
   commands.graphLoadTo.mockResolvedValue({ length: {}, outcome: "NotInHistory", most: 100000 });
-  render(<OlderCommit repoId={3} oid={hit(9, null).oid} limit={1000} onLoaded={vi.fn()} />);
+  render(<OlderCommit repoId={3} oid={hit(9, null).oid} limit={1000} scope="All" onScopeChanged={vi.fn()} onLoaded={vi.fn()} />);
   fireEvent.click(screen.getByRole("button", { name: LOAD_UP_TO }));
   await settle();
   expect(screen.getByText(NOT_IN_HISTORY)).toBeTruthy();
@@ -427,7 +439,7 @@ test("a commit no longer in the history is said to be so", async () => {
 
 test("a load that fails is told as a failed command is", async () => {
   commands.graphLoadTo.mockRejectedValue({ kind: "Io", message: "Commit abc is missing from the repository.", detail: null });
-  render(<OlderCommit repoId={3} oid={hit(9, null).oid} limit={1000} onLoaded={vi.fn()} />);
+  render(<OlderCommit repoId={3} oid={hit(9, null).oid} limit={1000} scope="All" onScopeChanged={vi.fn()} onLoaded={vi.fn()} />);
   fireEvent.click(screen.getByRole("button", { name: LOAD_UP_TO }));
   await settle();
   expect(notices.errors).toHaveLength(1);
@@ -439,4 +451,94 @@ test("the end line says when the limit is raised for this tab", () => {
   expect(endLine("CurrentBranch", 5000, true)).toBe("Showing the newest 5,000 commits of this branch, loaded for this tab. Change the limit in Settings.");
   expect(endLine("Mine", 5000, true)).toBe("Showing your commits among the newest 5,000, loaded for this tab. Change the limit in Settings.");
   expect(endLine("All", 1000)).toBe("Showing the newest 1,000 commits. Change the limit in Settings.");
+});
+
+/** Lists one match not loaded, then picks it while generation 2 of the graph is still walking. */
+async function pickDuringRebuild() {
+  const box = renderBox();
+  await type(box.input, "fix");
+  fireEvent.click(screen.getByRole("button", { name: SEARCH_ALL }));
+  asks[0].resolve(page([hit(1, null)]));
+  await settle();
+  commands.graphIndexOf.mockResolvedValue(where(0, false, 2));
+  commands.graphIndexOf.mockResolvedValueOnce(where(null, false, 2));
+  commands.graphLen.mockResolvedValue({ generation: 2, known: 5, complete: false });
+  fireEvent.click(screen.getByRole("option"));
+  await settle();
+  return box;
+}
+
+/** Ends generation 2's walk with the commit at row 0, and checks nothing follows the pick. */
+async function walkEndsWithoutAnEffect(box: { handle: GraphHandle; older: ReturnType<typeof vi.fn> }) {
+  commands.graphSearch.mockImplementation(() => Promise.resolve({ ...matches(true), generation: 2 }));
+  await tell(2, true);
+  await settle();
+  expect(box.handle.reveal).not.toHaveBeenCalled();
+  expect(box.older).not.toHaveBeenCalled();
+  expect(commands.graphIndexOf).toHaveBeenCalledTimes(1);
+}
+
+test("Escape ends a pick that waits for the graph's walk", async () => {
+  vi.useFakeTimers();
+  const box = await pickDuringRebuild();
+  fireEvent.keyDown(box.input, { key: "Escape" });
+  await walkEndsWithoutAnEffect(box);
+});
+
+test("typing ends a pick that waits for the graph's walk", async () => {
+  vi.useFakeTimers();
+  const box = await pickDuringRebuild();
+  fireEvent.change(box.input, { target: { value: "fixes" } });
+  await walkEndsWithoutAnEffect(box);
+});
+
+test("Close ends a pick that waits for the graph's walk", async () => {
+  vi.useFakeTimers();
+  const box = await pickDuringRebuild();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  await walkEndsWithoutAnEffect(box);
+});
+
+test("another scope ends a pick that waits for the graph's walk", async () => {
+  vi.useFakeTimers();
+  const box = await pickDuringRebuild();
+  commands.graphSearch.mockImplementation(() => Promise.resolve({ ...matches(true, "CurrentBranch"), generation: 3 }));
+  await tell(3, false, "CurrentBranch");
+  await tell(3, true, "CurrentBranch");
+  await settle();
+  expect(box.handle.reveal).not.toHaveBeenCalled();
+  expect(box.older).not.toHaveBeenCalled();
+  expect(commands.graphIndexOf).toHaveBeenCalledTimes(1);
+});
+
+test("an older commit's line closes when the graph's scope changes", async () => {
+  const onScopeChanged = vi.fn();
+  render(<OlderCommit repoId={3} oid={hit(9, null).oid} limit={1000} scope="All" onScopeChanged={onScopeChanged} onLoaded={vi.fn()} />);
+  await settle();
+  await tell(2, false, "All");
+  expect(onScopeChanged).not.toHaveBeenCalled();
+  await tell(3, false, "Mine");
+  expect(onScopeChanged).toHaveBeenCalledTimes(1);
+});
+
+test("a graph that completes during Show more has its marks read once the page is in", async () => {
+  vi.useFakeTimers();
+  const { input } = renderBox();
+  await type(input, "fix");
+  fireEvent.click(screen.getByRole("button", { name: SEARCH_ALL }));
+  asks[0].resolve(page([hit(1, null)], true));
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+  // The limit is raised to 5,000 while the page is searched.
+  commands.graphSearch.mockImplementation(() => Promise.resolve({ ...matches(true), generation: 2, limit: 5000 }));
+  await tell(2, true, "All", 5000);
+  expect(commands.graphIndexesOf).not.toHaveBeenCalled();
+  commands.graphIndexesOf.mockResolvedValue({ generation: 2, complete: true, rows: [700, null] });
+  asks[1].resolve(page([hit(2, null)]));
+  await settle();
+  await settle();
+  expect(commands.graphIndexesOf).toHaveBeenCalledWith(3, [hit(1, null).oid, hit(2, null).oid]);
+  const options = screen.getAllByRole("option");
+  expect(options[0].textContent).not.toContain(NOT_LOADED);
+  expect(options[1].querySelector("[title]")?.getAttribute("title")).toBe("Older than the 5,000 commits the graph shows");
 });

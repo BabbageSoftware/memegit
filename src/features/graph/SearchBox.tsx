@@ -39,7 +39,7 @@
  * a search of the whole history still running, and drop its results.
  */
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from "react";
-import { commands, type GraphMatches, type HistoryHit, type RepoId } from "../../ipc/bindings";
+import { commands, type GraphMatches, type GraphScope, type HistoryHit, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onGraphProgress } from "../../ipc/events";
 import { notifyError } from "../oplog/Notice";
@@ -67,7 +67,7 @@ type Props = {
    * than the newest `limit` commits the graph was built with. Without it such a pick does
    * nothing.
    */
-  onOlder?: (oid: string, limit: number) => void;
+  onOlder?: (oid: string, limit: number, scope: GraphScope) => void;
 };
 
 /** An answer taken: the core's matches, the query they answer, and the match reached (-1: none yet). */
@@ -99,9 +99,12 @@ export function SearchBox({ repoId, graph, inputRef, before, onOlder }: Props) {
   // The newest pick, and how to stop its wait for the graph's walk.
   const picked = useRef(0);
   const waiting = useRef<(() => void) | null>(null);
-  // A list cleared (another scope, Close) has no row chosen.
+  // A list cleared (another scope, Close) has no row chosen, and no pick of it still waits.
   useEffect(() => {
-    if (all.history === null) setActive(-1);
+    if (all.history === null) {
+      setActive(-1);
+      endPick();
+    }
   }, [all.history === null]);
 
   function search(q: string) {
@@ -128,6 +131,7 @@ export function SearchBox({ repoId, graph, inputRef, before, onOlder }: Props) {
     asked.current = { query: "", n: asked.current.n + 1 };
     setFound(null);
     all.clear();
+    endPick();
     setActive(-1);
   }
 
@@ -138,6 +142,12 @@ export function SearchBox({ repoId, graph, inputRef, before, onOlder }: Props) {
     if (!offered || !found) return;
     setActive(-1);
     all.start(query, found.scope, found.limit);
+  }
+
+  /** Ends the pick under way, if any: one still waiting, or its answer on the way, does nothing. */
+  function endPick() {
+    picked.current++;
+    stopWaiting();
   }
 
   /** Stops waiting for the graph's walk for an earlier pick. */
@@ -182,7 +192,8 @@ export function SearchBox({ repoId, graph, inputRef, before, onOlder }: Props) {
           // A graph still walking may reach it; one being replaced by the exact walk may hold it.
           if (!where.complete) return whenWalked(where.generation, true, ask);
           if (where.needs_exact) return whenWalked(where.generation, false, ask);
-          older.current?.(hit.oid, all.history?.limit ?? 0);
+          const h = all.history;
+          if (h !== null) older.current?.(hit.oid, h.limit, h.scope);
         },
         (e) => alive.current && n === picked.current && notifyError(toCoreError(e)),
       );
@@ -306,6 +317,7 @@ export function SearchBox({ repoId, graph, inputRef, before, onOlder }: Props) {
           onMore={all.more}
           onClose={() => {
             all.clear();
+            endPick();
             setActive(-1);
           }}
         />

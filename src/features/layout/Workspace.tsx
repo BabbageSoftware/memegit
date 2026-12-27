@@ -59,7 +59,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
-import { commands, type HeadState, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
+import { commands, type GraphScope, type HeadState, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { onScrollMeasured, runDiffScript } from "../../measure/measure";
 import { backAction, backOffered } from "../actions/appActions";
@@ -136,8 +136,9 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   const [initial] = useState(() => viewOf(repoId));
   const [selectedOid, setSelected] = useState<string | null>(initial.selectedOid);
   // A commit the graph has not loaded, picked from a search of the whole history, with the
-  // commit limit the graph had then: its details are shown until anything is selected.
-  const [older, setOlder] = useState<{ oid: string; limit: number } | null>(null);
+  // commit limit the graph had then and the scope it was found in: its details are shown
+  // until anything is selected or the graph's scope changes.
+  const [older, setOlder] = useState<{ oid: string; limit: number; scope: GraphScope } | null>(null);
   // The run the graph selected, anchored at the selected commit; not kept with the tab.
   const [run, setRun] = useState<Run | null>(null);
   const runNow = useRef(run);
@@ -602,7 +603,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               repoId={repoId}
               graph={graph}
               inputRef={searchInput}
-              onOlder={(oid, limit) => setOlder({ oid, limit })}
+              onOlder={(oid, limit, scope) => setOlder({ oid, limit, scope })}
               before={<ScopeChips info={graphInfo} onChoose={(scope) => graph.current?.setScope(scope)} />}
             />
             <GraphHeader refsWidth={refsCol} onRefsWidth={setRefsCol} preview={rowShown ? null : <PreviewLine repoId={repoId} />} />
@@ -686,7 +687,14 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               >
                 {back.short ?? back.label}
               </button>
-              <OlderCommit repoId={repoId} oid={older.oid} limit={graphInfo?.limit ?? older.limit} onLoaded={(oid) => graph.current?.reveal(oid)} />
+              <OlderCommit
+                repoId={repoId}
+                oid={older.oid}
+                limit={graphInfo?.limit ?? older.limit}
+                scope={older.scope}
+                onScopeChanged={() => setOlder(null)}
+                onLoaded={(oid) => graph.current?.reveal(oid)}
+              />
               <div className="min-h-0 flex-1">
                 <CommitDetails repoId={repoId} oid={older.oid} onError={onError} diffHost={diffHost} onDiffOpen={onDiffOpen} />
               </div>

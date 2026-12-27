@@ -9,10 +9,12 @@
  * search): the line says which, and the details stay. A load that fails (a commit missing
  * from the repository on the way) is told as any failed command is. The load runs as an
  * operation; leaving the commit ends it (`op_cancel`). `limit` is the graph's limit now (the
- * workspace hands the tab's current one).
+ * workspace hands the tab's current one). A graph of another scope than the one the commit was
+ * found in closes the line (`onScopeChanged`): its sentence is about that scope's history.
  */
 import { useEffect, useRef, useState } from "react";
-import { commands, type RepoId } from "../../ipc/bindings";
+import { commands, type GraphScope, type RepoId } from "../../ipc/bindings";
+import { onGraphProgress } from "../../ipc/events";
 import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
 import { commitCount } from "./limitText";
@@ -39,8 +41,15 @@ type Props = {
   repoId: RepoId;
   /** The commit's full id. */
   oid: string;
-  /** The commit limit the graph was built with when the commit was picked. */
+  /** The commit limit of the graph now (the workspace hands the tab's current one). */
   limit: number;
+  /** The scope the commit was found in. */
+  scope: GraphScope;
+  /**
+   * The graph is of another scope now: the line, about the history of `scope`, would no
+   * longer be true, so the owner closes it.
+   */
+  onScopeChanged: () => void;
   /** The graph now loads the commit: select it there. */
   onLoaded: (oid: string) => void;
 };
@@ -49,11 +58,15 @@ type Props = {
 type Stage = "idle" | "loading" | { tooOld: number } | "gone";
 
 /** The line and its button (see the file's header). */
-export function OlderCommit({ repoId, oid, limit, onLoaded }: Props) {
+export function OlderCommit({ repoId, oid, limit, scope, onScopeChanged, onLoaded }: Props) {
   const [stage, setStage] = useState<Stage>("idle");
   const op = useRef<string | null>(null);
   const loaded = useRef(onLoaded);
   loaded.current = onLoaded;
+  const changed = useRef(onScopeChanged);
+  changed.current = onScopeChanged;
+
+  useEffect(() => onGraphProgress(repoId, (p) => p.scope !== scope && changed.current()), [repoId, scope]);
 
   useEffect(() => {
     setStage("idle");
