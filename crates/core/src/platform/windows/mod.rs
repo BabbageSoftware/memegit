@@ -12,7 +12,7 @@
 //!   Windows), `terminal_shell` (pwsh, powershell, `%ComSpec%`), `no_answer_program` (the
 //!   askpass helper with no socket variable), `COPY_PROGRAM` / `CAT_PROGRAM` / `SED_PROGRAM`
 //!   (as Git for Windows' `sh` sees them), `random_bytes` (`BCryptGenRandom`), `key_parent`
-//!   (the local data folder).
+//!   (the local data folder), `app_local_dir` (`%LOCALAPPDATA%\com.memegit.app`).
 //! - `fs.rs`, files and paths: `open_no_follow` (link and junction tags refused, other
 //!   reparse points read through their filter, final-path compare), `writable` (read-only
 //!   attribute, then the ACL), `copy_attributes` (nothing: the replace keeps them),
@@ -25,6 +25,10 @@
 //!   folder).
 //! - `rules.rs`: the text work behind `fs.rs` and `env.rs` (names, case-blind comparison, the
 //!   `\\?\` prefix, retries, `PATHEXT`), compiled into the tests on every system.
+//! - `crash.rs`, the crash log's native-crash line: `record_native_crashes`
+//!   (`SetUnhandledExceptionFilter`, writing to a handle opened in advance), `module_base`
+//!   (`GetModuleHandleW(NULL)`); `crash_line.rs`
+//!   builds the line without allocating, compiled into the tests on every system.
 //! - `acl.rs`, owner-only folders and files (protected DACLs): `make_private_dir`,
 //!   `create_private_dir`, `write_private_file`.
 //! - `pipe.rs`, the prompt transport (a named pipe, a DACL for this user, the client's
@@ -67,6 +71,8 @@
 //!   (port-spec 2.15).
 
 mod acl;
+mod crash;
+mod crash_line;
 mod env;
 mod fs;
 mod pipe;
@@ -76,9 +82,10 @@ mod repo;
 mod rules;
 
 pub(super) use self::acl::{create_private_dir, make_private_dir, write_private_file};
+pub(super) use self::crash::{module_base, record_native_crashes};
 pub(super) use self::env::{
-    CAT_PROGRAM, COPY_PROGRAM, SED_PROGRAM, git_candidates, is_executable, key_parent,
-    no_answer_program, process_env, program_in, random_bytes, terminal_shell,
+    CAT_PROGRAM, COPY_PROGRAM, SED_PROGRAM, app_local_dir, git_candidates, is_executable,
+    key_parent, no_answer_program, process_env, program_in, random_bytes, terminal_shell,
 };
 pub(super) use self::fs::{
     canonical, copy_attributes, dir_identity, extra_name_rule, make_symlink, no_hooks_path,

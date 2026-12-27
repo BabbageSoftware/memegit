@@ -8,14 +8,15 @@ mod auto_fetch;
 #[cfg(test)]
 mod bundle_tests;
 mod commands;
+mod crash_log;
 mod events;
 mod measure;
 mod prompts;
 mod settings;
 mod state;
-mod updates;
 #[cfg(test)]
 mod test_git;
+mod updates;
 
 use std::sync::Arc;
 
@@ -223,11 +224,13 @@ fn git_found(
     })
 }
 
-/// Runs the app until it exits: looks for Git while the window is made, reads the
-/// measurement arguments, sets up the state, the credential prompts, the watchers and the
+/// Runs the app until it exits: installs the crash log, looks for Git while the window is
+/// made, reads the measurement arguments, starts the crash log's session, sets up the state, the credential prompts, the watchers and the
 /// auto fetch timer, and at exit cancels running operations, ends terminals and a GitHub
 /// connect, writes unsaved settings and stops the prompt service.
 pub fn run() {
+    // First, before anything that can panic: a panic from here on leaves a record.
+    crash_log::install();
     // Git is looked for (it runs `git --version`) while the window and the web view are
     // made; `setup` waits for the answer.
     let git_lookup = std::thread::spawn(memegit_core::platform::locate_git);
@@ -242,6 +245,9 @@ pub fn run() {
             std::process::exit(2);
         }
     };
+    // After the arguments: a run refused for them above leaves no marker behind. A
+    // measurement run keeps no files: no marker, no session record.
+    crash_log::begin_session(measurement.is_some());
     let builder = specta_builder();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -353,19 +359,34 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building memegit")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(|app, event| match event {
+            // Each step of a deliberate end, in the crash log (nothing in a measurement run).
+            tauri::RunEvent::ExitRequested { code, .. } => {
+                crash_log::note_exit(&crash_log::exit_requested_reason(code));
+            }
+            tauri::RunEvent::WindowEvent { label, event, .. } => match event {
+                tauri::WindowEvent::CloseRequested { .. } => {
+                    crash_log::note_exit(&crash_log::window_reason(&label, "close requested"));
+                }
+                tauri::WindowEvent::Destroyed => {
+                    crash_log::note_exit(&crash_log::window_reason(&label, "destroyed"));
+                }
+                _ => {}
+            },
+            tauri::RunEvent::Exit => {
+                crash_log::note_exit("exit event");
                 shut_down(app);
                 // Last: on Windows the installer it starts ends the process.
                 updates::install_at_exit(app);
             }
+            _ => {}
         });
 }
 
 /// What the app does as it exits: cancels running operations, ends terminals and a
-/// GitHub connect, writes unsaved settings and stops the prompt service. Run at the exit
-/// event, and by the Windows updater before it ends the process without one; a second run
-/// finds nothing left.
+/// GitHub connect, writes unsaved settings, stops the prompt service and removes the crash
+/// log's session marker (the run ends cleanly). Run at the exit event, and by the Windows
+/// updater before it ends the process without one; a second run finds nothing left.
 fn shut_down(app: &tauri::AppHandle) {
     // Before the exit hook ends what is left of their `git` children.
     // Before the exit hook kills the shells: their output then drains.
@@ -387,6 +408,7 @@ fn shut_down(app: &tauri::AppHandle) {
     // finds nothing left.
     #[cfg(windows)]
     memegit_core::platform::end_children_at_exit();
+    crash_log::end_session();
 }
 
 #[cfg(test)]

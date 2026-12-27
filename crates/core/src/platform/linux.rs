@@ -21,7 +21,8 @@ compile_error!("memegit: Linux is not ported yet (stream S1).");
 //   path_starts_with, extra_name_rule, stat_fields, replace_keeping_attributes,
 //   rename_over;
 // - other: random_bytes, process_env, no_answer_program, COPY_PROGRAM, CAT_PROGRAM,
-//   SED_PROGRAM, NULL_DEVICE, no_hooks_path, shell_word_path.
+//   SED_PROGRAM, NULL_DEVICE, no_hooks_path, shell_word_path, record_native_crashes
+//   (nothing: unix.rs), module_base (None: unix.rs).
 // - repository rules (stream W-E): compares_executable_bit, working_file_executable,
 //   LINKS_MAY_BE_FILES, MAKING_LINKS_MAY_BE_REFUSED, canonical_starts_with, canonical_same,
 //   listed_path_matches, NAME_SEPARATORS, listed_path_allowed, env_name_key,
@@ -39,6 +40,9 @@ compile_error!("memegit: Linux is not ported yet (stream S1).");
 // - open_no_follow: openat2 with RESOLVE_NO_SYMLINKS, falling back to an O_NOFOLLOW walk
 //   on ENOSYS, EPERM or EINVAL (remembered in a OnceLock);
 // - writable: access(W_OK); copy_attributes: user.* and system.posix_acl_access xattrs;
+// - app_local_dir: Tauri's `app_local_data_dir` (`dirs::data_local_dir`):
+//   `$XDG_DATA_HOME` when it is a full path, else `~/.local/share`, joined with
+//   `com.memegit.app`;
 // - prompt_parent_dir: $XDG_RUNTIME_DIR when it is a 0700 folder of this user, else
 //   temp_dir(); key_parent: the settings folder.
 // unix.rs's all_pids already reads /proc off macOS.

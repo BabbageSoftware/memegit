@@ -83,7 +83,10 @@ pub async fn update_check(app: AppHandle) -> Result<Option<UpdateFound>, CoreErr
     let handle = app.clone();
     let updater = app
         .updater_builder()
-        .on_before_exit(move || crate::shut_down(&handle))
+        .on_before_exit(move || {
+            crate::crash_log::note_exit("the updater ends the process to install");
+            crate::shut_down(&handle);
+        })
         .build()
         .map_err(|e| failed("Could not look for a new version of memegit", e))?;
     let Some(update) = updater
@@ -171,6 +174,9 @@ pub async fn update_install(app: AppHandle) -> Result<(), CoreError> {
         });
         return Err(failed("Could not install the new version of memegit", e));
     }
+    // A deliberate end: Tauri may restart without the exit event.
+    crate::crash_log::note_exit("restart after installing an update");
+    crate::crash_log::end_session();
     app.restart();
 }
 

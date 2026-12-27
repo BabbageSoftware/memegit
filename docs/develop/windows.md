@@ -190,6 +190,42 @@ the Visual C++ Redistributable.
 The installer is not signed. Windows SmartScreen shows "Windows protected your PC" when it is
 started; choose "More info", then "Run anyway".
 
+## When the app quits
+
+When memegit quits without being asked to, read the end of `crash.log` in the app's local data
+folder: `%LOCALAPPDATA%\com.memegit.app\crash.log` on Windows, `~/Library/Application
+Support/com.memegit.app/crash.log` on macOS. Each record starts with its UTC time and its kind:
+
+| Kind | What it means |
+| --- | --- |
+| `start` | A run began: version, system, process id and, on Windows, the executable's module base. |
+| `exit` | One line per step of a deliberate end, in order: `exit requested: the last window closed` or `exit requested by the app` (with its code, or `restart`), `window 'main' close requested`, `window 'main' destroyed`, `exit event`, `the updater ends the process to install`, `restart after installing an update`. |
+| `panic` | A Rust panic. The record names the version, the system, the module base (Windows), the thread, the source line, the message and a backtrace. |
+| `native crash` | Windows only: an exception nothing handled, such as an access violation (`code 0xC0000005`) in `unsafe` code. Windows Error Reporting still runs afterwards. |
+| `unclean end` | Written at the next start: the run named ended without a clean exit. |
+
+How to read the tail of a run (from its `start` line on):
+
+- `exit` lines: the app or the system asked it to close, and they say which way. A
+  `window 'main' close requested` with no click of yours means something closed the window
+  (Alt+F4, the page, Windows).
+- A `panic` or `native crash` record: the app crashed there.
+- Nothing after `start`, and an `unclean end` for that run at the next start: the process was
+  ended from outside (Task Manager, an installer, a job that ended it) or by an abort that skips
+  every handler (a fail-fast, an allocation failure).
+
+The module base turns an address into an offset in `memegit.exe` (address minus base), which
+names a function only with that build's symbol file; release builds do not keep one yet.
+
+Each run keeps a marker, `session-<pid>.running`, beside the log while it runs; a second instance
+has its own. A measurement run (`--measure`) writes no marker and no `start` or `exit` line. A run
+adds a few short lines; over 256 KB at start the log becomes `crash.prev.log`.
+
+What the file holds: no environment, command line or file content. A panic's message is put on
+one line and capped, and passwords and tokens memegit knows, and credentials in URLs, are removed
+from it; it can still show a repository path or your user name. The file never leaves the
+machine: nothing sends it anywhere, so attach it to a report yourself.
+
 ## Known limits
 
 - **In progress.** Nothing on this page has been tried on Windows yet. Expect the first rounds to

@@ -14,6 +14,18 @@ card has it.
 "memegit could not start" shows the reason under it.
 Fix what it names, then choose **Retry**.
 
+## memegit quits unexpectedly
+
+memegit writes how each run started and ended to `crash.log` in its local data folder:
+`~/Library/Application Support/com.memegit.app/crash.log` on macOS,
+`%LOCALAPPDATA%\com.memegit.app\crash.log` on Windows.
+Its last lines tell whether memegit was asked to close (`exit`), crashed (`panic`,
+`native crash`) or was ended from outside (`unclean end` at the next start, with nothing before
+it). [Building on Windows](../develop/windows.md#when-the-app-quits) explains each record.
+Passwords and tokens memegit knows, and credentials in URLs, are removed from the file; it can
+still show a repository path or your user name.
+The file never leaves your computer; attach it to a bug report yourself.
+
 ## A repository will not open
 
 - "<folder> is not a Git repository."

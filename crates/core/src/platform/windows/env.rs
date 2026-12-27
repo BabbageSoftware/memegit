@@ -39,7 +39,7 @@ fn env_dir(name: &str) -> Option<PathBuf> {
 /// The app's own folder under the local application data folder
 /// (`%LOCALAPPDATA%\com.memegit.app`, where Tauri keeps the app's local data); `None` when
 /// `LOCALAPPDATA` is not set to a full path. It may not exist yet.
-pub(super) fn app_local_dir() -> Option<PathBuf> {
+pub(in crate::platform) fn app_local_dir() -> Option<PathBuf> {
     env_dir("LOCALAPPDATA").map(|dir| dir.join(APP_IDENTIFIER))
 }
 

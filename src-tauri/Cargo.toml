@@ -34,5 +34,8 @@ tauri-plugin-updater = "2.14.1"
 
 [dev-dependencies]
 memegit-core = { workspace = true, features = ["test-support"] }
+# The crash log's test compares the folder found without Tauri with the one Tauri resolves
+# (`dirs`, which Tauri itself uses; already in Cargo.lock).
+dirs = "7.0.0"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "test-util"] }

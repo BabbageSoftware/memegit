@@ -51,6 +51,11 @@ use self::windows as os;
 #[cfg(all(test, not(windows)))]
 #[path = "windows/rules.rs"]
 mod windows_rules;
+// The line a native crash writes on Windows is built without the system: its tests run
+// here too (on Windows it is `windows::crash_line`).
+#[cfg(all(test, not(windows)))]
+#[path = "windows/crash_line.rs"]
+mod windows_crash_line;
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 compile_error!("memegit builds for macOS, Linux and Windows only.");
 
@@ -152,6 +157,31 @@ pub fn make_symlink(target: &[u8], at: &Path) -> std::io::Result<()> {
 /// not signal). Used to tell a folder of a process that has ended from one still in use.
 pub fn process_alive(pid: u32) -> bool {
     os::process_alive(pid)
+}
+
+/// The app's local data folder as Tauri's `app_local_data_dir()` resolves it for the
+/// identifier `com.memegit.app`, found without Tauri (the crash log needs it before Tauri
+/// starts): `~/Library/Application Support/com.memegit.app` on macOS,
+/// `%LOCALAPPDATA%\com.memegit.app` on Windows. `None` when the home folder (macOS) or
+/// `LOCALAPPDATA` (Windows) is not known. It may not exist yet.
+pub fn app_local_data_dir() -> Option<PathBuf> {
+    os::app_local_dir()
+}
+
+/// From now on, a native crash (an exception nothing handles, such as an access violation)
+/// appends one line to `log`, a file opened for appending that stays open to the end of the
+/// process, before the system's own crash handling runs. Windows only; nothing on Unix,
+/// where the system keeps its own crash report (macOS: `~/Library/Logs/DiagnosticReports`)
+/// and `log` is closed.
+pub fn record_native_crashes(log: std::fs::File) {
+    os::record_native_crashes(log);
+}
+
+/// Where the app's executable is loaded in memory, for the crash log: an address it records
+/// minus this base is a place in the program, the same in every run (with the build's symbol
+/// file it names a function). Windows only (`GetModuleHandleW(NULL)`); `None` on Unix.
+pub fn module_base() -> Option<usize> {
+    os::module_base()
 }
 
 /// What [`dir_identity`] found at a path.
