@@ -683,6 +683,7 @@ pub async fn remote_look(
             message: "A repository read stopped unexpectedly.".into(),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })?
 }
 

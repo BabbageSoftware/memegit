@@ -156,6 +156,13 @@ async fn fetch_in(
         let replacing = replaces.filter(|_| mine);
         let (outcome, after) = fetch_one_in(turn, remote, replacing, refs.take()).await;
         refs = after;
+        match &outcome {
+            BackgroundFetch::Failed(_) => turn.note_remote_run(None, remote, false),
+            BackgroundFetch::Changed { .. } | BackgroundFetch::Unchanged => {
+                turn.note_remote_run(None, remote, true)
+            }
+            _ => {}
+        }
         match outcome {
             BackgroundFetch::Cancelled => return BackgroundFetch::Cancelled,
             // Only the first line that may replaces the line before it.
@@ -373,6 +380,7 @@ fn stopped_at_limit(sign_in: bool, heard: &VecDeque<String>, entry: u64) -> (Str
         message: timed_out_words(),
         detail: (!sign_in).then(|| words.clone()),
         log_entry: Some(entry),
+        access: None,
     };
     (words, err)
 }
@@ -428,6 +436,7 @@ fn snapshot(turn: &WriteTurn<'_>) -> Result<RefSnapshot> {
         message: "Could not read the references.".into(),
         detail: Some(e.to_string()),
         log_entry: None,
+        access: None,
     };
     let gix = turn.repo().gix_for_read()?;
     let platform = gix.references().map_err(|e| unreadable(&e))?;

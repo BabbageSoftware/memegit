@@ -278,6 +278,7 @@ async fn keep_or_put_back(
         message,
         detail,
         log_entry: None,
+        access: None,
     })
 }
 
@@ -416,6 +417,7 @@ fn index_entry_on(gix: &gix::Repository, path: &str) -> Result<Option<IndexEntry
         message: "Could not read the index.".into(),
         detail: Some(e.to_string()),
         log_entry: None,
+        access: None,
     })?;
     Ok(index
         .entry_by_path_and_stage(path.as_bytes().as_bstr(), Stage::Unconflicted)
@@ -467,6 +469,7 @@ fn plan_discard(repo: &Repo, paths: &[String]) -> Result<DiscardPlan> {
             message: "Could not read the index.".into(),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })?)
     } else {
         None
@@ -643,6 +646,7 @@ async fn blocking<T: Send + 'static>(
             message: "A repository read stopped unexpectedly.".into(),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })?
 }
 

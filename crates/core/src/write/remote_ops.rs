@@ -319,6 +319,7 @@ fn claim_destination(dest: &Path, claim_name: ClaimName) -> Result<Claim> {
         message: format!("The folder {} does not exist.", parent.display()),
         detail: Some(e.to_string()),
         log_entry: None,
+        access: None,
     })?;
     let dest = parent.join(name);
     if claim_name == ClaimName::No {
@@ -537,6 +538,7 @@ impl RepoWriter {
                     let (cmd, pacer) = with_progress(cmd, on_progress);
                     let result = turn.run_as(cmd, PromptOperation::Pull, op_id, cancel).await;
                     flush(&pacer);
+                    turn.note_remote_run(op_id, remote, result.is_ok());
                     result?;
                     let fetched = commit_id(turn, "FETCH_HEAD", cancel)
                         .await?
@@ -741,6 +743,7 @@ impl RepoWriter {
                     ),
                     detail: err.detail,
                     log_entry: err.log_entry,
+                    access: None,
                 },
                 (Some(PushStatus::StaleLease), Some(lease)) => CoreError {
                     kind: ErrorKind::GitFailed,
@@ -752,6 +755,7 @@ impl RepoWriter {
                     ),
                     detail: err.detail,
                     log_entry: err.log_entry,
+                    access: None,
                 },
                 _ => err,
             })
@@ -949,6 +953,7 @@ impl RepoWriter {
                     ),
                     detail: err.detail,
                     log_entry: err.log_entry,
+                    access: None,
                 },
                 _ => err,
             })
@@ -1438,6 +1443,8 @@ pub(crate) async fn run_push(
     let (cmd, pacer) = with_progress(cmd, on_progress);
     let result = turn.run_as(cmd, PromptOperation::Push, op_id, cancel).await;
     flush(&pacer);
+    // Exit 1 (a ref not updated) is no push that went through.
+    turn.note_remote_run(op_id, remote, matches!(&result, Ok(out) if out.code == 0));
     let out = result?;
     if out.code == 0 {
         return Ok(None);
@@ -1627,6 +1634,7 @@ async fn fetch_one(
     let (cmd, pacer) = with_progress(cmd, on_progress);
     let result = turn.run_as(cmd, operation, op_id, cancel).await;
     flush(&pacer);
+    turn.note_remote_run(op_id, name, result.is_ok());
     result.map(|_| ())
 }
 
@@ -1689,6 +1697,7 @@ fn fetch_outcome(total: usize, failed: Vec<(String, CoreError)>) -> Result<()> {
         message,
         detail: Some(detail),
         log_entry,
+        access: None,
     })
 }
 
@@ -1989,6 +1998,7 @@ pub fn upstream_not_set(branch: &str, remote: &str, e: CoreError) -> CoreError {
             None => e.message,
         }),
         log_entry: e.log_entry,
+        access: None,
     }
 }
 
@@ -2049,6 +2059,7 @@ fn prepare_destination(dest: &Path) -> Result<Made> {
         message,
         detail: Some(e.to_string()),
         log_entry: None,
+        access: None,
     };
     match std::fs::symlink_metadata(dest) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

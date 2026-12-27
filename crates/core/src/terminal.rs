@@ -166,6 +166,7 @@ impl TermSession {
                 message: "The terminal cannot start: the repository folder is missing.".into(),
                 detail: Some(cwd.display().to_string()),
                 log_entry: None,
+                access: None,
             });
         }
         let failed = |what: &str, e: &dyn std::fmt::Display| CoreError {
@@ -173,6 +174,7 @@ impl TermSession {
             message: format!("The terminal could not {what}."),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         };
         let pair = portable_pty::native_pty_system()
             .openpty(size(cols, rows))
@@ -200,6 +202,7 @@ impl TermSession {
             ),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })?;
         // Only the shell holds the terminal's other side, so its end is seen.
         drop(slave);
@@ -303,6 +306,7 @@ impl TermSession {
                 message: "Could not send input to the terminal.".into(),
                 detail: Some(e.to_string()),
                 log_entry: None,
+                access: None,
             }),
         }
     }
@@ -327,6 +331,7 @@ impl TermSession {
                 message: "Could not resize the terminal.".into(),
                 detail: Some(e.to_string()),
                 log_entry: None,
+                access: None,
             }),
         }
     }

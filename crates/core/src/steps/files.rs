@@ -158,6 +158,7 @@ fn io_error(message: String, e: impl std::fmt::Display) -> CoreError {
         message,
         detail: Some(e.to_string()),
         log_entry: None,
+        access: None,
     }
 }
 
@@ -245,6 +246,7 @@ pub(crate) fn record_before(
                     message,
                     detail: Some(OUTGREW.into()),
                     log_entry: None,
+                    access: None,
                 });
             }
             Content::TooLarge(bytes) => {
@@ -1469,6 +1471,7 @@ fn links_can_be_made(repo: &Repo) -> std::result::Result<(), Refusal> {
             message: LINKS_REFUSED.into(),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })),
     }
 }

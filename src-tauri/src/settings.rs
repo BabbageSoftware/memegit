@@ -333,6 +333,7 @@ fn io_error(path: &Path, e: std::io::Error) -> CoreError {
         message: format!("Could not save settings to {}.", path.display()),
         detail: Some(e.to_string()),
         log_entry: None,
+        access: None,
     }
 }
 

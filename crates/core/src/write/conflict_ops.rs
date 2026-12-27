@@ -546,6 +546,7 @@ pub(crate) fn stages_now(repo: &Repo, path: &str) -> Result<[Option<StageEntry>;
         message: "Could not read the index.".into(),
         detail: Some(e.to_string()),
         log_entry: None,
+        access: None,
     })?;
     let key: &BStr = path.as_bytes().as_bstr();
     let entry = |stage| {
@@ -566,6 +567,7 @@ fn tree_entry(repo: &Repo, path: &str) -> Result<TreeEntry> {
         message: format!("Could not look at {path:?} in the working tree."),
         detail: Some(e.to_string()),
         log_entry: None,
+        access: None,
     })
 }
 
@@ -589,6 +591,7 @@ async fn blocking<T: Send + 'static>(
             message: "Saving the file stopped unexpectedly.".into(),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })?
 }
 
@@ -643,6 +646,7 @@ pub(crate) fn save_file_as(
         message: format!("Could not save {path:?}."),
         detail: Some(e.to_string()),
         log_entry: None,
+        access: None,
     };
     // Opened without following a link anywhere on the way: what was checked is what
     // is replaced, and its permissions are read from it.

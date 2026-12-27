@@ -41,6 +41,7 @@ pub(crate) async fn off_thread<T: Send + 'static>(
             message: message.into(),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })?
 }
 

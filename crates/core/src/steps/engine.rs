@@ -694,6 +694,7 @@ pub(crate) async fn blocking<T: Send + 'static>(
             message: "A repository read stopped unexpectedly.".into(),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })
 }
 
@@ -1030,6 +1031,7 @@ pub(crate) async fn run(writer: &RepoWriter, turn: &WriteTurn<'_>, step: u32) ->
             )),
             detail: Some(detail),
             log_entry: failure.log_entry,
+            access: None,
         });
     }
     {

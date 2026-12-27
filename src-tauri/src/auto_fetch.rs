@@ -737,6 +737,7 @@ mod tests {
             message: "git fetch failed".into(),
             detail: Some("fatal: could not read".into()),
             log_entry: Some(entry),
+            access: None,
         }))
     }
 

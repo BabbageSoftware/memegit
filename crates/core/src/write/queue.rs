@@ -61,9 +61,29 @@ pub struct RepoWriter {
     /// for (`None`: the whole fetch, before any remote's): a failure replaces the line
     /// before it only when that line was not another remote's.
     pub(super) fetch_lines: std::sync::Mutex<Vec<(u64, Option<String>)>>,
+    /// The network runs against a remote (a fetch, a pull's fetch, a push) not yet taken
+    /// by [`RepoWriter::take_remote_runs`], oldest first, at most [`REMOTE_RUNS_KEPT`]: so
+    /// the app can tell, once an operation ended, which remotes it failed or succeeded
+    /// against. Holds names only (each one `git remote` listed), never an address.
+    remote_runs: std::sync::Mutex<Vec<RemoteRun>>,
     /// The repository's timeline of steps, the folder for undo's copies, and the
     /// listener told when the timeline changes. Lives exactly as long as the tab.
     pub(crate) steps: Steps,
+}
+
+/// The most entries [`RepoWriter::remote_runs`] keeps: runs no one takes (a test's) drop
+/// off the front.
+const REMOTE_RUNS_KEPT: usize = 64;
+
+/// One network run against a remote, as [`RepoWriter::take_remote_runs`] gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteRun {
+    /// The operation it was part of (`None`: the background fetch, or a run given none).
+    pub op_id: Option<String>,
+    /// The remote's name, one `git remote` listed and that may reach Git.
+    pub remote: String,
+    /// Whether Git's run ended well.
+    pub ok: bool,
 }
 
 /// One repository's write turn, held until dropped (also on an error, a panic, or a
@@ -123,6 +143,7 @@ impl RepoWriter {
             holder: std::sync::Mutex::new(None),
             background: std::sync::Mutex::new(Background::default()),
             fetch_lines: std::sync::Mutex::new(Vec::new()),
+            remote_runs: std::sync::Mutex::new(Vec::new()),
             steps,
         }
     }
@@ -262,7 +283,39 @@ impl Drop for RepoWriter {
     }
 }
 
+impl RepoWriter {
+    /// The network runs of operation `op_id` (`None`: those of the background fetch) since
+    /// they were last taken, oldest first, each with its remote and whether it ended well;
+    /// taken, so each is given once.
+    pub fn take_remote_runs(&self, op_id: Option<&str>) -> Vec<RemoteRun> {
+        let mut runs = self.remote_runs.lock().unwrap_or_else(|e| e.into_inner());
+        let (taken, kept) = runs
+            .drain(..)
+            .partition(|r: &RemoteRun| r.op_id.as_deref() == op_id);
+        *runs = kept;
+        taken
+    }
+}
+
 impl WriteTurn<'_> {
+    /// Notes a network run of operation `op_id` against remote `remote` that ended well
+    /// (`ok`) or not, for [`RepoWriter::take_remote_runs`].
+    pub(crate) fn note_remote_run(&self, op_id: Option<&str>, remote: &str, ok: bool) {
+        let mut runs = self
+            .writer
+            .remote_runs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if runs.len() >= REMOTE_RUNS_KEPT {
+            runs.remove(0);
+        }
+        runs.push(RemoteRun {
+            op_id: op_id.map(str::to_string),
+            remote: remote.to_string(),
+            ok,
+        });
+    }
+
     /// Runs `cmd` in the working tree within this turn; the token the turn was taken
     /// with can stop it.
     pub async fn run(&self, cmd: GitCmd) -> Result<GitOutput> {

@@ -34,6 +34,7 @@ pub async fn steps_list(state: State<'_, AppState>, id: RepoId) -> Result<StepLi
             message: "Reading the steps stopped unexpectedly.".into(),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })
 }
 

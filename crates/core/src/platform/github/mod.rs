@@ -68,6 +68,7 @@ fn ssh_keygen(args: &[&std::ffi::OsStr], what: &str) -> Result<Vec<u8>> {
             message: run_failed,
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })?;
     if !out.status.success() {
         return Err(CoreError {
@@ -75,6 +76,7 @@ fn ssh_keygen(args: &[&std::ffi::OsStr], what: &str) -> Result<Vec<u8>> {
             message: failed,
             detail: Some(String::from_utf8_lossy(&out.stderr).trim().to_string()),
             log_entry: None,
+            access: None,
         });
     }
     Ok(out.stdout)

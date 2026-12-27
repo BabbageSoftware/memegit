@@ -506,6 +506,7 @@ impl GithubAccount {
                 message: "Could not start connecting to GitHub.".into(),
                 detail: Some(e.to_string()),
                 log_entry: None,
+                access: None,
             })?;
         Ok(generation)
     }

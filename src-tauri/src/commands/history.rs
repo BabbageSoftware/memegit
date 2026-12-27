@@ -485,6 +485,7 @@ pub async fn conflict_auto_resolved(
             message: "Reading the files resolved automatically stopped unexpectedly.".into(),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })?
 }
 
@@ -527,6 +528,7 @@ pub async fn file_read(
             message: "Reading the file stopped unexpectedly.".into(),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })?
 }
 
@@ -548,6 +550,7 @@ pub async fn conflict_sides(
             message: "Reading the two sides stopped unexpectedly.".into(),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })?
 }
 
@@ -587,6 +590,7 @@ pub async fn merge_tool_name(
             message: "Reading the Git settings stopped unexpectedly.".into(),
             detail: Some(e.to_string()),
             log_entry: None,
+            access: None,
         })
 }
 
