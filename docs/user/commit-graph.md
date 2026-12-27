@@ -105,7 +105,7 @@ It matches, without regard to case:
 - any part of the author's name or email;
 - the start of a commit id, from 4 to 40 hexadecimal characters.
 
-It searches only the commits the graph shows.
+It searches only the commits the graph shows; to search older ones, see "Search all history" below.
 The count ends with "+" while the graph is still loading, or when the search stopped at 10,000
 matches.
 With no match it says "No matches", or "No matches yet" while the graph is still loading.
@@ -114,6 +114,41 @@ The count says which commits it searched when that is not all of them:
 "in this branch" or "in your commits" for the other chips, and "in the newest 1,000 commits" when
 the history is longer than the commits loaded.
 For example: "3 of 12 in the newest 1,000 commits of this branch".
+
+### Search all history
+
+When the history is longer than the commits loaded, a **Search all history** button follows the
+count.
+Click it, or press ⌘↩ (Ctrl+Enter on Windows and Linux) in the search field.
+It searches every commit of the chip you chose (all branches, the current branch or your
+commits), not only the loaded ones.
+Nothing starts it but you, so typing stays instant on a large repository.
+
+It matches the same three things, without regard to case:
+
+- any part of the commit message, the text exactly as you typed it;
+- any part of the author's name or email;
+- the start of a commit id, from 4 to 64 hexadecimal characters.
+
+The matches are listed under the search field, newest first: each with its subject, author, date
+and short id, and "Not loaded" when the graph does not show it.
+The list shows 500 matches at a time.
+When there are more, it ends with "Showing the newest 500 matches" and **Show more**, which adds
+the next 500.
+
+To move through the list, use the Up and Down arrows in the search field, then press Enter, or
+click a match.
+A match the graph shows is selected and scrolled to.
+A match older than the graph shows opens its details on the right, under the line "This commit
+is older than the 1,000 commits the graph shows".
+Click **Load the graph up to this commit** to load just enough commits to show it, then it is
+selected.
+This lasts until you close the tab; it does not change the limit in Settings.
+The graph never loads more than 100,000 commits: for a commit older than that, the line says so
+and its details stay.
+
+Typing, Escape, choosing another chip or leaving the tab stops a search that is still running.
+**Close** above the list hides it.
 
 ## Select commits
 

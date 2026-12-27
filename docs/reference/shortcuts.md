@@ -148,6 +148,9 @@ On the working changes row, ↓ moves to the graph (`working/WorkingRow.tsx`).
 | --- | --- | --- |
 | ↩ | the graph's search field | Shows the next match. |
 | ⇧↩ | the graph's search field | Shows the previous match. |
+| ⌘↩ (Ctrl+Enter on Windows and Linux) | the graph's search field, when Search all history is offered | Searches all history. |
+| ↓ ↑ | the graph's search field, with all history's matches listed | Chooses a match in the list. |
+| ↩ | the graph's search field, with a match chosen in the list | Shows that match. |
 | ⎋ | the graph's search field | Clears the search and moves to the graph. |
 | ← → ↑ ↓ | a scope chip (All, Current branch, Mine) | Moves to the next available scope, coming round, and chooses it. |
 | ← → | the divider of the branch column | Narrows or widens the column by 16 px. |
