@@ -5,12 +5,13 @@
  * the script over that folder (`MEMEGIT_INSTALL_FROM=file://…`) into a temporary target
  * (`MEMEGIT_INSTALL_DIR`). `uname`, `sw_vers` and `pgrep` are small stubs first on `PATH`,
  * so the system checks and the running-copy check answer as each test needs, whatever this
- * Mac is running; HOME is a temporary folder too. Nothing touches /Applications,
+ * Mac is running; a stub `mv` can fail or interrupt the swap. A copy of the script cut short
+ * is piped to sh, as `curl … | sh` would after a broken download. HOME is a temporary folder too. Nothing touches /Applications,
  * ~/Applications or the network. The tests need macOS's codesign and are skipped elsewhere.
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, expect, test } from "vitest";
 
@@ -80,8 +81,15 @@ function makeRelease(build: string, sumsLine?: (sum: string) => string): string 
   return release;
 }
 
-/** A folder of stubs: `uname -s` / `-m` and `sw_vers -productVersion` answer as given; `pgrep` finds memegit only when `running`. */
-function stubs(opts: { system?: string; machine?: string; macos?: string; running?: boolean } = {}): string {
+/**
+ * A folder of stubs: `uname -s` / `-m` and `sw_vers -productVersion` answer as given;
+ * `pgrep` finds memegit only when `running`. With `moveIn`, `mv` misbehaves on the one move
+ * of the staged app into place: `fail` fails it, `signal` sends TERM to the installer (as
+ * Ctrl-C would) and does not move. Every other `mv` is the real one.
+ */
+function stubs(
+  opts: { system?: string; machine?: string; macos?: string; running?: boolean; moveIn?: "fail" | "signal" } = {},
+): string {
   const bin = tempDir();
   const put = (name: string, body: string) => {
     writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
@@ -90,13 +98,18 @@ function stubs(opts: { system?: string; machine?: string; macos?: string; runnin
   put("uname", `case "$1" in -s) echo ${opts.system ?? "Darwin"} ;; -m) echo ${opts.machine ?? "arm64"} ;; esac`);
   put("sw_vers", `echo ${opts.macos ?? "14.5"}`);
   put("pgrep", opts.running ? "exit 0" : "exit 1");
+  if (opts.moveIn) {
+    const act = opts.moveIn === "fail" ? "exit 1" : 'kill -TERM "$PPID"; exit 1';
+    put("mv", `case "$1:$2" in *.memegit-new.*/memegit.app:*/memegit.app) ${act} ;; esac\nexec /bin/mv "$@"`);
+  }
   return bin;
 }
 
-/** Runs install.sh from `release` into `target`, with the stubs in `bin`. */
-function install(release: string, target: string, bin = stubs()) {
-  return spawnSync("sh", [script], {
+/** Runs install.sh (or `source`, piped to sh as `curl … | sh` does) from `release` into `target`, with the stubs in `bin`. */
+function install(release: string, target: string, bin = stubs(), source?: string) {
+  return spawnSync("sh", source === undefined ? [script] : [], {
     encoding: "utf8",
+    input: source,
     env: {
       PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
       HOME: tempDir(),
@@ -175,7 +188,7 @@ test.skipIf(!onMac)("an app altered after signing is refused, even with a matchi
   const target = tempDir();
   const result = install(makeRelease(build), target);
   expect(result.status).toBe(1);
-  expect(result.stderr).toContain("signature does not verify");
+  expect(result.stderr).toContain("code seal is broken");
   expect(installedMarker(target)).toBeNull();
 });
 
@@ -194,7 +207,7 @@ test.skipIf(!onMac)("a running memegit is refused with a request to quit it, and
   makeApp(build, "new-version");
   const result = install(makeRelease(build), target, stubs({ running: true }));
   expect(result.status).toBe(1);
-  expect(result.stderr).toContain("memegit is running. Quit it");
+  expect(result.stderr).toContain("memegit is running (perhaps for another user of this Mac). Quit it");
   expect(installedMarker(target)).toContain("old-version");
   expect(readdirSync(target)).toEqual(["memegit.app"]);
 });
@@ -222,4 +235,104 @@ test.skipIf(!onMac)("macOS 13.3 and later versions pass the version check", () =
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
   }
+});
+
+test.skipIf(!onMac)("a failed move into place puts the older copy back and fails", () => {
+  const target = tempDir();
+  makeApp(target, "old-version");
+  const build = tempDir();
+  makeApp(build, "new-version");
+  const result = install(makeRelease(build), target, stubs({ moveIn: "fail" }));
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("cannot move the new memegit.app");
+  expect(result.stderr).toContain("the installed copy was put back");
+  expect(installedMarker(target)).toContain("old-version");
+  expect(readdirSync(target)).toEqual(["memegit.app"]);
+});
+
+test.skipIf(!onMac)("an interrupt during the swap puts the older copy back and fails", () => {
+  const target = tempDir();
+  makeApp(target, "old-version");
+  const build = tempDir();
+  makeApp(build, "new-version");
+  const result = install(makeRelease(build), target, stubs({ moveIn: "signal" }));
+  expect(result.status).not.toBe(0);
+  expect(result.stdout).not.toContain("memegit is installed");
+  expect(result.stderr).toContain("the installed copy was put back");
+  expect(installedMarker(target)).toContain("old-version");
+  expect(readdirSync(target)).toEqual(["memegit.app"]);
+});
+
+test.skipIf(!onMac)("a script cut short anywhere before its last line runs nothing", () => {
+  const target = tempDir();
+  makeApp(target, "old-version");
+  const build = tempDir();
+  makeApp(build, "new-version");
+  const release = makeRelease(build);
+  const bin = stubs();
+  const full = readFileSync(script, "utf8");
+  // The last line is `main "$@"`; a cut that keeps `main` whole would run the whole script.
+  const last = full.lastIndexOf("main \"$@\"");
+  expect(last).toBeGreaterThan(0);
+  const lines = full.slice(0, last).split("\n");
+  const cuts = new Set<number>([last, last + 3]);
+  let offset = 0;
+  for (const line of lines) {
+    cuts.add(offset);
+    cuts.add(offset + Math.floor(line.length / 2));
+    offset += line.length + 1;
+  }
+  for (const cut of [...cuts].filter((c) => c <= last + 3)) {
+    const result = install(release, target, bin, full.slice(0, cut));
+    expect(result.stdout, `cut at ${cut}`).not.toContain("Downloading");
+    expect(installedMarker(target), `cut at ${cut}`).toContain("old-version");
+  }
+  expect(readdirSync(target)).toEqual(["memegit.app"]);
+});
+
+test.skipIf(!onMac)("a plain http:// address is refused", () => {
+  const http = spawnSync("sh", [script], {
+    encoding: "utf8",
+    env: {
+      PATH: `${stubs()}:/usr/bin:/bin:/usr/sbin:/sbin`,
+      HOME: tempDir(),
+      TMPDIR: tempDir(),
+      // Port 9 on this machine: curl refuses the scheme before it connects.
+      MEMEGIT_INSTALL_FROM: "http://127.0.0.1:9",
+      MEMEGIT_INSTALL_DIR: tempDir(),
+    },
+  });
+  expect(http.status).toBe(1);
+  expect(http.stderr).toContain("cannot download memegit_aarch64.app.tar.gz from http://127.0.0.1:9");
+  expect(http.stderr).toMatch(/[Pp]rotocol "?http"? (not supported|disabled)/);
+});
+
+test.skipIf(!onMac)("a package whose memegit.app is a link, not a folder, is refused", () => {
+  const build = tempDir();
+  const real = join(tempDir(), "elsewhere");
+  mkdirSync(real);
+  makeApp(real, "linked");
+  symlinkSync(join(real, "memegit.app"), join(build, "memegit.app"));
+  const target = tempDir();
+  const result = install(makeRelease(build), target);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("holds no memegit.app folder");
+  expect(installedMarker(target)).toBeNull();
+});
+
+test.skipIf(!onMac)("a macOS version that is not numbers is refused", () => {
+  for (const macos of ["abc", "13.x", "x.5"]) {
+    const result = install(tempDir(), tempDir(), stubs({ macos }));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("cannot read this Mac's macOS version");
+  }
+});
+
+test.skipIf(!onMac)("a trailing slash in the target folder does not show as a double slash", () => {
+  const build = tempDir();
+  makeApp(build, "new-version");
+  const target = tempDir();
+  const result = install(makeRelease(build), `${target}/`);
+  expect(result.status).toBe(0);
+  expect(result.stdout).toContain(`memegit is installed in ${target}/memegit.app.`);
 });
