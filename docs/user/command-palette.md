@@ -40,6 +40,8 @@ It searches the commits the graph has loaded, and its heading says which ones:
 "Commits", "Commits in this branch" or "Your commits".
 When the history is longer than the commits loaded, the heading names the limit, for example
 "Commits in the newest 1,000 commits" or "Your commits among the newest 1,000".
+To search older commits too, use **Search all history** in the search field above the graph
+(see [The commit graph](commit-graph.md#search-all-history)).
 
 ## What Enter does
 
