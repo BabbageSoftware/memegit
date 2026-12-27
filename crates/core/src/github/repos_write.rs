@@ -401,11 +401,27 @@ pub fn remote_repo(repo: &Repo, remote: &str) -> Result<Option<GithubRepo>> {
 
 /// The GitHub repository a push to remote `remote` goes to, as Git would push: its
 /// `pushurl` when it has one, else its `url`, with `url.<base>.insteadOf` and
-/// `pushInsteadOf` applied as Git applies them. Only when `remote` is, byte for byte, one
-/// of the configured remotes' names that may reach Git, the push goes to exactly one
-/// address, and that address passes the address check; `None` otherwise (the values are
-/// the configuration's, untrusted: only checked, never shown). Read in-process.
+/// `pushInsteadOf` applied as Git applies them. See [`run_repo`].
 pub fn push_repo(repo: &Repo, remote: &str) -> Result<Option<GithubRepo>> {
+    run_repo(repo, remote, gix::remote::Direction::Push)
+}
+
+/// The GitHub repository a fetch from remote `remote` reads, as Git would fetch: its `url`
+/// with `url.<base>.insteadOf` applied as Git applies it. See [`run_repo`].
+pub fn fetch_repo(repo: &Repo, remote: &str) -> Result<Option<GithubRepo>> {
+    run_repo(repo, remote, gix::remote::Direction::Fetch)
+}
+
+/// The GitHub repository a run of `direction` against remote `remote` reaches, its
+/// addresses rewritten as Git rewrites them. Only when `remote` is, byte for byte, one of
+/// the configured remotes' names that may reach Git, the run goes to exactly one address,
+/// and that address passes the address check; `None` otherwise (the values are the
+/// configuration's, untrusted: only checked, never shown). Read in-process.
+fn run_repo(
+    repo: &Repo,
+    remote: &str,
+    direction: gix::remote::Direction,
+) -> Result<Option<GithubRepo>> {
     use gix::bstr::ByteSlice;
     let gix = repo.gix_for_read()?;
     let listed = refs::remote_names(&gix)
@@ -418,7 +434,7 @@ pub fn push_repo(repo: &Repo, remote: &str) -> Result<Option<GithubRepo>> {
         return Ok(None);
     };
     let urls: Vec<String> = found
-        .urls(gix::remote::Direction::Push)
+        .urls(direction)
         .map(|u| u.to_bstring().to_string())
         .collect();
     Ok(match urls.as_slice() {

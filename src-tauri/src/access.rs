@@ -8,16 +8,18 @@
 //!   automatic fetch), a pull, or a push (a branch's, a tag's, a remote branch's delete, a
 //!   pull request's) whose Git run against a remote failed, for each remote the writer
 //!   noted as failed ([`RepoWriter::take_remote_runs`]), and only while an account is
-//!   connected. A fetch's repository is the remote's stored address as the address check
-//!   reads it (`repos_write::remote_repo`); a push's is where Git pushes, `pushurl` and
-//!   Git's rewrites applied, and only when that is one `github.com` repository
-//!   (`repos_write::push_repo`). Never before a run, never on a success, never for a
-//!   cancelled run or a push the remote refused as behind (the remote answered, so access
-//!   is not the problem), never for another host. Everything runs off the async threads.
-//! - How long: the asks of one failed run go in parallel and share one limit
-//!   ([`access::DEADLINE`]); a cancel of the operation, or the limit passing, gives the run's
-//!   failure at once, unchanged. A repository that gave no answer is not asked again for a
-//!   minute (the core's cache).
+//!   connected. The repository asked about is where Git really fetches from
+//!   (`repos_write::fetch_repo`: the `url`, `insteadOf` applied) or pushes to
+//!   (`repos_write::push_repo`: the `pushurl`, else the `url`, `insteadOf` and
+//!   `pushInsteadOf` applied), and only when that is exactly one address and the address
+//!   check reads it as a `github.com` repository. Never before a run, never on a success,
+//!   never for a cancelled run or a push the remote refused as behind (the remote answered,
+//!   so access is not the problem), never for another host. Everything runs off the async
+//!   threads.
+//! - How long: the asks of one failed run go in parallel, at most [`MOST_ASKED`] of them,
+//!   and share one limit ([`access::DEADLINE`]); a cancel of the operation, or the limit
+//!   passing, gives the run's failure at once, unchanged. A repository that gave no answer
+//!   is not asked again for a minute (the core's cache).
 //! - What the person is told: the run's error, unchanged but for [`CoreError::access`], one
 //!   note per remote with a finding (the interface words the notices and offers the pages).
 //!   A failure the check finds nothing for is shown exactly as before. A `401` drops the
@@ -50,6 +52,11 @@ use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
 use crate::state::{AppState, RepoId};
+
+/// The most repositories one failed run asks GitHub about: the first failed GitHub remotes
+/// with no kept answer, in the order the run met them (Git's order). The others get no
+/// check this time, and nothing is kept about them, so a later failure asks.
+const MOST_ASKED: usize = 8;
 
 /// How much longer than the asks' own limit the waiting side waits before it gives up on
 /// them (a thread slow to start or to end).
@@ -89,12 +96,35 @@ struct Inner {
     /// Per tab and remote, how many times its mark was taken away (a success, the remote
     /// changed): a check begun before leaves no mark.
     generations: HashMap<(RepoId, String), u64>,
-    /// How many times a tab closed or every mark went (the account changed): a check begun
-    /// before leaves no mark.
-    epoch: u64,
+    /// Per tab, how many times it closed: a check of that tab begun before leaves no mark.
+    /// Kept after the tab closes, so a late check of it never matches again.
+    tab_epochs: HashMap<RepoId, u64>,
+    /// How many times every mark went (the account changed): no check begun before leaves
+    /// a mark.
+    account_epoch: u64,
     /// The sign-in the marks and kept answers are of (its login, when known), once a check
     /// has run; `None` before.
     account: Option<Option<String>>,
+}
+
+impl Inner {
+    /// Tab `id`'s epoch: its closes and the account's changes so far.
+    fn epoch_of(&self, id: RepoId) -> Epoch {
+        Epoch {
+            tab: self.tab_epochs.get(&id).copied().unwrap_or(0),
+            account: self.account_epoch,
+        }
+    }
+}
+
+/// When a check of a tab began, as [`Inner::epoch_of`] gives it: a check whose epoch no
+/// longer matches leaves no mark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Epoch {
+    /// The tab's closes.
+    tab: u64,
+    /// The account's changes.
+    account: u64,
 }
 
 /// The access findings of the app: the core's kept answers and the marks per tab and
@@ -145,8 +175,8 @@ struct Pending {
 struct Prepared {
     /// The remotes to check.
     pending: Vec<Pending>,
-    /// The epoch when the check began.
-    epoch: u64,
+    /// The tab's epoch when the check began.
+    epoch: Epoch,
     /// Whether a mark was taken away.
     changed: bool,
 }
@@ -200,12 +230,13 @@ impl Access {
         out
     }
 
-    /// Tab `id` closed: its marks go, and a check still running leaves none.
+    /// Tab `id` closed: its marks go, and a check of it still running leaves none. Other
+    /// tabs' checks are not touched.
     pub fn forget_tab(&self, id: RepoId) {
         let mut inner = self.inner();
         inner.marks.retain(|(tab, _), _| *tab != id);
         inner.generations.retain(|(tab, _), _| *tab != id);
-        inner.epoch += 1;
+        *inner.tab_epochs.entry(id).or_insert(0) += 1;
     }
 
     /// Remote `remote` of tab `id` was renamed, removed or given another address: its mark
@@ -241,7 +272,7 @@ impl Access {
         tabs.dedup();
         inner.marks.clear();
         inner.generations.clear();
-        inner.epoch += 1;
+        inner.account_epoch += 1;
         inner.account = signed;
         drop(inner);
         self.cache.clear();
@@ -272,7 +303,8 @@ impl Access {
     /// configuration): forgets the answers and the marks of the remotes that `runs` reached
     /// well (a [`Finding::ReadOnly`] mark only on a push), and, when `check` (the run failed
     /// as a check is asked for), gives each remote it failed against whose repository is
-    /// known, with its generation now.
+    /// known (where Git fetches from or pushes to, rewrites applied), with its generation
+    /// now, in the order the run met them.
     fn prepare(
         &self,
         id: RepoId,
@@ -280,7 +312,7 @@ impl Access {
         runs: Vec<RemoteRun>,
         check: Option<Ran>,
     ) -> Prepared {
-        let fetched = |remote: &str| repos_write::remote_repo(repo, remote).ok().flatten();
+        let fetched = |remote: &str| repos_write::fetch_repo(repo, remote).ok().flatten();
         let pushed = |remote: &str| repos_write::push_repo(repo, remote).ok().flatten();
         let mut changed = false;
         // The remotes failed against, each once, in order: a later run that ended well
@@ -294,13 +326,14 @@ impl Access {
                 continue;
             }
             failed.retain(|r| *r != run.remote);
-            for gh in [fetched(&run.remote), pushed(&run.remote)]
+            let key = (id, run.remote);
+            let marked = self.inner().marks.get(&key).map(|m| m.repo.clone());
+            for gh in [marked, fetched(&key.1), pushed(&key.1)]
                 .into_iter()
                 .flatten()
             {
                 self.cache.forget(&gh);
             }
-            let key = (id, run.remote);
             let mut inner = self.inner();
             *inner.generations.entry(key.clone()).or_insert(0) += 1;
             let goes = inner
@@ -314,7 +347,7 @@ impl Access {
         }
         let mut prepared = Prepared {
             pending: Vec::new(),
-            epoch: self.inner().epoch,
+            epoch: self.inner().epoch_of(id),
             changed,
         };
         let Some(ran) = check else {
@@ -346,7 +379,7 @@ impl Access {
     /// The second part of [`settle_error`], on a blocking thread: when an account is
     /// signed in through `github`, the answer about each of `pending`'s repositories, the
     /// kept one or GitHub's, all asked at once and together within `deadline` (past it, no
-    /// answer). Every answer is kept as the cache says, even when the waiting side has
+    /// answer); at most [`MOST_ASKED`] are asked, the others left out this time. Every answer is kept as the cache says, even when the waiting side has
     /// given up.
     fn check(&self, github: &GithubAccount, pending: Vec<Pending>, deadline: Duration) -> Checked {
         let started = Instant::now();
@@ -366,7 +399,9 @@ impl Access {
                     answer,
                     login: login.clone(),
                 }),
-                Lookup::Ask(ticket) => to_ask.push((p, ticket)),
+                Lookup::Ask(ticket) if to_ask.len() < MOST_ASKED => to_ask.push((p, ticket)),
+                // Past the cap: no check this time, and nothing kept.
+                Lookup::Ask(_) => {}
             }
         }
         std::thread::scope(|scope| {
@@ -405,13 +440,13 @@ impl Access {
     fn apply(
         &self,
         id: RepoId,
-        epoch: u64,
+        epoch: Epoch,
         asked: Vec<Asked>,
         ran: Ran,
         told: bool,
     ) -> (Vec<AccessNote>, bool) {
         let mut inner = self.inner();
-        if inner.epoch != epoch {
+        if inner.epoch_of(id) != epoch {
             return (Vec::new(), false);
         }
         let mut notes = Vec::new();
@@ -556,7 +591,7 @@ pub async fn settle_error(
         return tabs;
     };
     tabs.extend(access.sync_account(checked.signed));
-    // A tab closed meanwhile keeps no mark (the epoch moved on when it closed).
+    // A tab closed meanwhile keeps no mark (its epoch moved on when it closed).
     if state.repo(id).is_err() {
         return tabs;
     }
@@ -706,11 +741,10 @@ mod tests {
             self.git(&self.work, args)
         }
 
-        /// Remote `name` stored as `address`; Git reads `to` in its place (a local folder,
-        /// gone or not), so no run reaches the network.
-        fn remote(&self, name: &str, address: &str, to: &Path) {
+        /// Remote `name` stored as `address`. An `https` run to it fails at once: the
+        /// tests' Git allows local files only, so no run reaches the network.
+        fn remote(&self, name: &str, address: &str) {
             self.at(&["remote", "add", name, address]);
-            self.read_as(address, to);
         }
 
         /// Git reads `to` for `address` from now on (`url.<to>.insteadOf`).
@@ -749,7 +783,9 @@ mod tests {
                 .unwrap();
         }
         state.use_github_store(Endpoints::local(base), "client", Box::new(store));
-        let id = state.open(&repos.work).unwrap().id;
+        // Isolated: only the repository's own configuration is read in-process, never the
+        // developer's global one (its rewrites would change what the checks see).
+        let id = state.open_isolated(&repos.work).unwrap().id;
         (state, id)
     }
 
@@ -854,7 +890,7 @@ mod tests {
     #[test]
     fn a_failed_fetch_of_a_github_remote_while_connected_carries_the_finding_and_the_mark() {
         let repos = Repos::new();
-        repos.remote("origin", "https://github.com/acme/app.git", &repos.gone());
+        repos.remote("origin", "https://github.com/acme/app.git");
         let server = TestServer::start(vec![org_not_approved()]);
         let (state, id) = app(&repos, true, &server.base);
         let (result, changed) = fetch(&state, id, "origin");
@@ -905,14 +941,13 @@ mod tests {
     #[test]
     fn a_success_asks_nothing_and_clears_the_mark() {
         let repos = Repos::new();
-        repos.remote("origin", "https://github.com/acme/app.git", &repos.gone());
+        repos.remote("origin", "https://github.com/acme/app.git");
         let server = TestServer::start(vec![Reply::json(404, "{}")]);
         let (state, id) = app(&repos, true, &server.base);
         let (result, _) = fetch(&state, id, "origin");
         assert_eq!(notes(&result.unwrap_err())[0].finding, Finding::NotVisible);
         assert_eq!(state.access().marks_of(id).len(), 1);
         // The address now reaches a repository: the fetch succeeds.
-        repos.stop_reading_as(&repos.gone());
         repos.read_as("https://github.com/acme/app.git", &repos.bare);
         let (result, changed) = fetch(&state, id, "origin");
         result.unwrap();
@@ -921,7 +956,6 @@ mod tests {
         assert_eq!(server.seen().len(), 1);
         // The answer was forgotten too: the next failure asks again.
         repos.stop_reading_as(&repos.bare);
-        repos.read_as("https://github.com/acme/app.git", &repos.gone());
         fetch(&state, id, "origin").0.unwrap_err();
         assert_eq!(server.seen().len(), 2);
     }
@@ -931,19 +965,15 @@ mod tests {
         let repos = Repos::new();
         let server = TestServer::start(vec![]);
         // Not connected.
-        repos.remote("origin", "https://github.com/acme/app.git", &repos.gone());
+        repos.remote("origin", "https://github.com/acme/app.git");
         let (state, id) = app(&repos, false, &server.base);
         let (result, changed) = fetch(&state, id, "origin");
         assert!(result.unwrap_err().access.is_none());
         assert!(!changed);
         drop(state);
         // Another host, and an address holding a password: connected, still nothing.
-        repos.remote("other", "https://gitlab.com/acme/app.git", &repos.gone());
-        repos.remote(
-            "secret",
-            "https://me:hunter2@github.com/acme/app.git",
-            &repos.gone(),
-        );
+        repos.remote("other", "https://gitlab.com/acme/app.git");
+        repos.remote("secret", "https://me:hunter2@github.com/acme/app.git");
         let (state, id) = app(&repos, true, &server.base);
         for remote in ["other", "secret"] {
             let (result, _) = fetch(&state, id, remote);
@@ -1008,11 +1038,8 @@ mod tests {
         );
         assert_eq!(server.seen()[0].path, "/repos/octo-me/fork");
         // Git rewrites the address (`insteadOf`) to somewhere not on GitHub: no check.
-        repos.remote(
-            "mirror",
-            "https://github.com/acme/mirror.git",
-            &repos.gone(),
-        );
+        repos.remote("mirror", "https://github.com/acme/mirror.git");
+        repos.read_as("https://github.com/acme/mirror.git", &repos.gone());
         let err = push(&state, id, "mirror").unwrap_err();
         assert!(err.access.is_none());
         // A `pushInsteadOf` to another GitHub repository: the check names that one.
@@ -1031,7 +1058,7 @@ mod tests {
     #[test]
     fn a_401_drops_the_sign_in_and_finds_nothing() {
         let repos = Repos::new();
-        repos.remote("origin", "https://github.com/acme/app.git", &repos.gone());
+        repos.remote("origin", "https://github.com/acme/app.git");
         let server = TestServer::start(vec![Reply::json(401, "{}")]);
         let (state, id) = app(&repos, true, &server.base);
         let (result, _) = fetch(&state, id, "origin");
@@ -1042,7 +1069,7 @@ mod tests {
     #[test]
     fn no_answer_finds_nothing_and_the_error_is_unchanged() {
         let repos = Repos::new();
-        repos.remote("origin", "https://github.com/acme/app.git", &repos.gone());
+        repos.remote("origin", "https://github.com/acme/app.git");
         let (state, id) = app(&repos, true, &closed_base());
         let writer = state.writer(id).unwrap();
         let plain = rt()
@@ -1062,9 +1089,9 @@ mod tests {
     #[test]
     fn a_server_that_does_not_answer_holds_the_failure_no_longer_than_the_limit_once() {
         let repos = Repos::new();
-        repos.remote("origin", "https://github.com/acme/app.git", &repos.gone());
-        repos.remote("fork", "https://github.com/acme/fork.git", &repos.gone());
-        repos.remote("third", "https://github.com/acme/third.git", &repos.gone());
+        repos.remote("origin", "https://github.com/acme/app.git");
+        repos.remote("fork", "https://github.com/acme/fork.git");
+        repos.remote("third", "https://github.com/acme/third.git");
         let server = TestServer::start_silent();
         let (state, id) = app(&repos, true, &server.base);
         let limit = Duration::from_millis(400);
@@ -1093,7 +1120,7 @@ mod tests {
     #[test]
     fn a_cancel_during_the_check_returns_at_once_with_the_failure() {
         let repos = Repos::new();
-        repos.remote("origin", "https://github.com/acme/app.git", &repos.gone());
+        repos.remote("origin", "https://github.com/acme/app.git");
         let server = TestServer::start_silent();
         let (state, id) = app(&repos, true, &server.base);
         state.access().set_deadline(Duration::from_secs(5));
@@ -1112,8 +1139,8 @@ mod tests {
     #[test]
     fn a_fetch_of_every_remote_carries_a_note_per_remote_with_a_finding() {
         let repos = Repos::new();
-        repos.remote("origin", "https://github.com/acme/app.git", &repos.gone());
-        repos.remote("fork", "https://github.com/acme/fork.git", &repos.gone());
+        repos.remote("origin", "https://github.com/acme/app.git");
+        repos.remote("fork", "https://github.com/acme/fork.git");
         let server = TestServer::start(vec![Reply::json(404, "{}"), Reply::json(404, "{}")]);
         let (state, id) = app(&repos, true, &server.base);
         let (result, _) = fetch_all(&state, id, &CancelToken::new());
@@ -1129,7 +1156,7 @@ mod tests {
     #[test]
     fn the_automatic_fetch_tells_each_finding_once_per_remote() {
         let repos = Repos::new();
-        repos.remote("origin", "https://github.com/acme/app.git", &repos.gone());
+        repos.remote("origin", "https://github.com/acme/app.git");
         let mut sso = Reply::json(403, "{}");
         sso.headers.push((
             "X-GitHub-SSO".into(),
@@ -1169,7 +1196,7 @@ mod tests {
             Some("https://github.com/orgs/acme/sso?authorization_request=Q1")
         );
         // A second remote's new finding is still to be told, whatever the first's.
-        repos.remote("fork", "https://github.com/acme/fork.git", &repos.gone());
+        repos.remote("fork", "https://github.com/acme/fork.git");
         let memegit_core::write::background_fetch::BackgroundFetch::Failed(err) = background()
         else {
             panic!("not a failure")
@@ -1178,6 +1205,63 @@ mod tests {
         assert_eq!(remotes, ["fork", "origin"]);
         assert!(!state.access().tell(id, "origin"));
         assert!(state.access().tell(id, "fork"));
+    }
+
+    #[test]
+    fn a_fetch_is_checked_against_where_git_fetches_from() {
+        let repos = Repos::new();
+        // A GitHub address Git rewrites to another host: nothing is asked.
+        repos.remote("origin", "https://github.com/acme/app.git");
+        repos.at(&[
+            "config",
+            "url.https://gitlab.com/acme/app.git.insteadOf",
+            "https://github.com/acme/app.git",
+        ]);
+        // An address of another host Git rewrites to a GitHub one: that one is asked about.
+        repos.remote("mirror", "https://git.example.com/acme/app.git");
+        repos.at(&[
+            "config",
+            "url.https://github.com/acme/real.git.insteadOf",
+            "https://git.example.com/acme/app.git",
+        ]);
+        let server = TestServer::start(vec![Reply::json(404, "{}")]);
+        let (state, id) = app(&repos, true, &server.base);
+        let (result, _) = fetch(&state, id, "origin");
+        assert!(result.unwrap_err().access.is_none());
+        assert!(server.seen().is_empty());
+        let (result, _) = fetch(&state, id, "mirror");
+        let found = notes(&result.unwrap_err());
+        assert_eq!(
+            (found[0].owner.as_str(), found[0].name.as_str()),
+            ("acme", "real")
+        );
+        assert_eq!(server.seen().len(), 1);
+        assert_eq!(server.seen()[0].path, "/repos/acme/real");
+    }
+
+    #[test]
+    fn one_failed_run_asks_about_at_most_eight_repositories() {
+        let repos = Repos::new();
+        for n in 0..20 {
+            repos.remote(
+                &format!("r{n:02}"),
+                &format!("https://github.com/acme/app{n:02}.git"),
+            );
+        }
+        let server = TestServer::start((0..20).map(|_| Reply::json(404, "{}")).collect());
+        let (state, id) = app(&repos, true, &server.base);
+        let (result, _) = fetch_all(&state, id, &CancelToken::new());
+        let found = notes(&result.unwrap_err());
+        assert_eq!(server.seen().len(), MOST_ASKED);
+        // The first eight in Git's order.
+        let mut paths: Vec<String> = server.seen().into_iter().map(|s| s.path).collect();
+        paths.sort();
+        let first: Vec<String> = (0..8).map(|n| format!("/repos/acme/app{n:02}")).collect();
+        assert_eq!(paths, first);
+        assert_eq!(found.len(), MOST_ASKED);
+        // Nothing is kept about the others: the next failure asks about them.
+        fetch_all(&state, id, &CancelToken::new()).0.unwrap_err();
+        assert_eq!(server.seen().len(), 2 * MOST_ASKED);
     }
 
     /// One answer about `repo` for remote `remote`, as a check begun at `generation` gives it.
@@ -1197,7 +1281,7 @@ mod tests {
     fn a_check_that_ends_after_a_success_a_change_of_remote_or_a_closed_tab_leaves_no_mark() {
         let access = Access::default();
         let id = RepoId(4);
-        let epoch = access.inner().epoch;
+        let epoch = access.inner().epoch_of(id);
         // A success (or a rename, a removal, a new address) while the check ran.
         access.forget_remote(id, "origin");
         let late = asked("origin", acme("app"), 0, Answer::NotVisible);
@@ -1220,11 +1304,39 @@ mod tests {
     }
 
     #[test]
+    fn closing_one_tab_leaves_another_tabs_running_check_alone() {
+        let access = Access::default();
+        let (a, b) = (RepoId(1), RepoId(2));
+        let epoch_a = access.inner().epoch_of(a);
+        let epoch_b = access.inner().epoch_of(b);
+        access.forget_tab(a);
+        // Tab b's check, begun before tab a closed, still leaves its mark.
+        let one = asked("origin", acme("app"), 0, Answer::NotVisible);
+        assert!(access.apply(b, epoch_b, vec![one], Ran::Fetch, true).1);
+        assert_eq!(access.marks_of(b).len(), 1);
+        // Tab a's does not.
+        let late = asked("origin", acme("app"), 0, Answer::NotVisible);
+        assert_eq!(
+            access.apply(a, epoch_a, vec![late], Ran::Fetch, true),
+            (vec![], false)
+        );
+        // A change of account drops every tab's running check.
+        let epoch_b = access.inner().epoch_of(b);
+        access.sync_account(Some(Some("octo-me".into())));
+        access.sync_account(Some(Some("other".into())));
+        let late = asked("fork", acme("fork"), 0, Answer::NotVisible);
+        assert_eq!(
+            access.apply(b, epoch_b, vec![late], Ran::Fetch, true),
+            (vec![], false)
+        );
+    }
+
+    #[test]
     fn a_changed_remote_or_account_takes_the_marks_away() {
         let access = Access::default();
         let (a, b) = (RepoId(1), RepoId(2));
         let mark = |id: RepoId, remote: &str| {
-            let epoch = access.inner().epoch;
+            let epoch = access.inner().epoch_of(id);
             access.apply(
                 id,
                 epoch,
@@ -1260,7 +1372,7 @@ mod tests {
     #[test]
     fn the_open_commands_open_only_the_pages_the_app_builds() {
         let repos = Repos::new();
-        repos.remote("origin", "https://github.com/acme/app.git", &repos.gone());
+        repos.remote("origin", "https://github.com/acme/app.git");
         let server = TestServer::start(vec![org_not_approved()]);
         let (state, id) = app(&repos, true, &server.base);
         state.use_opener(record);

@@ -1538,7 +1538,19 @@ impl AppState {
     /// already open is activated instead of opened twice, unless its tab is gone (its
     /// folder disappeared and is back): that tab is replaced in its place by a new one.
     pub fn open(&self, path: &Path) -> Result<RepoInfo> {
-        let repo = Repo::open(path)?;
+        self.open_repo(Repo::open(path)?)
+    }
+
+    /// Tests only: [`AppState::open`] with the repository opened by `Repo::open_isolated`,
+    /// so the developer's global and system Git configuration cannot change what the app
+    /// reads of it in-process (an address rewrite, say).
+    #[cfg(test)]
+    pub fn open_isolated(&self, path: &Path) -> Result<RepoInfo> {
+        self.open_repo(Repo::open_isolated(path)?)
+    }
+
+    /// The body of [`AppState::open`], for repository `repo` already opened.
+    fn open_repo(&self, repo: Repo) -> Result<RepoInfo> {
         // A ticket as a restore's read has: an older read never replaces a newer HEAD.
         let ticket = {
             let mut session = self.lock();
