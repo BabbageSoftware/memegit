@@ -76,6 +76,31 @@ export const commands = {
 	 */
 	graphSearch: (id: RepoId, query: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphMatches_Serialize>("graph_search", { id, query }, options),
 	/**
+	 * Matches `skip..skip + 500`, newest first, of a search of the whole history of tab `id`'s
+	 * graph's scope for `query` (see `memegit_core::graph::search_history`): every commit, not
+	 * only the loaded ones, whose message, author name or e-mail contains `query` (taken
+	 * literally, ignoring case), or whose id starts with it (4 to 64 hexadecimal digits). Each
+	 * match says its row in the current graph, if it has one.
+	 * 
+	 * Runs as operation `op_id` (a UUID, checked by `AppState::op_begin`), which `op_cancel`
+	 * ends at once (`Cancelled`). A `query` holding NUL, or longer than
+	 * `memegit_core::graph::MAX_HISTORY_QUERY` bytes, is refused before anything is read. The
+	 * scope and e-mail are the graph's, never the interface's. Runs no Git and logs nothing.
+	 */
+	graphSearchHistory: (id: RepoId, query: string, skip: number, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphHistory_Serialize>("graph_search_history", { id, query, skip, opId }, options),
+	/**
+	 * Raises the commit limit of tab `id`'s graph for this session just enough to load commit
+	 * `oid` (a full 40-character id, refused otherwise): the commit's place in the walk of the
+	 * graph's scope, plus one, and at least the smallest allowed limit. The graph is then
+	 * replaced, one generation later, and the tab's later graphs keep the raised limit until
+	 * it closes; the saved setting does not change. A commit the walk does not reach within
+	 * the largest allowed limit (`GRAPH_COMMIT_LIMITS`) changes nothing and answers `too_old`:
+	 * the graph never loads more than that. A commit the graph already loads changes nothing.
+	 * 
+	 * Runs as operation `op_id`, which `op_cancel` ends (`Cancelled`). Runs no Git.
+	 */
+	graphLoadTo: (id: RepoId, oid: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphLoadTo_Serialize>("graph_load_to", { id, oid, opId }, options),
+	/**
 	 * The row of commit `oid` (a full 40-character id) in the current graph, if it is known yet.
 	 * Text that is no known id answers with no row; it is not refused.
 	 */
@@ -2717,6 +2742,37 @@ export type GithubStatus_Serialize = {
 	key_notice?: string,
 };
 
+/**  One page of a search of the whole history of a graph's scope. */
+export type GraphHistory = GraphHistory_Serialize | GraphHistory_Deserialize;
+
+/**  One page of a search of the whole history of a graph's scope. */
+export type GraphHistory_Deserialize = {
+	/**  The generation of the graph whose scope was searched and whose rows `row` names. */
+	generation: number,
+	/**  The scope searched: the graph's. */
+	scope: GraphScope,
+	/**  The graph's commit limit: a match with no row is older than its newest `limit`. */
+	limit: number,
+	/**  The matches after the `skip` asked for, newest first, at most [`graph::HISTORY_PAGE`]. */
+	matches: HistoryHit_Deserialize[],
+	/**  Another match follows: the next page, from `skip + matches.length`, has one. */
+	more: boolean,
+};
+
+/**  One page of a search of the whole history of a graph's scope. */
+export type GraphHistory_Serialize = {
+	/**  The generation of the graph whose scope was searched and whose rows `row` names. */
+	generation: number,
+	/**  The scope searched: the graph's. */
+	scope: GraphScope,
+	/**  The graph's commit limit: a match with no row is older than its newest `limit`. */
+	limit: number,
+	/**  The matches after the `skip` asked for, newest first, at most [`graph::HISTORY_PAGE`]. */
+	matches: HistoryHit_Serialize[],
+	/**  Another match follows: the next page, from `skip + matches.length`, has one. */
+	more: boolean,
+};
+
 /**  Where a commit is in one generation of a repository's commit graph. */
 export type GraphIndex = GraphIndex_Serialize | GraphIndex_Deserialize;
 
@@ -2805,6 +2861,37 @@ export type GraphLength_Serialize = {
 	limit: number,
 	/**  `user.email` when the graph started; `None` when Git has none. */
 	email: string | null,
+};
+
+/**  What `graph_load_to` did. */
+export type GraphLoadTo = GraphLoadTo_Serialize | GraphLoadTo_Deserialize;
+
+/**  What `graph_load_to` did. */
+export type GraphLoadTo_Deserialize = {
+	/**
+	 *  The graph now in place: replaced with a raised limit, or the one before when the
+	 *  commit is too old for the largest limit.
+	 */
+	length: GraphLength_Deserialize,
+	/**
+	 *  The commit is older than the largest commit limit allows (or not in the graph's
+	 *  scope): nothing was raised.
+	 */
+	too_old: boolean,
+};
+
+/**  What `graph_load_to` did. */
+export type GraphLoadTo_Serialize = {
+	/**
+	 *  The graph now in place: replaced with a raised limit, or the one before when the
+	 *  commit is too old for the largest limit.
+	 */
+	length: GraphLength_Serialize,
+	/**
+	 *  The commit is older than the largest commit limit allows (or not in the graph's
+	 *  scope): nothing was raised.
+	 */
+	too_old: boolean,
 };
 
 /**  The rows of one generation of a repository's commit graph that match a search. */
@@ -3020,6 +3107,37 @@ export type HeadState =
 ({ Detached: string }) & { Branch?: never; Unborn?: never } | 
 /**  On a branch with no commits yet: its short name. */
 ({ Unborn: string }) & { Branch?: never; Detached?: never };
+
+/**  One commit a search of the whole history found, with its row in the graph that answered. */
+export type HistoryHit = HistoryHit_Serialize | HistoryHit_Deserialize;
+
+/**  One commit a search of the whole history found, with its row in the graph that answered. */
+export type HistoryHit_Deserialize = {
+	/**  The full id, in hexadecimal. */
+	oid: string,
+	/**  The message's first paragraph on one line, decoded lossily. */
+	summary: string,
+	/**  The author's name, decoded lossily. */
+	author: string,
+	/**  Author time, seconds since the Unix epoch. */
+	time: number,
+	/**  The commit's row in the graph that answered; `None` when the graph has not loaded it. */
+	row?: number | null,
+};
+
+/**  One commit a search of the whole history found, with its row in the graph that answered. */
+export type HistoryHit_Serialize = {
+	/**  The full id, in hexadecimal. */
+	oid: string,
+	/**  The message's first paragraph on one line, decoded lossily. */
+	summary: string,
+	/**  The author's name, decoded lossily. */
+	author: string,
+	/**  Author time, seconds since the Unix epoch. */
+	time: number,
+	/**  The commit's row in the graph that answered; `None` when the graph has not loaded it. */
+	row: number | null,
+};
 
 /**
  *  A run of changed lines with their context. The numbers follow a `git diff` hunk
