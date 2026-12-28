@@ -110,10 +110,12 @@ fn every_public_write_method_is_a_step_or_listed() {
     for name in &steps {
         let body = &bodies[*name];
         assert!(
-            // `run_step`: a step in a turn already taken (`match_upstreams` looks first).
+            // `run_step`: a step in a turn already taken (`match_upstreams` looks first);
+            // `run_step_in`: one of several steps in one turn (`reset_to`).
             body.contains("self.step(")
                 || body.contains("self.step_cancellable(")
-                || body.contains("self.run_step("),
+                || body.contains("self.run_step(")
+                || body.contains(".run_step_in("),
             "{name} is a public write method but not a step: wrap it in self.step or list it in NOT_A_STEP"
         );
     }

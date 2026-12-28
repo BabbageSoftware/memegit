@@ -22,6 +22,7 @@ pub mod rebase_interactive;
 pub(crate) mod remote_address;
 pub mod remote_manage;
 pub mod remote_ops;
+pub mod reset_ops;
 pub mod runner;
 pub mod stash_ops;
 pub mod tag_ops;

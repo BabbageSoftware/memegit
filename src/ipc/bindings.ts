@@ -405,6 +405,21 @@ export const commands = {
 	revert: (id: RepoId, oid: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("revert", { id, oid, opId }, options),
 	/** Moves HEAD's branch to commit `oid`. `Hard` discards changes: confirm first. */
 	reset: (id: RepoId, oid: string, mode: ResetMode, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("reset", { id, oid, mode, opId }, options),
+	/**
+	 * What the reset dialog says for a reset of the current branch to commit `oid` (a full
+	 * id; refused otherwise, or when it names no commit, without repeating it): where HEAD
+	 * is, the commit's summary, the commits that would leave the branch (counted up to a
+	 * bound) and the files with uncommitted changes. A read: no write turn, no Git but the
+	 * status read's.
+	 */
+	resetLook: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<ResetLook_Serialize>("reset_look", { id, oid }, options),
+	/**
+	 * Resets HEAD's branch hard to commit `oid` after doing with the work it would lose what
+	 * `plan` says: kept on a new branch with the changes stashed, stashed, or discarded.
+	 * One write turn, each part its own step. The commit and the branch name are checked by
+	 * the core, which refuses in sentences that repeat neither.
+	 */
+	resetTo: (id: RepoId, oid: string, plan: ResetPlan, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("reset_to", { id, oid, plan, opId }, options),
 	/** Stashes all changes, untracked files included, with an optional message. */
 	stashSave: (id: RepoId, message: string | null, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("stash_save", { id, message, opId }, options),
 	/** Applies stash entry `index`, whose commit is `oid` as listed, and keeps it. */
@@ -5914,6 +5929,60 @@ export type RepoPage_Serialize = {
 	state: ListState,
 };
 
+/**
+ *  What the reset dialog says, read when it opens: where HEAD is, the commit the branch
+ *  would move to, the commits that would leave it and the files with uncommitted changes.
+ */
+export type ResetLook = ResetLook_Serialize | ResetLook_Deserialize;
+
+/**
+ *  What the reset dialog says, read when it opens: where HEAD is, the commit the branch
+ *  would move to, the commits that would leave it and the files with uncommitted changes.
+ */
+export type ResetLook_Deserialize = {
+	/**  The current branch; `None` when HEAD is detached or the branch has no commit. */
+	branch?: string | null,
+	/**  The commit HEAD is at, a full id; `None` on a branch with no commit. */
+	head?: string | null,
+	/**  The commit the branch would move to, a full id. */
+	target: string,
+	/**  That commit's summary: its message's first line. */
+	subject: string,
+	/**  The commits HEAD reaches that the target does not, counted up to [`WALK_LIMIT`]. */
+	leaves: number,
+	/**  The count stopped at [`WALK_LIMIT`]: there are more. */
+	leaves_more: boolean,
+	/**
+	 *  Files with uncommitted changes, staged, unstaged or untracked, each once, as the
+	 *  changes panel counts them (an untracked folder counts once).
+	 */
+	changed: number,
+};
+
+/**
+ *  What the reset dialog says, read when it opens: where HEAD is, the commit the branch
+ *  would move to, the commits that would leave it and the files with uncommitted changes.
+ */
+export type ResetLook_Serialize = {
+	/**  The current branch; `None` when HEAD is detached or the branch has no commit. */
+	branch: string | null,
+	/**  The commit HEAD is at, a full id; `None` on a branch with no commit. */
+	head: string | null,
+	/**  The commit the branch would move to, a full id. */
+	target: string,
+	/**  That commit's summary: its message's first line. */
+	subject: string,
+	/**  The commits HEAD reaches that the target does not, counted up to [`WALK_LIMIT`]. */
+	leaves: number,
+	/**  The count stopped at [`WALK_LIMIT`]: there are more. */
+	leaves_more: boolean,
+	/**
+	 *  Files with uncommitted changes, staged, unstaged or untracked, each once, as the
+	 *  changes panel counts them (an untracked folder counts once).
+	 */
+	changed: number,
+};
+
 /**  How far `reset` goes. */
 export type ResetMode = 
 /**  Moves the branch only; the index and working tree keep their changes, staged. */
@@ -5922,6 +5991,21 @@ export type ResetMode =
 "Mixed" | 
 /**  Moves the branch and makes the index and working tree match it: changes are lost. */
 "Hard";
+
+/**  What happens to the work a reset would lose. */
+export type ResetPlan = 
+/**
+ *  The branch's commits are kept on a new branch `name`, made where the branch is now
+ *  and not switched to; uncommitted changes go to a stash; then the hard reset.
+ */
+{ Keep: {
+	/**  The new branch's name. */
+	name: string,
+} } | 
+/**  Uncommitted changes, untracked files included, go to a stash; then the hard reset. */
+"Stash" | 
+/**  The hard reset alone: uncommitted changes are discarded. */
+"Discard";
 
 /**  One commit of a run, as the graph shows it. */
 export type RunCommit = {

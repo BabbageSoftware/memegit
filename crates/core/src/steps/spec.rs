@@ -445,6 +445,14 @@ pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
             StepKind::ResetHard,
         ],
     ),
+    (
+        "reset_to",
+        &[
+            StepKind::BranchCreate,
+            StepKind::StashSave,
+            StepKind::ResetHard,
+        ],
+    ),
     ("stage", &[StepKind::Stage]),
     ("unstage", &[StepKind::Unstage]),
     ("stage_lines", &[StepKind::StageLines]),

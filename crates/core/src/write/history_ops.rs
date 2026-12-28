@@ -201,29 +201,34 @@ impl RepoWriter {
             kind,
             args: StepArgs::Reset { oid: oid.into() },
         };
-        self.step(spec, async |turn| {
-            let id = commit_id(turn.repo(), oid)?;
-            if matches!(mode, ResetMode::Hard) {
-                refuse_folder_where_a_tracked_file_was(turn).await?;
-            }
-            let mode = match mode {
-                ResetMode::Soft => "--soft",
-                ResetMode::Mixed => "--mixed",
-                ResetMode::Hard => "--hard",
-            };
-            turn.run(GitCmd::new([
-                "reset",
-                "--quiet",
-                mode,
-                "--end-of-options",
-                id.to_string().as_str(),
-                "--",
-            ]))
+        self.step(spec, async |turn| reset_in_turn(turn, oid, mode).await)
             .await
-            .map(|_| ())
-        })
-        .await
     }
+}
+
+/// The reset's body, within `turn`: refused when `oid` names no commit, and for `Hard`
+/// when a tracked file became a folder holding files; then `git reset --soft|--mixed|--hard
+/// <oid> --`.
+pub(crate) async fn reset_in_turn(turn: &WriteTurn<'_>, oid: &str, mode: ResetMode) -> Result<()> {
+    let id = commit_id(turn.repo(), oid)?;
+    if matches!(mode, ResetMode::Hard) {
+        refuse_folder_where_a_tracked_file_was(turn).await?;
+    }
+    let mode = match mode {
+        ResetMode::Soft => "--soft",
+        ResetMode::Mixed => "--mixed",
+        ResetMode::Hard => "--hard",
+    };
+    turn.run(GitCmd::new([
+        "reset",
+        "--quiet",
+        mode,
+        "--end-of-options",
+        id.to_string().as_str(),
+        "--",
+    ]))
+    .await
+    .map(|_| ())
 }
 
 /// The merge's body, within `turn`: refused while an operation is stopped or `rev` names
@@ -250,7 +255,7 @@ pub(crate) async fn merge_in_turn(
 
 /// Refuses a hard reset, before Git runs, when a tracked file was replaced on disk by a
 /// folder holding files: Git would delete them to write the file back.
-async fn refuse_folder_where_a_tracked_file_was(turn: &WriteTurn<'_>) -> Result<()> {
+pub(crate) async fn refuse_folder_where_a_tracked_file_was(turn: &WriteTurn<'_>) -> Result<()> {
     let repo = turn.repo().clone();
     // The step's record read the changes moments ago in this turn: that read, once.
     let tracked = crate::steps::scope::current().and_then(|scope| scope.take_tracked());

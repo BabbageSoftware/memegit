@@ -114,6 +114,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::history::cherry_pick_run,
             commands::history::revert,
             commands::history::reset,
+            commands::history::reset_look,
+            commands::history::reset_to,
             commands::history::stash_save,
             commands::history::stash_apply,
             commands::history::stash_pop,

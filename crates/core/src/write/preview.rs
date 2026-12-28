@@ -715,6 +715,15 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
             PreviewKey::ResetHard,
         ],
     ),
+    // The new branch, the stash (only with uncommitted changes), then the hard reset.
+    (
+        "reset_to",
+        &[
+            PreviewKey::BranchCreate,
+            PreviewKey::StashSaveMessage,
+            PreviewKey::ResetHard,
+        ],
+    ),
     ("stage", &[PreviewKey::Stage]),
     ("unstage", &[PreviewKey::Unstage, PreviewKey::UnstageUnborn]),
     ("stage_lines", &[PreviewKey::StageLines]),

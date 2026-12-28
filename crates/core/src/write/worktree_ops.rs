@@ -118,7 +118,7 @@ fn look_at(gix: &gix::Repository, git: &GitStatus, worktree: &Worktree) -> Resul
 /// Paths with changes that are not committed, each once; and a digest of every change
 /// (its list, kind, path and old path) that tells a different set with the same count.
 /// The digest is compared only within one run of the app (look, then the press).
-fn changed_files(status: &Status) -> (u32, String) {
+pub(crate) fn changed_files(status: &Status) -> (u32, String) {
     use std::hash::{Hash, Hasher};
     let mut paths: Vec<&str> = status
         .staged
