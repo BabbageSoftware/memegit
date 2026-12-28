@@ -136,15 +136,31 @@ test("both failures are reported together", () => {
   expect(lines.filter((l: string) => l.startsWith("FAILED:"))).toHaveLength(2);
 });
 
-test("without the probe's bytes a notice says the frames were not checked, and only the reserve decides", () => {
-  const passing = runOn(pe({ reserve: 8 * MiB, text: code([MiB], false) }));
+test("an x64 file without the probe's bytes fails, saying the pattern needs updating", () => {
+  const result = runOn(pe({ reserve: 8 * MiB, text: code([MiB], false) }));
+  expect(result.status).toBe(1);
+  expect(result.stdout).toBe(
+    "ok: stack reserve 8388608 bytes (8.0 MiB)\n" +
+      "FAILED: the stack probe (MSVC's x64 __chkstk) was not found, so frame sizes cannot be checked; " +
+      "its bytes have changed: update MSVC_CHKSTK in scripts/check-windows-exe.mjs\n",
+  );
+});
+
+test("--allow-missing-probe turns a missing probe into a notice, and only the reserve decides", () => {
+  const file = join(tempDir(), "memegit.exe");
+  writeFileSync(file, pe({ reserve: 8 * MiB, text: code([MiB], false) }));
+  const passing = spawnSync(process.execPath, [script, "--allow-missing-probe", file], { encoding: "utf8" });
   expect(passing.status).toBe(0);
   expect(passing.stdout).toBe(
     "ok: stack reserve 8388608 bytes (8.0 MiB)\nnotice: the stack probe (MSVC's x64 __chkstk) was not found; frame sizes not checked\n",
   );
-  const failing = runOn(pe({ reserve: MiB, text: code([MiB], false) }));
-  expect(failing.status).toBe(1);
-  expect(failing.stdout).toContain("notice: the stack probe");
+  const small = pe({ reserve: MiB, text: code([MiB], false) });
+  expect(checkExe(small, { allowMissingProbe: true }).ok).toBe(false);
+  // With the probe present the flag changes nothing: a large frame still fails.
+  writeFileSync(file, pe({ reserve: 8 * MiB, text: code([MiB]) }));
+  const large = spawnSync(process.execPath, [script, file, "--allow-missing-probe"], { encoding: "utf8" });
+  expect(large.status).toBe(1);
+  expect(large.stdout).toContain("FAILED: 1 frames over");
 });
 
 test("a call to the probe not preceded by mov eax, imm32, or a mov before another call, is not a frame", () => {
@@ -198,5 +214,7 @@ test("a missing file and a wrong command line are refused", () => {
   expect(missing.stderr).toMatch(/^check-windows-exe: cannot read /);
   const usage = spawnSync(process.execPath, [script], { encoding: "utf8" });
   expect(usage.status).toBe(2);
-  expect(usage.stderr).toBe("usage: node scripts/check-windows-exe.mjs <path to memegit.exe>\n");
+  expect(usage.stderr).toBe("usage: node scripts/check-windows-exe.mjs [--allow-missing-probe] <path to memegit.exe>\n");
+  expect(spawnSync(process.execPath, [script, "--allow-missing-probe"], { encoding: "utf8" }).status).toBe(2);
+  expect(spawnSync(process.execPath, [script, "--other", "x.exe"], { encoding: "utf8" }).status).toBe(2);
 });

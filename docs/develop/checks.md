@@ -33,6 +33,11 @@ What each step proves:
   future is built on the stack of the thread that delivered the call, on Windows the main
   thread; see "Operations' futures are boxed" in `docs/architecture/writes.md`. Fix a finding
   with `Box::pin` where the future is made; an `#[allow]` needs a comment saying why.
+  The lint sees only futures that are awaited. It does not see a command's own top-level future,
+  which Tauri's macro builds and moves into `spawn`, nor a future handed to `spawn`, nor large
+  locals held across an await. What guards those on Windows is the exe check
+  (`scripts/check-windows-exe.mjs`, see "The main thread's stack" in `docs/develop/windows.md`),
+  which fails on any stack frame over 256 KiB in the built `memegit.exe`.
 - `node scripts/third-party-notices.mjs --check`: the committed third-party notices file is what
   the dependencies make it (see "The third-party notices" below). It runs `cargo metadata
   --offline` for each target the app is built for (the two Mac targets and

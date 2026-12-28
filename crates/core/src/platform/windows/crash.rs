@@ -11,10 +11,15 @@
 //! the executable, written as offsets from its base. No other stack content is written: it
 //! may hold secrets.
 //!
+//! Before reading the stack it asks the system (`VirtualQuery`) which parts of it are
+//! committed and readable, and reads only those: a stack pointer inside the reserved but
+//! uncommitted part of the stack would otherwise fault inside this filter.
+//!
 //! Its stack use is bounded: one frame of about 1.5 KiB (the 640-byte line, the record with
-//! its 16 offsets, a few words), plus what the system calls below take. After a stack overflow (`0xC00000FD`) the
-//! thread has only what the system keeps back for its handlers, so install asks for
-//! [`STACK_GUARANTEE`] on the installing thread, the main thread, where 0.2.2 overflowed.
+//! its 16 offsets, a region description, a few words), plus what the system calls below take.
+//! After a stack overflow (`0xC00000FD`) it runs in the room Rust's own runtime keeps back on
+//! each of its threads for exception handling (`SetThreadStackGuarantee` with 20 KiB, made by
+//! the runtime before `main` and at each thread's start); this filter asks for none itself.
 
 use std::ffi::c_void;
 use std::os::windows::io::{FromRawHandle, IntoRawHandle};
@@ -26,13 +31,14 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     CONTEXT, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS, SetUnhandledExceptionFilter,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::SystemInformation::GetSystemTime;
-use windows_sys::Win32::System::Threading::{
-    GetCurrentThreadId, GetCurrentThreadStackLimits, SetThreadStackGuarantee,
+use windows_sys::Win32::System::Memory::{
+    MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery,
 };
+use windows_sys::Win32::System::SystemInformation::GetSystemTime;
+use windows_sys::Win32::System::Threading::{GetCurrentThreadId, GetCurrentThreadStackLimits};
 
 use super::crash_line::{
-    Clock, LINE_BYTES, NativeCrash, crash_line, image_size, return_candidates,
+    Clock, LINE_BYTES, NativeCrash, Region, crash_line, image_size, return_candidates,
 };
 
 /// The crash log's handle, opened for appending at install; null until then. Never closed:
@@ -46,11 +52,6 @@ static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
 /// The size of the executable's image once loaded, read from its header at install; 0 when
 /// not known (then the stack is not read).
 static IMAGE_SIZE: AtomicUsize = AtomicUsize::new(0);
-
-/// The stack the system keeps back on the installing thread for exception handling after a
-/// stack overflow: 20 KiB, what Rust's own runtime asks for its overflow message, which runs
-/// before this filter. Raised to it, never lowered.
-const STACK_GUARANTEE: u32 = 0x5000;
 
 /// How many bytes of the executable's header are read for its size: its first page, which is
 /// always mapped.
@@ -81,15 +82,6 @@ pub(in crate::platform) fn record_native_crashes(log: std::fs::File) {
         // mapped, read-only, for the life of the process.
         let header = unsafe { std::slice::from_raw_parts(base as *const u8, HEADER_BYTES) };
         IMAGE_SIZE.store(image_size(header).unwrap_or(0), Ordering::Release);
-    }
-    // Asked with 0 first: the call then only reports the current guarantee, which may
-    // already be larger.
-    let mut current: u32 = 0;
-    // SAFETY: `current` is a `u32` the call reads and writes.
-    if unsafe { SetThreadStackGuarantee(&mut current) } != 0 && current < STACK_GUARANTEE {
-        let mut wanted = STACK_GUARANTEE;
-        // SAFETY: as above. A failure leaves the system's default, which is ignored.
-        unsafe { SetThreadStackGuarantee(&mut wanted) };
     }
     // SAFETY: `on_crash` has the filter's signature and lives as long as the program; the
     // filter it replaces is not called (none is set before `run` installs this one).
@@ -151,12 +143,14 @@ unsafe extern "system" fn on_crash(info: *const EXCEPTION_POINTERS) -> i32 {
     let stack = (low < high).then_some((low, high));
     let image = IMAGE_SIZE.load(Ordering::Acquire);
     let returns = match (sp, stack) {
-        (Some(sp), Some(stack)) => return_candidates(sp, stack, (base, image), |at| {
-            // SAFETY: `return_candidates` asks only for aligned words between the stack
-            // pointer at the fault and the top of this thread's stack: committed stack, of
-            // the frames this filter runs below.
-            unsafe { std::ptr::read_volatile(at as *const usize) }
-        }),
+        (Some(sp), Some(stack)) => {
+            return_candidates(sp, stack, (base, image), region_at, |at| {
+                // SAFETY: `return_candidates` asks only for aligned words inside this thread's
+                // stack, above the stack pointer at the fault, in regions `VirtualQuery` just
+                // reported committed and neither guard nor no-access.
+                unsafe { std::ptr::read_volatile(at as *const usize) }
+            })
+        }
         _ => None,
     };
     let mut now = SYSTEMTIME::default();
@@ -218,4 +212,29 @@ fn stack_pointer(context: &CONTEXT) -> Option<usize> {
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 fn stack_pointer(_context: &CONTEXT) -> Option<usize> {
     None
+}
+
+/// The memory region holding `at`, as `VirtualQuery` describes it: readable when committed
+/// and neither a guard page nor no-access. `None` when the call fails.
+fn region_at(at: usize) -> Option<Region> {
+    let mut info = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: `info` is a `MEMORY_BASIC_INFORMATION` of the length given, which the call
+    // fills; `at` is only looked up, never read.
+    let written = unsafe {
+        VirtualQuery(
+            at as *const c_void,
+            &mut info,
+            size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
+    if written == 0 {
+        return None;
+    }
+    Some(Region {
+        base: info.BaseAddress as usize,
+        size: info.RegionSize,
+        readable: info.State == MEM_COMMIT
+            && info.Protect != 0
+            && info.Protect & (PAGE_GUARD | PAGE_NOACCESS) == 0,
+    })
 }

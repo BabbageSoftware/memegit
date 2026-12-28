@@ -77,38 +77,111 @@ pub(in crate::platform) struct Returns {
     pub count: usize,
 }
 
-/// The return-address candidates on a stack: reads the words from `sp` (rounded up to a
-/// word) towards the stack's highest address, at most [`MAX_STACK_READ`] bytes of them and
-/// never outside `stack` (lowest, highest), and keeps each value inside the module at
-/// `module` (base, size) as its offset from the base, up to [`MAX_RETURNS`]. `read` reads the
-/// word at an address; it is called only for aligned addresses inside those bounds. `None`,
-/// with nothing read, when `sp` is not inside `stack` or the module's size is not known.
+/// The most regions [`readable_ranges`] asks the system about.
+pub(in crate::platform) const MAX_REGION_QUERIES: usize = 8;
+
+/// A region of memory as the system describes it (`VirtualQuery` on Windows): where it
+/// starts, its size, and whether it may be read (committed, neither a guard page nor
+/// no-access).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::platform) struct Region {
+    /// Its first address.
+    pub base: usize,
+    /// Its size in bytes.
+    pub size: usize,
+    /// Whether it may be read.
+    pub readable: bool,
+}
+
+/// The parts of a stack that may be read, as `[start, end)` pairs, lowest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::platform) struct ReadRanges {
+    /// The ranges; only the first `count` are set.
+    pub ranges: [(usize, usize); MAX_REGION_QUERIES],
+    /// How many there are.
+    pub count: usize,
+}
+
+/// Which parts of the stack above `sp` may be read: the window from `sp` (rounded up to a
+/// word) towards the stack's highest address, at most [`MAX_STACK_READ`] bytes and never
+/// outside `stack` (lowest, highest), cut to the regions `query` says are readable. `query`
+/// describes the region holding an address; it is asked at most [`MAX_REGION_QUERIES`] times,
+/// first at the window's start, then at the end of each region, so an unreadable region is
+/// skipped upward. It stops at the window's end, when `query` answers `None`, or when the
+/// region given does not hold the address asked about. `None`, with no query, when `sp` is
+/// not inside `stack`.
+pub(in crate::platform) fn readable_ranges(
+    sp: usize,
+    stack: (usize, usize),
+    mut query: impl FnMut(usize) -> Option<Region>,
+) -> Option<ReadRanges> {
+    let (low, high) = stack;
+    if sp < low || sp >= high {
+        return None;
+    }
+    let start = sp.checked_next_multiple_of(size_of::<usize>())?;
+    let end = high.min(start.saturating_add(MAX_STACK_READ));
+    let mut found = ReadRanges {
+        ranges: [(0, 0); MAX_REGION_QUERIES],
+        count: 0,
+    };
+    let mut at = start;
+    for _ in 0..MAX_REGION_QUERIES {
+        if at >= end {
+            break;
+        }
+        let Some(region) = query(at) else {
+            break;
+        };
+        let region_end = region.base.saturating_add(region.size);
+        if region.base > at || region_end <= at {
+            break;
+        }
+        if region.readable {
+            found.ranges[found.count] = (at, region_end.min(end));
+            found.count += 1;
+        }
+        at = region_end;
+    }
+    Some(found)
+}
+
+/// The return-address candidates on a stack: the words in the [`readable_ranges`] above
+/// `sp` (asking `query` about regions), each value inside the module at `module` (base, size)
+/// kept as its offset from the base, up to [`MAX_RETURNS`], in stack order. `read` reads the
+/// word at an address; it is called only for aligned addresses inside those ranges. `None`,
+/// with nothing read, when `sp` is not inside `stack`, the module's size is not known, or no
+/// part of the window is readable.
 pub(in crate::platform) fn return_candidates(
     sp: usize,
     stack: (usize, usize),
     module: (usize, usize),
+    query: impl FnMut(usize) -> Option<Region>,
     mut read: impl FnMut(usize) -> usize,
 ) -> Option<Returns> {
     const WORD: usize = size_of::<usize>();
-    let (low, high) = stack;
     let (base, size) = module;
-    if size == 0 || sp < low || sp >= high {
+    if size == 0 {
         return None;
     }
-    let start = sp.checked_next_multiple_of(WORD)?;
-    let end = high.min(start.saturating_add(MAX_STACK_READ));
+    let ranges = readable_ranges(sp, stack, query)?;
+    if ranges.count == 0 {
+        return None;
+    }
     let mut returns = Returns {
         offsets: [0; MAX_RETURNS],
         count: 0,
     };
-    let mut at = start;
-    while returns.count < MAX_RETURNS && at.checked_add(WORD).is_some_and(|next| next <= end) {
-        let value = read(at);
-        if value >= base && value - base < size {
-            returns.offsets[returns.count] = value - base;
-            returns.count += 1;
+    for &(start, end) in &ranges.ranges[..ranges.count] {
+        let mut at = start;
+        while returns.count < MAX_RETURNS && at.checked_add(WORD).is_some_and(|next| next <= end) {
+            let value = read(at);
+            if value >= base && value - base < size {
+                returns.offsets[returns.count] = value - base;
+                returns.count += 1;
+            }
+            at += WORD;
         }
-        at += WORD;
     }
     Some(returns)
 }
@@ -284,8 +357,8 @@ pub(in crate::platform) fn crash_line(
 #[cfg(test)]
 mod tests {
     use super::{
-        Clock, LINE_BYTES, Line, MAX_RETURNS, MAX_STACK_READ, NativeCrash, Returns, crash_line,
-        image_size, return_candidates,
+        Clock, LINE_BYTES, Line, MAX_REGION_QUERIES, MAX_RETURNS, MAX_STACK_READ, NativeCrash,
+        ReadRanges, Region, Returns, crash_line, image_size, readable_ranges, return_candidates,
     };
 
     /// The text [`crash_line`] writes for `time` and `crash`.
@@ -319,6 +392,224 @@ mod tests {
 
     /// A word-sized value as `usize`, for the 64-bit addresses below on any host.
     const W: usize = size_of::<usize>();
+
+    /// A system that says all memory is one readable region.
+    fn all_readable(_: usize) -> Option<Region> {
+        Some(Region {
+            base: 0,
+            size: usize::MAX,
+            readable: true,
+        })
+    }
+
+    /// A system with `regions` (sorted, adjoining): the one holding an address, recording
+    /// each address asked about in `asked`.
+    fn regions_of(
+        regions: &[Region],
+        asked: &std::cell::RefCell<Vec<usize>>,
+    ) -> impl FnMut(usize) -> Option<Region> {
+        move |at| {
+            asked.borrow_mut().push(at);
+            regions
+                .iter()
+                .find(|r| r.base <= at && at - r.base < r.size)
+                .copied()
+        }
+    }
+
+    /// `pairs` as [`ReadRanges`].
+    fn ranges(pairs: &[(usize, usize)]) -> ReadRanges {
+        let mut all = [(0, 0); MAX_REGION_QUERIES];
+        all[..pairs.len()].copy_from_slice(pairs);
+        ReadRanges {
+            ranges: all,
+            count: pairs.len(),
+        }
+    }
+
+    /// One committed region holding the whole window: the window is read, cut to the
+    /// stack's top and to `MAX_STACK_READ`; one query.
+    #[test]
+    fn a_readable_region_gives_the_window() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let stack = [Region {
+            base: 0x10_0000,
+            size: 0x10_0000,
+            readable: true,
+        }];
+        let found = readable_ranges(
+            0x1F_F001,
+            (0x10_0000, 0x20_0000),
+            regions_of(&stack, &asked),
+        );
+        assert_eq!(found, Some(ranges(&[(0x1F_F000 + W, 0x20_0000)])));
+        assert_eq!(*asked.borrow(), vec![0x1F_F000 + W]);
+        let deep = readable_ranges(0x10_0000, (0x10_0000, 0x20_0000), all_readable);
+        assert_eq!(
+            deep,
+            Some(ranges(&[(0x10_0000, 0x10_0000 + MAX_STACK_READ)]))
+        );
+    }
+
+    /// An unreadable region at the stack pointer (reserved, a guard page) is skipped upward,
+    /// region by region; readable ones after it are read, each cut to its own end.
+    #[test]
+    fn unreadable_regions_are_skipped_upward() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let regions = [
+            Region {
+                base: 0x1000,
+                size: 0x2000,
+                readable: false,
+            },
+            Region {
+                base: 0x3000,
+                size: 0x1000,
+                readable: false,
+            },
+            Region {
+                base: 0x4000,
+                size: 0x1000,
+                readable: true,
+            },
+            Region {
+                base: 0x5000,
+                size: 0x1000,
+                readable: false,
+            },
+            Region {
+                base: 0x6000,
+                size: 0x2000,
+                readable: true,
+            },
+        ];
+        let found = readable_ranges(0x1800, (0x1000, 0x8000), regions_of(&regions, &asked));
+        assert_eq!(found, Some(ranges(&[(0x4000, 0x5000), (0x6000, 0x8000)])));
+        assert_eq!(
+            *asked.borrow(),
+            vec![0x1800, 0x3000, 0x4000, 0x5000, 0x6000]
+        );
+    }
+
+    /// At most `MAX_REGION_QUERIES` queries; nothing readable within them reads nothing.
+    #[test]
+    fn region_queries_are_bounded() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let pages: Vec<Region> = (0..64)
+            .map(|k| Region {
+                base: 0x1000 * (k + 1),
+                size: 0x1000,
+                readable: false,
+            })
+            .collect();
+        let found = readable_ranges(0x1000, (0x1000, 0x41000), regions_of(&pages, &asked));
+        assert_eq!(found, Some(ranges(&[])));
+        assert_eq!(asked.borrow().len(), MAX_REGION_QUERIES);
+        // And then no word is read, and the returns are "not read".
+        let mut reads = 0;
+        let returns = return_candidates(
+            0x1000,
+            (0x1000, 0x41000),
+            (0x1000, 0x1000),
+            regions_of(&pages, &asked),
+            |_| {
+                reads += 1;
+                0
+            },
+        );
+        assert_eq!((returns, reads), (None, 0));
+    }
+
+    /// A failed query, or an answer that does not hold the address asked about, stops the
+    /// walk; a stack pointer outside the stack asks nothing.
+    #[test]
+    fn a_bad_answer_stops_the_walk() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let gap = [Region {
+            base: 0x1000,
+            size: 0x1000,
+            readable: true,
+        }];
+        let found = readable_ranges(0x1000, (0x1000, 0x8000), regions_of(&gap, &asked));
+        assert_eq!(found, Some(ranges(&[(0x1000, 0x2000)])));
+        assert_eq!(*asked.borrow(), vec![0x1000, 0x2000]);
+        let elsewhere = |_: usize| {
+            Some(Region {
+                base: 0x9000,
+                size: 0x1000,
+                readable: true,
+            })
+        };
+        assert_eq!(
+            readable_ranges(0x1000, (0x1000, 0x8000), elsewhere),
+            Some(ranges(&[]))
+        );
+        let empty = |_: usize| {
+            Some(Region {
+                base: 0x1000,
+                size: 0,
+                readable: true,
+            })
+        };
+        assert_eq!(
+            readable_ranges(0x1000, (0x1000, 0x8000), empty),
+            Some(ranges(&[]))
+        );
+        asked.borrow_mut().clear();
+        assert_eq!(
+            readable_ranges(0x500, (0x1000, 0x8000), regions_of(&gap, &asked)),
+            None
+        );
+        assert!(asked.borrow().is_empty());
+    }
+
+    /// Words are read only inside the readable ranges, and candidates keep stack order
+    /// across them.
+    #[test]
+    fn candidates_come_only_from_readable_ranges() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let regions = [
+            Region {
+                base: 0x1000,
+                size: 0x1000,
+                readable: true,
+            },
+            Region {
+                base: 0x2000,
+                size: 0x1000,
+                readable: false,
+            },
+            Region {
+                base: 0x3000,
+                size: 0x1000,
+                readable: true,
+            },
+        ];
+        let module = (0x7000_0000, 0x1000);
+        let mut read_at = Vec::new();
+        let found = return_candidates(
+            0x1FF0,
+            (0x1000, 0x4000),
+            module,
+            regions_of(&regions, &asked),
+            |at| {
+                read_at.push(at);
+                match at {
+                    0x1FF8 => 0x7000_0010,
+                    0x3008 => 0x7000_0020,
+                    _ => 0,
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(&found.offsets[..found.count], &[0x10, 0x20][..]);
+        assert!(
+            read_at
+                .iter()
+                .all(|at| (0x1FF0..0x2000).contains(at) || (0x3000..0x4000).contains(at))
+        );
+        assert_eq!(read_at.len(), 2 + 0x1000 / W);
+    }
 
     /// The hexadecimal digits are the value's, upper case, padded to the width asked.
     #[test]
@@ -445,7 +736,7 @@ mod tests {
             0x7FF0_0000,                 // the base itself: offset 0
         ];
         let mut read_at = Vec::new();
-        let found = return_candidates(sp, (low, high), module, |at| {
+        let found = return_candidates(sp, (low, high), module, all_readable, |at| {
             read_at.push(at);
             values.get((at - start) / W).copied().unwrap_or(0)
         })
@@ -467,14 +758,14 @@ mod tests {
     fn candidates_and_reads_are_bounded() {
         let module = (0x1000, 0x1000);
         let mut reads = 0;
-        let found = return_candidates(0x10_0000, (0, 0x100_0000), module, |at| {
+        let found = return_candidates(0x10_0000, (0, 0x100_0000), module, all_readable, |at| {
             reads += 1;
             0x1000 + at % 0x1000
         })
         .unwrap();
         assert_eq!((found.count, reads), (MAX_RETURNS, MAX_RETURNS));
         let mut read_at = Vec::new();
-        let found = return_candidates(0x10_0000, (0, 0x100_0000), module, |at| {
+        let found = return_candidates(0x10_0000, (0, 0x100_0000), module, all_readable, |at| {
             read_at.push(at);
             7
         })
@@ -494,16 +785,26 @@ mod tests {
             0x1000
         };
         let module = (0x1000, 0x1000);
-        assert_eq!(return_candidates(0x50, (0x100, 0x200), module, read), None);
-        assert_eq!(return_candidates(0x200, (0x100, 0x200), module, read), None);
-        assert_eq!(return_candidates(0x150, (0x200, 0x100), module, read), None);
         assert_eq!(
-            return_candidates(0x150, (0x100, 0x200), (0x1000, 0), read),
+            return_candidates(0x50, (0x100, 0x200), module, all_readable, read),
+            None
+        );
+        assert_eq!(
+            return_candidates(0x200, (0x100, 0x200), module, all_readable, read),
+            None
+        );
+        assert_eq!(
+            return_candidates(0x150, (0x200, 0x100), module, all_readable, read),
+            None
+        );
+        assert_eq!(
+            return_candidates(0x150, (0x100, 0x200), (0x1000, 0), all_readable, read),
             None
         );
         assert_eq!(reads.get(), 0);
         // A stack pointer in the last word reads that word only.
-        let found = return_candidates(0x200 - W, (0x100, 0x200), module, read).unwrap();
+        let found =
+            return_candidates(0x200 - W, (0x100, 0x200), module, all_readable, read).unwrap();
         assert_eq!((found.count, reads.get()), (1, 1));
     }
 

@@ -60,6 +60,13 @@ code signing and Apple notarisation.
    manifests and the release notes from them (`scripts/release-files.mjs`), uploads them,
    and publishes the release.
    Running copies see it at their next look.
+
+   When the exe check fails, the tag leaves an unpublished draft that holds the installer, the
+   update packages and `latest.json`. The updater does not see a draft. Re-running the job
+   builds the same commit and fails again: delete the draft by hand, fix the cause, raise the
+   version and tag the new one. To find out before tagging, run
+   `scripts/windows/check.ps1 -Bundle` on a Windows PC: its bundle step runs the same check on
+   the exe it built, so the stack size and the frames are proven first.
 4. Submit the winget manifest by hand (below).
 
 A local `npm run tauri build` makes the installer without update packages and needs no

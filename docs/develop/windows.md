@@ -195,7 +195,9 @@ started; choose "More info", then "Run anyway".
 
 The linker gives a Windows program's main thread 1 MiB of stack unless told otherwise; macOS
 gives 8 MiB. Tauri runs a command's invoke handler, which builds the command's future, on the
-thread that delivered the call, which on Windows is the main thread. In 0.2.2 some of those
+thread that delivered the call. On Windows that is the main thread, because WebView2 raises the
+`WebResourceRequested` event that carries the call on the thread that made the webview, and wry
+calls Tauri's handler inside it (`wry` `src/webview2/mod.rs`). In 0.2.2 some of those
 futures took frames of up to 1.4 MiB, and the app quit with a stack overflow (`code
 0xC00000FD` in the stack probe).
 
@@ -206,12 +208,18 @@ Windows: `/STACK:8388608` for MSVC, `-Wl,--stack,8388608` for the GNU toolchain.
 from `CARGO_CFG_TARGET_OS` and `CARGO_CFG_TARGET_ENV`, because the build script runs on the
 host. The argument is passed with `cargo:rustc-link-arg-bins`, so it applies to `memegit.exe`
 only: not to the library or its test programs, and not to `memegit-askpass`, which is another
-package. Threads the app starts itself keep Rust's own size. On macOS nothing changes.
+package. Threads the app starts through Rust (`std::thread`, tokio) ask for their own size
+(2 MiB) and keep it. Threads that native code creates with the default size (the thread pool,
+COM, loader threads) also get 8 MiB of reserved address space; only what they use is committed,
+so on x64 that costs nothing that matters. On macOS nothing changes.
 
 `node scripts/check-windows-exe.mjs <path to memegit.exe>` checks a built exe without running
 it. It fails unless the stack reserve is at least 8 MiB. It also finds the stack probe
 (`__chkstk`) by its code bytes, lists the five largest frames the code asks it for, and fails
-when one is over 256 KiB. When it cannot find the probe it prints a notice and checks the
+when one is over 256 KiB. When it cannot find the probe in a 64-bit x64 exe it fails too: the
+probe's bytes have changed (a new MSVC), so update the pattern in the script; until then
+`--allow-missing-probe` turns that failure into a notice for a local run. The release workflow
+and `check.ps1` never pass it. For other files (32-bit) it prints a notice and checks the
 reserve alone. `scripts/windows/check.ps1 -Bundle` runs it after the bundle step, and the
 release workflow runs it on the release build (see `docs/develop/releasing.md`).
 
@@ -254,20 +262,26 @@ Up to `thread N` it is what 0.2.2 wrote. Then:
   filter at start (the main thread, which runs the window and Tauri's command handlers);
   `main thread unknown` when that id was not kept.
 - `stack <lowest> to <highest>`: the thread's stack (`GetCurrentThreadStackLimits`), and `sp`:
-  the stack pointer at the fault (the context's `Rsp`). For a stack overflow, `sp` is near the
-  lowest address; the gap between them says how much was left.
+  the stack pointer at the fault (the context's `Rsp`). `sp` minus the lowest address is the
+  stack that was left. An overflow from one large frame leaves more than that, since its probe
+  faults far below `sp`: the frame asked for more than was left, not just a little more.
 - `returns`: up to 16 return-address candidates, as offsets from the module base, nearest the
   stack pointer first. They are words read from the stack between `sp` and the stack's highest
   address (at most 64 KiB of it, never outside the thread's own stack) whose value falls inside
   `memegit.exe`. Most are return addresses, so they name the calls that led to the fault; a stale
   one or a pointer to the program's data can be among them. `returns none`: none was found;
-  `returns not read`: the stack pointer or the bounds were not known. No other stack content is
-  written, since it can hold passwords or tokens.
+  `returns not read`: the stack pointer, the bounds or the program's size were not known, or no
+  part of the stack above `sp` was readable. Before reading, the filter asks Windows
+  (`VirtualQuery`, at most 8 times) which regions there are committed and neither guard nor
+  no-access pages, and reads only those, skipping unreadable ones upward. No other stack content
+  is written, since it can hold passwords or tokens.
 
 The filter allocates nothing and uses about 1.5 KiB of stack beyond what the system calls it
-makes take. After a stack overflow only the stack the system keeps back for handlers is left;
-at install the filter asks for 20 KiB of it on the main thread (`SetThreadStackGuarantee`),
-the amount Rust's own runtime asks for its overflow message, and never lowers a larger one.
+makes take. After a stack overflow only the stack the system keeps back for handlers is left.
+That room is Rust's runtime's, not the filter's: the runtime asks for 20 KiB
+(`SetThreadStackGuarantee`) on the main thread before `main` and on each thread it starts, for
+its own "has overflowed its stack" message, which runs first and then lets this filter run.
+The filter asks for none itself.
 
 Each run keeps a marker, `session-<pid>.running`, beside the log while it runs; a second instance
 has its own. A measurement run (`--measure`) writes no marker and no `start` or `exit` line. A run

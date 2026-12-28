@@ -27,8 +27,8 @@
 //!   `\\?\` prefix, retries, `PATHEXT`), compiled into the tests on every system.
 //! - `crash.rs`, the crash log's native-crash line: `record_native_crashes`
 //!   (`SetUnhandledExceptionFilter`, writing to a handle opened in advance; the main thread's
-//!   id, the image's size and `SetThreadStackGuarantee` at install;
-//!   `GetCurrentThreadStackLimits` and the context's stack pointer at the crash), `module_base`
+//!   id and the image's size at install; `GetCurrentThreadStackLimits`, the context's stack
+//!   pointer and `VirtualQuery` over the stack at the crash), `module_base`
 //!   (`GetModuleHandleW(NULL)`); `crash_line.rs` builds the line and picks the
 //!   return-address candidates without allocating, compiled into the tests on every system.
 //! - `acl.rs`, owner-only folders and files (protected DACLs): `make_private_dir`,

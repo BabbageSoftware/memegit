@@ -12,13 +12,17 @@
  *   the clippy lint `large_futures` should have refused (docs/develop/checks.md).
  *
  * The probe is found by its code bytes (MSVC's x64 `__chkstk`, which reads the stack limit
- * from `gs:[0x10]`). When they are not there (another toolchain, a 32-bit file), a notice says
- * the frames were not checked, and only the reserve decides.
+ * from `gs:[0x10]`). In a 64-bit x64 file, not finding them fails the check: the frames could
+ * not be checked, and that is the check that catches a future grown back. It means the probe's
+ * bytes changed (a new MSVC on the build machine): update `MSVC_CHKSTK` below. Until then
+ * `--allow-missing-probe` turns that failure into a notice, for a local run; the release
+ * workflow and check.ps1 never pass it. In any other file (32-bit, another machine) a notice
+ * says the frames were not checked, and only the reserve decides.
  *
  * The release workflow (.github/workflows/release.yml, Windows build) runs it on the exe the
  * build left behind; scripts/windows/check.ps1 runs it after a `-Bundle` build.
  *
- * Usage: node scripts/check-windows-exe.mjs <path to memegit.exe>
+ * Usage: node scripts/check-windows-exe.mjs [--allow-missing-probe] <path to memegit.exe>
  *
  * Reads the file only. Exit status 0 when both checks pass, 1 when one fails or the file is
  * refused (not a PE file, or cut short), 2 for a wrong command line.
@@ -55,8 +59,8 @@ function need(buf, offset, length, what) {
 }
 
 /**
- * The parts of a PE file this check reads: the stack reserve, whether it is 64-bit, and the
- * sections (name, address once loaded, and where their bytes are in the file). Refused when
+ * The parts of a PE file this check reads: the stack reserve, whether it is 64-bit (PE32+),
+ * its machine (0x8664 for x64), and the sections (name, address once loaded, and where their bytes are in the file). Refused when
  * `buf` is not a PE file or is cut short.
  */
 export function readPe(buf) {
@@ -69,6 +73,7 @@ export function readPe(buf) {
   if (buf.readUInt32LE(pe) !== 0x00004550) {
     throw new Refused("check-windows-exe: not a Windows executable (no PE signature)");
   }
+  const machine = buf.readUInt16LE(pe + 4);
   const sectionCount = buf.readUInt16LE(pe + 6);
   const optionalSize = buf.readUInt16LE(pe + 20);
   const optional = pe + 24;
@@ -98,7 +103,7 @@ export function readPe(buf) {
       rawOffset: buf.readUInt32LE(at + 20),
     });
   }
-  return { is64: magic === 0x20b, stackReserve, sections };
+  return { is64: magic === 0x20b, machine, stackReserve, sections };
 }
 
 /**
@@ -140,10 +145,11 @@ function hex(n) {
 
 /**
  * Both checks over the file's bytes: the lines to print, and whether every check passed.
- * Refused (thrown) when the bytes are not a PE file or are cut short.
+ * Refused (thrown) when the bytes are not a PE file or are cut short. In a 64-bit x64 file a
+ * missing probe fails, unless `allowMissingProbe`.
  */
-export function checkExe(buf) {
-  const { stackReserve } = readPe(buf);
+export function checkExe(buf, { allowMissingProbe = false } = {}) {
+  const { stackReserve, is64, machine } = readPe(buf);
   const lines = [];
   let ok = true;
   if (stackReserve >= MIN_STACK_RESERVE) {
@@ -154,6 +160,13 @@ export function checkExe(buf) {
   }
   const { probe, frames } = probeFrames(buf);
   if (probe === null) {
+    if (is64 && machine === 0x8664 && !allowMissingProbe) {
+      lines.push(
+        "FAILED: the stack probe (MSVC's x64 __chkstk) was not found, so frame sizes cannot be checked; " +
+          "its bytes have changed: update MSVC_CHKSTK in scripts/check-windows-exe.mjs",
+      );
+      return { ok: false, lines };
+    }
     lines.push("notice: the stack probe (MSVC's x64 __chkstk) was not found; frame sizes not checked");
     return { ok, lines };
   }
@@ -171,21 +184,23 @@ export function checkExe(buf) {
   return { ok, lines };
 }
 
-/** The command line: one argument, the lines of the checks, exit status 1 when one fails. */
+/** The command line: a path and the optional flag, the lines of the checks, exit status 1 when one fails. */
 function main(args) {
-  if (args.length !== 1) {
-    console.error("usage: node scripts/check-windows-exe.mjs <path to memegit.exe>");
+  const allowMissingProbe = args.includes("--allow-missing-probe");
+  const paths = args.filter((a) => a !== "--allow-missing-probe");
+  if (paths.length !== 1 || paths[0].startsWith("--")) {
+    console.error("usage: node scripts/check-windows-exe.mjs [--allow-missing-probe] <path to memegit.exe>");
     return 2;
   }
   let buf;
   try {
-    buf = readFileSync(args[0]);
+    buf = readFileSync(paths[0]);
   } catch {
-    console.error(`check-windows-exe: cannot read ${args[0]}`);
+    console.error(`check-windows-exe: cannot read ${paths[0]}`);
     return 1;
   }
   try {
-    const { ok, lines } = checkExe(buf);
+    const { ok, lines } = checkExe(buf, { allowMissingProbe });
     for (const line of lines) console.log(line);
     return ok ? 0 : 1;
   } catch (error) {
