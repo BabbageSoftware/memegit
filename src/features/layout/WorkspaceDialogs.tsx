@@ -212,7 +212,7 @@ export function WorkspaceDialogs({ bench, repoId, name, dialog, refs, onClose }:
     case "ForkGithub":
       return <ForkDialog key={dialog.remote} bench={bench} remote={dialog.remote} onClose={onClose} />;
     case "ResetTo":
-      return <ResetDialog key={`${dialog.oid}:${dialog.at}`} bench={bench} oid={dialog.oid} name={dialog.name} branch={dialog.branch} onClose={onClose} />;
+      return <ResetDialog key={`${dialog.oid}:${dialog.at}`} bench={bench} oid={dialog.oid} name={dialog.name} branch={dialog.branch} at={dialog.at} onClose={onClose} />;
     default:
       return null;
   }

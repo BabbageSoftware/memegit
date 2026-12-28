@@ -5,18 +5,23 @@
  * leaves the branch or the commit it was at.
  *
  * When it opens it reads what it says from the core (`reset_look`): the commit's summary, the
- * commits that would leave the branch (counted up to a bound) and the files with uncommitted
- * changes; and it asks whether a hard reset there could be undone (`askCover`), as the hard
- * reset's question does. Three choices, in a labelled group, the first one enabled selected:
+ * commits that would leave the branch (counted up to a bound), the files with uncommitted
+ * changes, the ignored files in the way of the commit's files, and what keeps the work from
+ * being saved; and it asks whether a hard reset there could be undone (`askCover`), as the
+ * hard reset's question does. A look that finds HEAD on another branch, or the branch at
+ * another commit, than the question was opened for closes the dialog, as a references read
+ * that shows it does. Three choices, in a labelled group, the first one enabled selected:
  * keep the commits on a new branch (the changes stashed), stash the changes, or discard
  * everything (the hard reset, said in that question's words). A choice that would do nothing
- * is disabled with its reason under it. When nothing would be lost there is no choice, only
+ * or cannot work now is disabled with its reason under it. When nothing would be lost (no
+ * commit leaves, no change, no ignored file in the way) there is no choice, only
  * `Nothing is lost.`
  *
  * The new branch's name starts as `BRANCH-backup` (`-2`, `-3`, … while taken); a name a local
  * branch has is refused under the field before anything is sent, and the core's refusal of a
- * name is shown there too, announced. The write is the repository's one write (`reset_to`),
- * through the write gate. `Reset hard` is drawn in the danger style and acts only once the
+ * name is shown there too, announced; so is a name longer than 250 bytes. The write is the
+ * repository's one write (`reset_to`), sent the branch and its commit as the question showed
+ * them, through the write gate; once it has run, a notice says where the work went. `Reset hard` is drawn in the danger style and acts only once the
  * dialog is armed, never on Enter from elsewhere. Every name and the summary go through
  * `oneLine`; the lines through `visibleText`.
  */
@@ -30,12 +35,25 @@ import { askCover } from "../confirm/cover";
 import type { UndoNote } from "../confirm/confirm";
 import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
-import { notifyError } from "../oplog/Notice";
+import { notifyError, notifyInfo } from "../oplog/Notice";
 import { oneLine, visibleText } from "../oplog/text";
 import { hardResetLoss, short, write, type Workbench } from "./actions";
 
+/** A name longer than this many bytes is refused for a new branch (`branch_ops.rs`). */
+export const MAX_NAME_BYTES = 250;
+/** The core's refusal of a name longer than `MAX_NAME_BYTES`, also said at the field before sending. */
+export const NAME_TOO_LONG = "A branch name is at most 250 bytes long.";
 /** The core's refusals of the new branch's name (`write/reset_ops.rs`), shown at the field. */
-export const NAME_REFUSALS = ["That is not a valid branch name.", "A branch with that name already exists."];
+export const NAME_REFUSALS = [
+  "That is not a valid branch name.",
+  "A branch with that name already exists.",
+  "A tag or a remote branch already has that name.",
+  NAME_TOO_LONG,
+];
+/** Why keeping or stashing is disabled while the index holds a `git add -N` entry (the core's refusal). */
+export const INTENT_TO_ADD = 'A file was added with "git add -N", which Git cannot stash. Stage or remove it first. Nothing was changed.';
+/** The line when submodules have changes inside them. */
+export const IN_SUBMODULES = "Changes inside submodules stay as they are.";
 
 /** The group's label. */
 export const GROUP = "What happens to your work";
@@ -78,6 +96,34 @@ export function strandedLine(n: number, more: boolean, branch: string): string {
   return n === 1 ? `The commit leaves ${b} and stays on no branch.` : `The ${n} commits leave ${b} and stay on no branch.`;
 }
 
+/** `2 ignored files are in the way of files in a1b2c3d: the reset replaces them.` */
+export function inTheWayLine(n: number, id: string): string {
+  return n === 1 ?
+      `1 ignored file is in the way of files in ${id}: the reset replaces it.`
+    : `${n} ignored files are in the way of files in ${id}: the reset replaces them.`;
+}
+
+/** The names of the first ignored files in the way, then how many more: `a.cfg, b.cfg and 3 more`. */
+export function inTheWayNames(names: readonly string[], n: number): string {
+  const shown = names.map(oneLine).join(", ");
+  return n > names.length ? `${shown} and ${n - names.length} more` : shown;
+}
+
+/** Why keeping and stashing are disabled when undo could not keep a copy of the ignored files in the way. */
+export function inTheWayUnkept(id: string): string {
+  return `Ignored files are in the way of files in ${id}, and undo cannot keep a copy of them. Move them away first.`;
+}
+
+/** Under keeping and stashing when ignored files are in the way and undo keeps a copy. */
+export function inTheWayBack(): string {
+  return `The ignored files in the way are replaced; ${keyLabel("Z")} brings them back.`;
+}
+
+/** Bytes of `text` in UTF-8, as the core bounds a name. */
+function bytes(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
 /** Why keeping on a new branch is disabled. */
 export function nothingToKeep(branch: string): string {
   return `No commit leaves ${oneLine(branch)}, so a new branch has nothing to keep.`;
@@ -103,6 +149,8 @@ type Props = {
   name: string;
   /** The current branch when asked. */
   branch: string;
+  /** Its commit when asked: the look must find the branch there, and the core too. */
+  at: string;
   /** Closes the dialog: Cancel, Escape, once the reset ran, or when the look fails. */
   onClose: () => void;
 };
@@ -111,7 +159,7 @@ type Props = {
 type Refusal = { name: string; text: string };
 
 /** The reset dialog; see the module's comment. */
-export function ResetDialog({ bench, oid, name, branch, onClose }: Props) {
+export function ResetDialog({ bench, oid, name, branch, at, onClose }: Props) {
   const [look, setLook] = useState<ResetLook | null>(null);
   const [undo, setUndo] = useState<UndoNote | null>(null);
   const [choice, setChoice] = useState<Choice | null>(null);
@@ -138,10 +186,17 @@ export function ResetDialog({ bench, oid, name, branch, onClose }: Props) {
     commands.resetLook(bench.repoId, oid).then(
       (seen) => {
         if (!live) return;
+        // HEAD left the branch, or the branch moved, since the question was asked: what it
+        // would say is about something else. Closed, as a references read showing it closes it.
+        if (seen.branch !== branch || seen.head !== at) {
+          close.current();
+          return;
+        }
         setLook(seen);
-        // The first choice that would do something.
+        // The first choice that would do something and can work now.
         const leaves = seen.leaves > 0 || seen.leaves_more;
-        setChoice(leaves ? "Keep" : seen.changed > 0 ? "Stash" : "Discard");
+        const saves = saveBlocked(seen, short(oid)) === null;
+        setChoice(saves && leaves ? "Keep" : saves && seen.changed > 0 ? "Stash" : "Discard");
       },
       (e) => {
         notifyError(toCoreError(e));
@@ -155,7 +210,7 @@ export function ResetDialog({ bench, oid, name, branch, onClose }: Props) {
     return () => {
       live = false;
     };
-  }, [bench.repoId, oid]);
+  }, [bench.repoId, oid, branch, at]);
 
   // Once the facts are read, the selected choice takes the focus from Cancel (where it starts
   // while they are read), unless the focus has been moved since.
@@ -167,10 +222,17 @@ export function ResetDialog({ bench, oid, name, branch, onClose }: Props) {
 
   const leaves = look !== null && (look.leaves > 0 || look.leaves_more);
   const changed = look?.changed ?? 0;
-  const nothingLost = look !== null && !leaves && changed === 0;
+  const inTheWay = look?.in_the_way ?? 0;
+  // Why keeping and stashing cannot work now, if they cannot.
+  const blockedSave = look === null ? null : saveBlocked(look, id);
+  const nothingLost = look !== null && !leaves && changed === 0 && inTheWay === 0 && blockedSave === null;
   const trimmed = newName.trim();
   const taken = (bench.refs()?.locals ?? []).some((b) => b.name === trimmed);
-  const fieldSaid = taken ? `A branch named ${oneLine(trimmed)} exists.` : refusal !== null && refusal.name === trimmed ? refusal.text : null;
+  const fieldSaid =
+    taken ? `A branch named ${oneLine(trimmed)} exists.`
+    : bytes(trimmed) > MAX_NAME_BYTES ? NAME_TOO_LONG
+    : refusal !== null && refusal.name === trimmed ? refusal.text
+    : null;
   const danger = !nothingLost && choice === "Discard";
   const blocked =
     look === null ||
@@ -189,7 +251,7 @@ export function ResetDialog({ bench, oid, name, branch, onClose }: Props) {
     write(
       bench,
       `Resetting ${oneLine(branch)} to ${oneLine(name)}`,
-      (opId) => commands.resetTo(bench.repoId, oid, plan, opId),
+      (opId) => commands.resetTo(bench.repoId, oid, plan, branch, at, opId),
       (e) => {
         if (choice !== "Keep" || !isRefusal(e) || !NAME_REFUSALS.includes(e.message)) return false;
         setRefusal({ name: sent, text: e.message });
@@ -199,6 +261,7 @@ export function ResetDialog({ bench, oid, name, branch, onClose }: Props) {
       setSending(false);
       // A refused name keeps the dialog open to correct it; anything else closes it.
       if (r && !r.ok && refusalOfName(r.error.message)) return;
+      if (r?.ok) notifyInfo(doneLine(branch, id, plan, changed > 0));
       close.current();
     });
   }
@@ -257,6 +320,13 @@ export function ResetDialog({ bench, oid, name, branch, onClose }: Props) {
                 <p>{movesLine(branch, id, look.subject)}</p>
                 <p>{leavesLine(look.leaves, look.leaves_more, branch)}</p>
                 <p>{changedLine(changed)}</p>
+                {look.in_submodules > 0 && <p>{IN_SUBMODULES}</p>}
+                {inTheWay > 0 && (
+                  <>
+                    <p>{inTheWayLine(inTheWay, id)}</p>
+                    <p className="text-xs text-fg-muted">{visibleText(inTheWayNames(look.in_the_way_names, inTheWay))}</p>
+                  </>
+                )}
               </>
             }
           </div>
@@ -268,7 +338,7 @@ export function ResetDialog({ bench, oid, name, branch, onClose }: Props) {
                 {choiceRow(
                   "Keep",
                   KEEP,
-                  leaves ? null : nothingToKeep(branch),
+                  blockedSave ?? (leaves ? null : nothingToKeep(branch)),
                   keepId,
                   <>
                     <label htmlFor={fieldId} className="flex items-center gap-2 text-fg">
@@ -292,16 +362,18 @@ export function ResetDialog({ bench, oid, name, branch, onClose }: Props) {
                     )}
                     <p>{`${oneLine(trimmed === "" ? "The new branch" : trimmed)} stays where ${oneLine(branch)} is now.`}</p>
                     {changed > 0 && <p>{STASH_LINE}</p>}
+                    {inTheWay > 0 && <p>{inTheWayBack()}</p>}
                   </>,
                 )}
                 {choiceRow(
                   "Stash",
                   STASH,
-                  changed > 0 ? null : NO_CHANGES,
+                  blockedSave ?? (changed > 0 ? null : NO_CHANGES),
                   stashId,
                   <>
                     <p>{STASH_LINE}</p>
                     {leaves && <p>{strandedLine(look.leaves, look.leaves_more, branch)}</p>}
+                    {inTheWay > 0 && <p>{inTheWayBack()}</p>}
                   </>,
                 )}
                 {choiceRow(
@@ -351,6 +423,27 @@ export function ResetDialog({ bench, oid, name, branch, onClose }: Props) {
       )}
     </Modal>
   );
+}
+
+/**
+ * Why keeping and stashing cannot work now, as the look found it, else null: an operation
+ * stopped or files in conflict (the core's sentence), a `git add -N` entry, or ignored files
+ * in the way that undo could not keep a copy of. `id`: the target's short id.
+ */
+function saveBlocked(look: ResetLook, id: string): string | null {
+  if (look.stopped) return look.stopped;
+  if (look.intent_to_add) return INTENT_TO_ADD;
+  if (!look.in_the_way_kept) return inTheWayUnkept(id);
+  return null;
+}
+
+/** The notice once the reset ran: where the branch is, and where the work went. */
+export function doneLine(branch: string, id: string, plan: ResetPlan, changed: boolean): string {
+  const b = oneLine(branch);
+  const parts = [`${b} was reset to ${id}.`];
+  if (typeof plan === "object") parts.push(`Its commits are on ${oneLine(plan.Keep.name)}.`);
+  if (plan !== "Discard" && changed) parts.push(`Your changes are in the stash “Before resetting ${b} to ${id}”.`);
+  return parts.join(" ");
 }
 
 /** Whether `message` is the core's refusal of the new branch's name. */

@@ -314,8 +314,10 @@ In their place the menu offers **Open its worktree**.
 - `Delete REMOTE/NAME…`, which deletes the branch on the server (see [Remotes](remotes.md))
 
 In a repository with no commit yet, the merge and rebase entries are not offered.
-With HEAD not on a branch, `Reset CURRENT to NAME…` is not offered.
-It is disabled with `CURRENT is already at NAME` when both are at the same commit.
+
+In the menus of another local branch, a remote branch and a tag, `Reset CURRENT to NAME…` is not
+offered with HEAD not on a branch, and is disabled with `CURRENT is already at NAME` when both are
+at the same commit.
 
 The palette offers the same actions: `Switch to…`, `Merge into CURRENT…`, `Rebase CURRENT
 onto…`, `Reset CURRENT to…`, `New branch from…`, `Rename a branch…`, `Delete a branch…`, `Pull a branch…` and
@@ -334,6 +336,9 @@ See [Merging](merging.md) and [Pull, push and fetch](sync.md).
 - `"NAME" is not a valid branch name.`
   Git does not accept the name.
   Change it; the dialog stays open.
+- `A branch name is at most 250 bytes long.`
+  A new branch's name is longer than that (letters outside ASCII take more than one byte).
+  Shorten it; the dialog stays open.
 - `"NAME" is the branch checked out. Switch to another branch before deleting it.`
   Switch to another branch first.
 - `NAME is checked out in the worktree at FOLDER.`

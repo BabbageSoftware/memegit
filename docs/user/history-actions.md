@@ -61,7 +61,14 @@ It first says what the reset changes:
 - `main moves to abc1234: Fix the parser`
 - `3 commits leave main.`, `1 commit leaves main.` or `No commit leaves main.` memegit counts up
   to 10,000 commits; past that it says `More than 10000 commits leave main.`
-- `Uncommitted changes in 2 files.`, `… in 1 file.` or `No uncommitted changes.`
+- `Uncommitted changes in 2 files.`, `… in 1 file.` or `No uncommitted changes.` Changes inside a
+  submodule are not counted; when there are any, it says `Changes inside submodules stay as they
+  are.`
+- When ignored files are where abc1234 has files: `2 ignored files are in the way of files in
+  abc1234: the reset replaces them.`, then the first few of their names.
+
+If main has moved, or you are no longer on main, by the time the question has read this, the
+question closes.
 
 Then it asks "What happens to your work", with three choices.
 The first choice that is not disabled is selected.
@@ -71,15 +78,16 @@ The first choice that is not disabled is selected.
    Its name is in the field **New branch:**; it starts as `main-backup`, or `main-backup-2`,
    `main-backup-3` when that name is taken.
    Uncommitted changes, untracked files too, go to a stash first.
-   The name is checked as in the new branch dialog: "A branch named NAME exists." or "That is not
-   a valid branch name." shows under the field, and the dialog stays open so you can change it.
+   The name is checked as in the new branch dialog: "A branch named NAME exists.", "A branch name
+   is at most 250 bytes long.", "That is not a valid branch name." or "A tag or a remote branch
+   already has that name." shows under the field, and the dialog stays open so you can change it.
    This choice is disabled with "No commit leaves main, so a new branch has nothing to keep."
 2. **Stash my changes, then reset.**
    Uncommitted changes, untracked files too, go to a stash.
    The commits that leave main stay on no branch.
    This choice is disabled with "There are no uncommitted changes."
 3. **Discard everything, then reset.**
-   This is a hard reset.
+   This is a hard reset, exactly as before memegit asked this question.
    Under it, memegit says whether it can be undone, and what is removed:
    - every staged change, and every unstaged change to a tracked file, is removed (or lost, when
      it cannot be undone);
@@ -87,23 +95,50 @@ The first choice that is not disabled is selected.
      removes them;
    - commits on main that abc1234 does not contain are no longer on it.
 
+The first two choices lose nothing:
+
+- When ignored files are in the way, both say "The ignored files in the way are replaced; ⌘Z
+  brings them back.": memegit keeps a copy of them for undo.
+  When it cannot keep that copy (more than 5,000 files or 256 MiB, or a file it cannot read),
+  both are disabled with "Ignored files are in the way of files in abc1234, and undo cannot keep
+  a copy of them. Move them away first."
+- Both are disabled while an operation such as a merge or a rebase is stopped, or files have
+  unresolved conflicts, with the same sentence as elsewhere ("A merge is in progress. Continue or
+  abort it first."), because a stash cannot hold a conflict.
+  **Discard everything** still works then: it clears the conflicts, as a hard reset does.
+- Both are disabled with 'A file was added with "git add -N", which Git cannot stash. Stage or
+  remove it first. Nothing was changed.' when such a file is in the index.
+- They leave the work inside submodules as it is, even when your Git configuration sets
+  `submodule.recurse`.
+
 The button is **Reset**, or **Reset hard** in red for the third choice.
 **Reset hard** works only when pressed, not with Enter, and not in the first moment after the
 question opens.
 
-When no commit leaves main and there are no uncommitted changes, there is nothing to choose.
+When no commit leaves main, there are no uncommitted changes and no ignored file is in the way,
+there is nothing to choose.
 The question says "Nothing is lost." and the button is **Reset**.
 
-The stash is named "Before resetting main to abc1234".
-Find it in the stash list to get your changes back (see [Stashes](stashes.md)).
+When the reset is done, a notice says where things went, for example "main was reset to abc1234.
+Its commits are on main-backup. Your changes are in the stash “Before resetting main to abc1234”."
+Find the stash in the stash list to get your changes back (see [Stashes](stashes.md)).
+An untracked file that abc1234 also has is in the stash too, and the reset writes abc1234's file
+in its place.
+Applying or popping that stash then stops on that file, because it is already there, and the
+stash stays in the list: move the file away, then apply the stash again.
 
-memegit refuses the reset when an operation such as a merge or a rebase is stopped, and, unless
-you discard everything, when a tracked file has become a folder, because the reset would delete
+memegit refuses the reset when a tracked file has become a folder, because the reset would delete
 the files inside it.
 The message ends "Move them away first. Nothing was changed."
+If you moved main, or switched to another branch, after the question opened, the reset is
+refused with "The branch has moved since the question was asked. Nothing was changed." or "HEAD
+is no longer on that branch. Nothing was changed."
 
-If a part fails, the parts after it do not run, and the message says what was done, for
-example "The new branch was created; the reset did not happen."
+If a part fails, or you cancel it while it runs, the parts after it do not run, and the message
+says what was done, for example "The new branch was created; the reset did not happen."
+If the new branch cannot be created, the message is "The new branch could not be created.
+Nothing was changed."
+A cancel before any part ran says nothing, because nothing was done.
 
 ### Undo a reset
 
@@ -112,11 +147,17 @@ You can undo a reset with ⌘Z (Ctrl+Z on Windows and Linux).
 A reset from the question is up to three steps: the new branch, the stash, then the reset.
 Each ⌘Z undoes one of them, the newest first:
 
-- **Keep my work on a new branch**: the first ⌘Z puts main back; the second takes the changes out
-  of the stash and back into their files; the third deletes the new branch.
-- **Stash my changes**: the first ⌘Z puts main back; the second takes the changes out of the stash
-  and back into their files.
+- **Keep my work on a new branch**: the first ⌘Z puts main back, with any ignored files that
+  were in the way; the second takes the changes out of the stash and back into their files; the
+  third deletes the new branch.
+- **Stash my changes**: the first ⌘Z puts main back, with any ignored files that were in the
+  way; the second takes the changes out of the stash and back into their files.
 - **Discard everything**: one ⌘Z puts main and your changes back, when the question said you can.
+
+With the first two choices, the reset can always be undone: when memegit cannot keep the copy
+undo needs, it does not reset, and says so.
+The one exception is a repository where undo keeps no copies at all (a sparse checkout or a split
+index); there no step can be undone (see [Undo](undo.md)).
 
 See [Undo](undo.md).
 

@@ -150,12 +150,13 @@ the dialogs.
   the page and not inert. A layer may forbid returning focus into a text field (the credential
   prompt, closed without the person's answer).
 - A layer is armed `ARMING_MS` = 400 ms after it comes on top. The layers that check it (the
-  confirmation's danger action, the credential prompt's Send, the pull request merge dialog) do
-  nothing before then, "so a key or click meant for something else never acts on it". Other
-  dialogs, those with a danger button among them, do not check it.
+  confirmation's danger action, the credential prompt's Send, the pull request merge dialog, the
+  reset dialog's `Reset hard`) do nothing before then, "so a key or click meant for something
+  else never acts on it". Other dialogs, those with a danger button among them, do not check it.
 
 `confirm/confirm.ts` is the one confirmation the destructive actions ask for, among them discard,
-hard reset, force delete of an unmerged branch, stash drop and force push. Closing a tab that would
+force delete of an unmerged branch, stash drop and force push. The hard reset is asked in the
+reset dialog (`refs/ResetDialog.tsx`), which says what happens to the work first. Closing a tab that would
 lose something, dropping an undo step, the conflict editor, the finish of a conflicted operation
 (`conflicts/finish.ts`) and the rebase dialog ask through it too. `confirm` resolves `true` only
 when the person chooses the action.

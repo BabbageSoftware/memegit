@@ -12,8 +12,31 @@ vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).
 
 import { commands, resetBindings } from "../../test/bindings";
 import { passArming } from "../../test/clock";
+import { keyLabel } from "../../platform";
+import { clearNotices, Notices } from "../oplog/Notice";
 import type { Workbench } from "./actions";
-import { backupName, changedLine, DISCARD, GROUP, KEEP, leavesLine, NO_CHANGES, NOTHING_LOST, nothingToKeep, ResetDialog, STASH, STASH_LINE, strandedLine } from "./ResetDialog";
+import {
+  backupName,
+  changedLine,
+  DISCARD,
+  doneLine,
+  GROUP,
+  IN_SUBMODULES,
+  INTENT_TO_ADD,
+  inTheWayBack,
+  inTheWayLine,
+  inTheWayUnkept,
+  KEEP,
+  leavesLine,
+  NAME_TOO_LONG,
+  NO_CHANGES,
+  NOTHING_LOST,
+  nothingToKeep,
+  ResetDialog,
+  STASH,
+  STASH_LINE,
+  strandedLine,
+} from "./ResetDialog";
 
 const oid = (c: string) => c.repeat(40);
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
@@ -48,6 +71,12 @@ const look = (over: Partial<ResetLook_Serialize> = {}): ResetLook_Serialize => (
   leaves: 3,
   leaves_more: false,
   changed: 2,
+  in_submodules: 0,
+  stopped: null,
+  intent_to_add: false,
+  in_the_way: 0,
+  in_the_way_names: [],
+  in_the_way_kept: true,
   ...over,
 });
 
@@ -60,12 +89,18 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearNotices();
   vi.useRealTimers();
 });
 
 async function open(branch = "main", name = "origin/main") {
   const onClose = vi.fn();
-  render(<ResetDialog bench={bench} oid={oid("b")} name={name} branch={branch} onClose={onClose} />);
+  render(
+    <>
+      <Notices />
+      <ResetDialog bench={bench} oid={oid("b")} name={name} branch={branch} at={oid("a")} onClose={onClose} />
+    </>,
+  );
   await settle();
   const dialog = screen.getByRole("dialog");
   return { dialog, onClose };
@@ -114,7 +149,7 @@ test("the three choices in a labelled group, in order, the first selected; keepi
   expect(button.className).not.toContain("bg-danger");
   fireEvent.click(button);
   await settle();
-  expect(commands.resetTo).toHaveBeenCalledWith(1, oid("b"), { Keep: { name: "main-backup" } }, expect.any(String));
+  expect(commands.resetTo).toHaveBeenCalledWith(1, oid("b"), { Keep: { name: "main-backup" } }, "main", oid("a"), expect.any(String));
   expect(onClose).toHaveBeenCalled();
 });
 
@@ -125,7 +160,7 @@ test("the stash choice says what goes and what leaves, and sends Stash", async (
   expect(said.textContent).toBe(STASH_LINE + strandedLine(3, false, "main"));
   fireEvent.click(within(dialog).getByRole("button", { name: "Reset" }));
   await settle();
-  expect(commands.resetTo).toHaveBeenCalledWith(1, oid("b"), "Stash", expect.any(String));
+  expect(commands.resetTo).toHaveBeenCalledWith(1, oid("b"), "Stash", "main", oid("a"), expect.any(String));
 });
 
 test("discarding is the hard reset: its question's words, its undo line, a danger button that waits to be armed and never answers Enter", async () => {
@@ -146,7 +181,7 @@ test("discarding is the hard reset: its question's words, its undo line, a dange
   passArming();
   fireEvent.click(button);
   await settle();
-  expect(commands.resetTo).toHaveBeenCalledWith(1, oid("b"), "Discard", expect.any(String));
+  expect(commands.resetTo).toHaveBeenCalledWith(1, oid("b"), "Discard", "main", oid("a"), expect.any(String));
 });
 
 test("a hard reset that cannot be undone says so and calls the changes lost", async () => {
@@ -188,7 +223,7 @@ test("with nothing to lose there is no choice: one line, and Reset", async () =>
   fireEvent.click(within(dialog).getByRole("button", { name: "Reset" }));
   await settle();
   // A stash, which makes nothing when there is nothing: work that appeared since is kept.
-  expect(commands.resetTo).toHaveBeenCalledWith(1, oid("b"), "Stash", expect.any(String));
+  expect(commands.resetTo).toHaveBeenCalledWith(1, oid("b"), "Stash", "main", oid("a"), expect.any(String));
 });
 
 test("the new branch's name is numbered past taken ones; a taken name is refused at the field before anything is sent", async () => {
@@ -215,7 +250,7 @@ test("the core's refusal of the name is shown at the field, announced, and the d
   fireEvent.change(field, { target: { value: "bad..name" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Reset" }));
   await settle();
-  expect(commands.resetTo).toHaveBeenCalledWith(1, oid("b"), { Keep: { name: "bad..name" } }, expect.any(String));
+  expect(commands.resetTo).toHaveBeenCalledWith(1, oid("b"), { Keep: { name: "bad..name" } }, "main", oid("a"), expect.any(String));
   expect(within(dialog).getByRole("alert").textContent).toBe("That is not a valid branch name.");
   expect(onClose).not.toHaveBeenCalled();
   // Changed, the refusal goes.
@@ -224,8 +259,9 @@ test("the core's refusal of the name is shown at the field, announced, and the d
 });
 
 test("a branch, a reference and a summary from the repository are each one visible line; such a branch fills no field", async () => {
-  commands.resetLook.mockResolvedValue(look({ branch: `m${rlo}x`, subject: `Fix${rlo}\nit` }));
+  commands.resetLook.mockResolvedValue(look({ branch: `m${rlo}x`, subject: `Fix${rlo}\nit`, in_the_way: 1, in_the_way_names: [`s${rlo}.cfg`] }));
   const { dialog } = await open(`m${rlo}x`, `t${rlo}g`);
+  // (The look names the same branch, so the dialog stays.)
   expect(within(dialog).getByRole("heading").textContent).toBe("Reset m[U+202E]x to t[U+202E]g?");
   expect(dialog.textContent).toContain("m[U+202E]x moves to bbbbbbb: Fix[U+202E][U+000A]it");
   expect((within(dialog).getByRole("textbox", { name: "New branch:" }) as HTMLInputElement).value).toBe("");
@@ -237,4 +273,100 @@ test("a look that fails is reported and closes the dialog", async () => {
   const { onClose } = await open();
   expect(onClose).toHaveBeenCalled();
   expect(commands.resetTo).not.toHaveBeenCalled();
+});
+
+test("a look that finds HEAD on another branch, or the branch moved, closes the dialog and sends nothing", async () => {
+  commands.resetLook.mockResolvedValue(look({ branch: "feat" }));
+  let { onClose } = await open();
+  expect(onClose).toHaveBeenCalled();
+  cleanup();
+  commands.resetLook.mockResolvedValue(look({ head: oid("c") }));
+  ({ onClose } = await open());
+  expect(onClose).toHaveBeenCalled();
+  expect(commands.resetTo).not.toHaveBeenCalled();
+});
+
+test("ignored files in the way are a fact, named; keeping and stashing say undo brings them back; nothing is never said lost", async () => {
+  expect(inTheWayLine(1, "bbbbbbb")).toBe("1 ignored file is in the way of files in bbbbbbb: the reset replaces it.");
+  expect(inTheWayLine(3, "bbbbbbb")).toBe("3 ignored files are in the way of files in bbbbbbb: the reset replaces them.");
+  expect(inTheWayBack()).toBe(`The ignored files in the way are replaced; ${keyLabel("Z")} brings them back.`);
+  commands.resetLook.mockResolvedValue(look({ in_the_way: 7, in_the_way_names: ["a.cfg", "b.cfg"] }));
+  let { dialog } = await open();
+  const facts = document.getElementById(dialog.getAttribute("aria-describedby")!)!;
+  expect(facts.textContent).toContain("7 ignored files are in the way of files in bbbbbbb: the reset replaces them.");
+  expect(facts.textContent).toContain("a.cfg, b.cfg and 5 more");
+  for (const choice of [KEEP, STASH]) {
+    expect(document.getElementById(radio(dialog, choice).getAttribute("aria-describedby")!)!.textContent).toContain(inTheWayBack());
+  }
+  cleanup();
+
+  // No commit leaves and no change, but a file in the way: not "Nothing is lost.", and the hard reset is what is left.
+  commands.resetLook.mockResolvedValue(look({ leaves: 0, changed: 0, in_the_way: 1, in_the_way_names: ["s.cfg"] }));
+  ({ dialog } = await open());
+  expect(dialog.textContent).not.toContain(NOTHING_LOST);
+  expect(within(dialog).getByRole("group", { name: GROUP })).toBeTruthy();
+  expect(radio(dialog, DISCARD).checked).toBe(true);
+  cleanup();
+
+  // Undo could not keep a copy of them: keeping and stashing are disabled with the reason.
+  commands.resetLook.mockResolvedValue(look({ in_the_way: 1, in_the_way_names: ["s.cfg"], in_the_way_kept: false }));
+  ({ dialog } = await open());
+  for (const choice of [KEEP, STASH]) {
+    expect(radio(dialog, choice).disabled).toBe(true);
+    expect(document.getElementById(radio(dialog, choice).getAttribute("aria-describedby")!)!.textContent).toBe(inTheWayUnkept("bbbbbbb"));
+  }
+  expect(radio(dialog, DISCARD).checked).toBe(true);
+});
+
+test("a stopped operation, conflicts or a git add -N entry disable keeping and stashing with the reason; discard stays", async () => {
+  const stopped = "Some files have unresolved conflicts. Resolve them first.";
+  for (const [over, why] of [
+    [{ stopped }, stopped],
+    [{ intent_to_add: true }, INTENT_TO_ADD],
+  ] as const) {
+    commands.resetLook.mockResolvedValue(look(over));
+    const { dialog } = await open();
+    for (const choice of [KEEP, STASH]) {
+      expect(radio(dialog, choice).disabled).toBe(true);
+      expect(document.getElementById(radio(dialog, choice).getAttribute("aria-describedby")!)!.textContent).toBe(why);
+    }
+    expect(radio(dialog, DISCARD).disabled).toBe(false);
+    expect(radio(dialog, DISCARD).checked).toBe(true);
+    cleanup();
+  }
+  // With nothing else to lose, a stopped operation still leaves the choice, not "Nothing is lost.".
+  commands.resetLook.mockResolvedValue(look({ leaves: 0, changed: 0, stopped: "A merge is in progress. Continue or abort it first." }));
+  const { dialog } = await open();
+  expect(dialog.textContent).not.toContain(NOTHING_LOST);
+  expect(radio(dialog, DISCARD).checked).toBe(true);
+});
+
+test("changes inside submodules are said to stay as they are", async () => {
+  commands.resetLook.mockResolvedValue(look({ in_submodules: 1, changed: 0 }));
+  const { dialog } = await open();
+  expect(dialog.textContent).toContain(IN_SUBMODULES);
+  expect(radio(dialog, STASH).disabled).toBe(true);
+});
+
+test("a name longer than 250 bytes is refused at the field before anything is sent", async () => {
+  const { dialog } = await open();
+  const field = within(dialog).getByRole("textbox", { name: "New branch:" });
+  // 126 two-byte letters: 252 bytes.
+  fireEvent.change(field, { target: { value: "é".repeat(126) } });
+  expect(within(dialog).getByRole("alert").textContent).toBe(NAME_TOO_LONG);
+  expect((within(dialog).getByRole("button", { name: "Reset" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(field, { target: { value: "é".repeat(125) } });
+  expect(within(dialog).queryByRole("alert")).toBeNull();
+});
+
+test("once the reset ran, a notice says where the branch is and where the work went", async () => {
+  expect(doneLine("main", "bbbbbbb", { Keep: { name: "main-backup" } }, true)).toBe(
+    "main was reset to bbbbbbb. Its commits are on main-backup. Your changes are in the stash “Before resetting main to bbbbbbb”.",
+  );
+  expect(doneLine("main", "bbbbbbb", "Stash", false)).toBe("main was reset to bbbbbbb.");
+  expect(doneLine("main", "bbbbbbb", "Discard", true)).toBe("main was reset to bbbbbbb.");
+  const { dialog } = await open();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Reset" }));
+  await settle();
+  expect(document.body.textContent).toContain("main was reset to bbbbbbb. Its commits are on main-backup.");
 });

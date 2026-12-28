@@ -249,8 +249,8 @@ promised undo is refused when what undo needs cannot be kept
 | `cherryPickRun` | `id`, `oids: string[]`, `opId?` | `OpOutcome` | step | Applies the run `oids` (newest first) on top of HEAD, oldest first, as one step. |
 | `revert` | `id`, `oid`, `opId?` | `OpOutcome` | step | Commits the inverse of commit `oid` (`git revert --no-edit`). |
 | `reset` | `id`, `oid`, `mode: ResetMode`, `opId?` | `null` | step | Moves HEAD's branch to commit `oid`, soft, mixed or hard. A hard reset discards changes: the interface confirms first. |
-| `resetLook` | `id`, `oid` | `ResetLook` | read | What a reset of HEAD's branch to commit `oid` would change: the branch (null when HEAD is not on a branch with a commit), HEAD's commit (null when there is none), the commit's summary, the commits that would leave the branch (counted up to 10,000, with `leaves_more` past that) and the files with uncommitted changes. Starts no program. |
-| `resetTo` | `id`, `oid`, `plan: ResetPlan`, `opId?` | `null` | step | Moves HEAD's branch to commit `oid` after saving the work it would lose, as `plan` says: `{ Keep: { name } }` creates branch `name` at the branch's commit first, `"Stash"` stashes the uncommitted changes (untracked files too) as `Before resetting BRANCH to ID`, `"Discard"` does neither; `Keep` also stashes. The stash is made only when there are uncommitted changes. Then a hard reset. Each part is its own step, all in one write turn. |
+| `resetLook` | `id`, `oid` | `ResetLook` | read | What a reset of HEAD's branch to commit `oid` would change: the branch (null when HEAD is not on a branch with a commit), HEAD's commit (null when there is none), the commit's summary, the commits that would leave the branch (counted up to 10,000, with `leaves_more` past that), the files with uncommitted changes a stash saves (`changed`) and the submodules with changes inside (`in_submodules`), why the work cannot be saved now (`stopped`: an operation stopped or conflicted files; `intent_to_add`), and the ignored files in the way of the commit's files (`in_the_way`, the first 5 in `in_the_way_names`, and `in_the_way_kept`: whether undo can keep a copy of them). It reads the status as the changes panel does: in-process, or with `git status` where the repository's configuration needs Git (a filter driver, for example). |
+| `resetTo` | `id`, `oid`, `plan: ResetPlan`, `branch`, `at`, `opId?` | `null` | step | Moves branch `branch`, which HEAD must be on at commit `at` (as the question showed them), to commit `oid` after saving the work it would lose, as `plan` says: `{ Keep: { name } }` creates branch `name` at `at` first, `"Stash"` stashes the uncommitted changes (untracked files too) as `Before resetting BRANCH to ID`, `"Discard"` does neither; `Keep` also stashes. The stash is made only when there are changes it saves (changes inside submodules are not). Then a hard reset: for `Keep` and `Stash` with `--no-recurse-submodules`, and made so that its copy of what it overwrites is kept for undo or it does not run; for `Discard`, exactly `reset`'s hard reset. Each part is its own step, all in one write turn. |
 | `checkoutDetached` | `id`, `oid`, `opId?` | `null` | step | Detaches HEAD at commit `oid` (`git switch --detach`). |
 
 Reported scopes: `Worktree`, `Index` and `Refs` for each write. `OpOutcome` is `Done` or `Conflicts`: a
@@ -272,15 +272,28 @@ twice (`Commit ID is given twice.`). A hard reset is refused when a tracked file
 disk by a folder: `"PATH" is tracked as a file but is now a folder; a hard reset would delete the
 files inside it. Move them away first. Nothing was changed.`
 
-`resetTo` checks everything before its first part, so a refusal changes nothing: `oid` must be a
-full commit id (`That is not a full commit id.`) of a commit (`That commit is not in this
-repository.`); HEAD must be on a branch (`HEAD is not on a branch. Switch to a branch to reset
-it.`) with a commit (`There is no commit on the current branch yet.`); no operation may be stopped,
-as above; for `Keep`, the name must be a valid branch name (`That is not a valid branch name.`)
-that no branch has (`A branch with that name already exists.`); and, unless the plan is `Discard`,
-the folder check above. Neither name is echoed. When a part fails, the parts after it do not run
-and the message says what was done, for example `The new branch was created; the reset did not
-happen.` `resetLook` refuses as `resetTo` does for `oid`.
+`resetTo` checks everything before its first part, so a refusal changes nothing: `oid` and `at`
+must be full commit ids (`That is not a full commit id.`), `oid` of a commit (`That commit is not
+in this repository.`); HEAD must be on a branch (`HEAD is not on a branch. Switch to a branch to
+reset it.`) with a commit (`There is no commit on the current branch yet.`), that branch must be
+`branch` (`HEAD is no longer on that branch. Nothing was changed.`) at `at` (`The branch has moved
+since the question was asked. Nothing was changed.`). For `Keep`, the name must be at most 250
+bytes (`A branch name is at most 250 bytes long.`), a valid branch name (`That is not a valid
+branch name.`) that no branch has (`A branch with that name already exists.`) and no tag or remote
+branch has (`A tag or a remote branch already has that name.`). For `Keep` and `Stash`: no
+operation may be stopped and no file conflicted, as above; no intent-to-add entry (`A file was
+added with "git add -N", which Git cannot stash. Stage or remove it first. Nothing was changed.`);
+the folder check above; and ignored files in the way of `oid`'s files must fit what undo keeps a
+copy of (`Ignored files are in the way of files in the target and are too large to keep a copy of.
+Move them away first. Nothing was changed.`, or, where undo keeps no copies, `Ignored files are in
+the way of files in the target, and undo cannot keep a copy of them in this repository. Move them
+away first. Nothing was changed.`). `Discard` refuses nothing `reset` does not, but a HEAD not on
+`branch` at `at`. No name or id is echoed. When a part fails or is cancelled, the parts after it
+do not run and the message says what was done, for example `The new branch was created; the reset
+did not happen.`; a cancel after a part is then `GitFailed` with `Cancelled.` first in the detail,
+and a cancel before any part stays `Cancelled`. A failure of the new branch is `The new branch
+could not be created. Nothing was changed.`, with Git's words in the detail. `resetLook` refuses as
+`resetTo` does for `oid`.
 
 ## Branches and tags
 
@@ -315,7 +328,8 @@ list changed, so each graph is rebuilt with the list.
 
 Checks: a branch name is refused unless `git check-ref-format --branch` accepts it unchanged and it
 does not start with `-`: `"NAME" is not a valid branch name.` A new branch may not be `HEAD` or
-start with `refs/`. Missing branches are refused with `There is no branch named "NAME".` or `There
+start with `refs/`, and its name is at most 250 bytes (`A branch name is at most 250 bytes long.`;
+Git accepts longer names, then cannot make the reference's file). Missing branches are refused with `There is no branch named "NAME".` or `There
 is no remote branch named "NAME".` A switch to a remote branch whose local name would be `HEAD`
 (`remoteBranchSwitch`, or `branchSwitch` given a remote name) is refused with `"NAME" only names the
 remote's default branch. Switch to that branch instead.` A switch to a branch checked out in another

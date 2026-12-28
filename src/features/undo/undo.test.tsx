@@ -24,7 +24,7 @@ import { resetViews } from "../layout/viewState";
 import { clearNotices, Notices } from "../oplog/Notice";
 import { Palette } from "../palette/Palette";
 import { closePalette, openPalette } from "../palette/store";
-import { deleteBranch, reset, stashDrop, type Workbench } from "../refs/actions";
+import { deleteBranch, stashDrop, type Workbench } from "../refs/actions";
 import { resetStepsForTests, useSteps, type StepList } from "../steps/store";
 import { installUndoShortcut, isUndoShortcut } from "./shortcut";
 import { UndoDialog } from "./UndoDialog";
@@ -818,16 +818,17 @@ const dangerLine = () => {
 
 test("confirmations say they can be undone, or why not", async () => {
   confirms();
-  const commit = { oid: oid("d"), summary: "Fix it", isMerge: false };
+  // A stash drop's question (the hard reset's own is the reset dialog's: ResetDialog.test.tsx).
+  const drop = () => stashDrop(bench, 0, oid("c"), "WIP on main: tidy");
 
   // Undoable.
-  void reset(bench, commit, "Hard");
+  void drop();
   await settle();
-  expect(commands.undoCover).toHaveBeenLastCalledWith(1, { ResetHard: { oid: oid("d") } });
+  expect(commands.undoCover).toHaveBeenLastCalledWith(1, "References");
   let { dialog, line, action } = dangerLine();
   expect(line.textContent).toBe("You can undo this with ⌘Z.");
   // Under that line the body does not call the changes lost.
-  expect(dialog.textContent).toContain("All uncommitted changes in the working tree and the index are removed:");
+  expect(dialog.textContent).toContain("The changes saved in it are removed.");
   expect(dialog.textContent).not.toContain("are lost");
   expect(line.className).toContain("text-fg-muted");
   expect(dialog.textContent).not.toContain("This cannot be undone");
@@ -838,37 +839,37 @@ test("confirmations say they can be undone, or why not", async () => {
 
   // Too large.
   commands.undoCover.mockResolvedValue({ undoable: false, reason: { TooLarge: { megabytes: 312 } } });
-  void reset(bench, commit, "Hard");
+  void drop();
   await settle();
   ({ dialog, line } = dangerLine());
   expect(line.textContent).toBe("⚠This cannot be undone: the changes are too large to keep a copy (312 MB).");
-  expect(dialog.textContent).toContain("All uncommitted changes in the working tree and the index are lost:");
+  expect(dialog.textContent).toContain("The changes saved in it are lost.");
   fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   await settle();
 
   // The request fails: it is reported, and the confirmation says it cannot be undone.
   commands.undoCover.mockRejectedValue({ kind: "Internal", message: "Asking about undo failed.", detail: null });
-  void reset(bench, commit, "Hard");
+  void drop();
   await settle();
   ({ dialog, line } = dangerLine());
   expect(line.textContent).toBe("⚠This cannot be undone.");
   expect(screen.getByRole("alert").textContent).toContain("Asking about undo failed.");
-  // Confirmed: the reset is sent with the commit the cover was asked about.
-  commands.reset.mockResolvedValue(null);
+  // Confirmed: the drop is sent for the entry the question was about.
+  commands.stashDrop.mockResolvedValue(null);
   passArming();
-  fireEvent.click(within(dialog).getByRole("button", { name: "Reset hard" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Drop" }));
   await settle();
-  expect(commands.reset).toHaveBeenCalledWith(1, oid("d"), "Hard", expect.any(String));
+  expect(commands.stashDrop).toHaveBeenCalledWith(1, 0, oid("c"), expect.any(String));
 });
 
 test("the same confirmation asked again while its undoCover is out asks nothing more (B99)", async () => {
   confirms();
-  const commit = { oid: oid("d"), summary: "Fix it", isMerge: false };
+  const drop = () => stashDrop(bench, 0, oid("c"), "WIP on main: tidy");
   const cover = deferred<{ undoable: boolean; reason: null }>();
   commands.undoCover.mockReturnValueOnce(cover.promise);
-  void reset(bench, commit, "Hard");
+  void drop();
   let second: unknown = "pending";
-  void reset(bench, commit, "Hard").then((r) => (second = r));
+  void drop().then((r) => (second = r));
   await settle();
   expect(commands.undoCover).toHaveBeenCalledTimes(1);
   // The second ends at once, writing nothing.
@@ -879,7 +880,7 @@ test("the same confirmation asked again while its undoCover is out asks nothing 
   fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
   await settle();
   // Answered: asked again, it asks again.
-  void reset(bench, commit, "Hard");
+  void drop();
   await settle();
   expect(commands.undoCover).toHaveBeenCalledTimes(2);
   fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
@@ -888,7 +889,7 @@ test("the same confirmation asked again while its undoCover is out asks nothing 
 
 test("a confirmation whose undoCover never answers is not stuck: asked after 5 s it asks again, and the late first answer opens nothing (B99)", async () => {
   confirms();
-  const commit = { oid: oid("e"), summary: "Hung", isMerge: false };
+  const drop = () => stashDrop(bench, 0, oid("c"), "WIP on main: tidy");
   const first = deferred<{ undoable: boolean; reason: null }>();
   const second = deferred<{ undoable: boolean; reason: null }>();
   commands.undoCover.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
@@ -897,15 +898,15 @@ test("a confirmation whose undoCover never answers is not stuck: asked after 5 s
   const now = vi.spyOn(Date, "now").mockImplementation(() => real() + later);
   try {
     let one: unknown = "pending";
-    void reset(bench, commit, "Hard").then((r) => (one = r));
+    void drop().then((r) => (one = r));
     later = 4_900;
     let early: unknown = "pending";
-    void reset(bench, commit, "Hard").then((r) => (early = r));
+    void drop().then((r) => (early = r));
     await settle();
     expect(commands.undoCover).toHaveBeenCalledTimes(1);
     expect(early).toBeUndefined();
     later = 5_100;
-    void reset(bench, commit, "Hard");
+    void drop();
     await settle();
     expect(commands.undoCover).toHaveBeenCalledTimes(2);
     first.resolve({ undoable: true, reason: null });

@@ -248,8 +248,9 @@ export function deleteBranch(bench: Workbench, name: string, oid: string) {
 }
 
 /**
- * What a hard reset of `branch` to the commit shown as `id` loses, as its question says it:
- * `removed` while the write can be undone, `lost` when it cannot. Names go through `oneLine`.
+ * What a hard reset of `branch` to the commit shown as `id` loses, as the reset dialog says it
+ * under its discard choice: `removed` while the write can be undone, `lost` when it cannot.
+ * Names go through `oneLine`.
  */
 export function hardResetLoss(branch: string, id: string, undoable: boolean): string {
   const b = oneLine(branch);
@@ -273,24 +274,12 @@ export function openReset(bench: Workbench, oid: string, name: string) {
 }
 
 /**
- * Moves HEAD's branch to commit `c`; a hard reset is confirmed first. The menus offer the
- * soft and mixed resets here; their hard reset is asked in the reset dialog (`openReset`).
+ * Moves HEAD's branch to commit `c`, soft or mixed: nothing is lost, so nothing is asked.
+ * The hard reset is the reset dialog's (`openReset`), which asks what happens to the work.
  */
-export function reset(bench: Workbench, c: CommitTarget, mode: ResetMode) {
-  const refs = bench.refs();
-  const branch = oneLine(headName(refs?.head));
-  const run = () => write(bench, `Resetting ${branch} to ${short(c.oid)}`, (opId) => commands.reset(bench.repoId, c.oid, mode, opId));
-  if (mode !== "Hard") return run();
-  const head = JSON.stringify(refs?.head ?? null);
-  const at = headOid(refs);
-  return confirmWhile(bench, (now) => JSON.stringify(now.head) === head && headOid(now) === at, { ResetHard: { oid: c.oid } }, {
-    title: `Reset ${branch} to ${short(c.oid)} and discard all uncommitted changes?`,
-    // Under the line that names the undo key ("You can undo this with …") nothing is called lost.
-    body: (undoable) => `${branch} moves to commit ${short(c.oid)} “${oneLine(c.summary)}”.\n\n` + hardResetLoss(branch, short(c.oid), undoable),
-    action: "Reset hard",
-  }).then((yes) => {
-    if (yes) return run();
-  });
+export function reset(bench: Workbench, c: CommitTarget, mode: Exclude<ResetMode, "Hard">) {
+  const branch = oneLine(headName(bench.refs()?.head));
+  return write(bench, `Resetting ${branch} to ${short(c.oid)}`, (opId) => commands.reset(bench.repoId, c.oid, mode, opId));
 }
 
 /** Applies stash entry `index`, kept; the core refuses when the entry there is no longer commit `oid`. */

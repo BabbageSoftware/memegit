@@ -337,25 +337,42 @@ Merge, rebase, cherry-pick (one commit or a run), revert, reset.
 ### `reset_ops`
 
 `reset_to`: moves HEAD's branch to a commit after saving the work the move would lose, as a
-`ResetPlan` says (`Keep { name }`, `Stash` or `Discard`).
+`ResetPlan` says (`Keep { name }`, `Stash` or `Discard`). It is sent the branch and its commit as
+the question showed them.
 
 - One write turn holds every part. Each part is its own step, run with `run_step_in`
   (`steps/wrap.rs`), which records the step in the turn it is given and leaves the steps
   listener to the caller: a branch (`BranchCreate`, `Keep` only, `git branch --end-of-options
-  NAME TIP`), a stash when there are uncommitted changes (`StashSave`, the `stash_ops` body,
-  message `Before resetting BRANCH to ID`), then the hard reset (`ResetHard`, the `history_ops`
-  body). ⌘Z walks back the reset, then the stash, then the branch, one step each.
+  NAME TIP`, at the tip the question saw), a stash when there are changes a stash saves
+  (`StashSave`, the `stash_ops` body, message `Before resetting BRANCH to ID`), then the hard
+  reset (`ResetHard`). ⌘Z walks back the reset, then the stash, then the branch, one step each.
 - Every check runs inside the turn before the first part, outside any step, so a refusal files
-  no step: a full commit id of a commit, HEAD on a branch with a commit, no stopped operation,
-  for `Keep` a valid name (`is_branch_name`, then `git check-ref-format`) that no branch has,
-  and, unless the plan is `Discard`, the folder check of a hard reset. `Discard` is the hard
-  reset as `reset` runs it, folder check included.
-- Fixed sentences, no echo of the id or the name. When a part fails, the parts after it do not
-  run; the error says in a fixed sentence what was done (`The new branch was created; the reset
-  did not happen.`) and keeps the cause in its detail and its log entry.
-- The facts the interface shows first come from `read::forecast::reset_look`: in-process
-  (`gix` walk bounded by `WALK_LIMIT`, the status reader for the changed files), no program
-  started, no network.
+  no step: full commit ids, `oid` a commit, HEAD on the branch sent at the commit sent; for
+  `Keep` a name of at most 250 bytes (`MAX_NEW_BRANCH_BYTES`, in `check_new_branch_name`, which
+  every write that makes a branch uses), valid (`is_branch_name`, then `git check-ref-format`),
+  that no branch, tag or remote branch has. For `Keep` and `Stash`: no stopped operation or
+  conflicted file (a stash cannot hold one), no intent-to-add entry (Git cannot stash one), the
+  folder check of a hard reset, and the ignored files in the way of the target's files
+  (`work`: the untracked part of the hard-reset copy set, less what the status lists as
+  untracked) within what one step copies.
+- The reset of `Keep` and `Stash` runs `git reset --quiet --hard --no-recurse-submodules`
+  (changes inside submodules are left; a stash does not save them, so they do not count as
+  something to stash), and is made as a promised write: its copy of what it overwrites is kept
+  for undo, or it is refused and does not run. It is therefore never filed as a step that
+  cannot be undone, except in a repository where undo keeps no copies at all.
+- `Discard` is the hard reset as `reset` runs it, folder check included, and refuses nothing more
+  than it but a HEAD not on the branch at the commit sent: it runs while an operation is stopped
+  or files are conflicted, and clears them.
+- Fixed sentences, no echo of an id or a name. When a part fails, the parts after it do not run;
+  the error says in a fixed sentence what was done (`The new branch was created; the reset did
+  not happen.`) and keeps the cause in its detail and its log entry. A cancel after a part was
+  done becomes `GitFailed` (the interface shows it) with `Cancelled.` first in the detail; one
+  before any part stays `Cancelled`. A failure of the branch part is `The new branch could not
+  be created. Nothing was changed.`, Git's words in the detail.
+- The facts the interface shows first come from `read::forecast::reset_look`: a `gix` walk
+  bounded by `WALK_LIMIT`, the index and the target's tree in-process, and the status as the
+  changes panel reads it (with `git status` where the repository's configuration needs Git). No
+  network.
 
 ### `stash_ops`
 
