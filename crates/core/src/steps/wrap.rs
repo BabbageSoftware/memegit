@@ -154,7 +154,22 @@ impl RepoWriter {
 
     /// [`RepoWriter::step`] in `turn`, a turn already taken: for a write that decides from
     /// a look inside the turn whether there is a step at all.
+    ///
+    /// Boxed, with the body inside: a step holds its records and the body's future across
+    /// its awaits (several kilobytes), and every operation is a step, so the operation's
+    /// own future, and every command's that awaits it, stays small. One allocation per
+    /// step.
     pub(crate) async fn run_step<T>(
+        &self,
+        spec: StepSpec,
+        turn: WriteTurn<'_>,
+        body: impl AsyncFnOnce(&WriteTurn<'_>) -> Result<T>,
+    ) -> Result<T> {
+        Box::pin(self.run_step_unboxed(spec, turn, body)).await
+    }
+
+    /// [`RepoWriter::run_step`], unboxed.
+    async fn run_step_unboxed<T>(
         &self,
         mut spec: StepSpec,
         turn: WriteTurn<'_>,

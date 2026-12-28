@@ -27,6 +27,12 @@ What each step proves:
 - `cargo fmt --check`: the Rust is formatted.
 - `cargo clippy --workspace --all-targets -- -D warnings`: no clippy warning anywhere, tests and
   benches included.
+  Beyond clippy's defaults, the workspace denies `large_futures` (`[workspace.lints.clippy]` in
+  `Cargo.toml`, which every member takes with `[lints] workspace = true`): an awaited future over
+  16 KB (clippy's default threshold, so there is no `clippy.toml`) fails the step. A command's
+  future is built on the stack of the thread that delivered the call, on Windows the main
+  thread; see "Operations' futures are boxed" in `docs/architecture/writes.md`. Fix a finding
+  with `Box::pin` where the future is made; an `#[allow]` needs a comment saying why.
 - `node scripts/third-party-notices.mjs --check`: the committed third-party notices file is what
   the dependencies make it (see "The third-party notices" below). It runs `cargo metadata
   --offline` for each target the app is built for (the two Mac targets and

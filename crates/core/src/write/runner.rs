@@ -437,7 +437,23 @@ impl GitRunner {
     /// text of Git's, when such a run is a push GitHub refused for want of permission (its
     /// permission line, see [`permission_denied`]); `Cancelled` when `cancel` fires first;
     /// `Io` when `git` cannot start.
+    ///
+    /// The run's own future is boxed: it holds the child's pipes and an 8 KiB read buffer
+    /// across its awaits (about 11 KB in all), and every write and read that runs Git would
+    /// otherwise carry it inline, nested once per caller, into futures of tens of
+    /// kilobytes that are built on the stack. One allocation per Git process.
     pub async fn run(
+        &self,
+        cwd: &Path,
+        cmd: GitCmd,
+        context: PromptContext,
+        cancel: &CancelToken,
+    ) -> Result<GitOutput> {
+        Box::pin(self.run_unboxed(cwd, cmd, context, cancel)).await
+    }
+
+    /// [`GitRunner::run`], unboxed.
+    async fn run_unboxed(
         &self,
         cwd: &Path,
         cmd: GitCmd,

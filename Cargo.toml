@@ -19,6 +19,16 @@ thiserror = "2.0.21"
 tokio = { version = "1.55.0", features = ["io-util", "macros", "process", "sync", "time"] }
 notify = { version = "9.0.1", default-features = false, features = ["macos_fsevent"] }
 
+# Every member takes these (`[lints] workspace = true`). `large_futures`: an awaited future
+# over 16 KB (clippy's default `future-size-threshold`) fails the check. A future is built
+# and moved on the stack before it reaches the heap, and Tauri starts a command's future on
+# the thread that delivered the call, on Windows the main thread with its stack of the
+# linker's choosing: nested operation futures of hundreds of kilobytes overflowed it.
+# Box the big future where it is made (`Box::pin`), as the runner and the step do (see
+# docs/architecture/writes.md).
+[workspace.lints.clippy]
+large_futures = "deny"
+
 # The automatic conflict resolution library, vendored with four changes (the core grammars
 # only, a parse cache with a fixed setting and no disk cache, no environment reads, and the
 # on-disk facts store left out with its CBOR crates): see vendor/README.md.

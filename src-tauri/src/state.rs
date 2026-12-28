@@ -1066,11 +1066,16 @@ impl AppState {
     /// can stop it (it then fails as `Cancelled` and its write turn is released); without
     /// one it runs as before and cannot be cancelled. `op_id` is checked as for
     /// [`AppState::op_begin`] before `write` starts.
+    ///
+    /// `write` is boxed before it is awaited or handed on, so this future, and the
+    /// command's that awaits it, hold it once, as a pointer, rather than a copy per layer
+    /// (see `docs/architecture/writes.md`).
     pub async fn run_as_op<T>(
         &self,
         op_id: Option<&str>,
         write: impl Future<Output = Result<T>>,
     ) -> Result<T> {
+        let write = Box::pin(write);
         let Some(op_id) = op_id else {
             return write.await;
         };
