@@ -1865,7 +1865,7 @@ impl AppState {
     /// follow. More than [`settings::MAX_PRIORITY_BRANCHES`] entries (checked first), or an
     /// entry that is neither a branch name nor an accepted pattern, is refused and changes
     /// nothing; repeats are dropped after that check, the first kept. A name not on the
-    /// current list whose branch exists but would get no place (the list with its patterns
+    /// saved list whose branch exists but would get no place (the list with its patterns
     /// already stands for 16 branches before it) is refused with [`NO_PLACE`]: an entry that
     /// can get no place is never added. An empty list removes the repository's entry. The same list again saves
     /// nothing and returns no tabs. Without a settings file (measurement mode) it is kept
@@ -1887,32 +1887,32 @@ impl AppState {
                 list.push(name);
             }
         }
-        // Without a pattern every existing name has a place (16 entries at most), so the
-        // branches are read only when a pattern could take the places first.
-        let locals = if list.iter().any(|e| priority_glob::is_pattern(e)) {
-            priority_glob::local_branches(&self.repo(id)?)?
-        } else {
-            Vec::new()
-        };
-        let mut no_place = false;
-        let tabs = self.change_priority(id, |current| {
-            if !locals.is_empty() {
-                let placed = priority_glob::expand(&list, &locals);
-                no_place = list.iter().any(|e| {
-                    !priority_glob::is_pattern(e)
-                        && !current.contains(e)
-                        && locals.contains(e)
-                        && !placed.contains(e)
-                });
-                if no_place {
-                    return None;
-                }
+        // A name can lose its place only to the patterns, and only an added name is
+        // refused: the branches are read only when the list holds a pattern and a name the
+        // saved list does not hold. A move, a removal, or a pattern added or removed never
+        // reads them, so it can never be refused or failed by that read.
+        let stored = self.priority_of(&self.repo(id)?);
+        let added: Vec<&String> = list
+            .iter()
+            .filter(|e| !priority_glob::is_pattern(e) && !stored.contains(e))
+            .collect();
+        if !added.is_empty() && list.iter().any(|e| priority_glob::is_pattern(e)) {
+            // Outside the session lock: reading the branches and expanding take time, and
+            // the check only decides whether to refuse. What is saved below is the list as
+            // sent and validated, so a list saved meanwhile by another press changes
+            // nothing here: the last save wins, as for every save of the list.
+            #[cfg(test)]
+            BRANCH_READS.with(|n| n.set(n.get() + 1));
+            let locals = priority_glob::local_branches(&self.repo(id)?)?;
+            let placed = priority_glob::expand(&list, &locals);
+            if added
+                .iter()
+                .any(|e| locals.contains(e) && !placed.contains(e))
+            {
+                return Err(CoreError::new(ErrorKind::Internal, NO_PLACE));
             }
-            Some(list)
-        })?;
-        if no_place {
-            return Err(CoreError::new(ErrorKind::Internal, NO_PLACE));
         }
+        let tabs = self.change_priority(id, |_| Some(list))?;
         Ok(tabs)
     }
 
@@ -2568,8 +2568,13 @@ fn term_closed() -> CoreError {
 }
 
 /// The refusal of a branch added to a priority list that already stands for 16 branches.
-pub(crate) const NO_PLACE: &str =
-    "16 branches are priority branches already. Remove one under Priority branches…";
+pub(crate) const NO_PLACE: &str = "16 branches are priority branches already. Remove a name or a pattern under Priority branches… first.";
+
+#[cfg(test)]
+thread_local! {
+    /// How many times `set_priority_branches` read the local branches on this thread.
+    pub(crate) static BRANCH_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Refuses `names` for the priority list when one is neither a branch name nor a pattern
 /// the list accepts (see [`check_priority_pattern`]).
@@ -3454,6 +3459,37 @@ pub(crate) mod tests {
         seventeen.push("a..b".into());
         let e = state.set_priority_branches(a, seventeen).unwrap_err();
         assert_eq!(e.message, "The priority list holds at most 16 branches.");
+    }
+
+    #[test]
+    fn only_a_name_added_beside_a_pattern_reads_the_branches() {
+        let f = Fixture::new();
+        let dir = f.repo("a");
+        add_commits(&dir, 1);
+        let state = f.state();
+        let a = state.open(&dir).unwrap().id;
+        let reads = || BRANCH_READS.with(std::cell::Cell::get);
+        let set = |list: &[&str]| state.set_priority_branches(a, names(list));
+        let start = reads();
+        // No pattern: never read.
+        set(&["x", "y"]).unwrap();
+        // A pattern added, a move, a removal, a pattern removed: never read.
+        set(&["x", "y", "r/*"]).unwrap();
+        set(&["r/*", "y", "x"]).unwrap();
+        set(&["r/*", "x"]).unwrap();
+        set(&["x"]).unwrap();
+        assert_eq!(reads(), start);
+        // A name added beside a pattern: read once.
+        set(&["r/*", "x"]).unwrap();
+        set(&["r/*", "x", "z"]).unwrap();
+        assert_eq!(reads(), start + 1);
+        // With the branches unreadable, a move and a removal still save; an added name
+        // beside a pattern fails, and nothing changes.
+        std::fs::remove_dir_all(dir.join(".git")).unwrap();
+        set(&["z", "r/*", "x"]).unwrap();
+        set(&["z", "r/*"]).unwrap();
+        assert!(set(&["z", "r/*", "w"]).is_err());
+        assert_eq!(state.priority_branches(a).unwrap(), ["z", "r/*"]);
     }
 
     #[test]

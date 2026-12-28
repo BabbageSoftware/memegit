@@ -225,8 +225,8 @@ See [Git flow](git-flow.md).
   It is added at the end of the list.
   When the list is full, the entry is disabled with `The priority list is full (16 branches).`
   When the list already stands for 16 branches (its patterns took every place), the entry is
-  disabled with `16 branches are priority branches already. Remove one under Priority branches…`:
-  the branch would get no place.
+  disabled with `16 branches are priority branches already. Remove a name or a pattern under
+  Priority branches… first.`: the branch would get no place.
 - Choose `Remove NAME from the priority branches` to take it off.
   When a pattern on the list also matches it, it stays a priority branch, now through the
   pattern, and its menu then says so.

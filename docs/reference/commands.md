@@ -319,8 +319,10 @@ exists already.` and `A tag needs a message.` `priorityBranchesSet` refuses a na
 more than 16 entries (`The priority list holds at most 16 branches.`, checked first), a name that
 is not a branch name (`That is not a branch name.`), a pattern `priorityPatternCheck` refuses, and
 a name not on the list before whose branch exists but would get no place because the list's
-patterns already stand for 16 branches (`16 branches are priority branches already. Remove one
-under Priority branches…`), and then changes nothing.
+patterns already stand for 16 branches (`16 branches are priority branches already. Remove a
+name or a pattern under Priority branches… first.`), and then changes nothing. The branches are
+read for that last check only when the list holds a pattern and a name the saved list does not;
+a move or a removal never reads them.
 `priorityPatternCheck` refuses a pattern of more than 255 bytes (`A pattern is at most 255 bytes
 long.`), one with more than 8 wildcards (`A pattern takes at most 8 wildcards (* or ?).`), and one
 with no wildcard or that is not a branch name once every `*` and `?` is replaced by `x` (`A pattern

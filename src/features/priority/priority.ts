@@ -232,7 +232,7 @@ export function expand(priority: readonly string[], locals: readonly { name: str
  * The refusal of a branch added to a list that already stands for 16 branches: it would get
  * no place. The core refuses such an addition with the same sentence.
  */
-export const NO_PLACE = "16 branches are priority branches already. Remove one under Priority branches…";
+export const NO_PLACE = "16 branches are priority branches already. Remove a name or a pattern under Priority branches… first.";
 
 /** The last expansion: the list and the branches it was made from, and what it gave. */
 let last: { list: readonly string[]; locals: readonly { name: string }[]; placed: readonly Placed[]; names: readonly string[] } | null = null;

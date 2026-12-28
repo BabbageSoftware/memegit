@@ -46,6 +46,8 @@ The production and development branches are added at the end of the priority bra
 they are on that list already (by name, or matched by a pattern on it, even a pattern whose
 matches are past the 16th place) or the earlier settings named them, and only while the list has
 room for them (it holds at most 16).
+When the list's patterns already stand for 16 branches, a branch added this way gets no place;
+the **Priority branches** dialog then says `past the 16th place` for it.
 See [Branches](branches.md#priority-branches).
 
 ## Start a branch
