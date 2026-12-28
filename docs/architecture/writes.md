@@ -156,8 +156,8 @@ from an empty environment (`env_clear`), so nothing else reaches it.
    can open, Git's messages are in English, which the parsers rely on, and no trace reaches
    standard error.
 3. With `hold_gc`, `gc.auto=0` and `maintenance.auto=false`, then the command's `config`,
-   then `submodule.recurse=false` for every command but `fetch`, `push`, `ls-remote`, `clone`
-   and `config` (see below), as `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` numbered after
+   then `submodule.recurse=false` for every command but `fetch`, `push`, `ls-remote` and
+   `config` (see below), as `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` numbered after
    the source's own `GIT_CONFIG_COUNT` settings. Why the environment and not `-c`: the command
    as logged does not change.
 4. The prompt socket and the run's prompt token.
@@ -174,11 +174,17 @@ submodule's entry also empties the submodule's index. memegit's questions never 
 inside a submodule and its undo keeps no copy of one, so that work would be lost for good.
 
 The rule lives in the runner, not at each call site: `command_config` (`runner.rs`) gives every
-command `submodule.recurse=false`, after the command's own settings so it holds over them,
-except the subcommands in `KEEPS_SUBMODULE_RECURSE`: `fetch`, `push`, `ls-remote`, `clone`
-and `config`. None of them writes a working tree, and the setting is the person's to keep
-there: an explicit `false` on a fetch would also turn off Git's on-demand fetching of the
-submodule commits that new superproject commits record. The subcommand is found after `-c`,
+command `submodule.recurse=false`, after the command's own `config` so it holds over a setting
+there and in every configuration file, except the subcommands in `KEEPS_SUBMODULE_RECURSE`:
+`fetch`, `push`, `ls-remote` and `config`. None of them writes a working tree, and the setting
+is the person's to keep there: an explicit `false` on a fetch would also turn off Git's
+on-demand fetching of the submodule commits that new superproject commits record, and `git
+config` would read the runner's value back as the person's. `clone` is not on the list: it
+writes a working tree, and Git's clone does not read `submodule.recurse`, so the value it gets
+changes nothing. A `-c submodule.recurse=…` (or `--config-env=submodule.recurse=…`) in a
+command's own arguments would win over the environment, since Git reads those later:
+`GitRunner::run` refuses such a command as an internal error before anything runs
+(`sets_submodule_recurse`), so no caller can override the rule. The subcommand is found after `-c`,
 `-C`, `--<option>=<value>` and the global options that take no value; behind any other option
 it cannot be told and the command does not keep the setting, and a new command is covered
 without anyone remembering it. The reads the runner starts to ask Git
@@ -187,14 +193,34 @@ setting: they write nothing, and they must see the person's configuration as it 
 
 A pull is a fetch then a `merge` or `rebase`, two commands (`pull_in_turn`): its fetch keeps the
 person's setting, so the submodules' new commits are fetched as before, and its merge or
-rebase does not update the submodules' working trees. A person who relied on Git doing that
-runs `git submodule update` afterwards. A hard reset and the undo commands also say
-`--no-recurse-submodules` themselves. Git started by a hook inherits the environment, so a
-Git command a hook runs does not recurse either, unless it asks with `--recurse-submodules`.
+rebase does not update the submodules' working trees. A fetch the GitHub sign-in answers is the
+exception: it runs `--no-recurse-submodules` (`sign_in_plan`, `net.rs`) and fetches no submodule.
+A person who relied on Git updating submodules runs `git submodule update` afterwards. A hard
+reset and the undo commands also say `--no-recurse-submodules` themselves.
 
-A discard of a submodule's entry is refused before any command runs
-(`SUBMODULE_NOT_DISCARDED`, `index_ops.rs`): Git could only discard it by changing the files
-inside the submodule. Staging the entry stages the submodule's commit and touches no file.
+Git started by a hook inherits the environment, so for every Git command a hook runs
+`submodule.recurse` is `false`: it does not recurse unless it asks with
+`--recurse-submodules`, a hook that reads the setting (`git config --get submodule.recurse`)
+reads `false`, and a `git push` the hook runs no longer checks or pushes submodules.
+`git submodule update` in a hook still works.
+
+After a step that moved HEAD, the step wrapper (`RepoWriter::run_step` and the join of a
+continue, skip or abort, `steps/wrap.rs`) tells `RepoWriter::on_submodules_left_behind` which
+submodules the move left behind (`steps/submodules.rs`): those checked out at another commit
+than HEAD's new commit records, where HEAD's old commit recorded another commit for that path
+(a submodule the person moved themselves, recorded the same on both sides, is not told). Not
+after a commit or an amend, whose recorded commit is what the person staged. The app relays it
+as `SubmodulesLeftBehind` and the interface raises one information notice. Cost: with no
+`.gitmodules` in the working tree, one look at the file system; otherwise one index read, two
+tree lookups and one submodule HEAD read per submodule entry, all in-process (gix, each
+submodule opened isolated): no Git program, no hook, no network. A 40-switch timing in a
+repository without submodules (300 files) showed no difference (median about 25 ms before,
+23 ms after, within noise).
+
+A discard of a submodule's entry, or of a path inside a submodule, is refused before any command
+runs (`SUBMODULE_NOT_DISCARDED`, `index_ops.rs`, decided from the index read inside the write
+turn): Git could only discard the entry by changing the files inside the submodule, and its
+`clean` does not go inside one, so the discard would only seem to have happened. Staging the entry stages the submodule's commit and touches no file.
 
 `GitRunner::ssh_command` decides that `GIT_SSH_COMMAND`. It sets `ssh`, then `-o BatchMode=yes` when
 the command's prompts are refused, then the app's own key (`identity_option`) when the key is a

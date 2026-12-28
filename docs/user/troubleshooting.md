@@ -164,12 +164,32 @@ configuration sets `submodule.recurse`.
 After you switch branches, check out a commit, pull, merge, rebase, cherry-pick or abort one of
 them, a submodule keeps the commit and the files it had, and the changes panel may list it as
 changed.
-To check out the commit the superproject records, run `git submodule update` in the
+When the action left a submodule at another commit than the branch now records, memegit says
+so once: "Submodule <path> is not at the commit this branch records. memegit does not update
+submodules: run "git submodule update" in the terminal." (for several: "<N> submodules are not
+at the commits this branch records. …").
+Do not stage and commit that row unless you mean to: the commit would record the submodule's
+old commit on the branch.
+To check out the commit the branch records, run `git submodule update` in the
 [terminal](terminal.md).
-A pull still fetches the submodules' new commits, as your configuration says; only their files
-stay as they are.
-memegit also refuses to discard a submodule: open the submodule as its own repository to
-discard changes there.
+
+Whether a pull also fetches the submodules' new commits:
+
+- When memegit signs in to GitHub for you (a remote on `https://github.com` while GitHub is
+  connected), the pull fetches the superproject only, never its submodules.
+- Otherwise the pull's fetch follows your Git configuration, as `git fetch` does: by default it
+  fetches the submodule commits that the new superproject commits record.
+
+`git submodule update` fetches whatever is still missing.
+
+A Git hook that memegit's actions start sees `submodule.recurse` as `false`: a hook that reads
+the setting behaves as if it were off, and a `git push` the hook runs does not check or push
+submodules.
+A hook can still run `git submodule update` itself, for example a `post-checkout` hook, if you
+want submodules to follow every switch.
+
+memegit also refuses to discard a submodule, or a path inside one: open the submodule as its
+own repository to discard changes there.
 
 ## The terminal does not start
 
@@ -179,6 +199,8 @@ See [Terminal](terminal.md#when-the-terminal-does-not-start).
 
 - A drop, a hover or a selection never changes the repository: you always choose an action.
 - It never discards, hard-resets or drops a stash without asking first.
-- It never changes the files inside a submodule.
+- It never changes the files inside a submodule because of your Git settings
+  (`submodule.recurse`). Removing a worktree deletes the submodules checked out in it, and
+  says so first.
 - It never asks for a password during a background fetch.
 - It never saves a password typed into a clone address.
