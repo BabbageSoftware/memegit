@@ -841,6 +841,15 @@ describe("a local branch's pill starts with the local mark", () => {
     for (const w of [REFS_MIN, 96, 120, 160]) for (const d of frame(r, w, three).out) expect(d.what, `${w}`).not.toBe("");
   });
 
+  test("below any column the app draws, a first branch pill with no room even for its icon is counted, not placed", () => {
+    // `pillAt` takes any width; 30 px leaves 22 for the padding, the icon and the count `+1`.
+    for (const r of [row([local("main")]), row([remote("origin/main")])]) {
+      expect(frame(r, 30, null).out.map((d) => d.what)).toEqual(["+1"]);
+      expect(pillAt(r, PAD, 30, null, null, new TextFitter(), null)).toBe("count");
+      expect(hiddenLabels(r, 30, null, new TextFitter(), null)).toBe(true);
+    }
+  });
+
   test("tags, worktrees and HEAD's own pill carry no local mark", () => {
     const r = row([tag("v1"), { name: "/w/app", kind: "Worktree" }, HEAD]);
     expect(frame(r, 360, null).out.map((d) => d.what)).toEqual(["v1", "app", "HEAD"]);

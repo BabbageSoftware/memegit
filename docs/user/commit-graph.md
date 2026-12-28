@@ -37,14 +37,20 @@ The column is between 80 and 360 pixels wide, 160 by default.
 - A branch checked out in another worktree carries a folder mark.
 - When the labels do not fit, "+N" says how many are hidden.
   A label too short for its name is cut with "…", but its icon stays whole.
-- The screen icons never cost you a label or a readable name.
-  When a row cannot show all its labels with the screen icons, or a branch name would show fewer
-  than 3 characters beside one, the row is drawn without them.
+- The screen icons never hide a label and never take a name below 3 characters.
+  Each row is laid out twice when it does not fit: with the screen icons and without them.
+  The row uses the layout whose cut name stays readable (at least 3 characters, or all of a
+  shorter name), then the one that hides fewer labels, then the one that shows more of the cut
+  name; a tie keeps the icons.
+  Compared with the row drawn without screen icons, you never lose a label and never see fewer
+  characters of a name, except that a cut name can lose characters, down to 3, to keep its icon.
+  In the narrowest column a label can still show its icons and no name, when even without the
+  screen icons there is no room for one character of it.
 
 When a local branch and its remote branch point at the same commit, they share one label.
 The label shows the screen icon, the name, then a server mark per remote, up to 3, then "+N".
-When the name would show fewer than 3 characters, server marks give way first, and the label
-counts them in its "+N".
+When the name does not fit, the label shows as many server marks as leave the most of the name
+visible, and counts the others in its "+N".
 The mark shows the host's icon for github.com, gitlab.com and bitbucket.org, and a plain server
 icon for any other host.
 

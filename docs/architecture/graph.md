@@ -374,15 +374,21 @@ What a frame does not redo:
   drag target's ring all use it. A pill is its text, 8 px of padding, and room for its icons:
   `LOCAL_ROOM` (a mark and a gap) before a local branch's name for the local mark,
   `REMOTE_ROOM` before a remote branch's name for its server's icon, a worktree's folder, and
-  after a local branch's name its servers' marks. A pill cut to fit cuts its name, keeping at
-  least `MIN_NAME` = 3 characters by giving up its servers' marks one by one, never the icon it
-  starts with.
-- The local mark never costs a label or a readable name (`layoutRow`): a row is laid out with
-  the local marks into one reused buffer; only when that hides a label or cuts a local pill's
-  name below `MIN_NAME` is it laid out again without them (every local pill of the row at once)
-  into a second buffer, which is used when it hides fewer labels or shows more of that name.
-  Every consumer reads the chosen buffer, so a row that fits takes one pass and nothing is
-  allocated once the buffers' lists have grown.
+  after a local branch's name its servers' marks. A pill cut to fit cuts its name, never the
+  icon it starts with; a first pill shows the number of its servers' marks (all down to none)
+  that shows the most characters of its name, the most marks among equals (a mark given up adds
+  the pill's `+k`, so fewer marks do not always leave more room).
+- Two candidate layouts (`layoutRow`, `chooseLayout`): A with the local marks, B without them
+  (every local pill of the row at once). B is laid out only when A is not perfect (it hides a
+  label, or its first pill is a branch's cut name). The row uses the `better` one: (a) readable,
+  a cut branch name showing at least `MIN_NAME` = 3 code points or all of a shorter name; (b)
+  fewer labels hidden; (c) more of the cut name's first `MIN_NAME` characters; a tie keeps A.
+  Against B the row never hides more labels and never shows fewer characters on a pill, except
+  that a name may be cut down to no fewer than 3 characters to keep its mark. An empty name can
+  still be drawn where B has none either (the narrowest columns). Both candidates are written
+  into buffers kept for the module's life; every consumer reads the chosen one, so nothing is
+  allocated once their lists have grown. `localMark.property.test.ts` checks this over seeded
+  random rows at widths from 80 to 360.
 - The local mark (`drawLocalMark`) strokes `LOCAL_GLYPH` (`icons/hostPaths.ts`), the path the
   panel's `LocalIcon` draws, prepared once as a `Path2D`: one cached stroke per local pill.
 - A ghost (what an action about to be chosen would do) adds dashed marks. With no ghost a frame

@@ -208,19 +208,18 @@ const COUNT = -2;
 
 /** Room a worktree's pill keeps before its text for its mark: the mark's 8 px and a 3 px gap. */
 const MARK_ROOM = 11;
-/** A branch's name cut to fit shows at least this many characters, or its pill's icons give way. */
+/** A branch's name cut to fit is readable when it shows at least this many characters (or all of a shorter name). */
 const MIN_NAME = 3;
 
 /**
  * One layout of a row's labels, as `placeLabels` writes it: each thing placed, in order, as
- * the `Place` callback gets it; how many labels it leaves out (`left`); how many characters of
- * the name the first pill shows when it is a local branch's cut to fit (`seen`, infinite when
- * whole or another label's), and whether that is fewer than `MIN_NAME` (`short`);
- * whether any local pill was laid out with the local mark (`usedLocal`); by how much the first
- * label left out overflows the column (`need`, 0 when a first pill was left out) and the most a
- * layout without local marks could take off before it (`saving`); the x after the last thing
- * placed (`last`). Two are kept for the module's life and written over by every row,
- * so laying a row out allocates nothing once their lists have grown.
+ * the `Place` callback gets it; how many labels it leaves out (`left`); whether its first pill
+ * is a branch's whose name is cut (`cut`), whether that cut name is readable (`readable`: at
+ * least `MIN_NAME` characters, or all of a shorter name) and how many of its characters it
+ * shows up to `MIN_NAME` (`seen3`; `MIN_NAME` when not cut); whether any local pill was laid
+ * out with the local mark (`usedLocal`); the x after the last thing placed (`last`). Two are
+ * kept for the module's life and written over by every row, so laying a row out allocates
+ * nothing once their lists have grown.
  */
 type Layout = {
   n: number;
@@ -231,30 +230,52 @@ type Layout = {
   ticked: boolean[];
   marksShown: number[];
   left: number;
-  seen: number;
-  short: boolean;
+  cut: boolean;
+  readable: boolean;
+  seen3: number;
   usedLocal: boolean;
-  need: number;
-  saving: number;
   withLocal: boolean;
   last: number;
 };
 /** An empty layout, made twice, at load. */
-const emptyLayout = (): Layout => ({ n: 0, k: [], shown: [], x: [], w: [], ticked: [], marksShown: [], left: 0, seen: Infinity, short: false, usedLocal: false, need: 0, saving: 0, withLocal: true, last: PAD });
-/** The row laid out with the local marks. */
+const emptyLayout = (): Layout => ({ n: 0, k: [], shown: [], x: [], w: [], ticked: [], marksShown: [], left: 0, cut: false, readable: true, seen3: MIN_NAME, usedLocal: false, withLocal: true, last: PAD });
+/** Candidate A: the row laid out with the local marks. */
 const withLocalMarks = emptyLayout();
-/** The same row laid out without them, only when the first could not fit it. */
+/** Candidate B: the same row laid out without them, only when A is not perfect. */
 const withoutLocalMarks = emptyLayout();
 
-/** How many characters of the name `shown` (`name` cut to fit, with its `…`) shows; a ticked pill's `✓ ` is not counted. Infinite when shown whole. */
-function seenOf(name: string, shown: string, ticked: boolean): number {
-  return shown === name ? Infinity : Math.max(0, shown.length - 1 - (ticked ? 2 : 0));
+/** How many code points `s` has (a surrogate pair is one). Allocates nothing. */
+function codePoints(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0xdc00 || c > 0xdfff) n++;
+  }
+  return n;
 }
 
-/** Whether `shown` (`name` cut to fit) shows fewer than `MIN_NAME` characters of the name. A name shown whole never does. */
-function cutShort(name: string, shown: string, ticked: boolean): boolean {
-  return seenOf(name, shown, ticked) < MIN_NAME;
+/**
+ * How many characters (code points) of the name `shown` shows: `name` cut to fit, with its `…`;
+ * a ticked pill's `✓ ` is not counted. Infinite when shown whole.
+ */
+function seenOf(name: string, shown: string, ticked: boolean): number {
+  if (shown === name) return Infinity;
+  return Math.max(0, codePoints(shown) - (shown === "" ? 0 : 1) - (ticked ? 2 : 0));
 }
+
+/**
+ * Whether layout `b` is better than `a`, in this order: (a) readable (its first pill, when a
+ * branch's cut name, shows at least `MIN_NAME` characters or all of a shorter name) beats not;
+ * (b) fewer labels hidden; (c) more of a cut name's first `MIN_NAME` characters shown. Equal is
+ * not better: the layout with the marks wins a tie. Only the first pill is ever cut, and with as
+ * many labels hidden the same labels are placed, so (c) compares the first pill alone.
+ */
+function better(b: Layout, a: Layout): boolean {
+  if (b.readable !== a.readable) return b.readable;
+  if (b.left !== a.left) return b.left < a.left;
+  return b.seen3 > a.seen3;
+}
+
 /** The folder names of worktree labels (whose names are paths), made once per path, not per frame. */
 const folderNames = new Map<string, string>();
 /** Other labels' names through `oneLine`, made once per name, not per frame. */
@@ -318,9 +339,11 @@ function tickIndex(refs: RefLabel[], current: CurrentBranch | null): number {
  *    remain after it); each later one only if it fits whole, with the count after it when
  *    labels remain;
  * 4. when labels remain, the count `+N`.
- * The first pill's servers' marks give way one by one, from the last, while its name would not
- * show even `MIN_NAME` characters. A first pill that is a local or a remote branch's and has no
- * room for even the icon it starts with is not placed: it is counted. Writes the layout into
+ * The first pill shows the number of its servers' marks (from all down to none) that shows the
+ * most characters of its name, the most marks among equals: a mark given up adds the pill's
+ * `+k`, so fewer marks do not always leave more room. A first pill that is a local or a remote
+ * branch's and has no room for even the icon it starts with is not placed: it is counted (no
+ * column the app draws is that narrow; the function takes any width). Writes the layout into
  * `out` and returns it. Allocates nothing once `out`'s lists have grown.
  */
 function placeLabels(
@@ -334,10 +357,9 @@ function placeLabels(
   out: Layout,
 ): Layout {
   out.n = 0;
-  out.need = 0;
-  out.saving = 0;
-  out.seen = Infinity;
-  out.short = false;
+  out.cut = false;
+  out.readable = true;
+  out.seen3 = MIN_NAME;
   out.usedLocal = false;
   out.withLocal = withLocal;
   const tick = tickIndex(refs, current);
@@ -355,7 +377,7 @@ function placeLabels(
     let extra = 0;
     // The room before the name for the icon the pill starts with; a branch's pill keeps it.
     let lead = 0;
-    let iconFirst = false;
+    let branch = false;
     // A local branch's servers' marks, and how many of them the pill shows.
     let m: BranchMarks | undefined;
     let n = 0;
@@ -374,7 +396,7 @@ function placeLabels(
         name = labelText(refs[j]);
       }
       const kind = refs[k].kind;
-      iconFirst = (kind === "Local" && withLocal) || kind === "Remote";
+      branch = kind === "Local" || kind === "Remote";
       if (kind === "Local" && withLocal) out.usedLocal = true;
       lead = kind === "Local" ? (withLocal ? LOCAL_ROOM : 0) : kind === "Remote" ? REMOTE_ROOM : kind === "Worktree" ? MARK_ROOM : 0;
       extra = lead;
@@ -385,43 +407,46 @@ function placeLabels(
       }
     }
     const rest = k >= 0 ? left - 1 : left;
+    const ticked = j === -1;
     let shown = name;
     let w: number;
     if (first) {
       const counted = rest > 0 ? 4 + text.width(countText(rest)) : 0;
-      let room = end - x - 8 - extra - counted;
-      // The name is cut first; when it would show fewer than `MIN_NAME` characters, or even an
-      // empty name leaves too little room, marks give way one by one from the last, the pill
-      // counting the kinds it no longer shows.
-      while ((room < 0 || cutShort(name, text.fit(name, room), j === -1)) && m !== undefined && n > 0) {
-        n--;
+      if (m !== undefined) {
+        // The count of servers' marks that shows the most of the name; ties to more marks.
+        let best = -1;
+        let pick = 0;
+        for (let t = m.kinds.length; t >= 0; t--) {
+          const r = end - x - 8 - lead - marksRoom(m, text, t) - counted;
+          if (r < 0) continue;
+          const seen = seenOf(name, text.fit(name, r), ticked);
+          if (seen > best) {
+            best = seen;
+            pick = t;
+          }
+          if (seen === Infinity) break;
+        }
+        n = pick;
         extra = lead + marksRoom(m, text, n);
-        room = end - x - 8 - extra - counted;
       }
+      const room = end - x - 8 - extra - counted;
       // A branch's pill keeps the icon it starts with: with no room for it, the pill is among the hidden.
-      if (room < 0 && iconFirst) break;
+      if (room < 0 && (branch && lead > 0)) break;
       shown = text.fit(name, room);
       w = text.width(shown) + 8 + extra;
-      if (k >= 0 && refs[k].kind === "Local") {
-        out.seen = seenOf(name, shown, j === -1);
-        out.short = out.seen < MIN_NAME;
+      if (branch && shown !== name) {
+        const seen = seenOf(name, shown, ticked);
+        out.cut = true;
+        out.readable = seen >= Math.min(MIN_NAME, codePoints(name) - (ticked ? 2 : 0));
+        out.seen3 = Math.min(seen, MIN_NAME);
       }
     } else {
       w = text.width(name) + 8 + extra;
-      const over = Math.max(x + w - end, rest > 0 ? x + w + 4 + text.width(countText(rest)) - end : 0);
-      if (over > 0) {
-        out.need = over;
-        // This pill would be a local mark narrower too.
-        if (withLocal && refs[k].kind === "Local") out.saving += LOCAL_ROOM;
-        break;
-      }
+      if (x + w > end || (rest > 0 && x + w + 4 + text.width(countText(rest)) > end)) break;
     }
-    // Without local marks this pill would be `LOCAL_ROOM` narrower; a first pill cut to fit
-    // would take that room for its name instead.
-    if (withLocal && k >= 0 && refs[k].kind === "Local" && shown === name) out.saving += LOCAL_ROOM;
     first = false;
     left = rest;
-    record(out, k, shown, x, w, j === -1, n);
+    record(out, k, shown, x, w, ticked, n);
     last = x + w;
     x = last + 4;
   }
@@ -448,14 +473,11 @@ function record(out: Layout, k: number, shown: string, x: number, w: number, tic
 }
 
 /**
- * Lays a row out (`placeLabels`) and hands each thing placed to `place`, in order; returns the
- * x after the last thing placed, or `PAD` when nothing was. The local mark never costs a label
- * or a readable name: the row is laid out with the local marks first, and only when that hides
- * a label or cuts a local pill's name to fewer than `MIN_NAME` characters is it laid out again
- * without them, for every local pill of the row together. The second layout is used when it
- * hides fewer labels, or, hiding no more, shows more of that name; otherwise the first stands.
- * A row that fits takes one pass; so does one whose first label left out overflows by more than
- * the local marks before it could free (`need` over `saving`: the second could not show it). Allocates nothing once the two layouts' lists have grown.
+ * Lays a row out and hands each thing placed to `place`, in order; returns the x after the last
+ * thing placed, or `PAD` when nothing was. Two candidates: A, with the local marks, and B,
+ * without them (all local pills of the row together). B is laid out only when A is not perfect
+ * (it hides a label, or its first pill is a branch's cut name), and is used when it is `better`;
+ * otherwise A stands. Allocates nothing once the two layouts' lists have grown.
  */
 function layoutRow(
   refs: RefLabel[],
@@ -468,13 +490,55 @@ function layoutRow(
 ): number {
   // Most rows have no labels: nothing to lay out.
   if (refs.length === 0 && ghost === null) return PAD;
-  let l = placeLabels(refs, ghost, current, end, text, marks, true, withLocalMarks);
-  if (l.usedLocal && ((l.left > 0 && l.need <= l.saving) || l.short)) {
-    const plain = placeLabels(refs, ghost, current, end, text, marks, false, withoutLocalMarks);
-    if (plain.left < l.left || (l.short && plain.left === l.left && plain.seen > l.seen)) l = plain;
-  }
+  const l = chooseLayout(refs, ghost, current, end, text, marks);
   for (let i = 0; i < l.n; i++) place(l.k[i], l.shown[i], l.x[i], l.w[i], l.ticked[i], l.marksShown[i], l.withLocal);
   return l.n === 0 ? PAD : l.last;
+}
+
+/** The layout `layoutRow` uses: candidate A, or B when A is not perfect and B is `better`. */
+function chooseLayout(refs: RefLabel[], ghost: string | null, current: CurrentBranch | null, end: number, text: TextFitter, marks: PillMarks | null): Layout {
+  const a = placeLabels(refs, ghost, current, end, text, marks, true, withLocalMarks);
+  if (!a.usedLocal || (a.left === 0 && !a.cut)) return a;
+  const b = placeLabels(refs, ghost, current, end, text, marks, false, withoutLocalMarks);
+  return better(b, a) ? b : a;
+}
+
+/** One candidate layout, copied out for a test: what it places and how it scores. */
+export type CandidateLayout = {
+  /** Each thing placed, in order: its label's index (`-2` the count), text, x, width and servers' marks shown. */
+  pills: { k: number; shown: string; x: number; w: number; marksShown: number }[];
+  /** How many labels it leaves out. */
+  left: number;
+  /** Whether its first pill's cut branch name (when there is one) is readable. */
+  readable: boolean;
+  /** How many of that cut name's characters it shows, up to `MIN_NAME`. */
+  seen3: number;
+  /** Whether its local pills start with the local mark. */
+  withLocal: boolean;
+};
+
+/**
+ * Both candidate layouts of a row and the one `layoutRow` uses, copied out: for the tests that
+ * compare them, never for drawing (it allocates). B is laid out here even when A is perfect.
+ */
+export function rowCandidates(
+  row: GraphRow,
+  refsWidth: number,
+  current: CurrentBranch | null,
+  text: TextFitter,
+  marks: PillMarks | null,
+): { a: CandidateLayout; b: CandidateLayout; chosen: CandidateLayout } {
+  const copy = (l: Layout): CandidateLayout => ({
+    pills: Array.from({ length: l.n }, (_, i) => ({ k: l.k[i], shown: l.shown[i], x: l.x[i], w: l.w[i], marksShown: l.marksShown[i] })),
+    left: l.left,
+    readable: l.readable,
+    seen3: l.seen3,
+    withLocal: l.withLocal,
+  });
+  const chosen = copy(chooseLayout(row.refs, null, current, refsWidth - PAD, text, marks));
+  const a = copy(placeLabels(row.refs, null, current, refsWidth - PAD, text, marks, true, withLocalMarks));
+  const b = copy(placeLabels(row.refs, null, current, refsWidth - PAD, text, marks, false, withoutLocalMarks));
+  return { a, b, chosen };
 }
 
 /**
