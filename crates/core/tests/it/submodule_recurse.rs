@@ -10,8 +10,6 @@
 //! Each probe prints one `PROBE` line per kind of work (run with `--nocapture`): the
 //! action, the work, what the action answered, and whether the work was kept.
 
-use std::cell::RefCell;
-
 use crate::common::TestRepo;
 use memegit_core::write::progress::Progress;
 use memegit_core::write::remote_ops::PullMode;
@@ -169,12 +167,17 @@ fn said<T>(result: memegit_core::Result<T>) -> String {
     }
 }
 
+/// What a probe's action must answer: [`OK`], or `error: ` and the refusal's fixed text.
+const OK: &str = "ok";
+
 /// Builds the superproject with `build`, turns recursion on, and for each kind of work
-/// adds it, runs `act` through a writer, and checks the work was kept and the
-/// submodule's commit did not move. Prints one `PROBE` line per kind; fails naming every
-/// kind that was lost.
+/// adds it, runs `act` through a writer, and checks that it answered `expect` (so a probe
+/// cannot pass because the action failed for another reason), that the work was kept and
+/// that the submodule's commit did not move. Prints one `PROBE` line per kind; fails
+/// naming every kind that was lost or answered otherwise.
 async fn probe(
     action: &str,
+    expect: &str,
     build: impl Fn() -> Fx,
     act: impl AsyncFn(&Fx, &RepoWriter) -> String,
 ) {
@@ -194,7 +197,7 @@ async fn probe(
             (false, _) => "WIPED",
         };
         println!("PROBE | {action} | {work:?} | {answer} | {verdict}");
-        if !kept || moved {
+        if !kept || moved || answer != expect {
             lost.push(format!("{work:?}: {verdict} ({answer})"));
         }
     }
@@ -224,23 +227,25 @@ fn no_progress() -> impl Fn(Progress) + Send + 'static {
 }
 
 #[tokio::test]
-async fn switching_to_a_branch_leaves_asubmodule_alone() {
-    probe("switch to a branch", behind, async |_, w| {
-        said(w.branch_switch("other").await)
+async fn switching_to_a_branch_leaves_a_submodule_alone() {
+    probe("switch to a branch", OK, behind, async |fx, w| {
+        let answer = said(w.branch_switch("other").await);
+        assert_eq!(fx.repo.git(&["symbolic-ref", "--short", "HEAD"]), "other");
+        answer
     })
     .await;
 }
 
 #[tokio::test]
-async fn checking_out_a_commit_leaves_asubmodule_alone() {
-    probe("check out a commit", behind, async |fx, w| {
+async fn checking_out_a_commit_leaves_a_submodule_alone() {
+    probe("check out a commit", OK, behind, async |fx, w| {
         said(w.checkout_detached(&fx.b).await)
     })
     .await;
 }
 
 #[tokio::test]
-async fn switching_to_a_remote_branch_leaves_asubmodule_alone() {
+async fn switching_to_a_remote_branch_leaves_a_submodule_alone() {
     let build = || {
         let fx = behind();
         fx.repo.git(&["remote", "add", "origin", "/nowhere"]);
@@ -248,54 +253,54 @@ async fn switching_to_a_remote_branch_leaves_asubmodule_alone() {
             .git(&["update-ref", "refs/remotes/origin/topic", &fx.b]);
         fx
     };
-    probe("switch to a remote branch", build, async |_, w| {
+    probe("switch to a remote branch", OK, build, async |_, w| {
         said(w.remote_branch_switch("origin/topic").await)
     })
     .await;
 }
 
 #[tokio::test]
-async fn a_new_branch_checked_out_leaves_asubmodule_alone() {
-    probe("new branch, checked out", behind, async |fx, w| {
+async fn a_new_branch_checked_out_leaves_a_submodule_alone() {
+    probe("new branch, checked out", OK, behind, async |fx, w| {
         said(w.branch_create("new", &fx.b, true).await)
     })
     .await;
 }
 
 #[tokio::test]
-async fn a_fast_forward_merge_leaves_asubmodule_alone() {
-    probe("merge (fast-forward)", behind, async |_, w| {
+async fn a_fast_forward_merge_leaves_a_submodule_alone() {
+    probe("merge (fast-forward)", OK, behind, async |_, w| {
         said(w.merge("other", FastForward::WhenPossible).await)
     })
     .await;
 }
 
 #[tokio::test]
-async fn a_merge_commit_leaves_asubmodule_alone() {
-    probe("merge (--no-ff)", behind, async |_, w| {
+async fn a_merge_commit_leaves_a_submodule_alone() {
+    probe("merge (--no-ff)", OK, behind, async |_, w| {
         said(w.merge("other", FastForward::Never).await)
     })
     .await;
 }
 
 #[tokio::test]
-async fn a_rebase_leaves_asubmodule_alone() {
-    probe("rebase", diverged, async |_, w| {
+async fn a_rebase_leaves_a_submodule_alone() {
+    probe("rebase", OK, diverged, async |_, w| {
         said(w.rebase("other").await)
     })
     .await;
 }
 
 #[tokio::test]
-async fn a_cherry_pick_leaves_asubmodule_alone() {
-    probe("cherry-pick", diverged, async |fx, w| {
+async fn a_cherry_pick_leaves_a_submodule_alone() {
+    probe("cherry-pick", OK, diverged, async |fx, w| {
         said(w.cherry_pick(&fx.b).await)
     })
     .await;
 }
 
 #[tokio::test]
-async fn a_revert_leaves_asubmodule_alone() {
+async fn a_revert_leaves_a_submodule_alone() {
     // On `other`, with `sm` at S2: reverting its tip moves `sm` back to S1.
     let build = || {
         let fx = behind();
@@ -303,17 +308,20 @@ async fn a_revert_leaves_asubmodule_alone() {
         in_sm(&fx.repo, &["checkout", "-q", &fx.s2]);
         fx
     };
-    probe("revert", build, async |fx, w| said(w.revert(&fx.b).await)).await;
+    probe("revert", OK, build, async |fx, w| {
+        said(w.revert(&fx.b).await)
+    })
+    .await;
 }
 
 #[tokio::test]
-async fn a_stash_save_leaves_asubmodule_alone() {
+async fn a_stash_save_leaves_a_submodule_alone() {
     let build = || {
         let fx = behind();
         fx.repo.write("a.txt", b"changed\n");
         fx
     };
-    probe("stash save", build, async |_, w| {
+    probe("stash save", OK, build, async |_, w| {
         said(w.stash_save(None).await)
     })
     .await;
@@ -333,8 +341,8 @@ fn with_stash_moving_sm() -> Fx {
 }
 
 #[tokio::test]
-async fn a_stash_apply_leaves_asubmodule_alone() {
-    probe("stash apply", with_stash_moving_sm, async |fx, w| {
+async fn a_stash_apply_leaves_a_submodule_alone() {
+    probe("stash apply", OK, with_stash_moving_sm, async |fx, w| {
         let oid = fx.repo.git(&["rev-parse", "stash@{0}"]);
         said(w.stash_apply(0, &oid).await)
     })
@@ -342,8 +350,8 @@ async fn a_stash_apply_leaves_asubmodule_alone() {
 }
 
 #[tokio::test]
-async fn a_stash_pop_leaves_asubmodule_alone() {
-    probe("stash pop", with_stash_moving_sm, async |fx, w| {
+async fn a_stash_pop_leaves_a_submodule_alone() {
+    probe("stash pop", OK, with_stash_moving_sm, async |fx, w| {
         let oid = fx.repo.git(&["rev-parse", "stash@{0}"]);
         said(w.stash_pop(0, &oid).await)
     })
@@ -351,8 +359,8 @@ async fn a_stash_pop_leaves_asubmodule_alone() {
 }
 
 #[tokio::test]
-async fn adding_a_worktree_leaves_the_main_worktreessubmodule_alone() {
-    probe("worktree add", behind, async |fx, w| {
+async fn adding_a_worktree_leaves_the_main_worktree_s_submodule_alone() {
+    probe("worktree add", OK, behind, async |fx, w| {
         let folder = fx.repo.path().parent().unwrap().join("wt");
         said(
             w.worktree_add(folder.to_str().unwrap(), "other", None)
@@ -363,25 +371,25 @@ async fn adding_a_worktree_leaves_the_main_worktreessubmodule_alone() {
 }
 
 #[tokio::test]
-async fn aborting_a_merge_leaves_asubmodule_alone() {
+async fn aborting_a_merge_leaves_a_submodule_alone() {
     let build = || stopped(&["merge", "other"]);
-    probe("merge --abort", build, async |_, w| {
+    probe("merge --abort", OK, build, async |_, w| {
         said(w.op_abort().await)
     })
     .await;
 }
 
 #[tokio::test]
-async fn aborting_a_rebase_leaves_asubmodule_alone() {
+async fn aborting_a_rebase_leaves_a_submodule_alone() {
     let build = || stopped(&["rebase", "other"]);
-    probe("rebase --abort", build, async |_, w| {
+    probe("rebase --abort", OK, build, async |_, w| {
         said(w.op_abort().await)
     })
     .await;
 }
 
 #[tokio::test]
-async fn aborting_a_cherry_pick_leaves_asubmodule_alone() {
+async fn aborting_a_cherry_pick_leaves_a_submodule_alone() {
     let build = || {
         let fx = fixture(Shape::Conflict);
         let b = fx.b.clone();
@@ -391,7 +399,7 @@ async fn aborting_a_cherry_pick_leaves_asubmodule_alone() {
         );
         fx
     };
-    probe("cherry-pick --abort", build, async |_, w| {
+    probe("cherry-pick --abort", OK, build, async |_, w| {
         said(w.op_abort().await)
     })
     .await;
@@ -406,18 +414,18 @@ fn resolved(args: &[&str]) -> Fx {
 }
 
 #[tokio::test]
-async fn continuing_a_merge_leaves_asubmodule_alone() {
+async fn continuing_a_merge_leaves_a_submodule_alone() {
     let build = || resolved(&["merge", "other"]);
-    probe("merge --continue", build, async |_, w| {
+    probe("merge --continue", OK, build, async |_, w| {
         said(w.op_continue(false).await)
     })
     .await;
 }
 
 #[tokio::test]
-async fn continuing_a_rebase_leaves_asubmodule_alone() {
+async fn continuing_a_rebase_leaves_a_submodule_alone() {
     let build = || resolved(&["rebase", "other"]);
-    probe("rebase --continue", build, async |_, w| {
+    probe("rebase --continue", OK, build, async |_, w| {
         said(w.op_continue(false).await)
     })
     .await;
@@ -474,7 +482,7 @@ async fn pull_probe(action: &str, mode: PullMode) {
         origins.lock().unwrap().push(origin);
         fx
     };
-    probe(action, build, async |fx, w| {
+    probe(action, OK, build, async |fx, w| {
         let answer = said(w.pull(None, mode, no_progress(), &CancelToken::new()).await);
         // The pull did move the branch to the commit that records S2.
         assert_eq!(fx.repo.git(&["rev-parse", "HEAD"]), fx.b, "{action}");
@@ -484,17 +492,17 @@ async fn pull_probe(action: &str, mode: PullMode) {
 }
 
 #[tokio::test]
-async fn a_pull_that_fast_forwards_leaves_asubmodule_alone() {
+async fn a_pull_that_fast_forwards_leaves_a_submodule_alone() {
     pull_probe("pull (ff-only)", PullMode::FfOnly).await;
 }
 
 #[tokio::test]
-async fn a_pull_that_merges_leaves_asubmodule_alone() {
+async fn a_pull_that_merges_leaves_a_submodule_alone() {
     pull_probe("pull (merge)", PullMode::FfIfPossible).await;
 }
 
 #[tokio::test]
-async fn a_pull_that_rebases_leaves_asubmodule_alone() {
+async fn a_pull_that_rebases_leaves_a_submodule_alone() {
     pull_probe("pull (rebase)", PullMode::Rebase).await;
 }
 
@@ -527,8 +535,8 @@ async fn a_pulls_fetch_still_fetches_into_the_submodule() {
 }
 
 #[tokio::test]
-async fn a_hard_reset_leaves_asubmodule_alone() {
-    probe("reset --hard", behind, async |fx, w| {
+async fn a_hard_reset_leaves_a_submodule_alone() {
+    probe("reset --hard", OK, behind, async |fx, w| {
         said(w.reset(&fx.b, memegit_core::write::ResetMode::Hard).await)
     })
     .await;
@@ -537,13 +545,13 @@ async fn a_hard_reset_leaves_asubmodule_alone() {
 /// The submodule entry itself, changed (`sm` checked out at S2 while S1 is recorded):
 /// staging it stages the commit and changes nothing inside it.
 #[tokio::test]
-async fn staging_asubmodule_entry_leaves_its_files_alone() {
+async fn staging_a_submodule_entry_leaves_its_files_alone() {
     let build = || {
         let fx = behind();
         in_sm(&fx.repo, &["checkout", "-q", &fx.s2]);
         fx
     };
-    probe("stage the submodule entry", build, async |_, w| {
+    probe("stage the submodule entry", OK, build, async |_, w| {
         said(w.stage(&["sm".to_string()]).await)
     })
     .await;
@@ -553,44 +561,207 @@ async fn staging_asubmodule_entry_leaves_its_files_alone() {
 /// recorded) changes nothing inside it and says so, in place of reporting a discard that
 /// did not happen.
 #[tokio::test]
-async fn discarding_asubmodule_entry_leaves_its_files_alone_and_says_so() {
+async fn discarding_a_submodule_entry_leaves_its_files_alone_and_says_so() {
     let build = || {
         let fx = behind();
         in_sm(&fx.repo, &["checkout", "-q", &fx.s2]);
         fx.repo.write("a.txt", b"changed\n");
         fx
     };
-    let answers = RefCell::new(Vec::new());
-    probe("discard the submodule entry", build, async |fx, w| {
-        let answer = said(w.discard(&["sm".to_string(), "a.txt".to_string()]).await);
-        // Nothing was discarded: not `a.txt` either.
-        answers
-            .borrow_mut()
-            .push((answer.clone(), fx.repo.read("a.txt")));
-        answer
-    })
-    .await;
-    for (answer, a) in answers.into_inner() {
-        assert_eq!(answer, format!("error: {SUBMODULE_NOT_DISCARDED}"));
-        assert_eq!(a, b"changed\n");
-    }
-}
-
-/// The same with only work inside the submodule (its commit is the recorded one).
-#[tokio::test]
-async fn discarding_asubmodule_with_only_work_inside_says_so() {
-    let answers = RefCell::new(Vec::new());
+    let refused = format!("error: {SUBMODULE_NOT_DISCARDED}");
     probe(
-        "discard the submodule entry (same commit)",
-        behind,
-        async |_, w| {
-            let answer = said(w.discard(&["sm".to_string()]).await);
-            answers.borrow_mut().push(answer.clone());
+        "discard the submodule entry",
+        &refused,
+        build,
+        async |fx, w| {
+            let answer = said(w.discard(&["sm".to_string(), "a.txt".to_string()]).await);
+            // Nothing was discarded: not `a.txt` either.
+            assert_eq!(fx.repo.read("a.txt"), b"changed\n");
             answer
         },
     )
     .await;
-    for answer in answers.into_inner() {
-        assert_eq!(answer, format!("error: {SUBMODULE_NOT_DISCARDED}"));
+}
+
+/// The same with only work inside the submodule (its commit is the recorded one).
+#[tokio::test]
+async fn discarding_a_submodule_with_only_work_inside_says_so() {
+    let refused = format!("error: {SUBMODULE_NOT_DISCARDED}");
+    let action = "discard the submodule entry (same commit)";
+    probe(action, &refused, behind, async |_, w| {
+        said(w.discard(&["sm".to_string()]).await)
+    })
+    .await;
+}
+
+/// A path inside a submodule (a call the interface never makes: it lists the submodule's
+/// entry only) is refused with the same sentence, and nothing inside is touched.
+#[tokio::test]
+async fn discarding_a_path_inside_a_submodule_says_so() {
+    let refused = format!("error: {SUBMODULE_NOT_DISCARDED}");
+    for path in ["sm/s.txt", "sm/u.txt", "sm/k.txt", "sm/d/"] {
+        probe(
+            &format!("discard {path}"),
+            &refused,
+            behind,
+            async |fx, w| {
+                fx.repo.write("sm/d/x.txt", b"x\n");
+                let answer = said(w.discard(&[path.to_string()]).await);
+                assert_eq!(fx.repo.read("sm/d/x.txt"), b"x\n");
+                answer
+            },
+        )
+        .await;
     }
+}
+
+// ----- the notice: submodules a step left behind -----
+
+/// What the submodule notices of a writer heard, one list of paths per notice.
+type Heard = std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>;
+
+/// A writer on `repo` whose notices of submodules left behind are collected.
+fn listening(repo: &TestRepo) -> (RepoWriter, Heard) {
+    let (writer, _) = repo.writer();
+    let heard = Heard::default();
+    let into = heard.clone();
+    writer.on_submodules_left_behind(move |paths| into.lock().unwrap().push(paths));
+    (writer, heard)
+}
+
+fn heard(heard: &Heard) -> Vec<Vec<String>> {
+    heard.lock().unwrap().clone()
+}
+
+/// A switch to a branch that records another commit for `sm` leaves it behind: told once,
+/// with its path. Undoing the switch, with `sm` still where it was, tells nothing; undoing
+/// it after the person updated `sm` to the branch's commit tells again.
+#[tokio::test]
+async fn a_switch_that_leaves_a_submodule_behind_says_so_once() {
+    let fx = behind();
+    fx.repo.git(&["config", "submodule.recurse", "true"]);
+    let (writer, notices) = listening(&fx.repo);
+    writer.branch_switch("other").await.expect("switch");
+    assert_eq!(heard(&notices), [vec!["sm".to_string()]]);
+
+    crate::common::undo_newest(&writer).await.expect("undo");
+    assert_eq!(fx.repo.git(&["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(heard(&notices).len(), 1, "sm is at main's commit again");
+
+    writer.branch_switch("other").await.expect("switch");
+    in_sm(&fx.repo, &["checkout", "-q", &fx.s2]);
+    crate::common::undo_newest(&writer).await.expect("undo");
+    assert_eq!(heard(&notices).len(), 3);
+    assert_eq!(heard(&notices)[2], ["sm"]);
+}
+
+/// A pull that moves the branch to a commit recording another commit for `sm` says so.
+#[tokio::test]
+async fn a_pull_that_leaves_a_submodule_behind_says_so() {
+    let (fx, _origin) = behind_upstream();
+    let (writer, notices) = listening(&fx.repo);
+    writer
+        .pull(None, PullMode::FfOnly, no_progress(), &CancelToken::new())
+        .await
+        .expect("pull");
+    assert_eq!(heard(&notices), [vec!["sm".to_string()]]);
+}
+
+/// The person moved `sm` themselves, and both branches record the same commit for it: the
+/// switch did not leave it behind, so nothing is said. Nor is anything said without a
+/// submodule, nor for a step that did not move HEAD.
+#[tokio::test]
+async fn nothing_is_said_when_the_step_did_not_leave_a_submodule_behind() {
+    let fx = behind();
+    fx.repo.git(&["branch", "same", "main"]);
+    in_sm(&fx.repo, &["checkout", "-q", &fx.s2]);
+    let (writer, notices) = listening(&fx.repo);
+    writer.branch_switch("same").await.expect("switch");
+    writer.stage(&["a.txt".to_string()]).await.expect("stage");
+    assert_eq!(heard(&notices), Vec::<Vec<String>>::new());
+
+    let plain = TestRepo::new();
+    plain.write("a.txt", b"a\n");
+    plain.commit("first");
+    plain.git(&["switch", "-q", "-c", "other"]);
+    plain.write("a.txt", b"b\n");
+    plain.commit("second");
+    let (writer, notices) = listening(&plain);
+    writer.branch_switch("main").await.expect("switch");
+    assert_eq!(heard(&notices), Vec::<Vec<String>>::new());
+}
+
+/// Several submodules left behind are told in one notice.
+#[tokio::test]
+async fn several_submodules_left_behind_are_told_together() {
+    let (sub, s1, s2) = source();
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("first");
+    let url = sub.path().to_str().unwrap().to_owned();
+    let at = |commit: &str| {
+        for path in ["sm", "sm2"] {
+            let out =
+                crate::common::git_output(&repo.path().join(path), &["checkout", "-q", commit]);
+            assert!(out.status.success());
+        }
+    };
+    for path in ["sm", "sm2"] {
+        repo.git(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &url,
+            path,
+        ]);
+    }
+    at(&s1);
+    repo.commit("both at S1");
+    repo.git(&["switch", "-q", "-c", "other"]);
+    at(&s2);
+    repo.commit("both at S2");
+    repo.git(&["switch", "-q", "main"]);
+    at(&s1);
+    let (writer, notices) = listening(&repo);
+    writer.branch_switch("other").await.expect("switch");
+    assert_eq!(heard(&notices), [vec!["sm".to_string(), "sm2".to_string()]]);
+}
+
+/// Timing, run by hand (`--ignored --nocapture`): 40 switches between two branches in a
+/// repository with no submodule (300 files, 10 differing), through the writer. Prints the
+/// mean and the median of one switch.
+#[tokio::test]
+#[ignore = "timing, run by hand"]
+async fn switch_timing_without_submodules() {
+    let repo = TestRepo::new();
+    for i in 0..300 {
+        repo.write(
+            &format!("d{}/f{i}.txt", i % 10),
+            format!("{i}\n").as_bytes(),
+        );
+    }
+    repo.commit("first");
+    repo.git(&["switch", "-q", "-c", "other"]);
+    for i in 0..10 {
+        repo.write(&format!("d{i}/f{i}.txt"), b"other\n");
+    }
+    repo.commit("other");
+    repo.git(&["switch", "-q", "main"]);
+    // As in the app: a listener for submodules left behind is set.
+    let (writer, _notices) = listening(&repo);
+    let mut times = Vec::new();
+    for round in 0..40 {
+        let to = if round % 2 == 0 { "other" } else { "main" };
+        let clock = std::time::Instant::now();
+        writer.branch_switch(to).await.expect("switch");
+        times.push(clock.elapsed().as_secs_f64() * 1000.0);
+    }
+    let mean = times.iter().sum::<f64>() / times.len() as f64;
+    times.sort_by(f64::total_cmp);
+    println!(
+        "TIMING | switch, no submodule | mean {mean:.2} ms | median {:.2} ms",
+        times[times.len() / 2]
+    );
 }

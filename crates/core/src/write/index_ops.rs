@@ -138,8 +138,9 @@ impl RepoWriter {
     /// Every path is checked first; if any is outside the repository, reached through a
     /// symbolic link or a file, neither tracked nor present, a tracked file that is now a
     /// folder, or a separate repository, nothing is discarded and the error names it. A
-    /// checked-out submodule named in `paths` is refused the same way, with
-    /// [`SUBMODULE_NOT_DISCARDED`]: memegit never changes the files inside one.
+    /// checked-out submodule, or a path inside a submodule, named in `paths` is refused the
+    /// same way, with [`SUBMODULE_NOT_DISCARDED`]: memegit never changes the files inside
+    /// one.
     pub async fn discard(&self, paths: &[String]) -> Result<()> {
         if paths.is_empty() {
             return Ok(());
@@ -499,6 +500,18 @@ fn plan_discard(repo: &Repo, paths: &[String]) -> Result<DiscardPlan> {
         // changing the files inside it, which memegit never does (a restore that recursed
         // into it would put back its files and empty its index), so nothing is discarded.
         let submodule = mode == Some(gix::index::entry::Mode::COMMIT);
+        // A path inside a submodule (the interface lists only the submodule's entry): Git's
+        // clean would not go in and the discard would only seem to have happened.
+        let inside_submodule = index.as_ref().is_some_and(|index| {
+            name.match_indices('/').any(|(at, _)| {
+                index
+                    .entry_by_path(name.as_bytes()[..at].as_bstr())
+                    .is_some_and(|e| e.mode == gix::index::entry::Mode::COMMIT)
+            })
+        });
+        if inside_submodule {
+            return refuse(SUBMODULE_NOT_DISCARDED.into());
+        }
         let disk = on_disk(repo.workdir(), name);
         match (tracked && !is_folder, disk) {
             (true, OnDisk::Folder) if submodule => return refuse(SUBMODULE_NOT_DISCARDED.into()),

@@ -235,6 +235,8 @@ type GraphListener = Box<dyn Fn(RepoId, u32, GraphLen, &GraphInputs) + Send + Sy
 
 /// Hears that a repository's timeline of steps changed.
 type StepsListener = Box<dyn Fn(RepoId) + Send + Sync>;
+/// Who hears which submodules a step left behind, with the tab.
+type BehindListener = Box<dyn Fn(RepoId, Vec<String>) + Send + Sync>;
 
 /// Hears that the tabs, the active tab, or a tab's folder changed.
 type SessionListener = Box<dyn Fn() + Send + Sync>;
@@ -300,6 +302,9 @@ pub struct AppState {
     graph_listener: Arc<OnceLock<GraphListener>>,
     /// Set once by [`AppState::on_steps_changed`]; every writer calls it with its tab.
     steps_listener: Arc<OnceLock<StepsListener>>,
+    /// Set once by [`AppState::on_submodules_left_behind`]; every writer calls it with its
+    /// tab.
+    behind_listener: Arc<OnceLock<BehindListener>>,
     /// Set once by [`AppState::on_session_changed`]; called with no lock held.
     session_listener: OnceLock<SessionListener>,
     /// Tests only: runs after a graph's store has started and before it is put in place,
@@ -738,6 +743,7 @@ impl AppState {
             graphs: Mutex::new(Graphs::default()),
             graph_listener: Arc::new(OnceLock::new()),
             steps_listener: Arc::new(OnceLock::new()),
+            behind_listener: Arc::new(OnceLock::new()),
             session_listener: OnceLock::new(),
             #[cfg(test)]
             before_install: OnceLock::new(),
@@ -897,6 +903,12 @@ impl AppState {
             writer.on_steps_changed(move || {
                 if let Some(listener) = listener.get() {
                     listener(id);
+                }
+            });
+            let behind = self.behind_listener.clone();
+            writer.on_submodules_left_behind(move |paths| {
+                if let Some(listener) = behind.get() {
+                    listener(id, paths);
                 }
             });
             Arc::new(writer)
@@ -1205,6 +1217,16 @@ impl AppState {
     /// call has an effect; it reaches writers made before it as well.
     pub fn on_steps_changed(&self, listener: impl Fn(RepoId) + Send + Sync + 'static) {
         let _ = self.steps_listener.set(Box::new(listener));
+    }
+
+    /// Sets who hears which submodules a step left behind, with the tab (see
+    /// [`RepoWriter::on_submodules_left_behind`]). Only the first call has an effect; it
+    /// reaches writers made before it as well.
+    pub fn on_submodules_left_behind(
+        &self,
+        listener: impl Fn(RepoId, Vec<String>) + Send + Sync + 'static,
+    ) {
+        let _ = self.behind_listener.set(Box::new(listener));
     }
 
     /// The commit graph of open repository `id`; `NotARepo` once its tab is closed.

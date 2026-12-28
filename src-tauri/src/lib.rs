@@ -340,6 +340,13 @@ pub fn run() {
                     eprintln!("memegit: could not send StepsChanged: {e}");
                 }
             });
+            let handle = app.handle().clone();
+            state.on_submodules_left_behind(move |id, paths| {
+                // The error names no path: they are the repository's text.
+                if let Err(e) = (events::SubmodulesLeftBehind { id, paths }).emit(&handle) {
+                    eprintln!("memegit: could not send SubmodulesLeftBehind: {e}");
+                }
+            });
             // One timer for the app; off in measurement mode, which must measure only
             // what it asks for.
             let seconds = match &measurement {

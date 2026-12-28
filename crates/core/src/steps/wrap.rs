@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 
 use crate::read::status::{OpKind, in_progress};
 use crate::steps::engine::blocking;
-use crate::steps::record::{self, Before, Record, records_run, refuses_without_record};
+use crate::steps::record::{self, Before, HeadRecord, Record, records_run, refuses_without_record};
 use crate::steps::scope::{self, MainRule, StepScope};
 use crate::steps::spec::{self, StepArgs, StepSpec, main_keys};
+use crate::steps::submodules;
 use crate::steps::{ANOTHER_PROGRAM, CannotUndo, Step, StepKind, UndoState, files, refs};
 use crate::write::history_ops::op_name;
 use crate::write::runner::epoch_ms;
@@ -73,6 +74,41 @@ impl RepoWriter {
     /// Set once; later calls are ignored.
     pub fn on_steps_changed(&self, listener: impl Fn() + Send + Sync + 'static) {
         self.steps.set_listener(Box::new(listener));
+    }
+
+    /// Calls `listener` with the paths of the submodules a step left behind: after a step
+    /// that moved HEAD, the submodules checked out at another commit than the one HEAD now
+    /// records, where HEAD's old commit recorded another one too ([`submodules`]). Called
+    /// at most once per step, never with an empty list. Set once; later calls are ignored.
+    /// With no listener nothing is looked at.
+    ///
+    /// [`submodules`]: crate::steps::submodules
+    pub fn on_submodules_left_behind(
+        &self,
+        listener: impl Fn(Vec<String>) + Send + Sync + 'static,
+    ) {
+        let _ = self.steps.behind_listener.set(Box::new(listener));
+    }
+
+    /// Tells the listener of [`RepoWriter::on_submodules_left_behind`] which submodules
+    /// the move of HEAD from `before` to `after` by a step of `kind` left behind, if any.
+    /// In a repository with no `.gitmodules` this is one look at the file system.
+    async fn tell_left_behind(&self, kind: StepKind, before: HeadRecord, after: HeadRecord) {
+        let Some(listener) = self.steps.behind_listener.get() else {
+            return;
+        };
+        if !submodules::may_leave_behind(kind)
+            || !submodules::worth_a_look(self.repo(), &before, &after)
+        {
+            return;
+        }
+        let repo = self.repo().clone();
+        let paths = blocking(move || submodules::left_behind(&repo, &before, &after))
+            .await
+            .unwrap_or_default();
+        if !paths.is_empty() {
+            listener(paths);
+        }
     }
 
     /// Tests: the most content one step copies, in place of [`MAX_COPY_BYTES`].
@@ -314,6 +350,7 @@ impl RepoWriter {
                 .unwrap_or_else(|_| self.after_failed(&before_record));
         record_cost += record_clock.elapsed();
         self.steps.set_last_cost(record_cost);
+        let heads = (spec.kind, before_record.head.clone(), after.head.clone());
 
         let undo = first_state(
             spec.kind,
@@ -416,6 +453,8 @@ impl RepoWriter {
         if logs_gc {
             scope::with(scope, turn.log_line(GC_HELD, Some(0), "", false)).await;
         }
+        let (kind, head_before, head_after) = heads;
+        self.tell_left_behind(kind, head_before, head_after).await;
         (result, true)
     }
 
@@ -446,6 +485,8 @@ impl RepoWriter {
             blocking(move || record::after(&spec, number, true, &held, &repo, &store))
                 .await
                 .unwrap_or_else(|_| self.after_failed(&before));
+        // From where the operation started to where it ended or stopped now.
+        let heads = (before.head.clone(), after.head.clone());
         let logs_gc = {
             let mut timeline = self.steps.timeline();
             let ended = after.in_progress.is_none();
@@ -478,6 +519,7 @@ impl RepoWriter {
         if logs_gc {
             scope::with(scope, turn.log_line(GC_HELD, Some(0), "", false)).await;
         }
+        self.tell_left_behind(kind, heads.0, heads.1).await;
         result
     }
 }

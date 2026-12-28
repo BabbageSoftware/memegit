@@ -79,10 +79,11 @@ const TRACE2_OFF: [&str; 3] = ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PER
 /// keep: `fetch` and `push` (`submodule.recurse` is their default for fetching the
 /// submodules' new commits and for checking them before a push; an explicit `false`
 /// would also turn off Git's on-demand fetching of the commits a superproject's new
-/// commits record, which a pull then lacks), `ls-remote` and `clone` (a clone is made
-/// `--no-checkout --no-recurse-submodules` and a new clone holds no work), and `config`
-/// (a setting given this way would be read back as the person's own).
-const KEEPS_SUBMODULE_RECURSE: [&str; 5] = ["fetch", "push", "ls-remote", "clone", "config"];
+/// commits record, which a pull then lacks), `ls-remote`, and `config` (a setting given
+/// this way would be read back as the person's own). `clone` is not here: it writes a
+/// working tree, and Git's clone does not read `submodule.recurse` at all, so the setting
+/// it gets changes nothing.
+const KEEPS_SUBMODULE_RECURSE: [&str; 4] = ["fetch", "push", "ls-remote", "config"];
 
 /// Git's global options that take no value, which may come before the subcommand.
 const VALUELESS_GLOBAL_OPTIONS: [&str; 9] = [
@@ -118,9 +119,49 @@ fn keeps_submodule_recurse(args: &[String]) -> bool {
     false
 }
 
+/// Whether `git args` sets `submodule.recurse` itself, before its subcommand: `-c
+/// submodule.recurse[=…]` or `--config-env=submodule.recurse=…`, the key in any case. Git
+/// reads such a setting after the environment's, so it would win over the runner's
+/// `false`; [`GitRunner::run`] refuses such a command.
+fn sets_submodule_recurse(args: &[String]) -> bool {
+    let is_key = |setting: &str| {
+        let key = setting.split_once('=').map_or(setting, |(key, _)| key);
+        key.eq_ignore_ascii_case("submodule.recurse")
+    };
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-c" => {
+                if iter.next().is_some_and(|setting| is_key(setting)) {
+                    return true;
+                }
+            }
+            "-C" => {
+                iter.next();
+            }
+            a if a.starts_with("--config-env=") => {
+                if is_key(&a["--config-env=".len()..]) {
+                    return true;
+                }
+            }
+            a if a.starts_with('-') => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// What [`GitRunner::run`] answers, with nothing run, for a command whose own arguments
+/// set `submodule.recurse` ([`sets_submodule_recurse`]): a mistake in memegit.
+const SETS_SUBMODULE_RECURSE: &str =
+    "memegit refused to run a Git command that sets submodule.recurse itself. Nothing was run.";
+
 /// The settings `git args` gets through the environment: the command's own `config`,
 /// then `submodule.recurse=false` unless the command keeps the person's setting
-/// ([`keeps_submodule_recurse`]). Last, so it holds over a setting of the command's.
+/// ([`keeps_submodule_recurse`]). Last, so it holds over a `submodule.recurse` in the
+/// command's `config` and in every configuration file. A `-c` in the arguments would
+/// hold over it (Git reads those after the environment): [`GitRunner::run`] refuses a
+/// command whose arguments set it.
 fn command_config(args: &[String], mut config: Vec<(String, String)>) -> Vec<(String, String)> {
     if !keeps_submodule_recurse(args) {
         config.push(("submodule.recurse".into(), "false".into()));
@@ -529,6 +570,9 @@ impl GitRunner {
         context: PromptContext,
         cancel: &CancelToken,
     ) -> Result<GitOutput> {
+        if sets_submodule_recurse(&cmd.args) {
+            return Err(CoreError::new(ErrorKind::Internal, SETS_SUBMODULE_RECURSE));
+        }
         let env = tokio::select! {
             env = self.env.get() => env,
             _ = cancel.cancelled() => return Err(cancelled()),
@@ -2270,7 +2314,8 @@ mod tests {
             (&["-c", "protocol.ext.allow=never", "fetch", "origin"], true),
             (&["push", "origin", "main"], true),
             (&["ls-remote", "origin"], true),
-            (&["clone", "--no-checkout", "--", "u", "d"], true),
+            (&["clone", "--no-checkout", "--", "u", "d"], false),
+            (&["clone", "--progress", "--", "u", "d"], false),
             (&["config", "--get", "user.name"], true),
             (&["switch", "--no-guess", "--end-of-options", "main"], false),
             (&["checkout", "main"], false),
@@ -2293,6 +2338,9 @@ mod tests {
             // told: not kept, even when the value looks like one on the list.
             (&["--git-dir", "fetch", "switch", "x"], false),
             (&["--unknown", "fetch"], false),
+            (&["stash", "push"], false),
+            (&["-C", "push", "switch"], false),
+            (&["remote", "update"], false),
             (&[], false),
         ] {
             assert_eq!(keeps_submodule_recurse(&strings(args)), keeps, "{args:?}");
@@ -2300,6 +2348,40 @@ mod tests {
             let off = vec![("submodule.recurse".to_string(), "false".to_string())];
             assert_eq!(config.is_empty(), keeps, "{args:?}");
             assert!(keeps || config == off, "{args:?}");
+        }
+    }
+
+    /// A command whose own arguments set `submodule.recurse` before its subcommand, in
+    /// any case, is told apart; the words after the subcommand are not options of Git's.
+    #[test]
+    fn a_command_setting_submodule_recurse_itself_is_told() {
+        for (args, sets) in [
+            (&["-c", "submodule.recurse=true", "switch", "x"][..], true),
+            (&["-c", "Submodule.Recurse=1", "fetch"], true),
+            (&["-c", "submodule.recurse", "merge"], true),
+            (
+                &[
+                    "-C",
+                    "/w",
+                    "-c",
+                    "a=b",
+                    "-c",
+                    "SUBMODULE.RECURSE=false",
+                    "rm",
+                ],
+                true,
+            ),
+            (&["--config-env=submodule.recurse=V", "switch"], true),
+            (&["-c", "submodule.recurseX=1", "switch"], false),
+            (
+                &["-c", "a=b", "switch", "-c", "submodule.recurse=true"],
+                false,
+            ),
+            (&["switch", "--create", "submodule.recurse"], false),
+            (&["-C", "submodule.recurse=true", "status"], false),
+            (&[], false),
+        ] {
+            assert_eq!(sets_submodule_recurse(&strings(args)), sets, "{args:?}");
         }
     }
 

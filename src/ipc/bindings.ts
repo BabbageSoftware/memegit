@@ -1146,6 +1146,7 @@ export const events = {
 	repoChanged: makeEvent<RepoChanged, RepoChanged>("repo-changed"),
 	repoGone: makeEvent<RepoGone, RepoGone>("repo-gone"),
 	stepsChanged: makeEvent<StepsChanged, StepsChanged>("steps-changed"),
+	submodulesLeftBehind: makeEvent<SubmodulesLeftBehind, SubmodulesLeftBehind>("submodules-left-behind"),
 };
 
 /** Built-in Tauri events */
@@ -6600,6 +6601,22 @@ export type StepList_Serialize = {
 export type StepsChanged = {
 	/**  The tab whose timeline changed. */
 	id: RepoId,
+};
+
+/**
+ *  A step in repository `id` moved HEAD and left the submodules at `paths` checked out at
+ *  another commit than the one HEAD now records, where HEAD's old commit recorded another
+ *  one too: memegit never updates a submodule. Sent from `lib.rs`, once per step, never
+ *  with an empty list. The paths are the repository's own text. The interface says, as
+ *  information: `Submodule PATH is not at the commit this branch records. memegit does not
+ *  update submodules: run "git submodule update" in the terminal.`, or for several `N
+ *  submodules are not at the commits this branch records. …`.
+ */
+export type SubmodulesLeftBehind = {
+	/**  The tab whose step left them. */
+	id: RepoId,
+	/**  The submodules' paths, relative to the working tree. */
+	paths: string[],
 };
 
 /**  The interface's colours: light, dark, or following the system. */

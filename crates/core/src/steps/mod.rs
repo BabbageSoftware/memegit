@@ -28,6 +28,7 @@ pub mod refs;
 pub(crate) mod remotes;
 pub(crate) mod scope;
 pub(crate) mod spec;
+pub(crate) mod submodules;
 mod upstreams;
 mod worktrees;
 mod wrap;
@@ -727,6 +728,9 @@ pub(crate) struct Steps {
     /// the write turn first, except a write refused before it runs, which calls it while
     /// it still holds the turn. Set once (`RepoWriter::on_steps_changed`).
     listener: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Called with the paths of the submodules a step left behind (see [`submodules`]).
+    /// Set once (`RepoWriter::on_submodules_left_behind`); with none set nothing is looked at.
+    pub(crate) behind_listener: OnceLock<Box<dyn Fn(Vec<String>) + Send + Sync>>,
     /// The time the newest step's before and after records took.
     last_cost: Mutex<Option<Duration>>,
     /// How many times a timeline read ran the target's planner: see
@@ -749,6 +753,7 @@ impl Steps {
             timeline: Mutex::new(Timeline::default()),
             store: Arc::new(UndoStore::new(git_dir)),
             listener: OnceLock::new(),
+            behind_listener: OnceLock::new(),
             last_cost: Mutex::new(None),
             #[cfg(any(test, feature = "test-support"))]
             planner_runs: std::sync::atomic::AtomicU32::new(0),

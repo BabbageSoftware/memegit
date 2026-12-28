@@ -261,6 +261,26 @@ async fn submodule_recurse_is_off_for_every_command_but_the_allow_lists() {
     assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "true");
 }
 
+/// A command whose own arguments set `submodule.recurse` is refused before Git starts:
+/// such a `-c` would hold over the runner's `false`.
+#[tokio::test]
+async fn a_command_that_sets_submodule_recurse_itself_is_refused() {
+    let s = setup();
+    for setting in ["submodule.recurse=true", "SubModule.Recurse=1"] {
+        let err = s
+            .writer
+            .run(cmd(&["-c", setting, "var", "-l"]))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Internal);
+        assert_eq!(
+            err.message,
+            "memegit refused to run a Git command that sets submodule.recurse itself. Nothing was run."
+        );
+    }
+    assert!(s.oplog.list().is_empty(), "nothing ran");
+}
+
 #[tokio::test]
 async fn a_failure_shows_no_secret_in_message_or_detail() {
     let s = setup();
