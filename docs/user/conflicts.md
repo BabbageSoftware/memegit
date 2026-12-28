@@ -28,6 +28,9 @@ The banner offers **Continue**, **Skip** (for a rebase, cherry-pick and revert) 
 While an operation is stopped with conflicted files, a line under it can show what automatic
 resolution did, with **Accept all** or **Resolve automatically**
 ([Automatic conflict resolution](auto-resolve.md)).
+A file it leaves stays conflicted for you, with the reason; one of them is
+`The file nests too deeply to merge here.`, for a file whose brackets or syntax nest too deep to
+merge safely (for example a very long `a + b + …` chain). The other files are still resolved.
 
 Conflicts left by applying a stash show `Applying a stash left conflicts.` with no buttons, and,
 for example, `Resolve each of the 2 conflicted files in the working changes; the stash was

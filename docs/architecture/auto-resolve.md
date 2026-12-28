@@ -169,6 +169,8 @@ With an older Git, the first `merge-file` answers 129 and every later file is le
 - `MAX_DEPTH` = 256: a version nested deeper in `(`, `[`, `{`, or with a line indented by more
   than 512 spaces or tabs, is `TooDeep`, left before the library sees it, since a stack overflow
   cannot be caught.
+- `MAX_TREE_DEPTH` = 1,024 (`depth.rs`): a code version whose syntax tree is deeper is `TooDeep`
+  too. See [The depth guard](#the-depth-guard).
 - The record is read up to 8 MiB (`MAX_RECORD_BYTES`, "far above 200 entries").
 
 ### Inside `resolve_within`
@@ -178,7 +180,9 @@ for one, `read::diff::is_binary`, or not UTF-8); `Generated` by name or by `@gen
 `DO NOT EDIT` in the first five lines of a version; `Declined` (an ending in
 `weave_core::DECLINED_EXTENSIONS`) or `NoGrammar` (an ending not in `EXTENSIONS`); `MarkerLine`
 on any input; `WhitespaceOnly`; `TooDeep`; `OutOfTime` (the run's deadline, asked through the
-`expired` closure).
+`expired` closure). `TooDeep` is decided in two steps: the bracket and indentation count
+(`too_deep`, on the calling thread), then the syntax tree's depth (`depth::too_deep`, on a
+thread of its own with the library's stack).
 
 The library then runs `weave_core::entity_merge_fmt` with plain Git-style markers (length 7,
 not enhanced) and `Host::default()`, a host that grants nothing: no line merge in a process, no
@@ -264,13 +268,74 @@ Its limits, both ways:
 ### The thread and its stack
 
 `on_own_thread` runs the library and every parse of the sides and the result on a scoped thread
-named `memegit-auto-resolve` with a `STACK_BYTES` (64 MiB) stack, inside `catch_unwind`. A panic
+named `memegit-auto-resolve` with a `STACK_BYTES` (96 MiB) stack, inside `catch_unwind`. A panic
 or a thread that cannot start is `Panicked`. The run itself calls `resolve_within` through
-`tokio::task::spawn_blocking`, so the async runtime's threads never parse. A stack overflow
-cannot be caught, which is why `TooDeep` is decided before the library sees a version.
-`a_bracket_free_operator_chain_at_the_size_cap_fits_the_stack` runs a chain of `a + a + …` as
-long as the size cap allows, in TypeScript and Python, on the 64 MiB stack and on a quarter of
-it.
+`tokio::task::spawn_blocking`, so the async runtime's threads never parse; the blocking pool's
+own stack (2 MiB) runs only the checks that do not recurse. A stack overflow cannot be caught,
+which is why `TooDeep` is decided before the library sees a version. The stack is reserved, not
+committed: a file that nests little touches little of it.
+
+### The depth guard
+
+The vendored library recurses over the syntax trees of the three versions with no cap of its
+own. The deepest recursion is `weave-core`'s element merge (`merge_node` and
+`merge_collection` in `elements.rs`, for Go, JavaScript, TypeScript and Python): it goes one call
+further down at every level of the tree where both sides changed something below. Any nesting
+makes such a level, and many need no bracket: `a + b + …`, `a.b.c…`, `!!!a`, `a ? b : c ? …`,
+`a => b => …`, `A<A<…>>`, `not not …`, `lambda: lambda: …`. Before this guard, a TypeScript,
+JavaScript, Python or Go file with a long enough chain of that kind, edited near its innermost
+end by both sides, overflowed the 64 MiB stack the library had then (about 21,000 levels in a debug build; the
+size cap allows 150,000), and the app quit.
+
+`depth.rs` measures each version's tree before the library sees it: it parses the version with
+the library's own function and grammar (`sem_core`'s `language_config_for_content` and
+`parse_tree`) and walks the tree with a cursor. Tree-sitter's parser and its cursor keep their
+stacks on the heap, so the measure uses no stack per level. It counts every node (named or
+not), so every level the library can recurse through is counted. A version deeper than
+`MAX_TREE_DEPTH` (1,024) is `TooDeep`; the library is not called.
+
+JSON and TOML are not walked: `serde_json` refuses more than 128 levels (the
+`unbounded_depth` feature, which `cargo_metadata` turns on in the app's build, only adds a call
+that lifts the limit; nothing calls it), `toml`'s parser refuses more than 80 levels of arrays,
+inline tables or dotted key parts, and `MAX_DEPTH` leaves deeper brackets first anyway.
+
+The numbers, measured in a debug build, whose frames are the largest
+(`resolve::depth::tests::measure`: the level at which a probe first overflows a 512 KiB and a
+1 MiB stack, each in a child process, and the slope between them):
+
+| Recursion | Driven by | Stack per level | Bound |
+| --- | --- | --- | --- |
+| element merge, arrays (`merge_node`, `merge_collection`) | nested arrays both sides edit inside | 13,797 bytes | `MAX_DEPTH` brackets, `MAX_TREE_DEPTH` |
+| element merge, objects | nested objects (2 tree levels each) | 8,456 bytes | as above |
+| element merge, any chain | `a + …`, `a.b…`, `!a`, `?:`, `=`, `=>`, `void`, `A<…>`, parentheses, `not`, `lambda` | 3,158 bytes | `MAX_TREE_DEPTH` |
+| `toml`'s parser (rule 4 and the library) | nested arrays, inline tables | 13,443 to 20,164 bytes | 80 levels, its own limit |
+| `serde_json` (rule 4 and the library) | nested arrays, objects | under 26 bytes | 128 levels, its own limit |
+| Rust and Java, any construct | | under 26 bytes (the element merge does not take these languages) | `MAX_TREE_DEPTH` |
+| `else if` ladders, any language | | under 13 bytes | `MAX_TREE_DEPTH` |
+| siblings (statements, functions, keys, array elements) | the number of siblings | no recursion seen (15,000 to 22,000 siblings on 512 KiB to 2 MiB) | `MAX_SIDE_BYTES` |
+
+The arithmetic, in `depth.rs` at `MAX_TREE_DEPTH`: 1,024 levels × 20 KiB (the worst measured
+cost, rounded up) = 20 MiB; `STACK_BYTES` = 96 MiB is a safety factor of 4.8. That covers the
+merged output, which joins text from both sides and so can nest at most about twice as deep as
+either, and leaves room besides; release frames are smaller. The cap is 2.8 times the deepest
+real file found among 23,496 (lightningcss's `ast.d.ts`, a union of some 360 types, 361
+levels; every other file is within 220).
+
+What the guard costs, in a debug build: 74 µs for an ordinary three-line conflict (whose whole
+resolve takes 1.6 ms), 95 ms for a 300 KB file (whose resolve takes 840 ms), and 0.56 s to
+measure a 5 MB file (a size never tried: the size cap leaves it first).
+
+The tests (`depth_tests.rs`): `every_family_past_the_cap_is_left_as_too_deep` (every construct
+above in every compiled-in language, and JSON and TOML); `the_named_deep_inputs_are_left_as_too_deep`
+(a 100,000-term `a+b+…` chain, a long `a.b.c…` chain, an `else if` ladder, nested template
+strings and f-strings, deep JSON and TOML; YAML is not tried);
+`a_bracket_free_chain_overflows_the_stack_unguarded_and_is_left_guarded` (the danger, in a child
+process, on the production stack); `a_version_exactly_at_the_cap_resolves_on_the_resolvers_thread`
+(the stack fits the cap: 1,024 levels resolve through the guarded `resolve`, 1,025 are left);
+`nested_comments_are_not_a_deep_tree_and_do_not_overflow`; and, on a real repository,
+`a_file_that_nests_too_deep_is_left_and_the_others_are_resolved` (`auto_resolve_write.rs`).
+`a_bracket_free_operator_chain_at_the_size_cap_fits_the_stack` (`pure.rs`) runs a chain that
+only one side's function holds, which the element merge does not descend.
 
 ### Why `panic = "unwind"` stays
 

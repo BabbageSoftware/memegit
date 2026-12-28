@@ -721,20 +721,25 @@ both sides, an empty blob into the object store (`git hash-object -w`).
 
 ### Repository content is merged behind caps, on a thread of its own
 
-- **Rule:** a version is merged only when it is at most 300 KiB, UTF-8 text, and nested at most
-  256 brackets deep (or 512 leading spaces or tabs); the library and every parse run on a thread
-  with a 64 MiB stack inside `catch_unwind`, and a run stops starting files after 200 files or
+- **Rule:** a version is merged only when it is at most 300 KiB, UTF-8 text, nested at most
+  256 brackets deep (or 512 leading spaces or tabs), and, for code, at most 1,024 levels deep in
+  its syntax tree (measured without recursing); the library and every parse run on a thread
+  with a 96 MiB stack inside `catch_unwind`, and a run stops starting files after 200 files or
   5 s.
 - **Why:** "a stack overflow cannot be caught", so depth is bounded before the library sees a
   version; a panic leaves one file (`Panicked`) instead of ending the app, which is why the
   release profile keeps `panic = "unwind"`; the size cap keeps one file near a tenth of a second
-  (`pure.rs` comments on `MAX_SIDE_BYTES`, `MAX_DEPTH`, `STACK_BYTES`).
+  (`pure.rs` comments on `MAX_SIDE_BYTES`, `MAX_DEPTH`, `STACK_BYTES`; `depth.rs` on
+  `MAX_TREE_DEPTH`, with the stack arithmetic).
 - **Where:** `resolve::pure::resolve_within`, `on_own_thread`, `too_deep`;
+  `resolve::depth::too_deep`;
   `resolve::ops::run` (`MAX_FILES`, `TIME_LIMIT`).
 - **Test:** `a_file_nested_ten_thousand_deep_is_left_before_the_library_and_the_process_lives`
   (`auto_resolve_guards.rs`), `a_panic_in_the_library_leaves_the_file` and
   `a_version_over_the_size_limit_is_left_without_calling_the_library` (`auto_resolve.rs`),
-  `a_bracket_free_operator_chain_at_the_size_cap_fits_the_stack` (`pure.rs`).
+  `a_bracket_free_operator_chain_at_the_size_cap_fits_the_stack` (`pure.rs`), and the tests in
+  `resolve/depth_tests.rs` (`a_bracket_free_chain_overflows_the_stack_unguarded_and_is_left_guarded`,
+  `a_version_exactly_at_the_cap_resolves_on_the_resolvers_thread`, among others).
 
 ### A path from the interface is one the core has just listed as conflicted
 

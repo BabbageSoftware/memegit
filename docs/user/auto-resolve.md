@@ -256,7 +256,12 @@ These are left for you:
   `#[repr(…)]` attribute (`Both sides changed an enum or the layout of a type.`);
 - both sides added a member with the same value to one parent, such as two Python enum members
   or two constants of one Go `const` block given the same number
-  (`Both sides added a member with the same value.`).
+  (`Both sides added a member with the same value.`);
+- a version nests too deep to merge safely (`The file nests too deeply to merge here.`): more
+  than 256 brackets, a line indented by more than 512 spaces or tabs, or more than 1,024 levels
+  in its syntax. Chains such as `a + b + c + …`, `a.b.c…` or `!!!a` nest in the syntax without
+  brackets, so a very long one counts too. Ordinary files stay far below these limits; the
+  deepest file found among some 23,000 real ones is 361 levels deep.
 
 A file is also left when Git does not write it as stored or does not merge it as text, or when
 it was changed after the conflict.
@@ -281,7 +286,7 @@ The list under the banner gives one of these sentences for each file left:
 | `Both sides changed an enum or the layout of a type.` | See above. |
 | `The result would not keep every change from both sides.` | A line one side added or removed would be missing, or a line would be doubled or new. |
 | `Both sides added a member with the same value.` | See above. |
-| `The file nests too deeply to merge here.` | More than 256 brackets deep, or a line indented by more than 512 spaces or tabs. |
+| `The file nests too deeply to merge here.` | More than 256 brackets deep, a line indented by more than 512 spaces or tabs, or more than 1,024 levels deep in its syntax (a very long chain such as `a + b + …` counts). |
 | `The file could not be read as its language.` | The merge stopped unexpectedly on this file. |
 | `The run ran out of time.` | The run reached its time limit of 5 seconds. |
 | `Git converts this file when it writes it (line endings, encoding or a filter).` | Your Git settings change the file between what Git stores and what is on disk. |
