@@ -226,7 +226,7 @@ Support/com.memegit.app/crash.log` on macOS. Each record starts with its UTC tim
 | `start` | A run began: version, system, process id and, on Windows, the executable's module base. |
 | `exit` | One line per step of a deliberate end, in order: `exit requested: the last window closed` or `exit requested by the app` (with its code, or `restart`), `window 'main' close requested`, `window 'main' destroyed`, `exit event`, `the updater ends the process to install`, `restart after installing an update`. |
 | `panic` | A Rust panic. The record names the version, the system, the module base (Windows), the thread, the source line, the message and a backtrace. |
-| `native crash` | Windows only: an exception nothing handled, such as an access violation (`code 0xC0000005`) in `unsafe` code. Windows Error Reporting still runs afterwards. |
+| `native crash` | Windows only: an exception nothing handled, such as an access violation (`code 0xC0000005`) in `unsafe` code or a stack overflow (`code 0xC00000FD`). Windows Error Reporting still runs afterwards. The line is described below. |
 | `unclean end` | Written at the next start: the run named ended without a clean exit. |
 
 How to read the tail of a run (from its `start` line on):
@@ -241,6 +241,33 @@ How to read the tail of a run (from its `start` line on):
 
 The module base turns an address into an offset in `memegit.exe` (address minus base), which
 names a function only with that build's symbol file; release builds do not keep one yet.
+
+A `native crash` line, on one line:
+
+    [2026-12-28T10:00:00.123Z] native crash: code 0xC00000FD at 0x00007FF7C47291C7, module base
+    0x00007FF7C2BF0000, thread 95620, main thread, stack 0x000000E3C1A00000 to 0x000000E3C2200000,
+    sp 0x000000E3C1A01FF0, returns +0xBA8213 +0x4F21A0 +0x1F00A
+
+Up to `thread N` it is what 0.2.2 wrote. Then:
+
+- `main thread` or `not the main thread`: whether the thread is the one that installed the
+  filter at start (the main thread, which runs the window and Tauri's command handlers);
+  `main thread unknown` when that id was not kept.
+- `stack <lowest> to <highest>`: the thread's stack (`GetCurrentThreadStackLimits`), and `sp`:
+  the stack pointer at the fault (the context's `Rsp`). For a stack overflow, `sp` is near the
+  lowest address; the gap between them says how much was left.
+- `returns`: up to 16 return-address candidates, as offsets from the module base, nearest the
+  stack pointer first. They are words read from the stack between `sp` and the stack's highest
+  address (at most 64 KiB of it, never outside the thread's own stack) whose value falls inside
+  `memegit.exe`. Most are return addresses, so they name the calls that led to the fault; a stale
+  one or a pointer to the program's data can be among them. `returns none`: none was found;
+  `returns not read`: the stack pointer or the bounds were not known. No other stack content is
+  written, since it can hold passwords or tokens.
+
+The filter allocates nothing and uses about 1.5 KiB of stack beyond what the system calls it
+makes take. After a stack overflow only the stack the system keeps back for handlers is left;
+at install the filter asks for 20 KiB of it on the main thread (`SetThreadStackGuarantee`),
+the amount Rust's own runtime asks for its overflow message, and never lowers a larger one.
 
 Each run keeps a marker, `session-<pid>.running`, beside the log while it runs; a second instance
 has its own. A measurement run (`--measure`) writes no marker and no `start` or `exit` line. A run
