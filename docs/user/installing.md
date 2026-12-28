@@ -65,3 +65,48 @@ gh attestation verify <file> -R BabbageSoftware/perseus
 ```
 
 shows that the file was built from this repository by its release workflow.
+
+## Coming from memegit
+
+GitPerseus was called memegit up to version 0.2.2. memegit 0.2.2 updates itself to GitPerseus.
+
+**What comes along.** The first time GitPerseus starts, it copies across, once:
+
+- your settings: theme, recent repositories, open tabs, how many commits load, merging, the
+  default pull, auto fetch, priority branches, automatic conflict resolution and automatic
+  updates. Each value is checked as GitPerseus checks its own settings file; a value it would
+  not accept is dropped or set to its default, and a file it cannot read gives every default.
+- the SSH key memegit made for GitHub, so a key you added to GitHub keeps working. It is still
+  listed on GitHub as `memegit (<date>)`.
+
+Inside each repository, GitPerseus also finishes what memegit left stopped there: a conflict it
+resolved automatically, and an interactive rebase stopped on a line. memegit's own folders are
+never changed or deleted.
+
+**What does not come along.**
+
+- **Your GitHub sign-in.** GitPerseus never reads memegit's. Connect again in **Settings** ›
+  **GitHub** ([GitHub](github.md)). memegit's sign-in stays where memegit kept it until you
+  remove it:
+  - macOS: open **Keychain Access**, search for `com.memegit.app.github` in the login keychain,
+    and delete that item.
+  - Windows: open **Credential Manager** › **Windows Credentials**, find the generic credential
+    `com.memegit.app.github`, and choose **Remove**.
+- The crash log, and anything memegit kept only while it ran.
+
+**The active remote.** memegit kept each repository's active remote as `memegit.activeRemote`
+in the repository's Git configuration; GitPerseus writes `perseus.activeRemote`. While a
+repository has only the old one, GitPerseus uses it. Once you choose an active remote in
+GitPerseus, the new one is written and wins; the old one stays, unused, and you can remove it
+with `git config --unset memegit.activeRemote`.
+
+**After the update.**
+
+- macOS: the update replaces the app inside its folder, so it can still be at
+  `/Applications/memegit.app`. You can rename it to `GitPerseus.app` while it is not running.
+- Windows: GitPerseus installs into `%LOCALAPPDATA%\GitPerseus`; memegit's own install in
+  `%LOCALAPPDATA%\memegit` can stay beside it. If memegit is still listed in **Settings** ›
+  **Apps**, uninstall it there; your settings and key have been copied already.
+- memegit's folders can be deleted by hand once you no longer need them: on macOS
+  `~/Library/Application Support/com.memegit.app`; on Windows `%APPDATA%\com.memegit.app` and
+  `%LOCALAPPDATA%\com.memegit.app`.

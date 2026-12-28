@@ -84,3 +84,23 @@ fn windows_builds_a_per_user_nsis_installer_that_fetches_webview2_only_when_miss
     }
     assert_eq!(value["identifier"], json!("com.gitperseus.app"));
 }
+
+/// The names the app's rename from memegit decided: GitPerseus for a person, `perseus` for
+/// the binary, the identifier the settings folder and secret store follow, the publisher the
+/// Windows installer registers; updates read from the renamed repository first, then from
+/// the old address, whichever answers, with the same public key.
+#[test]
+fn the_app_is_gitperseus_and_reads_updates_from_both_addresses() {
+    let (_, config, _) = merged(Target::MacOS);
+    assert_eq!(config.product_name.as_deref(), Some("GitPerseus"));
+    assert_eq!(config.main_binary_name.as_deref(), Some("perseus"));
+    assert_eq!(config.identifier, "com.gitperseus.app");
+    assert_eq!(config.bundle.publisher.as_deref(), Some("BabbageSoftware"));
+    assert_eq!(
+        shared()["plugins"]["updater"]["endpoints"],
+        json!([
+            "https://github.com/BabbageSoftware/perseus/releases/latest/download/latest.json",
+            "https://github.com/BabbageSoftware/memegit/releases/latest/download/latest.json"
+        ])
+    );
+}

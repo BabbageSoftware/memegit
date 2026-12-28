@@ -222,6 +222,8 @@ Press **Disconnect** in the **Account** row.
 
 - Your sign-in is kept in the macOS Keychain, and in memory while the app runs.
   It is not written anywhere else.
+- A sign-in made in memegit (the app's name up to 0.2.2) is not used: connect again. How to
+  remove it: [Coming from memegit](installing.md#coming-from-memegit).
 - The Keychain is not read at launch: it is read the first time the app needs to know whether
   you are connected.
 - The SSH key pair is kept in a folder of the app's own, next to its settings.

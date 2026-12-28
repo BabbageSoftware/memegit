@@ -17,7 +17,7 @@ use perseus_core::{CoreError, ErrorKind, Result};
 use serde::{Deserialize, Serialize};
 
 /// The settings file's name, in the app's config folder.
-const FILE: &str = "settings.json";
+pub(crate) const FILE: &str = "settings.json";
 
 /// Commits a repository's graph loads unless the settings say otherwise.
 pub const DEFAULT_GRAPH_COMMIT_LIMIT: u32 = 1000;
@@ -279,14 +279,23 @@ pub fn read(dir: &Path) -> std::io::Result<Settings> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
         Err(e) => return Err(e),
     };
-    match serde_json::from_slice(&bytes) {
-        Ok(settings) => Ok(settings),
-        Err(_) => {
+    match parse(&bytes) {
+        Some(settings) => Ok(settings),
+        None => {
             // Keep the unreadable file for the user; a failed rename only loses the copy.
             let _ = std::fs::rename(&path, dir.join(format!("{FILE}.bad")));
             Ok(Settings::default())
         }
     }
+}
+
+/// The settings in a settings file's `bytes`, each field checked as its `deserialize_with`
+/// says (a value out of range brought in or dropped, an unknown field ignored); `None` when
+/// they are not a JSON object of settings. The one parse of a settings file, the app's own
+/// ([`read`]) and the one carried over from before the app's rename
+/// ([`crate::carry_over`]).
+pub(crate) fn parse(bytes: &[u8]) -> Option<Settings> {
+    serde_json::from_slice(bytes).ok()
 }
 
 /// Whether a change must be written at once: when anything but the active tab changed.

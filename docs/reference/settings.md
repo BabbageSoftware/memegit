@@ -44,6 +44,24 @@ its fields, and what is kept elsewhere. How to change a setting is on
     uses the defaults and saves nothing, and says once: `Settings could not be read, so this
     run uses the defaults and saves nothing. Your settings file is unchanged.`
   - A missing field gets its default. A field the app does not know is ignored.
+- **Carried over from memegit** (`carry_over.rs`, at launch before the read, not in
+  measurement mode): while the app's folder has no `settings.json` (nothing at that name, a link
+  included), the folder `com.memegit.app` beside it (the app's folder before its rename, up to
+  0.2.2; the parent resolved with no link in it) is read:
+  - its `settings.json`, opened without following a link anywhere in its path, a regular file of
+    at most 4 MiB (`MAX_OLD_SETTINGS`), parsed by the same `settings::parse` as the app's own
+    file (each field checked as the table below says, an unknown field dropped), then written
+    to the app's folder by `settings::save`;
+  - the SSH key pair `ssh/memegit_ed25519` and `.pub` in memegit's key folder, carried by
+    `github::key::carry` when the app has no key file of its own: each half a regular file reached
+    with no link, the private one at most 16 KiB and in OpenSSH's format, the public one one
+    `ssh-ed25519` line of at most 4 KiB; written as a new key is (folder `0700`, files `0600`).
+  - Once: an old settings file that was refused, or a key carried with no old settings file, still
+    ends the step with the defaults written, so it does not run again. Anything that fails is
+    skipped and the launch goes on; a refused or unwritten old file is said on standard error.
+  - Not carried: the GitHub sign-in (memegit's secret store item `com.memegit.app.github` is never
+    read), `settings.json.bad`, the crash log, leftover temporary files, the web view's data. The
+    old folder is never written.
 - **Measurement mode** (`AppState::without_settings`) reads and writes no settings file; a
   change made in it lasts for the run. The auto fetch timer is off in it (`lib.rs`).
 
