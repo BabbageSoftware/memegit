@@ -3,15 +3,16 @@
  * same entries for the selected commit, and the drop menu picks its cherry-pick, revert and
  * resets by id (`pairActions.ts`). The commit is captured by its id (never a row number).
  * Why an item is disabled, in order: a write is running, the commit is a merge (cherry-pick
- * and revert), there is no commit on the current branch yet; the interactive rebase also
- * when HEAD is detached, and then when the commit is a merge. `Open on GitHub` comes last,
- * only while the active remote is on GitHub.
+ * and revert), there is no commit on the current branch yet; `Reset BRANCH here…` and the
+ * interactive rebase also when HEAD is detached, and the rebase then when the commit is a
+ * merge. `Open on GitHub` comes last, only while the active remote is on GitHub.
  *
- * Cherry-pick, revert, the resets and the checkout write through the write gate
- * (`refs/actions.ts`); the hard reset asks a confirmation first. `New branch here…` and the
- * interactive rebase open their dialog; `Open on GitHub` asks the core to open the page.
+ * Cherry-pick, revert, the soft and mixed resets and the checkout write through the write gate
+ * (`refs/actions.ts`). `Reset BRANCH here…` opens the reset dialog, which asks what happens to
+ * the work the reset would lose; `New branch here…` and the interactive rebase open theirs;
+ * `Open on GitHub` asks the core to open the page.
  */
-import { checkout, cherryPick, headName, reset, revert, short, type CommitTarget, type Workbench } from "../refs/actions";
+import { checkout, cherryPick, headName, openReset, reset, revert, short, type CommitTarget, type Workbench } from "../refs/actions";
 import { DETACHED, detached, HOLDS_MERGE } from "../rebase/open";
 import { oneLine } from "../oplog/text";
 import { isUnborn } from "../status/head";
@@ -24,6 +25,9 @@ type Item = Omit<Action, "kind" | "disabled">;
 
 /** Why nothing can be done to the current branch's history yet. */
 export const NO_HEAD = "There is no commit on the current branch yet";
+
+/** Why `Reset BRANCH here…` is disabled on a detached HEAD: the core's own refusal (`NOT_ON_BRANCH`). */
+export const NOT_ON_BRANCH = "HEAD is not on a branch. Switch to a branch to reset it.";
 
 /** Why cherry-pick and revert are disabled for a merge commit. */
 export const MERGE_COMMIT = "memegit cannot do this with a merge commit: it needs a choice of parent";
@@ -73,6 +77,17 @@ export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: 
     "separator",
     item(
       {
+        id: "commit.reset.ask",
+        label: `Reset ${branch} here…`,
+        title: "Moves the branch; asks what happens to your work",
+        preview: "ResetHard",
+        run: () => openReset(bench, commit.oid, id),
+        ghost: ask("Reset"),
+      },
+      noHead ?? (detached(refs?.head) ? NOT_ON_BRANCH : null),
+    ),
+    item(
+      {
         id: "commit.reset.soft",
         label: `Reset ${branch} here: soft`,
         title: "Moves the branch; your changes stay, staged",
@@ -89,18 +104,6 @@ export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: 
         title: "Moves the branch; your changes stay, unstaged",
         preview: "ResetMixed",
         run: () => reset(bench, commit, "Mixed"),
-        ghost: ask("Reset"),
-      },
-      noHead,
-    ),
-    item(
-      {
-        id: "commit.reset.hard",
-        label: `Reset ${branch} here: hard…`,
-        danger: true,
-        title: "Moves the branch and discards uncommitted changes",
-        preview: "ResetHard",
-        run: () => reset(bench, commit, "Hard"),
         ghost: ask("Reset"),
       },
       noHead,

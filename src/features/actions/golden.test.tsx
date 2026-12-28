@@ -293,6 +293,12 @@ test("reference menus, idle", () => {
         },
         {
           "danger": false,
+          "disabled": false,
+          "text": "Reset main to feat…",
+          "title": "Moves the branch; asks what happens to your work",
+        },
+        {
+          "danger": false,
           "disabled": true,
           "text": "Pull feat",
           "title": "feat has no upstream. Set one from its menu.",
@@ -414,6 +420,12 @@ test("reference menus, idle", () => {
         {
           "danger": false,
           "disabled": false,
+          "text": "Reset main to origin/topic…",
+          "title": "Moves the branch; asks what happens to your work",
+        },
+        {
+          "danger": false,
+          "disabled": false,
           "text": "New branch from origin/topic…",
           "title": null,
         },
@@ -468,6 +480,12 @@ test("reference menus, idle", () => {
           "disabled": false,
           "text": "Rebase interactively onto v1…",
           "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Reset main to v1…",
+          "title": "Moves the branch; asks what happens to your work",
         },
         {
           "danger": false,
@@ -634,6 +652,12 @@ test("reference menus, while a write runs", async () => {
         {
           "danger": false,
           "disabled": true,
+          "text": "Reset main to feat…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
           "text": "Pull feat",
           "title": "Wait for “Merging feat” to finish",
         },
@@ -754,6 +778,12 @@ test("reference menus, while a write runs", async () => {
         {
           "danger": false,
           "disabled": true,
+          "text": "Reset main to origin/topic…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
           "text": "New branch from origin/topic…",
           "title": "Wait for “Merging feat” to finish",
         },
@@ -807,6 +837,12 @@ test("reference menus, while a write runs", async () => {
           "danger": false,
           "disabled": true,
           "text": "Rebase interactively onto v1…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Reset main to v1…",
           "title": "Wait for “Merging feat” to finish",
         },
         {
@@ -1136,6 +1172,12 @@ test("commit menu, a commit", () => {
       {
         "danger": false,
         "disabled": false,
+        "text": "Reset main here…",
+        "title": "Moves the branch; asks what happens to your work",
+      },
+      {
+        "danger": false,
+        "disabled": false,
         "text": "Reset main here: soft",
         "title": "Moves the branch; your changes stay, staged",
       },
@@ -1144,12 +1186,6 @@ test("commit menu, a commit", () => {
         "disabled": false,
         "text": "Reset main here: mixed",
         "title": "Moves the branch; your changes stay, unstaged",
-      },
-      {
-        "danger": true,
-        "disabled": false,
-        "text": "Reset main here: hard…",
-        "title": "Moves the branch and discards uncommitted changes",
       },
       {
         "danger": false,
@@ -1191,6 +1227,12 @@ test("commit menu, a merge commit", () => {
       {
         "danger": false,
         "disabled": false,
+        "text": "Reset main here…",
+        "title": "Moves the branch; asks what happens to your work",
+      },
+      {
+        "danger": false,
+        "disabled": false,
         "text": "Reset main here: soft",
         "title": "Moves the branch; your changes stay, staged",
       },
@@ -1199,12 +1241,6 @@ test("commit menu, a merge commit", () => {
         "disabled": false,
         "text": "Reset main here: mixed",
         "title": "Moves the branch; your changes stay, unstaged",
-      },
-      {
-        "danger": true,
-        "disabled": false,
-        "text": "Reset main here: hard…",
-        "title": "Moves the branch and discards uncommitted changes",
       },
       {
         "danger": false,
@@ -1247,6 +1283,12 @@ test("commit menu, on an unborn branch", () => {
       {
         "danger": false,
         "disabled": true,
+        "text": "Reset main here…",
+        "title": "There is no commit on the current branch yet",
+      },
+      {
+        "danger": false,
+        "disabled": true,
         "text": "Reset main here: soft",
         "title": "There is no commit on the current branch yet",
       },
@@ -1254,12 +1296,6 @@ test("commit menu, on an unborn branch", () => {
         "danger": false,
         "disabled": true,
         "text": "Reset main here: mixed",
-        "title": "There is no commit on the current branch yet",
-      },
-      {
-        "danger": true,
-        "disabled": true,
-        "text": "Reset main here: hard…",
         "title": "There is no commit on the current branch yet",
       },
       {
@@ -1303,6 +1339,12 @@ test("commit menu, while a write runs", async () => {
       {
         "danger": false,
         "disabled": true,
+        "text": "Reset main here…",
+        "title": "Wait for “Merging feat” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": true,
         "text": "Reset main here: soft",
         "title": "Wait for “Merging feat” to finish",
       },
@@ -1310,12 +1352,6 @@ test("commit menu, while a write runs", async () => {
         "danger": false,
         "disabled": true,
         "text": "Reset main here: mixed",
-        "title": "Wait for “Merging feat” to finish",
-      },
-      {
-        "danger": true,
-        "disabled": true,
-        "text": "Reset main here: hard…",
         "title": "Wait for “Merging feat” to finish",
       },
       {

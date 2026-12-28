@@ -165,9 +165,12 @@ test("refMenuEntries names the variant of its target", () => {
   expect(switchOf("origin/x").preview).toBe("SwitchLocal");
   expect(switchOf("origin/y").preview).toBe("SwitchTrack");
   const commit: CommitTarget = { oid: oid("d"), summary: "Fix it", isMerge: false };
-  const hard = actionsOf(commitMenuEntries(bench, commit, null)).find((a) => a.id === "commit.reset.hard")!;
-  expect(hard.preview).toBe("ResetHard");
-  expect(hard.label).toBe("Reset main here: hard…");
+  // The asking reset always ends in the hard reset.
+  const ask = actionsOf(commitMenuEntries(bench, commit, null)).find((a) => a.id === "commit.reset.ask")!;
+  expect(ask.preview).toBe("ResetHard");
+  expect(ask.label).toBe("Reset main here…");
+  expect(ask.title).toBe("Moves the branch; asks what happens to your work");
+  expect(actionsOf(commitMenuEntries(bench, commit, null)).some((a) => a.id === "commit.reset.hard")).toBe(false);
 });
 
 test("a remote named with a slash: the switch's local branch is the part after the longest remote name, as the core takes it", async () => {
@@ -361,6 +364,7 @@ test("every action names the preview key of what it runs", () => {
     ["ref.merge", "Merge"],
     ["ref.rebase", "Rebase"],
     ["ref.rebaseInteractive", "RebaseInteractive"],
+    ["ref.resetTo", "ResetHard"],
     ["ref.pull", "PullBranchFetch"],
     ["ref.push", "Push"],
     ["ref.branch", "BranchCreateSwitch"],
@@ -374,9 +378,9 @@ test("every action names the preview key of what it runs", () => {
     ["rebase.interactive", "RebaseInteractive"],
     ["commit.cherryPick", "CherryPick"],
     ["commit.revert", "Revert"],
+    ["commit.reset.ask", "ResetHard"],
     ["commit.reset.soft", "ResetSoft"],
     ["commit.reset.mixed", "ResetMixed"],
-    ["commit.reset.hard", "ResetHard"],
     ["commit.rebaseInteractive", "RebaseInteractive"],
     ["commit.branch", "BranchCreateSwitch"],
     ["commit.checkout", "CheckoutDetached"],
@@ -455,6 +459,7 @@ test("every action names the preview key of what it runs", () => {
     ["ref.merge", "Merge"],
     ["ref.rebase", "Rebase"],
     ["ref.rebaseInteractive", "RebaseInteractive"],
+    ["ref.resetTo", "ResetHard"],
     ["ref.pull", "PullBranchFetch"],
     ["ref.push", "PushSetUpstream"],
     ["branch.setUpstream", "UpstreamSet"],
@@ -485,6 +490,7 @@ test("every action names the preview key of what it runs", () => {
       ["ref.merge", "Merge"],
       ["ref.rebase", "Rebase"],
       ["ref.rebaseInteractive", "RebaseInteractive"],
+      ["ref.resetTo", "ResetHard"],
       ["ref.branch", "BranchCreateSwitch"],
       // A branch of the active remote: Create pull request from main into it.
       ["github.createPullRequest", null],
@@ -495,6 +501,7 @@ test("every action names the preview key of what it runs", () => {
     ["ref.merge", "Merge"],
     ["ref.rebase", "Rebase"],
     ["ref.rebaseInteractive", "RebaseInteractive"],
+    ["ref.resetTo", "ResetHard"],
     ["ref.branch", "BranchCreateSwitch"],
     ["ref.checkout", "CheckoutDetached"],
     ["tag.push", "PushTag"],

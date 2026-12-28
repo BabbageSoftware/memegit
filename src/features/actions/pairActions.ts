@@ -38,7 +38,7 @@ import type { WriteResult } from "../layout/writeGate";
 /** The drop menu's actions, in its order. */
 const REF_PAIR = ["ref.merge", "ref.rebase"];
 /** The commit menu's entries a commit dropped on the working row or the current branch offers, in the drop menu's order. */
-const COMMIT_PAIR = ["commit.cherryPick", "commit.revert", "commit.reset.soft", "commit.reset.mixed", "commit.reset.hard"];
+const COMMIT_PAIR = ["commit.cherryPick", "commit.revert", "commit.reset.ask", "commit.reset.soft", "commit.reset.mixed"];
 /** The run menu's entry a run dropped there offers. */
 const RUN_PAIR = ["run.cherryPick"];
 

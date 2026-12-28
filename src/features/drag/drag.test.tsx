@@ -87,13 +87,13 @@ describe("pairEntries", () => {
   test("a reference: merge, then rebase", () => {
     expect(ids(pairEntries(benchOf(refs), feature, null))).toEqual(["ref.merge", "ref.rebase"]);
   });
-  test("a commit: cherry-pick, revert, then the three resets", () => {
+  test("a commit: cherry-pick, revert, then the three resets, the asking one first", () => {
     expect(ids(pairEntries(benchOf(refs), { kind: "Commit", commit }, null))).toEqual([
       "commit.cherryPick",
       "commit.revert",
+      "commit.reset.ask",
       "commit.reset.soft",
       "commit.reset.mixed",
-      "commit.reset.hard",
     ]);
   });
   test("a run: its cherry-pick onto the current branch; switch, then cherry-pick onto another", () => {

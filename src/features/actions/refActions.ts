@@ -17,7 +17,7 @@
  * merged (a branch checked out in a linked worktree opens that worktree's removal dialog
  * instead). Among the entries that open a dialog: renames, the remote's address and removal,
  * deleting a remote branch, new branches, new worktrees, removing a worktree, the interactive
- * rebase, Set upstream…, Fork on GitHub…, Create pull request…, a git flow finish and
+ * rebase, `Reset BRANCH to NAME…` (the reset dialog), Set upstream…, Fork on GitHub…, Create pull request…, a git flow finish and
  * Priority branches…; Open in a tab and Open its worktree open a tab. The
  * priority entries change the app's setting, not the repository.
  *
@@ -29,7 +29,9 @@ import {
   checkout,
   deleteBranch,
   headName,
+  headOid,
   mergeInto,
+  openReset,
   rebaseOnto,
   setActiveRemote,
   stashApply,
@@ -55,6 +57,7 @@ import { remoteOf } from "../refs/remoteOf";
 import { pullEntry } from "../pulls/entry";
 import type { WorkspaceContext } from "./context";
 import { DETACHED, detached } from "../rebase/open";
+import { NOT_ON_BRANCH } from "./commitActions";
 import { branchRemoteActions, remoteDisabled, upstreamActions } from "./repoActions";
 import { localBranchOpen, remoteBranchOpen, remoteGithubEntries } from "../github/githubActions";
 import type { Action, Entry, RefPicker } from "./types";
@@ -185,6 +188,7 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
           preview: "RebaseInteractive",
           run: () => bench.openDialog({ kind: "RebaseInteractive", from: { Onto: full }, ontoName: name }),
         },
+        ...resetToEntry(bench, name, oid, busy),
       ];
   const rename = () =>
     w({ id: "ref.rename", label: `Rename ${name}…`, preview: "BranchRename", run: () => bench.openDialog({ kind: "RenameBranch", name, oid }) });
@@ -305,6 +309,32 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
       disabled: remoteDisabled(refs, busy),
       preview: "PushTag",
       run: () => void pushTagRepo(bench.repoId, name),
+    },
+  ];
+}
+
+/**
+ * `Reset BRANCH to NAME…` (BRANCH the current branch) for the branch or tag `name` at commit
+ * `oid`, as the menu captured it: opens the reset dialog for that commit. None while HEAD is on
+ * no branch with a commit, nor for a reference with no commit read; disabled while both are
+ * the same commit.
+ */
+function resetToEntry(bench: Workbench, name: string, oid: string, busy: string | null): Action[] {
+  const refs = bench.refs();
+  const head = refs?.head;
+  const at = headOid(refs);
+  if (!head || !("Branch" in head) || head.Branch === undefined || at === null || oid === "") return [];
+  const current = head.Branch;
+  return [
+    {
+      kind: "run",
+      id: "ref.resetTo",
+      label: `Reset ${current} to ${name}…`,
+      title: "Moves the branch; asks what happens to your work",
+      disabled: busy ?? (oid === at ? `${oneLine(current)} is already at ${oneLine(name)}` : null),
+      preview: "ResetHard",
+      run: () => openReset(bench, oid, name),
+      ghost: { kind: "Reset", rev: oid, name, branch: current },
     },
   ];
 }
@@ -547,6 +577,10 @@ export function refPickers(ws: WorkspaceContext, busy: string | null): RefPicker
               branchLike,
             ),
             disabled: busy ?? (detached(head) ? DETACHED : null),
+          },
+          {
+            ...picker("ref.resetTo", `Reset ${current} to…`, `Reset ${current} to: choose a branch or tag`, "ResetHard", (t) => branchLike(t) && "oid" in t && t.oid !== ""),
+            disabled: busy ?? (detached(head) ? NOT_ON_BRANCH : null),
           },
         ]),
     {
