@@ -34,6 +34,7 @@ GitHub (`github.com`), GitLab (`gitlab.com`) and Bitbucket (`bitbucket.org`) hav
 marks, on an exact match of the host name.
 Every other server, and a local path, gets a plain server icon.
 The graph's remote branch pills start with the same icons.
+The graph's local branch pills start with the screen icon of the **Local** heading.
 
 ## Add a remote
 

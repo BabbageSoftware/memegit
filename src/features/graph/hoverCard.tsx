@@ -10,11 +10,11 @@
  * or beside an open menu; a card already shown stays while a press on it is held, until the
  * press becomes a drag or a sweep. Names are rendered as text, never as markup.
  */
-import { Fragment, useEffect, useLayoutEffect, useRef, type MouseEvent, type PointerEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import type { GraphRow, RefLabel, RepoId } from "../../ipc/bindings";
 import { currentDrag, useDrag } from "../drag/drag";
 import { HostIcon } from "../icons/HostIcon";
-import type { HostKind } from "../remotes/host";
+import { LocalIcon } from "../icons/icons";
 import { fullLabels, hiddenLabels, markedSpans, PAD, paintColour, PILL_HEIGHT, PILL_STYLES, ROW_HEIGHT, type CurrentBranch, type TextFitter, type Theme } from "./draw";
 import { MARK_GAP, MARK_SIZE, marksOf, remoteKind, type BranchMarks, type PillMarks } from "./remoteMarks";
 import { secondaryPress } from "../menu/contextGuard";
@@ -357,9 +357,9 @@ export function HoverCard({ view, target, repoId }: { view: CardView; target: Ho
         const fill = style.fill === null ? "transparent" : paintColour(style.fill, theme, lane);
         const name = ticked ? card.tick : view.cardText(label);
         const marks = card.marksOf(label);
-        // A remote branch's pill starts with its server's icon, as the canvas draws it.
-        const server = !ticked && label.kind === "Remote" ? card.kindOf(label) : null;
-        const iconed = marks !== undefined || server !== null;
+        // A local branch's pill starts with the local mark, a remote branch's with its server's icon, as the canvas draws them.
+        const lead = label.kind === "Local" ? <LocalIcon className="size-full" /> : label.kind === "Remote" ? <HostIcon kind={card.kindOf(label)} className="size-full" /> : null;
+        const iconed = marks !== undefined || lead !== null;
         return (
           <Fragment key={i}>
             <span
@@ -377,7 +377,7 @@ export function HoverCard({ view, target, repoId }: { view: CardView; target: Ho
               }}
               className={iconed ? "flex max-w-full shrink-0 items-center" : "block max-w-full shrink-0 truncate"}
             >
-              {marks !== undefined ? <CardMarks name={name} marks={marks} /> : server !== null ? <CardServer name={name} kind={server} /> : name}
+              {iconed ? <CardIcons name={name} lead={lead} marks={marks} /> : name}
             </span>
             {marks?.where.map((line, n) => (
               <span
@@ -396,38 +396,33 @@ export function HoverCard({ view, target, repoId }: { view: CardView; target: Ho
   );
 }
 
-/** A card pill's name, cut alone when it must be, then its servers' marks as the canvas draws them. */
-function CardMarks({ name, marks }: { name: string; marks: BranchMarks }) {
+/**
+ * A card pill with icons, as the canvas draws it: the icon it starts with (`lead`: a local
+ * branch's local mark, a remote branch's server's icon), its name, cut alone when it must be,
+ * then its servers' marks (`marks`, a local branch's on the same commit as a counterpart).
+ */
+function CardIcons({ name, lead, marks }: { name: string; lead: ReactNode; marks: BranchMarks | undefined }) {
   const box = { width: MARK_SIZE, height: MARK_SIZE, marginLeft: MARK_GAP };
   return (
     <>
+      {lead !== null && (
+        <span style={{ width: MARK_SIZE, height: MARK_SIZE, marginRight: MARK_GAP }} className="flex shrink-0">
+          {lead}
+        </span>
+      )}
       <span data-pill-name="" className="truncate">
         {name}
       </span>
-      {marks.kinds.map((kind, k) => (
+      {marks?.kinds.map((kind, k) => (
         <span key={k} style={box} className="flex shrink-0">
           <HostIcon kind={kind} className="size-full" />
         </span>
       ))}
-      {marks.more !== null && (
+      {marks !== undefined && marks.more !== null && (
         <span style={{ marginLeft: MARK_GAP }} className="shrink-0">
           {marks.more}
         </span>
       )}
-    </>
-  );
-}
-
-/** A remote branch's card pill: its server's icon, as the canvas draws it, then its name, cut alone when it must be. */
-function CardServer({ name, kind }: { name: string; kind: HostKind }) {
-  return (
-    <>
-      <span style={{ width: MARK_SIZE, height: MARK_SIZE, marginRight: MARK_GAP }} className="flex shrink-0">
-        <HostIcon kind={kind} className="size-full" />
-      </span>
-      <span data-pill-name="" className="truncate">
-        {name}
-      </span>
     </>
   );
 }

@@ -369,6 +369,16 @@ What a frame does not redo:
   references read (`pillMarks`), never while drawing. Each mark is prepared once as a `Path2D`. A
   read that moved no mark (`sameMarks`, most fetches) schedules no frame. At most `MOST` = 3 marks
   per pill, then `+N`.
+- Pill layout (`placeLabels` in `draw.ts`) is the one place a pill's width is worked out: the
+  draw loop, the hit test (`pillAt`, `labelAt`), the hidden count, the hover card's spans and a
+  drag target's ring all use it. A pill is its text, 8 px of padding, and room for its icons:
+  `LOCAL_ROOM` (a mark and a gap) before a local branch's name for the local mark,
+  `REMOTE_ROOM` before a remote branch's name for its server's icon, a worktree's folder, and
+  after a local branch's name its servers' marks. A pill cut to fit cuts its name, then its
+  servers' marks, never the icon it starts with; a first branch pill with no room even for that
+  icon is counted in `+N`.
+- The local mark (`drawLocalMark`) strokes `LOCAL_GLYPH` (`icons/hostPaths.ts`), the path the
+  panel's `LocalIcon` draws, prepared once as a `Path2D`: one cached stroke per local pill.
 - A ghost (what an action about to be chosen would do) adds dashed marks. With no ghost a frame
   does one null check and one integer compare per row in view, and allocates no marks.
 

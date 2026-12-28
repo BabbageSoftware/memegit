@@ -6,7 +6,8 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { BranchInfo_Serialize, GraphRow, RefLabel, Refs_Serialize } from "../../ipc/bindings";
 import type { RemotePlace } from "../refs/branchRemotes";
-import { drawHostMark, foldedOnRow, MARK_SIZE, marksFor, pillMarks, rowOnRemote, spokenPlaces, whereLine, type PillMarks } from "./remoteMarks";
+import { LOCAL_GLYPH } from "../icons/hostPaths";
+import { drawHostMark, drawLocalMark, foldedOnRow, MARK_SIZE, marksFor, pillMarks, rowOnRemote, spokenPlaces, whereLine, type PillMarks } from "./remoteMarks";
 
 const place = (remote: string, kind: RemotePlace["server"]["kind"], host: string | null): RemotePlace => ({ remote, server: { kind, host } });
 
@@ -27,12 +28,13 @@ test("one icon per kind of server, in the remotes' order, at most three, then a 
   expect(four.more).toBe("+1");
 });
 
-test("the card says where, one line per remote in order: the host as far as the address gives one", () => {
+test("the card says where: this computer first, then one line per remote in order, the host as far as the address gives one", () => {
   expect(whereLine(place("origin", "github", "github.com"))).toBe("On origin (github.com)");
   expect(whereLine(place("mirror", "other", "git.example.com"))).toBe("On mirror (git.example.com)");
   expect(whereLine(place("disk", "other", null))).toBe("On disk");
   expect(whereLine(place("v6", "other", "[::1]"))).toBe("On v6 ([::1])");
   expect(marksFor([place("origin", "github", "github.com"), place("upstream", "github", "github.com")]).where).toEqual([
+    "On this computer",
     "On origin (github.com)",
     "On upstream (github.com)",
   ]);
@@ -40,11 +42,12 @@ test("the card says where, one line per remote in order: the host as far as the 
   expect(whereLine(place("ev\nil", "other", null))).not.toContain("\n");
 });
 
-test("a screen reader hears which remotes, in order", () => {
+test("a screen reader hears which remotes, in order; a branch's marks say `local` first", () => {
   expect(spokenPlaces(["origin"])).toBe("on origin");
   expect(spokenPlaces(["origin", "upstream"])).toBe("on origin and upstream");
   expect(spokenPlaces(["origin", "a", "b"])).toBe("on origin, a and b");
-  expect(marksFor([place("origin", "github", "github.com")]).spoken).toBe("on origin");
+  expect(marksFor([place("origin", "github", "github.com")]).spoken).toBe("on local and origin");
+  expect(marksFor([place("origin", "github", "github.com"), place("upstream", "github", "github.com")]).spoken).toBe("on local, origin and upstream");
 });
 
 test("rowOnRemote is true only for a row with a local branch that carries icons", () => {
@@ -97,10 +100,45 @@ test("each mark is prepared once as a Path2D and filled or stroked in the colour
   expect(calls.filter(([n]) => n === "save").length).toBe(calls.filter(([n]) => n === "restore").length);
 });
 
+test("the local mark is prepared once from the shared glyph and stroked as the server glyph is, in the colour given", () => {
+  const made: string[] = [];
+  class FakePath {
+    constructor(public d: string) {
+      made.push(d);
+    }
+  }
+  vi.stubGlobal("Path2D", FakePath);
+  const calls: [string, unknown[]][] = [];
+  const ctx = new Proxy(
+    {},
+    {
+      get: (_t, name) => (...args: unknown[]) => calls.push([String(name), args]),
+      set: (_t, name, v) => {
+        calls.push([`set ${String(name)}`, [v]]);
+        return true;
+      },
+    },
+  ) as unknown as CanvasRenderingContext2D;
+  for (let i = 0; i < 3; i++) drawLocalMark(ctx, 10, 20, "#fff");
+  // Made on first use, never again (an earlier test of this file may have made it already).
+  expect(made.length).toBeLessThanOrEqual(1);
+  const strokes = calls.filter(([n]) => n === "stroke");
+  expect(strokes).toHaveLength(3);
+  expect(new Set(strokes.map(([, a]) => a[0])).size).toBe(1);
+  expect((strokes[0][1][0] as FakePath).d).toBe(LOCAL_GLYPH);
+  expect(calls.filter(([n]) => n === "fill")).toHaveLength(0);
+  expect(calls.filter(([n]) => n === "set strokeStyle").every(([, a]) => a[0] === "#fff")).toBe(true);
+  expect(calls).toContainEqual(["set lineWidth", [1.5]]);
+  expect(calls).toContainEqual(["translate", [10, 20 - MARK_SIZE / 2]]);
+  expect(calls).toContainEqual(["scale", [MARK_SIZE / 16, MARK_SIZE / 16]]);
+  expect(calls.filter(([n]) => n === "save").length).toBe(calls.filter(([n]) => n === "restore").length);
+});
+
 test("with no Path2D (a test's document), nothing is drawn and nothing throws", () => {
   vi.stubGlobal("Path2D", undefined);
   const ctx = new Proxy({}, { get: () => () => { throw new Error("drawn"); } }) as unknown as CanvasRenderingContext2D;
   expect(() => drawHostMark(ctx, "gitlab", 0, 0, "#000")).not.toThrow();
+  expect(() => drawLocalMark(ctx, 0, 0, "#000")).not.toThrow();
 });
 
 describe("which pills carry a server's icon and which remote labels fold", () => {
@@ -142,8 +180,8 @@ describe("which pills carry a server's icon and which remote labels fold", () =>
   test("same commit: the local carries the mark, the remote folds into it", () => {
     const m = pillMarks(refs({ locals: [branch("main", A, "origin/main")], remotes: [{ name: "origin/main", oid: A }] }));
     expect(m.local.get("main")?.kinds).toEqual(["github"]);
-    expect(m.local.get("main")?.where).toEqual(["On origin (github.com)"]);
-    expect(m.local.get("main")?.spoken).toBe("on origin");
+    expect(m.local.get("main")?.where).toEqual(["On this computer", "On origin (github.com)"]);
+    expect(m.local.get("main")?.spoken).toBe("on local and origin");
     expect(m.foldsInto.get("origin/main")).toEqual(["main"]);
     expect(m.kindOf.get("origin/main")).toBe("github");
   });
@@ -180,7 +218,7 @@ describe("which pills carry a server's icon and which remote labels fold", () =>
       }),
     );
     expect(m.local.get("main")?.kinds).toEqual(["github"]);
-    expect(m.local.get("main")?.where).toEqual(["On fork (github.com)"]);
+    expect(m.local.get("main")?.where).toEqual(["On this computer", "On fork (github.com)"]);
     expect(m.foldsInto.get("fork/main")).toEqual(["main"]);
     expect(m.foldsInto.has("origin/main")).toBe(false);
   });

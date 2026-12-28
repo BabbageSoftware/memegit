@@ -28,20 +28,27 @@ The column is between 80 and 360 pixels wide, 160 by default.
 
 ## Read the labels
 
-- The current branch shows "✓" and its name, filled in the accent colour.
+- A local branch starts with a screen icon (this computer), the same icon as the **Local**
+  heading in the side panel.
+- The current branch shows the screen icon, "✓" and its name, filled in the accent colour.
 - A local branch is filled in its lane's colour.
 - A remote branch is outlined, with a server icon.
 - A tag has square corners.
 - A branch checked out in another worktree carries a folder mark.
 - When the labels do not fit, "+N" says how many are hidden.
+  A label too short for a name is cut with "…", but its icon stays whole.
+  When a first branch label has no room even for its icon, it is counted in "+N".
 
 When a local branch and its remote branch point at the same commit, they share one label.
-The local label then carries a server mark per remote, up to 3, then "+N".
+The label shows the screen icon, the name, then a server mark per remote, up to 3, then "+N".
 The mark shows the host's icon for github.com, gitlab.com and bitbucket.org, and a plain server
 icon for any other host.
 
 Hover over a label with hidden labels or server marks to see a card after a short moment.
-It lists each remote, for example "On origin (github.com)".
+For a shared label it lists "On this computer", then each remote, for example
+"On origin (github.com)".
+With a commit selected, a screen reader says the same places, for example "main, on local and
+origin".
 
 ## The working row
 

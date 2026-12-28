@@ -1,6 +1,6 @@
 /**
- * The path data of the servers' marks and of the app's own server glyph, shared by the
- * panel's icons (`HostIcon`) and the graph's canvas (`graph/remoteMarks`).
+ * The path data of the servers' marks and of the app's own server and local glyphs, shared by
+ * the panel's icons (`HostIcon`, `LocalIcon`) and the graph's canvas (`graph/remoteMarks`).
  *
  * The three marks are the servers' own published marks, from the Simple Icons collection
  * (CC0 1.0, fetched 2026-12-24), one path each on a 24 px grid, filled. They are used
@@ -26,3 +26,11 @@ export const HOST_MARKS: Record<Exclude<HostKind, "other">, string> = {
  */
 export const SERVER_GLYPH =
   "M3.5 2.5h9a1 1 0 0 1 1 1v2.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1zM3.5 9h9a1 1 0 0 1 1 1v2.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1zM5 4.75h.01M5 11.25h.01";
+
+/**
+ * This computer: a screen on a stand (a 12 by 7.5 screen at 2,3 with corners of 1, its neck
+ * and its foot), drawn for this app on its 16 px grid as a 1.5 px stroke with round caps and
+ * joins. The panel's Local section (`LocalIcon`) and every local branch's pill in the graph
+ * draw it.
+ */
+export const LOCAL_GLYPH = "M3 3h10a1 1 0 0 1 1 1v5.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM8 10.5v3M5.5 13.5h5";

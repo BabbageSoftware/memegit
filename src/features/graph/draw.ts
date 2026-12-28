@@ -17,7 +17,7 @@ import type { GraphRow, RefKind, RefLabel } from "../../ipc/bindings";
 import type { GhostMarks } from "../ghost/ghostText";
 import { oneLine } from "../oplog/text";
 import type { HostKind } from "../remotes/host";
-import { drawHostMark, drawMarks, foldedOnRow, MARK_GAP, MARK_SIZE, marksOf, marksRoom, REMOTE_ROOM, remoteKind, type BranchMarks, type PillMarks } from "./remoteMarks";
+import { drawHostMark, drawLocalMark, drawMarks, foldedOnRow, LOCAL_ROOM, MARK_GAP, MARK_SIZE, marksOf, marksRoom, REMOTE_ROOM, remoteKind, type BranchMarks, type PillMarks } from "./remoteMarks";
 
 /** Height of one row, in CSS pixels. */
 export const ROW_HEIGHT = 28;
@@ -254,10 +254,12 @@ function tickIndex(refs: RefLabel[], current: CurrentBranch | null): number {
 }
 
 /**
- * The layout of a row's labels in the branch column, shared by the draw loop and
- * `labelAt`. From `PAD` up to `end`, 4 px apart, each its text's width plus 8, plus the room
- * for its marks (a worktree's; a local branch's servers', from `marks`; a remote branch's
- * server's icon before its name, `REMOTE_ROOM`), which a pill cut to fit keeps whole:
+ * The layout of a row's labels in the branch column, shared by the draw loop, the hit test
+ * (`pillAt`, `labelAt`), the hidden count and the card's spans: the one place a pill's width
+ * is worked out. From `PAD` up to `end`, 4 px apart, each its text's width plus 8, plus the
+ * room for its marks (a worktree's; a local branch's local mark before its name, `LOCAL_ROOM`,
+ * and its servers' after it, from `marks`; a remote branch's server's icon before its name,
+ * `REMOTE_ROOM`), which a pill cut to fit keeps whole:
  * 1. a ghost's pill (when `ghost` is not null);
  * 2. the row's labels in the core's order, except that when HEAD is on the row with the
  *    current branch's local label, HEAD's is left out and the current branch's comes first,
@@ -267,9 +269,9 @@ function tickIndex(refs: RefLabel[], current: CurrentBranch | null): number {
  *    remain after it); each later one only if it fits whole, with the count after it when
  *    labels remain;
  * 4. when labels remain, the count `+N`.
- * A first pill that is a remote branch's and has no room for even its icon is not placed: it
- * is counted. Returns the x after the last thing placed, or `PAD` when nothing was. Allocates
- * nothing.
+ * A first pill that is a local or a remote branch's and has no room for even the icon it
+ * starts with is not placed: it is counted. Returns the x after the last thing placed, or
+ * `PAD` when nothing was. Allocates nothing.
  */
 function placeLabels(
   refs: RefLabel[],
@@ -293,6 +295,9 @@ function placeLabels(
     let k = j;
     let name: string;
     let extra = 0;
+    // The room before the name for the icon the pill starts with; a branch's pill keeps it.
+    let lead = 0;
+    let iconFirst = false;
     // A local branch's servers' marks, and how many of them the pill shows.
     let m: BranchMarks | undefined;
     let n = 0;
@@ -310,12 +315,15 @@ function placeLabels(
         if (foldedOnRow(refs[j], refs, marks)) continue;
         name = labelText(refs[j]);
       }
+      const kind = refs[k].kind;
+      iconFirst = kind === "Local" || kind === "Remote";
+      lead = kind === "Local" ? LOCAL_ROOM : kind === "Remote" ? REMOTE_ROOM : kind === "Worktree" ? MARK_ROOM : 0;
+      extra = lead;
       m = marksOf(refs[k], marks);
       if (m !== undefined) {
         n = m.kinds.length;
-        extra = marksRoom(m, text);
-      } else if (refs[k].kind === "Worktree") extra = MARK_ROOM;
-      else if (refs[k].kind === "Remote") extra = REMOTE_ROOM;
+        extra = lead + marksRoom(m, text);
+      }
     }
     const rest = k >= 0 ? left - 1 : left;
     let shown = name;
@@ -327,11 +335,11 @@ function placeLabels(
       // one by one from the last, the pill counting the kinds it no longer shows.
       while (room < 0 && m !== undefined && n > 0) {
         n--;
-        extra = marksRoom(m, text, n);
+        extra = lead + marksRoom(m, text, n);
         room = end - x - 8 - extra - counted;
       }
-      // A remote pill keeps its icon: with no room for it, the pill is among the hidden.
-      if (room < 0 && k >= 0 && refs[k].kind === "Remote") break;
+      // A branch's pill keeps the icon it starts with: with no room for it, the pill is among the hidden.
+      if (room < 0 && iconFirst) break;
       shown = text.fit(name, room);
       w = text.width(shown) + 8 + extra;
     } else {
@@ -613,7 +621,7 @@ export function drawGraph(input: DrawInput): DrawResult {
       ctx.fillText(shown, x, cy);
     } else {
       const kind = ticked ? "Head" : labels[k].kind;
-      drawLabel(ctx, theme, shown, kind, laneColour, x, w, cy, marksOf(labels[k], marks), marksShown, text, remoteKind(labels[k], marks));
+      drawLabel(ctx, theme, shown, kind, labels[k].kind === "Local", laneColour, x, w, cy, marksOf(labels[k], marks), marksShown, text, remoteKind(labels[k], marks));
       if (ringed && labels[k].kind === (target!.kind ?? "Local") && labels[k].name === target!.name) {
         ring.set = true;
         ring.kind = kind;
@@ -750,15 +758,17 @@ export function paintColour(paint: Paint, theme: Theme, laneColour: string): str
 }
 
 /**
- * A reference label, `w` wide at `x`; a local branch on the same commit as a counterpart ends
- * with the first `marksShown` of its servers' marks (`marks`); a remote branch's starts with
- * its server's icon (`server`).
+ * A reference label, `w` wide at `x`, drawn as `kind` (the current branch's as `Head`); a
+ * local branch's (`local`, the current branch's too) starts with the local mark and, on the
+ * same commit as a counterpart, ends with the first `marksShown` of its servers' marks
+ * (`marks`); a remote branch's starts with its server's icon (`server`).
  */
 function drawLabel(
   ctx: CanvasRenderingContext2D,
   theme: Theme,
   shown: string,
   kind: RefKind,
+  local: boolean,
   laneColour: string,
   x: number,
   w: number,
@@ -791,7 +801,10 @@ function drawLabel(
     ctx.fillText(shown, x + 4 + MARK_SIZE + MARK_GAP, cy);
     return;
   }
-  ctx.fillText(shown, x + 4, cy);
+  if (local) {
+    drawLocalMark(ctx, x + 4, cy, paintColour(style.text, theme, laneColour));
+    ctx.fillText(shown, x + 4 + LOCAL_ROOM, cy);
+  } else ctx.fillText(shown, x + 4, cy);
   // After the name, at the pill's right end less its padding.
   if (marks !== undefined) drawMarks(ctx, marks, marksShown, x + w - 4 - marksRoom(marks, text, marksShown), cy, paintColour(style.text, theme, laneColour));
 }

@@ -4,6 +4,7 @@
  */
 import { render } from "@testing-library/react";
 import { expect, test } from "vitest";
+import { LOCAL_GLYPH } from "./hostPaths";
 import * as icons from "./icons";
 
 const NAMES = [
@@ -87,4 +88,14 @@ test("no two icons draw the same thing", () => {
     seen.set(inner, name);
     unmount();
   }
+});
+
+test("LocalIcon draws the shared local glyph, the one the graph's local pills start with: a screen on a stand", () => {
+  const { container } = render(<icons.LocalIcon />);
+  const paths = container.querySelectorAll("svg > *");
+  expect(paths).toHaveLength(1);
+  expect(paths[0].tagName).toBe("path");
+  expect(paths[0].getAttribute("d")).toBe(LOCAL_GLYPH);
+  // The shapes it drew before: the screen (12 by 7.5 at 2,3, corners of 1), its neck and its foot.
+  expect(LOCAL_GLYPH).toBe("M3 3h10a1 1 0 0 1 1 1v5.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM8 10.5v3M5.5 13.5h5");
 });

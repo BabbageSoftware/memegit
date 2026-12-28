@@ -1611,7 +1611,8 @@ test("labelAt finds the pill under a point where drawGraph drew it, and nothing 
     { name: "origin/main", kind: "Remote" },
   ];
   core.rowAt = (i) => (i === 2 ? { ...row(2), refs: labels } : row(i));
-  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  // 200 px: room for `main` with its local mark and `origin/main` with its server's icon.
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refsWidth={200} />);
   await frame();
   await frame();
   await frame();
@@ -1619,8 +1620,8 @@ test("labelAt finds the pill under a point where drawGraph drew it, and nothing 
   expect(pills).toHaveLength(2);
   const text = new TextFitter();
   const r = { ...row(2), refs: labels };
-  // The branch column at its default width, 160 px; no current branch.
-  const at = (x: number) => labelAt(r, x, 160, null, null, text);
+  // The branch column 200 px wide; no current branch.
+  const at = (x: number) => labelAt(r, x, 200, null, null, text);
   expect(at(pills[1].x + 2)).toEqual(labels[1]);
   expect(at(pills[0].x + 2)).toEqual(labels[0]);
   expect(at(pills[0].x - 1)).toBeNull();
@@ -1717,7 +1718,7 @@ const layoutCases: { what: string; refs: RefLabel[]; refsWidth: number; current:
   {
     what: "HEAD detached",
     refs: [{ name: "HEAD", kind: "Head" }, local("feature"), local("main")],
-    refsWidth: 160,
+    refsWidth: 200,
     current: null,
     pills: [{ name: "HEAD", kind: "Head" }, local("feature"), local("main")],
     count: null,
@@ -1755,7 +1756,8 @@ test("labels are laid out in the branch column", () => {
   expect(pills).toHaveLength(1);
   expect(pills[0].x).toBe(8);
   expect(pills[0].x + pills[0].w).toBeLessThanOrEqual(152);
-  expect(calls.some((c) => c.name === "fillText" && c.args[0] === "main" && c.args[1] === 12 && c.args[2] === cyOf(0))).toBe(true);
+  // After the pill's padding, the local mark and its gap.
+  expect(calls.some((c) => c.name === "fillText" && c.args[0] === "main" && c.args[1] === 12 + 14 && c.args[2] === cyOf(0))).toBe(true);
 });
 
 test("the current branch's pill is first, ticked, and replaces HEAD", () => {
@@ -1769,8 +1771,8 @@ test("the current branch's pill is first, ticked, and replaces HEAD", () => {
   // A remote branch of the same name is not the current branch's pill.
   drawRows([withRefs([{ name: "HEAD", kind: "Head" }, { name: "main", kind: "Remote" }])], { current: tickOf("main") });
   expect(filledTexts().slice(0, 2)).toEqual(["HEAD", "main"]);
-  // HEAD detached: drawn as before.
-  drawRows([withRefs(refs)], { current: null });
+  // HEAD detached: drawn as before (200 px: room for both local pills, each with its local mark).
+  drawRows([withRefs(refs)], { current: null, refsWidth: 200 });
   expect(filledTexts().slice(0, 3)).toEqual(["HEAD", "feature", "main"]);
   expect(after("roundRect", () => true).find((c) => c.name === "fill")?.fill).toBe("accent");
 });
@@ -1882,7 +1884,8 @@ test("each row has a band from its node to the column's edge and a bar where the
 
 test("a row with labels gets a line to its node's edge", () => {
   drawRows([{ ...withRefs([local("main")], 0), color: 2 }, row(1)]);
-  const move = calls.find((c) => c.name === "moveTo" && c.args[0] === 8 + 36 && c.args[1] === cyOf(0));
+  // From the pill's right end: its local mark and gap, `main` and the padding.
+  const move = calls.find((c) => c.name === "moveTo" && c.args[0] === 8 + 14 + 36 && c.args[1] === cyOf(0));
   expect(move).toBeTruthy();
   const rest = after("moveTo", (c) => c === move);
   expect(rest[1]).toMatchObject({ name: "lineTo", args: [175 - 4.5, cyOf(0)] });
@@ -2165,7 +2168,8 @@ describe("dragging from the graph", () => {
   });
 
   test("a press on a branch's (the current one's included) or a tag's pill drags that reference; on HEAD's, the commit", async () => {
-    await showGraph();
+    // 200 px: room for both local pills, each with its local mark, and the tag.
+    await showGraph(undefined, 200);
     // The current branch's pill comes first, ticked, in place of HEAD's.
     expect(textsOn(3).slice(0, 3)).toEqual(["✓ main", "feature", "v1"]);
     const [main, feature, tag] = pillsOn(3);
@@ -2182,7 +2186,7 @@ describe("dragging from the graph", () => {
       fireEvent.pointerUp(scroller(), { pointerId: 1 });
     }
     // The gap between pills, and the space right of the pills: the commit.
-    for (const x of [feature.x - 2, tag.x + tag.w + 1, 159]) {
+    for (const x of [feature.x - 2, tag.x + tag.w + 1, 199]) {
       press(x, at(3), 10);
       expect(source(), `at ${x}`).toEqual({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } });
       fireEvent.pointerUp(scroller(), { pointerId: 1 });
@@ -2224,7 +2228,8 @@ describe("dragging from the graph", () => {
   });
 
   test("a narrower branch column moves the pills, and presses follow them", async () => {
-    await showGraph();
+    // 200 px: room for both local pills, each with its local mark, and the tag.
+    await showGraph(undefined, 200);
     const before = pillsOn(3);
     cleanup();
     recordCalls();
@@ -2232,10 +2237,11 @@ describe("dragging from the graph", () => {
     await frame();
     await frame();
     await frame();
-    // At 80 px only the ticked pill, cut to leave room for the count, and the count fit.
-    expect(textsOn(3).slice(0, 2)).toEqual(["✓ ma…", "+2"]);
+    // At 80 px only the ticked pill, cut to leave room for the count, and the count fit: the
+    // local mark is kept whole, so nothing of the name is left beside the tick.
+    expect(textsOn(3).slice(0, 2)).toEqual(["✓ …", "+2"]);
     expect(pillsOn(3)).toHaveLength(1);
-    // Where feature's pill was at 160 px is now the count or nothing: the commit.
+    // Where feature's pill was at 200 px is now the count or nothing: the commit.
     press(before[1].x + 2, at(3), 10);
     expect(source()).toEqual({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } });
     fireEvent.pointerUp(scroller(), { pointerId: 1 });
@@ -2353,7 +2359,8 @@ describe("dragging from the graph", () => {
   });
 
   test("a drag, its release, then a double-click 400 ms later: the click after the drag is eaten, the double-click is not", async () => {
-    await showGraph();
+    // 200 px: room for `feature` with its local mark after the ticked pill.
+    await showGraph(undefined, 200);
     const [, feature] = pillsOn(3);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
