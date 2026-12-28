@@ -21,7 +21,7 @@ use crate::read::worktrees::{self, Worktree};
 use crate::steps::StepKind;
 use crate::steps::engine::blocking;
 use crate::steps::spec::{StepArgs, StepSpec};
-use crate::write::branch_ops::{check_branch_name, check_new_branch_name, has_ref};
+use crate::write::branch_ops::{check_branch_name, check_created_branch_name, has_ref};
 use crate::write::history_ops::{refused, revision_arg};
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
 use crate::{Repo, Result, platform};
@@ -118,7 +118,7 @@ fn look_at(gix: &gix::Repository, git: &GitStatus, worktree: &Worktree) -> Resul
 /// Paths with changes that are not committed, each once; and a digest of every change
 /// (its list, kind, path and old path) that tells a different set with the same count.
 /// The digest is compared only within one run of the app (look, then the press).
-fn changed_files(status: &Status) -> (u32, String) {
+pub(crate) fn changed_files(status: &Status) -> (u32, String) {
     use std::hash::{Hash, Hasher};
     let mut paths: Vec<&str> = status
         .staged
@@ -381,7 +381,7 @@ impl RepoWriter {
                 .to_string();
             let args: Vec<String> = match start {
                 Some(start) => {
-                    check_new_branch_name(turn, branch).await?;
+                    check_created_branch_name(turn, branch).await?;
                     if has_ref(turn.repo(), &format!("refs/heads/{branch}")) {
                         return Err(refused(format!("A branch named {branch} exists.")));
                     }

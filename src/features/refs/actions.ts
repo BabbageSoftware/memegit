@@ -78,7 +78,13 @@ export type DialogRequest =
   /** Setting the upstream of local branch `branch`. */
   | { kind: "SetUpstream"; branch: string }
   /** Deleting branch `name` on remote `remote`, at commit `oid` when asked. */
-  | { kind: "DeleteRemoteBranch"; remote: string; name: string; oid: string };
+  | { kind: "DeleteRemoteBranch"; remote: string; name: string; oid: string }
+  /**
+   * `Reset BRANCH to NAME?`: the current branch `branch`, at commit `at` when asked, reset to
+   * commit `oid` (the reference's commit when its menu was built), shown as `name` (the
+   * reference's name, or the short id for a commit); asks what happens to the work it would lose.
+   */
+  | { kind: "ResetTo"; oid: string; name: string; branch: string; at: string };
 
 /** What actions need from the workspace they run in. */
 export type Workbench = {
@@ -241,27 +247,39 @@ export function deleteBranch(bench: Workbench, name: string, oid: string) {
   });
 }
 
-/** Moves HEAD's branch to commit `c`; a hard reset is confirmed first. */
-export function reset(bench: Workbench, c: CommitTarget, mode: ResetMode) {
+/**
+ * What a hard reset of `branch` to the commit shown as `id` loses, as the reset dialog says it
+ * under its discard choice: `removed` while the write can be undone, `lost` when it cannot.
+ * Names go through `oneLine`.
+ */
+export function hardResetLoss(branch: string, id: string, undoable: boolean): string {
+  const b = oneLine(branch);
+  return (
+    `All uncommitted changes in the working tree and the index are ${undoable ? "removed" : "lost"}: every staged change, and every ` +
+    `unstaged change to a tracked file. Untracked files are kept, except those in the way of files ` +
+    `in ${id}: Git overwrites or removes them. Commits on ${b} that ${id} does not contain are no longer on it.`
+  );
+}
+
+/**
+ * Opens `Reset BRANCH to NAME?` for commit `oid`, shown as `name`, with the current branch and
+ * its commit as the references last read them; nothing when HEAD is on no branch with a commit.
+ */
+export function openReset(bench: Workbench, oid: string, name: string) {
   const refs = bench.refs();
-  const branch = oneLine(headName(refs?.head));
-  const run = () => write(bench, `Resetting ${branch} to ${short(c.oid)}`, (opId) => commands.reset(bench.repoId, c.oid, mode, opId));
-  if (mode !== "Hard") return run();
-  const head = JSON.stringify(refs?.head ?? null);
+  const head = refs?.head;
   const at = headOid(refs);
-  return confirmWhile(bench, (now) => JSON.stringify(now.head) === head && headOid(now) === at, { ResetHard: { oid: c.oid } }, {
-    title: `Reset ${branch} to ${short(c.oid)} and discard all uncommitted changes?`,
-    // Under the line that names the undo key ("You can undo this with …") nothing is called lost.
-    body: (undoable) =>
-      `${branch} moves to commit ${short(c.oid)} “${oneLine(c.summary)}”.\n\n` +
-      `All uncommitted changes in the working tree and the index are ${undoable ? "removed" : "lost"}: every staged change, and every ` +
-      `unstaged change to a tracked file. Untracked files are kept, except those in the way of files ` +
-        `in ${short(c.oid)}: Git overwrites or removes them. Commits on ${branch} that ` +
-      `${short(c.oid)} does not contain are no longer on it.`,
-    action: "Reset hard",
-  }).then((yes) => {
-    if (yes) return run();
-  });
+  if (!head || !("Branch" in head) || head.Branch === undefined || at === null) return;
+  bench.openDialog({ kind: "ResetTo", oid, name, branch: head.Branch, at });
+}
+
+/**
+ * Moves HEAD's branch to commit `c`, soft or mixed: nothing is lost, so nothing is asked.
+ * The hard reset is the reset dialog's (`openReset`), which asks what happens to the work.
+ */
+export function reset(bench: Workbench, c: CommitTarget, mode: Exclude<ResetMode, "Hard">) {
+  const branch = oneLine(headName(bench.refs()?.head));
+  return write(bench, `Resetting ${branch} to ${short(c.oid)}`, (opId) => commands.reset(bench.repoId, c.oid, mode, opId));
 }
 
 /** Applies stash entry `index`, kept; the core refuses when the entry there is no longer commit `oid`. */

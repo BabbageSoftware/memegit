@@ -471,3 +471,80 @@ async fn a_branch_that_cannot_be_read_is_said_as_a_read_failure() {
     );
     assert_eq!(head(&repo), HeadState::Branch("main".into()));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_new_branch_name_with_a_part_longer_than_250_bytes_is_refused_without_echo() {
+    use memegit_core::write::branch_ops::NAME_PART_TOO_LONG;
+    let (repo, first) = base();
+    let (writer, _) = repo.writer();
+    repo.git(&["branch", "old"]);
+    // Git accepts such a name, then fails to make its file and says so with the name and
+    // the repository's path: refused first, in a fixed sentence, by every write that makes
+    // a local branch.
+    let long = format!("x/{}", "a".repeat(251));
+    let refused = |e: memegit_core::CoreError| {
+        assert_eq!(e.kind, ErrorKind::GitFailed);
+        assert_eq!(e.message, NAME_PART_TOO_LONG);
+        assert!(e.detail.is_none());
+    };
+    for checkout in [false, true] {
+        refused(
+            writer
+                .branch_create(&long, &first, checkout)
+                .await
+                .unwrap_err(),
+        );
+    }
+    refused(writer.branch_rename("old", &long).await.unwrap_err());
+    let folder = repo.path().with_extension("wt");
+    refused(
+        writer
+            .worktree_add(folder.to_str().unwrap(), &long, Some(&first))
+            .await
+            .unwrap_err(),
+    );
+    // A loose ref cannot hold such a part either: a packed one can, as a fetch may leave.
+    let packed = repo.path().join(".git/packed-refs");
+    let mut refs = std::fs::read_to_string(&packed).unwrap_or_default();
+    refs.push_str(&format!("{first} refs/remotes/origin/{long}\n"));
+    std::fs::write(&packed, refs).unwrap();
+    repo.git(&["remote", "add", "origin", repo.path().to_str().unwrap()]);
+    refused(
+        writer
+            .remote_branch_switch(&format!("origin/{long}"))
+            .await
+            .unwrap_err(),
+    );
+    assert!(!repo.git(&["for-each-ref", "refs/heads"]).contains(&long));
+    // A part of 250 bytes is made, and the bound is per part: 2 + 249 bytes in all is fine.
+    writer
+        .branch_create(&"b".repeat(250), &first, false)
+        .await
+        .unwrap();
+    writer
+        .branch_create(&format!("f/{}", "c".repeat(249)), &first, false)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_long_name_that_makes_no_local_branch_is_not_bounded() {
+    let (repo, first) = base();
+    let (writer, _) = repo.writer();
+    // A remote branch `f/` + 249 bytes (251 in all), as a fetch makes it.
+    let name = format!("f/{}", "a".repeat(249));
+    repo.git(&["remote", "add", "origin", repo.path().to_str().unwrap()]);
+    repo.git(&["update-ref", &format!("refs/remotes/origin/{name}"), &first]);
+    writer.set_upstream("main", "origin", &name).await.unwrap();
+    writer
+        .remote_branch_switch(&format!("origin/{name}"))
+        .await
+        .unwrap();
+    assert_eq!(repo.git(&["symbolic-ref", "--short", "HEAD"]), name);
+    // Its local branch now exists: switching to it again is no creation either.
+    writer.branch_switch("main").await.unwrap();
+    writer
+        .remote_branch_switch(&format!("origin/{name}"))
+        .await
+        .unwrap();
+}

@@ -19,27 +19,8 @@ impl RepoWriter {
     /// changes, with `message` when given, and leaves a clean working tree. Fails, and
     /// leaves no entry, when there is nothing to stash.
     pub async fn stash_save(&self, message: Option<&str>) -> Result<()> {
-        let mut args = vec![
-            "stash".to_string(),
-            "push".into(),
-            "--include-untracked".into(),
-        ];
-        if let Some(message) = message.filter(|m| !m.trim().is_empty()) {
-            args.push(format!("--message={message}"));
-        }
-        args.push("--".into());
-        let spec = StepSpec {
-            kind: StepKind::StashSave,
-            args: message.map_or(StepArgs::None, |m| StepArgs::Message(m.into())),
-        };
-        self.step(spec, async |turn| {
-            let before = stash_ids(turn.repo())?.len();
-            turn.run(GitCmd::new(args)).await?;
-            // Git reports "No local changes to save" and succeeds; the stash is unchanged.
-            if stash_ids(turn.repo())?.len() == before {
-                return Err(refused("There are no local changes to stash."));
-            }
-            Ok(())
+        self.step(stash_spec(message), async |turn| {
+            stash_in_turn(turn, message).await
         })
         .await
     }
@@ -100,6 +81,35 @@ impl RepoWriter {
         })
         .await
     }
+}
+
+/// The step a stash save files: `Stash changes`, with its message when given.
+pub(crate) fn stash_spec(message: Option<&str>) -> StepSpec {
+    StepSpec {
+        kind: StepKind::StashSave,
+        args: message.map_or(StepArgs::None, |m| StepArgs::Message(m.into())),
+    }
+}
+
+/// The stash save's body, within `turn`: `git stash push --include-untracked
+/// [--message=<message>] --`, refused when it left no new entry.
+pub(crate) async fn stash_in_turn(turn: &WriteTurn<'_>, message: Option<&str>) -> Result<()> {
+    let mut args = vec![
+        "stash".to_string(),
+        "push".into(),
+        "--include-untracked".into(),
+    ];
+    if let Some(message) = message.filter(|m| !m.trim().is_empty()) {
+        args.push(format!("--message={message}"));
+    }
+    args.push("--".into());
+    let before = stash_ids(turn.repo())?.len();
+    turn.run(GitCmd::new(args)).await?;
+    // Git reports "No local changes to save" and succeeds; the stash is unchanged.
+    if stash_ids(turn.repo())?.len() == before {
+        return Err(refused("There are no local changes to stash."));
+    }
+    Ok(())
 }
 
 /// `stash@{index}`, when the stash has entry `index` and it is commit `oid`.

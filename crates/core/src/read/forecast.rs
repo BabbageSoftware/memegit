@@ -1,6 +1,9 @@
 //! What a merge, rebase, cherry-pick, revert or reset would do to the current branch,
 //! worked out in-process from the commit graph and the configuration: no `git` is run,
-//! nothing is written.
+//! nothing is written. Also what the reset dialog says before it asks what happens to the
+//! work a reset would lose ([`reset_look`]), which also reads the status as the changes
+//! panel does: in-process, or with `git status` in a repository whose configuration names
+//! a filter driver or another setting only Git honours.
 //!
 //! It rests on the walk that counts a branch against its upstream ([`refs::walk`]), here
 //! bounded by [`WALK_LIMIT`] and giving up at the edge of a shallow clone. Like those
@@ -16,6 +19,7 @@ use super::commits::parse_oid;
 use super::refs::{self, WalkLimits};
 use super::{read_error, status};
 use crate::write::FastForward;
+use crate::write::reset_ops::{IN_THE_WAY_LIMIT, IN_THE_WAY_NAMED, NOT_A_COMMIT, NOT_AN_ID, work};
 use crate::{CoreError, ErrorKind, Repo, Result};
 
 /// The action a forecast is asked about.
@@ -260,4 +264,141 @@ fn target_commit(gix: &gix::Repository, rev: &str) -> Result<ObjectId> {
         )
     })?;
     Ok(commit.id)
+}
+
+/// What the reset dialog says, read when it opens: where HEAD is, the commit the branch
+/// would move to, the commits that would leave it, the files with uncommitted changes, and
+/// what keeps the choices that save the work from working (`Keep` and `Stash`).
+#[derive(Serialize, specta::Type, Clone, PartialEq, Eq, Debug)]
+pub struct ResetLook {
+    /// The current branch; `None` when HEAD is detached or the branch has no commit.
+    pub branch: Option<String>,
+    /// The commit HEAD is at, a full id; `None` on a branch with no commit.
+    pub head: Option<String>,
+    /// The commit the branch would move to, a full id.
+    pub target: String,
+    /// That commit's summary: its message's first line.
+    pub subject: String,
+    /// The commits HEAD reaches that the target does not, counted up to [`WALK_LIMIT`].
+    pub leaves: u32,
+    /// The count stopped at [`WALK_LIMIT`]: there are more.
+    pub leaves_more: bool,
+    /// Files with uncommitted changes a stash saves, staged, unstaged or untracked, each
+    /// once, as the changes panel counts them (an untracked folder counts once); changes
+    /// inside submodules are not among them.
+    pub changed: u32,
+    /// Submodules with changes inside them: a stash leaves them, and the reset that saves
+    /// the work does not touch them.
+    pub in_submodules: u32,
+    /// Why the work cannot be saved now, in the core's words: an operation stopped, or
+    /// files with unresolved conflicts (a stash cannot hold them). `None` otherwise.
+    pub stopped: Option<String>,
+    /// The index holds a file added with `git add -N`, which Git cannot stash.
+    pub intent_to_add: bool,
+    /// Ignored files in the way of files in the target: the reset replaces them.
+    pub in_the_way: u32,
+    /// The first of them, at most [`IN_THE_WAY_NAMED`], sorted.
+    pub in_the_way_names: Vec<String>,
+    /// More untracked files are where the target has files than were checked against the
+    /// ignore rules: `in_the_way` may miss some, and the work cannot be saved safely.
+    pub in_the_way_more: bool,
+    /// Undo can keep a copy of them (within its limits, in a repository where it keeps
+    /// copies, and the list complete); always true when there are none.
+    pub in_the_way_kept: bool,
+}
+
+/// What the reset dialog says for a reset of the current branch to `oid`, a full commit id
+/// (refused otherwise, or when it names no commit, in words that do not repeat it). A
+/// read: one status read (as the changes panel reads it), a walk of at most
+/// [`WALK_LIMIT`] commits, a look at the index and at the target's tree, in-process.
+pub fn reset_look(repo: &Repo, git: &status::GitStatus, oid: &str) -> Result<ResetLook> {
+    look_within(repo, git, oid, WALK_LIMIT)
+}
+
+/// [`reset_look`] with a walk of at most `limit` commits, and at most `limit` paths asked of
+/// the ignore rules, for the tests of a count that stops.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn reset_look_within(
+    repo: &Repo,
+    git: &status::GitStatus,
+    oid: &str,
+    limit: usize,
+) -> Result<ResetLook> {
+    look_within(repo, git, oid, limit)
+}
+
+/// [`reset_look`] with a walk of at most `limit` commits.
+fn look_within(repo: &Repo, git: &status::GitStatus, oid: &str, limit: usize) -> Result<ResetLook> {
+    let target = parse_oid(oid).map_err(|_| CoreError::new(ErrorKind::Internal, NOT_AN_ID))?;
+    let gix = repo.gix_for_read()?;
+    let not_a_commit = || CoreError::new(ErrorKind::GitFailed, NOT_A_COMMIT);
+    let commit = gix.find_commit(target).map_err(|_| not_a_commit())?;
+    let subject = commit
+        .message_raw_sloppy()
+        .lines()
+        .map(|line| line.to_str_lossy().trim_end().to_string())
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default();
+    let head = gix
+        .head()
+        .map_err(|e| read_error("Could not read HEAD.", e))?;
+    let head_id = head.id().map(|id| id.detach());
+    let branch = match (&head_id, head.referent_name()) {
+        (Some(_), Some(name)) => Some(name.shorten().to_string()),
+        _ => None,
+    };
+    let (leaves, leaves_more) = match head_id {
+        Some(tip) => leaving(&gix, tip, target, limit)?,
+        None => (0, false),
+    };
+    let status = status::status(repo, git)?;
+    let work = work(
+        repo,
+        &status,
+        target,
+        (crate::steps::MAX_COPY_BYTES, crate::steps::MAX_COPY_FILES),
+        limit.min(IN_THE_WAY_LIMIT),
+    )?;
+    Ok(ResetLook {
+        branch,
+        head: head_id.map(|id| id.to_string()),
+        target: target.to_string(),
+        subject,
+        leaves,
+        leaves_more,
+        changed: work.stashable,
+        in_submodules: work.in_submodules,
+        stopped: crate::write::history_ops::stopped(&status),
+        intent_to_add: work.intent_to_add,
+        in_the_way: u32::try_from(work.in_the_way.len()).unwrap_or(u32::MAX),
+        in_the_way_names: work.in_the_way.into_iter().take(IN_THE_WAY_NAMED).collect(),
+        in_the_way_more: work.in_the_way_more,
+        in_the_way_kept: work.in_the_way_kept,
+    })
+}
+
+/// The commits `tip` reaches that `target` does not, counted up to `limit`; and whether
+/// the count stopped there.
+fn leaving(
+    gix: &gix::Repository,
+    tip: ObjectId,
+    target: ObjectId,
+    limit: usize,
+) -> Result<(u32, bool)> {
+    let unreadable = |e: &dyn std::fmt::Display| read_error("Could not read the history.", e);
+    let walk = gix
+        .rev_walk([tip])
+        .with_hidden([target])
+        .all()
+        .map_err(|e| unreadable(&e))?;
+    let mut count = 0usize;
+    for commit in walk {
+        commit.map_err(|e| unreadable(&e))?;
+        if count == limit {
+            return Ok((u32::try_from(count).unwrap_or(u32::MAX), true));
+        }
+        count += 1;
+    }
+    Ok((u32::try_from(count).unwrap_or(u32::MAX), false))
 }

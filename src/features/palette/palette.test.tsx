@@ -945,18 +945,20 @@ test("a confirmed action closes the palette first; cancelling returns focus to w
   const graph = screen.getByLabelText("Commit graph");
   graph.focus();
   pressK(graph);
-  type("hard");
-  expect(labels()[0]).toBe("Reset main here: hard…");
+  type("drop a stash");
+  expect(labels()[0]).toBe("Drop a stash…");
+  key("Enter");
+  await settle();
   key("Enter");
   await settle();
   expect(screen.queryByRole("combobox")).toBeNull();
   const dialog = screen.getByRole("alertdialog");
-  expect(dialog.textContent).toContain("ddddddd");
+  expect(dialog.textContent).toContain("WIP on main: tidy");
   fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   await settle();
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(document.activeElement).toBe(graph);
-  expect(commands.reset).not.toHaveBeenCalled();
+  expect(commands.stashDrop).not.toHaveBeenCalled();
 });
 
 test("Esc returns focus to where it was before the palette", async () => {
@@ -1674,10 +1676,11 @@ const ROWS_SHOWN: Record<string, string[][]> = {
       "Merge into main… | false | ",
       "Rebase main onto… | false | ",
       "Rebase main interactively onto… | false | ",
+      "Reset main to… | false | ",
       "Rebase main interactively from… | false | ",
+      "Reset main here… | false | ",
       "Reset main here: soft | false | ",
       "Reset main here: mixed | false | ",
-      "Reset main here: hard… | false | ",
     ],
     [
       "Branches and tags",
@@ -1733,6 +1736,7 @@ const ROWS_SHOWN: Record<string, string[][]> = {
       "Merge feat into main | false | ",
       "Rebase main onto feat | false | ",
       "Rebase interactively onto feat… | false | ",
+      "Reset main to feat… | false | ",
       "Pull feat | true | ",
       "Push feat… | false | ",
       "Set upstream… | false | ",

@@ -1347,10 +1347,13 @@ fn reset_keep(ctx: &PlanCtx<'_>) -> std::result::Result<(ActionRun, Shared), Ref
         (HeadRecord::Detached(old), HeadRecord::Detached(new)) => (*old, head_at(*new)),
         _ => return Err(Refusal::Cannot(CannotUndo::NotSupported)),
     };
+    // Never into a submodule, whatever `submodule.recurse` says: the work inside one has
+    // no copy, and the step being undone did not touch it.
     let run = git(&[
         "reset",
         "--quiet",
         "--keep",
+        "--no-recurse-submodules",
         "--end-of-options",
         &target.to_string(),
         "--",
@@ -1363,7 +1366,7 @@ fn reset_keep(ctx: &PlanCtx<'_>) -> std::result::Result<(ActionRun, Shared), Ref
     Ok((run, check))
 }
 
-/// `git reset --quiet --keep --end-of-options <before> --`; checks: HEAD's branch at
+/// `git reset --quiet --keep --no-recurse-submodules --end-of-options <before> --`; checks: HEAD's branch at
 /// after, the commit exists, nothing in the way (paths the move would create, untracked
 /// or ignored on disk).
 pub(crate) fn reset_keep_back(ctx: &PlanCtx<'_>) -> std::result::Result<Action, Refusal> {
@@ -1626,13 +1629,15 @@ fn not_checked_out(full: String) -> Shared {
     })
 }
 
-/// Back to where HEAD was before the step, with `switch --no-overwrite-ignore`.
+/// Back to where HEAD was before the step, with `switch --no-overwrite-ignore
+/// --no-recurse-submodules`.
 fn switch_back(ctx: &PlanCtx<'_>) -> std::result::Result<(Action, UndoLine), Refusal> {
     match &ctx.before.head {
         HeadRecord::Branch { name, .. } => {
             let run = git(&[
                 "switch",
                 "--no-overwrite-ignore",
+                "--no-recurse-submodules",
                 "--no-guess",
                 "--end-of-options",
                 name,
@@ -1647,6 +1652,7 @@ fn switch_back(ctx: &PlanCtx<'_>) -> std::result::Result<(Action, UndoLine), Ref
             let run = git(&[
                 "switch",
                 "--no-overwrite-ignore",
+                "--no-recurse-submodules",
                 "--detach",
                 "--end-of-options",
                 &id.to_string(),

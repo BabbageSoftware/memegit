@@ -12,6 +12,8 @@ It offers:
 
 - `Merge NAME into CURRENT` (see [Merging](merging.md))
 - `Rebase CURRENT onto NAME` and `Rebase interactively onto NAME…` (see [Rebase](rebase.md))
+- `Reset CURRENT to NAME…` (see
+  [Reset your branch to a commit](history-actions.md#reset-your-branch-to-a-commit))
 - `New branch from NAME…` (see [Branches](branches.md))
 - `Check out NAME`
 - `Push tag NAME`

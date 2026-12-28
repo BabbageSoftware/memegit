@@ -46,6 +46,9 @@ fn undo_reset_mixed(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> 
 /// file `reset --keep` checks out again, a file where the person's folder was), then the
 /// saved content, then removal of what the reset brought back where nothing was.
 fn undo_reset_hard(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
+    if !ctx.after.files.rewritten.is_empty() {
+        return undo_stopped_reset_hard(ctx);
+    }
     let mut actions = vec![
         refs::reset_keep_back(ctx)?,
         files::put_index_back_after_git(ctx)?,
@@ -54,6 +57,46 @@ fn undo_reset_hard(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     actions.extend(files::write_content_back(ctx)?);
     actions.extend(files::remove_created(ctx)?);
     let mut lines = vec![refs::moved_line(ctx), files::staging_line()];
+    lines.extend(files::content_line(ctx));
+    lines.extend(files::created_line(ctx, "reset"));
+    Ok(Planned {
+        lines,
+        actions,
+        notes: files::notes(ctx),
+        commit_message: None,
+    })
+}
+
+/// A hard reset Git stopped part-way, HEAD not moved: the staging area, then the tracked
+/// files it rewrote restored from it with `git restore --worktree` (they were as HEAD has
+/// them before the step), then the saved content, then removal of what it created where
+/// nothing was.
+fn undo_stopped_reset_hard(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
+    let rewritten = &ctx.after.files.rewritten;
+    if ctx.before.head != ctx.after.head {
+        return Err(Refusal::Cannot(CannotUndo::NotSupported));
+    }
+    if ctx
+        .after
+        .files
+        .left_as
+        .iter()
+        .any(|(path, _)| rewritten.contains(path))
+    {
+        // `git restore` would remove that folder with whatever is in it now.
+        return Err(Refusal::Cannot(CannotUndo::NotSupported));
+    }
+    let mut actions = vec![files::put_index_back(ctx)?, restore(ctx, rewritten)];
+    actions.extend(files::write_content_back(ctx)?);
+    actions.extend(files::remove_created(ctx)?);
+    let mut lines = vec![UndoLine {
+        text: format!(
+            "Puts back the {} the stopped reset changed:",
+            files_word(rewritten.len())
+        ),
+        paths: rewritten.clone(),
+    }];
+    lines.push(files::staging_line());
     lines.extend(files::content_line(ctx));
     lines.extend(files::created_line(ctx, "reset"));
     Ok(Planned {
@@ -232,7 +275,8 @@ fn to_restore(ctx: &PlanCtx<'_>) -> std::result::Result<Vec<String>, Refusal> {
     Ok(out)
 }
 
-/// `git restore --worktree --pathspec-from-file=- --pathspec-file-nul --` with `paths`,
+/// `git restore --worktree --no-recurse-submodules --pathspec-from-file=- --pathspec-file-nul
+/// --` with `paths`,
 /// NUL-separated, on standard input and every pathspec literal; checked: each path is as
 /// the step left it.
 fn restore(ctx: &PlanCtx<'_>, paths: &[String]) -> Action {
@@ -248,6 +292,7 @@ fn restore(ctx: &PlanCtx<'_>, paths: &[String]) -> Action {
             args: [
                 "restore",
                 "--worktree",
+                "--no-recurse-submodules",
                 "--pathspec-from-file=-",
                 "--pathspec-file-nul",
                 "--",

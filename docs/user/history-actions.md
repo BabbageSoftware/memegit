@@ -35,35 +35,159 @@ See [Conflicts](conflicts.md).
 ## Reset your branch to a commit
 
 A reset moves your current branch to the chosen commit.
-The menu offers three kinds:
+The commit menu offers three entries:
 
+- **Reset main here…**: "Moves the branch; asks what happens to your work".
 - **Reset main here: soft**: "Moves the branch; your changes stay, staged".
 - **Reset main here: mixed**: "Moves the branch; your changes stay, unstaged".
-- **Reset main here: hard…**: "Moves the branch and discards uncommitted changes".
 
 Soft and mixed run at once, without a question.
 
-A hard reset asks first.
-memegit first checks whether the reset can be undone.
-Pressing again during the first 5 seconds of that check does nothing; after that, a press asks
-again.
-The question is "Reset main to abc1234 and discard all uncommitted changes?", and the button is
-**Reset hard**.
-The body explains:
+The menu of another local branch, a remote branch or a tag offers **Reset main to NAME…**, next
+to its merge and rebase entries.
+Use it, for example, to put main back where `origin/main` is when your local main went ahead.
+It is disabled with "main is already at NAME" when both are at the same commit.
+The commit is the one NAME was at when you opened the menu.
 
-- main moves to commit abc1234;
-- every staged change, and every unstaged change to a tracked file, is removed (or lost, when it
-  cannot be undone);
-- untracked files are kept, except those in the way of files in abc1234: Git overwrites or removes
-  them;
-- commits on main that abc1234 does not contain are no longer on it.
+When HEAD is not on a branch, there is no branch to reset.
+The reference menus do not offer the entry, and **Reset here…** in the commit menu is disabled
+with "HEAD is not on a branch. Switch to a branch to reset it."
+This is also so while a rebase is stopped, because Git leaves HEAD on no branch until the rebase
+ends: use **Abort** or **Continue** in the banner instead.
 
-memegit refuses a hard reset when a tracked file has become a folder, because the reset would
-delete the files inside it.
+memegit's hard reset never changes the work inside submodules, even when your Git configuration
+sets `submodule.recurse`: a submodule keeps its files and its commit as they are.
+
+### What happens to your work
+
+**Reset main here…** and **Reset main to NAME…** open the question "Reset main to NAME?".
+It first says what the reset changes:
+
+- `main moves to abc1234: Fix the parser`
+- `3 commits leave main.`, `1 commit leaves main.` or `No commit leaves main.` memegit counts up
+  to 10,000 commits; past that it says `More than 10000 commits leave main.`
+- `Uncommitted changes in 2 files.`, `… in 1 file.` or `No uncommitted changes.` Changes inside a
+  submodule are not counted; when there are any, it says `Changes inside submodules stay as they
+  are.`
+- When ignored files are where abc1234 has files: `2 ignored files are in the way of files in
+  abc1234: the reset replaces them.`, then the first few of their names.
+
+If main has moved, or you are no longer on main, by the time the question has read this, the
+question closes.
+
+Then it asks "What happens to your work", with three choices.
+The first choice that is not disabled is selected.
+
+1. **Keep my work on a new branch, then reset.**
+   A new branch is created where main is now, so the commits that leave main stay on it.
+   Its name is in the field **New branch:**; it starts as `main-backup`, or `main-backup-2`,
+   `main-backup-3` when that name is taken.
+   Uncommitted changes, untracked files too, go to a stash first.
+   The name is checked as in the new branch dialog: "A branch named NAME exists.", "Each part of
+   a branch name is at most 250 bytes long.", "That is not a valid branch name." or "A tag or a
+   remote branch already has that name." shows under the field, and the dialog stays open so you can change it.
+   This choice is disabled with "No commit leaves main, so a new branch has nothing to keep."
+2. **Stash my changes, then reset.**
+   Uncommitted changes, untracked files too, go to a stash.
+   The commits that leave main stay on no branch.
+   This choice is disabled with "There are no uncommitted changes."
+3. **Discard everything, then reset.**
+   This is memegit's hard reset, the same as **Reset here: hard** was before memegit asked this
+   question; like every hard reset in memegit, it leaves the work inside submodules as it is.
+   Under it, memegit says whether it can be undone, and what is removed:
+   - every staged change, and every unstaged change to a tracked file, is removed (or lost, when
+     it cannot be undone);
+   - untracked files are kept, except those in the way of files in abc1234: Git overwrites or
+     removes them;
+   - commits on main that abc1234 does not contain are no longer on it.
+
+The first two choices lose nothing:
+
+- When ignored files are in the way, both say "The ignored files in the way are replaced; ⌘Z
+  brings them back.": memegit keeps a copy of them for undo.
+  When it cannot keep that copy (more than 5,000 files or 256 MiB, or a file it cannot read),
+  both are disabled with "Ignored files are in the way of files in abc1234, and undo cannot keep
+  a copy of them. Move them away first."
+  That is also so in a repository where undo keeps no copies at all (a sparse checkout or a
+  split index), whenever any ignored file is in the way.
+  Ignored files inside a folder that is untracked as a whole count too.
+  memegit checks up to 10,000 untracked files where abc1234 has files; when there are more, both
+  are disabled with "Too many untracked files are where the target has files to check each one.
+  Move them away first."
+- Both are disabled while an operation such as a merge or a rebase is stopped, or files have
+  unresolved conflicts, with the same sentence as elsewhere ("A merge is in progress. Continue or
+  abort it first."), because a stash cannot hold a conflict.
+  **Discard everything** still works then: it clears the conflicts, as a hard reset does.
+  A stopped rebase is different: HEAD is on no branch then, so the question does not open.
+- Both are disabled with 'A file was added with "git add -N", which Git cannot stash. Stage or
+  remove it first. Nothing was changed.' when such a file is in the index.
+- They leave the work inside submodules as it is, even when your Git configuration sets
+  `submodule.recurse`.
+
+The button is **Reset**, or **Reset hard** in red for the third choice.
+**Reset hard** works only when pressed, not with Enter, and not in the first moment after the
+question opens.
+
+When no commit leaves main, there are no uncommitted changes and no ignored file is in the way,
+there is nothing to choose.
+The question says "Nothing is lost." and the button is **Reset**.
+
+When the reset is done, a notice says where things went, for example "main was reset to abc1234.
+Its commits are on main-backup. Your changes are in the stash “Before resetting main to abc1234”."
+Find the stash in the stash list to get your changes back (see [Stashes](stashes.md)).
+An untracked file that abc1234 also has is in the stash too, and the reset writes abc1234's file
+in its place.
+Applying or popping that stash then stops on that file, because it is already there, and the
+stash stays in the list: move the file away, then apply the stash again.
+
+memegit refuses the reset when a tracked file has become a folder, because the reset would delete
+the files inside it.
 The message ends "Move them away first. Nothing was changed."
+If you moved main, or switched to another branch, after the question opened, the reset is
+refused with "The branch has moved since the question was asked. Nothing was changed." or "HEAD
+is no longer on that branch. Nothing was changed."
+
+If a part fails, or you cancel it while it runs, the parts after it do not run, and the message
+says what was done, read from the repository after the part stopped, for example "The new branch
+was created; the reset did not happen." or "Your changes are in the newest stash; the reset did
+not happen."
+A cancel that comes after Git finished the reset changes nothing: the reset is done, and the
+notice says so.
+A cancel that comes while Git is rewriting files, before it moved main, says where your work is
+and then "The reset may not have finished: some files were changed."
+⌘Z then puts those files back, and the next ⌘Z takes your changes out of the stash as usual.
+If the stopped reset had already created a file that only abc1234 has, that file stays after
+⌘Z, as an untracked file.
+If one of your own untracked files with the same path is in the stash, the next ⌘Z is refused
+with "Files Git does not track are where the undo would write: … Move them away first."
+Remove or move that file, then press ⌘Z again.
+A cancel of **Discard everything** says nothing, as the cancel of any hard reset does, even when
+some files were already changed: ⌘Z puts them back.
+The notice names the new branch and the stash only when they were made.
+If the new branch cannot be created, the message is "The new branch could not be created.
+Nothing was changed."
+A cancel before any part ran says nothing, because nothing was done.
+
+### Undo a reset
 
 You can undo a reset with ⌘Z (Ctrl+Z on Windows and Linux).
-For a hard reset, the question says whether you can; see [Undo](undo.md).
+
+A reset from the question is up to three steps: the new branch, the stash, then the reset.
+Each ⌘Z undoes one of them, the newest first:
+
+- **Keep my work on a new branch**: the first ⌘Z puts main back, with any ignored files that
+  were in the way; the second takes the changes out of the stash and back into their files; the
+  third deletes the new branch.
+- **Stash my changes**: the first ⌘Z puts main back, with any ignored files that were in the
+  way; the second takes the changes out of the stash and back into their files.
+- **Discard everything**: one ⌘Z puts main and your changes back, when the question said you can.
+
+With the first two choices, the reset can always be undone: when memegit cannot keep the copy
+undo needs, it does not reset, and says so.
+The one exception is a repository where undo keeps no copies at all (a sparse checkout or a split
+index); there no step can be undone (see [Undo](undo.md)).
+
+See [Undo](undo.md).
 
 ## What you see before you choose
 

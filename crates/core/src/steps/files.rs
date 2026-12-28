@@ -69,6 +69,14 @@ pub(crate) struct FilesRecord {
     /// After: the paths of `paths` (recorded `Absent` there) that the step left as a
     /// folder, beneath a file, or as something else.
     pub left_as: Vec<(String, Shape)>,
+    /// After a hard reset that did not move HEAD to its target (Git stopped part-way): the
+    /// tracked paths, not in the copy set and not submodules, that now differ from the
+    /// index or HEAD. They were as HEAD has them before the step, so undo restores them from
+    /// the index put back; each is in `paths` too, as the step left it.
+    pub rewritten: Vec<String>,
+    /// Before a hard reset: the tracked paths the status listed as changed, which
+    /// `rewritten` leaves out (a change there is not the reset's).
+    pub tracked_changed: BTreeSet<String>,
 }
 
 /// An index copy in the undo folder; dropping the record deletes the file.
@@ -202,6 +210,7 @@ pub(crate) fn record_before(
             Some(target) => {
                 let tracked = changes(repo)?.tracked;
                 tracked_read = Some(tracked.clone());
+                record.tracked_changed = tracked.clone();
                 hard_reset_copy_set_from(repo, target, tracked)?
             }
             // Not a commit: the reset itself refuses.
@@ -315,6 +324,33 @@ pub(crate) fn record_after(
             }
         }
     }
+    if let (StepKind::ResetHard, StepArgs::Reset { oid }) = (spec.kind, &spec.args)
+        && let Some(target) = target_commit(gix, oid)
+        && gix.head_id().ok().map(|id| id.detach()) != Some(target)
+    {
+        // Git writes the files before it moves HEAD: a reset stopped part-way left HEAD
+        // where it was and some files as the target has them. A reset refused before Git
+        // ran changed none: what differs now differed before.
+        let saved: BTreeSet<&str> = before.content.iter().map(|s| s.path.as_str()).collect();
+        let index = gix.index_or_empty().ok();
+        let gitlink = |path: &str| {
+            index.as_ref().is_some_and(|index| {
+                index
+                    .entry_by_path(path.as_bytes().as_bstr())
+                    .is_some_and(|e| e.mode == gix::index::entry::Mode::COMMIT)
+            })
+        };
+        for path in changes(repo)?.tracked {
+            if saved.contains(path.as_str())
+                || before.tracked_changed.contains(&path)
+                || gitlink(&path)
+            {
+                continue;
+            }
+            record.paths.push((path.clone(), state(&path)?));
+            record.rewritten.push(path);
+        }
+    }
     record.left_as = left_as;
     Ok(record)
 }
@@ -331,7 +367,7 @@ pub(crate) fn changed(before: &FilesRecord, after: &FilesRecord) -> bool {
         },
         _ => true,
     };
-    if index_differs {
+    if index_differs || !after.rewritten.is_empty() {
         return true;
     }
     // Matched by path: for apply and pop the before-record keeps only the stash's paths
@@ -2395,6 +2431,102 @@ fn list_failed(message: &str, e: &dyn std::fmt::Display) -> CoreError {
 #[doc(hidden)]
 pub fn hard_reset_copy_set(repo: &Repo, target: ObjectId) -> Result<Vec<String>> {
     hard_reset_copy_set_from(repo, target, changes(repo)?.tracked)
+}
+
+/// The paths a hard reset to `target` overwrites that a stash with untracked files does
+/// not save, which are ignored by Git: the untracked part of the hard-reset copy set (files
+/// and links not in the index where `target` has a file, or where `target` needs a folder),
+/// less what the status lists as untracked (`untracked`), which the stash takes. A path under
+/// a folder the status lists as untracked as a whole (an entry ending in `/`) may still be
+/// ignored, which the stash leaves: each such path is asked of the ignore rules, and kept
+/// when it, or a folder above it, is ignored. At most `limit` paths are asked; past that the
+/// answer is incomplete (`more`). Sorted.
+pub(crate) fn ignored_in_the_way(
+    repo: &Repo,
+    target: ObjectId,
+    untracked: &[String],
+    limit: usize,
+) -> Result<InTheWay> {
+    let set = hard_reset_copy_set_from(repo, target, BTreeSet::new())?;
+    let gix = repo.gix_for_read()?;
+    let mut excludes: Option<Option<gix::AttributeStack<'_>>> = None;
+    let mut asked = 0usize;
+    let mut out = InTheWay::default();
+    let untracked: HashSet<&str> = untracked.iter().map(String::as_str).collect();
+    // A folder the status lists as untracked as a whole, `a/b/`, holding `path`.
+    let in_untracked_folder = |path: &str| {
+        path.match_indices('/')
+            .any(|(at, _)| untracked.contains(&path[..=at]))
+    };
+    for path in set {
+        if untracked.contains(path.as_str()) {
+            continue;
+        }
+        if !in_untracked_folder(&path) {
+            out.paths.push(path);
+            continue;
+        }
+        if asked == limit {
+            out.more = true;
+            break;
+        }
+        asked += 1;
+        let stack = excludes.get_or_insert_with(|| {
+            let index = gix.index_or_empty().ok()?;
+            gix.excludes(
+                &index,
+                None,
+                gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped,
+            )
+            .ok()
+        });
+        let Some(stack) = stack.as_mut() else {
+            // No ignore rules to judge by: kept, as if ignored, so it is never missed.
+            out.paths.push(path);
+            continue;
+        };
+        // The path, or a folder above it: Git leaves what is under an ignored folder too.
+        let mut ignored = stack
+            .at_path(&path, Some(gix::index::entry::Mode::FILE))
+            .is_ok_and(|platform| platform.is_excluded());
+        let mut at = 0;
+        while !ignored && let Some(slash) = path[at..].find('/') {
+            let folder = &path[..at + slash];
+            at += slash + 1;
+            ignored = stack
+                .at_path(folder, Some(gix::index::entry::Mode::DIR))
+                .is_ok_and(|platform| platform.is_excluded());
+        }
+        if ignored {
+            out.paths.push(path);
+        }
+    }
+    Ok(out)
+}
+
+/// What [`ignored_in_the_way`] found.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct InTheWay {
+    /// The ignored paths a hard reset overwrites, sorted.
+    pub(crate) paths: Vec<String>,
+    /// More paths were left to ask the ignore rules about than the limit: `paths` may miss
+    /// some.
+    pub(crate) more: bool,
+}
+
+/// Whether a step could keep a copy of `paths` (at most `limit` bytes and `file_limit`
+/// files, every one readable), as [`cover`] answers it for a hard reset.
+pub(crate) fn copy_fits(repo: &Repo, paths: &[String], limit: u64, file_limit: u32) -> bool {
+    let (bytes, found) = sizes(repo.workdir(), paths);
+    file_count(&found) <= file_limit
+        && bytes <= limit
+        && found.iter().all(|(path, meta)| match meta {
+            None => true,
+            Some(meta) if meta.file_type().is_symlink() => {
+                std::fs::read_link(repo.workdir().join(path)).is_ok()
+            }
+            Some(_) => std::fs::File::open(repo.workdir().join(path)).is_ok(),
+        })
 }
 
 /// [`hard_reset_copy_set`], given the tracked paths the status lists.

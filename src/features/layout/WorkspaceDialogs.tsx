@@ -7,7 +7,7 @@ import type { Refs_Serialize, RepoId } from "../../ipc/bindings";
 import type { DragSource, DropAt } from "../drag/drag";
 import { flowOf, ready } from "../flow/flow";
 import type { Run } from "../graph/run";
-import type { CommitTarget, DialogRequest, Workbench } from "../refs/actions";
+import { headOid, type CommitTarget, type DialogRequest, type Workbench } from "../refs/actions";
 import { BranchDialog } from "../refs/BranchDialog";
 import type { RefTarget } from "../refs/RefMenu";
 import { StashDialog } from "../remotes/Toolbar";
@@ -47,6 +47,8 @@ const PriorityDialog = lazyDialog(() => import("../priority/PriorityDialog").the
 const RemoteFieldDialog = lazyDialog(() => import("../remotes/RemoteFieldDialog").then((m) => m.RemoteFieldDialog));
 /** Removes a remote (`RemoveRemote`). */
 const RemoveRemoteDialog = lazyDialog(() => import("../remotes/RemoveRemoteDialog").then((m) => m.RemoveRemoteDialog));
+/** `Reset BRANCH to NAME?`: what happens to the work a reset would lose (`ResetTo`). */
+const ResetDialog = lazyDialog(() => import("../refs/ResetDialog").then((m) => m.ResetDialog));
 
 /** The context menu open in the workspace, with what it was opened on and where (`x`, `y`, in the window). */
 export type OpenMenu =
@@ -119,6 +121,9 @@ function dialogStays(d: DialogRequest, r: Refs_Serialize): boolean {
     // A finish whose branch is gone (finished, deleted or renamed elsewhere): its dialog goes.
     case "FlowFinish":
       return r.locals.some((b) => b.name === d.branch);
+    // A reset once HEAD left the branch, or the branch moved, since it was asked: its dialog goes.
+    case "ResetTo":
+      return "Branch" in r.head && r.head.Branch === d.branch && headOid(r) === d.at;
     default:
       return true;
   }
@@ -206,6 +211,8 @@ export function WorkspaceDialogs({ bench, repoId, name, dialog, refs, onClose }:
       return <PublishDialog bench={bench} name={name} onClose={onClose} />;
     case "ForkGithub":
       return <ForkDialog key={dialog.remote} bench={bench} remote={dialog.remote} onClose={onClose} />;
+    case "ResetTo":
+      return <ResetDialog key={`${dialog.oid}:${dialog.at}`} bench={bench} oid={dialog.oid} name={dialog.name} branch={dialog.branch} at={dialog.at} onClose={onClose} />;
     default:
       return null;
   }

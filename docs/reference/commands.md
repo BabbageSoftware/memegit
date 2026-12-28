@@ -1,10 +1,10 @@
 # Commands
 
-The interface can call 163 commands. This page lists each of them, grouped by what it is for. The
+The interface can call 165 commands. This page lists each of them, grouped by what it is for. The
 count is the length of the `collect_commands!` list in `specta_builder` (`src-tauri/src/lib.rs`).
 It equals the number of functions under `src-tauri/src/` with the `#[tauri::command]` attribute
 and the number of entries in the `commands` object of the generated `src/ipc/bindings.ts`. The
-three lists name the same 163 commands.
+three lists name the same 165 commands.
 
 Events are listed on [events.md](events.md), the settings file on [settings.md](settings.md), the
 Git configuration keys on [git-config.md](git-config.md). The other reference pages are listed on
@@ -18,7 +18,7 @@ Git configuration keys on [git-config.md](git-config.md). The other reference pa
 - [Reading](#reading) (12)
 - [The graph](#the-graph) (9)
 - [Working changes and the index](#working-changes-and-the-index) (5)
-- [Commits and history](#commits-and-history) (6)
+- [Commits and history](#commits-and-history) (8)
 - [Branches and tags](#branches-and-tags) (10)
 - [Stashes](#stashes) (4)
 - [Merging, rebase and conflicts](#merging-rebase-and-conflicts) (17)
@@ -239,8 +239,8 @@ promised undo is refused when what undo needs cannot be kept
 
 ## Commits and history
 
-`src-tauri/src/commands/index.rs` (`commit`) and `history.rs`, core `write/commit_ops.rs` and
-`write/history_ops.rs`.
+`src-tauri/src/commands/index.rs` (`commit`) and `history.rs`, core `write/commit_ops.rs`,
+`write/history_ops.rs`, `write/reset_ops.rs` and `read/forecast.rs` (`reset_look`).
 
 | Command | Arguments | Returns | Kind | What it does |
 | --- | --- | --- | --- | --- |
@@ -248,10 +248,12 @@ promised undo is refused when what undo needs cannot be kept
 | `cherryPick` | `id`, `oid`, `opId?` | `OpOutcome` | step | Applies commit `oid` on top of HEAD. |
 | `cherryPickRun` | `id`, `oids: string[]`, `opId?` | `OpOutcome` | step | Applies the run `oids` (newest first) on top of HEAD, oldest first, as one step. |
 | `revert` | `id`, `oid`, `opId?` | `OpOutcome` | step | Commits the inverse of commit `oid` (`git revert --no-edit`). |
-| `reset` | `id`, `oid`, `mode: ResetMode`, `opId?` | `null` | step | Moves HEAD's branch to commit `oid`, soft, mixed or hard. A hard reset discards changes: the interface confirms first. |
+| `reset` | `id`, `oid`, `mode: ResetMode`, `opId?` | `null` | step | Moves HEAD's branch to commit `oid`, soft, mixed or hard. A hard reset discards changes: the interface confirms first. A hard reset runs with `--no-recurse-submodules`: it never changes the work inside submodules, whatever `submodule.recurse` says. |
+| `resetLook` | `id`, `oid` | `ResetLook` | read | What a reset of HEAD's branch to commit `oid` would change: the branch (null when HEAD is not on a branch with a commit), HEAD's commit (null when there is none), the commit's summary, the commits that would leave the branch (counted up to 10,000, with `leaves_more` past that), the files with uncommitted changes a stash saves (`changed`) and the submodules with changes inside (`in_submodules`), why the work cannot be saved now (`stopped`: an operation stopped or conflicted files; `intent_to_add`), and the ignored files in the way of the commit's files (`in_the_way`, the first 5 in `in_the_way_names`; `in_the_way_more` when more than 10,000 untracked paths under untracked folders were left to check against the ignore rules; and `in_the_way_kept`: whether undo can keep a copy of them, false when `in_the_way_more`). Ignored files inside a folder the status lists as untracked as a whole are counted. It reads the status as the changes panel does: in-process, or with `git status` where the repository's configuration needs Git (a filter driver, for example). |
+| `resetTo` | `id`, `oid`, `plan: ResetPlan`, `branch`, `at`, `opId?` | `ResetDone` | step | Moves branch `branch`, which HEAD must be on at commit `at` (as the question showed them), to commit `oid` after saving the work it would lose, as `plan` says: `{ Keep: { name } }` creates branch `name` at `at` first, `"Stash"` stashes the uncommitted changes (untracked files too) as `Before resetting BRANCH to ID`, `"Discard"` does neither; `Keep` also stashes. The stash is made only when there are changes it saves (changes inside submodules are not). Then a hard reset with `--no-recurse-submodules`: for `Keep` and `Stash` made so that its copy of what it overwrites is kept for undo or it does not run; for `Discard`, exactly `reset`'s hard reset. Each part is its own step, all in one write turn. Returns what was done: `kept`, the new branch's name, and `stashed`, whether a stash was made. |
 | `checkoutDetached` | `id`, `oid`, `opId?` | `null` | step | Detaches HEAD at commit `oid` (`git switch --detach`). |
 
-Reported scopes: `Worktree`, `Index` and `Refs` for each. `OpOutcome` is `Done` or `Conflicts`: a
+Reported scopes: `Worktree`, `Index` and `Refs` for each write. `OpOutcome` is `Done` or `Conflicts`: a
 conflict is an outcome, not an error.
 
 Refusals: `commit` refuses an empty or whitespace-only message with `The commit message is empty;
@@ -269,6 +271,37 @@ commits.`), holds at most 200 (`A selection holds at most 200 commits.`) and ref
 twice (`Commit ID is given twice.`). A hard reset is refused when a tracked file was replaced on
 disk by a folder: `"PATH" is tracked as a file but is now a folder; a hard reset would delete the
 files inside it. Move them away first. Nothing was changed.`
+
+`resetTo` checks everything before its first part, so a refusal changes nothing: `oid` and `at`
+must be full commit ids (`That is not a full commit id.`), `oid` of a commit (`That commit is not
+in this repository.`); HEAD must be on a branch (`HEAD is not on a branch. Switch to a branch to
+reset it.`) with a commit (`There is no commit on the current branch yet.`), that branch must be
+`branch` (`HEAD is no longer on that branch. Nothing was changed.`) at `at` (`The branch has moved
+since the question was asked. Nothing was changed.`). For `Keep`, each `/`-separated part of the name must be
+at most 250 bytes (`Each part of a branch name is at most 250 bytes long.`), a valid branch name (`That is not a valid
+branch name.`) that no branch has (`A branch with that name already exists.`) and no tag or remote
+branch has (`A tag or a remote branch already has that name.`). For `Keep` and `Stash`: no
+operation may be stopped and no file conflicted, as above; no intent-to-add entry (`A file was
+added with "git add -N", which Git cannot stash. Stage or remove it first. Nothing was changed.`);
+the folder check above; and ignored files in the way of `oid`'s files must fit what undo keeps a
+copy of (`Ignored files are in the way of files in the target and are too large to keep a copy of.
+Move them away first. Nothing was changed.`, or, where undo keeps no copies, whenever any is in the
+way, `Ignored files are in the way of files in the target, and undo cannot keep a copy of them in
+this repository. Move them away first. Nothing was changed.`), all of them found (`Too many
+untracked files are where the target has files to check each one. Move them away first. Nothing
+was changed.` past 10,000 untracked paths to check; the interface's disabled reason leaves out
+`Nothing was changed.`). `Discard` refuses nothing `reset` does not, but a HEAD not on
+`branch` at `at`. No name or id is echoed. When a part fails or is cancelled, the parts after it
+do not run and the message says what was done, read from the repository after the part stopped
+(whether the new branch is at `at`, whether the stash list has a new entry, whether the branch is at
+`oid`, whether files differ from HEAD), for example `The new branch was created; the reset did
+not happen.`; when the branch did not move but files were rewritten (`Keep` and `Stash`), the
+sentence ends `The reset may not have finished: some files were changed.` and the reset step is
+filed so that undo puts the files back; a cancel that lands after the reset finished is a
+success. A cancel of `Discard`'s reset stays `Cancelled`, as `reset`'s does. A cancel after a part is otherwise `GitFailed` with `Cancelled.` first in the detail,
+and a cancel before any part stays `Cancelled`. A failure of the new branch is `The new branch
+could not be created. Nothing was changed.`, with Git's words in the detail. `resetLook` refuses as
+`resetTo` does for `oid`.
 
 ## Branches and tags
 
@@ -303,7 +336,12 @@ list changed, so each graph is rebuilt with the list.
 
 Checks: a branch name is refused unless `git check-ref-format --branch` accepts it unchanged and it
 does not start with `-`: `"NAME" is not a valid branch name.` A new branch may not be `HEAD` or
-start with `refs/`. Missing branches are refused with `There is no branch named "NAME".` or `There
+start with `refs/`. Where a new local branch is made (`branchCreate`, `branchRename`'s new name,
+`worktreeAdd`'s new branch, the flow start, `resetTo`'s `Keep`, and a remote switch that has to make
+the local branch), each `/`-separated part of its name is at most 250 bytes (`Each part of a branch
+name is at most 250 bytes long.`; Git accepts longer parts, then cannot make the reference's file).
+Setting an upstream, pushing, and switching to a remote branch whose local branch exists are not
+bounded. Missing branches are refused with `There is no branch named "NAME".` or `There
 is no remote branch named "NAME".` A switch to a remote branch whose local name would be `HEAD`
 (`remoteBranchSwitch`, or `branchSwitch` given a remote name) is refused with `"NAME" only names the
 remote's default branch. Switch to that branch instead.` A switch to a branch checked out in another

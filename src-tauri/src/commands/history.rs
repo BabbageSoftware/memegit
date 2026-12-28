@@ -10,9 +10,11 @@
 //! for fetch): `op_cancel` then stops it, ending it as `Cancelled`. Without one the write
 //! cannot be cancelled.
 
+use memegit_core::read::forecast::ResetLook;
 use memegit_core::resolve::{AutoAccept, AutoResolveRun, AutoResolved, PutBack};
 use memegit_core::watch::ChangeScope;
 use memegit_core::write::rebase_interactive::RebasePlan;
+use memegit_core::write::reset_ops::{ResetDone, ResetPlan};
 use memegit_core::write::{ConflictSide, FastForward, MergeToolOutcome, OpOutcome, ResetMode};
 use memegit_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
@@ -271,6 +273,71 @@ pub async fn reset(
         .await;
     repo_changed(&app, id, ALL.to_vec());
     result
+}
+
+/// What the reset dialog says for a reset of the current branch to commit `oid` (a full
+/// id; refused otherwise, or when it names no commit, without repeating it): where HEAD
+/// is, the commit's summary, the commits that would leave the branch (counted up to a
+/// bound), the files with uncommitted changes, and what keeps the work from being saved
+/// (a stopped operation, an intent-to-add entry, ignored files in the way). A read: no
+/// write turn, no Git but the status read's.
+#[tauri::command]
+pub async fn reset_look(
+    state: State<'_, AppState>,
+    id: RepoId,
+    oid: String,
+) -> Result<ResetLook, CoreError> {
+    reset_look_in(&state, id, oid).await
+}
+
+/// The body of `reset_look`.
+async fn reset_look_in(state: &AppState, id: RepoId, oid: String) -> Result<ResetLook, CoreError> {
+    let repo = state.repo(id)?;
+    let git = state.runner()?.git_status();
+    super::off_thread("A repository read stopped unexpectedly.", move || {
+        memegit_core::read::forecast::reset_look(&repo, &git, &oid)
+    })
+    .await
+}
+
+/// Resets HEAD's branch hard to commit `oid` after doing with the work it would lose what
+/// `plan` says: kept on a new branch with the changes stashed, stashed, or discarded.
+/// One write turn, each part its own step. `branch` and `at` are the branch and its commit
+/// as the question showed them: the core refuses when HEAD is not on that branch at that
+/// commit. The commit, the tip and the branch names are checked by the core, which refuses
+/// in sentences that repeat none of them. Returns what was done: the new branch's name and
+/// whether a stash was made, read from what the parts left.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn reset_to(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    oid: String,
+    plan: ResetPlan,
+    branch: String,
+    at: String,
+    op_id: Option<String>,
+) -> Result<ResetDone, CoreError> {
+    let result = reset_to_in(&state, id, &oid, &plan, (&branch, &at), op_id.as_deref()).await;
+    repo_changed(&app, id, ALL.to_vec());
+    result
+}
+
+/// [`reset_to`] without telling the interface: the write itself. `seen`: the branch and its
+/// commit as the question showed them.
+async fn reset_to_in(
+    state: &AppState,
+    id: RepoId,
+    oid: &str,
+    plan: &ResetPlan,
+    (branch, at): (&str, &str),
+    op_id: Option<&str>,
+) -> Result<ResetDone, CoreError> {
+    let writer = state.writer(id)?;
+    state
+        .run_as_op(op_id, writer.reset_to(oid, plan, branch, at))
+        .await
 }
 
 /// Stashes all changes, untracked files included, with an optional message.
@@ -613,4 +680,145 @@ pub async fn conflict_merge_tool(
         .await;
     repo_changed(&app, id, FILES.to_vec());
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs `git args` in `dir` with the clean environment and a fixed identity; returns
+    /// what it printed.
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = crate::test_git::git(dir)
+            .args(args)
+            .envs(crate::test_git::IDENTITY)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    fn block_on<T>(f: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    /// `main` two commits ahead of `base`, with an uncommitted change; the state with the
+    /// repository open, its id, and `base`.
+    fn opened() -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        AppState,
+        RepoId,
+        String,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let base = git(&dir, &["rev-parse", "HEAD"]);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        std::fs::write(dir.join("work.txt"), "work\n").unwrap();
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let env = crate::test_git::git_env_with(
+            &dir,
+            std::path::Path::new("/dev/null"),
+            &crate::test_git::IDENTITY,
+        );
+        state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
+        let id = state.open(&dir).unwrap().id;
+        (root, dir, state, id, base)
+    }
+
+    #[test]
+    fn reset_to_validates_what_it_is_sent_and_echoes_nothing() {
+        let (_root, dir, state, id, base) = opened();
+        let tip = git(&dir, &["rev-parse", "HEAD"]);
+        let seen = ("main", tip.as_str());
+        let sent = ["--hard\u{202e}", "main", "HEAD~1", &base[..7]];
+        for oid in sent {
+            let e = block_on(reset_to_in(
+                &state,
+                id,
+                oid,
+                &ResetPlan::Discard,
+                seen,
+                None,
+            ))
+            .unwrap_err();
+            assert_eq!(e.kind, ErrorKind::Internal);
+            assert!(!e.message.contains(oid), "not echoed: {}", e.message);
+            // Sent as the tip seen: refused the same way.
+            let e = block_on(reset_to_in(
+                &state,
+                id,
+                &base,
+                &ResetPlan::Discard,
+                ("main", oid),
+                None,
+            ))
+            .unwrap_err();
+            assert_eq!(e.kind, ErrorKind::Internal);
+            assert!(!e.message.contains(oid), "not echoed: {}", e.message);
+            let e = block_on(reset_look_in(&state, id, oid.to_string())).unwrap_err();
+            assert!(!e.message.contains(oid), "not echoed: {}", e.message);
+        }
+        let missing = "1".repeat(40);
+        let e = block_on(reset_to_in(
+            &state,
+            id,
+            &missing,
+            &ResetPlan::Stash,
+            seen,
+            None,
+        ))
+        .unwrap_err();
+        assert!(!e.message.contains(&missing), "not echoed: {}", e.message);
+        let long = "a".repeat(300);
+        for name in ["-f\u{202e}", "bad..name", "main", long.as_str()] {
+            let plan = ResetPlan::Keep { name: name.into() };
+            let e = block_on(reset_to_in(&state, id, &base, &plan, seen, None)).unwrap_err();
+            assert_eq!(e.kind, ErrorKind::GitFailed);
+            assert!(!e.message.contains(name), "not echoed: {}", e.message);
+            assert!(e.detail.is_none());
+        }
+        assert_eq!(git(&dir, &["rev-parse", "HEAD"]), tip, "nothing moved");
+        assert_eq!(git(&dir, &["status", "--porcelain"]), "?? work.txt");
+    }
+
+    #[test]
+    fn reset_to_keeps_the_work_and_the_look_says_what_leaves() {
+        let (_root, dir, state, id, base) = opened();
+        let tip = git(&dir, &["rev-parse", "HEAD"]);
+        let look = block_on(reset_look_in(&state, id, base.clone())).unwrap();
+        assert_eq!(
+            (look.branch.as_deref(), look.leaves, look.changed),
+            (Some("main"), 2, 1)
+        );
+        let plan = ResetPlan::Keep {
+            name: "main-backup".into(),
+        };
+        // Another branch than the one the question named: refused, nothing changed.
+        let e = block_on(reset_to_in(&state, id, &base, &plan, ("other", &tip), None)).unwrap_err();
+        assert_eq!(e.message, memegit_core::write::reset_ops::NOT_THAT_BRANCH);
+        let done = block_on(reset_to_in(&state, id, &base, &plan, ("main", &tip), None)).unwrap();
+        // What was done, for the notice: not the look's count.
+        assert_eq!(
+            done,
+            ResetDone {
+                kept: Some("main-backup".into()),
+                stashed: true
+            }
+        );
+        assert_eq!(git(&dir, &["rev-parse", "main-backup"]), tip);
+        assert_eq!(git(&dir, &["rev-parse", "main"]), base);
+        assert_eq!(
+            git(&dir, &["stash", "list", "--format=%s"]),
+            format!("On main: Before resetting main to {}", &base[..7])
+        );
+    }
 }

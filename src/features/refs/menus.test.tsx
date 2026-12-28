@@ -138,46 +138,32 @@ test("ref menu actions send full reference names where a revision is meant", asy
   expect(commands.merge).toHaveBeenCalledWith(1, "refs/heads/feat", expect.any(String));
 });
 
-test("commit menu offers cherry-pick, revert, reset (three modes), new branch here, checkout", () => {
+test("commit menu offers cherry-pick, revert, the asking reset then soft and mixed, new branch here, checkout", () => {
   render(<CommitMenu bench={bench} commit={{ oid: oid("d"), summary: "Fix it", isMerge: false }} x={0} y={0} onClose={() => {}} />);
   const items = names();
   expect(items).toEqual(
     expect.arrayContaining([
       "Cherry-pick ddddddd",
       "Revert ddddddd",
+      "Reset main here…",
       "Reset main here: soft",
       "Reset main here: mixed",
-      "Reset main here: hard…",
       "New branch here…",
       "Check out ddddddd",
     ]),
   );
+  // The asking reset replaces the hard one, before soft and mixed.
+  expect(items).not.toContain("Reset main here: hard…");
+  const at = items.indexOf("Reset main here…");
+  expect(items.slice(at, at + 3)).toEqual(["Reset main here…", "Reset main here: soft", "Reset main here: mixed"]);
 });
 
-test("hard reset, stash drop and force delete each ask for confirmation", async () => {
-  // Hard reset: the dialog names the commit and what is lost.
-  commands.reset.mockResolvedValue(null);
-  render(
-    <>
-      <CommitMenu bench={bench} commit={{ oid: oid("d"), summary: "Fix it", isMerge: false }} x={0} y={0} onClose={() => {}} />
-      <ConfirmDialog />
-    </>,
-  );
-  fireEvent.click(screen.getByRole("menuitem", { name: "Reset main here: hard…" }));
+test("Reset BRANCH here… opens the reset dialog for the commit, captured by id; stash drop and force delete each ask for confirmation", async () => {
+  render(<CommitMenu bench={bench} commit={{ oid: oid("d"), summary: "Fix it", isMerge: false }} x={0} y={0} onClose={() => {}} />);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Reset main here…" }));
   await settle();
-  // Whether it can be undone is asked first, for the commit the reset is then given.
-  expect(commands.undoCover).toHaveBeenCalledWith(1, { ResetHard: { oid: oid("d") } });
-  let dialog = screen.getByRole("alertdialog");
-  expect(dialog.textContent).toContain("ddddddd");
-  expect(dialog.textContent).toContain("Fix it");
-  expect(dialog.textContent).toMatch(/uncommitted changes in the working tree and the index/);
-  // Git's hard reset removes untracked files in the way of the commit's files: said so.
-  expect(dialog.textContent).toMatch(/Untracked files are kept, except those in the way of files in ddddddd/);
+  expect(bench.openDialog).toHaveBeenCalledWith({ kind: "ResetTo", oid: oid("d"), name: "ddddddd", branch: "main", at: oid("a") });
   expect(commands.reset).not.toHaveBeenCalled();
-  passArming();
-  fireEvent.click(within(dialog).getByRole("button", { name: "Reset hard" }));
-  await settle();
-  expect(commands.reset).toHaveBeenCalledWith(1, oid("d"), "Hard", expect.any(String));
   cleanup();
 
   // Stash drop.
@@ -185,7 +171,7 @@ test("hard reset, stash drop and force delete each ask for confirmation", async 
   showRefMenu({ kind: "Stash", index: 0, oid: oid("c"), message: "WIP on main: tidy" });
   fireEvent.click(screen.getByRole("menuitem", { name: "Drop stash 0…" }));
   await settle();
-  dialog = screen.getByRole("alertdialog");
+  const dialog = screen.getByRole("alertdialog");
   expect(commands.undoCover).toHaveBeenLastCalledWith(1, "References");
   expect(dialog.textContent).toContain("WIP on main: tidy");
   expect(commands.stashDrop).not.toHaveBeenCalled();
@@ -239,16 +225,49 @@ test("a focused menu item shows a visible outline", () => {
   expect(item.className).not.toContain("outline-none");
 });
 
+test("Reset BRANCH to NAME… is offered for another branch, a remote branch and a tag; disabled where the branch already is; never on a detached HEAD", async () => {
+  const resetOf = (t: RefTarget) => {
+    showRefMenu(t);
+    const item = screen.queryByRole("menuitem", { name: new RegExp(`^Reset main to `) }) as HTMLButtonElement | null;
+    return item;
+  };
+  // origin/main is where main is: offered, disabled, with its reason.
+  let item = resetOf({ kind: "Remote", name: "origin/main", oid: oid("a") })!;
+  expect(item.textContent).toBe("Reset main to origin/main…");
+  expect(item.disabled).toBe(true);
+  expect(item.title).toBe("main is already at origin/main");
+  cleanup();
+  // Elsewhere: offered; it opens the dialog with the commit captured when the menu was built.
+  item = resetOf({ kind: "Tag", name: "v1", oid: oid("e") })!;
+  expect(item.disabled).toBe(false);
+  expect(item.title).toBe("Moves the branch; asks what happens to your work");
+  fireEvent.click(item);
+  await settle();
+  expect(bench.openDialog).toHaveBeenCalledWith({ kind: "ResetTo", oid: oid("e"), name: "v1", branch: "main", at: oid("a") });
+  cleanup();
+  // The current branch's own menu has none.
+  expect(resetOf({ kind: "Local", name: "main", oid: oid("a"), isHead: true })).toBeNull();
+  cleanup();
+  // A detached HEAD: no branch to reset, so no entry; the commit menu's says why.
+  current = { ...refs, head: { Detached: oid("a") } } as Refs_Serialize;
+  expect(resetOf({ kind: "Tag", name: "v1", oid: oid("e") })).toBeNull();
+  cleanup();
+  render(<CommitMenu bench={bench} commit={{ oid: oid("d"), summary: "Fix it", isMerge: false }} x={0} y={0} onClose={() => {}} />);
+  const ask = screen.getByRole("menuitem", { name: /^Reset .* here…$/ }) as HTMLButtonElement;
+  expect(ask.disabled).toBe(true);
+  expect(ask.title).toBe("HEAD is not on a branch. Switch to a branch to reset it.");
+});
+
 test("a tag's whole menu: bring it in, branch from it, check it out, and push it behind a separator", () => {
   showRefMenu({ kind: "Tag", name: "v1", oid: oid("e") });
   const menu = screen.getByRole("menu");
   const shown = [...menu.querySelectorAll("[role=menuitem], [role=separator]")].map((el) => (el.getAttribute("role") === "separator" ? "—" : el.textContent));
-  expect(shown).toEqual(["Merge v1 into main", "Rebase main onto v1", "Rebase interactively onto v1…", "—", "New branch from v1…", "Check out v1", "—", "Push tag v1"]);
+  expect(shown).toEqual(["Merge v1 into main", "Rebase main onto v1", "Rebase interactively onto v1…", "Reset main to v1…", "—", "New branch from v1…", "Check out v1", "—", "Push tag v1"]);
 });
 
 const actions = (entries: (Action | "separator")[]) => entries.filter((e): e is Action => e !== "separator");
 
-test("merge and rebase of a reference carry the forecast to ask for; no other reference entry does", () => {
+test("merge, rebase and reset to a reference carry the forecast to ask for; no other reference entry does", () => {
   const targets: RefTarget[] = [
     { kind: "Local", name: "feat", oid: oid("b"), isHead: false },
     { kind: "Remote", name: "origin/main", oid: oid("a") },
@@ -260,7 +279,9 @@ test("merge and rebase of a reference carry the forecast to ask for; no other re
     const entries = actions(refMenuEntries(bench, target, null));
     expect(entries.find((a) => a.id === "ref.merge")?.ghost).toEqual({ kind: "Merge", rev: full, name, branch: "main" });
     expect(entries.find((a) => a.id === "ref.rebase")?.ghost).toEqual({ kind: "Rebase", rev: full, name, branch: "main" });
-    expect(entries.filter((a) => a.ghost).map((a) => a.id)).toEqual(["ref.merge", "ref.rebase"]);
+    // The reset is asked by the commit captured when the menu was built.
+    expect(entries.find((a) => a.id === "ref.resetTo")?.ghost).toEqual({ kind: "Reset", rev: "oid" in target ? target.oid : "", name, branch: "main" });
+    expect(entries.filter((a) => a.ghost).map((a) => a.id)).toEqual(["ref.merge", "ref.rebase", "ref.resetTo"]);
   }
   const stash = actions(refMenuEntries(bench, { kind: "Stash", index: 0, oid: oid("c"), message: "WIP" }, null));
   expect(stash.some((a) => a.ghost)).toBe(false);
@@ -272,9 +293,9 @@ test("the commit menu's cherry-pick, revert and resets carry the forecast to ask
   expect(entries.filter((a) => a.ghost).map((a) => [a.id, a.ghost])).toEqual([
     ["commit.cherryPick", asked("CherryPick")],
     ["commit.revert", asked("Revert")],
+    ["commit.reset.ask", asked("Reset")],
     ["commit.reset.soft", asked("Reset")],
     ["commit.reset.mixed", asked("Reset")],
-    ["commit.reset.hard", asked("Reset")],
   ]);
 });
 
@@ -323,11 +344,11 @@ test("the pointer gives an enabled item the focus, and never a disabled one", as
   render(<CommitMenu bench={bench} commit={{ oid: oid("d"), summary: "Merge it", isMerge: true }} x={0} y={0} onClose={() => {}} />);
   await settle();
   // Cherry-pick and revert are disabled for a merge commit: the first enabled item has the focus.
-  expect(document.activeElement?.textContent).toBe("Reset main here: soft");
+  expect(document.activeElement?.textContent).toBe("Reset main here…");
   const revert = screen.getByRole("menuitem", { name: "Revert ddddddd" }) as HTMLButtonElement;
   expect(revert.disabled).toBe(true);
   fireEvent.pointerEnter(revert);
-  expect(document.activeElement?.textContent).toBe("Reset main here: soft");
+  expect(document.activeElement?.textContent).toBe("Reset main here…");
   expect(currentGhost(1)?.ask.kind).toBe("Reset");
   fireEvent.pointerEnter(screen.getByRole("menuitem", { name: "Check out ddddddd" }));
   expect(document.activeElement?.textContent).toBe("Check out ddddddd");

@@ -51,6 +51,7 @@ mod remote_add;
 mod remote_manage;
 mod remote_ops;
 mod repo;
+mod reset_to;
 mod runner;
 mod sign_in_hub;
 mod sign_in_plan;

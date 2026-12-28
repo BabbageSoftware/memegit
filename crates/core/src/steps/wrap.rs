@@ -165,16 +165,41 @@ impl RepoWriter {
         turn: WriteTurn<'_>,
         body: impl AsyncFnOnce(&WriteTurn<'_>) -> Result<T>,
     ) -> Result<T> {
-        Box::pin(self.run_step_unboxed(spec, turn, body)).await
+        Box::pin(async move {
+            let (result, tell) = self.run_step_unboxed(spec, &turn, body, false).await;
+            drop(turn);
+            if tell {
+                self.steps.notify();
+            }
+            result
+        })
+        .await
     }
 
-    /// [`RepoWriter::run_step`], unboxed.
+    /// One step of a write made of several, each a step of its own, all in `turn`, which
+    /// the caller keeps: nothing runs between them. The listener is not told here; the
+    /// second value says whether it must be, once the caller has freed the turn (it then
+    /// also asks `Steps::take_pending`). Boxed as [`RepoWriter::run_step`].
+    pub(crate) async fn run_step_in<T>(
+        &self,
+        spec: StepSpec,
+        turn: &WriteTurn<'_>,
+        body: impl AsyncFnOnce(&WriteTurn<'_>) -> Result<T>,
+    ) -> (Result<T>, bool) {
+        Box::pin(self.run_step_unboxed(spec, turn, body, true)).await
+    }
+
+    /// [`RepoWriter::run_step`], unboxed, in `turn`, which the caller frees: the result,
+    /// and whether the listener must be told once it has. `deferred`: a part of a write
+    /// of several steps ([`RepoWriter::run_step_in`]), which tells the listener nothing
+    /// while it holds the turn, not even for a write refused before it runs.
     async fn run_step_unboxed<T>(
         &self,
         mut spec: StepSpec,
-        turn: WriteTurn<'_>,
+        turn: &WriteTurn<'_>,
         body: impl AsyncFnOnce(&WriteTurn<'_>) -> Result<T>,
-    ) -> Result<T> {
+        deferred: bool,
+    ) -> (Result<T>, bool) {
         let clock = Instant::now();
         let started_ms = epoch_ms();
         let repo = self.repo().clone();
@@ -209,7 +234,7 @@ impl RepoWriter {
             (closed_outside, join, timeline.next_number(), undone)
         };
         if let Some(join) = join {
-            return self.joined(join, spec.kind, turn, body, clock).await;
+            return (self.joined(join, spec.kind, turn, body, clock).await, true);
         }
 
         let record_clock = Instant::now();
@@ -222,10 +247,10 @@ impl RepoWriter {
             .unwrap_or_else(|e| Before::failed(e, op_at_start));
         let mut record_cost = record_clock.elapsed();
         if let Some(refusal) = refusal(spec.kind, promised, &before) {
-            if closed_outside {
+            if closed_outside && !deferred {
                 self.steps.notify();
             }
-            return Err(refusal);
+            return (Err(refusal), closed_outside && deferred);
         }
 
         let title = spec::title(
@@ -248,7 +273,7 @@ impl RepoWriter {
             );
             scope.keep_unborn(Some(unborn));
         }
-        let result = scope::with(scope.clone(), body(&turn)).await;
+        let result = scope::with(scope.clone(), body(turn)).await;
         let ok = result.is_ok();
         // What automatic resolution kept belongs to the stop it was made at: after a write
         // that ended the operation or moved it to another stop (a commit that concludes a
@@ -261,12 +286,8 @@ impl RepoWriter {
         // An undo that changed nothing takes no place in the timeline.
         if spec.kind == StepKind::Undo && !ok && scope.unchanged() {
             self.steps.timeline().skip(number);
-            drop(turn);
             // A check that marked a step's data gone told no one inside the turn.
-            if closed_outside || self.steps.take_pending() {
-                self.steps.notify();
-            }
-            return result;
+            return (result, closed_outside || self.steps.take_pending());
         }
 
         let Before {
@@ -395,9 +416,7 @@ impl RepoWriter {
         if logs_gc {
             scope::with(scope, turn.log_line(GC_HELD, Some(0), "", false)).await;
         }
-        drop(turn);
-        self.steps.notify();
-        result
+        (result, true)
     }
 
     /// A continue, skip or abort that joins the open step: its entries are the open
@@ -407,12 +426,12 @@ impl RepoWriter {
         &self,
         join: Join,
         kind: StepKind,
-        turn: WriteTurn<'_>,
+        turn: &WriteTurn<'_>,
         body: impl AsyncFnOnce(&WriteTurn<'_>) -> Result<T>,
         clock: Instant,
     ) -> Result<T> {
         let scope = Arc::new(StepScope::joined(join.number));
-        let result = scope::with(scope.clone(), body(&turn)).await;
+        let result = scope::with(scope.clone(), body(turn)).await;
         let ok = result.is_ok();
         let (store, repo) = (self.steps.store.clone(), self.repo().clone());
         let Join {
@@ -459,8 +478,6 @@ impl RepoWriter {
         if logs_gc {
             scope::with(scope, turn.log_line(GC_HELD, Some(0), "", false)).await;
         }
-        drop(turn);
-        self.steps.notify();
         result
     }
 }

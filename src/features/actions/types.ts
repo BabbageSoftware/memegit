@@ -41,7 +41,7 @@ export type GhostAsk = {
 export type Action = {
   /** Tells an action from a picker in a palette list. */
   kind: "run";
-  /** Stable, e.g. "remote.fetch", "ref.merge", "commit.reset.hard". */
+  /** Stable, e.g. "remote.fetch", "ref.merge", "commit.reset.soft". */
   id: string;
   /** What menus and the palette show. */
   label: string;

@@ -125,7 +125,14 @@ track are where the undo would write: <paths>. Move them away first.`
 
 The commands an undo runs refuse to overwrite work by themselves too: `update-ref` with the
 expected old value, `reset --keep`, `switch --no-overwrite-ignore`, `stash pop --index`,
-`stash store` (`refs.rs` module comment). An index put-back compares the entries again once it
+`stash store` (`refs.rs` module comment).
+
+No undo reaches into a submodule, whatever `submodule.recurse` says: undo keeps no copy of
+the work inside one. `reset --keep`, `switch` and `restore --worktree` are run with
+`--no-recurse-submodules` (each has had it since Git 2.23 or earlier, before the oldest Git
+memegit supports, 2.35), and every Git command an undo runs gets `submodule.recurse=false`
+through the environment (`engine::run_action`), which covers those with no such flag
+(`stash pop`, `worktree add`). An index put-back compares the entries again once it
 holds `index.lock`, so a `git add` made after the check is never overwritten
 (`files::put_index_back`).
 
@@ -190,7 +197,7 @@ nothing to undo have none.
 | WorktreeAdd, WorktreeRemove | See `steps/worktrees.rs`: remove the worktree (never forced), or add it again; uncommitted files do not come back. |
 | Stage, Unstage, StageLines, UnstageLines, MarkResolved | The staging area put back from the index copy. |
 | TakeOurs, TakeTheirs, MergeTool, Discard | The saved file content written back, the files the step created removed, then the staging area put back. |
-| ResetMixed, ResetHard, StashApply, StashPop | Composed of the actions above, each with its own check (`steps/mixed.rs`). |
+| ResetMixed, ResetHard, StashApply, StashPop | Composed of the actions above, each with its own check (`steps/mixed.rs`). A hard reset that Git stopped part-way (cancelled or failed after it rewrote files, before it moved HEAD) records the tracked files that now differ (`FilesRecord::rewritten`), so it is filed as one that can be undone: the undo puts the staging area back, restores those files from it with `git restore --worktree`, then the saved copies. |
 
 Fetch, Push, DeleteRemoteBranch, Undo, Continue, Skip, Abort, FlowSetup and PullRequestMerge
 have no planner.

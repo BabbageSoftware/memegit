@@ -92,6 +92,15 @@ test("each dialog goes when its subject is gone, and stays while it is there", (
   }
 });
 
+test("the reset dialog stays while HEAD is on its branch at the commit it was at, and goes when either changes", () => {
+  const reset: DialogRequest = { kind: "ResetTo", oid: B, name: "origin/main", branch: "main", at: A };
+  expect(withdrawn(null, reset, refs()).dialog).toBe(reset);
+  // Another branch, the branch moved, HEAD detached: each withdraws it.
+  expect(withdrawn(null, reset, refs({ head: { Branch: "feat" } })).dialog).toBeNull();
+  expect(withdrawn(null, reset, refs({ locals: [{ ...local("main"), oid: B }, local("feat")] })).dialog).toBeNull();
+  expect(withdrawn(null, reset, refs({ head: { Detached: A } } as never)).dialog).toBeNull();
+});
+
 test("a push of the unborn branch stays though no branch is listed", () => {
   const push = { kind: "Push", local: "trunk", branch: null, label: "trunk" } as unknown as DialogRequest;
   expect(withdrawn(null, push, refs({ head: { Unborn: "trunk" }, locals: [] } as never)).dialog).toBe(push);

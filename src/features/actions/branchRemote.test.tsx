@@ -138,6 +138,7 @@ test("every local branch, current or not, has Pull NAME and Push NAME; no other 
     "ref.merge",
     "ref.rebase",
     "ref.rebaseInteractive",
+    "ref.resetTo",
     "-",
     "ref.pull",
     "ref.push",
