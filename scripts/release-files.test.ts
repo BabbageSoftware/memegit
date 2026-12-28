@@ -159,7 +159,7 @@ test("the winget locale manifest is exact", () => {
 PackageIdentifier: "BabbageSoftware.memegit"
 PackageVersion: "0.2.1"
 PackageLocale: "en-US"
-Publisher: "Babbage Software"
+Publisher: "BabbageSoftware"
 PublisherUrl: "https://github.com/BabbageSoftware"
 PublisherSupportUrl: "https://github.com/BabbageSoftware/memegit/issues"
 PackageName: "memegit"
@@ -314,4 +314,10 @@ test("every winget value is quoted, so a description with `: `, ` #` or quotes r
       expect(l).toMatch(/^(- |  )?([A-Za-z0-9]+: )?"(?:[^"\\]|\\.)*"$/);
     }
   }
+});
+
+test("the winget publisher is BabbageSoftware, while Apps & features keeps the registered memegit", () => {
+  const files = winget("0.2.1", { name: "memegit_0.2.1_x64-setup.exe", sha256: "ab".repeat(32) }, "d");
+  expect(files["BabbageSoftware.memegit.locale.en-US.yaml"].split("\n")).toContain('Publisher: "BabbageSoftware"');
+  expect(files["BabbageSoftware.memegit.installer.yaml"].split("\n")).toContain('  Publisher: "memegit"');
 });
