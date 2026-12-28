@@ -336,7 +336,7 @@ export function PriorityDialog({ repoId, locals, onClose }: Props) {
               * matches any characters, ? matches one. Example: release/*
             </p>
             {refusal !== null && (
-              <p key={refused} id={refusalId} role="alert" className="text-xs break-words text-danger">
+              <p key={refused} id={refusalId} role="alert" className="select-text text-xs break-words text-danger">
                 {refusal}
               </p>
             )}
