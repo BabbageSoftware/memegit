@@ -157,6 +157,20 @@ The most common:
 If memegit could not read your settings file, it starts with the defaults.
 See [Where settings are kept](settings.md#where-settings-are-kept).
 
+## A submodule did not change after a switch or a pull
+
+memegit does not update or change the files inside a submodule, even when your Git
+configuration sets `submodule.recurse`.
+After you switch branches, check out a commit, pull, merge, rebase, cherry-pick or abort one of
+them, a submodule keeps the commit and the files it had, and the changes panel may list it as
+changed.
+To check out the commit the superproject records, run `git submodule update` in the
+[terminal](terminal.md).
+A pull still fetches the submodules' new commits, as your configuration says; only their files
+stay as they are.
+memegit also refuses to discard a submodule: open the submodule as its own repository to
+discard changes there.
+
 ## The terminal does not start
 
 See [Terminal](terminal.md#when-the-terminal-does-not-start).
@@ -165,5 +179,6 @@ See [Terminal](terminal.md#when-the-terminal-does-not-start).
 
 - A drop, a hover or a selection never changes the repository: you always choose an action.
 - It never discards, hard-resets or drops a stash without asking first.
+- It never changes the files inside a submodule.
 - It never asks for a password during a background fetch.
 - It never saves a password typed into a clone address.

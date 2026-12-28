@@ -173,6 +173,8 @@ while you were deciding, so nothing was discarded. Look at it again."
 memegit refuses to discard, and changes nothing, when:
 
 - the path is a separate Git repository;
+- the path is a submodule: "memegit does not change files inside a submodule. Open the
+  submodule as its own repository to discard changes there. Nothing was discarded.";
 - a tracked file is now a folder;
 - a submodule is now a file or a symbolic link;
 - the path is inside something that is no longer a folder;

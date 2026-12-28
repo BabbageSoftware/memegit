@@ -233,7 +233,9 @@ such as Git LFS, and, for unstaging, a file staged for deletion. `discard` check
 and discards nothing when one is outside the repository, reached through a symbolic link or a file,
 neither tracked nor present, a tracked file that is now a folder, a tracked submodule that is now a
 file or symbolic link, a separate repository, or a path it could not look at
-([security.md](../architecture/security.md#what-a-removal-may-take)). A discard whose confirmation
+([security.md](../architecture/security.md#what-a-removal-may-take)). It also discards nothing
+when a path is a checked-out submodule: `memegit does not change files inside a submodule. Open
+the submodule as its own repository to discard changes there. Nothing was discarded.` A discard whose confirmation
 promised undo is refused when what undo needs cannot be kept
 ([undo.md](../architecture/undo.md#confirmations-and-promises)).
 
