@@ -334,6 +334,29 @@ Merge, rebase, cherry-pick (one commit or a run), revert, reset.
   folder holding files, since Git would delete them
   (`refuse_folder_where_a_tracked_file_was`).
 
+### `reset_ops`
+
+`reset_to`: moves HEAD's branch to a commit after saving the work the move would lose, as a
+`ResetPlan` says (`Keep { name }`, `Stash` or `Discard`).
+
+- One write turn holds every part. Each part is its own step, run with `run_step_in`
+  (`steps/wrap.rs`), which records the step in the turn it is given and leaves the steps
+  listener to the caller: a branch (`BranchCreate`, `Keep` only, `git branch --end-of-options
+  NAME TIP`), a stash when there are uncommitted changes (`StashSave`, the `stash_ops` body,
+  message `Before resetting BRANCH to ID`), then the hard reset (`ResetHard`, the `history_ops`
+  body). ⌘Z walks back the reset, then the stash, then the branch, one step each.
+- Every check runs inside the turn before the first part, outside any step, so a refusal files
+  no step: a full commit id of a commit, HEAD on a branch with a commit, no stopped operation,
+  for `Keep` a valid name (`is_branch_name`, then `git check-ref-format`) that no branch has,
+  and, unless the plan is `Discard`, the folder check of a hard reset. `Discard` is the hard
+  reset as `reset` runs it, folder check included.
+- Fixed sentences, no echo of the id or the name. When a part fails, the parts after it do not
+  run; the error says in a fixed sentence what was done (`The new branch was created; the reset
+  did not happen.`) and keeps the cause in its detail and its log entry.
+- The facts the interface shows first come from `read::forecast::reset_look`: in-process
+  (`gix` walk bounded by `WALK_LIMIT`, the status reader for the changed files), no program
+  started, no network.
+
 ### `stash_ops`
 
 - Runs `git stash push --include-untracked`, `git stash apply|pop|drop stash@{index}`.

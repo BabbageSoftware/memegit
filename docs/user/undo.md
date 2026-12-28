@@ -51,6 +51,11 @@ An undo is itself a step, but "An undo cannot be undone."
 Most steps can be undone: staging, commits and amends, branch changes, merges, rebases,
 cherry-picks, reverts, resets, discards, stashes and changes to remotes.
 
+A reset that asks what happens to your work can be up to three steps: a new branch, a stash,
+then the reset.
+Each ⌘Z undoes one of them, the reset first (see
+[Undo a reset](history-actions.md#undo-a-reset)).
+
 memegit keeps only the newest 30 steps of each repository.
 Steps end when you close the repository's tab.
 With nothing left, the dialog says "Nothing to undo in this repository." or "Nothing to undo in

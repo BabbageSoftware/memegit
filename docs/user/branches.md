@@ -289,6 +289,8 @@ then reads `Wait for “…” to finish`.
 - `Switch to NAME`
 - `Merge NAME into CURRENT`, `Rebase CURRENT onto NAME`, `Rebase interactively onto NAME…`
   (see [Merging](merging.md) and [Rebase](rebase.md))
+- `Reset CURRENT to NAME…`, which asks what happens to your work first (see
+  [Reset your branch to a commit](history-actions.md#reset-your-branch-to-a-commit))
 - `Pull NAME`, `Push NAME`
 - **Set upstream…**, **Remove upstream**
 - `Create pull request from CURRENT into NAME…` and `Open on GitHub`, where they apply
@@ -306,14 +308,17 @@ In their place the menu offers **Open its worktree**.
 
 - `Switch to NAME`
 - `Merge NAME into CURRENT`, `Rebase CURRENT onto NAME`, `Rebase interactively onto NAME…`
+- `Reset CURRENT to NAME…`, for example to put your branch back where the remote's is
 - `New branch from NAME…`
 - `Create pull request from CURRENT into NAME…` and `Open on GitHub`, where they apply
 - `Delete REMOTE/NAME…`, which deletes the branch on the server (see [Remotes](remotes.md))
 
 In a repository with no commit yet, the merge and rebase entries are not offered.
+With HEAD not on a branch, `Reset CURRENT to NAME…` is not offered.
+It is disabled with `CURRENT is already at NAME` when both are at the same commit.
 
 The palette offers the same actions: `Switch to…`, `Merge into CURRENT…`, `Rebase CURRENT
-onto…`, `New branch from…`, `Rename a branch…`, `Delete a branch…`, `Pull a branch…` and
+onto…`, `Reset CURRENT to…`, `New branch from…`, `Rename a branch…`, `Delete a branch…`, `Pull a branch…` and
 `Push a branch…`.
 See [The command palette](command-palette.md).
 

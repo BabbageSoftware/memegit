@@ -1,10 +1,10 @@
 # Commands
 
-The interface can call 163 commands. This page lists each of them, grouped by what it is for. The
+The interface can call 165 commands. This page lists each of them, grouped by what it is for. The
 count is the length of the `collect_commands!` list in `specta_builder` (`src-tauri/src/lib.rs`).
 It equals the number of functions under `src-tauri/src/` with the `#[tauri::command]` attribute
 and the number of entries in the `commands` object of the generated `src/ipc/bindings.ts`. The
-three lists name the same 163 commands.
+three lists name the same 165 commands.
 
 Events are listed on [events.md](events.md), the settings file on [settings.md](settings.md), the
 Git configuration keys on [git-config.md](git-config.md). The other reference pages are listed on
@@ -18,7 +18,7 @@ Git configuration keys on [git-config.md](git-config.md). The other reference pa
 - [Reading](#reading) (12)
 - [The graph](#the-graph) (9)
 - [Working changes and the index](#working-changes-and-the-index) (5)
-- [Commits and history](#commits-and-history) (6)
+- [Commits and history](#commits-and-history) (8)
 - [Branches and tags](#branches-and-tags) (10)
 - [Stashes](#stashes) (4)
 - [Merging, rebase and conflicts](#merging-rebase-and-conflicts) (17)
@@ -239,8 +239,8 @@ promised undo is refused when what undo needs cannot be kept
 
 ## Commits and history
 
-`src-tauri/src/commands/index.rs` (`commit`) and `history.rs`, core `write/commit_ops.rs` and
-`write/history_ops.rs`.
+`src-tauri/src/commands/index.rs` (`commit`) and `history.rs`, core `write/commit_ops.rs`,
+`write/history_ops.rs`, `write/reset_ops.rs` and `read/forecast.rs` (`reset_look`).
 
 | Command | Arguments | Returns | Kind | What it does |
 | --- | --- | --- | --- | --- |
@@ -249,9 +249,11 @@ promised undo is refused when what undo needs cannot be kept
 | `cherryPickRun` | `id`, `oids: string[]`, `opId?` | `OpOutcome` | step | Applies the run `oids` (newest first) on top of HEAD, oldest first, as one step. |
 | `revert` | `id`, `oid`, `opId?` | `OpOutcome` | step | Commits the inverse of commit `oid` (`git revert --no-edit`). |
 | `reset` | `id`, `oid`, `mode: ResetMode`, `opId?` | `null` | step | Moves HEAD's branch to commit `oid`, soft, mixed or hard. A hard reset discards changes: the interface confirms first. |
+| `resetLook` | `id`, `oid` | `ResetLook` | read | What a reset of HEAD's branch to commit `oid` would change: the branch (null when HEAD is not on a branch with a commit), HEAD's commit (null when there is none), the commit's summary, the commits that would leave the branch (counted up to 10,000, with `leaves_more` past that) and the files with uncommitted changes. Starts no program. |
+| `resetTo` | `id`, `oid`, `plan: ResetPlan`, `opId?` | `null` | step | Moves HEAD's branch to commit `oid` after saving the work it would lose, as `plan` says: `{ Keep: { name } }` creates branch `name` at the branch's commit first, `"Stash"` stashes the uncommitted changes (untracked files too) as `Before resetting BRANCH to ID`, `"Discard"` does neither; `Keep` also stashes. The stash is made only when there are uncommitted changes. Then a hard reset. Each part is its own step, all in one write turn. |
 | `checkoutDetached` | `id`, `oid`, `opId?` | `null` | step | Detaches HEAD at commit `oid` (`git switch --detach`). |
 
-Reported scopes: `Worktree`, `Index` and `Refs` for each. `OpOutcome` is `Done` or `Conflicts`: a
+Reported scopes: `Worktree`, `Index` and `Refs` for each write. `OpOutcome` is `Done` or `Conflicts`: a
 conflict is an outcome, not an error.
 
 Refusals: `commit` refuses an empty or whitespace-only message with `The commit message is empty;
@@ -269,6 +271,16 @@ commits.`), holds at most 200 (`A selection holds at most 200 commits.`) and ref
 twice (`Commit ID is given twice.`). A hard reset is refused when a tracked file was replaced on
 disk by a folder: `"PATH" is tracked as a file but is now a folder; a hard reset would delete the
 files inside it. Move them away first. Nothing was changed.`
+
+`resetTo` checks everything before its first part, so a refusal changes nothing: `oid` must be a
+full commit id (`That is not a full commit id.`) of a commit (`That commit is not in this
+repository.`); HEAD must be on a branch (`HEAD is not on a branch. Switch to a branch to reset
+it.`) with a commit (`There is no commit on the current branch yet.`); no operation may be stopped,
+as above; for `Keep`, the name must be a valid branch name (`That is not a valid branch name.`)
+that no branch has (`A branch with that name already exists.`); and, unless the plan is `Discard`,
+the folder check above. Neither name is echoed. When a part fails, the parts after it do not run
+and the message says what was done, for example `The new branch was created; the reset did not
+happen.` `resetLook` refuses as `resetTo` does for `oid`.
 
 ## Branches and tags
 

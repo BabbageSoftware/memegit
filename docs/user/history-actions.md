@@ -35,35 +35,90 @@ See [Conflicts](conflicts.md).
 ## Reset your branch to a commit
 
 A reset moves your current branch to the chosen commit.
-The menu offers three kinds:
+The commit menu offers three entries:
 
+- **Reset main here…**: "Moves the branch; asks what happens to your work".
 - **Reset main here: soft**: "Moves the branch; your changes stay, staged".
 - **Reset main here: mixed**: "Moves the branch; your changes stay, unstaged".
-- **Reset main here: hard…**: "Moves the branch and discards uncommitted changes".
 
 Soft and mixed run at once, without a question.
 
-A hard reset asks first.
-memegit first checks whether the reset can be undone.
-Pressing again during the first 5 seconds of that check does nothing; after that, a press asks
-again.
-The question is "Reset main to abc1234 and discard all uncommitted changes?", and the button is
-**Reset hard**.
-The body explains:
+The menu of another local branch, a remote branch or a tag offers **Reset main to NAME…**, next
+to its merge and rebase entries.
+Use it, for example, to put main back where `origin/main` is when your local main went ahead.
+It is disabled with "main is already at NAME" when both are at the same commit.
+The commit is the one NAME was at when you opened the menu.
 
-- main moves to commit abc1234;
-- every staged change, and every unstaged change to a tracked file, is removed (or lost, when it
-  cannot be undone);
-- untracked files are kept, except those in the way of files in abc1234: Git overwrites or removes
-  them;
-- commits on main that abc1234 does not contain are no longer on it.
+When HEAD is not on a branch, there is no branch to reset.
+The reference menus do not offer the entry, and **Reset here…** in the commit menu is disabled
+with "HEAD is not on a branch. Switch to a branch to reset it."
 
-memegit refuses a hard reset when a tracked file has become a folder, because the reset would
-delete the files inside it.
+### What happens to your work
+
+**Reset main here…** and **Reset main to NAME…** open the question "Reset main to NAME?".
+It first says what the reset changes:
+
+- `main moves to abc1234: Fix the parser`
+- `3 commits leave main.`, `1 commit leaves main.` or `No commit leaves main.` memegit counts up
+  to 10,000 commits; past that it says `More than 10000 commits leave main.`
+- `Uncommitted changes in 2 files.`, `… in 1 file.` or `No uncommitted changes.`
+
+Then it asks "What happens to your work", with three choices.
+The first choice that is not disabled is selected.
+
+1. **Keep my work on a new branch, then reset.**
+   A new branch is created where main is now, so the commits that leave main stay on it.
+   Its name is in the field **New branch:**; it starts as `main-backup`, or `main-backup-2`,
+   `main-backup-3` when that name is taken.
+   Uncommitted changes, untracked files too, go to a stash first.
+   The name is checked as in the new branch dialog: "A branch named NAME exists." or "That is not
+   a valid branch name." shows under the field, and the dialog stays open so you can change it.
+   This choice is disabled with "No commit leaves main, so a new branch has nothing to keep."
+2. **Stash my changes, then reset.**
+   Uncommitted changes, untracked files too, go to a stash.
+   The commits that leave main stay on no branch.
+   This choice is disabled with "There are no uncommitted changes."
+3. **Discard everything, then reset.**
+   This is a hard reset.
+   Under it, memegit says whether it can be undone, and what is removed:
+   - every staged change, and every unstaged change to a tracked file, is removed (or lost, when
+     it cannot be undone);
+   - untracked files are kept, except those in the way of files in abc1234: Git overwrites or
+     removes them;
+   - commits on main that abc1234 does not contain are no longer on it.
+
+The button is **Reset**, or **Reset hard** in red for the third choice.
+**Reset hard** works only when pressed, not with Enter, and not in the first moment after the
+question opens.
+
+When no commit leaves main and there are no uncommitted changes, there is nothing to choose.
+The question says "Nothing is lost." and the button is **Reset**.
+
+The stash is named "Before resetting main to abc1234".
+Find it in the stash list to get your changes back (see [Stashes](stashes.md)).
+
+memegit refuses the reset when an operation such as a merge or a rebase is stopped, and, unless
+you discard everything, when a tracked file has become a folder, because the reset would delete
+the files inside it.
 The message ends "Move them away first. Nothing was changed."
 
+If a part fails, the parts after it do not run, and the message says what was done, for
+example "The new branch was created; the reset did not happen."
+
+### Undo a reset
+
 You can undo a reset with ⌘Z (Ctrl+Z on Windows and Linux).
-For a hard reset, the question says whether you can; see [Undo](undo.md).
+
+A reset from the question is up to three steps: the new branch, the stash, then the reset.
+Each ⌘Z undoes one of them, the newest first:
+
+- **Keep my work on a new branch**: the first ⌘Z puts main back; the second takes the changes out
+  of the stash and back into their files; the third deletes the new branch.
+- **Stash my changes**: the first ⌘Z puts main back; the second takes the changes out of the stash
+  and back into their files.
+- **Discard everything**: one ⌘Z puts main and your changes back, when the question said you can.
+
+See [Undo](undo.md).
 
 ## What you see before you choose
 
