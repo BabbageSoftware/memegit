@@ -379,7 +379,7 @@ What a frame does not redo:
   leaves too little room.
 - Two layouts (`layoutRow`, `chooseLayout`): B is the row without local marks, exactly the layout
   before them; A is the same code with room for the local mark on each local pill. A is used
-  when it is perfect (nothing hidden, nothing cut), or when it costs nothing against B
+  when it is perfect (nothing hidden, nothing cut, every server's mark shown), or when it costs nothing against B
   (`costsNothing`): it hides no more labels, and every pill B places shows in A at least as many
   servers' marks, a text not empty where B's is not, and at least as many code points of its
   name, unless it is a local pill keeping its mark with at least `MIN_NAME` = 3 showing.

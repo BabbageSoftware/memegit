@@ -193,6 +193,12 @@ test("`vg-wcnN` on 2 remotes at 96 px keeps both server marks", () => {
   }
 });
 
+test("a local `m` on 4 remotes at 96 px keeps every server mark the layout before the mark shows", () => {
+  for (const w of [88, 92, 96, 100, 104]) {
+    check(row([local("m")]), w, null, marksOfRows([["m", on(4)]]), null, `${w}`);
+  }
+});
+
 test("a ticked `LtIlb0H` on 1 remote at 80 px loses nothing against the layout before the mark", () => {
   const r = row([HEAD, local("wt-6r"), local("LtIlb0H"), remote("origin/urd6v2v"), tag("co")]);
   const used = check(r, REFS_MIN, currentBranch("LtIlb0H"), marksOfRows([["LtIlb0H", on(1)]]));
@@ -231,6 +237,8 @@ const WIDE = ["支", "復", "能", "ש", "ל", "🎉", "👍🏽", "é"];
 /** One random row: its labels, the marks its local branches carry, its current branch, and sometimes a ghost's pill. */
 function randomRow(next: () => number, i: number): { r: GraphRow; marks: PillMarks; current: CurrentBranch | null; ghost: string | null } {
   const name = () => {
+    // Now and then one letter alone, as `m`: a pill whose name never cuts, only its marks give way.
+    if (next() < 0.05) return LETTERS[Math.floor(next() * 52)];
     const len = 1 + Math.floor(next() ** 2 * 40);
     let s = "";
     for (let c = 0; c < len; c++) s += next() < 0.08 ? WIDE[Math.floor(next() * WIDE.length)] : LETTERS[Math.floor(next() * LETTERS.length)];

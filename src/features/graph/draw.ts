@@ -214,7 +214,8 @@ const MIN_NAME = 3;
 /**
  * One layout of a row's labels, as `placeLabels` writes it: each thing placed, in order, as
  * the `Place` callback gets it (with the full name each was cut from, `name`); how many labels
- * it leaves out (`left`); whether its first pill is cut (`cut`); whether any local pill was laid
+ * it leaves out (`left`); whether its first pill is cut (`cut`); whether a pill shows fewer of
+ * its servers' marks than it carries (`dropped`); whether any local pill was laid
  * out with the local mark (`usedLocal`); the x after the last thing placed (`last`). Two are
  * kept for the module's life and written over by every row, so laying a row out allocates
  * nothing once their lists have grown.
@@ -230,12 +231,13 @@ type Layout = {
   marksShown: number[];
   left: number;
   cut: boolean;
+  dropped: boolean;
   usedLocal: boolean;
   withLocal: boolean;
   last: number;
 };
 /** An empty layout, made twice, at load. */
-const emptyLayout = (): Layout => ({ n: 0, k: [], name: [], shown: [], x: [], w: [], ticked: [], marksShown: [], left: 0, cut: false, usedLocal: false, withLocal: true, last: PAD });
+const emptyLayout = (): Layout => ({ n: 0, k: [], name: [], shown: [], x: [], w: [], ticked: [], marksShown: [], left: 0, cut: false, dropped: false, usedLocal: false, withLocal: true, last: PAD });
 /** Layout A: the row with room for the local mark on each local pill. */
 const withLocalMarks = emptyLayout();
 /** Layout B: the row without local marks, as the graph laid it out before them; made only when A is not perfect. */
@@ -361,6 +363,7 @@ function placeLabels(
 ): Layout {
   out.n = 0;
   out.cut = false;
+  out.dropped = false;
   out.usedLocal = false;
   out.withLocal = withLocal;
   const tick = tickIndex(refs, current);
@@ -431,6 +434,7 @@ function placeLabels(
     }
     first = false;
     left = rest;
+    if (m !== undefined && n < m.kinds.length) out.dropped = true;
     record(out, k, name, shown, x, w, j === -1, n);
     last = x + w;
     x = last + 4;
@@ -462,7 +466,7 @@ function record(out: Layout, k: number, name: string, shown: string, x: number, 
  * Lays a row out and hands each thing placed to `place`, in order; returns the x after the last
  * thing placed, or `PAD` when nothing was. Layout A has room for the local mark on each local
  * pill; layout B has none, as the graph was before the mark. A is used when it is perfect
- * (nothing hidden, nothing cut) or `costsNothing` against B; otherwise B, for every local pill
+ * (nothing hidden, nothing cut, every server's mark shown) or `costsNothing` against B; otherwise B, for every local pill
  * of the row together. Allocates nothing once the two layouts' lists have grown.
  */
 function layoutRow(
@@ -481,10 +485,10 @@ function layoutRow(
   return l.n === 0 ? PAD : l.last;
 }
 
-/** The layout `layoutRow` uses: A when it is perfect or costs nothing against B, else B. */
+/** The layout `layoutRow` uses: A when it is perfect (nothing hidden, cut or short of a server's mark) or costs nothing against B, else B. */
 function chooseLayout(refs: RefLabel[], ghost: string | null, current: CurrentBranch | null, end: number, text: TextFitter, marks: PillMarks | null): Layout {
   const a = placeLabels(refs, ghost, current, end, text, marks, true, withLocalMarks);
-  if (!a.usedLocal || (a.left === 0 && !a.cut)) return a;
+  if (!a.usedLocal || (a.left === 0 && !a.cut && !a.dropped)) return a;
   const b = placeLabels(refs, ghost, current, end, text, marks, false, withoutLocalMarks);
   return costsNothing(a, b, refs) ? a : b;
 }
