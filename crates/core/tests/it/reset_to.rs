@@ -9,6 +9,7 @@ use memegit_core::ErrorKind;
 use memegit_core::read::forecast::{self, ResetLook};
 use memegit_core::read::status::GitStatus;
 use memegit_core::steps::StepKind;
+use memegit_core::write::ResetMode;
 use memegit_core::write::branch_ops::NAME_PART_TOO_LONG;
 use memegit_core::write::reset_ops::{
     BAD_NAME, BRANCH_FAILED, BRANCH_MOVED, IN_THE_WAY_NO_UNDO, IN_THE_WAY_TOO_LARGE, INTENT_TO_ADD,
@@ -676,6 +677,62 @@ async fn discard_never_reaches_into_submodules() {
         .expect("reset");
     assert_eq!(rev(&repo, "refs/heads/main"), base);
     assert_eq!(read(&repo, "sm/s.txt"), b"edited inside\n");
+    undo_times(&writer, 1).await;
+    assert_ne!(rev(&repo, "refs/heads/main"), base);
+    assert_eq!(read(&repo, "sm/s.txt"), b"edited inside\n");
+}
+
+/// [`submodule_work`] with the submodule's commit moved after `base`: the tip records a
+/// newer commit of `sm` than `base` does, and `sm/s.txt` is edited inside it.
+fn moved_submodule_work() -> (TestRepo, TestRepo, String) {
+    let (repo, sub, base) = submodule_work();
+    let inside = [
+        "-C",
+        "sm",
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "commit.gpgsign=false",
+    ];
+    repo.git(&[&inside[..], &["checkout", "-q", "--", "s.txt"]].concat());
+    repo.write("sm/t.txt", b"t\n");
+    repo.git(&[&inside[..], &["add", "t.txt"]].concat());
+    repo.git(&[&inside[..], &["commit", "-q", "-m", "sub second"]].concat());
+    repo.git(&["add", "sm"]);
+    repo.commit("move sm");
+    repo.write("sm/s.txt", b"edited inside\n");
+    (repo, sub, base)
+}
+
+/// Neither the reset nor its undo reaches into a submodule, even when the person's
+/// configuration recurses and the submodule's commit differs between the tip and the
+/// target: Cmd+Z leaves the edit inside it.
+#[tokio::test(flavor = "current_thread")]
+async fn undo_never_reaches_into_submodules() {
+    for (plan, parts) in [
+        (Some(keep("bk")), 2),
+        (Some(ResetPlan::Stash), 1),
+        (Some(ResetPlan::Discard), 1),
+        (None, 1),
+    ] {
+        let (repo, _sub, base) = moved_submodule_work();
+        repo.git(&["config", "submodule.recurse", "true"]);
+        let tip = rev(&repo, "refs/heads/main");
+        let (writer, _) = repo.writer();
+        match &plan {
+            Some(plan) => {
+                go(&writer, &repo, &base, plan).await.expect("reset");
+            }
+            None => writer.reset(&base, ResetMode::Hard).await.expect("reset"),
+        }
+        assert_eq!(rev(&repo, "refs/heads/main"), base, "{plan:?}");
+        assert_eq!(read(&repo, "sm/s.txt"), b"edited inside\n", "{plan:?}");
+        undo_times(&writer, parts).await;
+        assert_eq!(rev(&repo, "refs/heads/main"), tip, "{plan:?}");
+        assert_eq!(read(&repo, "sm/s.txt"), b"edited inside\n", "{plan:?}");
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -812,8 +869,6 @@ async fn cancelled(
     word: &str,
     after: bool,
 ) -> (TestRepo, String, memegit_core::Result<ResetDone>) {
-    let bin = tempfile::tempdir().unwrap();
-    let started = bin.path().join("started");
     let (repo, base, _) = ahead_with_work();
     let real = memegit_core::platform::locate_git()
         .expect("locate git")
@@ -823,8 +878,28 @@ async fn cancelled(
     } else {
         String::new()
     };
+    let (writer, result) = cancelled_with(&repo, &base, plan, word, &first).await;
+    drop(writer);
+    (repo, base, result)
+}
+
+/// Runs `plan` in `repo` with a `git` that, at the part named by `word`, runs the shell
+/// words `first`, then stops until cancelled. Returns the writer, for undo.
+#[cfg(unix)]
+async fn cancelled_with(
+    repo: &TestRepo,
+    base: &str,
+    plan: ResetPlan,
+    word: &str,
+    first: &str,
+) -> (
+    memegit_core::write::RepoWriter,
+    memegit_core::Result<ResetDone>,
+) {
+    let bin = tempfile::tempdir().unwrap();
+    let started = bin.path().join("started");
     let writer = writer_scripted(
-        &repo,
+        repo,
         &format!(
             "*\" {word} \"*) {first}: > '{}'; exec sleep 30;;",
             started.display()
@@ -839,9 +914,11 @@ async fn cancelled(
         }
         fire.cancel();
     });
-    let result = cancellable(token, go(&writer, &repo, &base, &plan)).await;
+    let result = cancellable(token, go(&writer, repo, base, &plan)).await;
     watcher.join().unwrap();
-    (repo, base, result)
+    // The script's folder outlives the run: undo runs Git through it too.
+    std::mem::forget(bin);
+    (writer, result)
 }
 
 /// [`cancelled`] before the part ran: its error.
@@ -916,4 +993,98 @@ async fn a_cancel_after_a_part_finished_says_what_is_there() {
         assert_eq!(rev(&repo, "refs/heads/main"), base, "{plan:?}");
         assert_eq!(done.stashed, plan != ResetPlan::Discard, "{plan:?}");
     }
+}
+
+/// A cancel during the reset part that lands after Git rewrote files but before it moved
+/// the branch: said as a reset that may not have finished, and filed so that Cmd+Z puts
+/// the files back, then takes the stash back, then deletes the new branch: the exact start.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_reset_cancelled_after_it_rewrote_files_is_said_and_undone() {
+    for (plan, parts, said) in [
+        (
+            ResetPlan::Stash,
+            2,
+            "Your changes are in the newest stash. The reset may not have finished: some \
+             files were changed.",
+        ),
+        (
+            keep("kept"),
+            3,
+            "The new branch was created and your changes are in the newest stash. The reset \
+             may not have finished: some files were changed.",
+        ),
+    ] {
+        let (repo, base, tip) = ahead_with_work();
+        let start = repo.state();
+        // As Git's checkout does before it moves the branch: one file deleted, one rewritten.
+        let dir = repo.path().display().to_string();
+        let first = format!("rm -f '{dir}/c1.txt'; printf 'half\\n' > '{dir}/c2.txt'; ");
+        let (writer, result) = cancelled_with(&repo, &base, plan.clone(), "reset", &first).await;
+        let e = result.unwrap_err();
+        assert_eq!(
+            (e.message.as_str(), e.kind),
+            (said, ErrorKind::GitFailed),
+            "{plan:?}"
+        );
+        assert_eq!(rev(&repo, "refs/heads/main"), tip, "{plan:?}");
+        undo_times(&writer, parts).await;
+        assert_eq!(repo.state(), start, "{plan:?}");
+        assert_eq!(read(&repo, "c2.txt"), b"2\n", "{plan:?}");
+    }
+}
+
+/// When the target is the tip and the reset part never started, a cancel says nothing
+/// more than any cancel before a part: here nothing else was done, so it stays silent.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_cancel_before_a_reset_to_the_tip_started_stays_silent() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    let tip = repo.commit("first");
+    let before = repo.state();
+    let (_writer, result) = cancelled_with(&repo, &tip, ResetPlan::Stash, "reset", "").await;
+    assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+    assert_eq!(repo.state(), before);
+}
+
+/// The promise still guards the reset after the stash: an ignored file in the way that
+/// grows past what undo copies between the check and the reset (here, as the stash runs)
+/// refuses the reset rather than lose it; the stash is said, the file is untouched.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn the_promise_refuses_the_reset_when_a_file_in_the_way_outgrew_the_copy() {
+    let (repo, base) = ignored_in_the_way();
+    let bin = tempfile::tempdir().unwrap();
+    let real = memegit_core::platform::locate_git()
+        .expect("locate git")
+        .path;
+    let file = repo.path().join("secret.cfg");
+    let writer = writer_scripted(
+        &repo,
+        &format!(
+            "*\" stash \"*) '{}' \"$@\"; code=$?; head -c 4096 /dev/zero >> '{}'; exit $code;;",
+            real.display(),
+            file.display()
+        ),
+        bin.path(),
+    );
+    writer.set_copy_limit(1024);
+    let e = go(&writer, &repo, &base, &ResetPlan::Stash)
+        .await
+        .unwrap_err();
+    // The refusal's own kind (`Io`), its words in the detail.
+    assert_eq!(
+        (e.message.as_str(), e.kind),
+        (
+            "Your changes are in the newest stash; the reset did not happen.",
+            ErrorKind::Io
+        )
+    );
+    assert!(e.detail.is_some_and(|d| d.contains("larger than it keeps")));
+    assert_ne!(rev(&repo, "refs/heads/main"), base);
+    assert_eq!(read(&repo, "secret.cfg").len(), "precious\n".len() + 4096);
+    // The stash can be undone: the changes come back.
+    undo_times(&writer, 1).await;
+    assert_eq!(read(&repo, "a.txt"), b"edited\n");
 }

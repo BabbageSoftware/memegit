@@ -471,12 +471,14 @@ impl PreviewKey {
                 "git update-ref --no-deref -m <reason> HEAD <new-commit> <old-commit>"
             }
             PreviewKey::UndoDeleteFirstCommit => "git update-ref -m <reason> -d <ref> <old-commit>",
-            PreviewKey::UndoResetKeep => "git reset --quiet --keep --end-of-options <commit> --",
+            PreviewKey::UndoResetKeep => {
+                "git reset --quiet --keep --no-recurse-submodules --end-of-options <commit> --"
+            }
             PreviewKey::UndoSwitch => {
-                "git switch --no-overwrite-ignore --no-guess --end-of-options <branch>"
+                "git switch --no-overwrite-ignore --no-recurse-submodules --no-guess --end-of-options <branch>"
             }
             PreviewKey::UndoSwitchDetach => {
-                "git switch --no-overwrite-ignore --detach --end-of-options <commit>"
+                "git switch --no-overwrite-ignore --no-recurse-submodules --detach --end-of-options <commit>"
             }
             PreviewKey::UndoConfigAdd => "git config --local --add -- <key> <value>",
             PreviewKey::UndoConfigUnset => "git config --local --unset-all -- <key>",

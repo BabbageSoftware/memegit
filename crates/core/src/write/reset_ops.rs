@@ -107,9 +107,9 @@ enum ResetLeft {
     NotDone,
     /// The branch is at the target: it happened, and Git then failed.
     Done,
-    /// The target is the commit the branch was at: whether its files were reset cannot be
-    /// read from the branch.
-    Unknown,
+    /// The branch did not move, but files differ from HEAD although the tree was clean
+    /// before the part: Git stopped after rewriting some of them.
+    Partial,
 }
 
 /// The parts done, read from the repository after one failed or was cancelled, said in
@@ -118,7 +118,22 @@ fn sentence(branch: bool, stash: StashLeft, reset: ResetLeft) -> String {
     let reset = match reset {
         ResetLeft::NotDone => "the reset did not happen",
         ResetLeft::Done => "the reset happened, but Git reported an error as it finished",
-        ResetLeft::Unknown => "the reset may not have finished",
+        ResetLeft::Partial => {
+            // Its own sentence after where the work is; the step filed lets Cmd+Z put the
+            // files back.
+            const PARTIAL: &str = "The reset may not have finished: some files were changed.";
+            return match (branch, stash) {
+                (true, StashLeft::Made) => format!(
+                    "The new branch was created and your changes are in the newest stash. \
+                     {PARTIAL}"
+                ),
+                (true, _) => format!("The new branch was created. {PARTIAL}"),
+                (false, StashLeft::Made) => {
+                    format!("Your changes are in the newest stash. {PARTIAL}")
+                }
+                (false, _) => PARTIAL.into(),
+            };
+        }
     };
     match (branch, stash) {
         (true, StashLeft::Made) => {
@@ -146,6 +161,18 @@ pub struct ResetDone {
     pub kept: Option<String>,
     /// A new stash entry holds the changes.
     pub stashed: bool,
+}
+
+/// Whether any file a stash would save differs from HEAD now, read fresh (changes inside
+/// submodules not counted, as a stash leaves them); true when that cannot be read.
+async fn files_differ(turn: &WriteTurn<'_>, target: ObjectId, limits: (u64, u32)) -> bool {
+    let Ok(status) = read_status(turn).await else {
+        return true;
+    };
+    match work(turn.repo(), &status, target, limits, 0) {
+        Ok(work) => work.stashable > 0,
+        Err(_) => true,
+    }
 }
 
 /// The newest stash entry's commit, if there is one, read fresh.
@@ -450,11 +477,14 @@ impl RepoWriter {
             let Err(e) = reset_done else {
                 return Ok(done);
             };
-            // Read what is there: the branch at the target means the reset happened.
-            let left = if target_id == at {
-                ResetLeft::Unknown
-            } else if branch_at(repo, &checked.branch) == Some(target_id) {
+            // Read what is there: the branch at the target means the reset happened (unless
+            // it was there already); else, for `Keep` and `Stash`, whose tree was clean
+            // before the part, a file that differs from HEAD means Git stopped part-way.
+            // `Discard` started from changed files: its cancel is told as any hard reset's.
+            let left = if target_id != at && branch_at(repo, &checked.branch) == Some(target_id) {
                 ResetLeft::Done
+            } else if saves && files_differ(&turn, target_id, limits).await {
+                ResetLeft::Partial
             } else {
                 ResetLeft::NotDone
             };

@@ -1086,6 +1086,12 @@ async fn run_action(turn: &WriteTurn<'_>, action: &Action) -> std::result::Resul
         } => {
             let mut cmd = GitCmd::new(args.iter().cloned());
             cmd.stdin = stdin.clone();
+            // An undo never reaches into a submodule, whatever the person's configuration
+            // says: undo keeps no copy of the work inside one. The commands that have a flag
+            // for it say so too (`reset`, `switch`, `restore`: `--no-recurse-submodules`);
+            // this covers those that have none (`stash pop`, `worktree add`).
+            cmd.config
+                .push(("submodule.recurse".into(), "false".into()));
             if *literal {
                 cmd.extra_env
                     .push(("GIT_LITERAL_PATHSPECS".into(), "1".into()));

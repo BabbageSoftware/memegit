@@ -113,7 +113,7 @@ The first two choices lose nothing:
   Ignored files inside a folder that is untracked as a whole count too.
   memegit checks up to 10,000 untracked files where abc1234 has files; when there are more, both
   are disabled with "Too many untracked files are where the target has files to check each one.
-  Move them away first. Nothing was changed."
+  Move them away first."
 - Both are disabled while an operation such as a merge or a rebase is stopped, or files have
   unresolved conflicts, with the same sentence as elsewhere ("A merge is in progress. Continue or
   abort it first."), because a stash cannot hold a conflict.
@@ -153,6 +153,11 @@ was created; the reset did not happen." or "Your changes are in the newest stash
 not happen."
 A cancel that comes after Git finished the reset changes nothing: the reset is done, and the
 notice says so.
+A cancel that comes while Git is rewriting files, before it moved main, says where your work is
+and then "The reset may not have finished: some files were changed."
+⌘Z then puts those files back, and the next ⌘Z takes your changes out of the stash as usual.
+A cancel of **Discard everything** says nothing, as the cancel of any hard reset does, even when
+some files were already changed: ⌘Z puts them back.
 The notice names the new branch and the stash only when they were made.
 If the new branch cannot be created, the message is "The new branch could not be created.
 Nothing was changed."

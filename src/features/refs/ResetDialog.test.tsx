@@ -320,7 +320,9 @@ test("ignored files in the way are a fact, named; keeping and stashing say undo 
   expect(radio(dialog, DISCARD).checked).toBe(true);
   cleanup();
 
-  // More untracked files there than were checked: which are ignored is not known.
+  // More untracked files there than were checked: which are ignored is not known. Nothing
+  // was tried, so the reason says what to do and not that nothing was changed.
+  expect(IN_THE_WAY_UNCOUNTED).toBe("Too many untracked files are where the target has files to check each one. Move them away first.");
   commands.resetLook.mockResolvedValue(look({ in_the_way_more: true, in_the_way_kept: false }));
   ({ dialog } = await open());
   for (const choice of [KEEP, STASH]) {

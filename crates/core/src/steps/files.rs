@@ -69,6 +69,14 @@ pub(crate) struct FilesRecord {
     /// After: the paths of `paths` (recorded `Absent` there) that the step left as a
     /// folder, beneath a file, or as something else.
     pub left_as: Vec<(String, Shape)>,
+    /// After a hard reset that did not move HEAD to its target (Git stopped part-way): the
+    /// tracked paths, not in the copy set and not submodules, that now differ from the
+    /// index or HEAD. They were as HEAD has them before the step, so undo restores them from
+    /// the index put back; each is in `paths` too, as the step left it.
+    pub rewritten: Vec<String>,
+    /// Before a hard reset: the tracked paths the status listed as changed, which
+    /// `rewritten` leaves out (a change there is not the reset's).
+    pub tracked_changed: BTreeSet<String>,
 }
 
 /// An index copy in the undo folder; dropping the record deletes the file.
@@ -202,6 +210,7 @@ pub(crate) fn record_before(
             Some(target) => {
                 let tracked = changes(repo)?.tracked;
                 tracked_read = Some(tracked.clone());
+                record.tracked_changed = tracked.clone();
                 hard_reset_copy_set_from(repo, target, tracked)?
             }
             // Not a commit: the reset itself refuses.
@@ -315,6 +324,33 @@ pub(crate) fn record_after(
             }
         }
     }
+    if let (StepKind::ResetHard, StepArgs::Reset { oid }) = (spec.kind, &spec.args)
+        && let Some(target) = target_commit(gix, oid)
+        && gix.head_id().ok().map(|id| id.detach()) != Some(target)
+    {
+        // Git writes the files before it moves HEAD: a reset stopped part-way left HEAD
+        // where it was and some files as the target has them. A reset refused before Git
+        // ran changed none: what differs now differed before.
+        let saved: BTreeSet<&str> = before.content.iter().map(|s| s.path.as_str()).collect();
+        let index = gix.index_or_empty().ok();
+        let gitlink = |path: &str| {
+            index.as_ref().is_some_and(|index| {
+                index
+                    .entry_by_path(path.as_bytes().as_bstr())
+                    .is_some_and(|e| e.mode == gix::index::entry::Mode::COMMIT)
+            })
+        };
+        for path in changes(repo)?.tracked {
+            if saved.contains(path.as_str())
+                || before.tracked_changed.contains(&path)
+                || gitlink(&path)
+            {
+                continue;
+            }
+            record.paths.push((path.clone(), state(&path)?));
+            record.rewritten.push(path);
+        }
+    }
     record.left_as = left_as;
     Ok(record)
 }
@@ -331,7 +367,7 @@ pub(crate) fn changed(before: &FilesRecord, after: &FilesRecord) -> bool {
         },
         _ => true,
     };
-    if index_differs {
+    if index_differs || !after.rewritten.is_empty() {
         return true;
     }
     // Matched by path: for apply and pop the before-record keeps only the stash's paths
@@ -2416,14 +2452,17 @@ pub(crate) fn ignored_in_the_way(
     let mut excludes: Option<Option<gix::AttributeStack<'_>>> = None;
     let mut asked = 0usize;
     let mut out = InTheWay::default();
+    let untracked: HashSet<&str> = untracked.iter().map(String::as_str).collect();
+    // A folder the status lists as untracked as a whole, `a/b/`, holding `path`.
+    let in_untracked_folder = |path: &str| {
+        path.match_indices('/')
+            .any(|(at, _)| untracked.contains(&path[..=at]))
+    };
     for path in set {
-        if untracked.contains(&path) {
+        if untracked.contains(path.as_str()) {
             continue;
         }
-        if !untracked
-            .iter()
-            .any(|u| u.ends_with('/') && path.starts_with(u.as_str()))
-        {
+        if !in_untracked_folder(&path) {
             out.paths.push(path);
             continue;
         }

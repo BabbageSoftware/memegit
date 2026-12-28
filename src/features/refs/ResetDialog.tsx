@@ -19,7 +19,8 @@
  *
  * The new branch's name starts as `BRANCH-backup` (`-2`, `-3`, … while taken); a name a local
  * branch has is refused under the field before anything is sent, and the core's refusal of a
- * name is shown there too, announced; so is a name longer than 250 bytes. The write is the
+ * name is shown there too, announced; so is a name with a `/`-separated part longer than 250
+ * bytes. The write is the
  * repository's one write (`reset_to`), sent the branch and its commit as the question showed
  * them, through the write gate; once it has run, a notice says where the work went. `Reset hard` is drawn in the danger style and acts only once the
  * dialog is armed, never on Enter from elsewhere. Every name and the summary go through
@@ -52,9 +53,10 @@ export const NAME_REFUSALS = [
 ];
 /**
  * Why keeping and stashing are disabled when more untracked files are where the target has
- * files than the look checked against the ignore rules (the core's refusal, `IN_THE_WAY_UNCOUNTED`).
+ * files than the look checked against the ignore rules: what to do (the core refuses as
+ * `IN_THE_WAY_UNCOUNTED` should it be sent).
  */
-export const IN_THE_WAY_UNCOUNTED = "Too many untracked files are where the target has files to check each one. Move them away first. Nothing was changed.";
+export const IN_THE_WAY_UNCOUNTED = "Too many untracked files are where the target has files to check each one. Move them away first.";
 /** Why keeping or stashing is disabled while the index holds a `git add -N` entry (the core's refusal). */
 export const INTENT_TO_ADD = 'A file was added with "git add -N", which Git cannot stash. Stage or remove it first. Nothing was changed.';
 /** The line when submodules have changes inside them. */

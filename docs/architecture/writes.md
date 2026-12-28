@@ -374,7 +374,10 @@ the question showed them.
 - Fixed sentences, no echo of an id or a name. When a part fails, the parts after it do not run;
   the error says in a fixed sentence what was done (`The new branch was created; the reset did
   not happen.`), read fresh after the part stopped: the new branch at the tip, a stash entry
-  newer than the one read before the stash part, the branch at the target. A cancel that lands
+  newer than the one read before the stash part, the branch at the target, and for `Keep` and
+  `Stash` whether a file differs from HEAD (the tree was clean before the reset part: Git
+  stopped part-way, `The reset may not have finished: some files were changed.`; the steps
+  engine files that step with the rewritten files so undo restores them). A cancel that lands
   after the reset finished returns success. The error keeps the cause in its detail and its log
   entry. On success `reset_to` returns `ResetDone`, what was made, for the notice. A cancel after a part was
   done becomes `GitFailed` (the interface shows it) with `Cancelled.` first in the detail; one

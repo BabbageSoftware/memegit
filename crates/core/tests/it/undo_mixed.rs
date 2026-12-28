@@ -147,7 +147,7 @@ async fn undo_of_reset_hard_puts_back_branch_staging_area_and_uncommitted_change
     assert_eq!(
         plan.commands,
         vec![
-            format!("git reset --quiet --keep --end-of-options {tip} --",),
+            format!("git reset --quiet --keep --no-recurse-submodules --end-of-options {tip} --",),
             PUT_INDEX.to_string(),
             "memegit writes the saved content of 2 files back".to_string(),
             "memegit removes 2 files the step created".to_string(),
@@ -381,7 +381,7 @@ async fn undo_of_apply_from_a_clean_tree_puts_the_files_back_and_keeps_the_entry
         plan.commands,
         vec![
             PUT_INDEX.to_string(),
-            "git restore --worktree --pathspec-from-file=- --pathspec-file-nul --".to_string(),
+            "git restore --worktree --no-recurse-submodules --pathspec-from-file=- --pathspec-file-nul --".to_string(),
             "memegit removes 2 files the step created".to_string(),
         ]
     );

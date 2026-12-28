@@ -289,12 +289,16 @@ Move them away first. Nothing was changed.`, or, where undo keeps no copies, whe
 way, `Ignored files are in the way of files in the target, and undo cannot keep a copy of them in
 this repository. Move them away first. Nothing was changed.`), all of them found (`Too many
 untracked files are where the target has files to check each one. Move them away first. Nothing
-was changed.` past 10,000 untracked paths to check). `Discard` refuses nothing `reset` does not, but a HEAD not on
+was changed.` past 10,000 untracked paths to check; the interface's disabled reason leaves out
+`Nothing was changed.`). `Discard` refuses nothing `reset` does not, but a HEAD not on
 `branch` at `at`. No name or id is echoed. When a part fails or is cancelled, the parts after it
 do not run and the message says what was done, read from the repository after the part stopped
 (whether the new branch is at `at`, whether the stash list has a new entry, whether the branch is at
-`oid`), for example `The new branch was created; the reset did not happen.`; a cancel that lands
-after the reset finished is a success. A cancel after a part is otherwise `GitFailed` with `Cancelled.` first in the detail,
+`oid`, whether files differ from HEAD), for example `The new branch was created; the reset did
+not happen.`; when the branch did not move but files were rewritten (`Keep` and `Stash`), the
+sentence ends `The reset may not have finished: some files were changed.` and the reset step is
+filed so that undo puts the files back; a cancel that lands after the reset finished is a
+success. A cancel of `Discard`'s reset stays `Cancelled`, as `reset`'s does. A cancel after a part is otherwise `GitFailed` with `Cancelled.` first in the detail,
 and a cancel before any part stays `Cancelled`. A failure of the new branch is `The new branch
 could not be created. Nothing was changed.`, with Git's words in the detail. `resetLook` refuses as
 `resetTo` does for `oid`.
