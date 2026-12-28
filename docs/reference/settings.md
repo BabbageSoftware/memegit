@@ -59,7 +59,7 @@ its fields, and what is kept elsewhere. How to change a setting is on
 | `merge_fast_forward` | boolean | `false` | `true`, `false` | anything but `true`: `false`; the rest is kept |
 | `pull_mode` | string | `"FfIfPossible"` | `"FfIfPossible"`, `"FfOnly"`, `"Rebase"` | any other value: `"FfIfPossible"`; the rest is kept |
 | `auto_fetch_seconds` | number | `60` | `0` (off), or 10 to 3600 | a number: rounded; 0 stays 0, any other is clamped to 10..3600; anything else: `60`; the rest is kept |
-| `priority_branches` | object: path to list of strings | `{}` | per repository, at most 16 local branch names | not an object: `{}`; a key whose value is not a list: dropped; in a list, entries that are not strings, strings that are not branch names and repeats after the first are dropped, and the list stops once 16 names are kept; a list left empty: dropped; the rest is kept |
+| `priority_branches` | object: path to list of strings | `{}` | per repository, at most 16 entries: local branch names and patterns (with `*` or `?`) | not an object: `{}`; a key whose value is not a list: dropped; in a list, entries that are not strings, strings that are neither branch names nor accepted patterns (`priority_glob::is_entry`) and repeats after the first are dropped, and the list stops once 16 entries are kept; a list left empty: dropped; the rest is kept |
 | `auto_resolve_conflicts` | boolean | `true` | `true`, `false` | anything but `false` (a string `"false"`, `0`, `null` included): `true`; the rest is kept |
 
 The 10-entry limit of `recent` is applied when a repository is opened (`AppState::open`),
@@ -82,10 +82,16 @@ until then.
 
 A `priority_branches` key is the repository's canonical common Git folder, so every worktree
 of one repository shares one list. A branch renamed in the app keeps its place on the list
-(`rename_priority_branch`).
+(`rename_priority_branch`); a pattern is never rewritten.
+
+A pattern is saved as the string typed, in the same list as the names. memegit 0.2.2 and earlier
+keep only the entries that are branch names when they read the file: a pattern is dropped on
+reading (the other entries of its list are kept, and a list left empty is dropped), and the next
+time such a version saves the settings the pattern is gone from the file.
 
 Setting up git flow (`flow_setup`) adds to the repository's list, at the end: the production
-branch, then the development branch. Each is added only when it is not on the list already, was
+branch, then the development branch. Each is added only when it is not on the list already (by
+name, or matched by a pattern on the list), was
 not named by git flow's settings before, and while the list holds fewer than 16
 (`add_to_priority`, `commands/flow.rs`). A failure to save this is printed to standard error and
 does not fail the setup.
@@ -99,7 +105,7 @@ refused or clamped; the file is never set aside.
 | --- | --- | --- |
 | Commits loaded per repository | (`settings/GeneralSection.tsx`) not a whole number from 100 to 100,000: refused, left as typed, `Enter a whole number from 100 to 100,000.` (the numbers in the system's number format, `toLocaleString`) | outside 100 to 100,000: refused, `The number of commits loaded must be from 100 to 100,000.` (fixed text); the same value again restarts nothing |
 | Auto fetch | (`settings/GeneralSection.tsx`) not a whole number: refused, left as typed, `Enter a whole number of seconds: 0, or from 10 to 3600.`; above 3600: sent as 3600 | 1 to 9: saved as 10; the field then shows the value saved |
-| Priority branches | at 16, the branch menu's `Make <name> a priority branch` (`actions/refActions.ts`) and the `Priority branches…` dialog's `Add a branch:` list are disabled: `The priority list is full (16 branches).` | refused, nothing changes: a name that is not a branch name (`“<name>” is not a branch name.`, `check_priority_names`), or more than 16 names (`The priority list holds at most 16 branches.`); repeats dropped after those checks |
+| Priority branches | at 16 entries, the branch menu's `Make <name> a priority branch` (`actions/refActions.ts`) and the `Priority branches…` dialog's `Add a branch:` list and `Add a pattern:` field are disabled: `The priority list is full (16 branches).` When the list already stands for 16 branches, the same three are disabled with `16 branches are priority branches already. Remove a name or a pattern under Priority branches… first.` The dialog refuses a pattern already on the list at its field (`This pattern is already on the list.`) and asks `priority_pattern_check` before it adds one, showing a refusal at the field | refused, nothing changes: more than 16 entries, checked first (`The priority list holds at most 16 branches.`); a name that is not a branch name (`That is not a branch name.`, `check_priority_names`); a pattern of more than 255 bytes (`A pattern is at most 255 bytes long.`, checked before anything else of it), with more than 8 wildcards (`A pattern takes at most 8 wildcards (* or ?).`), or that is not a branch name once every `*` and `?` is replaced by `x` (`A pattern has the form of a branch name with * or ? in it, like release/*.`), in fixed sentences that do not repeat the pattern (`check_priority_pattern`); a name not on the list before whose branch exists but would get no place (`16 branches are priority branches already. Remove a name or a pattern under Priority branches… first.`, `NO_PLACE`); repeats dropped after the entry checks |
 | Theme, Merging, Default pull, Conflicts | radio buttons and checkboxes: no other value can be chosen | the types allow no other value |
 
 A control acts only while the settings screen is the top layer (`top`). A change takes

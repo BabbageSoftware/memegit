@@ -1,0 +1,114 @@
+{
+  "about": "Priority list patterns: one table read by the core's test (crates/core/src/graph/priority_glob.rs) and the interface's (src/features/priority/priority.test.tsx), so both matchers and both expansions give the same answers. '*' matches any run of characters ('/' and the empty run included), '?' exactly one Unicode scalar value (not a byte, not a UTF-16 unit). In 'expand', 'locals' are the existing local branches in the order the Local list sorts them (byte order of the name).",
+  "match": [
+    { "pattern": "*", "name": "", "matches": true },
+    { "pattern": "*", "name": "main", "matches": true },
+    { "pattern": "*", "name": "a/b/c", "matches": true },
+    { "pattern": "release/*", "name": "release/1.0", "matches": true },
+    { "pattern": "release/*", "name": "release/", "matches": true },
+    { "pattern": "release/*", "name": "release", "matches": false },
+    { "pattern": "release/*", "name": "release/a/b", "matches": true },
+    { "pattern": "release/*", "name": "releases/1.0", "matches": false },
+    { "pattern": "release/*", "name": "Release/1.0", "matches": false },
+    { "pattern": "release/*", "name": "", "matches": false },
+    { "pattern": "*/fix", "name": "a/b/fix", "matches": true },
+    { "pattern": "*/fix", "name": "fix", "matches": false },
+    { "pattern": "*fix", "name": "fix", "matches": true },
+    { "pattern": "fix*", "name": "fix", "matches": true },
+    { "pattern": "fix*", "name": "prefix", "matches": false },
+    { "pattern": "*fix*", "name": "prefix-suffix", "matches": true },
+    { "pattern": "*fix*", "name": "fi-x", "matches": false },
+    { "pattern": "**", "name": "abc", "matches": true },
+    { "pattern": "**", "name": "", "matches": true },
+    { "pattern": "a**b", "name": "ab", "matches": true },
+    { "pattern": "a**b", "name": "axxb", "matches": true },
+    { "pattern": "a**b", "name": "axxba", "matches": false },
+    { "pattern": "?", "name": "a", "matches": true },
+    { "pattern": "?", "name": "", "matches": false },
+    { "pattern": "?", "name": "ab", "matches": false },
+    { "pattern": "??", "name": "ab", "matches": true },
+    { "pattern": "?ain", "name": "main", "matches": true },
+    { "pattern": "mai?", "name": "main", "matches": true },
+    { "pattern": "mai?", "name": "mai", "matches": false },
+    { "pattern": "?/*", "name": "a/b", "matches": true },
+    { "pattern": "?/*", "name": "ab/c", "matches": false },
+    { "pattern": "?", "name": "é", "matches": true },
+    { "pattern": "??", "name": "é", "matches": false },
+    { "pattern": "?", "name": "日", "matches": true },
+    { "pattern": "?", "name": "😀", "matches": true },
+    { "pattern": "??", "name": "😀", "matches": false },
+    { "pattern": "x?y", "name": "x😀y", "matches": true },
+    { "pattern": "x?y", "name": "x😀😀y", "matches": false },
+    { "pattern": "feature/*", "name": "feature/日本", "matches": true },
+    { "pattern": "日*", "name": "日本", "matches": true },
+    { "pattern": "*本", "name": "日本", "matches": true },
+    { "pattern": "*本", "name": "日木", "matches": false },
+    { "pattern": "v1.*", "name": "v1.2", "matches": true },
+    { "pattern": "v1.*", "name": "v1x2", "matches": false },
+    { "pattern": "a+b*", "name": "a+bc", "matches": true },
+    { "pattern": "a+b*", "name": "aab", "matches": false },
+    { "pattern": "fix(*)", "name": "fix(x)", "matches": true },
+    { "pattern": "fix(*)", "name": "fix(x", "matches": false },
+    { "pattern": "*?", "name": "", "matches": false },
+    { "pattern": "*?", "name": "a", "matches": true },
+    { "pattern": "?*?", "name": "ab", "matches": true },
+    { "pattern": "?*?", "name": "a", "matches": false },
+    { "pattern": "a*b*c", "name": "abcabc", "matches": true },
+    { "pattern": "a*b*c", "name": "acb", "matches": false },
+    { "pattern": "*b", "name": "abab", "matches": true },
+    { "pattern": "*b", "name": "abba", "matches": false },
+    { "pattern": "main", "name": "main", "matches": true },
+    { "pattern": "main", "name": "mainx", "matches": false },
+    { "pattern": "*a*a*a*a*a*a*a*b", "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "matches": false },
+    { "pattern": "*a*a*a*a*a*a*a*b", "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab", "matches": true },
+    { "pattern": "?????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????", "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "matches": false }
+  ],
+  "expand": [
+    { "entries": [], "locals": ["main"], "expected": [] },
+    {
+      "entries": ["main", "release/*"],
+      "locals": ["feature/x", "main", "release/1.0", "release/1.1"],
+      "expected": ["main", "release/1.0", "release/1.1"]
+    },
+    {
+      "entries": ["main", "release/1.1", "release/*"],
+      "locals": ["feature/x", "main", "release/1.0", "release/1.1"],
+      "expected": ["main", "release/1.1", "release/1.0"]
+    },
+    {
+      "entries": ["release/*", "release/1.0"],
+      "locals": ["release/1.0", "release/1.1"],
+      "expected": ["release/1.1", "release/1.0"]
+    },
+    {
+      "entries": ["release/*", "*/1.0"],
+      "locals": ["hotfix/1.0", "release/1.0", "release/2.0"],
+      "expected": ["release/1.0", "release/2.0", "hotfix/1.0"]
+    },
+    { "entries": ["nope/*", "main"], "locals": ["main"], "expected": ["main"] },
+    { "entries": ["gone", "main"], "locals": ["main"], "expected": ["main"] },
+    { "entries": ["main", "main"], "locals": ["main"], "expected": ["main"] },
+    { "entries": ["x/*", "x/*"], "locals": ["x/1", "x/2"], "expected": ["x/1", "x/2"] },
+    {
+      "entries": ["release/*", "release/9"],
+      "locals": ["release/1"],
+      "expected": ["release/1"]
+    },
+    { "entries": ["a/*"], "locals": ["a/B", "a/a"], "expected": ["a/B", "a/a"] },
+    {
+      "entries": ["b/*"],
+      "locals": ["b/00", "b/01", "b/02", "b/03", "b/04", "b/05", "b/06", "b/07", "b/08", "b/09", "b/10", "b/11", "b/12", "b/13", "b/14", "b/15", "b/16", "b/17", "b/18", "b/19"],
+      "expected": ["b/00", "b/01", "b/02", "b/03", "b/04", "b/05", "b/06", "b/07", "b/08", "b/09", "b/10", "b/11", "b/12", "b/13", "b/14", "b/15"]
+    },
+    {
+      "entries": ["main", "b/*", "dev"],
+      "locals": ["b/00", "b/01", "b/02", "b/03", "b/04", "b/05", "b/06", "b/07", "b/08", "b/09", "b/10", "b/11", "b/12", "b/13", "b/14", "b/15", "b/16", "dev", "main"],
+      "expected": ["main", "b/00", "b/01", "b/02", "b/03", "b/04", "b/05", "b/06", "b/07", "b/08", "b/09", "b/10", "b/11", "b/12", "b/13", "b/14"]
+    },
+    {
+      "entries": ["?", "*"],
+      "locals": ["a", "bb", "é", "日本"],
+      "expected": ["a", "é", "bb", "日本"]
+    }
+  ]
+}

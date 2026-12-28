@@ -53,6 +53,7 @@ use gix::prelude::Find;
 
 use super::layout::{Column, Lanes, Log, Packed, TooManyLanes};
 use super::priority::Lines;
+use super::priority_glob;
 use super::tips::Tips;
 use super::{GraphLen, GraphOptions, GraphRow, GraphScope, search};
 use crate::read::read_error;
@@ -947,7 +948,7 @@ struct Walk<'a> {
     group_time: i64,
     /// Which lane waits for which commit, as the rows are placed.
     lanes: Lanes,
-    /// Priority branches: local branch short names, most significant first.
+    /// Priority branches: local branch short names and patterns, most significant first.
     priority: Vec<String>,
     /// Which walk node is on which priority line.
     lines: Lines,
@@ -1325,7 +1326,23 @@ impl<'a> Walk<'a> {
                 let &(full, id) = locals.get(name)?;
                 Some((gix::refs::FullName::try_from(full.clone()).ok()?, id))
             };
-            self.lines = Lines::new(&self.gix, &self.priority, branch, self.limit);
+            // A list of names only is used as it is: patterns cost nothing until there is one.
+            let expanded;
+            let names = if self.priority.iter().any(|e| priority_glob::is_pattern(e)) {
+                // `read.refs` is sorted by full name, so the local branches come in the
+                // Local list's order (byte order of the name).
+                let order: Vec<&str> = read
+                    .refs
+                    .iter()
+                    .filter(|r| r.kind == RefKind::Local)
+                    .map(|r| r.name.as_str())
+                    .collect();
+                expanded = priority_glob::expand(&self.priority, &order);
+                &expanded
+            } else {
+                &self.priority
+            };
+            self.lines = Lines::new(&self.gix, names, branch, self.limit);
         }
         self.lanes.reserve(self.lines.len());
         for tip in read.refs {

@@ -42,7 +42,8 @@
  * remote's own line, the other sections and HEAD's own line do not. The line the drag is
  * over is marked.
  *
- * Under LOCAL the priority branches that exist come first, in the list's order, each with
+ * Under LOCAL the priority branches that exist come first, in the list's order (a pattern
+ * on the list stands for the branches it matches, `expand` in `priority.ts`), each with
  * its number (its place among them, so also its lane in the graph), flat and outside every
  * folder; the other branches follow by name, in their folders. The branches are put in
  * that order once, where the panel takes the references it draws, so the lines, the drop
@@ -263,7 +264,7 @@ type Props = {
   onAddWorktree?: () => void;
   /** A local or a remote branch's line, a remote's own line, or a worktree's line was double-clicked. */
   onSwitch?: OnSwitch;
-  /** The repository's priority branches, most significant first; none when absent. */
+  /** The repository's priority list (names and patterns), most significant first; none when absent. */
   priority?: readonly string[];
   /** A section's heading's control and menu; a section not named has neither. */
   headings?: Partial<Record<SectionName, SectionHeading>>;
@@ -297,9 +298,12 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
   const folds = useFolds(repoId);
   const [foldsFiltered, setFoldsFiltered] = useState<ReadonlySet<FoldKey>>(new Set());
   // The references as drawn: the local branches in priority order, here and nowhere else.
-  const ordered = useMemo(() => (refs ? { ...refs, locals: byPriority(refs.locals, priority) } : null), [refs, priority]);
+  // The branches the list stands for, once per references read or list change: a pattern
+  // is matched here and nowhere else in the panel.
+  const prioritised = useMemo(() => (refs ? ranked(priority, refs.locals) : NO_PRIORITY), [refs, priority]);
+  const ordered = useMemo(() => (refs ? { ...refs, locals: byPriority(refs.locals, prioritised) } : null), [refs, prioritised]);
   // Each priority branch's number, by its place among those that exist (the filter changes none).
-  const numbers = useMemo(() => new Map(refs ? ranked(priority, refs.locals).map((n, i) => [n, i + 1] as const) : []), [refs, priority]);
+  const numbers = useMemo(() => new Map(prioritised.map((n, i) => [n, i + 1] as const)), [prioritised]);
   const kept = useMemo(() => (ordered && text ? keep(ordered, text) : ordered), [ordered, text]);
   // The remote branches by remote, once per references read (and per filter text): the
   // lines and the folds kept both read it.

@@ -31,6 +31,7 @@ import { passArming } from "../../test/clock";
 import { appContext, useProvideApp, useProvideWorkspace, workspaceContext, type AppContext, type WorkspaceContext } from "../actions/context";
 import { paletteActions } from "../actions/paletteActions";
 import { refMenuEntries } from "../actions/refActions";
+import { expansionsMade, forgetPriority, loadPriority } from "../priority/priority";
 import { onChangesRequest } from "../changes/requests";
 import { confirm, resetConfirmsForTests } from "../confirm/confirm";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
@@ -1883,4 +1884,24 @@ test("on macOS Ctrl+K opens nothing", async () => {
   await settle();
   expect(fireEvent.keyDown(document.body, { key: "k", ctrlKey: true })).toBe(true);
   expect(screen.queryByRole("combobox")).toBeNull();
+});
+
+test("the palette's reference rows expand a priority list with a pattern once, not per row or keystroke", async () => {
+  commands.priorityBranches.mockResolvedValue(["f*", "nothing/*"]);
+  await act(async () => loadPriority(1));
+  try {
+    render(<Harness app={makeApp()} ws={workspace()} />);
+    await settle();
+    pressK();
+    vi.mocked(refMenuEntries).mockClear();
+    const before = expansionsMade();
+    for (const text of ["f", "fe", "fea", "e", "a", "merge into"]) type(text);
+    key("Enter");
+    for (const text of ["f", "fe", "o"]) type(text);
+    // Many menus were built, over one references read: one expansion at most.
+    expect(vi.mocked(refMenuEntries).mock.calls.length).toBeGreaterThan(5);
+    expect(expansionsMade() - before).toBeLessThanOrEqual(1);
+  } finally {
+    forgetPriority(1);
+  }
 });

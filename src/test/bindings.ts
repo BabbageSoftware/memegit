@@ -89,6 +89,8 @@ export function resetBindings(): void {
   // No priority branches; a saved list is the list asked for.
   commands.priorityBranches.mockResolvedValue([]);
   commands.priorityBranchesSet.mockImplementation(async (_id: unknown, names: string[]) => names);
+  // Every pattern is accepted unless a test says otherwise.
+  commands.priorityPatternCheck.mockResolvedValue(null);
   // Asked for by a menu for the item with the focus.
   commands.forecast.mockResolvedValue("Unknown");
   // Asked for by the pull request chips once a branch and an active remote are known. The
