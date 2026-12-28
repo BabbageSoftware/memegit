@@ -471,3 +471,25 @@ async fn a_branch_that_cannot_be_read_is_said_as_a_read_failure() {
     );
     assert_eq!(head(&repo), HeadState::Branch("main".into()));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_name_for_a_new_branch_longer_than_250_bytes_is_refused_without_echo() {
+    let (repo, first) = base();
+    let (writer, _) = repo.writer();
+    // Git accepts the name, then fails to make its file and says so with the name and the
+    // repository's path: refused first, in a fixed sentence.
+    let long = "a".repeat(300);
+    for checkout in [false, true] {
+        let e = writer
+            .branch_create(&long, &first, checkout)
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::GitFailed);
+        assert_eq!(e.message, memegit_core::write::branch_ops::NAME_TOO_LONG);
+        assert!(e.detail.is_none());
+    }
+    assert!(!repo.git(&["for-each-ref", "refs/heads"]).contains(&long));
+    // 250 bytes is made.
+    let most = "b".repeat(250);
+    writer.branch_create(&most, &first, false).await.unwrap();
+}

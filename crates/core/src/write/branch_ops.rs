@@ -608,9 +608,23 @@ async fn switch_for_remote(
     .map(|_| ())
 }
 
-/// Refuses a name for a branch about to be made: [`check_branch_name`], and not `HEAD`
-/// or a name that starts with `refs/`.
+/// The longest name a branch being made may have, in bytes: Git accepts longer names, but
+/// the file that holds the reference (`refs/heads/NAME`, and its `.lock`) then passes the
+/// limit most file systems put on a name or a path, and Git fails with its own words.
+pub const MAX_NEW_BRANCH_BYTES: usize = 250;
+
+/// The refusal of a name for a branch being made that is longer than
+/// [`MAX_NEW_BRANCH_BYTES`]: a fixed sentence, which does not repeat the name.
+pub const NAME_TOO_LONG: &str = "A branch name is at most 250 bytes long.";
+
+/// Refuses a name for a branch about to be made: longer than [`MAX_NEW_BRANCH_BYTES`]
+/// ([`NAME_TOO_LONG`]), `HEAD`, a name that starts with `refs/`, or one
+/// [`check_branch_name`] refuses. Names already made are not bounded here: this is for a
+/// name being created only.
 pub(crate) async fn check_new_branch_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
+    if name.len() > MAX_NEW_BRANCH_BYTES {
+        return Err(CoreError::new(ErrorKind::GitFailed, NAME_TOO_LONG));
+    }
     if name == "HEAD" || name.starts_with("refs/") {
         return Err(invalid_name(name, None));
     }

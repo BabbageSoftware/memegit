@@ -278,8 +278,9 @@ pub async fn reset(
 /// What the reset dialog says for a reset of the current branch to commit `oid` (a full
 /// id; refused otherwise, or when it names no commit, without repeating it): where HEAD
 /// is, the commit's summary, the commits that would leave the branch (counted up to a
-/// bound) and the files with uncommitted changes. A read: no write turn, no Git but the
-/// status read's.
+/// bound), the files with uncommitted changes, and what keeps the work from being saved
+/// (a stopped operation, an intent-to-add entry, ignored files in the way). A read: no
+/// write turn, no Git but the status read's.
 #[tauri::command]
 pub async fn reset_look(
     state: State<'_, AppState>,
@@ -301,32 +302,41 @@ async fn reset_look_in(state: &AppState, id: RepoId, oid: String) -> Result<Rese
 
 /// Resets HEAD's branch hard to commit `oid` after doing with the work it would lose what
 /// `plan` says: kept on a new branch with the changes stashed, stashed, or discarded.
-/// One write turn, each part its own step. The commit and the branch name are checked by
-/// the core, which refuses in sentences that repeat neither.
+/// One write turn, each part its own step. `branch` and `at` are the branch and its commit
+/// as the question showed them: the core refuses when HEAD is not on that branch at that
+/// commit. The commit, the tip and the branch names are checked by the core, which refuses
+/// in sentences that repeat none of them.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn reset_to(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
     oid: String,
     plan: ResetPlan,
+    branch: String,
+    at: String,
     op_id: Option<String>,
 ) -> Result<(), CoreError> {
-    let result = reset_to_in(&state, id, &oid, &plan, op_id.as_deref()).await;
+    let result = reset_to_in(&state, id, &oid, &plan, (&branch, &at), op_id.as_deref()).await;
     repo_changed(&app, id, ALL.to_vec());
     result
 }
 
-/// [`reset_to`] without telling the interface: the write itself.
+/// [`reset_to`] without telling the interface: the write itself. `seen`: the branch and its
+/// commit as the question showed them.
 async fn reset_to_in(
     state: &AppState,
     id: RepoId,
     oid: &str,
     plan: &ResetPlan,
+    (branch, at): (&str, &str),
     op_id: Option<&str>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    state.run_as_op(op_id, writer.reset_to(oid, plan)).await
+    state
+        .run_as_op(op_id, writer.reset_to(oid, plan, branch, at))
+        .await
 }
 
 /// Stashes all changes, untracked files included, with an optional message.
@@ -727,20 +737,50 @@ mod tests {
     fn reset_to_validates_what_it_is_sent_and_echoes_nothing() {
         let (_root, dir, state, id, base) = opened();
         let tip = git(&dir, &["rev-parse", "HEAD"]);
+        let seen = ("main", tip.as_str());
         let sent = ["--hard\u{202e}", "main", "HEAD~1", &base[..7]];
         for oid in sent {
-            let e = block_on(reset_to_in(&state, id, oid, &ResetPlan::Discard, None)).unwrap_err();
+            let e = block_on(reset_to_in(
+                &state,
+                id,
+                oid,
+                &ResetPlan::Discard,
+                seen,
+                None,
+            ))
+            .unwrap_err();
+            assert_eq!(e.kind, ErrorKind::Internal);
+            assert!(!e.message.contains(oid), "not echoed: {}", e.message);
+            // Sent as the tip seen: refused the same way.
+            let e = block_on(reset_to_in(
+                &state,
+                id,
+                &base,
+                &ResetPlan::Discard,
+                ("main", oid),
+                None,
+            ))
+            .unwrap_err();
             assert_eq!(e.kind, ErrorKind::Internal);
             assert!(!e.message.contains(oid), "not echoed: {}", e.message);
             let e = block_on(reset_look_in(&state, id, oid.to_string())).unwrap_err();
             assert!(!e.message.contains(oid), "not echoed: {}", e.message);
         }
         let missing = "1".repeat(40);
-        let e = block_on(reset_to_in(&state, id, &missing, &ResetPlan::Stash, None)).unwrap_err();
+        let e = block_on(reset_to_in(
+            &state,
+            id,
+            &missing,
+            &ResetPlan::Stash,
+            seen,
+            None,
+        ))
+        .unwrap_err();
         assert!(!e.message.contains(&missing), "not echoed: {}", e.message);
-        for name in ["-f\u{202e}", "bad..name", "main"] {
+        let long = "a".repeat(300);
+        for name in ["-f\u{202e}", "bad..name", "main", long.as_str()] {
             let plan = ResetPlan::Keep { name: name.into() };
-            let e = block_on(reset_to_in(&state, id, &base, &plan, None)).unwrap_err();
+            let e = block_on(reset_to_in(&state, id, &base, &plan, seen, None)).unwrap_err();
             assert_eq!(e.kind, ErrorKind::GitFailed);
             assert!(!e.message.contains(name), "not echoed: {}", e.message);
             assert!(e.detail.is_none());
@@ -761,7 +801,10 @@ mod tests {
         let plan = ResetPlan::Keep {
             name: "main-backup".into(),
         };
-        block_on(reset_to_in(&state, id, &base, &plan, None)).unwrap();
+        // Another branch than the one the question named: refused, nothing changed.
+        let e = block_on(reset_to_in(&state, id, &base, &plan, ("other", &tip), None)).unwrap_err();
+        assert_eq!(e.message, memegit_core::write::reset_ops::NOT_THAT_BRANCH);
+        block_on(reset_to_in(&state, id, &base, &plan, ("main", &tip), None)).unwrap();
         assert_eq!(git(&dir, &["rev-parse", "main-backup"]), tip);
         assert_eq!(git(&dir, &["rev-parse", "main"]), base);
         assert_eq!(

@@ -409,17 +409,20 @@ export const commands = {
 	 * What the reset dialog says for a reset of the current branch to commit `oid` (a full
 	 * id; refused otherwise, or when it names no commit, without repeating it): where HEAD
 	 * is, the commit's summary, the commits that would leave the branch (counted up to a
-	 * bound) and the files with uncommitted changes. A read: no write turn, no Git but the
-	 * status read's.
+	 * bound), the files with uncommitted changes, and what keeps the work from being saved
+	 * (a stopped operation, an intent-to-add entry, ignored files in the way). A read: no
+	 * write turn, no Git but the status read's.
 	 */
 	resetLook: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<ResetLook_Serialize>("reset_look", { id, oid }, options),
 	/**
 	 * Resets HEAD's branch hard to commit `oid` after doing with the work it would lose what
 	 * `plan` says: kept on a new branch with the changes stashed, stashed, or discarded.
-	 * One write turn, each part its own step. The commit and the branch name are checked by
-	 * the core, which refuses in sentences that repeat neither.
+	 * One write turn, each part its own step. `branch` and `at` are the branch and its commit
+	 * as the question showed them: the core refuses when HEAD is not on that branch at that
+	 * commit. The commit, the tip and the branch names are checked by the core, which refuses
+	 * in sentences that repeat none of them.
 	 */
-	resetTo: (id: RepoId, oid: string, plan: ResetPlan, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("reset_to", { id, oid, plan, opId }, options),
+	resetTo: (id: RepoId, oid: string, plan: ResetPlan, branch: string, at: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("reset_to", { id, oid, plan, branch, at, opId }, options),
 	/** Stashes all changes, untracked files included, with an optional message. */
 	stashSave: (id: RepoId, message: string | null, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("stash_save", { id, message, opId }, options),
 	/** Applies stash entry `index`, whose commit is `oid` as listed, and keeps it. */
@@ -5931,13 +5934,15 @@ export type RepoPage_Serialize = {
 
 /**
  *  What the reset dialog says, read when it opens: where HEAD is, the commit the branch
- *  would move to, the commits that would leave it and the files with uncommitted changes.
+ *  would move to, the commits that would leave it, the files with uncommitted changes, and
+ *  what keeps the choices that save the work from working (`Keep` and `Stash`).
  */
 export type ResetLook = ResetLook_Serialize | ResetLook_Deserialize;
 
 /**
  *  What the reset dialog says, read when it opens: where HEAD is, the commit the branch
- *  would move to, the commits that would leave it and the files with uncommitted changes.
+ *  would move to, the commits that would leave it, the files with uncommitted changes, and
+ *  what keeps the choices that save the work from working (`Keep` and `Stash`).
  */
 export type ResetLook_Deserialize = {
 	/**  The current branch; `None` when HEAD is detached or the branch has no commit. */
@@ -5953,15 +5958,38 @@ export type ResetLook_Deserialize = {
 	/**  The count stopped at [`WALK_LIMIT`]: there are more. */
 	leaves_more: boolean,
 	/**
-	 *  Files with uncommitted changes, staged, unstaged or untracked, each once, as the
-	 *  changes panel counts them (an untracked folder counts once).
+	 *  Files with uncommitted changes a stash saves, staged, unstaged or untracked, each
+	 *  once, as the changes panel counts them (an untracked folder counts once); changes
+	 *  inside submodules are not among them.
 	 */
 	changed: number,
+	/**
+	 *  Submodules with changes inside them: a stash leaves them, and the reset that saves
+	 *  the work does not touch them.
+	 */
+	in_submodules: number,
+	/**
+	 *  Why the work cannot be saved now, in the core's words: an operation stopped, or
+	 *  files with unresolved conflicts (a stash cannot hold them). `None` otherwise.
+	 */
+	stopped?: string | null,
+	/**  The index holds a file added with `git add -N`, which Git cannot stash. */
+	intent_to_add: boolean,
+	/**  Ignored files in the way of files in the target: the reset replaces them. */
+	in_the_way: number,
+	/**  The first of them, at most [`IN_THE_WAY_NAMED`], sorted. */
+	in_the_way_names: string[],
+	/**
+	 *  Undo can keep a copy of them (within its limits, in a repository where it keeps
+	 *  copies); always true when there are none.
+	 */
+	in_the_way_kept: boolean,
 };
 
 /**
  *  What the reset dialog says, read when it opens: where HEAD is, the commit the branch
- *  would move to, the commits that would leave it and the files with uncommitted changes.
+ *  would move to, the commits that would leave it, the files with uncommitted changes, and
+ *  what keeps the choices that save the work from working (`Keep` and `Stash`).
  */
 export type ResetLook_Serialize = {
 	/**  The current branch; `None` when HEAD is detached or the branch has no commit. */
@@ -5977,10 +6005,32 @@ export type ResetLook_Serialize = {
 	/**  The count stopped at [`WALK_LIMIT`]: there are more. */
 	leaves_more: boolean,
 	/**
-	 *  Files with uncommitted changes, staged, unstaged or untracked, each once, as the
-	 *  changes panel counts them (an untracked folder counts once).
+	 *  Files with uncommitted changes a stash saves, staged, unstaged or untracked, each
+	 *  once, as the changes panel counts them (an untracked folder counts once); changes
+	 *  inside submodules are not among them.
 	 */
 	changed: number,
+	/**
+	 *  Submodules with changes inside them: a stash leaves them, and the reset that saves
+	 *  the work does not touch them.
+	 */
+	in_submodules: number,
+	/**
+	 *  Why the work cannot be saved now, in the core's words: an operation stopped, or
+	 *  files with unresolved conflicts (a stash cannot hold them). `None` otherwise.
+	 */
+	stopped: string | null,
+	/**  The index holds a file added with `git add -N`, which Git cannot stash. */
+	intent_to_add: boolean,
+	/**  Ignored files in the way of files in the target: the reset replaces them. */
+	in_the_way: number,
+	/**  The first of them, at most [`IN_THE_WAY_NAMED`], sorted. */
+	in_the_way_names: string[],
+	/**
+	 *  Undo can keep a copy of them (within its limits, in a repository where it keeps
+	 *  copies); always true when there are none.
+	 */
+	in_the_way_kept: boolean,
 };
 
 /**  How far `reset` goes. */

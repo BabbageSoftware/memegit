@@ -2397,6 +2397,42 @@ pub fn hard_reset_copy_set(repo: &Repo, target: ObjectId) -> Result<Vec<String>>
     hard_reset_copy_set_from(repo, target, changes(repo)?.tracked)
 }
 
+/// The paths a hard reset to `target` overwrites that a stash with untracked files does
+/// not save: the untracked part of the hard-reset copy set (files and links not in the
+/// index where `target` has a file, or where `target` needs a folder) less what the
+/// status lists as untracked (`untracked`; an entry ending in `/` stands for the folder).
+/// What is left is ignored by Git. Sorted.
+pub(crate) fn ignored_in_the_way(
+    repo: &Repo,
+    target: ObjectId,
+    untracked: &[String],
+) -> Result<Vec<String>> {
+    let set = hard_reset_copy_set_from(repo, target, BTreeSet::new())?;
+    Ok(set
+        .into_iter()
+        .filter(|path| {
+            !untracked
+                .iter()
+                .any(|u| u == path || (u.ends_with('/') && path.starts_with(u.as_str())))
+        })
+        .collect())
+}
+
+/// Whether a step could keep a copy of `paths` (at most `limit` bytes and `file_limit`
+/// files, every one readable), as [`cover`] answers it for a hard reset.
+pub(crate) fn copy_fits(repo: &Repo, paths: &[String], limit: u64, file_limit: u32) -> bool {
+    let (bytes, found) = sizes(repo.workdir(), paths);
+    file_count(&found) <= file_limit
+        && bytes <= limit
+        && found.iter().all(|(path, meta)| match meta {
+            None => true,
+            Some(meta) if meta.file_type().is_symlink() => {
+                std::fs::read_link(repo.workdir().join(path)).is_ok()
+            }
+            Some(_) => std::fs::File::open(repo.workdir().join(path)).is_ok(),
+        })
+}
+
 /// [`hard_reset_copy_set`], given the tracked paths the status lists.
 fn hard_reset_copy_set_from(
     repo: &Repo,
