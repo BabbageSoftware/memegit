@@ -102,6 +102,21 @@ quotes Git's first `fatal:` or `error:` line, else the last non-empty line of st
 (which may be a hook's), as `git <sub> failed: <line>`. With no line at all it says `git <sub>
 failed with exit code <n>.` or `git <sub> ended without an exit code.`
 
+### Operations' futures are boxed
+
+A future is built, and moved, on the stack before an executor puts it on the heap, and Tauri
+starts a command's future on the thread that delivered the call: on Windows the main thread,
+whose stack is 1 MiB unless the link says otherwise. Nested inline, the operations' futures
+added up: `GitRunner::run` alone holds the child's pipes and an 8 KiB read buffer (about 11 KB),
+every step held its body's future and its records (27 KB and more), and a command held the
+step's future once per layer it passed through (96 KB, and 290 KB for Tauri's wrapper of it, in
+a debug build). The 0.2.2 release overflowed the main thread on Windows this way. So three
+places box what they run, once each: `GitRunner::run` (one allocation per Git process),
+`RepoWriter::run_step`, which every step and so every operation goes through (one per step),
+and the app's `AppState::run_as_op` (one per operation). What awaits them holds a pointer. The
+workspace denies clippy's `large_futures`, so an awaited future over 16 KB fails the check (see
+`docs/develop/checks.md`); box a new big future where it is made rather than where it is awaited.
+
 ## The environment of a Git process the runner starts
 
 The environment comes from `crates/core/src/write/env.rs`: `EnvSource::start` asks the

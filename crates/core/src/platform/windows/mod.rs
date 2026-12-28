@@ -26,9 +26,11 @@
 //! - `rules.rs`: the text work behind `fs.rs` and `env.rs` (names, case-blind comparison, the
 //!   `\\?\` prefix, retries, `PATHEXT`), compiled into the tests on every system.
 //! - `crash.rs`, the crash log's native-crash line: `record_native_crashes`
-//!   (`SetUnhandledExceptionFilter`, writing to a handle opened in advance), `module_base`
-//!   (`GetModuleHandleW(NULL)`); `crash_line.rs`
-//!   builds the line without allocating, compiled into the tests on every system.
+//!   (`SetUnhandledExceptionFilter`, writing to a handle opened in advance; the main thread's
+//!   id and the image's size at install; `GetCurrentThreadStackLimits`, the context's stack
+//!   pointer and `VirtualQuery` over the stack at the crash), `module_base`
+//!   (`GetModuleHandleW(NULL)`); `crash_line.rs` builds the line and picks the
+//!   return-address candidates without allocating, compiled into the tests on every system.
 //! - `acl.rs`, owner-only folders and files (protected DACLs): `make_private_dir`,
 //!   `create_private_dir`, `write_private_file`.
 //! - `pipe.rs`, the prompt transport (a named pipe, a DACL for this user, the client's

@@ -22,6 +22,10 @@ memegit writes how each run started and ended to `crash.log` in its local data f
 Its last lines tell whether memegit was asked to close (`exit`), crashed (`panic`,
 `native crash`) or was ended from outside (`unclean end` at the next start, with nothing before
 it). [Building on Windows](../develop/windows.md#when-the-app-quits) explains each record.
+On Windows a `native crash` line also says whether it happened on the main thread, where that
+thread's stack is and how far it had grown, and up to 16 places in memegit's own program it was
+called from (offsets, which name functions for the developers). It holds no other memory: no
+text, no passwords.
 Passwords and tokens memegit knows, and credentials in URLs, are removed from the file; it can
 still show a repository path or your user name.
 The file never leaves your computer; attach it to a bug report yourself.

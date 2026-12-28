@@ -16,7 +16,9 @@
 //!   hook [`install`]ed first thing in `run`, which then calls the hook it replaced (so the
 //!   panic is still printed).
 //! - `native crash` (Windows only): an exception nothing handled, such as an access
-//!   violation, which a panic hook never sees (`platform::record_native_crashes`).
+//!   violation or a stack overflow, which a panic hook never sees
+//!   (`platform::record_native_crashes`): numbers only, the stack's bounds and pointer and
+//!   offsets into the executable among them, never the stack's content.
 //! - `unclean end`: a run that left its session marker behind, found by the next start.
 //!   With no `exit`, `panic` or `native crash` record of that run before it, the process
 //!   was ended from outside, by the system, or by an abort that skips every handler.

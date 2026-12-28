@@ -50,11 +50,23 @@ code signing and Apple notarisation.
 3. `.github/workflows/release.yml` checks the tag matches the version, builds Windows (on
    GitHub's runner) and macOS on Apple silicon (on GitHub's hosted Mac), signs the
    update packages, attests the built files, and uploads the installers, the update
-   packages and `latest.json` to a draft release. Once every build passed, the `publish`
+   packages and `latest.json` to a draft release. On Windows it then checks the built
+   `target/release/memegit.exe` with `scripts/check-windows-exe.mjs`: an 8 MiB stack reserve
+   for the main thread, and no stack frame over 256 KiB (see "The main thread's stack" in
+   `docs/develop/windows.md`). `tauri-action` builds and uploads in one step, so the check runs
+   after the draft holds the installer; when it fails, the Windows job fails and the draft is
+   never published. Once every build passed, the `publish`
    job downloads the draft's installers, writes `SHA256SUMS`, the Scoop and winget
    manifests and the release notes from them (`scripts/release-files.mjs`), uploads them,
    and publishes the release.
    Running copies see it at their next look.
+
+   When the exe check fails, the tag leaves an unpublished draft that holds the installer, the
+   update packages and `latest.json`. The updater does not see a draft. Re-running the job
+   builds the same commit and fails again: delete the draft by hand, fix the cause, raise the
+   version and tag the new one. To find out before tagging, run
+   `scripts/windows/check.ps1 -Bundle` on a Windows PC: its bundle step runs the same check on
+   the exe it built, so the stack size and the frames are proven first.
 4. Submit the winget manifest by hand (below).
 
 A local `npm run tauri build` makes the installer without update packages and needs no
@@ -142,6 +154,12 @@ needed.
 
 - The `publish` job's new steps and the attestation step have not run yet: the first tagged
   release after this change is their first run.
+- The Windows exe check (`Check the Windows exe's stack`) and the 8 MiB stack reserve the build
+  script links in have not run on Windows: the check's tests use small made-up PE files, and its
+  only run on a real exe was on 0.2.2's (reserve 1 MiB, 101 frames over 256 KiB, the largest
+  1,482,816 bytes), which it fails as it should. The first tagged release after this change is
+  the first build it checks. If a frame over 256 KiB is left that the clippy lint does not see,
+  that run fails, and the five largest frames it lists say where to look.
 - The Scoop manifest's install and uninstall scripts have not run on Windows. The install
   folder (`%LOCALAPPDATA%\memegit`), the uninstaller's name (`uninstall.exe`) and the uninstall
   entry (`HKCU\…\Uninstall\memegit`, Publisher `memegit`) come from the NSIS template in the

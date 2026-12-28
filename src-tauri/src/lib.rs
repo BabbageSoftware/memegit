@@ -8,6 +8,10 @@ mod access;
 mod auto_fetch;
 #[cfg(test)]
 mod bundle_tests;
+// The build script's stack argument, so its cases run with the library's tests.
+#[cfg(test)]
+#[path = "../build/stack.rs"]
+mod build_stack;
 mod commands;
 mod crash_log;
 mod events;

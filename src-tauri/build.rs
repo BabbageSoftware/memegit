@@ -5,9 +5,30 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+// The linker argument for the main thread's stack: in a file of its own so the app's
+// library can include it in its tests (a build script's own tests never run).
+#[path = "build/stack.rs"]
+mod stack;
+use stack::stack_link_arg;
+
 fn main() {
     build_askpass();
+    main_thread_stack();
     tauri_build::build()
+}
+
+/// Windows targets: links the app's binary (`memegit`, this package's only `[[bin]]`) with
+/// a [`stack::MAIN_THREAD_STACK`] stack reserve. `-bins` keeps it off the library, its tests and
+/// the askpass helper (another package, built by [`build_askpass`]); threads started through
+/// Rust ask for their own size and keep it, while threads native code makes with the default
+/// size also get 8 MiB reserved (address space only). Decided from the target cargo names, since this script
+/// runs on the host. Nothing for any other target.
+fn main_thread_stack() {
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    if let Some(arg) = stack_link_arg(&os, &target_env) {
+        println!("cargo:rustc-link-arg-bins={arg}");
+    }
 }
 
 /// Runs `cargo build --release -p memegit-askpass` for the target being built, in a
