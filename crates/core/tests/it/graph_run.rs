@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::common::TestRepo;
-use memegit_core::Repo;
-use memegit_core::graph::{GraphOptions, GraphScope, GraphStore, MAX_RUN, REACH, Run, RunTo, run};
+use perseus_core::Repo;
+use perseus_core::graph::{GraphOptions, GraphScope, GraphStore, MAX_RUN, REACH, Run, RunTo, run};
 
 /// A limit above every history these tests walk.
 const ALL: u32 = 100_000;

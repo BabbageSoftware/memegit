@@ -9,7 +9,7 @@
 //! trees but on fragments it cuts out by line ranges and parses on their own, and a range
 //! that starts inside a string or a comment parses as code the whole file's tree holds as
 //! one token: no measure of the versions can see that depth. So the library counts its own
-//! depth (`weave_core::MAX_MERGE_DEPTH`, a `memegit:` change listed in
+//! depth (`weave_core::MAX_MERGE_DEPTH`, a `GitPerseus:` change listed in
 //! `vendor/README.md`), refuses past [`MAX_TREE_DEPTH`], and says so
 //! (`weave_core::merge_went_too_deep`); the file is then left as
 //! [`LeftReason::TooDeep`](super::pure::LeftReason::TooDeep). The other recursions the

@@ -6,8 +6,8 @@
 mod common;
 
 use common::TestRepo;
-use memegit_core::resolve::pure::hooks;
-use memegit_core::write::{FastForward, OpOutcome};
+use perseus_core::resolve::pure::hooks;
+use perseus_core::write::{FastForward, OpOutcome};
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_run_empties_the_parse_cache_when_it_ends() {
@@ -28,7 +28,7 @@ async fn a_run_empties_the_parse_cache_when_it_ends() {
     // The same merge outside a run fills the cache.
     let side = |rev: &str| repo.git_bytes(&["show", &format!("{rev}:a.rs")]);
     let [base, ours, theirs] = ["HEAD~1", "HEAD", "other"].map(side);
-    memegit_core::resolve::resolve(&base, &ours, &theirs, "a.rs");
+    perseus_core::resolve::resolve(&base, &ours, &theirs, "a.rs");
     assert!(hooks::cache_entries() > 0);
     let run = writer.auto_resolve(None).await.unwrap();
     assert_eq!(run.resolved, 1);

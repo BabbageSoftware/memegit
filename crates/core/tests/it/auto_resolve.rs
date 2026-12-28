@@ -4,8 +4,8 @@
 
 use std::path::PathBuf;
 
-use memegit_core::resolve::pure::hooks;
-use memegit_core::resolve::{
+use perseus_core::resolve::pure::hooks;
+use perseus_core::resolve::{
     Kept, KeptKind, KeptSide, LeftReason, MAX_SIDE_BYTES, Verdict, has_marker_line, resolve,
     resolve_within,
 };
@@ -311,7 +311,7 @@ fn the_time_limit_leaves_the_file_before_or_after_the_merge() {
     // thread (the guard's parses, the ask before the library) is always in time here.
     let asked = std::sync::atomic::AtomicUsize::new(0);
     let expired = || {
-        if std::thread::current().name() == Some("memegit-auto-resolve") {
+        if std::thread::current().name() == Some("perseus-auto-resolve") {
             return false;
         }
         asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 1

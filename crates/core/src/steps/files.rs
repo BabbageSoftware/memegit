@@ -34,7 +34,7 @@ use crate::write::conflict_ops::save_file;
 use crate::{CoreError, ErrorKind, Repo, Result, platform};
 
 /// The in-process line of an index put.
-const PUT_INDEX: &str = "memegit puts the saved staging area in place";
+const PUT_INDEX: &str = "GitPerseus puts the saved staging area in place";
 /// The plan's line for an index put-back.
 const STAGING_LINE: &str = "Puts the staging area back as it was.";
 /// The refusal when the index entries are not those the step left.
@@ -798,7 +798,7 @@ fn read_copy(
 }
 
 /// Checks the index entries (path, stage, mode, id) equal `after`'s copy, then puts
-/// `before`'s copy in place through `index.lock` and a rename; words `memegit puts the
+/// `before`'s copy in place through `index.lock` and a rename; words `GitPerseus puts the
 /// saved staging area in place`. The work compares the entries again once it holds the
 /// lock, so a `git add` made after the check is never overwritten.
 pub(crate) fn put_index_back(ctx: &PlanCtx<'_>) -> std::result::Result<Action, Refusal> {
@@ -1458,7 +1458,7 @@ pub(crate) fn write_content_back(
         Ok(check)
     });
     let words = format!(
-        "memegit writes the saved content of {} back",
+        "GitPerseus writes the saved content of {} back",
         files(present.len())
     );
     let work = Arc::new(move |repo: &Repo| write_back(repo, &present));
@@ -1473,18 +1473,18 @@ pub(crate) fn write_content_back(
     }))
 }
 
-/// Whether an undo that writes back `kinds` must first prove the system lets memegit make
+/// Whether an undo that writes back `kinds` must first prove the system lets GitPerseus make
 /// a link: only where making one may be refused (`may_be_refused`, Windows; Unix never
 /// asks) and only when at least one of them is a link.
 fn links_to_prove(may_be_refused: bool, mut kinds: impl Iterator<Item = SavedKind>) -> bool {
     may_be_refused && kinds.any(|kind| kind == SavedKind::Link)
 }
 
-/// `This undo would recreate a link, …`: the system did not let memegit make one.
-const LINKS_REFUSED: &str = "This undo would recreate a link, and Windows will not let memegit \
+/// `This undo would recreate a link, …`: the system did not let GitPerseus make one.
+const LINKS_REFUSED: &str = "This undo would recreate a link, and Windows will not let GitPerseus \
                              make links here. Turn on Developer Mode, then try again.";
 
-/// Refuses, before anything is written, when the system will not let memegit make a link:
+/// Refuses, before anything is written, when the system will not let GitPerseus make a link:
 /// makes one throw-away link in the undo store's own folder (inside the git directory,
 /// never the working tree; it holds the copies this undo writes back), then removes it.
 /// Reached only where making a link may be refused ([`links_to_prove`]).
@@ -1496,7 +1496,7 @@ fn links_can_be_made(repo: &Repo) -> std::result::Result<(), Refusal> {
         .git_dir()
         .join(crate::steps::UNDO_DIR)
         .join(format!(".link-check-{}-{nanos}", std::process::id()));
-    match platform::make_symlink(b"memegit", &probe) {
+    match platform::make_symlink(b"perseus", &probe) {
         Ok(()) => {
             // Never followed: removing a link removes the link itself.
             let _ = std::fs::remove_file(&probe);
@@ -1653,7 +1653,7 @@ fn writable(repo: &Repo, rel: &str, empty_folder: bool) -> Result<()> {
     {
         return Err(CoreError::new(
             ErrorKind::Io,
-            format!("A folder is at {rel:?}; memegit does not replace it."),
+            format!("A folder is at {rel:?}; GitPerseus does not replace it."),
         ));
     }
     Ok(())
@@ -1808,7 +1808,7 @@ pub(crate) fn remove_left_by_git(
         Ok(check)
     });
     let words = format!(
-        "memegit removes {} Git wrote where none was before the step",
+        "GitPerseus removes {} Git wrote where none was before the step",
         files(deleted.len())
     );
     let work = Arc::new(move |repo: &Repo| {
@@ -1837,10 +1837,10 @@ pub(crate) fn remove_left_by_git(
     }))
 }
 
-/// `memegit cannot tell whether G is the file Git wrote back. …`
+/// `GitPerseus cannot tell whether G is the file Git wrote back. …`
 fn not_known_as_gits(path: &str) -> Refusal {
     Refusal::Moved(format!(
-        "memegit cannot tell whether {path} is the file Git wrote back. {path} was not there \
+        "GitPerseus cannot tell whether {path} is the file Git wrote back. {path} was not there \
          before this step: delete it and press {} to finish the undo, or keep it.",
         platform::UNDO_KEYS
     ))
@@ -2101,7 +2101,10 @@ pub(crate) fn remove_created(ctx: &PlanCtx<'_>) -> std::result::Result<Option<Ac
         .cloned()
         .collect();
     folders.sort_by_key(|folder| std::cmp::Reverse(folder.matches('/').count()));
-    let words = format!("memegit removes {} the step created", files(created.len()));
+    let words = format!(
+        "GitPerseus removes {} the step created",
+        files(created.len())
+    );
     let work = Arc::new(move |repo: &Repo| remove_paths(repo, &created, &folders));
     Ok(Some(Action {
         run: ActionRun::InProcess { words, work },
@@ -2127,7 +2130,7 @@ fn remove_paths(
             Ok(meta) if meta.is_dir() => {
                 return Err(CoreError::new(
                     ErrorKind::Io,
-                    format!("{path:?} is a folder now; memegit does not remove it."),
+                    format!("{path:?} is a folder now; GitPerseus does not remove it."),
                 )
                 .into());
             }
@@ -2664,7 +2667,7 @@ struct Changes {
 }
 
 /// The changes, read in-process and never through a Git process. A repository that
-/// configures a filter driver (whose program must not run inside memegit) is read by
+/// configures a filter driver (whose program must not run inside GitPerseus) is read by
 /// [`changes_by_times`] instead, which lists more than changed, never less.
 fn changes(repo: &Repo) -> Result<Changes> {
     count("changes", repo.git_dir());

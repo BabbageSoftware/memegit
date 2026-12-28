@@ -12,7 +12,7 @@ use crate::{CoreError, ErrorKind, Result};
 
 /// Added to the error when Git could not ask for the signing key's passphrase.
 const PINENTRY_HINT: &str =
-    "Install a graphical pinentry (for example pinentry-mac) to sign commits from memegit.";
+    "Install a graphical pinentry (for example pinentry-mac) to sign commits from GitPerseus.";
 
 /// What Git prints when it has no author or committer identity.
 const NO_IDENTITY: [&str; 4] = [

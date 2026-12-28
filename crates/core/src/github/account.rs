@@ -31,11 +31,11 @@ pub const NOT_SET_UP: &str = "GitHub sign-in is not set up in this build.";
 
 /// What the stored value starts with; the login name, whether the token can list the
 /// person's repositories (`repo` or `-`) and the token follow, a line each.
-const STORE_MARK: &str = "memegit-github-v2";
+const STORE_MARK: &str = "perseus-github-v2";
 
 /// What a value stored before the `repo` permission starts with: the login name and the
 /// token follow. Read as a sign-in that cannot list repositories.
-const STORE_MARK_V1: &str = "memegit-github-v1";
+const STORE_MARK_V1: &str = "perseus-github-v1";
 
 /// What replaces a secret if one ever reaches a text meant to be shown.
 const HIDDEN: &str = "[hidden]";
@@ -54,12 +54,12 @@ pub struct GithubStatus {
     /// Why the sign-in was dropped (GitHub no longer accepted it), until the next connect.
     pub notice: Option<String>,
     /// Connected, and GitHub granted the `repo` permission, so the person's repositories
-    /// can be listed. False for a sign-in kept before memegit asked for it, and once
+    /// can be listed. False for a sign-in kept before GitPerseus asked for it, and once
     /// GitHub refuses a listing for want of it. Known without a request.
     pub can_list: bool,
     /// Said once, by the generate that put the key in place, when it could not remove a
-    /// file it made (`memegit's new SSH key is in place. A leftover file could not be
-    /// removed: PATH. memegit does not use it; you can delete it.`); `None` otherwise. Left
+    /// file it made (`GitPerseus's new SSH key is in place. A leftover file could not be
+    /// removed: PATH. GitPerseus does not use it; you can delete it.`); `None` otherwise. Left
     /// out when `None`, so a status built by hand may leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
@@ -523,7 +523,7 @@ impl GithubAccount {
         };
         let account = self.clone();
         std::thread::Builder::new()
-            .name("memegit-github-connect".into())
+            .name("perseus-github-connect".into())
             .spawn(move || account.connect_run(generation, &cancel))
             .map_err(|e| CoreError {
                 kind: ErrorKind::Internal,
@@ -716,7 +716,10 @@ impl GithubAccount {
     /// the pair is deleted again; a `401` also drops the sign-in. Blocks on the network.
     pub fn generate_key(&self) -> Result<GithubStatus> {
         let dir = self.key_dir.clone().ok_or_else(|| {
-            CoreError::new(ErrorKind::Internal, "This run of memegit keeps no files.")
+            CoreError::new(
+                ErrorKind::Internal,
+                "This run of GitPerseus keeps no files.",
+            )
         })?;
         let token = {
             let state = self.loaded();
@@ -799,7 +802,7 @@ impl GithubAccount {
         };
         let account = self.clone();
         let spawned = std::thread::Builder::new()
-            .name("memegit-github-repos".into())
+            .name("perseus-github-repos".into())
             .spawn(move || account.list_run(id, &cancel));
         if spawned.is_err() {
             self.list_end(id, ListError::new(ListProblem::Other, api::FAILED));
@@ -1066,7 +1069,7 @@ fn sleep_unless(d: Duration, cancel: &AtomicBool) -> bool {
 /// The sentence when the system's store refuses to keep the sign-in.
 fn not_kept() -> String {
     format!(
-        "Could not keep the sign-in in {}, so memegit is not connected.",
+        "Could not keep the sign-in in {}, so GitPerseus is not connected.",
         crate::platform::github::STORE_NAME
     )
 }
@@ -1095,7 +1098,7 @@ mod tests {
     fn the_store_sentences_name_the_keychain_on_macos() {
         assert_eq!(
             not_kept(),
-            "Could not keep the sign-in in the Keychain, so memegit is not connected."
+            "Could not keep the sign-in in the Keychain, so GitPerseus is not connected."
         );
         assert_eq!(
             not_deleted(),
@@ -1177,7 +1180,7 @@ mod tests {
             .map(str::to_string)
             .unwrap_or_else(|| server.as_ref().unwrap().base.clone());
         let tmp = tempfile::tempdir().unwrap();
-        let config = tmp.path().join("Application Support").join("memegit");
+        let config = tmp.path().join("Application Support").join("perseus");
         std::fs::create_dir_all(&config).unwrap();
         let store = Shared::default();
         let oplog = Arc::new(OpLog::new(|_| {}));
@@ -1299,7 +1302,7 @@ mod tests {
         assert_eq!(status.key_fingerprint, None);
         assert_eq!(
             f.store.value().unwrap(),
-            format!("memegit-github-v2\noctocat\nrepo\n{TOKEN}")
+            format!("perseus-github-v2\noctocat\nrepo\n{TOKEN}")
         );
         // Registered with the log's redactions the moment they existed.
         assert_eq!(
@@ -1338,7 +1341,7 @@ mod tests {
     fn a_kept_sign_in_is_read_back() {
         let f = fixture(None, vec![], "c");
         f.store
-            .save(&format!("memegit-github-v1\nocto-cat\n{TOKEN}"))
+            .save(&format!("perseus-github-v1\nocto-cat\n{TOKEN}"))
             .unwrap();
         let status = f.account.status();
         assert!(status.connected);
@@ -1422,7 +1425,7 @@ mod tests {
         let body: serde_json::Value = serde_json::from_str(&seen[3].body).unwrap();
         let public = std::fs::read_to_string(key::public_path(&dir)).unwrap();
         assert_eq!(body["key"], public.trim());
-        assert!(body["title"].as_str().unwrap().starts_with("memegit ("));
+        assert!(body["title"].as_str().unwrap().starts_with("GitPerseus ("));
         // A second key is refused, the first kept.
         assert_eq!(f.account.generate_key().unwrap_err().message, key::EXISTS);
         assert!(key::exists(&dir));
@@ -1613,7 +1616,7 @@ mod tests {
             while !self.release.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            Ok(Some(format!("memegit-github-v1\noctocat\n{TOKEN}")))
+            Ok(Some(format!("perseus-github-v1\noctocat\n{TOKEN}")))
         }
         fn save(&self, _: &str) -> Result<()> {
             Ok(())
@@ -1757,7 +1760,7 @@ mod tests {
 
         let down = fixture(Some(&closed_base()), vec![], "c");
         down.store
-            .save(&format!("memegit-github-v1\noctocat\n{TOKEN}"))
+            .save(&format!("perseus-github-v1\noctocat\n{TOKEN}"))
             .unwrap();
         let err = down.account.generate_key().unwrap_err();
         assert_eq!(err.message, device_flow::NETWORK);
@@ -1796,7 +1799,7 @@ mod tests {
             assert_eq!(status.can_list, can_list, "{scope}");
             assert_eq!(
                 f.store.value().unwrap(),
-                format!("memegit-github-v2\noctocat\n{flag}\n{TOKEN}")
+                format!("perseus-github-v2\noctocat\n{flag}\n{TOKEN}")
             );
             assert_nothing_leaked(&f, &[]);
         }
@@ -1806,7 +1809,7 @@ mod tests {
     fn a_sign_in_kept_before_the_permission_cannot_list() {
         let f = fixture(None, vec![], "c");
         f.store
-            .save(&format!("memegit-github-v1\nocto-cat\n{TOKEN}"))
+            .save(&format!("perseus-github-v1\nocto-cat\n{TOKEN}"))
             .unwrap();
         let status = f.account.status();
         assert!(status.connected && !status.can_list);
@@ -1814,7 +1817,7 @@ mod tests {
         // Read back as kept by this build, too.
         let f = fixture(None, vec![], "c");
         f.store
-            .save(&format!("memegit-github-v2\nocto-cat\nrepo\n{TOKEN}"))
+            .save(&format!("perseus-github-v2\nocto-cat\nrepo\n{TOKEN}"))
             .unwrap();
         assert!(f.account.status().can_list);
         // Not connected, nothing to list.
@@ -1835,7 +1838,7 @@ mod tests {
             ],
             "c",
         );
-        let old = format!("memegit-github-v1\noctocat\n{TOKEN}");
+        let old = format!("perseus-github-v1\noctocat\n{TOKEN}");
         f.store.save(&old).unwrap();
         assert!(!f.account.status().can_list);
         // Cancelled while waiting for the person: the old sign-in stays, in memory and kept.
@@ -1867,7 +1870,7 @@ mod tests {
         assert!(f.account.status().can_list);
         assert_eq!(
             f.store.value().unwrap(),
-            format!("memegit-github-v2\noctocat\nrepo\n{NEW_TOKEN}")
+            format!("perseus-github-v2\noctocat\nrepo\n{NEW_TOKEN}")
         );
     }
 
@@ -2102,7 +2105,7 @@ mod tests {
         assert!(f.account.status().can_list);
         assert_eq!(
             f.store.value().unwrap(),
-            format!("memegit-github-v2\noctocat\nrepo\n{TOKEN}")
+            format!("perseus-github-v2\noctocat\nrepo\n{TOKEN}")
         );
     }
 
@@ -2165,7 +2168,7 @@ mod tests {
         assert!(status.connected && !status.can_list);
         assert_eq!(
             f.store.value().unwrap(),
-            format!("memegit-github-v2\noctocat\n-\n{TOKEN}")
+            format!("perseus-github-v2\noctocat\n-\n{TOKEN}")
         );
         // Known now: no request until connected again.
         f.account.repos_start(true).unwrap();
@@ -2298,7 +2301,7 @@ mod tests {
     fn a_disconnect_while_a_refused_listing_saves_is_never_written_over() {
         // Signed in with `repo`; the listing finds the token lacks it and saves the sign-in
         // as one that cannot list: that save is held while the person disconnects.
-        let cannot_list = format!("memegit-github-v2\noctocat\n-\n{TOKEN}");
+        let cannot_list = format!("perseus-github-v2\noctocat\n-\n{TOKEN}");
         let mut reply = repos_reply("o", "r", 1);
         reply
             .headers
@@ -2306,7 +2309,7 @@ mod tests {
         let server = TestServer::start(vec![reply]);
         let store = GatedStore {
             value: Arc::new(Mutex::new(Some(format!(
-                "memegit-github-v2\noctocat\nrepo\n{TOKEN}"
+                "perseus-github-v2\noctocat\nrepo\n{TOKEN}"
             )))),
             first: cannot_list.clone(),
             old: "never saved".into(),
@@ -2351,7 +2354,7 @@ mod tests {
     #[test]
     fn a_cancelled_connect_putting_the_old_sign_in_back_never_overwrites_a_newer_one() {
         const FIRST: &str = "gho_FIRSTtokenFORtests0123456789abcdefg";
-        let old = format!("memegit-github-v2\noctocat\n-\n{TOKEN}");
+        let old = format!("perseus-github-v2\noctocat\n-\n{TOKEN}");
         let server = TestServer::start(vec![
             code(),
             token_granting(FIRST, "repo"),
@@ -2421,7 +2424,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         assert_eq!(
             store.value.lock().unwrap().clone().unwrap(),
-            format!("memegit-github-v2\noctocat\nrepo\n{NEW_TOKEN}")
+            format!("perseus-github-v2\noctocat\nrepo\n{NEW_TOKEN}")
         );
     }
 
@@ -2429,16 +2432,16 @@ mod tests {
     fn a_stored_value_of_another_shape_is_not_a_sign_in() {
         for bad in [
             "x".to_string(),
-            "memegit-github-v1\noctocat\n".to_string(),
-            format!("memegit-github-v1\noctocat\n{TOKEN}\nmore"),
-            "memegit-github-v1\noctocat\nto ken".to_string(),
-            format!("memegit-github-v2\noctocat\n{TOKEN}"),
-            format!("memegit-github-v2\noctocat\nmaybe\n{TOKEN}"),
-            format!("memegit-github-v2\noctocat\nrepo\n{TOKEN}\nmore"),
+            "perseus-github-v1\noctocat\n".to_string(),
+            format!("perseus-github-v1\noctocat\n{TOKEN}\nmore"),
+            "perseus-github-v1\noctocat\nto ken".to_string(),
+            format!("perseus-github-v2\noctocat\n{TOKEN}"),
+            format!("perseus-github-v2\noctocat\nmaybe\n{TOKEN}"),
+            format!("perseus-github-v2\noctocat\nrepo\n{TOKEN}\nmore"),
         ] {
             assert!(parse_stored(&bad).is_none(), "{bad}");
         }
-        let s = parse_stored(&format!("memegit-github-v1\n<b>\n{TOKEN}")).unwrap();
+        let s = parse_stored(&format!("perseus-github-v1\n<b>\n{TOKEN}")).unwrap();
         assert_eq!(s.login, None);
     }
 
@@ -2449,7 +2452,7 @@ mod tests {
     fn the_token_for_git_is_the_kept_one_and_none_once_the_sign_in_is_gone() {
         let f = fixture(None, vec![], "client123");
         f.store
-            .save(&format!("memegit-github-v1\noctocat\n{TOKEN}"))
+            .save(&format!("perseus-github-v1\noctocat\n{TOKEN}"))
             .unwrap();
         assert_eq!(f.store.loads(), 0);
         let token = f.account.git_token().expect("connected");
@@ -2464,7 +2467,7 @@ mod tests {
         let unset = fixture(None, vec![], "");
         unset
             .store
-            .save(&format!("memegit-github-v1\noctocat\n{TOKEN}"))
+            .save(&format!("perseus-github-v1\noctocat\n{TOKEN}"))
             .unwrap();
         assert!(unset.account.git_token().is_none());
 

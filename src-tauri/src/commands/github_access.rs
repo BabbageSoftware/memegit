@@ -1,17 +1,17 @@
 //! Opening the page an access finding's button names (see `crate::access`; the marks reach
-//! the interface as `GithubAccessChanged`), and memegit's access page on GitHub. The interface sends a tab and a remote's
+//! the interface as `GithubAccessChanged`), and GitPerseus's access page on GitHub. The interface sends a tab and a remote's
 //! name, never an address: the page is built by the core's `GithubPage` from the mark the
 //! app holds.
 
-use memegit_core::github::web::GithubPage;
-use memegit_core::{CoreError, ErrorKind};
+use perseus_core::github::web::GithubPage;
+use perseus_core::{CoreError, ErrorKind};
 use tauri::AppHandle;
 
 use crate::commands::repo::off_main;
 use crate::state::{AppState, RepoId};
 
 /// Opens, in the browser, the page of the finding held for remote `remote` of tab `id`: the
-/// app's access page on GitHub (an organisation that has not approved memegit, a repository
+/// app's access page on GitHub (an organisation that has not approved GitPerseus, a repository
 /// not visible), the organisation's sign-on page, or the repository's page (read only).
 /// `remote` is untrusted: only compared with the names the marks are held by. `true` when
 /// a page was opened; `false`, with nothing opened, when no finding is held for it any more
@@ -26,7 +26,7 @@ pub async fn github_access_open(
     off_main(app, move |state| open_for(state, id, &remote)).await
 }
 
-/// Opens memegit's access page on GitHub (the OAuth App's page under the person's
+/// Opens GitPerseus's access page on GitHub (the OAuth App's page under the person's
 /// settings, where each organisation is granted or asked for access). Takes nothing.
 #[tauri::command]
 pub async fn github_app_access_open(app: AppHandle) -> Result<(), CoreError> {

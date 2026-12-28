@@ -5,13 +5,13 @@
 use std::process::Command;
 
 use crate::common::{TestRepo, newest, undo_newest};
-use memegit_core::ErrorKind;
-use memegit_core::read::flow::{self, FlowState};
-use memegit_core::read::refs;
-use memegit_core::read::status::GitStatus;
-use memegit_core::steps::{CannotUndo, StepKind, UndoState};
-use memegit_core::write::flow_ops::{self, FlowSettings};
-use memegit_core::write::{EnvSource, OpOutcome};
+use perseus_core::ErrorKind;
+use perseus_core::read::flow::{self, FlowState};
+use perseus_core::read::refs;
+use perseus_core::read::status::GitStatus;
+use perseus_core::steps::{CannotUndo, StepKind, UndoState};
+use perseus_core::write::flow_ops::{self, FlowSettings};
+use perseus_core::write::{EnvSource, OpOutcome};
 
 /// The six keys set up writes from the settings, in the order it writes them.
 const KEYS: [&str; 6] = [
@@ -63,7 +63,7 @@ fn no_flow_keys(repo: &TestRepo) -> bool {
 }
 
 /// Set in the isolated child of [`in_isolated_child`].
-const ISOLATED: &str = "MEMEGIT_TEST_FLOW_OPS_ISOLATED";
+const ISOLATED: &str = "PERSEUS_TEST_FLOW_OPS_ISOLATED";
 
 /// Runs the ignored test `child` in a child of this test binary whose environment is
 /// [`crate::common::git_env`] only: no system configuration and, as its global
@@ -583,7 +583,7 @@ async fn a_production_branch_under_a_prefix_is_no_flow_branch() {
 
     let env = repo.clean_env();
     let git = GitStatus {
-        git: memegit_core::platform::locate_git().unwrap(),
+        git: perseus_core::platform::locate_git().unwrap(),
         env: EnvSource::fixed(env),
     };
     let e = flow::finish_plan(&repo.repo(), &git, "release/prod").unwrap_err();

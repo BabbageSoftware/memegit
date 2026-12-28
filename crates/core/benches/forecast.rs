@@ -1,6 +1,6 @@
 //! Times `read::forecast::forecast` on the 100,000-commit fixture (`target/fixtures/history`).
 //!
-//! `cargo bench -p memegit-core --bench forecast -- --gate` exits non-zero unless:
+//! `cargo bench -p perseus-core --bench forecast -- --gate` exits non-zero unless:
 //! - `forecast near`: a merge of the commit 50 first-parent steps below HEAD takes
 //!   < 5 ms,
 //! - `forecast far merge`: a merge of the history's root commit, farther than the walk's
@@ -16,9 +16,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use memegit_core::Repo;
-use memegit_core::read::forecast::{Forecast, ForecastKind, WALK_LIMIT, forecast};
-use memegit_core::write::FastForward;
+use perseus_core::Repo;
+use perseus_core::read::forecast::{Forecast, ForecastKind, WALK_LIMIT, forecast};
+use perseus_core::write::FastForward;
 
 const RUNS: usize = 21;
 const WARMUP: usize = 2;

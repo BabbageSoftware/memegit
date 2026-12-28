@@ -167,7 +167,7 @@ impl PromptHub {
         let path = platform::prompt_endpoint(dir, SOCKET_NAME);
         let listener = platform::prompt_listen(&path)?;
         let (events, received) = mpsc::channel();
-        spawn("memegit-prompt-events", move || {
+        spawn("perseus-prompt-events", move || {
             for event in received {
                 on_event(event);
             }
@@ -191,7 +191,7 @@ impl PromptHub {
             sign_in_question: OnceLock::new(),
         });
         let accepting = inner.clone();
-        spawn("memegit-prompt-accept", move || {
+        spawn("perseus-prompt-accept", move || {
             accept_loop(&accepting, listener)
         })?;
         Ok(Arc::new(PromptHub { inner }))
@@ -618,7 +618,7 @@ fn accept_loop(inner: &Arc<Inner>, listener: PromptListener) {
             Ok(Some(stream)) => {
                 let inner = inner.clone();
                 // If no thread can start, the stream is dropped: the helper is refused.
-                let _ = spawn("memegit-prompt-conn", move || serve(&inner, stream));
+                let _ = spawn("perseus-prompt-conn", move || serve(&inner, stream));
             }
             // Another user's process: closed without a word.
             Ok(None) => {}
@@ -796,7 +796,7 @@ mod tests {
         assert_eq!(err.kind, crate::ErrorKind::Io);
         assert_eq!(
             err.message,
-            "memegit can no longer ask for passwords. Restart memegit."
+            "GitPerseus can no longer ask for passwords. Restart GitPerseus."
         );
     }
 }

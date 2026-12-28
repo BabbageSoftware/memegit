@@ -21,15 +21,15 @@
 //!
 //! No threshold is decided for it yet: `--gate` is accepted and it exits 0.
 //!
-//! `cargo bench -p memegit-core --bench watch`
+//! `cargo bench -p perseus-core --bench watch`
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use memegit_core::Repo;
-use memegit_core::watch::{self, ChangeScope};
+use perseus_core::Repo;
+use perseus_core::watch::{self, ChangeScope};
 
 /// Events in one burst.
 const EVENTS: usize = 10_000;

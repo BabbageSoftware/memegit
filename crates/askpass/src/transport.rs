@@ -1,5 +1,5 @@
-//! The helper's connection to the running memegit: connecting to the endpoint named by
-//! `MEMEGIT_ASKPASS_SOCK`, the time limits of a send and a read, and the bytes an OS string
+//! The helper's connection to the running GitPerseus: connecting to the endpoint named by
+//! `PERSEUS_ASKPASS_SOCK`, the time limits of a send and a read, and the bytes an OS string
 //! is sent as. On Unix the endpoint is a Unix domain socket (the app's private folder and
 //! the socket's mode keep other users out, and the app checks the peer's user). On Windows it
 //! is a named pipe on this computer (`\\.\pipe\…`, never another computer's): the pipe's DACL

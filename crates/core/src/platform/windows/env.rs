@@ -21,7 +21,7 @@ use super::rules;
 
 /// The app's identifier (`tauri.conf.json`): the name of its folder under the local
 /// application data folder, as Tauri names it.
-const APP_IDENTIFIER: &str = "com.memegit.app";
+const APP_IDENTIFIER: &str = "com.gitperseus.app";
 
 /// `s` as a NUL-terminated UTF-16 string, for a system call.
 pub(super) fn wide(s: &OsStr) -> Vec<u16> {
@@ -37,7 +37,7 @@ fn env_dir(name: &str) -> Option<PathBuf> {
 }
 
 /// The app's own folder under the local application data folder
-/// (`%LOCALAPPDATA%\com.memegit.app`, where Tauri keeps the app's local data); `None` when
+/// (`%LOCALAPPDATA%\com.gitperseus.app`, where Tauri keeps the app's local data); `None` when
 /// `LOCALAPPDATA` is not set to a full path. It may not exist yet.
 pub(in crate::platform) fn app_local_dir() -> Option<PathBuf> {
     env_dir("LOCALAPPDATA").map(|dir| dir.join(APP_IDENTIFIER))
@@ -138,7 +138,7 @@ pub(in crate::platform) fn is_executable(path: &Path) -> bool {
 
 /// [`super::super::program_in`]: the file Windows would run for `name` in `dir`, trying each
 /// `PATHEXT` extension when `name` has none, then `name` itself ([`rules::program_names`]).
-/// Only says that it exists: Git, not memegit, runs it.
+/// Only says that it exists: Git, not GitPerseus, runs it.
 pub(in crate::platform) fn program_in(dir: &Path, name: &str) -> Option<PathBuf> {
     let pathext: Option<String> = std::env::var("PATHEXT").ok();
     rules::program_names(name, pathext.as_deref())
@@ -209,13 +209,13 @@ pub(in crate::platform) fn terminal_shell() -> super::super::ShellCommand {
 }
 
 /// The askpass helper's file name, beside the app's own program.
-const HELPER_FILE: &str = "memegit-askpass.exe";
+const HELPER_FILE: &str = "perseus-askpass.exe";
 
 /// [`super::super::no_answer_program`], found once: a program that prints nothing and exits
 /// non-zero, so no prompt can be answered.
 ///
 /// 1. The askpass helper beside the app's program: a child that must get no answer is given
-///    no `MEMEGIT_ASKPASS_SOCK` (the runner removes an inherited one and adds it only with a
+///    no `PERSEUS_ASKPASS_SOCK` (the runner removes an inherited one and adds it only with a
 ///    token), and the helper, missing it, prints nothing and exits 1.
 /// 2. Else Git for Windows' own `usr\bin\false.exe`, beside the first Git found.
 /// 3. Else a program that does not exist, inside the app's empty hooks folder (kept empty by
@@ -360,8 +360,8 @@ mod tests {
 
     #[test]
     fn the_key_folder_is_the_local_data_folder() {
-        let config = std::path::Path::new(r"C:\Users\a\AppData\Roaming\com.memegit.app");
-        let local = std::path::Path::new(r"C:\Users\a\AppData\Local\com.memegit.app");
+        let config = std::path::Path::new(r"C:\Users\a\AppData\Roaming\com.gitperseus.app");
+        let local = std::path::Path::new(r"C:\Users\a\AppData\Local\com.gitperseus.app");
         assert_eq!(super::key_parent(config, local), local);
     }
 }

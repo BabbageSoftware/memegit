@@ -82,5 +82,5 @@ fn windows_builds_a_per_user_nsis_installer_that_fetches_webview2_only_when_miss
     for key in ["externalBin", "resources", "category", "macOS", "active"] {
         assert_eq!(value["bundle"][key], shared["bundle"][key], "bundle.{key}");
     }
-    assert_eq!(value["identifier"], json!("com.memegit.app"));
+    assert_eq!(value["identifier"], json!("com.gitperseus.app"));
 }

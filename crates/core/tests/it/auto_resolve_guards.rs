@@ -2,7 +2,7 @@
 //! added by each side with the same value, lock and generated files, deep nesting, YAML not
 //! tried, and the sibling advisory carried on a resolved file.
 
-use memegit_core::resolve::{LeftReason, Verdict, resolve};
+use perseus_core::resolve::{LeftReason, Verdict, resolve};
 
 fn left(reason: LeftReason) -> Verdict {
     Verdict::Left { reason }

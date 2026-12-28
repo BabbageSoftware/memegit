@@ -7,10 +7,10 @@
 
 use std::path::Path;
 
-use memegit_core::read::worktrees;
-use memegit_core::watch::ChangeScope;
-use memegit_core::write::worktree_ops::{self, WorktreeLook};
-use memegit_core::{CoreError, ErrorKind};
+use perseus_core::read::worktrees;
+use perseus_core::watch::ChangeScope;
+use perseus_core::write::worktree_ops::{self, WorktreeLook};
+use perseus_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
 
 use crate::events::repo_changed;

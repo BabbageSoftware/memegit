@@ -141,7 +141,7 @@ pub fn sentence(problem: PullProblem, branch: &str, target: &str) -> String {
         PullProblem::UnknownHead => format!("{branch} is not on GitHub. Push it, then try again."),
         PullProblem::Refused => "GitHub refused the pull request.".into(),
         PullProblem::SignedOut => "Sign in to GitHub again.".into(),
-        PullProblem::NotAllowed => "GitHub did not allow this. The repository's organization may need to approve memegit, or your account may not have access.".into(),
+        PullProblem::NotAllowed => "GitHub did not allow this. The repository's organization may need to approve GitPerseus, or your account may not have access.".into(),
         PullProblem::RateLimited => "GitHub's request limit is reached. Try again later.".into(),
         PullProblem::Unreachable => "Could not reach GitHub. Try again.".into(),
         PullProblem::Moved => {
@@ -447,7 +447,7 @@ pub fn labels(
     })
 }
 
-/// Whether `name` is a label name memegit keeps and sends: 1 to 50 characters, none a
+/// Whether `name` is a label name GitPerseus keeps and sends: 1 to 50 characters, none a
 /// control character, a line or paragraph separator, or a bidirectional override or
 /// isolate (which could make the name read as another). Other format characters stay:
 /// emoji sequences join with U+200D.
@@ -1359,7 +1359,7 @@ mod tests {
             (PullProblem::SignedOut, "Sign in to GitHub again."),
             (
                 PullProblem::NotAllowed,
-                "GitHub did not allow this. The repository's organization may need to approve memegit, or your account may not have access.",
+                "GitHub did not allow this. The repository's organization may need to approve GitPerseus, or your account may not have access.",
             ),
             (
                 PullProblem::RateLimited,

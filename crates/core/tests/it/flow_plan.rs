@@ -7,10 +7,10 @@
 //! what it sees.
 
 use crate::common::TestRepo;
-use memegit_core::read::flow::{self, FinishPlan, FinishStep, FlowKind};
-use memegit_core::read::refs;
-use memegit_core::read::status::GitStatus;
-use memegit_core::write::EnvSource;
+use perseus_core::read::flow::{self, FinishPlan, FinishStep, FlowKind};
+use perseus_core::read::refs;
+use perseus_core::read::status::GitStatus;
+use perseus_core::write::EnvSource;
 
 /// git flow's defaults on `main` and `develop`, with `version_tag` as the version tag
 /// prefix, written to the repository's own configuration.
@@ -47,10 +47,10 @@ fn flow_repo(branch: &str) -> TestRepo {
 }
 
 /// The plan for finishing `branch`, read as the interface asks for it.
-fn plan(repo: &TestRepo, branch: &str) -> memegit_core::Result<FinishPlan> {
+fn plan(repo: &TestRepo, branch: &str) -> perseus_core::Result<FinishPlan> {
     let env = repo.clean_env();
     let git = GitStatus {
-        git: memegit_core::platform::locate_git().expect("locate git"),
+        git: perseus_core::platform::locate_git().expect("locate git"),
         env: EnvSource::fixed(env),
     };
     flow::finish_plan(&repo.repo(), &git, branch)

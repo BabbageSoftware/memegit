@@ -50,7 +50,7 @@ pub const MAX_COPY_BYTES: u64 = 256 * 1024 * 1024;
 /// The most files one step copies; above it the step cannot be undone.
 pub const MAX_COPY_FILES: u32 = 5_000;
 /// Where undo keeps its index copies, relative to the worktree's git directory.
-pub const UNDO_DIR: &str = "memegit/undo";
+pub const UNDO_DIR: &str = "perseus/undo";
 /// Who ended an open operation the app did not see end.
 pub(crate) const ANOTHER_PROGRAM: &str = "another program";
 
@@ -153,7 +153,7 @@ pub enum StepKind {
     DeleteRemoteBranch,
     /// A remote added (`remote_add`); undone by removing it.
     RemoteAdd,
-    /// The active remote chosen (`remote_set_active`): the `memegit.activeRemote` setting.
+    /// The active remote chosen (`remote_set_active`): the `perseus.activeRemote` setting.
     RemoteSetActive,
     /// A remote renamed (`remote_rename`).
     RemoteRename,
@@ -230,7 +230,7 @@ pub enum CannotUndo {
     /// Set up git flow: its settings are changed in the Git flow settings dialog, not
     /// undone.
     ChangedInSettings,
-    /// The remote's name is outside memegit's name rule (Git allows `team/fork`), so the
+    /// The remote's name is outside GitPerseus's name rule (Git allows `team/fork`), so the
     /// step kept no name to undo it by.
     NameOutsideRule,
     /// A setting of the remote, or of a branch tracking it, is not text, so it could not

@@ -239,7 +239,7 @@ impl TermSession {
         let (tx, rx) = std::sync::mpsc::sync_channel(HANDOFF_CHUNKS);
         let deliver_stop = stop.clone();
         let delivery = std::thread::Builder::new()
-            .name("memegit-term-deliver".into())
+            .name("perseus-term-deliver".into())
             .spawn(move || deliver(rx, &deliver_stop, on_data, on_exit));
         if let Err(e) = delivery {
             process.end();
@@ -252,7 +252,7 @@ impl TermSession {
             wake,
         };
         let started = std::thread::Builder::new()
-            .name("memegit-term-read".into())
+            .name("perseus-term-read".into())
             .spawn(move || watch.run());
         if let Err(e) = started {
             process.end();
@@ -262,7 +262,7 @@ impl TermSession {
         // no hang-up comes, and the reader waits on no timer.
         let (exit_process, exit_waker, exit_seen) = (process.clone(), waker.clone(), exit.clone());
         let exit_watch = std::thread::Builder::new()
-            .name("memegit-term-exit".into())
+            .name("perseus-term-exit".into())
             .spawn(move || {
                 exit_process.wait_exited();
                 // Before the wake: the reader looks at it once woken.

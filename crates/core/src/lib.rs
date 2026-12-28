@@ -1,4 +1,4 @@
-//! memegit-core: all Git logic. No Tauri dependency.
+//! perseus-core: all Git logic. No Tauri dependency.
 
 // Every item has a comment, unit tests aside (`not(test)` leaves out the `#[cfg(test)]` code a
 // test build compiles); the clippy half is checked only when clippy runs.

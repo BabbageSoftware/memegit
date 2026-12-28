@@ -1,5 +1,5 @@
 [package]
-name = "memegit-core"
+name = "perseus-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -19,7 +19,7 @@ doctest = false
 [features]
 # Test seams (among them the local test server and `Endpoints::local`, call counters and
 # forced failures), turned on by the dev-dependencies of this crate's own tests and benches,
-# of `memegit-askpass` and of the app crate; not in a build of the app, which takes no
+# of `perseus-askpass` and of the app crate; not in a build of the app, which takes no
 # dev-dependency.
 test-support = []
 
@@ -48,7 +48,7 @@ toml = "0.8.23"
 
 [dev-dependencies]
 # The crate's own integration tests read the test-only counters (`test-support`).
-memegit-core = { path = ".", features = ["test-support"] }
+perseus-core = { path = ".", features = ["test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "test-util"] }
 

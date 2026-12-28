@@ -25,8 +25,8 @@ mod updates;
 
 use std::sync::Arc;
 
-use memegit_core::graph::GraphLen;
-use memegit_core::prompt::{PromptEvent, SignInNotice};
+use perseus_core::graph::GraphLen;
+use perseus_core::prompt::{PromptEvent, SignInNotice};
 use tauri::Manager;
 use tauri_specta::{Builder, Event, collect_commands};
 
@@ -207,7 +207,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::pull_panel::pr_open_list,
         ])
         .events(events::all())
-        .typ::<memegit_core::CoreError>()
+        .typ::<perseus_core::CoreError>()
 }
 
 /// Sends each graph's progress to the interface and hands it to the state, which logs
@@ -218,7 +218,7 @@ fn graph_progress(
     move |id, generation, len, inputs| {
         let event = events::GraphProgress::new(id, generation, len, inputs);
         if let Err(e) = event.emit(&app) {
-            eprintln!("memegit: could not send graph progress: {e}");
+            eprintln!("perseus: could not send graph progress: {e}");
         }
         if let Some(state) = app.try_state::<state::AppState>() {
             state.graph_progressed(id, generation, len);
@@ -229,13 +229,13 @@ fn graph_progress(
 /// What the Git lookup started at launch found. A lookup thread that stopped without
 /// an answer is told as Git not found, as when no `git` runs at all.
 fn git_found(
-    lookup: std::thread::JoinHandle<memegit_core::Result<memegit_core::platform::GitLocation>>,
-) -> memegit_core::Result<memegit_core::platform::GitLocation> {
+    lookup: std::thread::JoinHandle<perseus_core::Result<perseus_core::platform::GitLocation>>,
+) -> perseus_core::Result<perseus_core::platform::GitLocation> {
     lookup.join().unwrap_or_else(|_| {
-        let (major, minor, _) = memegit_core::platform::MIN_GIT;
-        Err(memegit_core::CoreError::new(
-            memegit_core::ErrorKind::GitMissing,
-            format!("Git was not found. memegit needs Git {major}.{minor} or newer."),
+        let (major, minor, _) = perseus_core::platform::MIN_GIT;
+        Err(perseus_core::CoreError::new(
+            perseus_core::ErrorKind::GitMissing,
+            format!("Git was not found. GitPerseus needs Git {major}.{minor} or newer."),
         ))
     })
 }
@@ -249,15 +249,15 @@ pub fn run() {
     crash_log::install();
     // Git is looked for (it runs `git --version`) while the window and the web view are
     // made; `setup` waits for the answer.
-    let git_lookup = std::thread::spawn(memegit_core::platform::locate_git);
+    let git_lookup = std::thread::spawn(perseus_core::platform::locate_git);
     // The only place a path arrives from the command line; see `measure`.
     let measurement = match measure::parse_args(std::env::args_os().skip(1)) {
         Ok(args) => args.map(|args| {
-            let start = memegit_core::platform::process_start_time();
+            let start = perseus_core::platform::process_start_time();
             Arc::new(measure::Measurement::new(args, start))
         }),
         Err(e) => {
-            eprintln!("memegit: {e}");
+            eprintln!("perseus: {e}");
             std::process::exit(2);
         }
     };
@@ -282,13 +282,13 @@ pub fn run() {
             if let Some(limit) = measurement.as_ref().and_then(|m| m.args().commits)
                 && let Err(e) = state.set_graph_commit_limit(limit)
             {
-                eprintln!("memegit: {}", e.message);
+                eprintln!("perseus: {}", e.message);
             }
             // The saved theme, set on the window's appearance before the web view
             // paints: its system colour scheme then gives the right theme at once.
             app.set_theme(commands::misc::native_theme(state.theme()));
             let handle = app.handle().clone();
-            let prompt_parent = memegit_core::platform::prompt_parent_dir();
+            let prompt_parent = perseus_core::platform::prompt_parent_dir();
             let prompts = prompts::PromptService::start(&prompt_parent, move |event| {
                 // Only fails once the window is gone.
                 let _ = match event {
@@ -320,15 +320,15 @@ pub fn run() {
                 Ok(service) => {
                     state.use_prompts(service.hub(), prompts::askpass_path());
                     if let Some(notice) = state.prompt_notice() {
-                        eprintln!("memegit: {notice}");
+                        eprintln!("perseus: {notice}");
                     }
                 }
                 // Git still runs; any prompt it raises is refused.
-                Err(e) => eprintln!("memegit: credential prompts unavailable: {}", e.message),
+                Err(e) => eprintln!("perseus: credential prompts unavailable: {}", e.message),
             }
             app.manage(prompts.ok());
             let handle = app.handle().clone();
-            state.start_writes(memegit_core::write::EnvSource::start(), move |entry| {
+            state.start_writes(perseus_core::write::EnvSource::start(), move |entry| {
                 // Only fails once the window is gone; the entry stays in the log.
                 let _ = events::OpLogAdded(entry.clone()).emit(&handle);
             });
@@ -337,7 +337,7 @@ pub fn run() {
             let handle = app.handle().clone();
             state.on_steps_changed(move |id| {
                 if let Err(e) = (events::StepsChanged { id }).emit(&handle) {
-                    eprintln!("memegit: could not send StepsChanged: {e}");
+                    eprintln!("perseus: could not send StepsChanged: {e}");
                 }
             });
             let handle = app.handle().clone();
@@ -352,7 +352,7 @@ pub fn run() {
                 }
                 // The error names no path: they are the repository's text.
                 if let Err(e) = (events::SubmodulesLeftBehind { id, paths }).emit(&handle) {
-                    eprintln!("memegit: could not send SubmodulesLeftBehind: {e}");
+                    eprintln!("perseus: could not send SubmodulesLeftBehind: {e}");
                 }
             });
             // One timer for the app; off in measurement mode, which must measure only
@@ -390,7 +390,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building memegit")
+        .expect("error while building GitPerseus")
         .run(|app, event| match event {
             // Each step of a deliberate end, in the crash log (nothing in a measurement run).
             tauri::RunEvent::ExitRequested { code, .. } => {
@@ -439,7 +439,7 @@ fn shut_down(app: &tauri::AppHandle) {
     // (ending children's trees, the exit tidies) is done here; a second run
     // finds nothing left.
     #[cfg(windows)]
-    memegit_core::platform::end_children_at_exit();
+    perseus_core::platform::end_children_at_exit();
     crash_log::end_session();
 }
 
@@ -460,7 +460,7 @@ mod tests {
             return;
         }
         let fresh =
-            std::env::temp_dir().join(format!("memegit-bindings-{}.ts", std::process::id()));
+            std::env::temp_dir().join(format!("perseus-bindings-{}.ts", std::process::id()));
         super::specta_builder()
             .export(Typescript::default(), &fresh)
             .expect("export bindings");
@@ -477,8 +477,8 @@ mod tests {
     /// that panics is told as Git not found, in `locate_git`'s words.
     #[test]
     fn the_early_git_lookup_answers_as_it_was_and_a_panic_is_git_missing() {
-        use memegit_core::platform::GitLocation;
-        use memegit_core::{CoreError, ErrorKind};
+        use perseus_core::platform::GitLocation;
+        use perseus_core::{CoreError, ErrorKind};
 
         let at = std::path::PathBuf::from("/opt/git/bin/git");
         let found = GitLocation {
@@ -501,7 +501,7 @@ mod tests {
         assert_eq!(missing.kind, ErrorKind::GitMissing);
         assert_eq!(
             missing.message,
-            "Git was not found. memegit needs Git 2.35 or newer."
+            "Git was not found. GitPerseus needs Git 2.35 or newer."
         );
         assert_eq!((missing.detail, missing.log_entry.is_none()), (None, true));
     }

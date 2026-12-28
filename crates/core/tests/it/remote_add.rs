@@ -3,10 +3,10 @@
 //! only writes the repository's configuration.
 
 use crate::common::{TestRepo, newest};
-use memegit_core::oplog::OpLog;
-use memegit_core::read::refs;
-use memegit_core::steps::{CannotUndo, StepKind, UndoState};
-use memegit_core::write::RepoWriter;
+use perseus_core::oplog::OpLog;
+use perseus_core::read::refs;
+use perseus_core::steps::{CannotUndo, StepKind, UndoState};
+use perseus_core::write::RepoWriter;
 
 const URL: &str = "https://github.com/o/r.git";
 
@@ -220,7 +220,7 @@ async fn an_address_that_is_not_github_is_refused_with_the_parsers_sentence() {
         let repo = TestRepo::new();
         let (writer, oplog) = repo.writer();
         let err = writer.remote_add("origin", url).await.unwrap_err();
-        let parsed = memegit_core::write::remote_ops::GithubRemote::parse(url).unwrap_err();
+        let parsed = perseus_core::write::remote_ops::GithubRemote::parse(url).unwrap_err();
         assert_eq!(err.message, parsed.message, "{url:?}");
         assert!(err.message.starts_with("This address cannot be added: "));
         assert_eq!(remotes(&repo), Vec::<String>::new());

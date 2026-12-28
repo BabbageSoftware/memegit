@@ -1,4 +1,4 @@
-//! Updates of memegit itself, from the project's GitHub releases: `plugins.updater` in
+//! Updates of GitPerseus itself, from the project's GitHub releases: `plugins.updater` in
 //! `tauri.conf.json` names the release's `latest.json` and the public key that every
 //! package's signature is checked against before it is installed.
 //!
@@ -20,7 +20,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use memegit_core::{CoreError, ErrorKind};
+use perseus_core::{CoreError, ErrorKind};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
@@ -28,7 +28,7 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 use crate::measure::MeasureState;
 use crate::state::AppState;
 
-/// A newer version of memegit than the one running, as its release announces it.
+/// A newer version of GitPerseus than the one running, as its release announces it.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq)]
 pub struct UpdateFound {
     /// The new version, as `1.2.3`.
@@ -88,11 +88,11 @@ pub async fn update_check(app: AppHandle) -> Result<Option<UpdateFound>, CoreErr
             crate::shut_down(&handle);
         })
         .build()
-        .map_err(|e| failed("Could not look for a new version of memegit", e))?;
+        .map_err(|e| failed("Could not look for a new version of GitPerseus", e))?;
     let Some(update) = updater
         .check()
         .await
-        .map_err(|e| failed("Could not look for a new version of memegit", e))?
+        .map_err(|e| failed("Could not look for a new version of GitPerseus", e))?
     else {
         return Ok(None);
     };
@@ -129,7 +129,7 @@ pub async fn update_download(app: AppHandle) -> Result<(), CoreError> {
             None => {
                 return Err(CoreError::new(
                     ErrorKind::Internal,
-                    "No new version of memegit was found to download.",
+                    "No new version of GitPerseus was found to download.",
                 ));
             }
         }
@@ -137,7 +137,7 @@ pub async fn update_download(app: AppHandle) -> Result<(), CoreError> {
     let bytes = update
         .download(|_, _| {}, || {})
         .await
-        .map_err(|e| failed("Could not download the new version of memegit", e))?;
+        .map_err(|e| failed("Could not download the new version of GitPerseus", e))?;
     let updates = app.state::<Updates>();
     let mut pending = updates.lock();
     if let Some(p) = pending.as_mut()
@@ -163,7 +163,7 @@ pub async fn update_install(app: AppHandle) -> Result<(), CoreError> {
     else {
         return Err(CoreError::new(
             ErrorKind::Internal,
-            "The new version of memegit was not downloaded.",
+            "The new version of GitPerseus was not downloaded.",
         ));
     };
     if let Err(e) = update.clone().restart_after_install(true).install(&bytes) {
@@ -172,7 +172,7 @@ pub async fn update_install(app: AppHandle) -> Result<(), CoreError> {
             update,
             bytes: Some(bytes),
         });
-        return Err(failed("Could not install the new version of memegit", e));
+        return Err(failed("Could not install the new version of GitPerseus", e));
     }
     // A deliberate end: Tauri may restart without the exit event.
     crate::crash_log::note_exit("restart after installing an update");
@@ -201,6 +201,6 @@ pub fn install_at_exit(app: &AppHandle) {
         return;
     };
     if let Err(e) = update.restart_after_install(false).install(&bytes) {
-        eprintln!("memegit: could not install the new version at exit: {e}");
+        eprintln!("perseus: could not install the new version at exit: {e}");
     }
 }

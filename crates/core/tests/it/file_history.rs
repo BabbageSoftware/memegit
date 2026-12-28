@@ -6,13 +6,13 @@ use std::fmt::Write as _;
 use std::time::Instant;
 
 use crate::common::TestRepo;
-use memegit_core::ErrorKind;
-use memegit_core::prompt::{PromptAsker, PromptContext, PromptOperation};
-use memegit_core::read::blame::{BlameAnswer, BlameOf, BlameRefusal, blame};
-use memegit_core::read::diff::{MAX_DIFF_BYTES, WorktreeSide};
-use memegit_core::read::git_read::GitRead;
-use memegit_core::read::history::{HistoryCommit, PAGE, file_history};
-use memegit_core::write::{CancelToken, GitRunner};
+use perseus_core::ErrorKind;
+use perseus_core::prompt::{PromptAsker, PromptContext, PromptOperation};
+use perseus_core::read::blame::{BlameAnswer, BlameOf, BlameRefusal, blame};
+use perseus_core::read::diff::{MAX_DIFF_BYTES, WorktreeSide};
+use perseus_core::read::git_read::GitRead;
+use perseus_core::read::history::{HistoryCommit, PAGE, file_history};
+use perseus_core::write::{CancelToken, GitRunner};
 
 /// The context a read's run carries: repository tab 1.
 fn context() -> PromptContext {
@@ -33,7 +33,7 @@ async fn history(
     path: &str,
     from: Option<&str>,
     skip: u32,
-) -> memegit_core::Result<memegit_core::read::history::HistoryPage> {
+) -> perseus_core::Result<perseus_core::read::history::HistoryPage> {
     let cancel = CancelToken::new();
     let read = GitRead {
         runner,
@@ -49,7 +49,7 @@ async fn blamed(
     runner: &GitRunner,
     path: &str,
     of: BlameOf,
-) -> memegit_core::Result<BlameAnswer> {
+) -> perseus_core::Result<BlameAnswer> {
     let cancel = CancelToken::new();
     let read = GitRead {
         runner,
@@ -436,7 +436,7 @@ async fn binary_over_limit_and_non_files_are_refused_without_git() {
 }
 
 /// The speed of history and blame on a file of 20,000 lines changed by 500 commits. Run
-/// by hand: `cargo test --offline -p memegit-core --test it file_history::speed -- --ignored --nocapture`.
+/// by hand: `cargo test --offline -p perseus-core --test it file_history::speed -- --ignored --nocapture`.
 #[tokio::test]
 #[ignore = "a measurement, run by hand"]
 async fn speed_on_a_20000_line_file_of_500_commits() {
@@ -834,8 +834,8 @@ async fn the_working_file_blamed_is_the_one_checked_not_read_again() {
     let (runner, _) = t.runner();
     let repo = t.repo();
     let of = BlameOf::Worktree(WorktreeSide::Unstaged);
-    let memegit_core::read::blame::BlameStep::Run(job) =
-        memegit_core::read::blame::plan_blame(&repo, "f.txt", &of).unwrap()
+    let perseus_core::read::blame::BlameStep::Run(job) =
+        perseus_core::read::blame::plan_blame(&repo, "f.txt", &of).unwrap()
     else {
         panic!("not run")
     };

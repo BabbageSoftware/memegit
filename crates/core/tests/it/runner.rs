@@ -11,10 +11,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::common::{TestRepo, write_executable};
-use memegit_core::ErrorKind;
-use memegit_core::oplog::{OpLog, OpLogEntry};
-use memegit_core::platform::{self, locate_git};
-use memegit_core::write::{CancelToken, EnvSource, GitCmd, GitRunner, RepoWriter, cancellable};
+use perseus_core::ErrorKind;
+use perseus_core::oplog::{OpLog, OpLogEntry};
+use perseus_core::platform::{self, locate_git};
+use perseus_core::write::{CancelToken, EnvSource, GitCmd, GitRunner, RepoWriter, cancellable};
 
 /// A test repository with a writer whose children see the test process's environment
 /// plus the variables that isolate Git from the user's config.
@@ -144,42 +144,42 @@ async fn sets_every_required_environment_variable() {
 async fn variables_a_command_names_to_remove_are_not_inherited_but_its_own_are_kept() {
     let repo = TestRepo::new();
     let mut env = isolated_env(&repo);
-    env.insert("MEMEGIT_TEST_GONE".into(), "1".into());
-    env.insert("MEMEGIT_TEST_KEPT".into(), "1".into());
+    env.insert("PERSEUS_TEST_GONE".into(), "1".into());
+    env.insert("PERSEUS_TEST_KEPT".into(), "1".into());
     // Inherited too, but the runner and the command set their own values.
     env.insert("GIT_TERMINAL_PROMPT".into(), "1".into());
     env.insert("GIT_ASKPASS".into(), "/inherited/askpass".into());
-    env.insert("MEMEGIT_TEST_OWN".into(), "inherited".into());
+    env.insert("PERSEUS_TEST_OWN".into(), "inherited".into());
     let s = setup_with(
         repo,
         EnvSource::fixed(env),
         Some(PathBuf::from("/opt/askpass-helper")),
     );
     let mut removing = cmd(&["-c", "alias.e=!env", "e"]);
-    removing.extra_env = vec![("MEMEGIT_TEST_OWN".into(), "set".into())];
+    removing.extra_env = vec![("PERSEUS_TEST_OWN".into(), "set".into())];
     removing.env_remove = [
-        "MEMEGIT_TEST_GONE",
+        "PERSEUS_TEST_GONE",
         "GIT_TERMINAL_PROMPT",
         "GIT_ASKPASS",
-        "MEMEGIT_TEST_OWN",
+        "PERSEUS_TEST_OWN",
     ]
     .map(String::from)
     .to_vec();
     let out = s.writer.run(removing).await.unwrap();
     let env = parse_env(&out.stdout);
-    assert!(!env.contains_key("MEMEGIT_TEST_GONE"));
-    assert_eq!(env["MEMEGIT_TEST_KEPT"], "1");
+    assert!(!env.contains_key("PERSEUS_TEST_GONE"));
+    assert_eq!(env["PERSEUS_TEST_KEPT"], "1");
     // What the app sets for the run survives a removal of the same name.
     assert_eq!(env["GIT_TERMINAL_PROMPT"], "0");
     assert_eq!(env["GIT_ASKPASS"], "/opt/askpass-helper");
-    assert_eq!(env["MEMEGIT_TEST_OWN"], "set");
+    assert_eq!(env["PERSEUS_TEST_OWN"], "set");
 }
 
 #[tokio::test]
 async fn variables_git_sets_for_its_children_are_removed_and_profile_settings_kept() {
     let repo = TestRepo::new();
     let mut env = isolated_env(&repo);
-    // As if memegit were started from inside a Git hook or alias.
+    // As if GitPerseus were started from inside a Git hook or alias.
     env.insert("GIT_CONFIG_PARAMETERS".into(), "inherited-bogus".into());
     env.insert("GIT_EXEC_PATH".into(), "/nowhere/libexec".into());
     env.insert("GIT_QUARANTINE_PATH".into(), "/nowhere/quarantine".into());
@@ -188,14 +188,14 @@ async fn variables_git_sets_for_its_children_are_removed_and_profile_settings_ke
     // Set on purpose in a shell profile.
     env.insert("GIT_SSH_COMMAND".into(), "ssh -o BatchMode=yes".into());
     env.insert("GIT_CONFIG_COUNT".into(), "1".into());
-    env.insert("GIT_CONFIG_KEY_0".into(), "memegit.test".into());
+    env.insert("GIT_CONFIG_KEY_0".into(), "perseus.test".into());
     env.insert("GIT_CONFIG_VALUE_0".into(), "kept".into());
     let s = setup_with(repo, EnvSource::fixed(env), None);
 
     // A bogus GIT_CONFIG_PARAMETERS or GIT_EXEC_PATH would make this fail.
     let out = s
         .writer
-        .run(cmd(&["config", "memegit.test"]))
+        .run(cmd(&["config", "perseus.test"]))
         .await
         .unwrap();
     assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "kept");
@@ -235,16 +235,16 @@ async fn submodule_recurse_is_off_for_every_command_but_the_allow_lists() {
     repo.git(&["config", "submodule.recurse", "true"]);
     let mut env = isolated_env(&repo);
     env.insert("GIT_CONFIG_COUNT".into(), "1".into());
-    env.insert("GIT_CONFIG_KEY_0".into(), "memegit.test".into());
+    env.insert("GIT_CONFIG_KEY_0".into(), "perseus.test".into());
     env.insert("GIT_CONFIG_VALUE_0".into(), "kept".into());
     let s = setup_with(repo, EnvSource::fixed(env), None);
 
     let mut c = cmd(&["var", "-l"]);
     c.hold_gc = true;
-    c.config = vec![("memegit.own".into(), "set".into())];
+    c.config = vec![("perseus.own".into(), "set".into())];
     let out = String::from_utf8(s.writer.run(c).await.unwrap().stdout).unwrap();
     let lines: Vec<&str> = out.lines().collect();
-    for line in ["memegit.test=kept", "gc.auto=0", "memegit.own=set"] {
+    for line in ["perseus.test=kept", "gc.auto=0", "perseus.own=set"] {
         assert!(lines.contains(&line), "{line} in {out}");
     }
     let last = lines
@@ -275,7 +275,7 @@ async fn a_command_that_sets_submodule_recurse_itself_is_refused() {
         assert_eq!(err.kind, ErrorKind::Internal);
         assert_eq!(
             err.message,
-            "memegit refused to run a Git command that sets submodule.recurse itself. Nothing was run."
+            "GitPerseus refused to run a Git command that sets submodule.recurse itself. Nothing was run."
         );
     }
     assert!(s.oplog.list().is_empty(), "nothing ran");
@@ -385,7 +385,7 @@ done
     assert_eq!(out.stderr.lines().count(), 4000);
 
     let logged = s.oplog.list().pop().unwrap().output;
-    assert!(logged.len() <= memegit_core::oplog::MAX_OUTPUT_BYTES + 64);
+    assert!(logged.len() <= perseus_core::oplog::MAX_OUTPUT_BYTES + 64);
     assert!(logged.starts_with("out line 0 "), "{}", &logged[..40]);
     assert!(logged.contains("bytes omitted"));
     assert!(
@@ -770,12 +770,12 @@ async fn a_hook_sees_the_login_shell_path() {
     let bin = tmp.path().join("bin");
     let marker = tmp.path().join("tool-ran");
     write_executable(
-        &bin.join("memegit-marker-tool"),
+        &bin.join("perseus-marker-tool"),
         &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
     );
     let repo = TestRepo::new();
     let shell = stub_shell(tmp.path(), &bin, &repo);
-    repo.hook("pre-commit", "#!/bin/sh\nexec memegit-marker-tool\n");
+    repo.hook("pre-commit", "#!/bin/sh\nexec perseus-marker-tool\n");
 
     let env = EnvSource::from_shell(shell, Duration::from_secs(5));
     let s = setup_with(repo, env, None);
@@ -964,7 +964,7 @@ async fn a_failed_command_names_its_operation_log_entry() {
 
     // Errors that ran no command name none.
     assert_eq!(
-        memegit_core::CoreError::new(ErrorKind::Io, "x").log_entry,
+        perseus_core::CoreError::new(ErrorKind::Io, "x").log_entry,
         None
     );
 }
@@ -1009,7 +1009,7 @@ async fn a_command_whose_prompts_are_refused_never_reaches_the_helper() {
     let env = EnvSource::fixed(isolated_env(&repo));
     let s = setup_with(repo, env, Some(PathBuf::from("/opt/askpass-helper")));
     let mut command = cmd(&["-c", "alias.e=!env", "e"]);
-    command.prompts = memegit_core::write::runner::Prompts::Refuse;
+    command.prompts = perseus_core::write::runner::Prompts::Refuse;
     command.remote_addresses = vec!["git@example.com:o/r.git".into()];
     let out = s.writer.run(command).await.unwrap();
     let env = parse_env(&out.stdout);
@@ -1021,7 +1021,7 @@ async fn a_command_whose_prompts_are_refused_never_reaches_the_helper() {
     assert_eq!(env["GIT_SSH_COMMAND"], "ssh -o BatchMode=yes");
     // Git Credential Manager, which ignores askpass, opens no window of its own.
     assert_eq!(env["GCM_INTERACTIVE"], "never");
-    assert!(!env.contains_key("MEMEGIT_ASKPASS_TOKEN"));
+    assert!(!env.contains_key("PERSEUS_ASKPASS_TOKEN"));
 }
 
 #[tokio::test]
@@ -1030,7 +1030,7 @@ async fn a_refused_command_that_contacts_no_remote_gets_no_ssh_command() {
     let env = EnvSource::fixed(isolated_env(&repo));
     let s = setup_with(repo, env, None);
     let mut command = cmd(&["-c", "alias.e=!env", "e"]);
-    command.prompts = memegit_core::write::runner::Prompts::Refuse;
+    command.prompts = perseus_core::write::runner::Prompts::Refuse;
     let out = s.writer.run(command).await.unwrap();
     let env = parse_env(&out.stdout);
     assert!(!env.contains_key("GIT_SSH_COMMAND"));

@@ -25,20 +25,20 @@
 //!
 //! With `--gate` it exits 1 unless every median is under its gate.
 //!
-//! `cargo bench -p memegit-core --bench undo -- --gate`
+//! `cargo bench -p perseus-core --bench undo -- --gate`
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use memegit_core::Repo;
-use memegit_core::oplog::OpLog;
-use memegit_core::platform::locate_git;
-use memegit_core::read::diff::{self, DiffBody, LineKind, WorktreeSide};
-use memegit_core::steps::UndoTarget;
-use memegit_core::write::patch::LineSelection;
-use memegit_core::write::{EnvSource, GitRunner, RepoWriter};
+use perseus_core::Repo;
+use perseus_core::oplog::OpLog;
+use perseus_core::platform::locate_git;
+use perseus_core::read::diff::{self, DiffBody, LineKind, WorktreeSide};
+use perseus_core::steps::UndoTarget;
+use perseus_core::write::patch::LineSelection;
+use perseus_core::write::{EnvSource, GitRunner, RepoWriter};
 
 const STAGE_RECORD_GATE: Duration = Duration::from_millis(10);
 const DISCARD_COPY_GATE: Duration = Duration::from_millis(150);

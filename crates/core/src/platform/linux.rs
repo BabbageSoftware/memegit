@@ -1,4 +1,4 @@
-compile_error!("memegit: Linux is not ported yet (stream S1).");
+compile_error!("perseus: Linux is not ported yet (stream S1).");
 
 // Linux's half of the platform contract (port-spec section 3). `mod.rs` reaches every item
 // below as `os::…` (the list is a grep of `os::` in `mod.rs` and its tests); until each
@@ -42,7 +42,7 @@ compile_error!("memegit: Linux is not ported yet (stream S1).");
 // - writable: access(W_OK); copy_attributes: user.* and system.posix_acl_access xattrs;
 // - app_local_dir: Tauri's `app_local_data_dir` (`dirs::data_local_dir`):
 //   `$XDG_DATA_HOME` when it is a full path, else `~/.local/share`, joined with
-//   `com.memegit.app`;
+//   `com.gitperseus.app`;
 // - prompt_parent_dir: $XDG_RUNTIME_DIR when it is a 0700 folder of this user, else
 //   temp_dir(); key_parent: the settings folder.
 // unix.rs's all_pids already reads /proc off macOS.

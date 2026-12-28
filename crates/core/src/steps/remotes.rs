@@ -315,11 +315,11 @@ fn settings_absent(keys: Vec<String>) -> Shared {
                     let branch = rest.rsplit_once('.').map_or(rest, |(b, _)| b);
                     format!(
                         "The branch {branch} has an upstream again (branch.{branch}.remote); \
-                         memegit does not put the old one back."
+                         GitPerseus does not put the old one back."
                     )
                 }
                 None => format!(
-                    "{key} is set again in this repository's settings; memegit does not put the \
+                    "{key} is set again in this repository's settings; GitPerseus does not put the \
                      old one back."
                 ),
             }));
@@ -387,12 +387,12 @@ fn choice_back(
             git(&["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY]),
             Vec::new(),
         ),
-        // Several values, or one naming no configured remote: memegit gives back to Git
+        // Several values, or one naming no configured remote: GitPerseus gives back to Git
         // only one value it has validated, so this is not put back, and the step is not
         // undone rather than lose that setting.
         _ => {
             return Err(Refusal::Moved(
-                "Before this step, memegit.activeRemote was set by hand in a way memegit does \
+                "Before this step, perseus.activeRemote was set by hand in a way GitPerseus does \
                  not put back; this step cannot be undone."
                     .into(),
             ));
@@ -518,7 +518,7 @@ pub(crate) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
     let checks = vec![
         not_configured(name.clone(), |name| {
             format!(
-                "There is a remote named {name} again; memegit does not add the saved one a \
+                "There is a remote named {name} again; GitPerseus does not add the saved one a \
                  second time."
             )
         }),

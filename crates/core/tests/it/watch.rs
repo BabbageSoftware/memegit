@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::common::TestRepo;
-use memegit_core::watch::{self, ChangeScope, Watcher};
+use perseus_core::watch::{self, ChangeScope, Watcher};
 
 /// Every callback the watcher made, in order.
 #[derive(Clone, Default)]
@@ -62,7 +62,7 @@ fn classify_sorts_paths() {
     ] {
         assert_eq!(classify(refs), Some(ChangeScope::Refs), "{refs}");
     }
-    // Every fetch rewrites FETCH_HEAD, even one that brought nothing; memegit shows
+    // Every fetch rewrites FETCH_HEAD, even one that brought nothing; GitPerseus shows
     // nothing from it, and a fetch that changed a reference changes `refs/` as well.
     for ignored in [".git/objects/ab/cd", ".git/index.lock", ".git/FETCH_HEAD"] {
         assert_eq!(classify(ignored), None, "{ignored}");
@@ -188,7 +188,7 @@ fn dropping_the_watcher_stops_callbacks() {
 
 /// Watches the repository at `path` (not necessarily a `TestRepo`'s own folder).
 fn watch_path(calls: &Calls, path: &Path) -> Watcher {
-    let repo = memegit_core::Repo::open_isolated(path).expect("open");
+    let repo = perseus_core::Repo::open_isolated(path).expect("open");
     let sink = calls.clone();
     let watcher = watch::watch(&repo, move |scopes| sink.0.lock().unwrap().push(scopes))
         .expect("start watching");

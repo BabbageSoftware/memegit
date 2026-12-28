@@ -7,20 +7,20 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 use crate::common::{TestRepo, undo_newest};
-use memegit_core::ErrorKind;
-use memegit_core::oplog::OpLog;
-use memegit_core::read::diff::{self, DiffBody, FileDiff, LineKind, WorktreeSide};
-use memegit_core::read::rebase_list::{RebaseFrom, rebase_list};
-use memegit_core::read::status::OpKind;
-use memegit_core::write::flow_ops::FlowSettings;
-use memegit_core::write::patch::LineSelection;
-use memegit_core::write::preview::{NO_PREVIEW, OPERATIONS, PreviewKey, matches};
-use memegit_core::write::progress::Progress;
-use memegit_core::write::pull_ops::PrFetch;
-use memegit_core::write::rebase_interactive::{RebaseAction, RebaseLine, RebasePlan};
-use memegit_core::write::remote_ops::{self, PullMode, PushTo};
-use memegit_core::write::runner::split_display;
-use memegit_core::write::{CancelToken, ConflictSide, FastForward, OpOutcome, ResetMode};
+use perseus_core::ErrorKind;
+use perseus_core::oplog::OpLog;
+use perseus_core::read::diff::{self, DiffBody, FileDiff, LineKind, WorktreeSide};
+use perseus_core::read::rebase_list::{RebaseFrom, rebase_list};
+use perseus_core::read::status::OpKind;
+use perseus_core::write::flow_ops::FlowSettings;
+use perseus_core::write::patch::LineSelection;
+use perseus_core::write::preview::{NO_PREVIEW, OPERATIONS, PreviewKey, matches};
+use perseus_core::write::progress::Progress;
+use perseus_core::write::pull_ops::PrFetch;
+use perseus_core::write::rebase_interactive::{RebaseAction, RebaseLine, RebasePlan};
+use perseus_core::write::remote_ops::{self, PullMode, PushTo};
+use perseus_core::write::runner::split_display;
+use perseus_core::write::{CancelToken, ConflictSide, FastForward, OpOutcome, ResetMode};
 
 /// Every key the tests below assert.
 const TESTED: &[PreviewKey] = &[
@@ -341,7 +341,7 @@ async fn remote_operations_run_their_templates() {
 
     let (runner, clone_log) = remote.runner();
     let dir = tempfile::tempdir().unwrap();
-    let dest = memegit_core::platform::canonical(dir.path())
+    let dest = perseus_core::platform::canonical(dir.path())
         .unwrap()
         .join("copy");
     remote_ops::clone(&runner, &remote.url(), &dest, ignore(), &never)
@@ -354,7 +354,7 @@ async fn remote_operations_run_their_templates() {
 async fn check_out_cloned_runs_its_template() {
     let remote = remote_with_commit();
     let dir = tempfile::tempdir().unwrap();
-    let dest = memegit_core::platform::canonical(dir.path())
+    let dest = perseus_core::platform::canonical(dir.path())
         .unwrap()
         .join("copy");
     let status = std::process::Command::new("git")
@@ -366,15 +366,15 @@ async fn check_out_cloned_runs_its_template() {
         .unwrap();
     assert!(status.success());
     let (runner, log) = remote.runner();
-    let context = memegit_core::prompt::PromptContext {
+    let context = perseus_core::prompt::PromptContext {
         op_id: None,
-        operation: memegit_core::prompt::PromptOperation::Clone,
-        asker: memegit_core::prompt::PromptAsker::Clone {
+        operation: perseus_core::prompt::PromptOperation::Clone,
+        asker: perseus_core::prompt::PromptAsker::Clone {
             folder: "copy".into(),
             address: remote.url(),
         },
     };
-    memegit_core::write::net::check_out_cloned(&runner, &dest, context, &CancelToken::new())
+    perseus_core::write::net::check_out_cloned(&runner, &dest, context, &CancelToken::new())
         .await
         .unwrap();
     assert_logged(&log, PreviewKey::CloneCheckout);
@@ -963,7 +963,7 @@ async fn remote_add_runs_its_template() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn worktree_operations_run_their_templates() {
-    use memegit_core::write::worktree_ops;
+    use perseus_core::write::worktree_ops;
     let repo = TestRepo::new();
     repo.write("a.txt", b"a\n");
     repo.commit("first");
@@ -973,9 +973,9 @@ async fn worktree_operations_run_their_templates() {
         let path = repo.path().parent().unwrap().join(name);
         path.to_str().unwrap().to_string()
     };
-    let status = memegit_core::read::status::GitStatus {
-        git: memegit_core::platform::locate_git().unwrap(),
-        env: memegit_core::write::EnvSource::fixed(repo.clean_env()),
+    let status = perseus_core::read::status::GitStatus {
+        git: perseus_core::platform::locate_git().unwrap(),
+        env: perseus_core::write::EnvSource::fixed(repo.clean_env()),
     };
     let look = |path: &str| worktree_ops::look(&repo.repo(), &status, path).unwrap();
 
@@ -1031,7 +1031,7 @@ async fn remote_management_runs_its_templates() {
         .await
         .unwrap();
     assert_logged(&oplog, PreviewKey::RemoteSetAddress);
-    let look = memegit_core::write::remote_manage::look(&repo.repo(), "up").unwrap();
+    let look = perseus_core::write::remote_manage::look(&repo.repo(), "up").unwrap();
     writer.remote_remove("up", &look).await.unwrap();
     assert_logged(&oplog, PreviewKey::RemoteRemove);
     undo_newest(&writer).await.unwrap();

@@ -15,7 +15,7 @@ use super::super::pure;
 use super::tests::{Case, construct, shown};
 
 /// The variable a child reads its batch from: `test name|first|end`.
-const BATCH_VAR: &str = "MEMEGIT_DEPTH_HIDDEN";
+const BATCH_VAR: &str = "PERSEUS_DEPTH_HIDDEN";
 
 /// Every ending the element merge takes (`elements.rs` `lang`): JavaScript and TypeScript,
 /// Python and Go.

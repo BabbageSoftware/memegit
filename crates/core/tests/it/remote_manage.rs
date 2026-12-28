@@ -4,11 +4,11 @@
 //! every remote is configuration and references written in place.
 
 use crate::common::{TestRepo, newest, undo_newest};
-use memegit_core::oplog::OpLog;
-use memegit_core::read::refs::{self, RemoteAddress};
-use memegit_core::steps::{CannotUndo, StepKind, UndoState};
-use memegit_core::write::RepoWriter;
-use memegit_core::write::remote_manage::{self, RemoteLook, STALE};
+use perseus_core::oplog::OpLog;
+use perseus_core::read::refs::{self, RemoteAddress};
+use perseus_core::steps::{CannotUndo, StepKind, UndoState};
+use perseus_core::write::RepoWriter;
+use perseus_core::write::remote_manage::{self, RemoteLook, STALE};
 
 const URL: &str = "https://github.com/o/r.git";
 
@@ -195,25 +195,25 @@ async fn the_active_remote_follows_the_rename_and_undo_puts_the_choice_back() {
     // Chosen by the key: the key follows.
     let (repo, _) = with_origin();
     repo.git(&["remote", "add", "fork", "https://github.com/f/r.git"]);
-    repo.git(&["config", "memegit.activeRemote", "origin"]);
+    repo.git(&["config", "perseus.activeRemote", "origin"]);
     let (writer, _) = repo.writer();
     writer.remote_rename("origin", "zz").await.unwrap();
-    assert_eq!(repo.git(&["config", "memegit.activeRemote"]), "zz");
+    assert_eq!(repo.git(&["config", "perseus.activeRemote"]), "zz");
     assert_eq!(
         refs::list(&repo.repo()).unwrap().active_remote.as_deref(),
         Some("zz")
     );
     undo_newest(&writer).await.unwrap();
-    assert_eq!(repo.git(&["config", "memegit.activeRemote"]), "origin");
+    assert_eq!(repo.git(&["config", "perseus.activeRemote"]), "origin");
 
     // Active by the default (origin): the new name is written so it stays active.
     let (repo, _) = with_origin();
     repo.git(&["remote", "add", "fork", "https://github.com/f/r.git"]);
     let (writer, _) = repo.writer();
     writer.remote_rename("origin", "zz").await.unwrap();
-    assert_eq!(repo.git(&["config", "memegit.activeRemote"]), "zz");
+    assert_eq!(repo.git(&["config", "perseus.activeRemote"]), "zz");
     undo_newest(&writer).await.unwrap();
-    assert!(!repo.try_git(&["config", "memegit.activeRemote"]));
+    assert!(!repo.try_git(&["config", "perseus.activeRemote"]));
     assert_eq!(
         refs::list(&repo.repo()).unwrap().active_remote.as_deref(),
         Some("origin")
@@ -230,7 +230,7 @@ async fn the_active_remote_follows_the_rename_and_undo_puts_the_choice_back() {
         Some("fork")
     );
     undo_newest(&writer).await.unwrap();
-    assert!(!repo.try_git(&["config", "memegit.activeRemote"]));
+    assert!(!repo.try_git(&["config", "perseus.activeRemote"]));
     assert_eq!(
         refs::list(&repo.repo()).unwrap().remote_names,
         ["fork", "upstream"]
@@ -239,27 +239,27 @@ async fn the_active_remote_follows_the_rename_and_undo_puts_the_choice_back() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn undo_of_a_rename_that_rewrote_an_active_remote_it_cannot_restore_refuses_in_words() {
-    // memegit gives back to Git only one value naming a configured remote; any other
+    // GitPerseus gives back to Git only one value naming a configured remote; any other
     // earlier setting (several values, or one naming no remote) stops the undo, and the
     // key is left as the rename left it.
-    let refusal = "Before this step, memegit.activeRemote was set by hand in a way memegit does \
+    let refusal = "Before this step, perseus.activeRemote was set by hand in a way GitPerseus does \
                    not put back; this step cannot be undone.";
     for earlier in [&["fork", "origin"][..], &["nope"][..]] {
         let (repo, _) = with_origin();
         repo.git(&["remote", "add", "fork", "https://github.com/f/r.git"]);
         for value in earlier {
-            repo.git(&["config", "--add", "memegit.activeRemote", value]);
+            repo.git(&["config", "--add", "perseus.activeRemote", value]);
         }
         let (writer, _) = repo.writer();
         writer.remote_rename("origin", "zz").await.unwrap();
         assert_eq!(
-            repo.git(&["config", "memegit.activeRemote"]),
+            repo.git(&["config", "perseus.activeRemote"]),
             "zz",
             "{earlier:?}"
         );
         assert_eq!(undo_refusal(&writer).await, refusal, "{earlier:?}");
         assert!(undo_newest(&writer).await.is_err());
-        assert_eq!(repo.git(&["config", "memegit.activeRemote"]), "zz");
+        assert_eq!(repo.git(&["config", "perseus.activeRemote"]), "zz");
         assert_eq!(
             refs::list(&repo.repo()).unwrap().remote_names,
             ["fork", "zz"]
@@ -356,7 +356,7 @@ async fn a_remote_outside_this_repositorys_settings_or_starting_with_a_dash_is_r
     repo.git(&["config", "remote.-x.url", URL]);
     let (writer, oplog) = repo.writer();
     let outside = "The remote \"global\" is set up outside this repository's own settings; \
-                   memegit changes only this repository's.";
+                   GitPerseus changes only this repository's.";
     let dash = "The remote \"-x\" cannot be used: its name starts with \"-\".";
     assert_eq!(
         writer
@@ -433,7 +433,7 @@ async fn a_remote_from_a_file_the_repositorys_settings_include_is_refused() {
         std::fs::read(&extra).unwrap(),
     );
     let outside = "The remote \"inc\" is set up outside this repository's own settings; \
-                   memegit changes only this repository's.";
+                   GitPerseus changes only this repository's.";
     assert_eq!(
         writer.remote_rename("inc", "i2").await.unwrap_err().message,
         outside
@@ -568,7 +568,7 @@ async fn change_address_stores_the_accepted_form_and_leaves_the_push_address() {
 #[tokio::test(flavor = "current_thread")]
 async fn change_address_is_refused_in_words_and_changes_nothing() {
     let parsed = |url: &str| {
-        memegit_core::write::remote_ops::GithubRemote::parse(url)
+        perseus_core::write::remote_ops::GithubRemote::parse(url)
             .unwrap_err()
             .message
     };
@@ -603,7 +603,7 @@ async fn change_address_is_refused_in_words_and_changes_nothing() {
                     "https://github.com/o/2",
                 ]);
             },
-            "The remote \"origin\" has more than one address; memegit changes only a remote \
+            "The remote \"origin\" has more than one address; GitPerseus changes only a remote \
              with one."
                 .into(),
         ),
@@ -704,7 +704,7 @@ async fn remove_takes_everything_away_and_undo_brings_it_all_back() {
     repo.git(&["branch", "feat"]);
     repo.git(&["config", "branch.feat.pushRemote", "origin"]);
     repo.git(&["config", "remote.pushDefault", "origin"]);
-    repo.git(&["config", "memegit.activeRemote", "origin"]);
+    repo.git(&["config", "perseus.activeRemote", "origin"]);
     let before_refs = all_refs(&repo);
     let before_config = local_config(&repo);
     let (writer, _) = repo.writer();
@@ -725,7 +725,7 @@ async fn remove_takes_everything_away_and_undo_brings_it_all_back() {
     assert_eq!(read.active_remote.as_deref(), Some("fork"));
     assert!(read.remotes.is_empty());
     assert!(!repo.try_git(&["config", "branch.main.remote"]));
-    assert!(!repo.try_git(&["config", "memegit.activeRemote"]));
+    assert!(!repo.try_git(&["config", "perseus.activeRemote"]));
 
     let plan = writer.undo_plan().await.unwrap();
     assert_eq!(
@@ -896,7 +896,7 @@ async fn undo_of_a_removal_is_refused_once_the_name_or_a_branch_is_back() {
     repo.git(&["remote", "add", "origin", "https://github.com/x/y.git"]);
     assert_eq!(
         undo_refusal(&writer).await,
-        "There is a remote named origin again; memegit does not add the saved one a second \
+        "There is a remote named origin again; GitPerseus does not add the saved one a second \
          time."
     );
     repo.git(&["remote", "remove", "origin"]);
@@ -913,8 +913,8 @@ async fn undo_of_a_removal_is_refused_once_the_name_or_a_branch_is_back() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_background_fetch_never_fails_for_a_remote_renamed_or_removed() {
-    use memegit_core::write::CancelToken;
-    use memegit_core::write::background_fetch::BackgroundFetch;
+    use perseus_core::write::CancelToken;
+    use perseus_core::write::background_fetch::BackgroundFetch;
     let remote = TestRepo::new_bare();
     let seed = TestRepo::clone_from(&remote);
     seed.write("a.txt", b"a\n");
@@ -943,8 +943,8 @@ async fn a_background_fetch_never_fails_for_a_remote_renamed_or_removed() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_running_background_fetch_gives_way_to_each_of_the_three() {
-    use memegit_core::write::CancelToken;
-    use memegit_core::write::background_fetch::BackgroundFetch;
+    use perseus_core::write::CancelToken;
+    use perseus_core::write::background_fetch::BackgroundFetch;
     let (local, _) = with_origin();
     // `origin` fetches from a server that never answers.
     let port = crate::common::silent_http_server();
@@ -1204,18 +1204,18 @@ async fn undo_of_a_removal_gives_an_upstream_back_only_to_a_branch_still_there_w
 async fn undo_of_a_removal_is_refused_through_the_active_remote_it_cannot_restore() {
     let (repo, _) = with_origin();
     repo.git(&["remote", "add", "fork", "https://github.com/f/r.git"]);
-    repo.git(&["config", "--add", "memegit.activeRemote", "fork"]);
-    repo.git(&["config", "--add", "memegit.activeRemote", "origin"]);
+    repo.git(&["config", "--add", "perseus.activeRemote", "fork"]);
+    repo.git(&["config", "--add", "perseus.activeRemote", "origin"]);
     let (writer, _) = repo.writer();
     writer
         .remote_remove("origin", &look(&repo, "origin"))
         .await
         .unwrap();
-    assert!(!repo.try_git(&["config", "memegit.activeRemote"]));
+    assert!(!repo.try_git(&["config", "perseus.activeRemote"]));
     let before = (all_refs(&repo), local_config(&repo));
     assert_eq!(
         undo_refusal(&writer).await,
-        "Before this step, memegit.activeRemote was set by hand in a way memegit does not \
+        "Before this step, perseus.activeRemote was set by hand in a way GitPerseus does not \
          put back; this step cannot be undone."
     );
     assert!(undo_newest(&writer).await.is_err());
@@ -1284,7 +1284,7 @@ async fn a_removal_that_can_be_undone_keeps_automatic_gc_off() {
     assert_eq!(newest(&writer).undo, UndoState::CanBeUndone);
     assert!(
         oplog.list().iter().any(|e| e.command
-            == "memegit keeps Git's automatic gc off in this repository while this step can be undone"),
+            == "GitPerseus keeps Git's automatic gc off in this repository while this step can be undone"),
         "{}",
         logged(&oplog)
     );
@@ -1345,16 +1345,16 @@ async fn the_look_knows_an_operation_in_progress() {
         .unwrap();
     assert_eq!(
         cannot(&writer),
-        CannotUndo::MadeDuringOperation(memegit_core::read::status::OpKind::Merge)
+        CannotUndo::MadeDuringOperation(perseus_core::read::status::OpKind::Merge)
     );
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_removal_whose_record_cannot_be_made_is_refused_and_removes_nothing() {
     let (repo, _) = with_origin();
-    let memegit = repo.repo().git_dir().join("memegit");
-    std::fs::create_dir_all(&memegit).unwrap();
-    std::fs::write(memegit.join("undo"), b"in the way").unwrap();
+    let perseus = repo.repo().git_dir().join("perseus");
+    std::fs::create_dir_all(&perseus).unwrap();
+    std::fs::write(perseus.join("undo"), b"in the way").unwrap();
     let (writer, _) = repo.writer();
     let before = (all_refs(&repo), local_config(&repo));
     let err = writer
@@ -1363,7 +1363,7 @@ async fn a_removal_whose_record_cannot_be_made_is_refused_and_removes_nothing() 
         .unwrap_err();
     assert!(
         err.message
-            .starts_with("memegit could not keep what undo needs, so nothing was changed."),
+            .starts_with("GitPerseus could not keep what undo needs, so nothing was changed."),
         "{err:?}"
     );
     assert_eq!((all_refs(&repo), local_config(&repo)), before);
@@ -1396,7 +1396,7 @@ async fn the_look_says_when_push_default_names_the_remote() {
 /// is still the confirmed one, the upstream settings) read through one repository handle.
 #[tokio::test]
 async fn a_removal_checks_through_one_handle() {
-    use memegit_core::write::history_ops::check_opens;
+    use perseus_core::write::history_ops::check_opens;
     let (repo, _) = with_origin();
     let seen = look(&repo, "origin");
     let (writer, _) = repo.writer();

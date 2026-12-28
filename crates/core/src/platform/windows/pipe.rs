@@ -241,7 +241,7 @@ pub(in crate::platform) fn peer_is_same_user(stream: &Stream) -> bool {
     pipe_conn::process_is_this_user(client)
 }
 
-/// [`super::super::prompt_endpoint`]: `\\.\pipe\memegit-` and 32 hex digits from 128 random
+/// [`super::super::prompt_endpoint`]: `\\.\pipe\perseus-` and 32 hex digits from 128 random
 /// bits; `dir` and `name` are not part of it (a pipe lives in no folder). If the random
 /// generator fails, `dir/name`, which [`listen`] refuses (not a pipe name), so the hub does
 /// not start rather than listen on a name someone could guess.
@@ -251,7 +251,7 @@ pub(in crate::platform) fn prompt_endpoint(dir: &Path, name: &str) -> PathBuf {
         return dir.join(name);
     }
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    PathBuf::from(format!("{}memegit-{hex}", pipe_name::LOCAL_PIPE_PREFIX))
+    PathBuf::from(format!("{}perseus-{hex}", pipe_name::LOCAL_PIPE_PREFIX))
 }
 
 /// [`super::super::prompt_parent_dir`]: the temporary folder, which on Windows is per user
@@ -276,7 +276,7 @@ mod tests {
         let a = endpoint();
         let text = a.to_str().unwrap();
         assert!(pipe_name::is_local_pipe_name(text), "{text}");
-        assert_eq!(text.len(), r"\\.\pipe\memegit-".len() + 32);
+        assert_eq!(text.len(), r"\\.\pipe\perseus-".len() + 32);
         assert_ne!(a, endpoint());
     }
 
@@ -303,7 +303,7 @@ mod tests {
     #[test]
     fn a_remote_or_malformed_name_is_refused_before_anything_is_opened() {
         for name in [
-            r"\\server\pipe\memegit-0123",
+            r"\\server\pipe\perseus-0123",
             r"\\.\pipe\..\x",
             r"C:\temp\askpass.sock",
         ] {

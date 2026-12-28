@@ -3,12 +3,12 @@
 //! pushing one tag. The settings are Git's own `gitflow.*` keys in the repository's
 //! configuration; the core writes them as a step.
 
-use memegit_core::CoreError;
-use memegit_core::read::flow::{self, FinishPlan, Flow, FlowState};
-use memegit_core::read::refs;
-use memegit_core::watch::ChangeScope;
-use memegit_core::write::OpOutcome;
-use memegit_core::write::flow_ops::{self, FlowSettings};
+use perseus_core::CoreError;
+use perseus_core::read::flow::{self, FinishPlan, Flow, FlowState};
+use perseus_core::read::refs;
+use perseus_core::watch::ChangeScope;
+use perseus_core::write::OpOutcome;
+use perseus_core::write::flow_ops::{self, FlowSettings};
 use tauri::{AppHandle, State};
 
 use super::history::ALL;
@@ -18,7 +18,7 @@ use super::repo::off_main;
 use crate::events::{op_progress, repo_changed};
 use crate::settings::MAX_PRIORITY_BRANCHES;
 use crate::state::{AppState, RepoId, check_priority_names};
-use memegit_core::graph::priority_glob;
+use perseus_core::graph::priority_glob;
 
 /// Sets up git flow in repository `id` with `settings`, as one step that cannot be
 /// undone; refused before anything is written when a branch or prefix will not do. Then
@@ -54,7 +54,7 @@ pub async fn flow_setup(
             Ok(tabs) => tabs,
             Err(e) => {
                 eprintln!(
-                    "memegit: could not add the git flow branches to the priority list: {}",
+                    "perseus: could not add the git flow branches to the priority list: {}",
                     e.message
                 );
                 Vec::new()
@@ -259,7 +259,7 @@ pub(crate) fn add_to_priority(
 mod tests {
     use super::*;
     use crate::state::tests::Fixture;
-    use memegit_core::write::FastForward;
+    use perseus_core::write::FastForward;
 
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
@@ -431,13 +431,13 @@ mod tests {
         git(&dir, &["commit", "-q", "--allow-empty", "-m", "login"]);
         git(&dir, &["switch", "-q", "main"]);
 
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         let env = crate::test_git::git_env_with(
             &dir,
             std::path::Path::new("/dev/null"),
             &crate::test_git::IDENTITY,
         );
-        state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
+        state.start_writes(perseus_core::write::EnvSource::fixed(env), |_| {});
         state.set_merge_fast_forward(true).unwrap();
         assert_eq!(state.fast_forward(), FastForward::WhenPossible);
         let id = state.open(&dir).unwrap().id;

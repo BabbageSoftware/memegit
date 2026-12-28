@@ -2,9 +2,9 @@
 //! operation is half done.
 //!
 //! Two implementations give the same answer: [`status_with_gix`] works in-process;
-//! [`status_with_git`] runs `git status --porcelain=v2 -z`. [`status`], the one memegit
+//! [`status_with_git`] runs `git status --porcelain=v2 -z`. [`status`], the one GitPerseus
 //! uses, reads in-process unless the repository configures a filter driver: reading the
-//! working tree in-process would then run the driver's program inside memegit, so real
+//! working tree in-process would then run the driver's program inside GitPerseus, so real
 //! `git status` reads it instead, with the environment `git` children get (the login
 //! shell's, where tools such as `git-lfs` are found) and Git's own trust rules.
 
@@ -92,11 +92,11 @@ pub struct RebaseStep {
 const GIT_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How [`status`] runs `git status` for a repository it must not read in-process: the
-/// Git memegit runs, and the environment `git` children start from (waited for only
+/// Git GitPerseus runs, and the environment `git` children start from (waited for only
 /// when `git status` runs).
 #[derive(Clone)]
 pub struct GitStatus {
-    /// The Git memegit runs.
+    /// The Git GitPerseus runs.
     pub git: GitLocation,
     /// The environment for `git` children: waited for only when `git status` runs.
     pub env: EnvSource,
@@ -108,7 +108,7 @@ pub enum StatusRoute {
     /// [`status_with_gix`]: the repository configures no filter driver.
     InProcess,
     /// `git status`: the repository configures a filter driver (`filter.<name>.clean`,
-    /// `smudge` or `process`), whose program must not run inside memegit.
+    /// `smudge` or `process`), whose program must not run inside GitPerseus.
     Git,
 }
 
@@ -176,7 +176,7 @@ fn route_of(gix: &gix::Repository) -> StatusRoute {
 }
 
 /// The status of `repo` from `git status --porcelain=v2 -z`, run with the environment
-/// memegit was started with.
+/// GitPerseus was started with.
 ///
 /// The child never writes the index (`GIT_OPTIONAL_LOCKS=0`), so it neither waits for nor
 /// blocks a write in progress, and it is stopped after ten seconds.
@@ -309,7 +309,7 @@ fn drain(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
 fn parse_porcelain_v2(out: &[u8]) -> Result<Status> {
     let malformed = |record: &[u8]| CoreError {
         kind: ErrorKind::GitFailed,
-        message: "git status printed something memegit does not understand.".into(),
+        message: "git status printed something GitPerseus does not understand.".into(),
         detail: Some(String::from_utf8_lossy(record).into_owned()),
         log_entry: None,
         access: None,

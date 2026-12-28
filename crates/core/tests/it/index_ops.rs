@@ -2,11 +2,11 @@
 //! repositories.
 
 use crate::common::{TestRepo, write_executable};
-use memegit_core::ErrorKind;
-use memegit_core::read::commits::ChangeKind;
-use memegit_core::read::diff::{self, DiffBody, FileDiff, LineKind, WorktreeSide};
-use memegit_core::write::SUBMODULE_NOT_DISCARDED;
-use memegit_core::write::patch::LineSelection;
+use perseus_core::ErrorKind;
+use perseus_core::read::commits::ChangeKind;
+use perseus_core::read::diff::{self, DiffBody, FileDiff, LineKind, WorktreeSide};
+use perseus_core::write::SUBMODULE_NOT_DISCARDED;
+use perseus_core::write::patch::LineSelection;
 
 fn paths(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
@@ -22,7 +22,7 @@ type Changes = Vec<(String, ChangeKind)>;
 /// `(path, kind)` of the staged and of the unstaged changes.
 fn changes(repo: &TestRepo) -> (Changes, Changes) {
     let status = crate::common::status(&repo.repo()).unwrap();
-    let list = |v: Vec<memegit_core::read::commits::FileChange>| {
+    let list = |v: Vec<perseus_core::read::commits::FileChange>| {
         let mut out: Vec<_> = v.into_iter().map(|c| (c.path, c.kind)).collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
@@ -1078,7 +1078,7 @@ async fn discard_refuses_a_tracked_file_whose_folder_is_now_a_file_or_a_link() {
 }
 
 /// A tracked submodule is a real folder on disk: discarding it would change the files
-/// inside it, which memegit never does, so the discard is refused with the app's sentence,
+/// inside it, which GitPerseus never does, so the discard is refused with the app's sentence,
 /// no Git command runs and nothing is discarded, the other file named with it neither.
 #[tokio::test]
 async fn discard_with_a_submodule_is_refused_and_leaves_everything_alone() {
@@ -1448,7 +1448,7 @@ async fn gpg_signing_failure_adds_the_pinentry_hint() {
 
     assert!(
         err.message.ends_with(
-            "Install a graphical pinentry (for example pinentry-mac) to sign commits from memegit."
+            "Install a graphical pinentry (for example pinentry-mac) to sign commits from GitPerseus."
         ),
         "{err:?}"
     );
@@ -1482,7 +1482,7 @@ async fn first_commit_in_an_empty_repository() {
 
 /// Copies `target/fixtures/tree` (the 50,000-file fixture, 200 files modified) and times
 /// `stage`, `unstage` and `stage_lines` of one modified file. Run with
-/// `cargo test -p memegit-core --release --test it index_ops:: -- --ignored --nocapture`.
+/// `cargo test -p perseus-core --release --test it index_ops:: -- --ignored --nocapture`.
 #[tokio::test]
 #[ignore = "timing: needs the fixtures from `npm run fixtures`"]
 async fn stage_timing_on_the_50000_file_fixture() {
@@ -1520,19 +1520,19 @@ async fn stage_timing_on_the_50000_file_fixture() {
         .unwrap()
         .success();
     assert!(ok, "copy the fixture");
-    let repo = memegit_core::Repo::open_isolated(&copy).unwrap();
-    let git = memegit_core::platform::locate_git().unwrap();
-    let oplog = std::sync::Arc::new(memegit_core::oplog::OpLog::new(|_| {}));
+    let repo = perseus_core::Repo::open_isolated(&copy).unwrap();
+    let git = perseus_core::platform::locate_git().unwrap();
+    let oplog = std::sync::Arc::new(perseus_core::oplog::OpLog::new(|_| {}));
     let home = root.path().join("home");
     let env = crate::common::git_env(&home, std::path::Path::new("/dev/null"));
-    let runner = memegit_core::write::GitRunner::new(
+    let runner = perseus_core::write::GitRunner::new(
         git,
-        memegit_core::write::EnvSource::fixed(env),
+        perseus_core::write::EnvSource::fixed(env),
         oplog,
         None,
         None,
     );
-    let writer = memegit_core::write::RepoWriter::new(repo.clone(), std::sync::Arc::new(runner), 1);
+    let writer = perseus_core::write::RepoWriter::new(repo.clone(), std::sync::Arc::new(runner), 1);
     let one = vec![file.clone()];
     // Warm up, and let Git refresh the copied index's file times once.
     writer.stage(&one).await.unwrap();

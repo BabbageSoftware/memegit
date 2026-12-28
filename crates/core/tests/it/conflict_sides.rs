@@ -2,9 +2,9 @@
 //! on real conflicts made by real Git.
 
 use crate::common::TestRepo;
-use memegit_core::ErrorKind;
-use memegit_core::read::diff::MAX_DIFF_BYTES;
-use memegit_core::read::{SideText, conflict_sides};
+use perseus_core::ErrorKind;
+use perseus_core::read::diff::MAX_DIFF_BYTES;
+use perseus_core::read::{SideText, conflict_sides};
 
 /// A file's path and its content at the base, on `main` (ours) and on `other` (theirs).
 type Versions<'a> = (&'a str, &'a [u8], &'a [u8], &'a [u8]);

@@ -3,12 +3,12 @@
 //! of one, with its step and undo. Against local bare repositories over `file://`.
 
 use crate::common::{TestRepo, newest, undo_newest};
-use memegit_core::oplog::OpLog;
-use memegit_core::steps::{StepKind, UndoState};
-use memegit_core::write::CancelToken;
-use memegit_core::write::progress::Progress;
-use memegit_core::write::remote_ops::{ForcedPush, PullMode, PushTarget, PushTo};
-use memegit_core::{CoreError, ErrorKind};
+use perseus_core::oplog::OpLog;
+use perseus_core::steps::{StepKind, UndoState};
+use perseus_core::write::CancelToken;
+use perseus_core::write::progress::Progress;
+use perseus_core::write::remote_ops::{ForcedPush, PullMode, PushTarget, PushTo};
+use perseus_core::{CoreError, ErrorKind};
 
 fn ignore() -> impl Fn(Progress) + Send + 'static {
     |_| {}
@@ -740,7 +740,7 @@ async fn pull_of_the_current_branch_is_the_ordinary_pull() {
         )
         .await
         .unwrap();
-    assert_eq!(outcome, memegit_core::write::OpOutcome::Done);
+    assert_eq!(outcome, perseus_core::write::OpOutcome::Done);
     assert_eq!(ours.git(&["rev-parse", "HEAD"]), tip);
     assert!(ours.path().join("t.txt").exists());
     assert!(ran(&oplog, " fetch --prune --progress -- origin"));
@@ -846,22 +846,22 @@ async fn pull_of_a_branch_a_bare_main_repository_names_in_its_head_is_not_checke
     let new = branch_with_commit_on(&theirs, "feat");
     theirs.git(&["push", "-q", "origin", "feat"]);
     let other = tempfile::tempdir().unwrap();
-    let at = memegit_core::platform::canonical(other.path())
+    let at = perseus_core::platform::canonical(other.path())
         .unwrap()
         .join("wt");
     ours.git(&["switch", "-q", "--detach"]);
     ours.git(&["worktree", "add", "-q", "--detach", at.to_str().unwrap()]);
     ours.git(&["config", "core.bare", "true"]);
     ours.git(&["symbolic-ref", "HEAD", "refs/heads/feat"]);
-    let runner = memegit_core::write::GitRunner::new(
-        memegit_core::platform::locate_git().unwrap(),
-        memegit_core::write::EnvSource::fixed(ours.clean_env()),
+    let runner = perseus_core::write::GitRunner::new(
+        perseus_core::platform::locate_git().unwrap(),
+        perseus_core::write::EnvSource::fixed(ours.clean_env()),
         std::sync::Arc::new(OpLog::new(|_| {})),
         None,
         None,
     );
-    let linked = memegit_core::write::RepoWriter::new(
-        memegit_core::Repo::open_isolated(&at).unwrap(),
+    let linked = perseus_core::write::RepoWriter::new(
+        perseus_core::Repo::open_isolated(&at).unwrap(),
         std::sync::Arc::new(runner),
         2,
     );
@@ -878,7 +878,7 @@ async fn pull_of_a_branch_a_bare_main_repository_names_in_its_head_is_not_checke
     assert_eq!(ours.git(&["rev-parse", "refs/heads/feat"]), new);
     // Its worktree list has no main worktree either.
     let gix = gix::open(&at).unwrap();
-    let listed = memegit_core::read::worktrees::list(&gix);
+    let listed = perseus_core::read::worktrees::list(&gix);
     assert_eq!(listed.len(), 1);
     assert!(!listed[0].is_main);
 }
@@ -1057,7 +1057,7 @@ async fn a_switch_while_the_pull_waits_its_turn_never_pulls_another_branch() {
 /// handle, in the confirmation's read and in the push itself.
 #[tokio::test]
 async fn a_push_and_its_target_each_open_one_handle() {
-    use memegit_core::write::history_ops::check_opens;
+    use perseus_core::write::history_ops::check_opens;
     let remote = remote_with_commit();
     let local = TestRepo::clone_from(&remote);
     local.write("b.txt", b"b\n");

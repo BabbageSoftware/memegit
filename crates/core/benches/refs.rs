@@ -13,15 +13,15 @@
 //!
 //! No threshold is decided for it yet: `--gate` is accepted and it exits 0.
 //!
-//! `cargo bench -p memegit-core --bench refs`
+//! `cargo bench -p perseus-core --bench refs`
 
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use memegit_core::Repo;
-use memegit_core::read::refs::{self, Refs};
+use perseus_core::Repo;
+use perseus_core::read::refs::{self, Refs};
 
 /// Commits in the made repository's line.
 const COMMITS: usize = 2_000;

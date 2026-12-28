@@ -6,15 +6,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::common::{TestRepo, newest};
-use memegit_core::read::status::OpKind;
-use memegit_core::steps::{
+use perseus_core::read::status::OpKind;
+use perseus_core::steps::{
     self, Block, CannotUndo, Cover, CoverRequest, StepKind, UndoPlan, UndoState, UndoTarget, Wait,
 };
-use memegit_core::write::progress::Progress;
-use memegit_core::write::{
+use perseus_core::write::progress::Progress;
+use perseus_core::write::{
     CancelToken, ConflictSide, FastForward, OpOutcome, RepoWriter, ResetMode,
 };
-use memegit_core::{ErrorKind, Repo};
+use perseus_core::{ErrorKind, Repo};
 
 fn ignore() -> impl Fn(Progress) + Send + 'static {
     |_| {}
@@ -225,7 +225,7 @@ async fn log_entries_carry_their_repository_step_and_main_command() {
     let before = oplog.list().len();
     // A command run outside a step.
     writer
-        .run(memegit_core::write::GitCmd::new(["rev-parse", "HEAD"]))
+        .run(perseus_core::write::GitCmd::new(["rev-parse", "HEAD"]))
         .await
         .unwrap();
     let helpers = &oplog.list()[before..];
@@ -892,14 +892,14 @@ async fn the_listener_hears_every_change() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_before_record_refuses_a_promised_discard_and_changes_nothing() {
     let repo = changed();
-    let memegit = Repo::open_isolated(repo.path())
+    let perseus = Repo::open_isolated(repo.path())
         .unwrap()
         .git_dir()
-        .join("memegit");
-    std::fs::create_dir_all(&memegit).unwrap();
-    std::fs::write(memegit.join("undo"), b"in the way").unwrap();
+        .join("perseus");
+    std::fs::create_dir_all(&perseus).unwrap();
+    std::fs::write(perseus.join("undo"), b"in the way").unwrap();
     let (writer, _) = repo.writer();
-    let request = memegit_core::steps::CoverRequest::Discard {
+    let request = perseus_core::steps::CoverRequest::Discard {
         paths: paths(&["a.txt"]),
     };
     assert!(writer.undo_cover(request).await.unwrap().undoable);
@@ -908,7 +908,7 @@ async fn a_failed_before_record_refuses_a_promised_discard_and_changes_nothing()
     assert_eq!(err.kind, ErrorKind::Io);
     assert!(
         err.message
-            .starts_with("memegit could not keep what undo needs, so nothing was changed."),
+            .starts_with("GitPerseus could not keep what undo needs, so nothing was changed."),
         "{err:?}"
     );
     assert!(err.detail.is_some());
@@ -919,12 +919,12 @@ async fn a_failed_before_record_refuses_a_promised_discard_and_changes_nothing()
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_before_record_lets_a_stage_go_ahead_and_the_step_cannot_be_undone() {
     let repo = changed();
-    let memegit = Repo::open_isolated(repo.path())
+    let perseus = Repo::open_isolated(repo.path())
         .unwrap()
         .git_dir()
-        .join("memegit");
-    std::fs::create_dir_all(&memegit).unwrap();
-    std::fs::write(memegit.join("undo"), b"in the way").unwrap();
+        .join("perseus");
+    std::fs::create_dir_all(&perseus).unwrap();
+    std::fs::write(perseus.join("undo"), b"in the way").unwrap();
     let (writer, _) = repo.writer();
     writer.stage(&paths(&["a.txt"])).await.unwrap();
     assert_eq!(repo.index_content("a.txt"), b"two\n");

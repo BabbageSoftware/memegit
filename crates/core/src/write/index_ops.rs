@@ -25,9 +25,9 @@ use crate::write::patch::{self, LineSelection};
 use crate::write::{CancelToken, GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, HeadState, Repo, Result, platform};
 
-/// What a discard that names a submodule answers, with nothing discarded: memegit never
+/// What a discard that names a submodule answers, with nothing discarded: GitPerseus never
 /// changes the files inside a submodule, and Git cannot discard the entry otherwise.
-pub const SUBMODULE_NOT_DISCARDED: &str = "memegit does not change files inside a \
+pub const SUBMODULE_NOT_DISCARDED: &str = "GitPerseus does not change files inside a \
     submodule. Open the submodule as its own repository to discard changes there. Nothing \
     was discarded.";
 
@@ -139,7 +139,7 @@ impl RepoWriter {
     /// symbolic link or a file, neither tracked nor present, a tracked file that is now a
     /// folder, or a separate repository, nothing is discarded and the error names it. A
     /// checked-out submodule, or a path inside a submodule, named in `paths` is refused the
-    /// same way, with [`SUBMODULE_NOT_DISCARDED`]: memegit never changes the files inside
+    /// same way, with [`SUBMODULE_NOT_DISCARDED`]: GitPerseus never changes the files inside
     /// one.
     pub async fn discard(&self, paths: &[String]) -> Result<()> {
         if paths.is_empty() {
@@ -497,7 +497,7 @@ fn plan_discard(repo: &Repo, paths: &[String]) -> Result<DiscardPlan> {
             .map(|e| e.mode);
         let tracked = mode.is_some();
         // A submodule (a commit entry) is a real folder. Discarding its changes would mean
-        // changing the files inside it, which memegit never does (a restore that recursed
+        // changing the files inside it, which GitPerseus never does (a restore that recursed
         // into it would put back its files and empty its index), so nothing is discarded.
         let submodule = mode == Some(gix::index::entry::Mode::COMMIT);
         // A path inside a submodule (the interface lists only the submodule's entry): Git's
@@ -518,27 +518,27 @@ fn plan_discard(repo: &Repo, paths: &[String]) -> Result<DiscardPlan> {
             // Git's restore would put an empty folder in its place.
             (true, OnDisk::Other) if submodule => {
                 return refuse(format!(
-                    "{path:?} is a submodule but is now a file or a symbolic link; memegit \
+                    "{path:?} is a submodule but is now a file or a symbolic link; GitPerseus \
                      does not replace it. Nothing was discarded."
                 ));
             }
             (_, OnDisk::Unreadable) => {
                 return refuse(format!(
-                    "memegit could not look at {path:?} (no permission, or the disk could \
+                    "GitPerseus could not look at {path:?} (no permission, or the disk could \
                      not be read). Nothing was discarded."
                 ));
             }
             // Restoring would first delete what is there, or write through it.
             (true, OnDisk::Folder) => {
                 return refuse(format!(
-                    "{path:?} is tracked as a file but is now a folder; memegit does not \
+                    "{path:?} is tracked as a file but is now a folder; GitPerseus does not \
                      delete its contents. Nothing was discarded."
                 ));
             }
             (_, OnDisk::Blocked) => {
                 return refuse(format!(
                     "{path:?} is inside something that is no longer a folder (a file or a \
-                     symbolic link); memegit does not replace it. Nothing was discarded."
+                     symbolic link); GitPerseus does not replace it. Nothing was discarded."
                 ));
             }
             (true, OnDisk::Missing | OnDisk::Other) => plan.tracked.push(name.to_owned()),
@@ -551,7 +551,7 @@ fn plan_discard(repo: &Repo, paths: &[String]) -> Result<DiscardPlan> {
                     .is_ok()
                 {
                     return refuse(format!(
-                        "{path:?} is a separate Git repository; memegit does not delete \
+                        "{path:?} is a separate Git repository; GitPerseus does not delete \
                          it. Nothing was discarded."
                     ));
                 }

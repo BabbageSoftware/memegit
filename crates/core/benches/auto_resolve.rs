@@ -7,12 +7,12 @@
 //! the median of 21 calls after 2 warm-ups, the parse cache emptied before each call (a run
 //! empties it when it ends).
 //!
-//! `cargo bench -p memegit-core --bench auto_resolve -- --gate` exits non-zero unless the
+//! `cargo bench -p perseus-core --bench auto_resolve -- --gate` exits non-zero unless the
 //! 200-line median is < 20 ms and the 3,000-line median is < 150 ms.
 
 use std::time::Instant;
 
-use memegit_core::resolve::{Verdict, resolve};
+use perseus_core::resolve::{Verdict, resolve};
 
 const RUNS: usize = 21;
 const WARMUP: usize = 2;

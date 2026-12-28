@@ -3,10 +3,10 @@
 //! `file://`.
 
 use crate::common::{TestRepo, newest, undo_newest};
-use memegit_core::steps::{Block, CannotUndo, StepKind, UndoState, UndoTarget};
-use memegit_core::write::CancelToken;
-use memegit_core::write::progress::Progress;
-use memegit_core::{CoreError, ErrorKind};
+use perseus_core::steps::{Block, CannotUndo, StepKind, UndoState, UndoTarget};
+use perseus_core::write::CancelToken;
+use perseus_core::write::progress::Progress;
+use perseus_core::{CoreError, ErrorKind};
 
 fn ignore() -> impl Fn(Progress) + Send + 'static {
     |_| {}
@@ -149,7 +149,9 @@ async fn undoing_a_tag_deletes_it_with_head_elsewhere() {
     let undo = oplog.list().into_iter().last().unwrap().command;
     assert_eq!(
         undo,
-        format!("git update-ref -m 'memegit: undo Tag main as 1.4.0' -d refs/tags/1.4.0 {object}")
+        format!(
+            "git update-ref -m 'GitPerseus: undo Tag main as 1.4.0' -d refs/tags/1.4.0 {object}"
+        )
     );
 }
 

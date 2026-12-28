@@ -207,7 +207,7 @@ fn start_timer<F: Fn(Progress) + Send + 'static>(
 ) -> Option<std::thread::JoinHandle<()>> {
     let shared = paced.clone();
     std::thread::Builder::new()
-        .name("memegit-progress".into())
+        .name("perseus-progress".into())
         .spawn(move || {
             let (state, wake) = &*shared;
             let mut paced = lock(state);

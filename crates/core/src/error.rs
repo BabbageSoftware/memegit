@@ -51,7 +51,7 @@ pub enum ErrorKind {
     BareRepo,
     /// No usable `git` program was found.
     GitMissing,
-    /// The `git` program found is older than the version memegit needs.
+    /// The `git` program found is older than the version GitPerseus needs.
     GitTooOld,
     /// A path from the interface the core may not act on: not inside the working tree, or
     /// not the folder the folder picker last returned (a clone's or a new repository's).
@@ -99,7 +99,7 @@ pub enum ErrorKind {
     /// GitHub refused a pull request as already open from the branch into the target: the
     /// interface asks for the branch's open pull requests again.
     PullAlreadyOpen,
-    /// GitHub refused a pull request for a reason memegit does not tell apart ("any
+    /// GitHub refused a pull request for a reason GitPerseus does not tell apart ("any
     /// other 422"): the interface asks for the branch's open pull requests again.
     PullRefused,
     /// A run the GitHub sign-in was to answer failed after one of its questions was refused

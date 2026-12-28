@@ -339,7 +339,7 @@ pub(crate) fn stored_address(config: &gix::config::File, name: &str) -> Option<S
 /// The configuration key that holds the person's choice of active remote, in the
 /// repository's own configuration. Its value is never passed to Git: it is only compared
 /// with the configured remotes' names.
-pub const ACTIVE_REMOTE_KEY: &str = "memegit.activeRemote";
+pub const ACTIVE_REMOTE_KEY: &str = "perseus.activeRemote";
 
 /// Whether configured remote `name` can be the active remote: not empty, not starting with
 /// `-` (Git could read it as an option), and not `.` (Git reads `branch.<b>.remote = .` as

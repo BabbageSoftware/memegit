@@ -99,7 +99,7 @@ impl RepoWriter {
     }
 
     /// `git cherry-pick <oid>`. A merge commit is refused: picking one needs a choice of
-    /// parent, which memegit does not offer.
+    /// parent, which GitPerseus does not offer.
     pub async fn cherry_pick(&self, oid: &str) -> Result<OpOutcome> {
         let id = parse_oid(oid)?;
         let spec = StepSpec {
@@ -164,7 +164,7 @@ impl RepoWriter {
     }
 
     /// `git revert --no-edit <oid>`. A merge commit is refused: reverting one needs a
-    /// choice of parent, which memegit does not offer.
+    /// choice of parent, which GitPerseus does not offer.
     pub async fn revert(&self, oid: &str) -> Result<OpOutcome> {
         let id = parse_oid(oid)?;
         let spec = StepSpec {
@@ -208,7 +208,7 @@ impl RepoWriter {
 
 /// The reset's body, within `turn`: refused when `oid` names no commit, and for `Hard`
 /// when a tracked file became a folder holding files; then `git reset --soft|--mixed <oid>
-/// --`, or `git reset --hard --no-recurse-submodules <oid> --`: memegit's hard reset never
+/// --`, or `git reset --hard --no-recurse-submodules <oid> --`: GitPerseus's hard reset never
 /// reaches into submodules, whatever `submodule.recurse` says, so it cannot discard work
 /// inside one that its question did not name and undo cannot bring back.
 pub(crate) async fn reset_in_turn(turn: &WriteTurn<'_>, oid: &str, mode: ResetMode) -> Result<()> {
@@ -500,7 +500,7 @@ fn single_parent_commits(repo: &Repo, ids: &[ObjectId], action: &str) -> Result<
             .map_err(|_| refused(format!("There is no commit {id} in this repository.")))?;
         if commit.parent_ids().count() > 1 {
             return Err(refused(format!(
-                "Commit {} is a merge commit. memegit cannot {action} a merge commit, because \
+                "Commit {} is a merge commit. GitPerseus cannot {action} a merge commit, because \
                  that needs a choice of which parent to compare it with.",
                 id.to_hex_with_len(10)
             )));

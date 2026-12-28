@@ -1,5 +1,5 @@
 //! The crash log: how and why each run of the app ended. One file, `crash.log`, in the app's
-//! local data folder ([`memegit_core::platform::app_local_data_dir`], the folder Tauri's
+//! local data folder ([`perseus_core::platform::app_local_data_dir`], the folder Tauri's
 //! `app_local_data_dir()` gives), with five kinds of record, each starting
 //! `[<UTC time>] <kind>:`:
 //!
@@ -30,7 +30,7 @@
 //!
 //! The log stays on this machine: nothing reads it back or sends it anywhere. It holds no
 //! secret: no environment, command line or file content is written, and a panic's message,
-//! the one free text, goes through [`memegit_core::oplog::redact_anywhere`] first. Over
+//! the one free text, goes through [`perseus_core::oplog::redact_anywhere`] first. Over
 //! [`MAX_LOG_BYTES`] at start it becomes `crash.prev.log` (one generation) and a new log
 //! starts.
 
@@ -87,7 +87,7 @@ struct Session {
 /// crashes. The first thing `run` does; does nothing when the folder is not known. Every
 /// failure is ignored: the app runs without a crash log rather than not at all.
 pub fn install() {
-    let Some(dir) = memegit_core::platform::app_local_data_dir() else {
+    let Some(dir) = perseus_core::platform::app_local_data_dir() else {
         return;
     };
     chain_hook(dir.join(FILE_NAME));
@@ -101,7 +101,7 @@ pub fn install() {
     // write to it.
     #[cfg(windows)]
     if let Ok(file) = open_append(&dir.join(FILE_NAME)) {
-        memegit_core::platform::record_native_crashes(file);
+        perseus_core::platform::record_native_crashes(file);
     }
     let _ = DIR.set(dir);
 }
@@ -122,8 +122,8 @@ pub fn begin_session(measuring: bool) {
         measuring,
         std::process::id(),
         SystemTime::now(),
-        memegit_core::platform::module_base(),
-        &memegit_core::platform::process_alive,
+        perseus_core::platform::module_base(),
+        &perseus_core::platform::process_alive,
     ) {
         let _ = SESSION.set(session);
     }
@@ -188,7 +188,7 @@ fn record_of(info: &std::panic::PanicHookInfo<'_>) -> String {
     panic_record(
         SystemTime::now(),
         std::process::id(),
-        memegit_core::platform::module_base(),
+        perseus_core::platform::module_base(),
         &name,
         &location,
         message,
@@ -229,12 +229,12 @@ fn panic_record(
     out
 }
 
-/// What every heading says of the run: `memegit <version>, <os> <arch>, pid <pid>` and, when
+/// What every heading says of the run: `GitPerseus <version>, <os> <arch>, pid <pid>` and, when
 /// known, `, module base 0x…` (as many hexadecimal digits as a pointer has, as the
 /// native-crash line writes it).
 fn about_run(pid: u32, base: Option<usize>) -> String {
-    let (os, arch) = (memegit_core::platform::OS_NAME, std::env::consts::ARCH);
-    let mut out = format!("memegit {VERSION}, {os} {arch}, pid {pid}");
+    let (os, arch) = (perseus_core::platform::OS_NAME, std::env::consts::ARCH);
+    let mut out = format!("GitPerseus {VERSION}, {os} {arch}, pid {pid}");
     if let Some(base) = base {
         let digits = (usize::BITS / 4) as usize;
         out.push_str(&format!(", module base 0x{base:0digits$X}"));
@@ -285,7 +285,7 @@ fn start_session(
 /// [`MAX_MESSAGE_CHARS`] characters (with `…` when cut). Redacted before it is cut, so a
 /// cut never splits a secret into pieces that no longer match.
 fn message_line(message: &str) -> String {
-    let redacted: String = memegit_core::oplog::redact_anywhere(message);
+    let redacted: String = perseus_core::oplog::redact_anywhere(message);
     let flat: String = one_line(&redacted);
     match flat.char_indices().nth(MAX_MESSAGE_CHARS) {
         Some((at, _)) => format!("{}…", &flat[..at]),
@@ -495,8 +495,8 @@ mod tests {
             &backtrace,
         );
         let heading = format!(
-            "[2026-12-27T00:00:00Z] panic: memegit {VERSION}, {} {}, pid 42, thread 'main'\n",
-            memegit_core::platform::OS_NAME,
+            "[2026-12-27T00:00:00Z] panic: GitPerseus {VERSION}, {} {}, pid 42, thread 'main'\n",
+            perseus_core::platform::OS_NAME,
             std::env::consts::ARCH
         );
         assert!(record.starts_with(&heading), "{record}");
@@ -525,16 +525,16 @@ mod tests {
         );
         assert!(with.contains(&base), "{with}");
         #[cfg(unix)]
-        assert_eq!(memegit_core::platform::module_base(), None);
+        assert_eq!(perseus_core::platform::module_base(), None);
     }
 
     /// The two session records, one line each.
     #[test]
     fn start_and_exit_records_are_one_line() {
-        let (os, arch) = (memegit_core::platform::OS_NAME, std::env::consts::ARCH);
+        let (os, arch) = (perseus_core::platform::OS_NAME, std::env::consts::ARCH);
         assert_eq!(
             start_record(at(1_798_329_600), 77, None),
-            format!("[2026-12-27T00:00:00Z] start: memegit {VERSION}, {os} {arch}, pid 77\n")
+            format!("[2026-12-27T00:00:00Z] start: GitPerseus {VERSION}, {os} {arch}, pid 77\n")
         );
         assert_eq!(
             exit_record(at(1_798_329_600), "window 'main'\nclose requested"),
@@ -618,7 +618,7 @@ mod tests {
             .split("\n[")
             .find(|r| r.contains("thread 'crash-log-test'"))
             .unwrap_or_else(|| panic!("no record: {text}"));
-        assert!(record.contains("] panic: memegit "), "{record}");
+        assert!(record.contains("] panic: GitPerseus "), "{record}");
         assert!(record.contains("crash_log.rs:"), "{record}");
         assert!(
             record.contains("  message: crash-log test at https://[…]@host/x\n"),
@@ -724,6 +724,6 @@ mod tests {
         let identifier = conf["identifier"].as_str().unwrap();
         let tauri = dirs::data_local_dir().map(|dir| dir.join(identifier));
         assert!(tauri.is_some());
-        assert_eq!(memegit_core::platform::app_local_data_dir(), tauri);
+        assert_eq!(perseus_core::platform::app_local_data_dir(), tauri);
     }
 }

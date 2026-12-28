@@ -1,9 +1,9 @@
-//! The app's own SSH key pair: `memegit_ed25519` and `memegit_ed25519.pub` in a folder of
+//! The app's own SSH key pair: `perseus_ed25519` and `perseus_ed25519.pub` in a folder of
 //! the app's (next to its settings), the folder mode `0700`, the private key `0600`. Made
-//! by `/usr/bin/ssh-keygen -t ed25519` with no passphrase and the comment `memegit`;
+//! by `/usr/bin/ssh-keygen -t ed25519` with no passphrase and the comment `GitPerseus`;
 //! never made over an existing key.
 //!
-//! A new pair is made under pending names of its own (`memegit_ed25519.new.<pid>-<random>`
+//! A new pair is made under pending names of its own (`perseus_ed25519.new.<pid>-<random>`
 //! and that with `.pub`), unique to the run that makes it, and takes the key's names only
 //! by [`Pending::commit`], once GitHub has accepted its public half. Each file is linked
 //! into place by a call that fails when the name exists, never renamed over one: of two
@@ -21,19 +21,19 @@ use crate::{CoreError, ErrorKind, Result};
 pub const KEY_FOLDER: &str = "ssh";
 
 /// The private key's file name; the public key adds `.pub`.
-pub const KEY_FILE: &str = "memegit_ed25519";
+pub const KEY_FILE: &str = "perseus_ed25519";
 
 /// The start of a pending pair's private key's file name; the run's own part follows.
-const PENDING_FILE: &str = "memegit_ed25519.new";
+const PENDING_FILE: &str = "perseus_ed25519.new";
 
 /// The key's comment.
-const COMMENT: &str = "memegit";
+const COMMENT: &str = "GitPerseus";
 
 /// The longest public key file read.
 const MAX_PUBLIC: u64 = 4096;
 
 /// Said when the key's private file is there already: a new key is never made over one.
-pub const EXISTS: &str = "memegit already has an SSH key. Remove it first to make a new one.";
+pub const EXISTS: &str = "GitPerseus already has an SSH key. Remove it first to make a new one.";
 
 /// Said when a key GitHub accepted could not be put in place: it is listed there, unused.
 /// The same sentence as the GitHub section's after a removal.
@@ -78,7 +78,7 @@ fn remove_file(path: &Path) -> std::io::Result<()> {
 /// the key may be listed on GitHub, and the file is the person's to delete.
 fn half_left(path: &Path) -> String {
     format!(
-        "Half of memegit's SSH key is left from before: {}, without its private key. \
+        "Half of GitPerseus's SSH key is left from before: {}, without its private key. \
          The key may still be listed on GitHub: github.com/settings/keys. Delete the file \
          to make a new key.",
         path.display()
@@ -88,7 +88,7 @@ fn half_left(path: &Path) -> String {
 /// Said of a file this run made and could not remove.
 fn leftover(path: &Path) -> String {
     format!(
-        "A leftover file could not be removed: {}. memegit does not use it; you can delete it.",
+        "A leftover file could not be removed: {}. GitPerseus does not use it; you can delete it.",
         path.display()
     )
 }
@@ -120,7 +120,7 @@ pub fn generate(dir: &Path) -> Result<(Pending, String)> {
         return Err(CoreError::new(ErrorKind::Busy, half_left(&public)));
     }
     os::private_folder(dir)
-        .map_err(|e| io("Could not create memegit's folder for its SSH key.", e))?;
+        .map_err(|e| io("Could not create GitPerseus's folder for its SSH key.", e))?;
     let own = own_pending_name()?;
     let pending = Pending {
         dir: dir.to_path_buf(),
@@ -141,7 +141,7 @@ pub fn generate(dir: &Path) -> Result<(Pending, String)> {
     }
 }
 
-/// This run's pending private key's file name: `memegit_ed25519.new.<pid>-<random>`.
+/// This run's pending private key's file name: `perseus_ed25519.new.<pid>-<random>`.
 fn own_pending_name() -> Result<String> {
     #[cfg(test)]
     if let Some(name) = tests::NEXT_PENDING.with(|n| n.borrow_mut().take()) {
@@ -164,12 +164,12 @@ impl Pending {
 
     /// Puts the pair in place as the key: the public half first, so the private key (what
     /// makes a key exist) arrives last. Each half is linked to the key's name by a call
-    /// that fails when the name exists: a file put there meanwhile, by another memegit for
+    /// that fails when the name exists: a file put there meanwhile, by another GitPerseus for
     /// one, is never replaced nor deleted. The pending names go once both are in place.
     /// Called once GitHub has accepted the key: a failure says it is listed there, and
     /// leaves nothing this run made, or names what it could not remove. With the key in
     /// place, a pending name that could not be removed is no failure: the answer is the
-    /// notice that names it (`memegit's new SSH key is in place. A leftover file could not
+    /// notice that names it (`GitPerseus's new SSH key is in place. A leftover file could not
     /// be removed: PATH. …`).
     pub fn commit(self) -> Result<Option<String>> {
         let (public, private) = (public_path(&self.dir), private_path(&self.dir));
@@ -185,7 +185,7 @@ impl Pending {
         if let Err(e) = placed {
             left.extend(self.discard().err().unwrap_or_default());
             let mut message =
-                format!("Could not put memegit's new SSH key in place. {STILL_LISTED}");
+                format!("Could not put GitPerseus's new SSH key in place. {STILL_LISTED}");
             for path in &left {
                 message.push(' ');
                 message.push_str(&leftover(path));
@@ -193,7 +193,7 @@ impl Pending {
             return Err(io(message, e));
         }
         Ok(self.discard().err().map(|left| {
-            let mut notice = String::from("memegit's new SSH key is in place.");
+            let mut notice = String::from("GitPerseus's new SSH key is in place.");
             for path in &left {
                 notice.push(' ');
                 notice.push_str(&leftover(path));
@@ -238,7 +238,7 @@ fn read_public(public: &Path) -> Result<String> {
     if !line.starts_with("ssh-ed25519 ") || line.contains(['\n', '\r']) {
         return Err(CoreError::new(
             ErrorKind::Internal,
-            "ssh-keygen made a public key memegit does not recognise.",
+            "ssh-keygen made a public key GitPerseus does not recognise.",
         ));
     }
     Ok(line)
@@ -256,14 +256,14 @@ pub fn fingerprint(dir: &Path) -> Result<Option<String>> {
 /// pair of another run is never touched.
 pub fn remove(dir: &Path) -> Result<()> {
     for path in [private_path(dir), public_path(dir)] {
-        remove_file(&path).map_err(|e| io("Could not delete memegit's SSH key.", e))?;
+        remove_file(&path).map_err(|e| io("Could not delete GitPerseus's SSH key.", e))?;
     }
     Ok(())
 }
 
-/// The title the key gets on GitHub: `memegit (YYYY-MM-DD)`, today's local date.
+/// The title the key gets on GitHub: `GitPerseus (YYYY-MM-DD)`, today's local date.
 pub fn title() -> String {
-    format!("memegit ({})", os::local_date())
+    format!("GitPerseus ({})", os::local_date())
 }
 
 #[cfg(test)]
@@ -314,7 +314,7 @@ mod tests {
         let (_tmp, dir) = key_dir();
         let (pending, line) = generate(&dir).unwrap();
         assert!(line.starts_with("ssh-ed25519 "), "{line}");
-        assert!(line.ends_with(" memegit"), "{line}");
+        assert!(line.ends_with(" GitPerseus"), "{line}");
         #[cfg(unix)]
         assert_eq!(mode(&dir), 0o700);
         #[cfg(unix)]
@@ -458,7 +458,7 @@ mod tests {
         assert_eq!(
             err.message,
             format!(
-                "Half of memegit's SSH key is left from before: {}, without its private key. \
+                "Half of GitPerseus's SSH key is left from before: {}, without its private key. \
                  The key may still be listed on GitHub: github.com/settings/keys. Delete the \
                  file to make a new key.",
                 public_path(&dir).display()
@@ -496,7 +496,7 @@ mod tests {
     fn a_commit_never_replaces_nor_deletes_a_key_put_in_place_meanwhile() {
         let (_tmp, dir) = key_dir();
         let (pending, _) = generate(&dir).unwrap();
-        // Another memegit committed its own key in between.
+        // Another GitPerseus committed its own key in between.
         std::fs::write(private_path(&dir), "theirs").unwrap();
         let err = pending.commit().unwrap_err();
         assert!(err.message.ends_with(STILL_LISTED), "{}", err.message);
@@ -530,7 +530,7 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(
             err.message.contains(&format!(
-                "A leftover file could not be removed: {}. memegit does not use it; you can \
+                "A leftover file could not be removed: {}. GitPerseus does not use it; you can \
                  delete it.",
                 own.display()
             )),
@@ -559,8 +559,8 @@ mod tests {
         let notice = notice.unwrap().expect("a notice");
         assert!(
             notice.starts_with(&format!(
-                "memegit's new SSH key is in place. A leftover file could not be removed: {}. \
-                 memegit does not use it; you can delete it.",
+                "GitPerseus's new SSH key is in place. A leftover file could not be removed: {}. \
+                 GitPerseus does not use it; you can delete it.",
                 own.display()
             )),
             "{notice}"
@@ -598,7 +598,7 @@ mod tests {
     fn the_title_has_the_date() {
         let t = title();
         let date = t
-            .strip_prefix("memegit (")
+            .strip_prefix("GitPerseus (")
             .unwrap()
             .strip_suffix(')')
             .unwrap();

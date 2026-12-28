@@ -115,7 +115,7 @@ fn the_clean_environment_holds_only_its_own_variables_inside_the_test_s_folder()
 
 /// Set (to the hostile home) only in the child that
 /// [`a_test_s_git_never_sees_the_developer_s_environment`] starts.
-const HOSTILE: &str = "MEMEGIT_TEST_HOSTILE_HOME";
+const HOSTILE: &str = "PERSEUS_TEST_HOSTILE_HOME";
 
 /// Every hostile value contains this, so one search finds any that got through.
 const MARK: &str = "hostile-7c1e";
@@ -134,7 +134,7 @@ const MARK: &str = "hostile-7c1e";
 #[test]
 fn a_test_s_git_never_sees_the_developer_s_environment() {
     let hostile = tempfile::tempdir().unwrap();
-    let home = memegit_core::platform::canonical(hostile.path()).unwrap();
+    let home = perseus_core::platform::canonical(hostile.path()).unwrap();
     let config = format!(
         "[alias]\n\tst = !echo {MARK}\n[core]\n\thooksPath = {home}/{MARK}-hooks\n\
          [filter \"lfs\"]\n\tclean = false {MARK}\n\tsmudge = false {MARK}\n\
@@ -336,7 +336,7 @@ fn hostile_environment_in_child() {
     // global configuration ignores (`core.excludesFile`) and hides
     // (`status.showUntrackedFiles=no`).
     t.write("u-1.txt", b"u\n");
-    let untracked = |status: memegit_core::read::status::Status| -> bool {
+    let untracked = |status: perseus_core::read::status::Status| -> bool {
         status.unstaged.iter().any(|f| f.path == "u-1.txt")
     };
     assert!(
@@ -347,7 +347,7 @@ fn hostile_environment_in_child() {
         untracked(common::status(&t.repo()).unwrap()),
         "the runner's route"
     );
-    let gix = memegit_core::read::status::status_with_gix(&t.repo()).unwrap();
+    let gix = perseus_core::read::status::status_with_gix(&t.repo()).unwrap();
     assert!(untracked(gix), "the in-process read");
 
     // `Repo::init`'s Git (it runs in a clean child of its own): the hostile `GIT_DIR` does

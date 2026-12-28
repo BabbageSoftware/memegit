@@ -433,10 +433,11 @@ pub(in crate::platform) fn stat_fields(meta: &Metadata) -> super::super::StatFie
 /// The error of [`canonical`] for a path whose plain form would name another file or is too
 /// long.
 const LONG_FORM_ONLY: &str =
-    "memegit cannot open a folder whose path Windows can reach only in its long form.";
+    "GitPerseus cannot open a folder whose path Windows can reach only in its long form.";
 
 /// The error of [`canonical`] for a folder on a volume with no drive letter.
-const NO_DRIVE_LETTER: &str = "memegit cannot open a folder on a volume that has no drive letter.";
+const NO_DRIVE_LETTER: &str =
+    "GitPerseus cannot open a folder on a volume that has no drive letter.";
 
 /// [`super::super::canonical`]: `std::fs::canonicalize` (every link and junction resolved;
 /// UNC shares kept as `\\server\share`), with the `\\?\` prefix taken off, so the app never

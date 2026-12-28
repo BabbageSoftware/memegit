@@ -273,7 +273,7 @@ impl RepoWriter {
     }
 
     /// Abandons the operation in progress with Git's own abort (`git merge|rebase|
-    /// cherry-pick|revert --abort`); memegit never resets or cleans by itself. HEAD and
+    /// cherry-pick|revert --abort`); GitPerseus never resets or cleans by itself. HEAD and
     /// the branch return to where they were before the operation started, and the files
     /// the operation changed, conflicted ones and their edits included, return to that
     /// state. Uncommitted changes that existed before it started, in files it did not
@@ -328,7 +328,7 @@ impl RepoWriter {
             let stages = conflict_stages(repo, path)?;
             if stages.iter().flatten().any(|e| e.mode.is_submodule()) {
                 return Err(refused(format!(
-                    "{path:?} is a submodule. memegit cannot take a side for a submodule; \
+                    "{path:?} is a submodule. GitPerseus cannot take a side for a submodule; \
                      resolve it in a terminal."
                 )));
             }
@@ -735,7 +735,7 @@ pub fn create_temp(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
         let mut random = [0u8; 6];
         platform::random_bytes(&mut random).map_err(|e| std::io::Error::other(e.message))?;
         let name: String = random.iter().map(|b| format!("{b:02x}")).collect();
-        let path = dir.join(format!(".memegit-{name}.tmp"));
+        let path = dir.join(format!(".perseus-{name}.tmp"));
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)

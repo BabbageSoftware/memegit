@@ -5,8 +5,8 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::common::TestRepo;
-use memegit_core::read::forecast::{Forecast, ForecastKind, WALK_LIMIT, forecast};
-use memegit_core::write::{FastForward, OpOutcome};
+use perseus_core::read::forecast::{Forecast, ForecastKind, WALK_LIMIT, forecast};
+use perseus_core::write::{FastForward, OpOutcome};
 
 const KINDS: [ForecastKind; 5] = [
     ForecastKind::Merge,
@@ -514,7 +514,7 @@ fn a_merge_across_the_edge_of_a_shallow_clone_is_unknown() {
     branch_ahead(&source, "f", 3);
     commits(&source, "main", 3);
     let dir = tempfile::tempdir().unwrap();
-    let clone = memegit_core::platform::canonical(dir.path())
+    let clone = perseus_core::platform::canonical(dir.path())
         .unwrap()
         .join("clone");
     let url = format!("file://{}", source.path().display());
@@ -537,7 +537,7 @@ fn a_merge_across_the_edge_of_a_shallow_clone_is_unknown() {
         &clone,
         &["fetch", "-q", "--depth", "1", "origin", "f:refs/heads/f"],
     );
-    let repo = memegit_core::Repo::open_isolated(&clone).unwrap();
+    let repo = perseus_core::Repo::open_isolated(&clone).unwrap();
     assert_eq!(
         forecast(
             &repo,

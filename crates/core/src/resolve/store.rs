@@ -1,4 +1,4 @@
-//! What automatic resolution keeps under the git directory, `memegit/auto-resolve/`:
+//! What automatic resolution keeps under the git directory, `perseus/auto-resolve/`:
 //! for each file it wrote, the file's bytes from before (`<hash of the path>.orig`), and
 //! one record (`record.json`) of the paths written, a hash of what was written and what
 //! was kept, for the stop of the operation it was written at.
@@ -33,7 +33,7 @@ use super::pure::Kept;
 use crate::Repo;
 
 /// The folder, under the git directory.
-const DIR: &str = "memegit/auto-resolve";
+const DIR: &str = "perseus/auto-resolve";
 /// The record's file name, in the folder.
 const RECORD: &str = "record.json";
 /// The largest record read: far above 200 entries of names and kept lists.

@@ -24,7 +24,7 @@ pub(super) fn ssh_keygen_env() -> Vec<(&'static str, std::ffi::OsString)> {
 }
 
 /// The Keychain item's service and account.
-const KEYCHAIN_SERVICE: &str = "com.memegit.app.github";
+const KEYCHAIN_SERVICE: &str = "com.gitperseus.app.github";
 /// The Keychain item's account: a fixed name, not the person's login (the login is kept
 /// inside the item's value, with the token).
 const KEYCHAIN_ACCOUNT: &str = "github.com";
@@ -76,7 +76,7 @@ pub fn copy_text(text: &str) -> Result<()> {
     }
 }
 
-/// The sign-in in the login Keychain: one generic password item of memegit's.
+/// The sign-in in the login Keychain: one generic password item of GitPerseus's.
 pub struct KeychainStore;
 
 /// The system's store on macOS: the Keychain.

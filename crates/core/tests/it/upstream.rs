@@ -3,7 +3,7 @@
 //! a server, and every remote is a local folder.
 
 use crate::common::TestRepo;
-use memegit_core::read::upstream::{Upstream, home_remote, upstream_of};
+use perseus_core::read::upstream::{Upstream, home_remote, upstream_of};
 
 /// A clone of a bare remote with one commit on `main`: `main` tracks `origin/main`.
 fn cloned() -> (TestRepo, TestRepo) {
@@ -148,7 +148,7 @@ fn home_remote_is_the_upstreams_remote_over_the_active_one() {
 fn home_remote_without_an_upstream_is_the_active_remote() {
     let (remote, local) = cloned();
     local.git(&["remote", "add", "fork", &remote.url()]);
-    local.git(&["config", "memegit.activeRemote", "fork"]);
+    local.git(&["config", "perseus.activeRemote", "fork"]);
     local.git(&["branch", "--no-track", "feature", "main"]);
     let repo = local.repo();
     assert_eq!(

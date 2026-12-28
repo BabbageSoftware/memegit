@@ -7,8 +7,8 @@
 mod common;
 
 use common::{TestRepo, undo_newest};
-use memegit_core::read::refs;
-use memegit_core::read::upstream::home_remote;
+use perseus_core::read::refs;
+use perseus_core::read::upstream::home_remote;
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_global_value_is_not_the_active_remote_and_does_not_refuse_the_undo() {
@@ -31,7 +31,7 @@ async fn a_global_value_is_not_the_active_remote_and_does_not_refuse_the_undo() 
     for name in ["a", "origin"] {
         repo.git(&["remote", "add", name, "https://github.com/o/r.git"]);
     }
-    repo.git(&["config", "--global", "memegit.activeRemote", "a"]);
+    repo.git(&["config", "--global", "perseus.activeRemote", "a"]);
 
     assert_eq!(
         refs::list(&repo.repo()).unwrap().active_remote.as_deref(),
@@ -48,9 +48,9 @@ async fn a_global_value_is_not_the_active_remote_and_does_not_refuse_the_undo() 
     let plan = writer.undo_plan().await.unwrap();
     assert_eq!(plan.refusal, None, "{plan:?}");
     undo_newest(&writer).await.unwrap();
-    assert!(!repo.try_git(&["config", "--local", "--get", "memegit.activeRemote"]));
+    assert!(!repo.try_git(&["config", "--local", "--get", "perseus.activeRemote"]));
     assert_eq!(
-        repo.git(&["config", "--global", "memegit.activeRemote"]),
+        repo.git(&["config", "--global", "perseus.activeRemote"]),
         "a"
     );
     assert_eq!(

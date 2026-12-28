@@ -576,7 +576,7 @@ impl RepoWriter {
             }
             // Someone may have checked it out while the fetch ran.
             not_moved_here(turn, &gix, branch, &full, "while its fetch ran")?;
-            let reason = format!("memegit: pull {branch} from {from} (fast-forward)");
+            let reason = format!("GitPerseus: pull {branch} from {from} (fast-forward)");
             turn.run(GitCmd::new([
                 "update-ref",
                 "--no-deref",
@@ -1027,7 +1027,7 @@ impl RepoWriter {
         .await
     }
 
-    /// Makes remote `name` the active remote: writes it to `memegit.activeRemote` in the
+    /// Makes remote `name` the active remote: writes it to `perseus.activeRemote` in the
     /// repository's own configuration (every earlier value of the key replaced). Refused
     /// before Git writes anything unless `name` is, byte for byte, one of the names `git
     /// remote` lists (`There is no remote named "NAME".`), and when it starts with `-`
@@ -1097,7 +1097,7 @@ const MAX_REMOTE_NAME_BYTES: usize = 255;
 /// The most characters of a refused name its refusal quotes.
 const SHOWN_NAME_CHARS: usize = 40;
 
-/// Whether `name` is a remote name memegit adds: 1 to [`MAX_REMOTE_NAME_BYTES`] bytes of
+/// Whether `name` is a remote name GitPerseus adds: 1 to [`MAX_REMOTE_NAME_BYTES`] bytes of
 /// letters, digits, `.`, `_` and `-`, not starting with `.` or `-`, not ending with `.`
 /// or `.lock`, without `..`, and not `HEAD` in any letter case. Git accepts more (`]`,
 /// `"`, `@`, format characters), but `git remote remove` cannot remove a name with `]`,

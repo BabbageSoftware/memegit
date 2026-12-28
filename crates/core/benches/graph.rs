@@ -1,6 +1,6 @@
 //! Commit graph speed and memory on the 100,000-commit fixture (`target/fixtures/history`).
 //!
-//! `cargo bench -p memegit-core --bench graph -- --gate` exits non-zero unless:
+//! `cargo bench -p perseus-core --bench graph -- --gate` exits non-zero unless:
 //! - the first 2,000 rows are known < 150 ms after `start`, and
 //! - the layout is complete < 1,500 ms after `start`,
 //!
@@ -56,8 +56,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use memegit_core::Repo;
-use memegit_core::graph::{GraphLen, GraphOptions, GraphScope, GraphStore, RunTo, run};
+use perseus_core::Repo;
+use perseus_core::graph::{GraphLen, GraphOptions, GraphScope, GraphStore, RunTo, run};
 
 /// Commits in the fixture: every store's limit.
 const FIXTURE_COMMITS: u32 = 100_000;
@@ -604,7 +604,7 @@ fn upstream_fixture() -> PathBuf {
 const UPSTREAM_FIXTURE_VERSION: u32 = 2;
 /// The file in [`upstream_fixture`]'s `.git` that records what it was built from: the
 /// fixture's `main` and [`UPSTREAM_FIXTURE_VERSION`].
-const UPSTREAM_FIXTURE_STAMP: &str = "memegit-bench-built-from";
+const UPSTREAM_FIXTURE_STAMP: &str = "perseus-bench-built-from";
 /// First-parent steps from `main`'s tip to `bench/old`, the upstream fixture's HEAD.
 const OLD_HEAD_STEPS: u32 = 30_000;
 

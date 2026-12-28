@@ -4,19 +4,19 @@
 //! runner's environment says `GIT_EDITOR=true` unless the app sets its own).
 
 use crate::common::{TestRepo, newest, undo_newest};
-use memegit_core::ErrorKind;
-use memegit_core::read::rebase_list::{
+use perseus_core::ErrorKind;
+use perseus_core::read::rebase_list::{
     DETACHED, HOLDS_MERGE, MAX_COMMITS, NOT_ON_BRANCH, RebaseFrom, RebaseList, rebase_list,
     rebase_starts,
 };
-use memegit_core::read::status::{OpKind, RebaseStep};
-use memegit_core::steps::{StepKind, UndoState};
-use memegit_core::write::conflict_ops::{STAGED_AT_REFUSED_MESSAGE, UNSTAGED};
-use memegit_core::write::rebase_interactive::{AMEND_FAILED, MESSAGE_REFUSED};
-use memegit_core::write::rebase_interactive::{
+use perseus_core::read::status::{OpKind, RebaseStep};
+use perseus_core::steps::{StepKind, UndoState};
+use perseus_core::write::conflict_ops::{STAGED_AT_REFUSED_MESSAGE, UNSTAGED};
+use perseus_core::write::rebase_interactive::{AMEND_FAILED, MESSAGE_REFUSED};
+use perseus_core::write::rebase_interactive::{
     CHANGED, EMPTY_MESSAGE, NOTHING_LEFT, RebaseAction, RebaseLine, RebasePlan, UNCOMMITTED,
 };
-use memegit_core::write::{OpOutcome, RepoWriter, ResetMode};
+use perseus_core::write::{OpOutcome, RepoWriter, ResetMode};
 
 use RebaseAction::{Drop, Fixup, Pick, Reword, Squash};
 
@@ -86,14 +86,14 @@ fn files_at(repo: &TestRepo, rev: &str) -> Vec<String> {
 
 fn leftovers(repo: &TestRepo) -> Vec<String> {
     let git = repo.path().join(".git");
-    ["memegit-rebase", "rebase-merge/memegit"]
+    ["perseus-rebase", "rebase-merge/perseus"]
         .iter()
         .filter(|p| git.join(p).exists())
         .map(|p| p.to_string())
         .collect()
 }
 
-async fn run(writer: &RepoWriter, plan: &RebasePlan) -> memegit_core::Result<OpOutcome> {
+async fn run(writer: &RepoWriter, plan: &RebasePlan) -> perseus_core::Result<OpOutcome> {
     writer.rebase_interactive(plan).await
 }
 
@@ -158,7 +158,7 @@ fn the_read_refuses_what_the_design_refuses() {
     );
     assert_eq!(
         HOLDS_MERGE,
-        "These commits include a merge. memegit does not rebase merges interactively."
+        "These commits include a merge. GitPerseus does not rebase merges interactively."
     );
     // Detached.
     repo.git(&["switch", "-q", "--detach", &ids[4]]);
@@ -174,7 +174,7 @@ fn more_than_200_commits_are_refused_with_their_number() {
     }
     assert_eq!(
         refusal(&repo, RebaseFrom::Commit(first.clone())),
-        "That is more than 200 commits. memegit rebases up to 200 interactively."
+        "That is more than 200 commits. GitPerseus rebases up to 200 interactively."
     );
     let second = repo.git(&["rev-parse", "HEAD~199"]);
     assert_eq!(list(&repo, RebaseFrom::Commit(second)).commits.len(), 200);
@@ -466,7 +466,7 @@ fn conflicting() -> (TestRepo, Vec<String>, String) {
     (repo, ids, other)
 }
 
-fn status_of(repo: &TestRepo) -> memegit_core::read::status::Status {
+fn status_of(repo: &TestRepo) -> perseus_core::read::status::Status {
     crate::common::status(&repo.repo()).unwrap()
 }
 
@@ -495,7 +495,7 @@ async fn a_conflict_stops_and_continue_carries_on_with_every_message() {
         })
     );
     assert_eq!(newest(&writer).undo, UndoState::InProgress(OpKind::Rebase));
-    assert_eq!(leftovers(&repo), ["rebase-merge/memegit"]);
+    assert_eq!(leftovers(&repo), ["rebase-merge/perseus"]);
 
     repo.write("two.txt", b"two resolved\n");
     writer.conflict_mark_resolved("two.txt").await.unwrap();
@@ -607,7 +607,7 @@ async fn undo_puts_the_branch_back_where_it_was() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_folder_left_by_a_killed_run_is_found_by_its_name() {
     let (repo, ids) = four();
-    let staging = repo.path().join(".git/memegit-rebase");
+    let staging = repo.path().join(".git/perseus-rebase");
     std::fs::create_dir(&staging).unwrap();
     std::fs::write(staging.join("todo"), b"pick nothing\n").unwrap();
     let from = RebaseFrom::Commit(ids[1].clone());
@@ -630,7 +630,7 @@ async fn what_the_app_writes_is_readable_by_the_person_only() {
     p.lines[0].message = Some("later\n".into());
     let (writer, _) = repo.writer();
     assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
-    let kept = repo.path().join(".git/rebase-merge/memegit");
+    let kept = repo.path().join(".git/rebase-merge/perseus");
     let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&kept), 0o700);
     let files: Vec<_> = std::fs::read_dir(&kept)
@@ -745,7 +745,7 @@ async fn an_unchanged_joined_message_is_the_messages_own_bytes_joined() {
 async fn a_leftover_folder_goes_when_no_rebase_needs_it() {
     let (repo, _) = four();
     let git = repo.path().join(".git");
-    let staging = git.join("memegit-rebase");
+    let staging = git.join("perseus-rebase");
 
     // The app was killed mid-run and the rebase has ended since: a fresh writer removes it.
     std::fs::create_dir(&staging).unwrap();
@@ -873,7 +873,7 @@ async fn undo_after_a_stop_and_a_continue_and_after_an_abort() {
     // Nothing to undo, said in words: "Cannot be undone: the rebase was aborted."
     assert_eq!(
         newest(&writer).undo,
-        UndoState::Cannot(memegit_core::steps::CannotUndo::Aborted(OpKind::Rebase))
+        UndoState::Cannot(perseus_core::steps::CannotUndo::Aborted(OpKind::Rebase))
     );
 }
 
@@ -910,7 +910,7 @@ async fn continue_after_the_app_started_again() {
 /// A writer over the repository at `path`, with `repo`'s isolated environment.
 fn writer_at(repo: &TestRepo, path: &std::path::Path) -> RepoWriter {
     let (runner, _) = repo.runner();
-    RepoWriter::new(memegit_core::Repo::open_isolated(path).unwrap(), runner, 2)
+    RepoWriter::new(perseus_core::Repo::open_isolated(path).unwrap(), runner, 2)
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -935,7 +935,7 @@ async fn in_a_linked_worktree_and_a_path_with_quotes_spaces_and_a_dollar() {
     repo.git(&["-C", d, "config", "user.name", "Test"]);
     repo.git(&["-C", d, "config", "user.email", "test@example.com"]);
     for path in [&linked, &odd] {
-        let core = memegit_core::Repo::open_isolated(path).unwrap();
+        let core = perseus_core::Repo::open_isolated(path).unwrap();
         let from = RebaseFrom::Commit(ids[2].clone());
         let l = rebase_list(&core, &from).unwrap();
         let mut p = plan(&l, from, &[Pick, Fixup, Reword]);
@@ -948,7 +948,7 @@ async fn in_a_linked_worktree_and_a_path_with_quotes_spaces_and_a_dollar() {
         assert_eq!(&raw[at + 2..], b"two, typed  \n\n# kept\n");
         assert_eq!(repo.git(&["-C", d, "log", "-1", "--format=%s"]), "four");
         let git_dir = core.git_dir().to_path_buf();
-        assert!(!git_dir.join("memegit-rebase").exists());
+        assert!(!git_dir.join("perseus-rebase").exists());
         assert!(!git_dir.join("rebase-merge").exists());
     }
 }
@@ -1593,8 +1593,8 @@ async fn a_run_killed_before_its_stop_was_recorded_drops_nothing_and_amends_noth
     // As a kill during the run leaves it: the app's folder where the run put it, nothing
     // recorded of the stop.
     let git = repo.path().join(".git");
-    std::fs::rename(git.join("rebase-merge/memegit"), git.join("memegit-rebase")).unwrap();
-    for entry in std::fs::read_dir(git.join("memegit-rebase")).unwrap() {
+    std::fs::rename(git.join("rebase-merge/perseus"), git.join("perseus-rebase")).unwrap();
+    for entry in std::fs::read_dir(git.join("perseus-rebase")).unwrap() {
         let path = entry.unwrap().path();
         if path.file_name().is_some_and(|n| n.len() < 40) {
             std::fs::remove_file(path).unwrap();
@@ -1610,7 +1610,7 @@ async fn a_run_killed_before_its_stop_was_recorded_drops_nothing_and_amends_noth
         writer.op_continue(false).await.unwrap(),
         OpOutcome::Conflicts
     );
-    assert!(git.join("rebase-merge/memegit").is_dir(), "tidied first");
+    assert!(git.join("rebase-merge/perseus").is_dir(), "tidied first");
     repo.write("four.txt", b"four resolved\n");
     writer.conflict_mark_resolved("four.txt").await.unwrap();
     assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
@@ -1656,7 +1656,7 @@ async fn a_record_of_another_stop_amends_nothing() {
     let (repo, _) = four();
     let (writer, _) = repo.writer();
     refused_not_fast_forwarded(&repo, &writer).await;
-    let record = repo.path().join(".git/rebase-merge/memegit/stop");
+    let record = repo.path().join(".git/rebase-merge/perseus/stop");
     let text = std::fs::read_to_string(&record).unwrap();
     let words: Vec<&str> = text.split_whitespace().collect();
     assert_eq!(words[0], "refused");
@@ -1720,7 +1720,7 @@ exit 2
 async fn stopped_where_rerere_resolved(
     repo: &TestRepo,
     writer: &RepoWriter,
-) -> Result<OpOutcome, memegit_core::CoreError> {
+) -> Result<OpOutcome, perseus_core::CoreError> {
     repo.git(&["config", "rerere.enabled", "true"]);
     repo.git(&["config", "rerere.autoUpdate", "true"]);
     stopped_at_a_squash_target(repo, writer).await;
@@ -1742,7 +1742,7 @@ async fn s3_a_stop_rerere_resolved_asks_before_skip_drops_the_squashed_commits()
     // Git left the pending commit's message: it made no commit.
     assert!(outcome.is_err(), "{outcome:?}");
     assert!(git.join("MERGE_MSG").exists());
-    let record = std::fs::read_to_string(git.join("rebase-merge/memegit/stop")).unwrap();
+    let record = std::fs::read_to_string(git.join("rebase-merge/perseus/stop")).unwrap();
     assert!(record.starts_with("conflict "), "{record}");
     let status = status_of(&repo);
     assert!(status.conflicted.is_empty(), "{status:?}");
@@ -1850,7 +1850,7 @@ async fn b7_an_unmade_stop_after_a_commit_with_the_same_message_and_author_is_a_
     let (writer, _) = repo.writer();
     let _ = stopped_where_rerere_resolved(&repo, &writer).await;
     let record =
-        std::fs::read_to_string(repo.path().join(".git/rebase-merge/memegit/stop")).unwrap();
+        std::fs::read_to_string(repo.path().join(".git/rebase-merge/perseus/stop")).unwrap();
     assert!(record.starts_with("conflict "), "{record}");
     assert!(!status_of(&repo).rebase_step.unwrap().message_refused);
     assert_eq!(
@@ -1869,7 +1869,7 @@ async fn b81_a_killed_start_s_folder_is_not_taken_into_a_rebase_begun_in_a_termi
     let (repo, _, _) = conflicting();
     // A start killed before Git began: the app's folder for commits of another branch.
     let git = repo.path().join(".git");
-    let staging = git.join("memegit-rebase");
+    let staging = git.join("perseus-rebase");
     std::fs::create_dir(&staging).unwrap();
     let other_id = "a".repeat(40);
     std::fs::write(staging.join("todo"), format!("reword {other_id}\n")).unwrap();
@@ -1913,7 +1913,7 @@ async fn b81_a_killed_start_s_folder_is_not_taken_into_a_terminal_rebase_of_the_
     let two = repo.git(&["rev-parse", "HEAD~2"]);
     // A start killed before Git began, that would have reworded `two`.
     let git = repo.path().join(".git");
-    let staging = git.join("memegit-rebase");
+    let staging = git.join("perseus-rebase");
     std::fs::create_dir(&staging).unwrap();
     std::fs::write(staging.join("todo"), format!("reword {two}\n")).unwrap();
     std::fs::write(staging.join(&two), b"stale typed message\n").unwrap();

@@ -4,11 +4,11 @@
 //! undo could lose work.
 
 use crate::common::{TestRepo, newest, undo_newest};
-use memegit_core::steps::{CannotUndo, StepKind, UndoLine, UndoState, UndoTarget};
-use memegit_core::write::{OpOutcome, RepoWriter, ResetMode};
+use perseus_core::steps::{CannotUndo, StepKind, UndoLine, UndoState, UndoTarget};
+use perseus_core::write::{OpOutcome, RepoWriter, ResetMode};
 
 const STAGING: &str = "Puts the staging area back as it was.";
-const PUT_INDEX: &str = "memegit puts the saved staging area in place";
+const PUT_INDEX: &str = "GitPerseus puts the saved staging area in place";
 const HALF_WAY: &str = "The undo stopped half-way";
 
 fn short(id: &str) -> &str {
@@ -41,7 +41,7 @@ fn assert_undone(writer: &RepoWriter, number: u32) {
 }
 
 /// The plan for the newest step, which must not be refused.
-async fn plan(writer: &RepoWriter) -> memegit_core::steps::UndoPlan {
+async fn plan(writer: &RepoWriter) -> perseus_core::steps::UndoPlan {
     let plan = writer.undo_plan().await.unwrap();
     assert_eq!(plan.refusal, None, "{plan:?}");
     plan
@@ -149,8 +149,8 @@ async fn undo_of_reset_hard_puts_back_branch_staging_area_and_uncommitted_change
         vec![
             format!("git reset --quiet --keep --no-recurse-submodules --end-of-options {tip} --",),
             PUT_INDEX.to_string(),
-            "memegit writes the saved content of 2 files back".to_string(),
-            "memegit removes 2 files the step created".to_string(),
+            "GitPerseus writes the saved content of 2 files back".to_string(),
+            "GitPerseus removes 2 files the step created".to_string(),
         ]
     );
 
@@ -254,7 +254,7 @@ async fn l8_hard_reset_undo_whose_second_action_fails_then_finish_undo() {
         plan.commands,
         vec![
             PUT_INDEX.to_string(),
-            "memegit writes the saved content of 1 file back".to_string(),
+            "GitPerseus writes the saved content of 1 file back".to_string(),
         ]
     );
 
@@ -382,7 +382,7 @@ async fn undo_of_apply_from_a_clean_tree_puts_the_files_back_and_keeps_the_entry
         vec![
             PUT_INDEX.to_string(),
             "git restore --worktree --no-recurse-submodules --pathspec-from-file=- --pathspec-file-nul --".to_string(),
-            "memegit removes 2 files the step created".to_string(),
+            "GitPerseus removes 2 files the step created".to_string(),
         ]
     );
 
@@ -451,7 +451,7 @@ async fn undo_of_pop_from_a_clean_tree_brings_the_entry_back() {
     let log = oplog.list();
     let notes = log
         .iter()
-        .find(|e| e.command == "memegit notes the saved data this undo uses")
+        .find(|e| e.command == "GitPerseus notes the saved data this undo uses")
         .expect("the notes line");
     assert!(notes.output.contains(&oid), "{}", notes.output);
 }
@@ -754,7 +754,7 @@ async fn a_hard_reset_is_refused_when_a_folder_with_files_stands_where_a_tracked
 /// the refused step keeps no index copies.
 #[tokio::test]
 async fn a_hard_reset_refused_for_a_folder_is_not_promised_and_keeps_no_copies() {
-    use memegit_core::steps::{Cover, CoverRequest};
+    use perseus_core::steps::{Cover, CoverRequest};
     let repo = TestRepo::new();
     repo.write("base.txt", b"base\n");
     repo.write("d", b"a tracked file\n");
@@ -931,7 +931,7 @@ async fn the_removal_stops_with_a_helpful_sentence_where_a_filter_driver_is_set(
 
     let err = undo_newest(&writer).await.unwrap_err();
     assert!(err.message.starts_with(HALF_WAY), "{err:?}");
-    let sentence = "memegit cannot tell whether G is the file Git wrote back. G was not there \
+    let sentence = "GitPerseus cannot tell whether G is the file Git wrote back. G was not there \
                     before this step: delete it and press ⌘Z to finish the undo, or keep it.";
     assert!(
         err.detail.as_deref().is_some_and(|d| d.contains(sentence)),

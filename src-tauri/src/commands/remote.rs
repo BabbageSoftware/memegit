@@ -14,15 +14,15 @@
 
 use std::path::{Path, PathBuf};
 
-use memegit_core::prompt::PromptRequest;
-use memegit_core::watch::ChangeScope;
-use memegit_core::write::progress::Progress;
-use memegit_core::write::remote_manage::{self, RemoteLook};
-use memegit_core::write::remote_ops::{
+use perseus_core::prompt::PromptRequest;
+use perseus_core::watch::ChangeScope;
+use perseus_core::write::progress::Progress;
+use perseus_core::write::remote_manage::{self, RemoteLook};
+use perseus_core::write::remote_ops::{
     self, CloneUrl, ForcedPush, GithubRemote, PullMode, PushTarget, PushTo,
 };
-use memegit_core::write::{OpOutcome, RepoWriter};
-use memegit_core::{CoreError, ErrorKind};
+use perseus_core::write::{OpOutcome, RepoWriter};
+use perseus_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
 
 use crate::access::{Ran, settle};
@@ -271,11 +271,11 @@ pub struct AddedFetch {
 
 /// The body of [`fetch_added_remote`]: whether the fetch ended well, and the outcome.
 async fn fetch_then_match(
-    writer: &memegit_core::write::RepoWriter,
+    writer: &perseus_core::write::RepoWriter,
     op_id: Option<&str>,
     remote: &str,
     on_progress: impl Fn(Progress) + Send + 'static,
-    cancel: &memegit_core::write::CancelToken,
+    cancel: &perseus_core::write::CancelToken,
 ) -> (bool, Result<AddedFetch, CoreError>) {
     if let Err(e) = writer
         .fetch_remote(op_id, remote, on_progress, cancel)
@@ -290,7 +290,7 @@ async fn fetch_then_match(
         },
         Err(e) => AddedFetch {
             matched: 0,
-            unmatched: Some(memegit_core::write::branch_ops::match_failed(remote, e)),
+            unmatched: Some(perseus_core::write::branch_ops::match_failed(remote, e)),
         },
     };
     (true, Ok(done))
@@ -480,7 +480,7 @@ pub async fn push_target(
         .push_target(
             branch.as_deref(),
             to.as_ref(),
-            &memegit_core::write::CancelToken::new(),
+            &perseus_core::write::CancelToken::new(),
         )
         .await
 }
@@ -904,7 +904,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().join("a\nb\u{202E}c");
         let e = target("https://example.com/team/app.git", &parent).unwrap_err();
-        let name = memegit_core::one_line(parent.to_str().unwrap());
+        let name = perseus_core::one_line(parent.to_str().unwrap());
         assert!(name.ends_with(r"/a\nb\u{202e}c"), "{name}");
         let crossed = serde_json::to_value(&e).unwrap();
         assert_eq!(
@@ -935,9 +935,9 @@ mod tests {
         let base = dir.path().canonicalize().unwrap();
         let other = base.join("other");
         std::fs::create_dir(&other).unwrap();
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         let env = crate::test_git::git_env(&base, Path::new("/dev/null"));
-        state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
+        state.start_writes(perseus_core::write::EnvSource::fixed(env), |_| {});
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -972,9 +972,9 @@ mod tests {
         let base = dir.path().canonicalize().unwrap();
         std::fs::create_dir(base.join("app")).unwrap();
         std::fs::write(base.join("app/keep.txt"), "mine\n").unwrap();
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         let env = crate::test_git::git_env(&base, Path::new("/dev/null"));
-        state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
+        state.start_writes(perseus_core::write::EnvSource::fixed(env), |_| {});
         state.clone_dest_picked(base.clone());
 
         let url = "https://alice:hunter2@example.invalid/team/app.git";
@@ -1009,8 +1009,8 @@ mod tests {
         // The clone below talks to a local HTTP listener: `http` too, never `https`.
         let env =
             crate::test_git::git_env_with(&base, &global, &[("GIT_ALLOW_PROTOCOL", "file:http")]);
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
-        state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
+        state.start_writes(perseus_core::write::EnvSource::fixed(env), |_| {});
         state.clone_dest_picked(base.clone());
 
         let url = format!(
@@ -1092,8 +1092,8 @@ mod tests {
         let url = format!("file://{}", origin.display());
         git_in(&work, &env, &["remote", "add", "origin", &url]);
 
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
-        state.start_writes(memegit_core::write::EnvSource::fixed(env.clone()), |_| {});
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
+        state.start_writes(perseus_core::write::EnvSource::fixed(env.clone()), |_| {});
         let id = state.open(&work).unwrap().id;
         let writer = state.writer(id).unwrap();
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -1106,7 +1106,7 @@ mod tests {
                 None,
                 remote,
                 |_| {},
-                &memegit_core::write::CancelToken::new(),
+                &perseus_core::write::CancelToken::new(),
             ))
         };
         let upstream = |b: &str| {

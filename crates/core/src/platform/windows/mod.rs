@@ -12,7 +12,7 @@
 //!   Windows), `terminal_shell` (pwsh, powershell, `%ComSpec%`), `no_answer_program` (the
 //!   askpass helper with no socket variable), `COPY_PROGRAM` / `CAT_PROGRAM` / `SED_PROGRAM`
 //!   (as Git for Windows' `sh` sees them), `random_bytes` (`BCryptGenRandom`), `key_parent`
-//!   (the local data folder), `app_local_dir` (`%LOCALAPPDATA%\com.memegit.app`).
+//!   (the local data folder), `app_local_dir` (`%LOCALAPPDATA%\com.gitperseus.app`).
 //! - `fs.rs`, files and paths: `open_no_follow` (link and junction tags refused, other
 //!   reparse points read through their filter, final-path compare), `writable` (read-only
 //!   attribute, then the ACL), `copy_attributes` (nothing: the replace keeps them),
@@ -69,7 +69,7 @@
 //!   Windows needs a case-insensitive strip (port-spec 2.9, rule R2).
 //! - `write/net.rs` `sign_in_plan` returns None when `no_hooks_path` fails and the run then
 //!   starts plain without a word; on Windows refuse with a notice the person sees
-//!   (`SignInNotice`) instead, carrying "memegit's empty hooks folder is not empty: <path>"
+//!   (`SignInNotice`) instead, carrying "GitPerseus's empty hooks folder is not empty: <path>"
 //!   (port-spec 2.15).
 
 mod acl;

@@ -7,9 +7,9 @@
 use std::path::PathBuf;
 
 use crate::common::TestRepo;
-use memegit_core::resolve::ops::auto_resolved;
-use memegit_core::resolve::{AutoOutcome, LeftReason, resolve};
-use memegit_core::write::{FastForward, OpOutcome};
+use perseus_core::resolve::ops::auto_resolved;
+use perseus_core::resolve::{AutoOutcome, LeftReason, resolve};
+use perseus_core::write::{FastForward, OpOutcome};
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/auto_resolve")
@@ -109,7 +109,7 @@ fn utf16le(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// The outcome of `path` in a run.
-fn outcome_of(run: &memegit_core::resolve::AutoResolveRun, path: &str) -> AutoOutcome {
+fn outcome_of(run: &perseus_core::resolve::AutoResolveRun, path: &str) -> AutoOutcome {
     run.files
         .iter()
         .find(|f| f.path == path)
@@ -277,7 +277,7 @@ async fn a_git_without_the_merge_file_options_leaves_every_file_for_one_reason()
         case("src/plain.ts", "b_ts_imports"),
     ];
     let repo = stopped(&files, Op::Merge, |_| {}).await;
-    memegit_core::resolve::ops::hooks::set_old_git(repo.repo().git_dir());
+    perseus_core::resolve::ops::hooks::set_old_git(repo.repo().git_dir());
     expect_outcomes(
         &repo,
         &[
@@ -432,7 +432,7 @@ async fn gits_own_merge_matches_the_working_file_of_every_trial_case() {
                     };
                     let verdict = resolve(b, o, t, path);
                     assert!(
-                        matches!(verdict, memegit_core::resolve::Verdict::Resolved { .. }),
+                        matches!(verdict, perseus_core::resolve::Verdict::Resolved { .. }),
                         "{op:?} {style:?} {name}: {verdict:?}"
                     );
                 }

@@ -8,9 +8,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::common::TestRepo;
-use memegit_core::Repo;
-use memegit_core::graph::{GraphLen, GraphOptions, GraphRow, GraphScope, GraphStore};
-use memegit_core::read::refs::{RefKind, RefLabel};
+use perseus_core::Repo;
+use perseus_core::graph::{GraphLen, GraphOptions, GraphRow, GraphScope, GraphStore};
+use perseus_core::read::refs::{RefKind, RefLabel};
 
 /// A limit above every history these tests walk.
 const ALL: u32 = 100_000;
@@ -53,7 +53,7 @@ fn history() -> &'static Path {
                 "--quiet",
                 "--release",
                 "-p",
-                "memegit-fixtures",
+                "perseus-fixtures",
                 "--",
             ])
             .arg("history")

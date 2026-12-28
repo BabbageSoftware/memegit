@@ -4,18 +4,18 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use memegit_core::github::GithubAccount;
-use memegit_core::github::pull_list::PullAnswer;
-use memegit_core::github::pulls::{GithubRepo, OpenPull};
-use memegit_core::graph::{GraphLen, GraphOptions, GraphScope, GraphStore, priority_glob};
-use memegit_core::oplog::{OpLog, OpLogEntry};
-use memegit_core::platform::GitLocation;
-use memegit_core::prompt::{PromptHub, PromptRequest};
-use memegit_core::terminal::{OUTPUT_WINDOW, OutputWindow, TermSession};
-use memegit_core::watch::{ChangeScope, Watcher};
-use memegit_core::write::remote_ops::PullMode;
-use memegit_core::write::{CancelToken, EnvSource, FastForward, GitRunner, RepoWriter};
-use memegit_core::{CoreError, ErrorKind, HeadState, Repo, Result, is_branch_name};
+use perseus_core::github::GithubAccount;
+use perseus_core::github::pull_list::PullAnswer;
+use perseus_core::github::pulls::{GithubRepo, OpenPull};
+use perseus_core::graph::{GraphLen, GraphOptions, GraphScope, GraphStore, priority_glob};
+use perseus_core::oplog::{OpLog, OpLogEntry};
+use perseus_core::platform::GitLocation;
+use perseus_core::prompt::{PromptHub, PromptRequest};
+use perseus_core::terminal::{OUTPUT_WINDOW, OutputWindow, TermSession};
+use perseus_core::watch::{ChangeScope, Watcher};
+use perseus_core::write::remote_ops::PullMode;
+use perseus_core::write::{CancelToken, EnvSource, FastForward, GitRunner, RepoWriter};
+use perseus_core::{CoreError, ErrorKind, HeadState, Repo, Result, is_branch_name};
 use serde::{Deserialize, Serialize};
 
 use crate::settings::{self, Settings, Theme};
@@ -25,7 +25,7 @@ const RECENT_LIMIT: usize = 10;
 
 /// Said when a session change could not be saved; the next change tries again.
 const SETTINGS_UNSAVED: &str = "Your open tabs and recent repositories could not be saved. \
-                                memegit keeps them for this run and tries again the next time \
+                                GitPerseus keeps them for this run and tries again the next time \
                                 a tab opens or closes or a setting changes.";
 
 /// Said once when the settings file is there and cannot be read.
@@ -202,7 +202,7 @@ impl GraphSlot {
     fn completed(&mut self, id: RepoId) -> Option<bool> {
         if let Some(e) = self.graph.store.error() {
             eprintln!(
-                "memegit: the graph of repository {} stopped early: {} {}",
+                "perseus: the graph of repository {} stopped early: {} {}",
                 id.0,
                 e.message,
                 e.detail.unwrap_or_default()
@@ -249,7 +249,7 @@ pub struct AppState {
     /// The app's local data folder, which never roams between machines (set at launch with
     /// [`AppState::with_local_data_dir`]); `None` until then, and the settings folder is
     /// used in its place. Only the SSH key folder's place reads it
-    /// ([`memegit_core::platform::key_parent`]; macOS keeps the key by the settings).
+    /// ([`perseus_core::platform::key_parent`]; macOS keeps the key by the settings).
     local_data_dir: Option<PathBuf>,
     /// Where the settings are saved: `config_dir`, unless the file could not be read at
     /// launch (then nothing is saved over it in this run).
@@ -362,7 +362,7 @@ pub struct AppState {
     /// Opens a page on GitHub in the browser: [`open_github_page`] in the app; in tests,
     /// one that opens nothing unless a test puts its own in place.
     ///
-    /// [`open_github_page`]: memegit_core::platform::github::open_github_page
+    /// [`open_github_page`]: perseus_core::platform::github::open_github_page
     opener: Mutex<Opener>,
     /// What a connect does with its code: [`DEVICE_PAGE`], replaced by tests.
     device_page: Mutex<DevicePage>,
@@ -377,7 +377,7 @@ pub type Opener = fn(&str) -> Result<()>;
 
 /// The opener [`AppState`] starts with: the browser in the app, never in a test.
 #[cfg(not(test))]
-const OPENER: Opener = memegit_core::platform::github::open_github_page;
+const OPENER: Opener = perseus_core::platform::github::open_github_page;
 #[cfg(test)]
 const OPENER: Opener = |_| Err(CoreError::new(ErrorKind::Internal, "No browser in tests."));
 
@@ -395,8 +395,8 @@ pub struct DevicePage {
 /// in the app; in tests, neither (both refuse unless a test puts its own in place).
 #[cfg(not(test))]
 const DEVICE_PAGE: DevicePage = DevicePage {
-    open: memegit_core::platform::github::open_device_page,
-    copy: memegit_core::platform::github::copy_text,
+    open: perseus_core::platform::github::open_device_page,
+    copy: perseus_core::platform::github::copy_text,
 };
 #[cfg(test)]
 const DEVICE_PAGE: DevicePage = DevicePage {
@@ -684,7 +684,7 @@ impl AppState {
 
     /// This state with the app's local data folder `dir` (Tauri's `app_local_data_dir`),
     /// given at launch as the settings folder is: where the system keeps the app's SSH key
-    /// folder when it is not the settings folder ([`memegit_core::platform::key_parent`];
+    /// folder when it is not the settings folder ([`perseus_core::platform::key_parent`];
     /// Windows' `%LOCALAPPDATA%`, which does not roam). Changes nothing on macOS.
     pub fn with_local_data_dir(mut self, dir: PathBuf) -> Self {
         self.local_data_dir = Some(dir);
@@ -767,11 +767,11 @@ impl AppState {
     }
 
     /// Lets the prompt hub answer the one question of a run the GitHub sign-in answers with
-    /// the token `source` gives at that moment (see `memegit_core::prompt`); nothing
+    /// the token `source` gives at that moment (see `perseus_core::prompt`); nothing
     /// without a hub. Later calls change nothing.
     pub fn use_sign_in(
         &self,
-        source: impl Fn() -> Option<memegit_core::github::Secret> + Send + Sync + 'static,
+        source: impl Fn() -> Option<perseus_core::github::Secret> + Send + Sync + 'static,
     ) {
         if let Some((hub, _)) = self.prompts.get() {
             hub.use_sign_in(source);
@@ -782,23 +782,23 @@ impl AppState {
     /// `None` when not connected, not set up in this build, or the Keychain gives nothing.
     /// Makes the sign-in on first use, as [`AppState::github`] does; reads the Keychain
     /// the first time.
-    pub fn sign_in_token(&self) -> Option<memegit_core::github::Secret> {
+    pub fn sign_in_token(&self) -> Option<perseus_core::github::Secret> {
         self.github().git_token()
     }
 
     /// Why Git cannot ask for a password or passphrase in this run, for a notice at
     /// startup: the prompt service did not start, or the askpass helper was not found
-    /// beside memegit. `None` when prompts work.
+    /// beside GitPerseus. `None` when prompts work.
     pub fn prompt_notice(&self) -> Option<String> {
         const FAILS: &str = "so Git cannot ask for a password or passphrase: a fetch, pull, \
                              push or clone that needs one fails.";
         match self.prompts.get() {
             None => Some(format!(
-                "memegit could not start its credential prompt service, {FAILS}"
+                "GitPerseus could not start its credential prompt service, {FAILS}"
             )),
             Some((_, None)) => Some(format!(
-                "The credential helper memegit-askpass was not found beside memegit, {FAILS} \
-                 Reinstall memegit to restore it."
+                "The credential helper perseus-askpass was not found beside GitPerseus, {FAILS} \
+                 Reinstall GitPerseus to restore it."
             )),
             Some((_, Some(_))) => None,
         }
@@ -879,7 +879,7 @@ impl AppState {
                 let askpass = askpass.flatten();
                 let runner = GitRunner::new(git, env.clone(), oplog.clone(), askpass, hub);
                 if let Some(dir) = self.github_key_dir() {
-                    runner.use_ssh_key(memegit_core::github::key::private_path(&dir));
+                    runner.use_ssh_key(perseus_core::github::key::private_path(&dir));
                 }
                 Arc::new(runner)
             });
@@ -917,14 +917,14 @@ impl AppState {
     }
 
     /// The folder of the app's own SSH key, in the folder the system keeps it in
-    /// ([`memegit_core::platform::key_parent`] of the settings folder and the local data
+    /// ([`perseus_core::platform::key_parent`] of the settings folder and the local data
     /// folder: on macOS next to the settings); `None` in measurement mode, which keeps no
     /// files.
     fn github_key_dir(&self) -> Option<PathBuf> {
         self.config_dir.as_ref().map(|config| {
             let local_data = self.local_data_dir.as_deref().unwrap_or(config);
-            memegit_core::platform::key_parent(config, local_data)
-                .join(memegit_core::github::key::KEY_FOLDER)
+            perseus_core::platform::key_parent(config, local_data)
+                .join(perseus_core::github::key::KEY_FOLDER)
         })
     }
 
@@ -936,8 +936,8 @@ impl AppState {
             .get_or_init(|| {
                 let oplog = self.writes.get().map(|w| w.oplog.clone());
                 GithubAccount::new(
-                    memegit_core::github::GITHUB_CLIENT_ID,
-                    Box::new(memegit_core::platform::github::SystemStore {}),
+                    perseus_core::github::GITHUB_CLIENT_ID,
+                    Box::new(perseus_core::platform::github::SystemStore {}),
                     self.github_key_dir(),
                     move |secret| {
                         if let Some(oplog) = &oplog {
@@ -963,9 +963,9 @@ impl AppState {
     #[cfg(test)]
     pub fn use_github_store(
         &self,
-        endpoints: memegit_core::github::Endpoints,
+        endpoints: perseus_core::github::Endpoints,
         client_id: &str,
-        store: Box<dyn memegit_core::github::SecretStore>,
+        store: Box<dyn perseus_core::github::SecretStore>,
     ) {
         let oplog = self.writes.get().map(|w| w.oplog.clone());
         let _ = self.github.set(GithubAccount::new_at(
@@ -1036,7 +1036,7 @@ impl AppState {
     pub fn check_clone_dest(&self, dest: &Path) -> Result<()> {
         if lock(&self.clone_dest)
             .as_deref()
-            .is_some_and(|picked| memegit_core::platform::canonical_same(picked, dest))
+            .is_some_and(|picked| perseus_core::platform::canonical_same(picked, dest))
         {
             return Ok(());
         }
@@ -1056,7 +1056,7 @@ impl AppState {
     pub fn check_create_folder(&self, folder: &Path) -> Result<()> {
         if lock(&self.create_folder)
             .as_deref()
-            .is_some_and(|picked| memegit_core::platform::canonical_same(picked, folder))
+            .is_some_and(|picked| perseus_core::platform::canonical_same(picked, folder))
         {
             return Ok(());
         }
@@ -1092,7 +1092,7 @@ impl AppState {
             return write.await;
         };
         let op = self.op_begin(op_id)?;
-        memegit_core::write::cancellable(op.cancel_token().clone(), write).await
+        perseus_core::write::cancellable(op.cancel_token().clone(), write).await
     }
 
     /// How many operations are registered (running).
@@ -2355,8 +2355,8 @@ impl AppState {
                 Ok(watcher) => {
                     watchers.insert(id, watcher);
                 }
-                // The tab still works; it only misses changes made outside memegit.
-                Err(e) => eprintln!("memegit: {}", e.message),
+                // The tab still works; it only misses changes made outside GitPerseus.
+                Err(e) => eprintln!("perseus: {}", e.message),
             }
         }
     }
@@ -2429,7 +2429,7 @@ impl AppState {
         saves.tried = saves.tried.max(seq);
         match self.write_settings(dir, &session.settings) {
             Ok(()) => saves.written = seq,
-            Err(e) => eprintln!("memegit: {}", e.message),
+            Err(e) => eprintln!("perseus: {}", e.message),
         }
     }
 
@@ -2525,7 +2525,7 @@ fn tab_info(id: RepoId, tab: &Tab, head: Option<HeadState>) -> RepoInfo {
 }
 
 /// Opens saved tab path `path` at launch and says what becomes of its tab; a notice's path
-/// and the core's reason in it are each made one line by [`memegit_core::one_line`].
+/// and the core's reason in it are each made one line by [`perseus_core::one_line`].
 fn open_saved(path: &str) -> Saved {
     let dir = Path::new(path);
     let error = match Repo::open(dir) {
@@ -2540,7 +2540,7 @@ fn open_saved(path: &str) -> Saved {
         Saved::Unreachable(format!(
             "{} {why}. Its tab stays, unavailable, until you close it; open the folder again \
              once it is back.",
-            memegit_core::one_line(path)
+            perseus_core::one_line(path)
         ))
     };
     match dir.try_exists() {
@@ -2553,12 +2553,12 @@ fn open_saved(path: &str) -> Saved {
         Ok(true) => cannot(match error {
             Some(e) => format!(
                 "could not be opened: {}",
-                memegit_core::one_line(e.message.trim_end_matches('.'))
+                perseus_core::one_line(e.message.trim_end_matches('.'))
             ),
             None => "could not be opened as a Git repository".into(),
         }),
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-            cannot("cannot be reached: memegit is not allowed to look into its folder".into())
+            cannot("cannot be reached: GitPerseus is not allowed to look into its folder".into())
         }
         Err(_) => cannot("cannot be reached".into()),
     }
@@ -2665,7 +2665,7 @@ pub(crate) mod tests {
             dir
         }
         pub(crate) fn state(&self) -> AppState {
-            AppState::new(self.config(), memegit_core::platform::locate_git())
+            AppState::new(self.config(), perseus_core::platform::locate_git())
         }
     }
 
@@ -2679,7 +2679,7 @@ pub(crate) mod tests {
         assert_eq!(f.state().github_key_dir(), Some(expected.clone()));
         let with_local = f.state().with_local_data_dir(f.base().join("local"));
         assert_eq!(with_local.github_key_dir(), Some(expected));
-        let none = AppState::without_settings(memegit_core::platform::locate_git())
+        let none = AppState::without_settings(perseus_core::platform::locate_git())
             .with_local_data_dir(f.base().join("local"));
         assert_eq!(none.github_key_dir(), None);
     }
@@ -2689,18 +2689,18 @@ pub(crate) mod tests {
     #[test]
     fn a_missing_credential_helper_is_reported() {
         let parent = tempfile::tempdir().unwrap();
-        let no_service = AppState::without_settings(memegit_core::platform::locate_git());
+        let no_service = AppState::without_settings(perseus_core::platform::locate_git());
         let notice = no_service.prompt_notice().expect("no service");
         assert!(notice.contains("could not start"), "{notice}");
 
-        let missing = AppState::without_settings(memegit_core::platform::locate_git());
+        let missing = AppState::without_settings(perseus_core::platform::locate_git());
         let hub = PromptHub::start(parent.path(), |_| {}).unwrap();
         missing.use_prompts(hub.clone(), None);
         let notice = missing.prompt_notice().expect("no helper");
-        assert!(notice.contains("memegit-askpass"), "{notice}");
+        assert!(notice.contains("perseus-askpass"), "{notice}");
         assert!(notice.contains("password"), "{notice}");
 
-        let found = AppState::without_settings(memegit_core::platform::locate_git());
+        let found = AppState::without_settings(perseus_core::platform::locate_git());
         found.use_prompts(hub.clone(), Some(PathBuf::from("/bin/sh")));
         assert_eq!(found.prompt_notice(), None);
         hub.shutdown();
@@ -2713,7 +2713,7 @@ pub(crate) mod tests {
         f.state().open(&f.repo("saved")).unwrap();
         let before = std::fs::read(f.config().join("settings.json")).unwrap();
 
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         state.open(&a).unwrap();
         let s = state.restore().unwrap();
         let names: Vec<_> = s.tabs.iter().map(|t| t.name.as_str()).collect();
@@ -2773,7 +2773,7 @@ pub(crate) mod tests {
         let a = f.repo("a");
         for state in [
             f.state(),
-            AppState::without_settings(memegit_core::platform::locate_git()),
+            AppState::without_settings(perseus_core::platform::locate_git()),
         ] {
             let id = state.open(&a).unwrap().id;
             assert_eq!(
@@ -2795,7 +2795,7 @@ pub(crate) mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let cmd = memegit_core::write::GitCmd::new(["rev-parse", "--git-dir"]);
+            let cmd = perseus_core::write::GitCmd::new(["rev-parse", "--git-dir"]);
             rt.block_on(writer.run(cmd)).unwrap();
             assert_eq!(state.oplog_list().len(), 1);
             assert_eq!(added.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -2812,7 +2812,7 @@ pub(crate) mod tests {
     fn closing_a_tab_never_leaves_its_writer_behind() {
         let f = Fixture::new();
         let a = f.repo("a");
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         let env = test_git::git_env(&f.base(), Path::new("/dev/null"));
         state.start_writes(EnvSource::fixed(env), |_| {});
         let writers = |state: &AppState| state.writers.lock().unwrap().len();
@@ -2881,7 +2881,7 @@ pub(crate) mod tests {
         let f = Fixture::new();
         let state = f.state();
         let a = state.open(&f.repo("a")).unwrap().id;
-        state.set_watcher(|_, repo| memegit_core::watch::watch(repo, |_| {}));
+        state.set_watcher(|_, repo| perseus_core::watch::watch(repo, |_| {}));
         assert_eq!(watched(&state), [a], "tabs already open are watched");
         let b = state.open(&f.repo("b")).unwrap().id;
         assert_eq!(watched(&state), [a, b]);
@@ -2907,7 +2907,7 @@ pub(crate) mod tests {
     fn a_gone_tab_reopened_after_its_folder_returns_starts_fresh() {
         let f = Fixture::new();
         let state = f.state();
-        state.set_watcher(|_, repo| memegit_core::watch::watch(repo, |_| {}));
+        state.set_watcher(|_, repo| perseus_core::watch::watch(repo, |_| {}));
         let path = f.repo("a");
         let b = state.open(&f.repo("b")).unwrap().id;
         let old = state.open(&path).unwrap().id;
@@ -3039,7 +3039,7 @@ pub(crate) mod tests {
         add_commits(&a, 150);
         f.state().open(&f.repo("saved")).unwrap();
         let before = std::fs::read(f.config().join("settings.json")).unwrap();
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         state.set_graph_commit_limit(100).unwrap();
         let id = state.open(&a).unwrap().id;
         assert_eq!(complete_graph(&state, id).store.len().known, 100);
@@ -3072,7 +3072,7 @@ pub(crate) mod tests {
         assert_eq!(
             s.notices,
             [
-                "Your open tabs and recent repositories could not be saved. memegit keeps them \
+                "Your open tabs and recent repositories could not be saved. GitPerseus keeps them \
               for this run and tries again the next time a tab opens or closes or a setting \
               changes."
             ]
@@ -3459,7 +3459,7 @@ pub(crate) mod tests {
         state.set_priority_branches(a, names(&["r/*"])).unwrap();
         let before = std::fs::read(f.config().join("settings.json")).unwrap();
         let main = state.repo(a).unwrap();
-        let main = memegit_core::graph::priority_glob::local_branches(&main)
+        let main = perseus_core::graph::priority_glob::local_branches(&main)
             .unwrap()
             .into_iter()
             .find(|n| !n.starts_with("r/"))
@@ -4729,7 +4729,7 @@ pub(crate) mod tests {
         // `inner` has a `.git` that is no repository, inside the repository `p`.
         std::fs::remove_dir_all(inner.join(".git")).unwrap();
         std::fs::create_dir(inner.join(".git")).unwrap();
-        // `h` is in a folder memegit may not look into.
+        // `h` is in a folder GitPerseus may not look into.
         let mode = |m| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(m));
         mode(0o000).unwrap();
         let s = f.state().restore();
@@ -4755,7 +4755,7 @@ pub(crate) mod tests {
         assert_eq!(
             said(&hidden),
             format!(
-                "{hidden} cannot be reached: memegit is not allowed to look into its folder. \
+                "{hidden} cannot be reached: GitPerseus is not allowed to look into its folder. \
                  Its tab stays, unavailable, until you close it; open the folder again once \
                  it is back."
             )
@@ -4790,7 +4790,7 @@ pub(crate) mod tests {
                 "{n:?}"
             );
         }
-        let missing = memegit_core::one_line(&missing.to_string_lossy());
+        let missing = perseus_core::one_line(&missing.to_string_lossy());
         assert!(missing.ends_with(r"/m\nn\u{202e}o"), "{missing}");
         assert_eq!(
             s.notices[0],
@@ -4800,7 +4800,7 @@ pub(crate) mod tests {
                  folder again once it is back."
             )
         );
-        let broken = memegit_core::one_line(&broken.to_string_lossy());
+        let broken = perseus_core::one_line(&broken.to_string_lossy());
         assert!(
             s.notices[1].starts_with(&format!("{broken} could not be opened")),
             "{:?}",
@@ -5045,7 +5045,7 @@ pub(crate) mod tests {
         .unwrap();
         let ok = Command::new("chmod").arg("+x").arg(&hook).status().unwrap();
         assert!(ok.success());
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         let env = test_git::git_env_with(&f.base(), Path::new("/dev/null"), &test_git::IDENTITY);
         state.start_writes(EnvSource::fixed(env), |_| {});
         let id = state.open(&a).unwrap().id;
@@ -5153,7 +5153,7 @@ pub(crate) mod tests {
             .unwrap();
             let ok = Command::new("chmod").arg("+x").arg(&hook).status().unwrap();
             assert!(ok.success());
-            let state = AppState::without_settings(memegit_core::platform::locate_git());
+            let state = AppState::without_settings(perseus_core::platform::locate_git());
             state.start_writes(EnvSource::fixed(env.clone()), |_| {});
             let id = state.open(&a).unwrap().id;
             (state, id, pid)
@@ -5563,7 +5563,7 @@ pub(crate) mod tests {
         let f = Fixture::new();
         let a = f.repo("a");
         std::fs::write(a.join("a.txt"), "a\n").unwrap();
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         let heard = Arc::new(Mutex::new(Vec::new()));
         let into = heard.clone();
         state.on_steps_changed(move |id| into.lock().unwrap().push(id));
@@ -5585,12 +5585,12 @@ pub(crate) mod tests {
     /// And nothing of GitHub's is made at launch.
     #[test]
     fn the_github_token_reaches_no_file_and_no_log() {
-        use memegit_core::github::{MemoryStore, SecretStore};
+        use perseus_core::github::{MemoryStore, SecretStore};
         const TOKEN: &str = "gho_KNOWNtokenFORtests0123456789abcdef";
         let f = Fixture::new();
         let state = f.state();
         state.start_writes(
-            memegit_core::write::EnvSource::fixed(test_git::git_env(
+            perseus_core::write::EnvSource::fixed(test_git::git_env(
                 &f.base(),
                 Path::new("/dev/null"),
             )),
@@ -5605,11 +5605,11 @@ pub(crate) mod tests {
         assert!(state.github.get().is_none());
         let store = MemoryStore::default();
         store
-            .save(&format!("memegit-github-v1\noctocat\n{TOKEN}"))
+            .save(&format!("perseus-github-v1\noctocat\n{TOKEN}"))
             .unwrap();
         state.use_github_store(
-            memegit_core::github::Endpoints::local(
-                &memegit_core::github::test_server::closed_base(),
+            perseus_core::github::Endpoints::local(
+                &perseus_core::github::test_server::closed_base(),
             ),
             "client",
             Box::new(store),
@@ -5643,16 +5643,16 @@ pub(crate) mod tests {
     /// memory with a made-up token).
     #[test]
     fn the_sign_in_token_is_the_sign_ins_and_gone_after_disconnect() {
-        use memegit_core::github::{MemoryStore, SecretStore};
+        use perseus_core::github::{MemoryStore, SecretStore};
         let f = Fixture::new();
         let state = f.state();
         let store = MemoryStore::default();
         store
-            .save("memegit-github-v1\noctocat\ngho_madeUpStateToken0123456789")
+            .save("perseus-github-v1\noctocat\ngho_madeUpStateToken0123456789")
             .unwrap();
         state.use_github_store(
-            memegit_core::github::Endpoints::local(
-                &memegit_core::github::test_server::closed_base(),
+            perseus_core::github::Endpoints::local(
+                &perseus_core::github::test_server::closed_base(),
             ),
             "client",
             Box::new(store),

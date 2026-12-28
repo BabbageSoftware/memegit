@@ -11,17 +11,17 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
-use memegit_core::graph::{
+use perseus_core::graph::{
     self, GraphRow, GraphScope, HistoryPosition, HistoryQuery, RunCommit, RunTo,
 };
-use memegit_core::read::commits::{self, CommitDetails};
-use memegit_core::read::diff::{self, FileDiff, WorktreeSide};
-use memegit_core::read::forecast::{Forecast, ForecastKind};
-use memegit_core::read::rebase_list::{self, RebaseFrom, RebaseList, RebaseStart};
-use memegit_core::read::refs::{self, Refs};
-use memegit_core::read::status::{self, Status};
-use memegit_core::write::CancelToken;
-use memegit_core::{CoreError, ErrorKind, Repo};
+use perseus_core::read::commits::{self, CommitDetails};
+use perseus_core::read::diff::{self, FileDiff, WorktreeSide};
+use perseus_core::read::forecast::{Forecast, ForecastKind};
+use perseus_core::read::rebase_list::{self, RebaseFrom, RebaseList, RebaseStart};
+use perseus_core::read::refs::{self, Refs};
+use perseus_core::read::status::{self, Status};
+use perseus_core::write::CancelToken;
+use perseus_core::{CoreError, ErrorKind, Repo};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
@@ -105,7 +105,7 @@ pub struct GraphIndex {
 pub struct GraphRun {
     /// The generation of the graph that answered; rows of an older one are stale.
     pub generation: u32,
-    /// Newest first; see `memegit_core::graph::Run`.
+    /// Newest first; see `perseus_core::graph::Run`.
     pub commits: Vec<RunCommit>,
     /// Whether it stopped at `MAX_RUN` commits (a target past `REACH` rows does not set it).
     pub capped: bool,
@@ -242,7 +242,7 @@ async fn forecast_in(
     let repo = state.repo(id)?;
     let fast_forward = state.fast_forward();
     blocking(repo, move |repo| {
-        memegit_core::read::forecast::forecast(&repo, kind, &rev, fast_forward)
+        perseus_core::read::forecast::forecast(&repo, kind, &rev, fast_forward)
     })
     .await
 }
@@ -521,14 +521,14 @@ async fn graph_search_in(
 }
 
 /// Matches `skip..skip + 500`, newest first, of a search of the whole history of tab `id`'s
-/// graph's scope for `query` (see `memegit_core::graph::search_history`): every commit, not
+/// graph's scope for `query` (see `perseus_core::graph::search_history`): every commit, not
 /// only the loaded ones, whose message, author name or e-mail contains `query` (taken
 /// literally, ignoring case), or whose id starts with it (4 to 64 hexadecimal digits). Each
 /// match says its row in the current graph, if it has one.
 ///
 /// Runs as operation `op_id` (a UUID, checked by `AppState::op_begin`), which `op_cancel`
 /// ends at once (`Cancelled`). A `query` holding NUL, or longer than
-/// `memegit_core::graph::MAX_HISTORY_QUERY` bytes, is refused before anything is read. The
+/// `perseus_core::graph::MAX_HISTORY_QUERY` bytes, is refused before anything is read. The
 /// scope and e-mail are the graph's, never the interface's. Runs no Git and logs nothing.
 #[tauri::command]
 pub async fn graph_search_history(
@@ -897,7 +897,7 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use memegit_core::graph::GraphOptions;
+    use perseus_core::graph::GraphOptions;
 
     use super::*;
     use crate::events::GraphProgress;
@@ -956,7 +956,7 @@ mod tests {
         let repo = Repo::open_isolated(dir.path()).unwrap();
         let (limit, scope, email) = (options.limit, options.scope, options.email.clone());
         let priority = options.priority.clone();
-        let store = memegit_core::graph::GraphStore::start(&repo, options, |_| {});
+        let store = perseus_core::graph::GraphStore::start(&repo, options, |_| {});
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !store.len().complete {
             assert!(
@@ -992,7 +992,7 @@ mod tests {
         git(&path, &["commit", "-q", "--allow-empty", "-m", "three"]);
         git(&path, &["checkout", "-q", "main"]);
         let side = git(&path, &["rev-parse", "side"]);
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         let id = state.open(&path).unwrap().id;
         (dir, state, id, side)
     }
@@ -1034,7 +1034,7 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success());
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         let id = state.open(&path).unwrap().id;
         state.mark_gone(id);
         (dir, state, id)
@@ -1220,7 +1220,7 @@ mod tests {
         let options = GraphOptions::all(100_000);
         let (limit, scope, email) = (options.limit, options.scope, options.email.clone());
         let priority = options.priority.clone();
-        let store = memegit_core::graph::GraphStore::start(&repo, options, |_| {});
+        let store = perseus_core::graph::GraphStore::start(&repo, options, |_| {});
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         while !store.len().complete {
             assert!(
@@ -1353,7 +1353,7 @@ mod tests {
             .map(Into::into)
             .collect();
         ids.reverse();
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         state.set_graph_commit_limit(100).unwrap();
         let id = state.open(&path).unwrap().id;
         complete_graph(&state, id);
@@ -1635,9 +1635,9 @@ mod tests {
         for exact in [false, true] {
             let options = GraphOptions::all(1000);
             let store = if exact {
-                memegit_core::graph::GraphStore::start_exact(&repo, options.clone(), |_| {})
+                perseus_core::graph::GraphStore::start_exact(&repo, options.clone(), |_| {})
             } else {
-                memegit_core::graph::GraphStore::start(&repo, options.clone(), |_| {})
+                perseus_core::graph::GraphStore::start(&repo, options.clone(), |_| {})
             };
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
             while !store.len().complete {
@@ -1732,7 +1732,7 @@ mod tests {
         git(&path, &["init", "-q", "-b", "main"]);
         git(&path, &["config", "user.email", "me@example.com"]);
         git(&path, &["commit", "-q", "--allow-empty", "-m", "one"]);
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         let (tx, rx) = mpsc::channel();
         state.on_graph_progress(move |id, generation, len, inputs| {
             let _ = tx.send(GraphProgress::new(id, generation, len, inputs));

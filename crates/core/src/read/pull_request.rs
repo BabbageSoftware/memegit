@@ -613,7 +613,7 @@ mod tests {
             &["remote", "set-url", "work", "git@github.com:team/app.git"],
         );
         assert_eq!(prepare(&dir).remote, "origin");
-        git(&dir, &["config", "--local", "memegit.activeRemote", "work"]);
+        git(&dir, &["config", "--local", "perseus.activeRemote", "work"]);
         let context = read(&dir).unwrap();
         assert_eq!(context.prepare.remote, "work");
         assert_eq!(context.repo.owner, "team");

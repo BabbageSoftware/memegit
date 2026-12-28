@@ -6,12 +6,12 @@
 //! token or the device code. Besides ids and errors, what it gets is what the core's
 //! `GithubStatus`, `ConnectStatus`, `ConnectShown` and `RepoPage` hold, among it the user code,
 //! whether a sign-in is held, the login name and the key's fingerprint; those types, in
-//! `memegit_core::github`, are where that rule is kept. The one thing these commands put on the
+//! `perseus_core::github`, are where that rule is kept. The one thing these commands put on the
 //! clipboard is the short user code (`github_connect_show`). None of them takes a repository's
 //! write turn.
 
-use memegit_core::CoreError;
-use memegit_core::github::{ConnectShown, ConnectStatus, GithubStatus, RepoPage};
+use perseus_core::CoreError;
+use perseus_core::github::{ConnectShown, ConnectStatus, GithubStatus, RepoPage};
 use tauri::{AppHandle, State};
 
 use super::repo::off_main;
@@ -146,8 +146,8 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::{Duration, Instant};
 
-    use memegit_core::github::test_server::{Reply, TestServer};
-    use memegit_core::github::{Endpoints, MemoryStore};
+    use perseus_core::github::test_server::{Reply, TestServer};
+    use perseus_core::github::{Endpoints, MemoryStore};
 
     use super::*;
     use crate::state::DevicePage;
@@ -158,7 +158,7 @@ mod tests {
     /// The app starts without a browser or a pasteboard in tests: both refuse.
     #[test]
     fn tests_start_with_no_browser_and_no_clipboard() {
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         let page = state.device_page();
         assert!((page.open)().is_err());
         assert!((page.copy)("WDJB-MJHT").is_err());
@@ -172,7 +172,7 @@ mod tests {
             200,
             r#"{"device_code":"3584d83530557fdd1f46af8289938c8ef79f9dc5","user_code":"WDJB-MJHT","expires_in":900,"interval":5}"#,
         )]);
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         state.use_github_store(
             Endpoints::local(&server.base),
             "client",
@@ -185,7 +185,7 @@ mod tests {
             },
             copy: |code| {
                 COPIED.lock().unwrap().push(code.to_string());
-                Err(CoreError::new(memegit_core::ErrorKind::Io, "no pasteboard"))
+                Err(CoreError::new(perseus_core::ErrorKind::Io, "no pasteboard"))
             },
         });
         let connect = state.github().connect_start().unwrap();

@@ -24,7 +24,7 @@ mod git_root;
 
 /// The credential's target name: the Keychain item's service on macOS, so one account maps to
 /// one entry in the app's own namespace.
-const CREDENTIAL_TARGET: &str = "com.memegit.app.github";
+const CREDENTIAL_TARGET: &str = "com.gitperseus.app.github";
 /// The credential's user name: a fixed name, not the person's login (the login is kept inside
 /// the credential's value, with the token), as the Keychain item's account on macOS.
 const CREDENTIAL_USER: &str = "github.com";
@@ -285,7 +285,7 @@ pub fn copy_text(text: &str) -> Result<()> {
     }
 }
 
-/// The sign-in in Credential Manager: one generic credential of memegit's.
+/// The sign-in in Credential Manager: one generic credential of GitPerseus's.
 pub struct CredentialStore;
 
 /// The system's store on Windows: Credential Manager.
@@ -421,7 +421,7 @@ pub fn private_folder(dir: &Path) -> std::io::Result<()> {
     crate::platform::os::make_private_dir(dir)
 }
 
-/// Makes the file at `path` (memegit's new private SSH key) readable by this user alone.
+/// Makes the file at `path` (GitPerseus's new private SSH key) readable by this user alone.
 /// Windows has no mode bits: the file's bytes are written to a new file beside it that has a
 /// protected DACL for this user alone from its first instant
 /// ([`crate::platform::write_private_file`]), which then takes `path`'s name
@@ -487,7 +487,10 @@ mod tests {
     impl TestCredential {
         /// The test credential `name`, deleted first.
         fn new(name: &str) -> TestCredential {
-            let target = format!("com.memegit.app.github.test-{name}-{}", std::process::id());
+            let target = format!(
+                "com.gitperseus.app.github.test-{name}-{}",
+                std::process::id()
+            );
             delete_at(&target).unwrap();
             TestCredential(target)
         }
@@ -605,7 +608,7 @@ mod tests {
     #[test]
     fn owner_only_keeps_the_bytes_and_leaves_nothing_beside() {
         let folder = TestFolder(
-            std::env::temp_dir().join(format!("memegit-owner-only-{}", std::process::id())),
+            std::env::temp_dir().join(format!("perseus-owner-only-{}", std::process::id())),
         );
         let dir: &Path = &folder.0;
         let _ = std::fs::remove_dir_all(dir);

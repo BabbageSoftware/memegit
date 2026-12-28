@@ -11,9 +11,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use memegit_core::github::Secret;
-use memegit_core::platform::prompt_connect;
-use memegit_core::prompt::{
+use perseus_core::github::Secret;
+use perseus_core::platform::prompt_connect;
+use perseus_core::prompt::{
     PromptAsker, PromptContext, PromptEvent, PromptHub, PromptOperation, SIGN_IN_QUESTION,
     read_frame, write_frame,
 };

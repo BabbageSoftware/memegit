@@ -1,11 +1,11 @@
 //! Resident memory of watching the 50,000-file fixture: measured before and after
 //! `watch::watch` on `target/fixtures/tree`, with no other work in the process.
 //!
-//! Run with `cargo run --release -p memegit-core --example watch_memory`.
+//! Run with `cargo run --release -p perseus-core --example watch_memory`.
 
 use std::time::Duration;
 
-use memegit_core::{Repo, watch};
+use perseus_core::{Repo, watch};
 
 /// This process's resident memory in KiB, as `ps` reports it.
 fn resident_kib() -> u64 {

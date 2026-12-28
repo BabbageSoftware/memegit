@@ -36,8 +36,7 @@ pub(crate) const MAX_PAGE_BODY: u64 = 4 * 1024 * 1024;
 pub const TIMEOUT: &str = "GitHub took too long to answer. Try again.";
 /// Shown when GitHub says the token's scopes lack `repo`; a new connect asks for it
 /// (`SCOPE` holds it).
-pub const NO_PERMISSION: &str =
-    "memegit cannot list your repositories yet. Connect again in the GitHub section of Settings.";
+pub const NO_PERMISSION: &str = "GitPerseus cannot list your repositories yet. Connect again in the GitHub section of Settings.";
 /// The start of a rate limit's sentence; the wait, when GitHub gives one, follows.
 pub const RATE_LIMITED: &str = "GitHub's limit on requests has been reached.";
 /// Shown for a `403` that carries no rate limit's headers (GitHub's secondary limits may

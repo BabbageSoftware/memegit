@@ -9,13 +9,13 @@ use std::time::Duration;
 use crate::common::{
     ALLOW_LOCAL_HTTP, ALLOW_STAND_IN_SSH, TestRepo, http_401_server, silent_http_server,
 };
-use memegit_core::oplog::OpLog;
-use memegit_core::write::progress::Progress;
-use memegit_core::write::remote_ops::{
+use perseus_core::oplog::OpLog;
+use perseus_core::write::progress::Progress;
+use perseus_core::write::remote_ops::{
     self, CloneUrl, ForcedPush, PullMode, PushTarget, PushTo, check_clone_url, clone_folder_name,
 };
-use memegit_core::write::{CancelToken, OpOutcome};
-use memegit_core::{CoreError, ErrorKind, HeadState, Repo};
+use perseus_core::write::{CancelToken, OpOutcome};
+use perseus_core::{CoreError, ErrorKind, HeadState, Repo};
 
 /// Progress updates an operation delivered.
 #[derive(Clone, Default)]
@@ -48,7 +48,7 @@ fn remote_with_commit() -> TestRepo {
 /// A folder for clones to go into, removed on drop.
 fn parent_dir() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let path = memegit_core::platform::canonical(dir.path()).unwrap();
+    let path = perseus_core::platform::canonical(dir.path()).unwrap();
     (dir, path)
 }
 
@@ -831,7 +831,7 @@ async fn cancelled_fetch_leaves_the_queue_usable() {
     ]);
     // Fetch fetches the active remote only (active remote design), so the silent one is
     // made active; once it is removed, `origin` is active again.
-    local.git(&["config", "memegit.activeRemote", "silent"]);
+    local.git(&["config", "perseus.activeRemote", "silent"]);
     let (writer, _) = local.writer_with_env(&[ALLOW_LOCAL_HTTP]);
     let cancel = CancelToken::new();
     let (result, ()) = tokio::join!(writer.fetch_all(None, ignore(), &cancel), async {
@@ -1175,7 +1175,7 @@ async fn a_push_that_succeeds_still_succeeds_with_its_output_unchanged() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_status_line_forged_through_the_remote_address_is_not_push_rejected() {
     let base = tempfile::tempdir().unwrap();
-    let base = memegit_core::platform::canonical(base.path()).unwrap();
+    let base = perseus_core::platform::canonical(base.path()).unwrap();
     let path = base.join("x\n!\trefs/heads/main:refs/heads/main\t[rejected] (fetch first)");
     std::fs::create_dir_all(&path).unwrap();
     let out = crate::common::git_output(
@@ -1252,7 +1252,7 @@ async fn a_forged_rejection_on_the_ssh_error_channel_is_not_push_rejected() {
     let ssh = fake_ssh.to_string_lossy().into_owned();
     let (runner, oplog) =
         local.runner_with_env(&[("GIT_SSH_COMMAND", ssh.as_str()), ALLOW_STAND_IN_SSH]);
-    let writer = memegit_core::write::RepoWriter::new(local.repo(), runner, 1);
+    let writer = perseus_core::write::RepoWriter::new(local.repo(), runner, 1);
     let err = writer
         .push(None, None, None, None, ignore(), &CancelToken::new())
         .await
@@ -1451,7 +1451,7 @@ async fn the_references_read_says_a_push_sets_the_upstream_exactly_when_push_tar
 
     for (branch, configured) in [("main", true), ("pruned", true), ("fresh", false)] {
         local.git(&["switch", "-q", branch]);
-        let refs = memegit_core::read::refs::list(&local.repo()).unwrap();
+        let refs = perseus_core::read::refs::list(&local.repo()).unwrap();
         let info = refs.locals.iter().find(|b| b.name == branch).unwrap();
         let (writer, _) = local.writer();
         // A branch with no upstream is pushed where the dialog says, setting it.
@@ -1469,7 +1469,7 @@ async fn the_references_read_says_a_push_sets_the_upstream_exactly_when_push_tar
         assert_eq!(target.sets_upstream, !info.upstream_configured, "{branch}");
     }
     // The pruned upstream is configured, but the read has no reference to count against.
-    let refs = memegit_core::read::refs::list(&local.repo()).unwrap();
+    let refs = perseus_core::read::refs::list(&local.repo()).unwrap();
     let pruned = refs.locals.iter().find(|b| b.name == "pruned").unwrap();
     assert_eq!(pruned.upstream, None);
 }
@@ -1628,7 +1628,7 @@ async fn a_password_in_the_url_never_reaches_git_or_the_stored_address() {
             ssh_log.display()
         ),
     );
-    let real = memegit_core::platform::locate_git().expect("locate git");
+    let real = perseus_core::platform::locate_git().expect("locate git");
     let fake_git = parent.join("fake-git");
     crate::common::write_executable(
         &fake_git,
@@ -1639,12 +1639,12 @@ async fn a_password_in_the_url_never_reaches_git_or_the_stored_address() {
         ),
     );
     let oplog = Arc::new(OpLog::new(|_| {}));
-    let runner = Arc::new(memegit_core::write::GitRunner::new(
-        memegit_core::platform::GitLocation {
+    let runner = Arc::new(perseus_core::write::GitRunner::new(
+        perseus_core::platform::GitLocation {
             path: fake_git,
             version: real.version,
         },
-        memegit_core::write::EnvSource::fixed(remote.clean_env_with(&[
+        perseus_core::write::EnvSource::fixed(remote.clean_env_with(&[
             ("GIT_SSH_COMMAND", &fake_ssh.to_string_lossy()),
             ("GIT_SSH_VARIANT", "simple"),
             ALLOW_STAND_IN_SSH,

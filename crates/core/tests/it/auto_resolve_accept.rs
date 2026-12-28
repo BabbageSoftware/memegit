@@ -5,12 +5,12 @@
 use std::path::PathBuf;
 
 use crate::common::{self, TestRepo};
-use memegit_core::ErrorKind;
-use memegit_core::resolve::ops::auto_resolved;
-use memegit_core::resolve::{
+use perseus_core::ErrorKind;
+use perseus_core::resolve::ops::auto_resolved;
+use perseus_core::resolve::{
     ACCEPT_REFUSED, AutoAccept, AutoOutcome, NOT_CONFLICTED, NotTried, PutBack,
 };
-use memegit_core::write::{FastForward, OpOutcome};
+use perseus_core::write::{FastForward, OpOutcome};
 
 fn fixture(case: &str, file: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -50,7 +50,7 @@ fn conflicted(repo: &TestRepo) -> Vec<String> {
 }
 
 fn record(repo: &TestRepo) -> PathBuf {
-    repo.path().join(".git/memegit/auto-resolve/record.json")
+    repo.path().join(".git/perseus/auto-resolve/record.json")
 }
 
 fn paths(list: &[&str]) -> Vec<String> {
@@ -173,7 +173,7 @@ async fn a_disk_failure_is_said_as_one() {
     let repo = merged(&[ADD_FNS]).await;
     let before = repo.read("src/lib.rs");
     // The folder the run keeps its files in cannot be made.
-    let folder = repo.path().join(".git/memegit/auto-resolve");
+    let folder = repo.path().join(".git/perseus/auto-resolve");
     std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
     std::fs::write(&folder, b"a file").unwrap();
     let (writer, _) = repo.writer();
@@ -203,11 +203,11 @@ async fn a_read_only_file_is_not_replaced() {
         }
     );
     assert_eq!(repo.read("src/lib.rs"), before);
-    assert!(!repo.path().join(".git/memegit/auto-resolve").exists());
+    assert!(!repo.path().join(".git/perseus/auto-resolve").exists());
 }
 
 fn store(repo: &TestRepo) -> PathBuf {
-    repo.path().join(".git/memegit/auto-resolve")
+    repo.path().join(".git/perseus/auto-resolve")
 }
 
 /// The saved bytes kept in the store, one file per path written.
@@ -466,7 +466,7 @@ async fn undoing_a_side_taken_lists_the_file_again() {
     let (writer, _) = repo.writer();
     writer.auto_resolve(None).await.unwrap();
     writer
-        .conflict_take("src/lib.rs", memegit_core::write::ConflictSide::Theirs)
+        .conflict_take("src/lib.rs", perseus_core::write::ConflictSide::Theirs)
         .await
         .unwrap();
     assert!(listed(&repo).is_empty());
@@ -490,7 +490,7 @@ async fn undoing_a_side_taken_on_an_edited_file_keeps_the_edits_safe() {
     writer.auto_resolve(None).await.unwrap();
     repo.write("src/lib.rs", b"edited by hand\n");
     writer
-        .conflict_take("src/lib.rs", memegit_core::write::ConflictSide::Ours)
+        .conflict_take("src/lib.rs", perseus_core::write::ConflictSide::Ours)
         .await
         .unwrap();
     common::undo_newest(&writer).await.unwrap();

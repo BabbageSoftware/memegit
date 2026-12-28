@@ -1,4 +1,4 @@
-compile_error!("memegit: Linux is not ported yet (stream S1).");
+compile_error!("perseus: Linux is not ported yet (stream S1).");
 
 // What the GitHub sign-in needs of Linux (port-spec 2.13, 2.14), reached from
 // `github/mod.rs` as `os::…`:

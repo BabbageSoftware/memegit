@@ -6,12 +6,12 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::common::TestRepo;
-use memegit_core::graph::{
+use perseus_core::graph::{
     GraphOptions, GraphScope, GraphStore, HISTORY_PAGE, HistoryPage, HistoryPosition, HistoryQuery,
     history_position, search_history,
 };
-use memegit_core::write::CancelToken;
-use memegit_core::{ErrorKind, Repo};
+use perseus_core::write::CancelToken;
+use perseus_core::{ErrorKind, Repo};
 
 /// The time of the first commit these tests make.
 const T: i64 = 1_600_000_000;

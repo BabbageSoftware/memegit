@@ -4,16 +4,16 @@
 //! bare repositories over `file://`, or addresses never contacted.
 
 use crate::common::{TestRepo, newest, undo_newest};
-use memegit_core::oplog::OpLog;
-use memegit_core::read::refs;
-use memegit_core::read::upstream::{Upstream, home_remote};
-use memegit_core::steps::{CannotUndo, StepKind, UndoState};
-use memegit_core::write::progress::Progress;
-use memegit_core::write::remote_ops::{ForcedPush, PullMode, PushTarget, PushTo};
-use memegit_core::write::{CancelToken, OpOutcome};
-use memegit_core::{CoreError, ErrorKind};
+use perseus_core::oplog::OpLog;
+use perseus_core::read::refs;
+use perseus_core::read::upstream::{Upstream, home_remote};
+use perseus_core::steps::{CannotUndo, StepKind, UndoState};
+use perseus_core::write::progress::Progress;
+use perseus_core::write::remote_ops::{ForcedPush, PullMode, PushTarget, PushTo};
+use perseus_core::write::{CancelToken, OpOutcome};
+use perseus_core::{CoreError, ErrorKind};
 
-const KEY: &str = "memegit.activeRemote";
+const KEY: &str = "perseus.activeRemote";
 
 fn ignore() -> impl Fn(Progress) + Send + 'static {
     |_| {}
@@ -209,7 +209,7 @@ async fn making_a_remote_active_writes_the_key_as_a_step() {
     assert_eq!(step.undo, UndoState::CanBeUndone);
     assert_eq!(
         step.main_command.as_deref(),
-        Some("git config --local --replace-all -- memegit.activeRemote upstream")
+        Some("git config --local --replace-all -- perseus.activeRemote upstream")
     );
     // Several values written by hand are replaced by the one.
     repo.git(&["config", "--local", "--add", KEY, "origin"]);
@@ -308,7 +308,7 @@ async fn a_configured_remote_whose_name_could_hold_a_secret_is_logged_by_its_key
         assert!(step.ok, "{name}");
         assert_eq!(
             step.main_command.as_deref(),
-            Some("git config --local --replace-all -- memegit.activeRemote <name>"),
+            Some("git config --local --replace-all -- perseus.activeRemote <name>"),
             "{name}"
         );
         // The write (`git remote`'s own listing names every configured remote, as it does
@@ -357,10 +357,10 @@ async fn no_hand_written_remote_name_is_registered_as_a_secret() {
     let plain = "- HEAD / git@";
     assert_eq!(oplog.redact(plain), plain, "nothing registered");
     writer
-        .run(memegit_core::write::GitCmd::new([
+        .run(perseus_core::write::GitCmd::new([
             "config",
             "--local",
-            "memegit.test",
+            "perseus.test",
             "https://u:pass@host/r",
         ]))
         .await
@@ -368,7 +368,7 @@ async fn no_hand_written_remote_name_is_registered_as_a_secret() {
     let written = last_command(&oplog, " config ");
     assert_eq!(
         written,
-        "git config --local memegit.test https://[…]@host/r"
+        "git config --local perseus.test https://[…]@host/r"
     );
 }
 
@@ -416,7 +416,7 @@ async fn an_add_that_keeps_a_hand_configured_active_remote_logs_the_key_only() {
     let written = last_command(&oplog, " config ");
     assert_eq!(
         written,
-        "git config --local --replace-all -- memegit.activeRemote <name>"
+        "git config --local --replace-all -- perseus.activeRemote <name>"
     );
 }
 
@@ -431,7 +431,7 @@ async fn undo_restores_no_choice_and_the_earlier_choice() {
     assert_eq!(plan.refusal, None, "{plan:?}");
     assert_eq!(
         plan.commands,
-        ["git config --local --unset-all -- memegit.activeRemote"]
+        ["git config --local --unset-all -- perseus.activeRemote"]
     );
     undo_newest(&writer).await.unwrap();
     assert_eq!(key(&repo), None);
@@ -443,7 +443,7 @@ async fn undo_restores_no_choice_and_the_earlier_choice() {
     assert_eq!(key(&repo).as_deref(), Some("a"));
     assert!(
         last_command(&oplog, " config ")
-            .ends_with("config --local --replace-all -- memegit.activeRemote a")
+            .ends_with("config --local --replace-all -- perseus.activeRemote a")
     );
 }
 
@@ -463,7 +463,7 @@ async fn undo_is_refused_once_the_key_was_changed_by_hand() {
         assert_eq!(
             plan.refusal.as_deref(),
             Some(
-                "The active remote was changed since this step (memegit.activeRemote in this \
+                "The active remote was changed since this step (perseus.activeRemote in this \
                  repository's settings); undoing it would lose that change."
             ),
             "{by_hand:?}"
@@ -925,7 +925,7 @@ async fn a_branch_with_no_commits_yet_pulls_as_any_other_once_it_has_an_upstream
     let ours = TestRepo::new();
     ours.git(&["remote", "add", "origin", &remote.url()]);
     ours.git(&["remote", "add", "fork", &remote.url()]);
-    ours.git(&["config", "memegit.activeRemote", "fork"]);
+    ours.git(&["config", "perseus.activeRemote", "fork"]);
     ours.git(&["config", "branch.main.remote", "origin"]);
     ours.git(&["config", "branch.main.merge", "refs/heads/other"]);
     let (writer, oplog) = ours.writer();
@@ -1230,7 +1230,7 @@ const RAW_REMOTES: [&str; 3] = [
 ];
 
 /// The log, the steps and `shown` (an error's text) hold none of `raw` (nor its token).
-fn assert_nowhere(raw: &str, oplog: &OpLog, writer: &memegit_core::write::RepoWriter, shown: &str) {
+fn assert_nowhere(raw: &str, oplog: &OpLog, writer: &perseus_core::write::RepoWriter, shown: &str) {
     let all = format!("{shown}\n{}\n{:?}", logged(oplog), writer.steps());
     assert!(!all.contains(raw), "{raw:?} in {all}");
     assert!(!all.contains("SECRETTOKEN"), "{raw:?}: token in {all}");
@@ -1324,7 +1324,7 @@ async fn a_branch_with_no_commits_and_an_empty_or_invalid_merge_has_no_upstream(
 /// it is a configured remote's name or `.`.
 #[test]
 fn the_references_read_reports_an_unborn_branchs_upstream_as_the_pull_decides() {
-    use memegit_core::read::refs::UnbornUpstream;
+    use perseus_core::read::refs::UnbornUpstream;
     let read = |remote: Option<&str>, merge: Option<&str>| {
         let ours = TestRepo::new();
         ours.git(&["remote", "add", "origin", "https://github.com/acme/r.git"]);
@@ -1478,7 +1478,7 @@ async fn a_branch_remote_that_is_not_utf8_is_unset_for_the_read_and_no_upstream_
 /// Pull is refused (no upstream).
 #[tokio::test(flavor = "current_thread")]
 async fn an_unborn_branch_remote_that_is_not_utf8_is_unset_for_the_read_and_the_pull() {
-    use memegit_core::read::refs::UnbornUpstream;
+    use perseus_core::read::refs::UnbornUpstream;
     let (remote, _first, _) = remote_with_main_and_other();
     let ours = TestRepo::new();
     ours.git(&["remote", "add", "origin", &remote.url()]);
@@ -1561,7 +1561,7 @@ async fn adding_keeps_the_active_remote(existing: &str, added: &str) {
     assert_eq!(key(&repo).as_deref(), Some(existing));
     assert!(
         last_command(&oplog, " config ").ends_with(&format!(
-            "config --local --replace-all -- memegit.activeRemote {existing}"
+            "config --local --replace-all -- perseus.activeRemote {existing}"
         )),
         "{}",
         logged(&oplog)
@@ -1585,7 +1585,7 @@ async fn adding_keeps_the_active_remote(existing: &str, added: &str) {
     assert_eq!(
         plan.commands,
         [
-            "git config --local --unset-all -- memegit.activeRemote".to_string(),
+            "git config --local --unset-all -- perseus.activeRemote".to_string(),
             format!("git remote remove -- {added}"),
         ]
     );
@@ -1618,7 +1618,7 @@ async fn the_first_remote_is_recorded_as_the_active_remote_and_its_undo_leaves_n
     assert_eq!(active_both(&repo).await.as_deref(), Some("fork"));
     assert!(
         last_command(&oplog, " config ")
-            .ends_with("config --local --replace-all -- memegit.activeRemote fork"),
+            .ends_with("config --local --replace-all -- perseus.activeRemote fork"),
         "{}",
         logged(&oplog)
     );
@@ -1630,7 +1630,7 @@ async fn the_first_remote_is_recorded_as_the_active_remote_and_its_undo_leaves_n
     assert_eq!(
         plan.commands,
         [
-            "git config --local --unset-all -- memegit.activeRemote",
+            "git config --local --unset-all -- perseus.activeRemote",
             "git remote remove -- fork",
         ]
     );
@@ -1685,7 +1685,7 @@ async fn the_undo_of_an_add_that_kept_the_active_remote_is_refused_once_the_key_
     let (writer, _) = repo.writer();
     writer.remote_add("fork", &github("fork")).await.unwrap();
     set_key(&repo, "fork");
-    let sentence = "The active remote was changed since this step (memegit.activeRemote in this \
+    let sentence = "The active remote was changed since this step (perseus.activeRemote in this \
                     repository's settings); undoing it would lose that change.";
     assert_eq!(
         writer.undo_plan().await.unwrap().refusal.as_deref(),
@@ -1703,7 +1703,7 @@ async fn the_undo_of_an_add_that_kept_the_active_remote_is_refused_once_the_key_
 /// after the add): its plan says so and names the remote active once it is removed.
 #[tokio::test(flavor = "current_thread")]
 async fn the_undo_of_an_add_says_when_it_removes_the_chosen_remote() {
-    let lines = |plan: memegit_core::steps::UndoPlan| {
+    let lines = |plan: perseus_core::steps::UndoPlan| {
         assert_eq!(plan.refusal, None, "{plan:?}");
         plan.lines.into_iter().map(|l| l.text).collect::<Vec<_>>()
     };
@@ -1751,7 +1751,7 @@ async fn the_undo_of_a_first_add_over_a_stale_key_leaves_no_key() {
     assert_eq!(
         plan.commands,
         [
-            "git config --local --unset-all -- memegit.activeRemote",
+            "git config --local --unset-all -- perseus.activeRemote",
             "git remote remove -- fork",
         ]
     );

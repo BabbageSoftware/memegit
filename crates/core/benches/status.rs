@@ -3,14 +3,14 @@
 //! `status` takes under 150 ms (median of the timed runs). The fixture is shared and
 //! read-only: the bench fails if the index file changed.
 //!
-//! `cargo bench -p memegit-core --bench status -- --gate`
+//! `cargo bench -p perseus-core --bench status -- --gate`
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use memegit_core::Repo;
-use memegit_core::platform::locate_git;
-use memegit_core::read::status::{self, Status};
+use perseus_core::Repo;
+use perseus_core::platform::locate_git;
+use perseus_core::read::status::{self, Status};
 
 const GATE: Duration = Duration::from_millis(150);
 const WARMUP: usize = 2;
@@ -30,7 +30,7 @@ fn main() {
     let by_gix = measure("gix status", || status::status_with_gix(&repo));
     let shipped_git = status::GitStatus {
         git: git.clone(),
-        env: memegit_core::write::EnvSource::fixed(std::env::vars().collect()),
+        env: perseus_core::write::EnvSource::fixed(std::env::vars().collect()),
     };
     let shipped = measure("status (shipped)", || status::status(&repo, &shipped_git));
 
@@ -55,7 +55,7 @@ fn main() {
 }
 
 /// Times `RUNS` calls after `WARMUP` untimed ones, prints every run, returns the median.
-fn measure(name: &str, f: impl Fn() -> memegit_core::Result<Status>) -> Duration {
+fn measure(name: &str, f: impl Fn() -> perseus_core::Result<Status>) -> Duration {
     let mut last = None;
     for _ in 0..WARMUP {
         last = Some(f().expect(name));

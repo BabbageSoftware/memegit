@@ -11,15 +11,15 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use common::TestRepo;
-use memegit_core::ErrorKind;
-use memegit_core::oplog::OpLog;
-use memegit_core::platform::locate_git;
-use memegit_core::prompt::{
+use perseus_core::ErrorKind;
+use perseus_core::oplog::OpLog;
+use perseus_core::platform::locate_git;
+use perseus_core::prompt::{
     PromptAsker, PromptContext, PromptEvent, PromptHub, PromptOperation, PromptRequest,
 };
-use memegit_core::write::{CancelToken, EnvSource, GitCmd, GitRunner, RepoWriter};
+use perseus_core::write::{CancelToken, EnvSource, GitCmd, GitRunner, RepoWriter};
 
-const HELPER: &str = env!("CARGO_BIN_EXE_memegit-askpass");
+const HELPER: &str = env!("CARGO_BIN_EXE_perseus-askpass");
 const WAIT: Duration = Duration::from_secs(20);
 
 const PASSWORD: &str = "pw-7f3a9c-not-in-any-log";
@@ -102,8 +102,8 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 fn helper(env: &[(&str, &str)]) -> std::process::Child {
     let mut cmd = Command::new(HELPER);
     cmd.arg("Password for 'https://example.com': ")
-        .env_remove("MEMEGIT_ASKPASS_SOCK")
-        .env_remove("MEMEGIT_ASKPASS_TOKEN")
+        .env_remove("PERSEUS_ASKPASS_SOCK")
+        .env_remove("PERSEUS_ASKPASS_TOKEN")
         .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -242,8 +242,8 @@ fn hub_shutdown_with_a_pending_prompt_unblocks_the_helper_with_exit_1() {
     let token = s.hub.issue_token(context());
     let sock = s.hub.socket_path().to_string_lossy().into_owned();
     let child = helper(&[
-        ("MEMEGIT_ASKPASS_SOCK", &sock),
-        ("MEMEGIT_ASKPASS_TOKEN", token.value()),
+        ("PERSEUS_ASKPASS_SOCK", &sock),
+        ("PERSEUS_ASKPASS_TOKEN", token.value()),
     ]);
     s.requested();
     s.hub.shutdown();
@@ -257,8 +257,8 @@ fn helper_prints_only_the_answer() {
     let token = s.hub.issue_token(context());
     let sock = s.hub.socket_path().to_string_lossy().into_owned();
     let child = helper(&[
-        ("MEMEGIT_ASKPASS_SOCK", &sock),
-        ("MEMEGIT_ASKPASS_TOKEN", token.value()),
+        ("PERSEUS_ASKPASS_SOCK", &sock),
+        ("PERSEUS_ASKPASS_TOKEN", token.value()),
     ]);
     let request = s.requested();
     s.hub.answer(request.prompt_id, Some(PASSWORD.into()));
@@ -277,15 +277,15 @@ fn helper_exits_1_with_nothing_on_stdout_on_every_failure() {
     let missing = missing.to_string_lossy();
     for env in [
         vec![],
-        vec![("MEMEGIT_ASKPASS_SOCK", sock.as_str())],
-        vec![("MEMEGIT_ASKPASS_TOKEN", token.value())],
+        vec![("PERSEUS_ASKPASS_SOCK", sock.as_str())],
+        vec![("PERSEUS_ASKPASS_TOKEN", token.value())],
         vec![
-            ("MEMEGIT_ASKPASS_SOCK", &*missing),
-            ("MEMEGIT_ASKPASS_TOKEN", token.value()),
+            ("PERSEUS_ASKPASS_SOCK", &*missing),
+            ("PERSEUS_ASKPASS_TOKEN", token.value()),
         ],
         vec![
-            ("MEMEGIT_ASKPASS_SOCK", sock.as_str()),
-            ("MEMEGIT_ASKPASS_TOKEN", "nope"),
+            ("PERSEUS_ASKPASS_SOCK", sock.as_str()),
+            ("PERSEUS_ASKPASS_TOKEN", "nope"),
         ],
     ] {
         assert_failed_silently(&finished(helper(&env)));
@@ -294,8 +294,8 @@ fn helper_exits_1_with_nothing_on_stdout_on_every_failure() {
 
     // Cancelled by the person.
     let child = helper(&[
-        ("MEMEGIT_ASKPASS_SOCK", &sock),
-        ("MEMEGIT_ASKPASS_TOKEN", token.value()),
+        ("PERSEUS_ASKPASS_SOCK", &sock),
+        ("PERSEUS_ASKPASS_TOKEN", token.value()),
     ]);
     let request = s.requested();
     s.hub.answer(request.prompt_id, None);
@@ -305,8 +305,8 @@ fn helper_exits_1_with_nothing_on_stdout_on_every_failure() {
     // operation's token: the cancelled one raises no more prompts.
     let fresh = s.hub.issue_token(context());
     let child = helper(&[
-        ("MEMEGIT_ASKPASS_SOCK", &sock),
-        ("MEMEGIT_ASKPASS_TOKEN", fresh.value()),
+        ("PERSEUS_ASKPASS_SOCK", &sock),
+        ("PERSEUS_ASKPASS_TOKEN", fresh.value()),
     ]);
     let request = s.requested();
     s.hub.answer(request.prompt_id, Some("two\nlines".into()));

@@ -1,16 +1,16 @@
-//! memegit-askpass: run by Git and SSH (as `GIT_ASKPASS` / `SSH_ASKPASS`) when they
-//! need a username, password or passphrase. Asks the running memegit over its
+//! perseus-askpass: run by Git and SSH (as `GIT_ASKPASS` / `SSH_ASKPASS`) when they
+//! need a username, password or passphrase. Asks the running GitPerseus over its
 //! private socket and prints the person's answer.
 //!
-//! Usage: `memegit-askpass "<prompt text>"`, with `MEMEGIT_ASKPASS_SOCK` (the socket)
-//! and `MEMEGIT_ASKPASS_TOKEN` (the token of the Git command) set by memegit.
+//! Usage: `perseus-askpass "<prompt text>"`, with `PERSEUS_ASKPASS_SOCK` (the socket)
+//! and `PERSEUS_ASKPASS_TOKEN` (the token of the Git command) set by GitPerseus.
 //!
 //! On success it prints the answer and a newline to standard output and exits 0.
 //! On any failure (variables missing, no app listening, token refused, prompt
 //! cancelled, a malformed reply, no reply in time) it prints nothing and exits 1.
 //! It never prints the token, to either stream.
 //!
-//! Protocol (the same as `memegit_core::prompt`, repeated here so this program
+//! Protocol (the same as `perseus_core::prompt`, repeated here so this program
 //! needs only the standard library): frames of a 4-byte big-endian length and that
 //! many bytes, at most 64 KiB. The helper sends its token, then the prompt text;
 //! the app replies with one frame, the answer, or closes the connection to refuse.
@@ -59,8 +59,8 @@ fn main() -> ExitCode {
 /// The answer from the app, or `None` for every kind of failure.
 fn ask() -> Option<Vec<u8>> {
     let prompt: OsString = std::env::args_os().nth(1)?;
-    let socket = std::env::var_os("MEMEGIT_ASKPASS_SOCK")?;
-    let token = std::env::var_os("MEMEGIT_ASKPASS_TOKEN")?;
+    let socket = std::env::var_os("PERSEUS_ASKPASS_SOCK")?;
+    let token = std::env::var_os("PERSEUS_ASKPASS_TOKEN")?;
 
     let mut stream = transport::connect(&socket).ok()?;
     transport::set_send_timeout(&stream, SEND_TIMEOUT).ok()?;
@@ -79,7 +79,7 @@ fn ask() -> Option<Vec<u8>> {
 }
 
 /// Sends one frame: the 4-byte big-endian length, then `bytes`. The caller cuts the
-/// prompt to `MAX_FRAME`; the token, as memegit set it in the environment, is sent as it
+/// prompt to `MAX_FRAME`; the token, as GitPerseus set it in the environment, is sent as it
 /// is.
 fn write_frame(stream: &mut Conn, bytes: &[u8]) -> io::Result<()> {
     let mut frame = Vec::with_capacity(4 + bytes.len());

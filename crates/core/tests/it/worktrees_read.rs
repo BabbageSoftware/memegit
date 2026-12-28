@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::common::TestRepo;
-use memegit_core::Repo;
-use memegit_core::read::refs;
-use memegit_core::read::worktrees::WorktreeInfo;
+use perseus_core::Repo;
+use perseus_core::read::refs;
+use perseus_core::read::worktrees::WorktreeInfo;
 
 /// A repository with one commit on `main`.
 fn repo() -> TestRepo {

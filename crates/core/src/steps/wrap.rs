@@ -19,11 +19,11 @@ use crate::{CoreError, ErrorKind, Result};
 
 /// The refusal of a write whose confirmation may have promised undo, when what undo needs
 /// could not be kept.
-const NO_RECORD: &str = "memegit could not keep what undo needs, so nothing was changed.";
+const NO_RECORD: &str = "GitPerseus could not keep what undo needs, so nothing was changed.";
 
 /// The line a step that keeps gc off logs.
 const GC_HELD: &str =
-    "memegit keeps Git's automatic gc off in this repository while this step can be undone";
+    "GitPerseus keeps Git's automatic gc off in this repository while this step can be undone";
 
 /// The kinds that may be made while an operation is stopped and still be undone.
 fn stage_family(kind: StepKind) -> bool {

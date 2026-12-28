@@ -5,12 +5,12 @@
 use std::path::{Path, PathBuf};
 
 use crate::common::{TestRepo, newest, undo_newest};
-use memegit_core::read::refs;
-use memegit_core::read::status::GitStatus;
-use memegit_core::steps::{CannotUndo, StepKind, UndoState};
-use memegit_core::write::worktree_ops::{self, WorktreeLook};
-use memegit_core::write::{EnvSource, RepoWriter};
-use memegit_core::{ErrorKind, Repo};
+use perseus_core::read::refs;
+use perseus_core::read::status::GitStatus;
+use perseus_core::steps::{CannotUndo, StepKind, UndoState};
+use perseus_core::write::worktree_ops::{self, WorktreeLook};
+use perseus_core::write::{EnvSource, RepoWriter};
+use perseus_core::{ErrorKind, Repo};
 
 const STALE: &str = "The worktree changed since you confirmed. Open the dialog again.";
 
@@ -31,7 +31,7 @@ fn text(path: &Path) -> String {
 
 fn status_reader(t: &TestRepo) -> GitStatus {
     GitStatus {
-        git: memegit_core::platform::locate_git().expect("locate git"),
+        git: perseus_core::platform::locate_git().expect("locate git"),
         env: EnvSource::fixed(t.clean_env()),
     }
 }
@@ -300,7 +300,7 @@ async fn a_worktree_that_cannot_be_opened_gets_the_apps_sentence() {
     add_linked(&t, "feature", &folder);
     std::fs::write(
         folder.join(".git"),
-        b"gitdir: /nowhere/memegit-not-a-repo\n",
+        b"gitdir: /nowhere/perseus-not-a-repo\n",
     )
     .unwrap();
     let err = worktree_ops::look(&t.repo(), &status_reader(&t), &text(&folder)).unwrap_err();
@@ -678,10 +678,10 @@ async fn only_a_linked_worktree_just_listed_is_removed() {
     // From the worktree's own tab.
     let own = RepoWriter::new(
         Repo::open_isolated(&folder).unwrap(),
-        std::sync::Arc::new(memegit_core::write::GitRunner::new(
-            memegit_core::platform::locate_git().unwrap(),
+        std::sync::Arc::new(perseus_core::write::GitRunner::new(
+            perseus_core::platform::locate_git().unwrap(),
             EnvSource::fixed(t.clean_env()),
-            std::sync::Arc::new(memegit_core::oplog::OpLog::new(|_| {})),
+            std::sync::Arc::new(perseus_core::oplog::OpLog::new(|_| {})),
             None,
             None,
         )),
@@ -767,10 +767,10 @@ async fn deleting_or_switching_to_a_branch_checked_out_elsewhere_is_refused_in_w
     // From the linked tab, the main worktree's branch.
     let linked_tab = RepoWriter::new(
         Repo::open_isolated(&folder).unwrap(),
-        std::sync::Arc::new(memegit_core::write::GitRunner::new(
-            memegit_core::platform::locate_git().unwrap(),
+        std::sync::Arc::new(perseus_core::write::GitRunner::new(
+            perseus_core::platform::locate_git().unwrap(),
             EnvSource::fixed(t.clean_env()),
-            std::sync::Arc::new(memegit_core::oplog::OpLog::new(|_| {})),
+            std::sync::Arc::new(perseus_core::oplog::OpLog::new(|_| {})),
             None,
             None,
         )),
@@ -968,7 +968,7 @@ async fn a_folder_with_a_space_is_added_listed_and_removed() {
     assert_eq!(path, text(&folder));
     assert_eq!(linked(&t), [text(&folder)]);
     let gix = gix::open(t.path()).unwrap();
-    let listed = memegit_core::read::worktrees::list(&gix);
+    let listed = perseus_core::read::worktrees::list(&gix);
     assert_eq!(listed[1].path, text(&folder));
     assert_eq!(listed[1].name, "my work tree");
     let seen = look(&t, &folder);

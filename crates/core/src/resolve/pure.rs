@@ -361,7 +361,7 @@ pub(super) fn on_own_thread_with<T: Send>(
 ) -> Result<T, LeftReason> {
     std::thread::scope(|scope| {
         let Ok(thread) = std::thread::Builder::new()
-            .name("memegit-auto-resolve".into())
+            .name("perseus-auto-resolve".into())
             .stack_size(stack)
             .spawn_scoped(scope, || catch_unwind(AssertUnwindSafe(work)).ok())
         else {

@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::common::{TestRepo, write_executable};
-use memegit_core::oplog::OpLog;
-use memegit_core::platform::locate_git;
-use memegit_core::write::remote_ops::{self, PullMode};
-use memegit_core::write::{CancelToken, EnvSource, GitRunner, RepoWriter};
+use perseus_core::oplog::OpLog;
+use perseus_core::platform::locate_git;
+use perseus_core::write::remote_ops::{self, PullMode};
+use perseus_core::write::{CancelToken, EnvSource, GitRunner, RepoWriter};
 
 struct World {
     _tmp: tempfile::TempDir,
@@ -29,7 +29,7 @@ struct World {
 impl World {
     fn new() -> World {
         let tmp = tempfile::tempdir().unwrap();
-        let base = memegit_core::platform::canonical(tmp.path()).unwrap();
+        let base = perseus_core::platform::canonical(tmp.path()).unwrap();
         let bin = base.join("bin");
         std::fs::create_dir(&bin).unwrap();
         let log = base.join("ssh-args");
@@ -40,9 +40,9 @@ impl World {
                 log.display()
             ),
         );
-        let dir = base.join("Application Support").join("memegit").join("ssh");
+        let dir = base.join("Application Support").join("perseus").join("ssh");
         std::fs::create_dir_all(&dir).unwrap();
-        let key = dir.join("memegit_ed25519");
+        let key = dir.join("perseus_ed25519");
         let repo = TestRepo::new();
         repo.commit("one");
         // Its `ssh` is the stand-in below, which connects nowhere.
@@ -115,7 +115,7 @@ fn track(w: &World, branch: &str) {
     ]);
 }
 
-fn ignore() -> impl Fn(memegit_core::write::progress::Progress) + Send + 'static {
+fn ignore() -> impl Fn(perseus_core::write::progress::Progress) + Send + 'static {
     |_| {}
 }
 
@@ -329,7 +329,7 @@ async fn pulling_another_branch_from_elsewhere_adds_nothing() {
 
 /// A background fetch, which fails at the stand-in `ssh`.
 async fn background_fetch(w: &World) {
-    use memegit_core::write::background_fetch::BackgroundFetch;
+    use perseus_core::write::background_fetch::BackgroundFetch;
     match w.writer().background_fetch(None, &CancelToken::new()).await {
         BackgroundFetch::Failed(e) => assert!(e.message.contains("stand-in ssh"), "{e:?}"),
         other => panic!("{other:?}"),

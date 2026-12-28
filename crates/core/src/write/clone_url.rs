@@ -263,7 +263,7 @@ fn parse_url(scheme: &str, rest: &str) -> std::result::Result<CloneUrl, &'static
         return Err(
             "a \"?\" or \"#\" is not accepted in an https:// or http:// address: a query or \
              fragment is not needed to clone. A password or token never needs to be in the \
-             address: memegit asks for it when it is needed.",
+             address: GitPerseus asks for it when it is needed.",
         );
     }
     if scheme == "file://" {
@@ -273,7 +273,7 @@ fn parse_url(scheme: &str, rest: &str) -> std::result::Result<CloneUrl, &'static
         if rest.contains('@') {
             return Err(
                 "an \"@\" in a file:// address is not accepted. A password never needs to be \
-                 in the address: memegit asks for it when it is needed. If the \"@\" is part \
+                 in the address: GitPerseus asks for it when it is needed. If the \"@\" is part \
                  of the path, write it as %40.",
             );
         }
@@ -290,14 +290,14 @@ fn parse_url(scheme: &str, rest: &str) -> std::result::Result<CloneUrl, &'static
     if path.contains('@') {
         return Err(
             "an \"@\" after the host is not accepted. A password never needs to be in the \
-             address: memegit asks for it when it is needed. If the \"@\" is part of the \
+             address: GitPerseus asks for it when it is needed. If the \"@\" is part of the \
              path, write it as %40.",
         );
     }
     if authority.contains(['?', '#']) {
         return Err(
             "a \"?\" or \"#\" before the first \"/\" is not accepted: put a \"/\" after the \
-             host. A password never needs to be in the address: memegit asks for it when it \
+             host. A password never needs to be in the address: GitPerseus asks for it when it \
              is needed.",
         );
     }
@@ -384,7 +384,7 @@ fn scp_path_start(url: &str) -> Option<std::result::Result<usize, &'static str>>
     Some(if path.contains('@') {
         Err(
             "in the form [user@]host:path, an \"@\" after the first \":\" is not accepted. \
-             A password never needs to be in the address: memegit asks for it when it is \
+             A password never needs to be in the address: GitPerseus asks for it when it is \
              needed. If the \"@\" is part of the path, use an ssh:// address and write it \
              there as %40.",
         )

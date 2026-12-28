@@ -18,10 +18,10 @@
 //! `commit.cleanup=verbatim` is given for the run, so Git keeps those bytes as they are: a
 //! line starting with the comment character, trailing spaces and blank lines included.
 //!
-//! The folder starts as `<git dir>/memegit-rebase`. When the run leaves the rebase stopped,
-//! it is moved into Git's own `rebase-merge` folder (as `memegit`), which Git deletes when
+//! The folder starts as `<git dir>/perseus-rebase`. When the run leaves the rebase stopped,
+//! it is moved into Git's own `rebase-merge` folder (as `GitPerseus`), which Git deletes when
 //! the rebase ends however it ends: finished, aborted or quit, here or in a terminal. When
-//! the run finishes, the folder is deleted. A folder left at `memegit-rebase` by an app
+//! the run finishes, the folder is deleted. A folder left at `perseus-rebase` by an app
 //! killed during a run is found by that fixed name: moved into `rebase-merge` by the next
 //! continue or skip when the rebase is stopped, else deleted by the next interactive
 //! rebase, continue, skip or abort. A writer made for the repository (the app opening it)
@@ -129,20 +129,20 @@ pub const NOT_UTF8: &str = "This commit's message is not stored as UTF-8. It can
 pub const EMPTY_MESSAGE: &str = "A reworded or squashed commit needs a message.";
 
 /// Where a run's folder starts, in the worktree's Git folder.
-const STAGING: &str = "memegit-rebase";
+const STAGING: &str = "perseus-rebase";
 /// Where it is kept while the rebase is stopped, in `rebase-merge`.
-const KEPT: &str = "memegit";
+const KEPT: &str = "perseus";
 /// The todo list's file in the folder.
 const TODO: &str = "todo";
 
 /// The variables the editor commands read.
-const TODO_VAR: &str = "MEMEGIT_REBASE_TODO";
+const TODO_VAR: &str = "PERSEUS_REBASE_TODO";
 /// The folder holding one message file per line that gets a new message, named by the
 /// line's commit id; read by `message_editor`.
-const MESSAGES_VAR: &str = "MEMEGIT_REBASE_MESSAGES";
+const MESSAGES_VAR: &str = "PERSEUS_REBASE_MESSAGES";
 /// Git's `rebase-merge/done`, whose last line names the command being carried out; read
 /// by `message_editor`.
-const DONE_VAR: &str = "MEMEGIT_REBASE_DONE";
+const DONE_VAR: &str = "PERSEUS_REBASE_DONE";
 
 /// Git runs an editor command as `sh -c '<command> "$@"' <command> <file>`.
 ///
@@ -507,7 +507,7 @@ fn path_text(path: &Path) -> Result<String> {
     path.to_str().map(str::to_owned).ok_or_else(|| {
         CoreError::new(
             ErrorKind::Io,
-            "memegit cannot rebase interactively in a repository whose path is not text.",
+            "GitPerseus cannot rebase interactively in a repository whose path is not text.",
         )
     })
 }
@@ -1178,10 +1178,10 @@ mod tests {
 
     #[test]
     fn the_editor_commands_hold_no_path_but_the_programs_quoted() {
-        assert_eq!(sequence_editor(), "'/bin/cp' -- \"$MEMEGIT_REBASE_TODO\"");
+        assert_eq!(sequence_editor(), "'/bin/cp' -- \"$PERSEUS_REBASE_TODO\"");
         let editor = message_editor();
         assert!(editor.contains("'/usr/bin/sed' -n"));
-        assert!(editor.contains("'/bin/cat' -- \"$MEMEGIT_REBASE_MESSAGES/$i\""));
+        assert!(editor.contains("'/bin/cat' -- \"$PERSEUS_REBASE_MESSAGES/$i\""));
         assert!(!editor.contains(".git"));
     }
 

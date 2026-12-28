@@ -5,9 +5,9 @@
 //! method fails.
 
 use crate::common::TestRepo;
-use memegit_core::read::status::OpKind;
-use memegit_core::write::{FastForward, OpOutcome, ResetMode};
-use memegit_core::{ErrorKind, HeadState};
+use perseus_core::read::status::OpKind;
+use perseus_core::write::{FastForward, OpOutcome, ResetMode};
+use perseus_core::{ErrorKind, HeadState};
 
 fn read(repo: &TestRepo, rel: &str) -> String {
     std::fs::read_to_string(repo.path().join(rel)).unwrap()
@@ -743,7 +743,7 @@ async fn a_commit_already_on_the_branch_stops_the_run_and_skip_goes_on() {
 /// an unstage takes HEAD from its step's record, read moments before in the same turn.
 #[tokio::test(flavor = "current_thread")]
 async fn a_run_opens_one_handle_for_its_checks_and_an_unstage_none() {
-    use memegit_core::write::history_ops::check_opens;
+    use perseus_core::write::history_ops::check_opens;
     let (repo, run) = topic_of_three(None);
     let (writer, _) = repo.writer();
     let git_dir = repo.path().join(".git");

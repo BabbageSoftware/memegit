@@ -16,7 +16,7 @@
 //! - Change address (`git remote set-url`): only an address [`GithubRemote::parse`]
 //!   accepts, stored as it stores it; the push address is never touched.
 //! - Remove (`git remote remove`): compared first with the dialog's [`look`], taken again
-//!   in the turn; refused with [`STALE`] when they differ. When `memegit.activeRemote`
+//!   in the turn; refused with [`STALE`] when they differ. When `perseus.activeRemote`
 //!   names the remote, the key goes too, so the next remote by the usual rule is active.
 
 use std::collections::BTreeSet;
@@ -56,10 +56,10 @@ pub struct RemoteLook {
     /// When it is the active remote: the remote active once it is gone, by the usual
     /// rule; `None` when no remote is left, and when it is not the active one.
     pub next_active: Option<String>,
-    /// The removal can be undone: memegit can keep everything its undo puts back (see
+    /// The removal can be undone: GitPerseus can keep everything its undo puts back (see
     /// [`kept_settings`](crate::steps::remotes::kept_settings)). False when a setting of
     /// the remote, or one Git removes with it, may hold a password or token or is not
-    /// text, and for a name outside memegit's name rule. The dialog then says so.
+    /// text, and for a name outside GitPerseus's name rule. The dialog then says so.
     pub undoable: bool,
     /// The repository's own `remote.pushDefault` names it, byte for byte (as the undo's
     /// record decides, see [`kept_settings`](crate::steps::remotes::kept_settings)): Git
@@ -324,13 +324,13 @@ fn configured_in(gix: &gix::Repository, remotes: Vec<String>, name: &str) -> Res
     }
     if !own || elsewhere {
         return Err(refused(if may_hold_a_secret(name) {
-            "That remote is set up outside this repository's own settings; memegit changes \
+            "That remote is set up outside this repository's own settings; GitPerseus changes \
              only this repository's."
                 .into()
         } else {
             format!(
                 "The remote {name:?} is set up outside this repository's own settings; \
-                 memegit changes only this repository's."
+                 GitPerseus changes only this repository's."
             )
         }));
     }
@@ -341,7 +341,7 @@ impl RepoWriter {
     /// Renames remote `old` to `new` (`git remote rename`): its branches (`old/main`
     /// becomes `new/main`) and every branch's upstream and push remote naming it follow.
     /// When it was the active remote it stays the active one under its new name, and a
-    /// rename never makes another remote active (`memegit.activeRemote` is written when
+    /// rename never makes another remote active (`perseus.activeRemote` is written when
     /// either would happen otherwise).
     ///
     /// Refused before Git writes anything for a remote that is not configured as
@@ -449,7 +449,7 @@ impl RepoWriter {
             .collect();
             if urls.len() > 1 {
                 return Err(refused(format!(
-                    "The remote {:?} has more than one address; memegit changes only a remote \
+                    "The remote {:?} has more than one address; GitPerseus changes only a remote \
                      with one.",
                     shown(name)
                 )));
@@ -466,7 +466,7 @@ impl RepoWriter {
 
     /// Removes remote `name` (`git remote remove`): its settings, the branches its fetch
     /// settings write to, and the upstream and push-remote settings of the branches that
-    /// name it; nothing on the server. When `memegit.activeRemote` names it, the key is
+    /// name it; nothing on the server. When `perseus.activeRemote` names it, the key is
     /// removed too.
     ///
     /// Refused before Git writes anything for a remote that is not configured as

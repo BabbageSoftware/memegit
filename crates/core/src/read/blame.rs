@@ -113,7 +113,7 @@ pub enum BlameRefusal {
     /// would run the driver on it.
     Filtered,
     /// The repository is a partial clone and Git failed, most likely for objects it does not
-    /// have: memegit never lets a read fetch them.
+    /// have: GitPerseus never lets a read fetch them.
     PartialClone,
     /// Git printed more than [`MAX_OUTPUT`] for it.
     TooMuchOutput,
@@ -443,7 +443,7 @@ pub(crate) fn parse_incremental(out: &[u8], lines: u32) -> Result<Blame> {
     let malformed = || {
         CoreError::new(
             ErrorKind::GitFailed,
-            "Git printed a blame memegit does not understand.",
+            "Git printed a blame GitPerseus does not understand.",
         )
     };
     let mut text = out;

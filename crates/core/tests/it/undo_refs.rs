@@ -5,17 +5,17 @@
 //! the undo would overwrite moved after the step.
 
 use crate::common::{TestRepo, newest, undo_newest, write_executable};
-use memegit_core::read::status::OpKind;
-use memegit_core::steps::{CannotUndo, RenamedBranch, StepKind, UndoLine, UndoState, UndoTarget};
-use memegit_core::write::progress::Progress;
-use memegit_core::write::remote_ops::PullMode;
-use memegit_core::write::{
+use perseus_core::read::status::OpKind;
+use perseus_core::steps::{CannotUndo, RenamedBranch, StepKind, UndoLine, UndoState, UndoTarget};
+use perseus_core::write::progress::Progress;
+use perseus_core::write::remote_ops::PullMode;
+use perseus_core::write::{
     CancelToken, ConflictSide, FastForward, OpOutcome, RepoWriter, ResetMode,
 };
 
 const DATA_GONE: &str = "Cannot be undone: the data is gone (Git removed it).";
 const GC_HELD: &str =
-    "memegit keeps Git's automatic gc off in this repository while this step can be undone";
+    "GitPerseus keeps Git's automatic gc off in this repository while this step can be undone";
 
 fn ignore() -> impl Fn(Progress) + Send + 'static {
     |_| {}
@@ -434,7 +434,7 @@ async fn delete_undo_refuses_when_branch_settings_exist_again() {
     repo.git(&["config", "branch.feat.remote", "upstream"]);
 
     let sentence = "Settings for the branch feat exist again in this repository's \
-                    configuration; memegit does not add the saved ones a second time. \
+                    configuration; GitPerseus does not add the saved ones a second time. \
                     Remove the section branch.feat first.";
     let plan = writer.undo_plan().await.unwrap();
     assert_eq!(plan.refusal.as_deref(), Some(sentence));
@@ -567,19 +567,19 @@ pub(crate) fn writer_hearing(
     extra: &[(&str, &str)],
 ) -> (
     RepoWriter,
-    std::sync::Arc<memegit_core::oplog::OpLog>,
-    std::sync::Arc<std::sync::Mutex<Vec<memegit_core::oplog::OpLogEntry>>>,
+    std::sync::Arc<perseus_core::oplog::OpLog>,
+    std::sync::Arc<std::sync::Mutex<Vec<perseus_core::oplog::OpLogEntry>>>,
 ) {
     use std::sync::{Arc, Mutex};
     let heard = Arc::new(Mutex::new(Vec::new()));
     let sink = heard.clone();
-    let oplog = Arc::new(memegit_core::oplog::OpLog::new(move |e| {
+    let oplog = Arc::new(perseus_core::oplog::OpLog::new(move |e| {
         sink.lock().unwrap().push(e.clone());
     }));
-    let git = memegit_core::platform::locate_git().expect("locate git");
-    let runner = memegit_core::write::GitRunner::new(
+    let git = perseus_core::platform::locate_git().expect("locate git");
+    let runner = perseus_core::write::GitRunner::new(
         git,
-        memegit_core::write::EnvSource::fixed(repo.clean_env_with(extra)),
+        perseus_core::write::EnvSource::fixed(repo.clean_env_with(extra)),
         oplog.clone(),
         None,
         None,
@@ -812,7 +812,7 @@ async fn delete_undo_of_a_branch_named_with_a_bracket_refuses_before_writing() {
         &repo,
         &writer,
         "Settings for the branch q]z exist again in this repository's configuration; \
-         memegit does not add the saved ones a second time. Remove the section branch.q]z \
+         GitPerseus does not add the saved ones a second time. Remove the section branch.q]z \
          first.",
     )
     .await;
@@ -972,7 +972,7 @@ fn gc_hook(repo: &TestRepo) -> std::path::PathBuf {
 }
 
 /// The gc lines logged in step `number`.
-fn gc_lines(oplog: &memegit_core::oplog::OpLog, number: u32) -> usize {
+fn gc_lines(oplog: &perseus_core::oplog::OpLog, number: u32) -> usize {
     oplog
         .list()
         .iter()
@@ -1679,7 +1679,7 @@ async fn undo_of_add_remote_removes_it() {
     assert_eq!(
         writer.undo_plan().await.unwrap().commands,
         [
-            "git config --local --unset-all -- memegit.activeRemote",
+            "git config --local --unset-all -- perseus.activeRemote",
             "git remote remove -- origin"
         ]
     );

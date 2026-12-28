@@ -6,11 +6,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::common::{self, TestRepo, symlink};
-use memegit_core::ErrorKind;
-use memegit_core::read::status::OpKind;
-use memegit_core::resolve::ops::{auto_resolved, hooks};
-use memegit_core::resolve::{AutoOutcome, KeptSide, LeftReason, NotTried, PutBack};
-use memegit_core::write::{FastForward, OpOutcome};
+use perseus_core::ErrorKind;
+use perseus_core::read::status::OpKind;
+use perseus_core::resolve::ops::{auto_resolved, hooks};
+use perseus_core::resolve::{AutoOutcome, KeptSide, LeftReason, NotTried, PutBack};
+use perseus_core::write::{FastForward, OpOutcome};
 
 fn fixture(case: &str, file: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -64,7 +64,7 @@ fn conflicted(repo: &TestRepo) -> Vec<String> {
 }
 
 fn store(repo: &TestRepo) -> PathBuf {
-    repo.path().join(".git/memegit/auto-resolve")
+    repo.path().join(".git/perseus/auto-resolve")
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -454,7 +454,7 @@ async fn taking_a_side_keeps_what_was_kept_for_the_stop() {
     let (writer, _) = repo.writer();
     writer.auto_resolve(None).await.unwrap();
     writer
-        .conflict_take("src/lib.rs", memegit_core::write::ConflictSide::Theirs)
+        .conflict_take("src/lib.rs", perseus_core::write::ConflictSide::Theirs)
         .await
         .unwrap();
     assert!(store(&repo).exists());

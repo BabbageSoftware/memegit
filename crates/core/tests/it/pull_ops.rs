@@ -3,10 +3,10 @@
 //! folder; nothing here talks to GitHub.
 
 use crate::common::{TestRepo, newest};
-use memegit_core::steps::{CannotUndo, StepKind, UndoState};
-use memegit_core::write::CancelToken;
-use memegit_core::write::pull_ops::{PrFetch, not_fetched, pr_branch};
-use memegit_core::{CoreError, ErrorKind};
+use perseus_core::steps::{CannotUndo, StepKind, UndoState};
+use perseus_core::write::CancelToken;
+use perseus_core::write::pull_ops::{PrFetch, not_fetched, pr_branch};
+use perseus_core::{CoreError, ErrorKind};
 
 /// A bare remote with `main` and a pull request's head at `refs/pull/7/head` (one commit
 /// past `main`), and a clone of it from before that head existed. The remote, the clone,

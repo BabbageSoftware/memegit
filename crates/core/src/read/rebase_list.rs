@@ -89,10 +89,10 @@ pub const DETACHED: &str =
 pub const NOT_ON_BRANCH: &str = "That commit is not on the current branch.";
 /// Refused when the range is longer than [`MAX_COMMITS`].
 pub const TOO_MANY: &str =
-    "That is more than 200 commits. memegit rebases up to 200 interactively.";
+    "That is more than 200 commits. GitPerseus rebases up to 200 interactively.";
 /// Refused when the range holds a merge commit.
 pub const HOLDS_MERGE: &str =
-    "These commits include a merge. memegit does not rebase merges interactively.";
+    "These commits include a merge. GitPerseus does not rebase merges interactively.";
 
 /// The commits [`RebaseFrom`] names, as the dialog lists them.
 pub fn rebase_list(repo: &Repo, from: &RebaseFrom) -> Result<RebaseList> {

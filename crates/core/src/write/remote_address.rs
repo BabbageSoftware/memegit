@@ -1,4 +1,4 @@
-//! A remote's address as memegit shows it and keeps it: never with a password or a token.
+//! A remote's address as GitPerseus shows it and keeps it: never with a password or a token.
 //!
 //! The address is a value read from the configuration (untrusted). [`cut`] gives the text
 //! a tip or a dialog shows, [`holds_secret_in`] says whether a setting may hold a password or a

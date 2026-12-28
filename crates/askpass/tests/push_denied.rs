@@ -18,15 +18,15 @@ mod common;
 use std::sync::Arc;
 
 use common::{TestRepo, write_executable};
-use memegit_core::ErrorKind;
-use memegit_core::github::Secret;
-use memegit_core::oplog::OpLog;
-use memegit_core::platform::{GitLocation, locate_git};
-use memegit_core::prompt::PromptHub;
-use memegit_core::write::runner::PUSH_DENIED;
-use memegit_core::write::{CancelToken, EnvSource, GitRunner, RepoWriter};
+use perseus_core::ErrorKind;
+use perseus_core::github::Secret;
+use perseus_core::oplog::OpLog;
+use perseus_core::platform::{GitLocation, locate_git};
+use perseus_core::prompt::PromptHub;
+use perseus_core::write::runner::PUSH_DENIED;
+use perseus_core::write::{CancelToken, EnvSource, GitRunner, RepoWriter};
 
-const HELPER: &str = env!("CARGO_BIN_EXE_memegit-askpass");
+const HELPER: &str = env!("CARGO_BIN_EXE_perseus-askpass");
 
 /// Made up; never a real token.
 const TOKEN: &str = "gho_madeUpPushDeniedToken0123456789ABCD";

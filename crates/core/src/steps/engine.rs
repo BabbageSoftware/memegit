@@ -353,12 +353,12 @@ const DATA_GONE: &str = "Cannot be undone: the data is gone (Git removed it).";
 const TARGET_CHANGED: &str = "The newest step changed. Press ⌘Z again.";
 /// Why finishing a partly undone step is refused when its checks could not be captured.
 const CAPTURE_FAILED: &str =
-    "memegit could not look at the files where the undo stopped, so it does not finish it.";
+    "GitPerseus could not look at the files where the undo stopped, so it does not finish it.";
 /// Why finishing is refused when the files where the undo stopped cannot be looked at.
-const STUCK_FILES: &str = "memegit could not look at the files where the undo stopped, so it \
+const STUCK_FILES: &str = "GitPerseus could not look at the files where the undo stopped, so it \
      cannot finish it yet. Press ⌘Z again once they can be read, or drop the step.";
 /// Why finishing is refused when the staging area where the undo stopped cannot be read.
-const STUCK_STAGING: &str = "memegit could not look at the staging area where the undo \
+const STUCK_STAGING: &str = "GitPerseus could not look at the staging area where the undo \
      stopped, so it cannot finish it yet. Press ⌘Z again once it can be read, or drop the step.";
 /// Follows what changed when a stuck finish refuses because something moved since.
 const STUCK_MOVED: &str = "The undo stopped half-way, so it can be finished only once that is \
@@ -368,7 +368,7 @@ const DROP_CHANGED: &str = "This step changed while you were asked. Look again."
 /// Why a drop is refused: the step is not one whose undo is stuck.
 const NOT_STUCK: &str = "Nothing was dropped: this step's undo is not stuck.";
 /// The line logged before an undo's first action, its output the saved data it uses.
-const NOTES: &str = "memegit notes the saved data this undo uses";
+const NOTES: &str = "GitPerseus notes the saved data this undo uses";
 
 /// `A rebase is in progress. …`
 fn operation_sentence(kind: OpKind) -> String {
@@ -406,15 +406,15 @@ fn cannot_sentence(reason: &CannotUndo) -> String {
         }
         CannotUndo::TooManyFiles { files } => format!(
             "Cannot be undone: the changes were too many files to keep a copy ({files} files; \
-             memegit keeps at most {MAX_COPY_FILES})."
+             GitPerseus keeps at most {MAX_COPY_FILES})."
         ),
         CannotUndo::UncommittedChanges => {
             "Cannot be undone: there were uncommitted changes.".into()
         }
-        CannotUndo::NoCopy => "Cannot be undone: memegit could not keep what undo needs.".into(),
+        CannotUndo::NoCopy => "Cannot be undone: GitPerseus could not keep what undo needs.".into(),
         // Neutral: the secret may be in the address or in any other setting.
         CannotUndo::AddressHeldPassword => {
-            "Cannot be undone: a setting of the remote held a password, so memegit did not \
+            "Cannot be undone: a setting of the remote held a password, so GitPerseus did not \
              keep it."
                 .into()
         }
@@ -422,17 +422,17 @@ fn cannot_sentence(reason: &CannotUndo) -> String {
             "Cannot be undone here: change it in Git flow settings.".into()
         }
         CannotUndo::NameOutsideRule => {
-            "Cannot be undone: the remote's name is outside memegit's name rule, so memegit \
+            "Cannot be undone: the remote's name is outside GitPerseus's name rule, so GitPerseus \
              kept nothing to undo it by."
                 .into()
         }
         CannotUndo::SettingNotText => {
-            "Cannot be undone: a setting of the remote is not text, so memegit could not keep \
+            "Cannot be undone: a setting of the remote is not text, so GitPerseus could not keep \
              it as it is."
                 .into()
         }
         CannotUndo::UpstreamNotKept => {
-            "Cannot be undone: the earlier upstream was not one memegit can put back.".into()
+            "Cannot be undone: the earlier upstream was not one GitPerseus can put back.".into()
         }
         CannotUndo::OnGithub => "Cannot be undone: it was done on GitHub.".into(),
         CannotUndo::Dropped => {
@@ -1428,7 +1428,7 @@ mod tests {
         });
         let action = Action {
             run: ActionRun::InProcess {
-                words: "memegit puts the saved staging area in place".into(),
+                words: "GitPerseus puts the saved staging area in place".into(),
                 work,
             },
             check: refusing(unread()),
@@ -1501,7 +1501,7 @@ mod tests {
             Ok(String::new())
         });
         let run = ActionRun::InProcess {
-            words: "memegit moves main back".into(),
+            words: "GitPerseus moves main back".into(),
             work,
         };
         let action = refs::action(run, Arc::new(|_: &Repo| Ok(())));
@@ -1641,7 +1641,7 @@ mod tests {
         assert_eq!(
             cannot_sentence(&CannotUndo::TooManyFiles { files: 6200 }),
             "Cannot be undone: the changes were too many files to keep a copy (6200 files; \
-             memegit keeps at most 5000)."
+             GitPerseus keeps at most 5000)."
         );
     }
 
@@ -1651,7 +1651,7 @@ mod tests {
         let said = cannot_sentence(&CannotUndo::AddressHeldPassword);
         assert_eq!(
             said,
-            "Cannot be undone: a setting of the remote held a password, so memegit did not \
+            "Cannot be undone: a setting of the remote held a password, so GitPerseus did not \
              keep it."
         );
         assert!(!said.contains("address"), "{said}");

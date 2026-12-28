@@ -24,9 +24,9 @@ pub(super) use super::unix::{
 
 /// The app's identifier (`tauri.conf.json`): the name of its folder under Application
 /// Support, as Tauri names it.
-const APP_IDENTIFIER: &str = "com.memegit.app";
+const APP_IDENTIFIER: &str = "com.gitperseus.app";
 
-/// [`super::app_local_data_dir`]: `Library/Application Support/com.memegit.app` in the home
+/// [`super::app_local_data_dir`]: `Library/Application Support/com.gitperseus.app` in the home
 /// folder, as Tauri resolves its local data folder (the `dirs` crate's `data_local_dir`: the
 /// home folder from `$HOME`, else the account's); `None` when no home folder is known.
 pub(super) fn app_local_dir() -> Option<PathBuf> {

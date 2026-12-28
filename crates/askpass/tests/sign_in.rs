@@ -23,16 +23,16 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use common::{ALLOW_LOCAL_HTTP, TestRepo, file_http_server, write_executable};
-use memegit_core::github::Secret;
-use memegit_core::oplog::OpLog;
-use memegit_core::platform::locate_git;
-use memegit_core::prompt::{PromptAsker, PromptContext, PromptEvent, PromptHub, PromptOperation};
-use memegit_core::write::net::{NetPlan, NetRun, NetTarget, net_plan};
-use memegit_core::write::runner::{PUSH_DENIED, Prompts, SIGN_IN_FAILED};
-use memegit_core::write::{CancelToken, EnvSource, GitCmd, GitOutput, GitRunner};
-use memegit_core::{CoreError, ErrorKind};
+use perseus_core::github::Secret;
+use perseus_core::oplog::OpLog;
+use perseus_core::platform::locate_git;
+use perseus_core::prompt::{PromptAsker, PromptContext, PromptEvent, PromptHub, PromptOperation};
+use perseus_core::write::net::{NetPlan, NetRun, NetTarget, net_plan};
+use perseus_core::write::runner::{PUSH_DENIED, Prompts, SIGN_IN_FAILED};
+use perseus_core::write::{CancelToken, EnvSource, GitCmd, GitOutput, GitRunner};
+use perseus_core::{CoreError, ErrorKind};
 
-const HELPER: &str = env!("CARGO_BIN_EXE_memegit-askpass");
+const HELPER: &str = env!("CARGO_BIN_EXE_perseus-askpass");
 const QUIET: Duration = Duration::from_millis(300);
 
 /// Made up; never a real token.
@@ -61,7 +61,7 @@ fn setup(extra: &[(&str, &str)]) -> Setup {
     let repo = TestRepo::new();
     repo.git(&["remote", "add", "origin", GITHUB]);
     let dir = tempfile::tempdir().unwrap();
-    let work = memegit_core::platform::canonical(dir.path())
+    let work = perseus_core::platform::canonical(dir.path())
         .unwrap()
         .join("work");
     std::fs::create_dir(&work).unwrap();
@@ -414,8 +414,8 @@ fn a_refused_or_unexpected_question_fails_the_run_with_the_notice_and_no_dialog(
     assert_eq!(err.message, SIGN_IN_FAILED);
     assert_eq!(
         err.message,
-        "memegit could not sign in to GitHub for this run. Connect again, or ask the \
-         organisation to allow memegit."
+        "GitPerseus could not sign in to GitHub for this run. Connect again, or ask the \
+         organisation to allow GitPerseus."
     );
     assert_eq!(err.detail, None, "nothing of Git's");
     assert!(err.log_entry.is_some());
@@ -511,11 +511,11 @@ fn traces_injected_settings_and_key_logs_are_removed_and_the_token_is_in_no_envi
         ("GIT_TRACE_REDACT", "0"),
         ("GIT_CURL_VERBOSE", "1"),
         ("GIT_SSL_NO_VERIFY", "1"),
-        ("SSLKEYLOGFILE", "/tmp/memegit-never-written.keys"),
+        ("SSLKEYLOGFILE", "/tmp/perseus-never-written.keys"),
         ("GIT_CONFIG_COUNT", "1"),
         ("GIT_CONFIG_KEY_0", "http.proxy"),
         ("GIT_CONFIG_VALUE_0", "http://127.0.0.1:9"),
-        ("MEMEGIT_SIGN_IN_TEST_KEPT", "yes"),
+        ("PERSEUS_SIGN_IN_TEST_KEPT", "yes"),
     ]);
     let plan = block_on(s.stand_in(NetRun::Fetch));
     assert!(plan.sign_in);
@@ -569,7 +569,7 @@ fn traces_injected_settings_and_key_logs_are_removed_and_the_token_is_in_no_envi
             assert_eq!(line, format!("{off}0"));
         }
     }
-    assert!(env.contains("MEMEGIT_SIGN_IN_TEST_KEPT=yes"));
+    assert!(env.contains("PERSEUS_SIGN_IN_TEST_KEPT=yes"));
     assert!(s.read("answer.txt").contains(&format!("password={TOKEN}")));
     // The run's environment, command line and output hold the token in no form.
     s.assert_nowhere(&[
@@ -978,7 +978,7 @@ fn an_eligible_clone_through_clone_with_start_is_two_runs_and_equals_a_normal_cl
     assert!(plan.args.contains(&"--no-checkout".to_string()));
 
     let dest = s.work.join("signed-in");
-    block_on(memegit_core::write::remote_ops::clone_with_start(
+    block_on(perseus_core::write::remote_ops::clone_with_start(
         &s.runner,
         &bare.url(),
         &dest,
@@ -1033,8 +1033,8 @@ fn an_eligible_clone_through_clone_with_start_is_two_runs_and_equals_a_normal_cl
 }
 
 /// A repository writer over the setup's runner (the real helper, the hub).
-fn writer(s: &Setup) -> memegit_core::write::RepoWriter {
-    memegit_core::write::RepoWriter::new(s.repo.repo(), s.runner.clone(), 1)
+fn writer(s: &Setup) -> perseus_core::write::RepoWriter {
+    perseus_core::write::RepoWriter::new(s.repo.repo(), s.runner.clone(), 1)
 }
 
 /// Runs `job` on a thread of its own while this one answers every dialog it raises with
@@ -1070,7 +1070,7 @@ fn asking(s: &Setup, name: &str, question: &str) -> String {
 /// or rebase half runs the repository's own programs. Each asks the exact question; returns
 /// what each got and the dialogs raised.
 fn pull_with_programs(
-    mode: memegit_core::write::remote_ops::PullMode,
+    mode: perseus_core::write::remote_ops::PullMode,
 ) -> (Vec<String>, Vec<String>) {
     let s = setup(&[ALLOW_LOCAL_HTTP]);
     s.runner.force_sign_in_for_tests();
@@ -1088,7 +1088,7 @@ fn pull_with_programs(
     upstream.git(&["push", "-q", &bare.url(), "main:main"]);
     bare.git(&["update-server-info"]);
     // The local branch moves on too (f.txt changed for the merge, g.txt for the rebase).
-    let ours: &[u8] = if mode == memegit_core::write::remote_ops::PullMode::Rebase {
+    let ours: &[u8] = if mode == perseus_core::write::remote_ops::PullMode::Rebase {
         b"base\n"
     } else {
         b"ours\n"
@@ -1139,7 +1139,7 @@ fn pull_with_programs(
 #[test]
 fn a_merge_after_a_signed_in_fetch_gives_its_programs_nothing() {
     let (asked, dialogs) =
-        pull_with_programs(memegit_core::write::remote_ops::PullMode::FfIfPossible);
+        pull_with_programs(perseus_core::write::remote_ops::PullMode::FfIfPossible);
     // The merge driver and post-merge ran, in the plain merge run: each asked, and each was
     // the person's own question (a dialog, answered with nothing here), never the token.
     for name in ["merge-driver", "post-merge"] {
@@ -1157,7 +1157,7 @@ fn a_merge_after_a_signed_in_fetch_gives_its_programs_nothing() {
 
 #[test]
 fn a_rebase_after_a_signed_in_fetch_gives_its_programs_nothing() {
-    let (asked, dialogs) = pull_with_programs(memegit_core::write::remote_ops::PullMode::Rebase);
+    let (asked, dialogs) = pull_with_programs(perseus_core::write::remote_ops::PullMode::Rebase);
     for name in ["post-checkout", "post-rewrite"] {
         assert!(asked.contains(&format!("{name} NOTHING")), "{asked:?}");
     }
@@ -1196,7 +1196,7 @@ fn three_remotes(s: &Setup) {
         "remote",
         "add",
         "broken",
-        "file:///nonexistent/memegit/none.git",
+        "file:///nonexistent/perseus/none.git",
     ]);
     std::mem::forget(bare);
 }
@@ -1241,7 +1241,7 @@ fn auto_fetch_of_several_remotes_is_one_failure_with_the_sign_in_kind_and_no_dia
     three_remotes(&s);
     let w = writer(&s);
     let outcome = block_on(w.background_fetch(None, &CancelToken::new()));
-    let memegit_core::write::background_fetch::BackgroundFetch::Failed(err) = outcome else {
+    let perseus_core::write::background_fetch::BackgroundFetch::Failed(err) = outcome else {
         panic!("{outcome:?}");
     };
     // `broken` failed first; the one failure the streak gets is the sign-in's, so its
@@ -1282,7 +1282,7 @@ fn one_fetch_of_several_remotes_raises_each_notice_once_per_repository() {
         matches!(
             &notices[0],
             PromptEvent::SignIn {
-                notice: memegit_core::prompt::SignInNotice::NotConnected,
+                notice: perseus_core::prompt::SignInNotice::NotConnected,
                 ..
             }
         ),
@@ -1309,7 +1309,7 @@ fn pr_fetch_head(s: &Setup) -> Result<(), CoreError> {
     block_on(writer(s).pr_fetch(
         Some("op-pr"),
         "origin",
-        memegit_core::write::pull_ops::PrFetch::Head(7),
+        perseus_core::write::pull_ops::PrFetch::Head(7),
         |_| {},
         &CancelToken::new(),
     ))
@@ -1341,7 +1341,7 @@ fn a_pull_requests_head_is_fetched_through_the_plan() {
     // `/dev/null` on Unix; on Windows an empty folder of the app's own.
     let hooks = format!(
         "core.hooksPath={}",
-        memegit_core::platform::no_hooks_path().unwrap().display()
+        perseus_core::platform::no_hooks_path().unwrap().display()
     );
     for setting in [
         "credential.helper=",

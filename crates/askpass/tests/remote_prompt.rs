@@ -14,16 +14,16 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use common::{TestRepo, http_401_server_recording};
-use memegit_core::oplog::OpLog;
-use memegit_core::platform::locate_git;
-use memegit_core::prompt::{
+use perseus_core::oplog::OpLog;
+use perseus_core::platform::locate_git;
+use perseus_core::prompt::{
     PromptAsker, PromptContext, PromptEvent, PromptHub, PromptOperation, PromptRequest,
 };
-use memegit_core::write::remote_ops::{self, PullMode};
-use memegit_core::write::{CancelToken, EnvSource, GitRunner, RepoWriter};
-use memegit_core::{CoreError, ErrorKind, Repo};
+use perseus_core::write::remote_ops::{self, PullMode};
+use perseus_core::write::{CancelToken, EnvSource, GitRunner, RepoWriter};
+use perseus_core::{CoreError, ErrorKind, Repo};
 
-const HELPER: &str = env!("CARGO_BIN_EXE_memegit-askpass");
+const HELPER: &str = env!("CARGO_BIN_EXE_perseus-askpass");
 const WAIT: Duration = Duration::from_secs(20);
 
 struct Setup {
@@ -58,7 +58,7 @@ fn setup() -> Setup {
         Some(hub.clone()),
     ));
     let (port, headers) = http_401_server_recording();
-    let parent = memegit_core::platform::canonical(dir.path()).unwrap();
+    let parent = perseus_core::platform::canonical(dir.path()).unwrap();
     Setup {
         hub,
         events,
@@ -441,7 +441,7 @@ fn a_push_prompt_names_its_repository_and_the_push() {
 /// once, and the prompt hub never hears of it.
 #[test]
 fn a_background_fetch_never_asks_and_fails_at_once() {
-    use memegit_core::write::background_fetch::BackgroundFetch;
+    use perseus_core::write::background_fetch::BackgroundFetch;
     let s = setup();
     let local = TestRepo::new();
     local.commit("base");

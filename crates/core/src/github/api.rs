@@ -14,7 +14,7 @@ pub const UNAUTHORIZED: &str = "GitHub no longer accepts this sign-in. Connect a
 /// The start of the sentence shown when GitHub refuses the key; followed by GitHub's
 /// reason (cleaned by `shown_text`) or the status.
 pub const KEY_REFUSED: &str = "GitHub did not add the key";
-/// Shown for any answer memegit cannot use: an unexpected status, a redirect, a body too
+/// Shown for any answer GitPerseus cannot use: an unexpected status, a redirect, a body too
 /// large or not of the expected shape. No text of GitHub's goes into it.
 pub const FAILED: &str = "GitHub did not answer as expected. Try again later.";
 
@@ -190,8 +190,8 @@ mod tests {
         add_key(
             &Endpoints::local(&server.base),
             &token(),
-            "memegit (2026-12-23)",
-            "ssh-ed25519 AAAA memegit",
+            "GitPerseus (2026-12-23)",
+            "ssh-ed25519 AAAA GitPerseus",
         )
         .unwrap();
         let seen = &server.seen()[0];
@@ -200,8 +200,8 @@ mod tests {
             ("POST", "/user/keys")
         );
         let body: serde_json::Value = serde_json::from_str(&seen.body).unwrap();
-        assert_eq!(body["title"], "memegit (2026-12-23)");
-        assert_eq!(body["key"], "ssh-ed25519 AAAA memegit");
+        assert_eq!(body["title"], "GitPerseus (2026-12-23)");
+        assert_eq!(body["key"], "ssh-ed25519 AAAA GitPerseus");
     }
 
     #[test]

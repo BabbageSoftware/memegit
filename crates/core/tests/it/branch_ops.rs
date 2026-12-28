@@ -5,8 +5,8 @@
 //! error's detail, and a branch that cannot be read said as a read failure.
 
 use crate::common::TestRepo;
-use memegit_core::oplog::OpLog;
-use memegit_core::{ErrorKind, HeadState};
+use perseus_core::oplog::OpLog;
+use perseus_core::{ErrorKind, HeadState};
 
 /// A repository with one commit on `main` and a file `a.txt`.
 fn base() -> (TestRepo, String) {
@@ -358,10 +358,10 @@ async fn operations_on_detached_head_work() {
 
     // Merge into a detached HEAD: fast-forwards and stays detached.
     let outcome = writer
-        .merge("feature", memegit_core::write::FastForward::WhenPossible)
+        .merge("feature", perseus_core::write::FastForward::WhenPossible)
         .await
         .unwrap();
-    assert_eq!(outcome, memegit_core::write::OpOutcome::Done);
+    assert_eq!(outcome, perseus_core::write::OpOutcome::Done);
     assert_eq!(head(&repo), HeadState::Detached(feature.clone()));
 
     // Create a branch from the detached HEAD and switch to it.
@@ -474,7 +474,7 @@ async fn a_branch_that_cannot_be_read_is_said_as_a_read_failure() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_new_branch_name_with_a_part_longer_than_250_bytes_is_refused_without_echo() {
-    use memegit_core::write::branch_ops::NAME_PART_TOO_LONG;
+    use perseus_core::write::branch_ops::NAME_PART_TOO_LONG;
     let (repo, first) = base();
     let (writer, _) = repo.writer();
     repo.git(&["branch", "old"]);
@@ -482,7 +482,7 @@ async fn a_new_branch_name_with_a_part_longer_than_250_bytes_is_refused_without_
     // the repository's path: refused first, in a fixed sentence, by every write that makes
     // a local branch.
     let long = format!("x/{}", "a".repeat(251));
-    let refused = |e: memegit_core::CoreError| {
+    let refused = |e: perseus_core::CoreError| {
         assert_eq!(e.kind, ErrorKind::GitFailed);
         assert_eq!(e.message, NAME_PART_TOO_LONG);
         assert!(e.detail.is_none());

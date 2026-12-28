@@ -43,7 +43,7 @@ pub use account::{ConnectShown, ConnectStatus, GithubAccount, GithubStatus};
 pub use http::Endpoints;
 pub use repos::{ListProblem, ListState, ListedRepo, RepoPage};
 
-/// The public client id of the OAuth App memegit signs in with ("Enable Device Flow"
+/// The public client id of the OAuth App GitPerseus signs in with ("Enable Device Flow"
 /// ticked), registered by the owner on 2026-12-23. It is public, not a secret. When it is
 /// empty the feature says it is not set up in this build and offers nothing.
 pub const GITHUB_CLIENT_ID: &str = "Ov23li8MhcuWBqNvqCry";
@@ -58,7 +58,7 @@ pub const SCOPE: &str = "write:public_key repo";
 pub const LIST_SCOPE: &str = "repo";
 
 /// Where the person enters the code. The one address the browser is sent to without a
-/// check of its own: the other pages memegit opens on GitHub (a repository, a branch, a
+/// check of its own: the other pages GitPerseus opens on GitHub (a repository, a branch, a
 /// commit, pull requests) are built by the core and each one checked by
 /// `platform::github::is_github_page`, which refuses this one.
 pub const DEVICE_PAGE: &str = "https://github.com/login/device";
@@ -164,7 +164,7 @@ const MAX_REPO_NAME: usize = 100;
 /// contain ASCII letters, digits, and the characters `.`, `-`, and `_`", any other
 /// character being replaced by `-`, at most 100 characters; `.` and `..` are refused),
 /// taken from GitHub's documentation and create page as remembered, not re-read. `.git`
-/// and a leading `-` are refused by memegit: the first is no name in an address, and the
+/// and a leading `-` are refused by GitPerseus: the first is no name in an address, and the
 /// second could be read as an option.
 pub fn is_repo_name(name: &str) -> bool {
     (1..=MAX_REPO_NAME).contains(&name.len())
@@ -175,10 +175,10 @@ pub fn is_repo_name(name: &str) -> bool {
         && !name.starts_with('-')
 }
 
-/// The most characters of GitHub's own text (an error description) memegit shows.
+/// The most characters of GitHub's own text (an error description) GitPerseus shows.
 const SHOWN_CHARS: usize = 200;
 
-/// Text from GitHub's answer as memegit shows it: control and format characters dropped,
+/// Text from GitHub's answer as GitPerseus shows it: control and format characters dropped,
 /// cut at [`SHOWN_CHARS`] characters. Shown as plain text by the interface.
 pub(crate) fn shown_text(text: &str) -> String {
     let clean: String = text

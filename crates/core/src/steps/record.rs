@@ -129,7 +129,7 @@ pub(crate) struct Recorded<R> {
     pub holds_gc: bool,
 }
 
-/// The folder where this writer keeps its index copies, `<git dir>/memegit/undo/<pid>-<random>/`,
+/// The folder where this writer keeps its index copies, `<git dir>/perseus/undo/<pid>-<random>/`,
 /// and the most content (bytes and files) one step may copy. Every writer has a folder of its own, so two
 /// writers on one repository (two instances of the app, or a tab reopened while a command
 /// of the old one still runs) never read or remove each other's copies.
@@ -139,7 +139,7 @@ pub(crate) struct Recorded<R> {
 /// (`files::IndexCopy`); the whole folder when the writer ends, that is when its tab
 /// closes (`remove_own`); the folders of ended processes when a writer starts (`sweep`).
 pub(crate) struct UndoStore {
-    /// `<git dir>/memegit/undo/`, shared by every writer of the repository.
+    /// `<git dir>/perseus/undo/`, shared by every writer of the repository.
     root: PathBuf,
     /// This writer's own folder in `root`.
     dir: PathBuf,
