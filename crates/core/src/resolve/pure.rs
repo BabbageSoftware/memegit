@@ -27,8 +27,10 @@
 //!
 //! The library and every parse of the sides and the result run on a thread of their own
 //! with a [`STACK_BYTES`] stack, a panic caught; a version nested deeper than
-//! [`MAX_DEPTH`] is left before the library sees it ([`LeftReason::TooDeep`]): a stack
-//! overflow cannot be caught.
+//! [`MAX_DEPTH`] in brackets or indentation, or deeper than
+//! [`MAX_TREE_DEPTH`](super::depth::MAX_TREE_DEPTH) in its syntax tree (`depth`, which
+//! also explains the stack's size), is left before the library sees it
+//! ([`LeftReason::TooDeep`]): a stack overflow cannot be caught.
 //!
 //! Before any of those, a file is tried only when each version is at most
 //! [`MAX_SIDE_BYTES`] ([`LeftReason::TooLarge`]), is UTF-8 text ([`LeftReason::NotText`]),
@@ -66,8 +68,11 @@ pub const MAX_SIDE_BYTES: usize = 300 * 1024;
 /// whitespace characters on a line (256 levels of two spaces).
 pub const MAX_DEPTH: usize = 256;
 
-/// The stack of the thread the library runs on.
-pub const STACK_BYTES: usize = 64 << 20;
+/// The stack of the thread the library runs on (and the thread the depth guard runs on):
+/// stated here, not the blocking pool's. Fits [`MAX_TREE_DEPTH`](super::depth::MAX_TREE_DEPTH)
+/// levels at the worst measured cost per level 4.8 times over (the arithmetic is at that
+/// constant). Only touched pages are ever committed: a merge that nests little uses little.
+pub const STACK_BYTES: usize = 96 << 20;
 
 /// The library's own rules (`RuleSettled`) whose answer keeps both sides' text: the two
 /// sides agree (`D0`), one side's text carries the other's edit (`D1`), or a union of
@@ -156,7 +161,9 @@ pub enum LeftReason {
     SameValue,
     /// A lock file or a generated file.
     Generated,
-    /// A version nests brackets or indentation deeper than [`MAX_DEPTH`].
+    /// A version nests brackets or indentation deeper than [`MAX_DEPTH`], or its syntax
+    /// tree deeper than `MAX_TREE_DEPTH` (1,024 levels; `a + b + …`, `a.b.c…` and other
+    /// chains nest there without brackets).
     TooDeep,
     /// A `.gitattributes` file is among the conflicted files: the attributes that decide
     /// how Git converts and merges each file cannot be trusted while it holds markers, so
@@ -283,6 +290,16 @@ pub fn resolve_within(
     if [b, o, t].into_iter().any(too_deep) {
         return left(LeftReason::TooDeep);
     }
+    // The syntax tree's depth, on the library's own thread (the parse is the library's).
+    match on_own_thread(|| {
+        [b, o, t]
+            .into_iter()
+            .any(|text| super::depth::too_deep(lang, path, text))
+    }) {
+        Some(false) => {}
+        Some(true) => return left(LeftReason::TooDeep),
+        None => return left(LeftReason::Panicked),
+    }
     // Rule 7.
     if expired() {
         return left(LeftReason::OutOfTime);
@@ -309,7 +326,10 @@ fn on_own_thread<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
 }
 
 /// [`on_own_thread`] with a stack of `stack` bytes (a test measures the margin).
-fn on_own_thread_with<T: Send>(stack: usize, work: impl FnOnce() -> T + Send) -> Option<T> {
+pub(super) fn on_own_thread_with<T: Send>(
+    stack: usize,
+    work: impl FnOnce() -> T + Send,
+) -> Option<T> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("memegit-auto-resolve".into())
@@ -323,7 +343,7 @@ fn on_own_thread_with<T: Send>(stack: usize, work: impl FnOnce() -> T + Send) ->
 }
 
 /// The rules that look at the library's answer, in order.
-fn judge(lang: Lang, path: &str, [b, o, t]: [&str; 3], outcome: Outcome) -> Verdict {
+pub(super) fn judge(lang: Lang, path: &str, [b, o, t]: [&str; 3], outcome: Outcome) -> Verdict {
     let left = |reason| Verdict::Left { reason };
     // Rule 1.
     if !outcome.clean {
@@ -375,7 +395,7 @@ fn text(bytes: &[u8]) -> Option<&str> {
 
 /// How rule 4 checks a file's kind.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Lang {
+pub(super) enum Lang {
     /// A tree-sitter grammar the library carries: the tree has no error node.
     Code,
     /// JSON: `serde_json` reads it without an error.
@@ -419,7 +439,7 @@ pub fn kind_tried(path: &str) -> Result<(), LeftReason> {
 }
 
 /// How `path` is checked, or why it is not tried.
-fn language(path: &str) -> Result<Lang, LeftReason> {
+pub(super) fn language(path: &str) -> Result<Lang, LeftReason> {
     let name = path.rsplit('/').next().unwrap_or(path);
     if weave_core::DECLINED_EXTENSIONS
         .iter()
@@ -439,7 +459,7 @@ fn language(path: &str) -> Result<Lang, LeftReason> {
 static REGISTRY: LazyLock<ParserRegistry> = LazyLock::new(create_default_registry);
 
 /// Whether `text` parses as `lang` without a syntax error.
-fn parses(lang: Lang, path: &str, text: &str) -> bool {
+pub(super) fn parses(lang: Lang, path: &str, text: &str) -> bool {
     match lang {
         Lang::Code => match REGISTRY.extract_entities_with_tree(path, text) {
             Some((_, Some(tree))) => !tree.root_node().has_error(),
@@ -519,7 +539,7 @@ fn generated(path: &str, texts: [&str; 3]) -> bool {
 
 /// Whether `text` nests brackets deeper than [`MAX_DEPTH`], or indents a line by more
 /// than `2 * MAX_DEPTH` whitespace characters.
-fn too_deep(text: &str) -> bool {
+pub(super) fn too_deep(text: &str) -> bool {
     let mut depth = 0usize;
     for c in text.chars() {
         match c {
@@ -852,7 +872,7 @@ fn entities_of(path: &str, text: &str) -> Vec<SemanticEntity> {
 }
 
 /// The library's answer, in the terms the rules use.
-struct Outcome {
+pub(super) struct Outcome {
     /// The merged text as the library wrote it (rule 3 may still take off a final newline).
     content: String,
     /// No conflict, no warning (the advisory `SiblingCoChange` aside), no line merge.
@@ -1098,7 +1118,7 @@ fn kind_of(entity_type: &str) -> KeptKind {
 
 /// Runs the library on the three texts (on [`on_own_thread`]'s thread, which catches a
 /// panic).
-fn call_library(base: &str, ours: &str, theirs: &str, path: &str) -> Outcome {
+pub(super) fn call_library(base: &str, ours: &str, theirs: &str, path: &str) -> Outcome {
     let format = MarkerFormat {
         marker_length: 7,
         enhanced: false,
@@ -1558,8 +1578,10 @@ mod tests {
     }
 
     /// R-5: both sides add one operator chain with no bracket, as long as the size cap
-    /// allows; the library and the judge run on the production thread (64 MiB) and on a
-    /// quarter of it (16 MiB), and the process lives.
+    /// allows; the library and the judge run on the production thread ([`STACK_BYTES`])
+    /// and on a quarter of it, and the process lives. (Only one side's function holds
+    /// the chain, so the library does not descend it; `depth_tests.rs` has the chains it
+    /// does descend.)
     #[test]
     fn a_bracket_free_operator_chain_at_the_size_cap_fits_the_stack() {
         let cases = [

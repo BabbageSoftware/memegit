@@ -3789,7 +3789,11 @@ export type LeftReason =
 "SameValue" | 
 /**  A lock file or a generated file. */
 "Generated" | 
-/**  A version nests brackets or indentation deeper than [`MAX_DEPTH`]. */
+/**
+ *  A version nests brackets or indentation deeper than [`MAX_DEPTH`], or its syntax
+ *  tree deeper than `MAX_TREE_DEPTH` (1,024 levels; `a + b + …`, `a.b.c…` and other
+ *  chains nest there without brackets).
+ */
 "TooDeep" | 
 /**
  *  A `.gitattributes` file is among the conflicted files: the attributes that decide
