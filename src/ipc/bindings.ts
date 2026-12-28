@@ -420,9 +420,10 @@ export const commands = {
 	 * One write turn, each part its own step. `branch` and `at` are the branch and its commit
 	 * as the question showed them: the core refuses when HEAD is not on that branch at that
 	 * commit. The commit, the tip and the branch names are checked by the core, which refuses
-	 * in sentences that repeat none of them.
+	 * in sentences that repeat none of them. Returns what was done: the new branch's name and
+	 * whether a stash was made, read from what the parts left.
 	 */
-	resetTo: (id: RepoId, oid: string, plan: ResetPlan, branch: string, at: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("reset_to", { id, oid, plan, branch, at, opId }, options),
+	resetTo: (id: RepoId, oid: string, plan: ResetPlan, branch: string, at: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ResetDone_Serialize>("reset_to", { id, oid, plan, branch, at, opId }, options),
 	/** Stashes all changes, untracked files included, with an optional message. */
 	stashSave: (id: RepoId, message: string | null, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("stash_save", { id, message, opId }, options),
 	/** Applies stash entry `index`, whose commit is `oid` as listed, and keeps it. */
@@ -5933,6 +5934,34 @@ export type RepoPage_Serialize = {
 };
 
 /**
+ *  What [`RepoWriter::reset_to`] did, for the interface's notice: read from what the parts
+ *  left, not from the look the question showed.
+ */
+export type ResetDone = ResetDone_Serialize | ResetDone_Deserialize;
+
+/**
+ *  What [`RepoWriter::reset_to`] did, for the interface's notice: read from what the parts
+ *  left, not from the look the question showed.
+ */
+export type ResetDone_Deserialize = {
+	/**  The new branch made (`Keep`): its name. */
+	kept?: string | null,
+	/**  A new stash entry holds the changes. */
+	stashed: boolean,
+};
+
+/**
+ *  What [`RepoWriter::reset_to`] did, for the interface's notice: read from what the parts
+ *  left, not from the look the question showed.
+ */
+export type ResetDone_Serialize = {
+	/**  The new branch made (`Keep`): its name. */
+	kept: string | null,
+	/**  A new stash entry holds the changes. */
+	stashed: boolean,
+};
+
+/**
  *  What the reset dialog says, read when it opens: where HEAD is, the commit the branch
  *  would move to, the commits that would leave it, the files with uncommitted changes, and
  *  what keeps the choices that save the work from working (`Keep` and `Stash`).
@@ -5980,8 +6009,13 @@ export type ResetLook_Deserialize = {
 	/**  The first of them, at most [`IN_THE_WAY_NAMED`], sorted. */
 	in_the_way_names: string[],
 	/**
+	 *  More untracked files are where the target has files than were checked against the
+	 *  ignore rules: `in_the_way` may miss some, and the work cannot be saved safely.
+	 */
+	in_the_way_more: boolean,
+	/**
 	 *  Undo can keep a copy of them (within its limits, in a repository where it keeps
-	 *  copies); always true when there are none.
+	 *  copies, and the list complete); always true when there are none.
 	 */
 	in_the_way_kept: boolean,
 };
@@ -6027,8 +6061,13 @@ export type ResetLook_Serialize = {
 	/**  The first of them, at most [`IN_THE_WAY_NAMED`], sorted. */
 	in_the_way_names: string[],
 	/**
+	 *  More untracked files are where the target has files than were checked against the
+	 *  ignore rules: `in_the_way` may miss some, and the work cannot be saved safely.
+	 */
+	in_the_way_more: boolean,
+	/**
 	 *  Undo can keep a copy of them (within its limits, in a repository where it keeps
-	 *  copies); always true when there are none.
+	 *  copies, and the list complete); always true when there are none.
 	 */
 	in_the_way_kept: boolean,
 };

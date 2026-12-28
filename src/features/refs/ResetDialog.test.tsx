@@ -28,7 +28,8 @@ import {
   inTheWayUnkept,
   KEEP,
   leavesLine,
-  NAME_TOO_LONG,
+  IN_THE_WAY_UNCOUNTED,
+  NAME_PART_TOO_LONG,
   NO_CHANGES,
   NOTHING_LOST,
   nothingToKeep,
@@ -76,6 +77,7 @@ const look = (over: Partial<ResetLook_Serialize> = {}): ResetLook_Serialize => (
   intent_to_add: false,
   in_the_way: 0,
   in_the_way_names: [],
+  in_the_way_more: false,
   in_the_way_kept: true,
   ...over,
 });
@@ -85,7 +87,7 @@ beforeEach(() => {
   refsNow = { head: { Branch: "main" }, locals: [local("main")], remotes: [{ name: "origin/main", oid: oid("b") }], tags: [], stashes: [], remote_names: ["origin"], active_remote: "origin", unborn_upstream: null, worktrees: [] } as Refs_Serialize;
   commands.resetLook.mockResolvedValue(look());
   commands.undoCover.mockResolvedValue({ undoable: true, reason: null });
-  commands.resetTo.mockResolvedValue(null);
+  commands.resetTo.mockResolvedValue({ kept: "main-backup", stashed: true });
 });
 afterEach(() => {
   cleanup();
@@ -316,6 +318,15 @@ test("ignored files in the way are a fact, named; keeping and stashing say undo 
     expect(document.getElementById(radio(dialog, choice).getAttribute("aria-describedby")!)!.textContent).toBe(inTheWayUnkept("bbbbbbb"));
   }
   expect(radio(dialog, DISCARD).checked).toBe(true);
+  cleanup();
+
+  // More untracked files there than were checked: which are ignored is not known.
+  commands.resetLook.mockResolvedValue(look({ in_the_way_more: true, in_the_way_kept: false }));
+  ({ dialog } = await open());
+  for (const choice of [KEEP, STASH]) {
+    expect(radio(dialog, choice).disabled).toBe(true);
+    expect(document.getElementById(radio(dialog, choice).getAttribute("aria-describedby")!)!.textContent).toBe(IN_THE_WAY_UNCOUNTED);
+  }
 });
 
 test("a stopped operation, conflicts or a git add -N entry disable keeping and stashing with the reason; discard stays", async () => {
@@ -348,25 +359,30 @@ test("changes inside submodules are said to stay as they are", async () => {
   expect(radio(dialog, STASH).disabled).toBe(true);
 });
 
-test("a name longer than 250 bytes is refused at the field before anything is sent", async () => {
+test("a name with a part longer than 250 bytes is refused at the field before anything is sent", async () => {
   const { dialog } = await open();
   const field = within(dialog).getByRole("textbox", { name: "New branch:" });
-  // 126 two-byte letters: 252 bytes.
-  fireEvent.change(field, { target: { value: "é".repeat(126) } });
-  expect(within(dialog).getByRole("alert").textContent).toBe(NAME_TOO_LONG);
-  expect((within(dialog).getByRole("button", { name: "Reset" }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.change(field, { target: { value: "é".repeat(125) } });
+  // 126 two-byte letters: 252 bytes in one part.
+  for (const name of ["é".repeat(126), `x/${"é".repeat(126)}`]) {
+    fireEvent.change(field, { target: { value: name } });
+    expect(within(dialog).getByRole("alert").textContent).toBe(NAME_PART_TOO_LONG);
+    expect((within(dialog).getByRole("button", { name: "Reset" }) as HTMLButtonElement).disabled).toBe(true);
+  }
+  // The bound is per part: two parts of 250 bytes are fine.
+  fireEvent.change(field, { target: { value: `${"é".repeat(125)}/${"é".repeat(125)}` } });
   expect(within(dialog).queryByRole("alert")).toBeNull();
 });
 
-test("once the reset ran, a notice says where the branch is and where the work went", async () => {
-  expect(doneLine("main", "bbbbbbb", { Keep: { name: "main-backup" } }, true)).toBe(
+test("once the reset ran, a notice says where the branch is and where the work went, from what was done", async () => {
+  expect(doneLine("main", "bbbbbbb", { kept: "main-backup", stashed: true })).toBe(
     "main was reset to bbbbbbb. Its commits are on main-backup. Your changes are in the stash “Before resetting main to bbbbbbb”.",
   );
-  expect(doneLine("main", "bbbbbbb", "Stash", false)).toBe("main was reset to bbbbbbb.");
-  expect(doneLine("main", "bbbbbbb", "Discard", true)).toBe("main was reset to bbbbbbb.");
+  expect(doneLine("main", "bbbbbbb", { kept: null, stashed: false })).toBe("main was reset to bbbbbbb.");
+  // The look counted changes, but none were stashed (they went before the reset ran): not said.
+  commands.resetTo.mockResolvedValue({ kept: "main-backup", stashed: false });
   const { dialog } = await open();
   fireEvent.click(within(dialog).getByRole("button", { name: "Reset" }));
   await settle();
   expect(document.body.textContent).toContain("main was reset to bbbbbbb. Its commits are on main-backup.");
+  expect(document.body.textContent).not.toContain("Your changes are in the stash");
 });

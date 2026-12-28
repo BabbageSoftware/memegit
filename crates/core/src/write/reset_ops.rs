@@ -20,7 +20,9 @@ use crate::steps::files::{copy_fits, ignored_in_the_way};
 use crate::steps::record::unsupported_in;
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::steps::{CoverRequest, StepKind};
-use crate::write::branch_ops::{NAME_TOO_LONG, check_new_branch_name, has_ref};
+use crate::write::branch_ops::{
+    NAME_PART_TOO_LONG, check_created_branch_name, has_ref, name_part_too_long,
+};
 use crate::write::history_ops::{
     commit_id, read_status, refuse_folder_where_a_tracked_file_was, refused, reset_in_turn, stopped,
 };
@@ -75,45 +77,99 @@ pub const IN_THE_WAY_TOO_LARGE: &str = "Ignored files are in the way of files in
 pub const IN_THE_WAY_NO_UNDO: &str = "Ignored files are in the way of files in the target, \
      and undo cannot keep a copy of them in this repository. Move them away first. Nothing \
      was changed.";
+/// The refusal of `Keep` and `Stash` when more untracked files are where the target has
+/// files than [`IN_THE_WAY_LIMIT`]: which of them are ignored, and so overwritten, was not
+/// asked of each.
+pub const IN_THE_WAY_UNCOUNTED: &str = "Too many untracked files are where the target has \
+     files to check each one. Move them away first. Nothing was changed.";
+/// The most paths under untracked folders whose ignore rules a reset look or check asks.
+pub const IN_THE_WAY_LIMIT: usize = 10_000;
 /// The failure of the new branch part, the first part: nothing else was done.
 pub const BRANCH_FAILED: &str = "The new branch could not be created. Nothing was changed.";
 /// How many of the ignored files in the way the look names.
 pub const IN_THE_WAY_NAMED: usize = 5;
 
-/// The parts done before one failed.
-#[derive(Clone, Copy)]
-struct Done {
-    /// The new branch was made.
-    branch: bool,
-    /// The uncommitted changes are in the newest stash entry.
-    stash: bool,
+/// What the stash part left, read after it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StashLeft {
+    /// Not run: no change to stash, or `Discard`.
+    NotRun,
+    /// A new stash entry holds the changes.
+    Made,
+    /// It failed or was cancelled before a new entry was made.
+    Failed,
 }
 
-impl Done {
-    /// What was done, and that the rest did not happen, in the app's words.
-    fn sentence(self, stash_failed: bool) -> &'static str {
-        match (self.branch, self.stash, stash_failed) {
-            (true, _, true) => {
-                "The new branch was created; your changes were not stashed and the reset did \
-                 not happen."
-            }
-            (true, true, false) => {
-                "The new branch was created and your changes are in the newest stash; the \
-                 reset did not happen."
-            }
-            (true, false, false) => "The new branch was created; the reset did not happen.",
-            (false, true, _) => "Your changes are in the newest stash; the reset did not happen.",
-            (false, false, _) => "Your changes were not stashed and the reset did not happen.",
+/// What the reset part left, read after it failed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResetLeft {
+    /// The branch is not at the target: it did not happen (or did not run).
+    NotDone,
+    /// The branch is at the target: it happened, and Git then failed.
+    Done,
+    /// The target is the commit the branch was at: whether its files were reset cannot be
+    /// read from the branch.
+    Unknown,
+}
+
+/// The parts done, read from the repository after one failed or was cancelled, said in
+/// the app's words. Never says a part did not happen when it did.
+fn sentence(branch: bool, stash: StashLeft, reset: ResetLeft) -> String {
+    let reset = match reset {
+        ResetLeft::NotDone => "the reset did not happen",
+        ResetLeft::Done => "the reset happened, but Git reported an error as it finished",
+        ResetLeft::Unknown => "the reset may not have finished",
+    };
+    match (branch, stash) {
+        (true, StashLeft::Made) => {
+            format!("The new branch was created and your changes are in the newest stash; {reset}.")
+        }
+        (true, StashLeft::Failed) => {
+            format!("The new branch was created; your changes were not stashed and {reset}.")
+        }
+        (true, StashLeft::NotRun) => format!("The new branch was created; {reset}."),
+        (false, StashLeft::Made) => format!("Your changes are in the newest stash; {reset}."),
+        (false, StashLeft::Failed) => format!("Your changes were not stashed and {reset}."),
+        (false, StashLeft::NotRun) => {
+            let mut words = reset.to_string();
+            words[..1].make_ascii_uppercase();
+            format!("{words}.")
         }
     }
 }
 
-/// `e`, the failure of a part after `done`, said in fixed sentences: its own words move to
+/// What [`RepoWriter::reset_to`] did, for the interface's notice: read from what the parts
+/// left, not from the look the question showed.
+#[derive(Serialize, specta::Type, Clone, PartialEq, Eq, Debug)]
+pub struct ResetDone {
+    /// The new branch made (`Keep`): its name.
+    pub kept: Option<String>,
+    /// A new stash entry holds the changes.
+    pub stashed: bool,
+}
+
+/// The newest stash entry's commit, if there is one, read fresh.
+fn newest_stash(repo: &Repo) -> Option<ObjectId> {
+    let gix = repo.gix_for_read().ok()?;
+    let mut stash = gix.find_reference("refs/stash").ok()?;
+    stash.peel_to_id().ok().map(|id| id.detach())
+}
+
+/// The commit `refs/heads/NAME` is at, if it exists, read fresh.
+fn branch_at(repo: &Repo, name: &str) -> Option<ObjectId> {
+    let gix = repo.gix_for_read().ok()?;
+    let mut branch = gix
+        .find_reference(format!("refs/heads/{name}").as_str())
+        .ok()?;
+    branch.peel_to_id().ok().map(|id| id.detach())
+}
+
+/// `e`, the failure of a part after the parts that left `branch` and `stash`, said in fixed sentences: its own words move to
 /// the detail, and its log entry is kept. A cancel after a part was done is told, not
 /// dropped as a cancel before anything ran is: it becomes `GitFailed`, which the
 /// interface shows, with `Cancelled.` first in the detail.
-fn after_parts(done: Done, stash_failed: bool, e: CoreError) -> CoreError {
-    in_words(done.sentence(stash_failed), e)
+fn after_parts(branch: bool, stash: StashLeft, reset: ResetLeft, e: CoreError) -> CoreError {
+    in_words(&sentence(branch, stash, reset), e)
 }
 
 /// `e` said as `message`: `e`'s own words move to the detail, its log entry is kept, and a
@@ -149,18 +205,27 @@ pub(crate) struct Work {
     pub(crate) intent_to_add: bool,
     /// The ignored paths the reset overwrites, sorted.
     pub(crate) in_the_way: Vec<String>,
+    /// More untracked paths were where the target has files than the ignore rules were
+    /// asked about ([`IN_THE_WAY_LIMIT`]): `in_the_way` may miss some.
+    pub(crate) in_the_way_more: bool,
     /// Undo can keep a copy of `in_the_way`: within the limits one step copies, every
-    /// file readable, in a repository where undo keeps copies.
+    /// file readable, in a repository where undo keeps copies; false when the list is
+    /// incomplete.
     pub(crate) in_the_way_kept: bool,
 }
 
 /// [`Work`] in `repo` now (`status` read fresh), for a reset to `target`; `limits`: the
-/// most bytes and files one step copies.
+/// most bytes and files one step copies; `asked`: the most paths under untracked folders
+/// whose ignore rules are asked ([`IN_THE_WAY_LIMIT`]). The one enumeration of what is in
+/// the way: the look's facts and the check before the first part both come from it, and
+/// the promised reset's copy, taken after the stash, is the same set (the stash took the
+/// rest).
 pub(crate) fn work(
     repo: &Repo,
     status: &Status,
     target: ObjectId,
     (limit, file_limit): (u64, u32),
+    asked: usize,
 ) -> Result<Work> {
     let gix = repo.gix_for_read()?;
     let unreadable = |e: &dyn std::fmt::Display| CoreError {
@@ -203,14 +268,17 @@ pub(crate) fn work(
         .filter(|c| c.kind == ChangeKind::Untracked)
         .map(|c| c.path.clone())
         .collect();
-    let in_the_way = ignored_in_the_way(repo, target, &untracked)?;
-    let in_the_way_kept = in_the_way.is_empty()
-        || (!unsupported_in(&gix) && copy_fits(repo, &in_the_way, limit, file_limit));
+    let found = ignored_in_the_way(repo, target, &untracked, asked)?;
+    let in_the_way = found.paths;
+    let in_the_way_kept = !found.more
+        && (in_the_way.is_empty()
+            || (!unsupported_in(&gix) && copy_fits(repo, &in_the_way, limit, file_limit)));
     Ok(Work {
         stashable: u32::try_from(stashable).unwrap_or(u32::MAX),
         in_submodules: u32::try_from(in_submodules).unwrap_or(u32::MAX),
         intent_to_add,
         in_the_way,
+        in_the_way_more: found.more,
         in_the_way_kept,
     })
 }
@@ -235,32 +303,33 @@ impl RepoWriter {
     /// lose what `plan` says. In one write turn: the checks, each refused in a fixed
     /// sentence before the first part, so a refusal changes nothing and files no step
     /// (HEAD on `branch` at `at`; `oid` a commit; for `Keep`, a name Git accepts for a new
-    /// branch, at most 250 bytes, that no branch, tag or remote branch has; for `Keep` and
-    /// `Stash`: no operation stopped, no conflicted file, no intent-to-add entry, no tracked
-    /// file that became a folder holding files, and the ignored files in the way of the
-    /// target's files, if any, within what undo keeps a copy of). Then the parts, each a
-    /// step: for `Keep`, `git branch --end-of-options <name> <at>`; for `Keep` and `Stash`,
-    /// only when there are changes a stash saves, `git stash push --include-untracked
-    /// --message=Before resetting BRANCH to SHORTID --`; then `git reset --hard
-    /// --no-recurse-submodules`, made as a promised write so that its copy of what it
-    /// overwrites is kept or it does not run. `Discard` is [`RepoWriter::reset`]'s hard
-    /// reset, with its checks, copies and step, and refuses nothing more than it but a
-    /// HEAD not on `branch` at `at`. A part that fails stops the rest; its error says what
-    /// was done.
+    /// branch, each part at most 250 bytes, that no branch, tag or remote branch has; for
+    /// `Keep` and `Stash`: no operation stopped, no conflicted file, no intent-to-add entry,
+    /// no tracked file that became a folder holding files, and the ignored files in the way
+    /// of the target's files, if any, all found and within what undo keeps a copy of). Then
+    /// the parts, each a step: for `Keep`, `git branch --end-of-options <name> <at>`; for
+    /// `Keep` and `Stash`, only when there are changes a stash saves, `git stash push
+    /// --include-untracked --message=Before resetting BRANCH to SHORTID --`; then `git reset
+    /// --hard --no-recurse-submodules`, for `Keep` and `Stash` made as a promised write so
+    /// that its copy of what it overwrites is kept or it does not run. `Discard` is
+    /// [`RepoWriter::reset`]'s hard reset, with its checks, copies and step, and refuses
+    /// nothing more than it but a HEAD not on `branch` at `at`. A part that fails, or is
+    /// cancelled, stops the rest; what was done is then read from the repository and said.
+    /// A cancel that lands after the last part finished is a success. Returns what was done.
     pub async fn reset_to(
         &self,
         oid: &str,
         plan: &ResetPlan,
         branch: &str,
         at: &str,
-    ) -> Result<()> {
+    ) -> Result<ResetDone> {
         let not_an_id = || CoreError::new(ErrorKind::Internal, NOT_AN_ID);
         let target = parse_oid(oid).map_err(|_| not_an_id())?;
         let at = parse_oid(at).map_err(|_| not_an_id())?;
         if let ResetPlan::Keep { name } = plan
-            && name.len() > crate::write::branch_ops::MAX_NEW_BRANCH_BYTES
+            && name_part_too_long(name)
         {
-            return Err(refused(NAME_TOO_LONG));
+            return Err(refused(NAME_PART_TOO_LONG));
         }
         if let ResetPlan::Keep { name } = plan
             && !is_branch_name(name)
@@ -275,10 +344,8 @@ impl RepoWriter {
         // Each part a step in this one turn (`run_step_in`): nothing runs in between.
         let result = async {
             let checked = check(&turn, target_id, plan, branch, at, limits).await?;
-            let mut done = Done {
-                branch: false,
-                stash: false,
-            };
+            let repo = turn.repo();
+            let mut kept = None;
             if let ResetPlan::Keep { name } = plan {
                 let spec = StepSpec {
                     kind: StepKind::BranchCreate,
@@ -303,27 +370,43 @@ impl RepoWriter {
                     })
                     .await;
                 tell |= changed;
-                match made {
-                    Ok(()) => done.branch = true,
+                if let Err(e) = made {
+                    // Read what is there: a cancel may land after Git made the branch.
+                    if branch_at(repo, name) == Some(at) {
+                        return Err(after_parts(true, StashLeft::NotRun, ResetLeft::NotDone, e));
+                    }
                     // Nothing was done: a cancel stays silent, as any cancel before a part.
-                    Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
-                    Err(e) => return Err(in_words(BRANCH_FAILED, e)),
+                    if e.kind == ErrorKind::Cancelled {
+                        return Err(e);
+                    }
+                    return Err(in_words(BRANCH_FAILED, e));
                 }
+                kept = Some(name.clone());
             }
             let saves = !matches!(plan, ResetPlan::Discard);
+            let mut stash = StashLeft::NotRun;
             if checked.dirty && saves {
                 let message = format!("Before resetting {} to {}", checked.branch, &target[..7]);
+                let before = newest_stash(repo);
                 let (stashed, changed) = self
                     .run_step_in(stash_spec(Some(&message)), &turn, async |turn| {
                         stash_in_turn(turn, Some(&message)).await
                     })
                     .await;
                 tell |= changed;
-                match stashed {
-                    Ok(()) => done.stash = true,
-                    Err(e) if done.branch => return Err(after_parts(done, true, e)),
-                    Err(e) => return Err(e),
+                if let Err(e) = stashed {
+                    // Read what is there: the entry may have been made before Git stopped.
+                    let left = if newest_stash(repo) != before {
+                        StashLeft::Made
+                    } else {
+                        StashLeft::Failed
+                    };
+                    if kept.is_none() && left == StashLeft::Failed {
+                        return Err(e);
+                    }
+                    return Err(after_parts(kept.is_some(), left, ResetLeft::NotDone, e));
                 }
+                stash = StashLeft::Made;
             }
             let reset = StepSpec {
                 kind: StepKind::ResetHard,
@@ -336,7 +419,12 @@ impl RepoWriter {
             // `Keep` and `Stash` is never filed as one that cannot be undone, and Cmd+Z never
             // steps past it to pop the stash onto the moved branch. The one exception is a
             // repository where undo keeps no copies (`undo_kept` false): there no step can
-            // be undone, and `check` refused when an ignored file is in the way.
+            // be undone, and `check` refused when anything is in the way.
+            //
+            // The promise goes on the store all writes share, replacing any the dialog's
+            // question left for the same reset (`askCover`). That is safe only because the
+            // next hard reset to this commit is the one below, in this turn: nothing may run
+            // between this line and that step.
             if saves && checked.undo_kept {
                 self.steps.store.promise(
                     CoverRequest::ResetHard {
@@ -355,9 +443,26 @@ impl RepoWriter {
                 })
                 .await;
             tell |= changed;
-            match reset_done {
-                Err(e) if done.branch || done.stash => Err(after_parts(done, false, e)),
-                other => other,
+            let done = ResetDone {
+                kept: kept.clone(),
+                stashed: stash == StashLeft::Made,
+            };
+            let Err(e) = reset_done else {
+                return Ok(done);
+            };
+            // Read what is there: the branch at the target means the reset happened.
+            let left = if target_id == at {
+                ResetLeft::Unknown
+            } else if branch_at(repo, &checked.branch) == Some(target_id) {
+                ResetLeft::Done
+            } else {
+                ResetLeft::NotDone
+            };
+            match (left, e.kind) {
+                // Cancelled as it finished: it is done.
+                (ResetLeft::Done, ErrorKind::Cancelled) => Ok(done),
+                (ResetLeft::NotDone, _) if kept.is_none() && stash == StashLeft::NotRun => Err(e),
+                (left, _) => Err(after_parts(kept.is_some(), stash, left, e)),
             }
         }
         .await;
@@ -424,9 +529,9 @@ async fn check(
     }
     commit_id(repo, &target.to_string()).map_err(|_| refused(NOT_A_COMMIT))?;
     if let ResetPlan::Keep { name } = plan {
-        match check_new_branch_name(turn, name).await {
+        match check_created_branch_name(turn, name).await {
             Ok(()) => {}
-            Err(e) if e.message == NAME_TOO_LONG => return Err(e),
+            Err(e) if e.message == NAME_PART_TOO_LONG => return Err(e),
             // Git's answer about the name: refused, in words that do not repeat it.
             Err(e) if e.kind == ErrorKind::GitFailed && e.log_entry.is_none() => {
                 return Err(refused(BAD_NAME));
@@ -455,9 +560,12 @@ async fn check(
         });
     }
     refuse_folder_where_a_tracked_file_was(turn).await?;
-    let work = work(repo, &status, target, limits)?;
+    let work = work(repo, &status, target, limits, IN_THE_WAY_LIMIT)?;
     if work.intent_to_add {
         return Err(refused(INTENT_TO_ADD));
+    }
+    if work.in_the_way_more {
+        return Err(refused(IN_THE_WAY_UNCOUNTED));
     }
     if !work.in_the_way_kept {
         return Err(refused(if undo_kept {

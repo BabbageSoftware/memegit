@@ -14,7 +14,7 @@ use memegit_core::read::forecast::ResetLook;
 use memegit_core::resolve::{AutoAccept, AutoResolveRun, AutoResolved, PutBack};
 use memegit_core::watch::ChangeScope;
 use memegit_core::write::rebase_interactive::RebasePlan;
-use memegit_core::write::reset_ops::ResetPlan;
+use memegit_core::write::reset_ops::{ResetDone, ResetPlan};
 use memegit_core::write::{ConflictSide, FastForward, MergeToolOutcome, OpOutcome, ResetMode};
 use memegit_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
@@ -305,7 +305,8 @@ async fn reset_look_in(state: &AppState, id: RepoId, oid: String) -> Result<Rese
 /// One write turn, each part its own step. `branch` and `at` are the branch and its commit
 /// as the question showed them: the core refuses when HEAD is not on that branch at that
 /// commit. The commit, the tip and the branch names are checked by the core, which refuses
-/// in sentences that repeat none of them.
+/// in sentences that repeat none of them. Returns what was done: the new branch's name and
+/// whether a stash was made, read from what the parts left.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn reset_to(
@@ -317,7 +318,7 @@ pub async fn reset_to(
     branch: String,
     at: String,
     op_id: Option<String>,
-) -> Result<(), CoreError> {
+) -> Result<ResetDone, CoreError> {
     let result = reset_to_in(&state, id, &oid, &plan, (&branch, &at), op_id.as_deref()).await;
     repo_changed(&app, id, ALL.to_vec());
     result
@@ -332,7 +333,7 @@ async fn reset_to_in(
     plan: &ResetPlan,
     (branch, at): (&str, &str),
     op_id: Option<&str>,
-) -> Result<(), CoreError> {
+) -> Result<ResetDone, CoreError> {
     let writer = state.writer(id)?;
     state
         .run_as_op(op_id, writer.reset_to(oid, plan, branch, at))
@@ -804,7 +805,15 @@ mod tests {
         // Another branch than the one the question named: refused, nothing changed.
         let e = block_on(reset_to_in(&state, id, &base, &plan, ("other", &tip), None)).unwrap_err();
         assert_eq!(e.message, memegit_core::write::reset_ops::NOT_THAT_BRANCH);
-        block_on(reset_to_in(&state, id, &base, &plan, ("main", &tip), None)).unwrap();
+        let done = block_on(reset_to_in(&state, id, &base, &plan, ("main", &tip), None)).unwrap();
+        // What was done, for the notice: not the look's count.
+        assert_eq!(
+            done,
+            ResetDone {
+                kept: Some("main-backup".into()),
+                stashed: true
+            }
+        );
         assert_eq!(git(&dir, &["rev-parse", "main-backup"]), tip);
         assert_eq!(git(&dir, &["rev-parse", "main"]), base);
         assert_eq!(

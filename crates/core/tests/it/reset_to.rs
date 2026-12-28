@@ -9,10 +9,11 @@ use memegit_core::ErrorKind;
 use memegit_core::read::forecast::{self, ResetLook};
 use memegit_core::read::status::GitStatus;
 use memegit_core::steps::StepKind;
-use memegit_core::write::branch_ops::NAME_TOO_LONG;
+use memegit_core::write::branch_ops::NAME_PART_TOO_LONG;
 use memegit_core::write::reset_ops::{
-    BAD_NAME, BRANCH_FAILED, BRANCH_MOVED, IN_THE_WAY_TOO_LARGE, INTENT_TO_ADD, NAME_AMBIGUOUS,
-    NAME_TAKEN, NOT_A_COMMIT, NOT_AN_ID, NOT_ON_BRANCH, NOT_THAT_BRANCH, ResetPlan,
+    BAD_NAME, BRANCH_FAILED, BRANCH_MOVED, IN_THE_WAY_NO_UNDO, IN_THE_WAY_TOO_LARGE, INTENT_TO_ADD,
+    NAME_AMBIGUOUS, NAME_TAKEN, NOT_A_COMMIT, NOT_AN_ID, NOT_ON_BRANCH, NOT_THAT_BRANCH, ResetDone,
+    ResetPlan,
 };
 use memegit_core::write::{CancelToken, EnvSource, OpOutcome, RepoWriter, cancellable};
 
@@ -54,7 +55,7 @@ async fn go(
     repo: &TestRepo,
     target: &str,
     plan: &ResetPlan,
-) -> memegit_core::Result<()> {
+) -> memegit_core::Result<ResetDone> {
     let branch = if repo.try_git(&["symbolic-ref", "-q", "HEAD"]) {
         repo.git(&["symbolic-ref", "--short", "HEAD"])
     } else {
@@ -100,9 +101,17 @@ async fn undo_times(writer: &memegit_core::write::RepoWriter, n: usize) {
 async fn keep_makes_a_branch_at_the_old_tip_stashes_and_resets() {
     let (repo, base, tip) = ahead_with_work();
     let (writer, _) = repo.writer();
-    go(&writer, &repo, &base, &keep("main-backup"))
+    let done = go(&writer, &repo, &base, &keep("main-backup"))
         .await
         .expect("reset");
+    // What was done, for the notice.
+    assert_eq!(
+        done,
+        ResetDone {
+            kept: Some("main-backup".into()),
+            stashed: true
+        }
+    );
     assert_eq!(rev(&repo, "refs/heads/main-backup"), tip);
     assert_eq!(rev(&repo, "refs/heads/main"), base);
     assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/main");
@@ -167,9 +176,16 @@ async fn nothing_to_stash_makes_no_stash() {
     repo.git(&["stash", "push", "-q", "--include-untracked"]);
     repo.git(&["stash", "drop", "-q"]);
     let (writer, _) = repo.writer();
-    go(&writer, &repo, &base, &keep("kept"))
+    let done = go(&writer, &repo, &base, &keep("kept"))
         .await
         .expect("reset");
+    assert_eq!(
+        done,
+        ResetDone {
+            kept: Some("kept".into()),
+            stashed: false
+        }
+    );
     assert_eq!(rev(&repo, "refs/heads/kept"), tip);
     assert!(!repo.try_git(&["rev-parse", "--verify", "--quiet", "refs/stash"]));
     assert_eq!(
@@ -361,6 +377,7 @@ async fn the_look_says_what_leaves_and_what_is_uncommitted() {
             intent_to_add: false,
             in_the_way: 0,
             in_the_way_names: Vec::new(),
+            in_the_way_more: false,
             in_the_way_kept: true,
         }
     );
@@ -567,11 +584,10 @@ async fn an_ignored_file_in_the_way_too_large_to_copy_refuses_keep_and_stash() {
     }
 }
 
-/// An ignored file the look cannot tell from untracked work (inside a folder the status
-/// lists as untracked as a whole) and too large to copy: the reset after the stash is
-/// refused rather than run without its copy, and the file is kept.
-#[tokio::test(flavor = "current_thread")]
-async fn the_reset_after_a_stash_never_runs_without_its_copy() {
+/// `main` at `base` tracking `a.txt` and `d/big.log`; then a commit that stops tracking the
+/// log and ignores `*.log`; then the ignored log holds `big` (bytes), next to an untracked
+/// `d/u.txt`, so the status lists `d/` as untracked as a whole; and `a.txt` is edited.
+fn ignored_inside_an_untracked_folder(big: &[u8]) -> (TestRepo, String) {
     let repo = TestRepo::new();
     repo.write("a.txt", b"a\n");
     repo.write("d/big.log", b"base\n");
@@ -579,20 +595,87 @@ async fn the_reset_after_a_stash_never_runs_without_its_copy() {
     repo.git(&["rm", "-q", "--cached", "d/big.log"]);
     repo.write(".gitignore", b"*.log\n");
     repo.commit("stop tracking the log");
-    repo.write("d/big.log", &[b'x'; 4096]);
+    repo.write("d/big.log", big);
     repo.write("d/u.txt", b"untracked\n");
-    let (writer, _) = repo.writer();
-    writer.set_copy_limit(1024);
-    let e = go(&writer, &repo, &base, &ResetPlan::Stash)
-        .await
-        .unwrap_err();
+    repo.write("a.txt", b"edited\n");
+    (repo, base)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_ignored_file_inside_an_untracked_folder_is_named_and_undo_brings_it_back() {
+    let (repo, base) = ignored_inside_an_untracked_folder(b"precious\n");
+    assert!(repo.git(&["status", "--porcelain"]).contains("?? d/"));
+    let seen = look(&repo, &base);
     assert_eq!(
-        e.message,
-        "Your changes are in the newest stash; the reset did not happen."
+        (seen.in_the_way, seen.in_the_way_names, seen.in_the_way_more),
+        (1, vec!["d/big.log".to_string()], false)
     );
-    assert_eq!(read(&repo, "d/big.log"), [b'x'; 4096]);
-    assert_ne!(rev(&repo, "refs/heads/main"), base);
-    assert_eq!(kinds(&writer), [StepKind::StashSave]);
+    for (plan, parts) in [(keep("bk"), 3), (ResetPlan::Stash, 2)] {
+        let (repo, base) = ignored_inside_an_untracked_folder(b"precious\n");
+        let start = repo.state();
+        let (writer, _) = repo.writer();
+        go(&writer, &repo, &base, &plan).await.expect("reset");
+        assert_eq!(read(&repo, "d/big.log"), b"base\n", "{plan:?}");
+        undo_times(&writer, parts).await;
+        assert_eq!(read(&repo, "d/big.log"), b"precious\n", "{plan:?}");
+        assert_eq!(read(&repo, "d/u.txt"), b"untracked\n", "{plan:?}");
+        assert_eq!(repo.state(), start, "{plan:?}");
+    }
+    // Past the bound of paths asked: said, and the work cannot be saved.
+    let bounded =
+        forecast::reset_look_within(&repo.repo(), &status_reader(&repo), &base, 0).expect("look");
+    assert!(bounded.in_the_way_more);
+    assert!(!bounded.in_the_way_kept);
+}
+
+/// Too large to copy: refused before the first part, so no stash is left half done.
+#[tokio::test(flavor = "current_thread")]
+async fn an_ignored_file_inside_an_untracked_folder_too_large_is_refused_before_the_stash() {
+    for plan in [keep("bk"), ResetPlan::Stash] {
+        let (repo, base) = ignored_inside_an_untracked_folder(&[b'x'; 4096]);
+        let before = repo.state();
+        let (writer, _) = repo.writer();
+        writer.set_copy_limit(1024);
+        let e = go(&writer, &repo, &base, &plan).await.unwrap_err();
+        assert_eq!(
+            (e.message.as_str(), e.kind),
+            (IN_THE_WAY_TOO_LARGE, ErrorKind::GitFailed)
+        );
+        assert_eq!(read(&repo, "d/big.log"), [b'x'; 4096]);
+        assert_eq!(repo.state(), before);
+        assert!(writer.steps().steps.is_empty());
+    }
+}
+
+/// Where undo keeps no copies (a sparse checkout), anything in the way refuses Keep and
+/// Stash before the first part, the file inside an untracked folder too.
+#[tokio::test(flavor = "current_thread")]
+async fn in_a_sparse_checkout_anything_in_the_way_refuses_keep_and_stash() {
+    for plan in [keep("bk"), ResetPlan::Stash] {
+        let (repo, base) = ignored_inside_an_untracked_folder(b"precious\n");
+        repo.git(&["config", "core.sparseCheckout", "true"]);
+        let seen = look(&repo, &base);
+        assert_eq!((seen.in_the_way, seen.in_the_way_kept), (1, false));
+        let before = repo.state();
+        let (writer, _) = repo.writer();
+        let e = go(&writer, &repo, &base, &plan).await.unwrap_err();
+        assert_eq!(e.message, IN_THE_WAY_NO_UNDO);
+        assert_eq!(read(&repo, "d/big.log"), b"precious\n");
+        assert_eq!(repo.state(), before);
+        assert!(writer.steps().steps.is_empty());
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn discard_never_reaches_into_submodules() {
+    let (repo, _sub, base) = submodule_work();
+    repo.git(&["config", "submodule.recurse", "true"]);
+    let (writer, _) = repo.writer();
+    go(&writer, &repo, &base, &ResetPlan::Discard)
+        .await
+        .expect("reset");
+    assert_eq!(rev(&repo, "refs/heads/main"), base);
+    assert_eq!(read(&repo, "sm/s.txt"), b"edited inside\n");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -660,7 +743,15 @@ async fn a_name_too_long_or_another_refs_is_refused_changing_nothing() {
     let (repo, base, _) = ahead_with_work();
     let gf = ErrorKind::GitFailed;
     let long = "a".repeat(251);
-    refused(&repo, &base, keep(&long), NAME_TOO_LONG, gf).await;
+    refused(&repo, &base, keep(&long), NAME_PART_TOO_LONG, gf).await;
+    refused(
+        &repo,
+        &base,
+        keep(&format!("x/{long}")),
+        NAME_PART_TOO_LONG,
+        gf,
+    )
+    .await;
     repo.git(&["tag", "v1", &base]);
     repo.git(&["update-ref", "refs/remotes/origin/main", &base]);
     refused(&repo, &base, keep("v1"), NAME_AMBIGUOUS, gf).await;
@@ -713,16 +804,29 @@ async fn a_failed_new_branch_is_said_in_a_fixed_sentence() {
     assert_eq!(repo.state(), before);
 }
 
-/// Runs `plan` with a `git` that stops at the part named by `word` until cancelled.
+/// Runs `plan` with a `git` that stops at the part named by `word` until cancelled: before
+/// running it, or, with `after`, once the real command has finished.
 #[cfg(unix)]
-async fn cancelled_at(plan: ResetPlan, word: &str) -> memegit_core::CoreError {
+async fn cancelled(
+    plan: ResetPlan,
+    word: &str,
+    after: bool,
+) -> (TestRepo, String, memegit_core::Result<ResetDone>) {
     let bin = tempfile::tempdir().unwrap();
     let started = bin.path().join("started");
     let (repo, base, _) = ahead_with_work();
+    let real = memegit_core::platform::locate_git()
+        .expect("locate git")
+        .path;
+    let first = if after {
+        format!("'{}' \"$@\"; ", real.display())
+    } else {
+        String::new()
+    };
     let writer = writer_scripted(
         &repo,
         &format!(
-            "*\" {word} \"*) : > '{}'; exec sleep 30;;",
+            "*\" {word} \"*) {first}: > '{}'; exec sleep 30;;",
             started.display()
         ),
         bin.path(),
@@ -735,11 +839,15 @@ async fn cancelled_at(plan: ResetPlan, word: &str) -> memegit_core::CoreError {
         }
         fire.cancel();
     });
-    let e = cancellable(token, go(&writer, &repo, &base, &plan))
-        .await
-        .unwrap_err();
+    let result = cancellable(token, go(&writer, &repo, &base, &plan)).await;
     watcher.join().unwrap();
-    e
+    (repo, base, result)
+}
+
+/// [`cancelled`] before the part ran: its error.
+#[cfg(unix)]
+async fn cancelled_at(plan: ResetPlan, word: &str) -> memegit_core::CoreError {
+    cancelled(plan, word, false).await.2.unwrap_err()
 }
 
 #[cfg(unix)]
@@ -766,4 +874,46 @@ async fn a_cancel_after_a_part_is_told_and_one_before_any_is_not() {
     // The first part cancelled: nothing was done, and the cancel stays one.
     let e = cancelled_at(ResetPlan::Stash, "stash").await;
     assert_eq!(e.kind, ErrorKind::Cancelled);
+}
+
+/// A cancel that lands after Git finished a part: what is there is said, never that the
+/// part did not happen; after the last part, it is a success.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_cancel_after_a_part_finished_says_what_is_there() {
+    let (repo, _, result) = cancelled(ResetPlan::Stash, "stash", true).await;
+    let e = result.unwrap_err();
+    assert_eq!(
+        (e.message.as_str(), e.kind),
+        (
+            "Your changes are in the newest stash; the reset did not happen.",
+            ErrorKind::GitFailed
+        )
+    );
+    assert!(repo.try_git(&["rev-parse", "--verify", "--quiet", "refs/stash"]));
+
+    let (_, _, result) = cancelled(keep("kept"), "stash", true).await;
+    assert_eq!(
+        result.unwrap_err().message,
+        "The new branch was created and your changes are in the newest stash; the reset did \
+         not happen."
+    );
+
+    let (repo, _, result) = cancelled(keep("kept"), "branch", true).await;
+    let e = result.unwrap_err();
+    assert_eq!(
+        (e.message.as_str(), e.kind),
+        (
+            "The new branch was created; the reset did not happen.",
+            ErrorKind::GitFailed
+        )
+    );
+    assert!(repo.try_git(&["rev-parse", "--verify", "--quiet", "refs/heads/kept"]));
+
+    for plan in [keep("kept"), ResetPlan::Stash, ResetPlan::Discard] {
+        let (repo, base, result) = cancelled(plan.clone(), "reset", true).await;
+        let done = result.expect("the reset finished: a success");
+        assert_eq!(rev(&repo, "refs/heads/main"), base, "{plan:?}");
+        assert_eq!(done.stashed, plan != ResetPlan::Discard, "{plan:?}");
+    }
 }

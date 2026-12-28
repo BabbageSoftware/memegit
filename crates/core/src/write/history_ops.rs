@@ -207,28 +207,26 @@ impl RepoWriter {
 }
 
 /// The reset's body, within `turn`: refused when `oid` names no commit, and for `Hard`
-/// when a tracked file became a folder holding files; then `git reset --soft|--mixed|--hard
-/// <oid> --`.
+/// when a tracked file became a folder holding files; then `git reset --soft|--mixed <oid>
+/// --`, or `git reset --hard --no-recurse-submodules <oid> --`: memegit's hard reset never
+/// reaches into submodules, whatever `submodule.recurse` says, so it cannot discard work
+/// inside one that its question did not name and undo cannot bring back.
 pub(crate) async fn reset_in_turn(turn: &WriteTurn<'_>, oid: &str, mode: ResetMode) -> Result<()> {
     let id = commit_id(turn.repo(), oid)?;
     if matches!(mode, ResetMode::Hard) {
         refuse_folder_where_a_tracked_file_was(turn).await?;
     }
-    let mode = match mode {
-        ResetMode::Soft => "--soft",
-        ResetMode::Mixed => "--mixed",
-        ResetMode::Hard => "--hard",
+    let flags: &[&str] = match mode {
+        ResetMode::Soft => &["--soft"],
+        ResetMode::Mixed => &["--mixed"],
+        ResetMode::Hard => &["--hard", "--no-recurse-submodules"],
     };
-    turn.run(GitCmd::new([
-        "reset",
-        "--quiet",
-        mode,
-        "--end-of-options",
-        id.to_string().as_str(),
-        "--",
-    ]))
-    .await
-    .map(|_| ())
+    let id = id.to_string();
+    let args = ["reset", "--quiet"]
+        .into_iter()
+        .chain(flags.iter().copied())
+        .chain(["--end-of-options", id.as_str(), "--"]);
+    turn.run(GitCmd::new(args)).await.map(|_| ())
 }
 
 /// The merge's body, within `turn`: refused while an operation is stopped or `rev` names

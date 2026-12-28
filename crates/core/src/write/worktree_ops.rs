@@ -21,7 +21,7 @@ use crate::read::worktrees::{self, Worktree};
 use crate::steps::StepKind;
 use crate::steps::engine::blocking;
 use crate::steps::spec::{StepArgs, StepSpec};
-use crate::write::branch_ops::{check_branch_name, check_new_branch_name, has_ref};
+use crate::write::branch_ops::{check_branch_name, check_created_branch_name, has_ref};
 use crate::write::history_ops::{refused, revision_arg};
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
 use crate::{Repo, Result, platform};
@@ -381,7 +381,7 @@ impl RepoWriter {
                 .to_string();
             let args: Vec<String> = match start {
                 Some(start) => {
-                    check_new_branch_name(turn, branch).await?;
+                    check_created_branch_name(turn, branch).await?;
                     if has_ref(turn.repo(), &format!("refs/heads/{branch}")) {
                         return Err(refused(format!("A branch named {branch} exists.")));
                     }

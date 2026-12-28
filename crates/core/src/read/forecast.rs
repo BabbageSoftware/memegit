@@ -19,7 +19,7 @@ use super::commits::parse_oid;
 use super::refs::{self, WalkLimits};
 use super::{read_error, status};
 use crate::write::FastForward;
-use crate::write::reset_ops::{IN_THE_WAY_NAMED, NOT_A_COMMIT, NOT_AN_ID, work};
+use crate::write::reset_ops::{IN_THE_WAY_LIMIT, IN_THE_WAY_NAMED, NOT_A_COMMIT, NOT_AN_ID, work};
 use crate::{CoreError, ErrorKind, Repo, Result};
 
 /// The action a forecast is asked about.
@@ -299,8 +299,11 @@ pub struct ResetLook {
     pub in_the_way: u32,
     /// The first of them, at most [`IN_THE_WAY_NAMED`], sorted.
     pub in_the_way_names: Vec<String>,
+    /// More untracked files are where the target has files than were checked against the
+    /// ignore rules: `in_the_way` may miss some, and the work cannot be saved safely.
+    pub in_the_way_more: bool,
     /// Undo can keep a copy of them (within its limits, in a repository where it keeps
-    /// copies); always true when there are none.
+    /// copies, and the list complete); always true when there are none.
     pub in_the_way_kept: bool,
 }
 
@@ -312,8 +315,8 @@ pub fn reset_look(repo: &Repo, git: &status::GitStatus, oid: &str) -> Result<Res
     look_within(repo, git, oid, WALK_LIMIT)
 }
 
-/// [`reset_look`] with a walk of at most `limit` commits, for the tests of a count that
-/// stops.
+/// [`reset_look`] with a walk of at most `limit` commits, and at most `limit` paths asked of
+/// the ignore rules, for the tests of a count that stops.
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn reset_look_within(
@@ -355,6 +358,7 @@ fn look_within(repo: &Repo, git: &status::GitStatus, oid: &str, limit: usize) ->
         &status,
         target,
         (crate::steps::MAX_COPY_BYTES, crate::steps::MAX_COPY_FILES),
+        limit.min(IN_THE_WAY_LIMIT),
     )?;
     Ok(ResetLook {
         branch,
@@ -369,6 +373,7 @@ fn look_within(repo: &Repo, git: &status::GitStatus, oid: &str, limit: usize) ->
         intent_to_add: work.intent_to_add,
         in_the_way: u32::try_from(work.in_the_way.len()).unwrap_or(u32::MAX),
         in_the_way_names: work.in_the_way.into_iter().take(IN_THE_WAY_NAMED).collect(),
+        in_the_way_more: work.in_the_way_more,
         in_the_way_kept: work.in_the_way_kept,
     })
 }

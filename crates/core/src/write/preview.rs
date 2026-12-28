@@ -408,7 +408,9 @@ impl PreviewKey {
             PreviewKey::Revert => "git revert --no-edit --end-of-options <commit>",
             PreviewKey::ResetSoft => "git reset --quiet --soft --end-of-options <commit> --",
             PreviewKey::ResetMixed => "git reset --quiet --mixed --end-of-options <commit> --",
-            PreviewKey::ResetHard => "git reset --quiet --hard --end-of-options <commit> --",
+            PreviewKey::ResetHard => {
+                "git reset --quiet --hard --no-recurse-submodules --end-of-options <commit> --"
+            }
             // stash_ops
             PreviewKey::StashSave => "git stash push --include-untracked --",
             PreviewKey::StashSaveMessage => {

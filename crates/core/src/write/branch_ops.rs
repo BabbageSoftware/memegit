@@ -37,7 +37,7 @@ impl RepoWriter {
             },
         };
         self.step(spec, async |turn| {
-            check_new_branch_name(turn, name).await?;
+            check_created_branch_name(turn, name).await?;
             let start = revision_arg(turn.repo(), start)?;
             let args: &[&str] = if checkout {
                 &["switch", "--create", name, "--end-of-options", &start]
@@ -127,7 +127,7 @@ impl RepoWriter {
         };
         self.step(spec, async |turn| {
             check_branch_name(turn, old).await?;
-            check_new_branch_name(turn, new).await?;
+            check_created_branch_name(turn, new).await?;
             let repo = turn.repo();
             let unborn_current = repo.head()? == HeadState::Unborn(old.to_string());
             if !unborn_current && !has_ref(repo, &format!("refs/heads/{old}")) {
@@ -596,6 +596,11 @@ async fn switch_for_remote(
     })? {
         return switch_to_local(turn, local).await;
     }
+    // Only now is a local branch made: its name is bounded as every new one is (the rest
+    // of `check_created_branch_name` was checked above).
+    if name_part_too_long(local) {
+        return Err(CoreError::new(ErrorKind::GitFailed, NAME_PART_TOO_LONG));
+    }
     turn.run(GitCmd::new([
         "switch",
         "--create",
@@ -608,23 +613,37 @@ async fn switch_for_remote(
     .map(|_| ())
 }
 
-/// The longest name a branch being made may have, in bytes: Git accepts longer names, but
-/// the file that holds the reference (`refs/heads/NAME`, and its `.lock`) then passes the
-/// limit most file systems put on a name or a path, and Git fails with its own words.
-pub const MAX_NEW_BRANCH_BYTES: usize = 250;
+/// The longest part of the name of a branch being made, in bytes, a part being what lies
+/// between two `/`: each part is a folder or the file under `refs/heads` that holds the
+/// reference, and its file `NAME.lock` must fit the 255 bytes most file systems allow a
+/// name. Git accepts longer parts, then fails with its own words, which repeat the name and
+/// the repository's path.
+pub const MAX_NAME_PART_BYTES: usize = 250;
 
-/// The refusal of a name for a branch being made that is longer than
-/// [`MAX_NEW_BRANCH_BYTES`]: a fixed sentence, which does not repeat the name.
-pub const NAME_TOO_LONG: &str = "A branch name is at most 250 bytes long.";
+/// The refusal of a name for a branch being made that has a part longer than
+/// [`MAX_NAME_PART_BYTES`]: a fixed sentence, which does not repeat the name.
+pub const NAME_PART_TOO_LONG: &str = "Each part of a branch name is at most 250 bytes long.";
 
-/// Refuses a name for a branch about to be made: longer than [`MAX_NEW_BRANCH_BYTES`]
-/// ([`NAME_TOO_LONG`]), `HEAD`, a name that starts with `refs/`, or one
-/// [`check_branch_name`] refuses. Names already made are not bounded here: this is for a
-/// name being created only.
-pub(crate) async fn check_new_branch_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
-    if name.len() > MAX_NEW_BRANCH_BYTES {
-        return Err(CoreError::new(ErrorKind::GitFailed, NAME_TOO_LONG));
+/// Whether `name` has a `/`-separated part longer than [`MAX_NAME_PART_BYTES`].
+pub fn name_part_too_long(name: &str) -> bool {
+    name.split('/').any(|part| part.len() > MAX_NAME_PART_BYTES)
+}
+
+/// Refuses a name for a new local branch, one about to be made: a part longer than
+/// [`MAX_NAME_PART_BYTES`] ([`NAME_PART_TOO_LONG`]), then as [`check_new_branch_name`]. Only
+/// where a local branch is created (a new branch, a rename's new name, a worktree's new
+/// branch, a remote switch that has to make the local branch, the reset's kept branch):
+/// names that only refer to a branch, or name one on a remote, are not bounded.
+pub(crate) async fn check_created_branch_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
+    if name_part_too_long(name) {
+        return Err(CoreError::new(ErrorKind::GitFailed, NAME_PART_TOO_LONG));
     }
+    check_new_branch_name(turn, name).await
+}
+
+/// Refuses a name for a branch about to be made, or named as a branch to make on a remote:
+/// `HEAD`, a name that starts with `refs/`, or one [`check_branch_name`] refuses.
+pub(crate) async fn check_new_branch_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
     if name == "HEAD" || name.starts_with("refs/") {
         return Err(invalid_name(name, None));
     }

@@ -26,7 +26,7 @@
  * `oneLine`; the lines through `visibleText`.
  */
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { commands, type ResetLook_Serialize as ResetLook, type ResetPlan } from "../../ipc/bindings";
+import { commands, type ResetDone_Serialize as ResetDone, type ResetLook_Serialize as ResetLook, type ResetPlan } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { keyLabel } from "../../platform";
 import { busyText } from "../actions/types";
@@ -39,17 +39,22 @@ import { notifyError, notifyInfo } from "../oplog/Notice";
 import { oneLine, visibleText } from "../oplog/text";
 import { hardResetLoss, short, write, type Workbench } from "./actions";
 
-/** A name longer than this many bytes is refused for a new branch (`branch_ops.rs`). */
-export const MAX_NAME_BYTES = 250;
-/** The core's refusal of a name longer than `MAX_NAME_BYTES`, also said at the field before sending. */
-export const NAME_TOO_LONG = "A branch name is at most 250 bytes long.";
+/** A new branch's name with a `/`-separated part longer than this many bytes is refused (`branch_ops.rs`). */
+export const MAX_NAME_PART_BYTES = 250;
+/** The core's refusal of a name with a part longer than `MAX_NAME_PART_BYTES`, also said at the field before sending. */
+export const NAME_PART_TOO_LONG = "Each part of a branch name is at most 250 bytes long.";
 /** The core's refusals of the new branch's name (`write/reset_ops.rs`), shown at the field. */
 export const NAME_REFUSALS = [
   "That is not a valid branch name.",
   "A branch with that name already exists.",
   "A tag or a remote branch already has that name.",
-  NAME_TOO_LONG,
+  NAME_PART_TOO_LONG,
 ];
+/**
+ * Why keeping and stashing are disabled when more untracked files are where the target has
+ * files than the look checked against the ignore rules (the core's refusal, `IN_THE_WAY_UNCOUNTED`).
+ */
+export const IN_THE_WAY_UNCOUNTED = "Too many untracked files are where the target has files to check each one. Move them away first. Nothing was changed.";
 /** Why keeping or stashing is disabled while the index holds a `git add -N` entry (the core's refusal). */
 export const INTENT_TO_ADD = 'A file was added with "git add -N", which Git cannot stash. Stage or remove it first. Nothing was changed.';
 /** The line when submodules have changes inside them. */
@@ -230,7 +235,7 @@ export function ResetDialog({ bench, oid, name, branch, at, onClose }: Props) {
   const taken = (bench.refs()?.locals ?? []).some((b) => b.name === trimmed);
   const fieldSaid =
     taken ? `A branch named ${oneLine(trimmed)} exists.`
-    : bytes(trimmed) > MAX_NAME_BYTES ? NAME_TOO_LONG
+    : trimmed.split("/").some((part) => bytes(part) > MAX_NAME_PART_BYTES) ? NAME_PART_TOO_LONG
     : refusal !== null && refusal.name === trimmed ? refusal.text
     : null;
   const danger = !nothingLost && choice === "Discard";
@@ -261,7 +266,7 @@ export function ResetDialog({ bench, oid, name, branch, at, onClose }: Props) {
       setSending(false);
       // A refused name keeps the dialog open to correct it; anything else closes it.
       if (r && !r.ok && refusalOfName(r.error.message)) return;
-      if (r?.ok) notifyInfo(doneLine(branch, id, plan, changed > 0));
+      if (r?.ok) notifyInfo(doneLine(branch, id, r.value));
       close.current();
     });
   }
@@ -427,22 +432,24 @@ export function ResetDialog({ bench, oid, name, branch, at, onClose }: Props) {
 
 /**
  * Why keeping and stashing cannot work now, as the look found it, else null: an operation
- * stopped or files in conflict (the core's sentence), a `git add -N` entry, or ignored files
- * in the way that undo could not keep a copy of. `id`: the target's short id.
+ * stopped or files in conflict (the core's sentence), a `git add -N` entry, too many untracked
+ * files where the target has files to check, or ignored files in the way that undo could not
+ * keep a copy of. `id`: the target's short id.
  */
 function saveBlocked(look: ResetLook, id: string): string | null {
   if (look.stopped) return look.stopped;
   if (look.intent_to_add) return INTENT_TO_ADD;
+  if (look.in_the_way_more) return IN_THE_WAY_UNCOUNTED;
   if (!look.in_the_way_kept) return inTheWayUnkept(id);
   return null;
 }
 
-/** The notice once the reset ran: where the branch is, and where the work went. */
-export function doneLine(branch: string, id: string, plan: ResetPlan, changed: boolean): string {
+/** The notice once the reset ran: where the branch is, and where the work went, from what the core says it did. */
+export function doneLine(branch: string, id: string, done: ResetDone): string {
   const b = oneLine(branch);
   const parts = [`${b} was reset to ${id}.`];
-  if (typeof plan === "object") parts.push(`Its commits are on ${oneLine(plan.Keep.name)}.`);
-  if (plan !== "Discard" && changed) parts.push(`Your changes are in the stash “Before resetting ${b} to ${id}”.`);
+  if (done.kept) parts.push(`Its commits are on ${oneLine(done.kept)}.`);
+  if (done.stashed) parts.push(`Your changes are in the stash “Before resetting ${b} to ${id}”.`);
   return parts.join(" ");
 }
 

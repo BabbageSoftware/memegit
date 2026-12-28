@@ -2398,24 +2398,81 @@ pub fn hard_reset_copy_set(repo: &Repo, target: ObjectId) -> Result<Vec<String>>
 }
 
 /// The paths a hard reset to `target` overwrites that a stash with untracked files does
-/// not save: the untracked part of the hard-reset copy set (files and links not in the
-/// index where `target` has a file, or where `target` needs a folder) less what the
-/// status lists as untracked (`untracked`; an entry ending in `/` stands for the folder).
-/// What is left is ignored by Git. Sorted.
+/// not save, which are ignored by Git: the untracked part of the hard-reset copy set (files
+/// and links not in the index where `target` has a file, or where `target` needs a folder),
+/// less what the status lists as untracked (`untracked`), which the stash takes. A path under
+/// a folder the status lists as untracked as a whole (an entry ending in `/`) may still be
+/// ignored, which the stash leaves: each such path is asked of the ignore rules, and kept
+/// when it, or a folder above it, is ignored. At most `limit` paths are asked; past that the
+/// answer is incomplete (`more`). Sorted.
 pub(crate) fn ignored_in_the_way(
     repo: &Repo,
     target: ObjectId,
     untracked: &[String],
-) -> Result<Vec<String>> {
+    limit: usize,
+) -> Result<InTheWay> {
     let set = hard_reset_copy_set_from(repo, target, BTreeSet::new())?;
-    Ok(set
-        .into_iter()
-        .filter(|path| {
-            !untracked
-                .iter()
-                .any(|u| u == path || (u.ends_with('/') && path.starts_with(u.as_str())))
-        })
-        .collect())
+    let gix = repo.gix_for_read()?;
+    let mut excludes: Option<Option<gix::AttributeStack<'_>>> = None;
+    let mut asked = 0usize;
+    let mut out = InTheWay::default();
+    for path in set {
+        if untracked.contains(&path) {
+            continue;
+        }
+        if !untracked
+            .iter()
+            .any(|u| u.ends_with('/') && path.starts_with(u.as_str()))
+        {
+            out.paths.push(path);
+            continue;
+        }
+        if asked == limit {
+            out.more = true;
+            break;
+        }
+        asked += 1;
+        let stack = excludes.get_or_insert_with(|| {
+            let index = gix.index_or_empty().ok()?;
+            gix.excludes(
+                &index,
+                None,
+                gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped,
+            )
+            .ok()
+        });
+        let Some(stack) = stack.as_mut() else {
+            // No ignore rules to judge by: kept, as if ignored, so it is never missed.
+            out.paths.push(path);
+            continue;
+        };
+        // The path, or a folder above it: Git leaves what is under an ignored folder too.
+        let mut ignored = stack
+            .at_path(&path, Some(gix::index::entry::Mode::FILE))
+            .is_ok_and(|platform| platform.is_excluded());
+        let mut at = 0;
+        while !ignored && let Some(slash) = path[at..].find('/') {
+            let folder = &path[..at + slash];
+            at += slash + 1;
+            ignored = stack
+                .at_path(folder, Some(gix::index::entry::Mode::DIR))
+                .is_ok_and(|platform| platform.is_excluded());
+        }
+        if ignored {
+            out.paths.push(path);
+        }
+    }
+    Ok(out)
+}
+
+/// What [`ignored_in_the_way`] found.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct InTheWay {
+    /// The ignored paths a hard reset overwrites, sorted.
+    pub(crate) paths: Vec<String>,
+    /// More paths were left to ask the ignore rules about than the limit: `paths` may miss
+    /// some.
+    pub(crate) more: bool,
 }
 
 /// Whether a step could keep a copy of `paths` (at most `limit` bytes and `file_limit`

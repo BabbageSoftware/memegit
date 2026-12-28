@@ -336,9 +336,12 @@ See [Merging](merging.md) and [Pull, push and fetch](sync.md).
 - `"NAME" is not a valid branch name.`
   Git does not accept the name.
   Change it; the dialog stays open.
-- `A branch name is at most 250 bytes long.`
-  A new branch's name is longer than that (letters outside ASCII take more than one byte).
+- `Each part of a branch name is at most 250 bytes long.`
+  A part of a new branch's name, between two `/`, is longer than that (letters outside ASCII take
+  more than one byte).
   Shorten it; the dialog stays open.
+  Only a name for a new local branch is checked: switching to a remote branch whose local branch
+  already exists, setting an upstream and pushing take longer names.
 - `"NAME" is the branch checked out. Switch to another branch before deleting it.`
   Switch to another branch first.
 - `NAME is checked out in the worktree at FOLDER.`

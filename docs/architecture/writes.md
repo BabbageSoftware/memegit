@@ -323,7 +323,9 @@ Merge, rebase, cherry-pick (one commit or a run), revert, reset.
 - Whatever the interface names is resolved with `gix` and handed to Git as a reference
   name or a commit id, after `--end-of-options` (`revision_arg`).
 - Runs `git merge --no-ff|--ff --no-edit`, `git rebase`, `git cherry-pick`, `git revert`,
-  `git reset --quiet --soft|--mixed|--hard --end-of-options <oid> --`.
+  `git reset --quiet --soft|--mixed|--hard --end-of-options <oid> --`; the hard reset adds
+  `--no-recurse-submodules`, so it never changes the work inside a submodule, whatever
+  `submodule.recurse` says (undo keeps no copy of a submodule's work).
 - Checks first (`ensure_not_stopped`): `A <operation> is in progress. Continue or abort it
   first.` and `Some files have unresolved conflicts. Resolve them first.`
 - Refusals: `There is no branch, tag or commit named "REV".`, `There is no commit <id> in
@@ -348,16 +350,22 @@ the question showed them.
   reset (`ResetHard`). ⌘Z walks back the reset, then the stash, then the branch, one step each.
 - Every check runs inside the turn before the first part, outside any step, so a refusal files
   no step: full commit ids, `oid` a commit, HEAD on the branch sent at the commit sent; for
-  `Keep` a name of at most 250 bytes (`MAX_NEW_BRANCH_BYTES`, in `check_new_branch_name`, which
-  every write that makes a branch uses), valid (`is_branch_name`, then `git check-ref-format`),
+  `Keep` a name whose `/`-separated parts are at most 250 bytes each (`MAX_NAME_PART_BYTES`, in
+  `check_created_branch_name`, which every write that makes a local branch uses; not the
+  upstream, push or a switch to an existing branch), valid (`is_branch_name`, then `git check-ref-format`),
   that no branch, tag or remote branch has. For `Keep` and `Stash`: no stopped operation or
   conflicted file (a stash cannot hold one), no intent-to-add entry (Git cannot stash one), the
   folder check of a hard reset, and the ignored files in the way of the target's files
   (`work`: the untracked part of the hard-reset copy set, less what the status lists as
-  untracked) within what one step copies.
-- The reset of `Keep` and `Stash` runs `git reset --quiet --hard --no-recurse-submodules`
-  (changes inside submodules are left; a stash does not save them, so they do not count as
-  something to stash), and is made as a promised write: its copy of what it overwrites is kept
+  untracked; a path under a folder the status lists as untracked as a whole is asked of `gix`'s
+  exclude stack, it and the folders above it, up to `IN_THE_WAY_LIMIT` paths, past which Keep
+  and Stash are refused) within what one step copies; where undo keeps no copies, any of them
+  refuses. The look, this check and the reset's promised copy use this one enumeration.
+- HEAD on no branch (a stopped rebase included) is refused: the interface does not offer the
+  reset then, and the rebase is ended with Abort or Continue.
+- The reset of `Keep` and `Stash` runs `git reset --quiet --hard --no-recurse-submodules`, as
+  every hard reset does (changes inside submodules are left; a stash does not save them, so they
+  do not count as something to stash), and is made as a promised write: its copy of what it overwrites is kept
   for undo, or it is refused and does not run. It is therefore never filed as a step that
   cannot be undone, except in a repository where undo keeps no copies at all.
 - `Discard` is the hard reset as `reset` runs it, folder check included, and refuses nothing more
@@ -365,7 +373,10 @@ the question showed them.
   or files are conflicted, and clears them.
 - Fixed sentences, no echo of an id or a name. When a part fails, the parts after it do not run;
   the error says in a fixed sentence what was done (`The new branch was created; the reset did
-  not happen.`) and keeps the cause in its detail and its log entry. A cancel after a part was
+  not happen.`), read fresh after the part stopped: the new branch at the tip, a stash entry
+  newer than the one read before the stash part, the branch at the target. A cancel that lands
+  after the reset finished returns success. The error keeps the cause in its detail and its log
+  entry. On success `reset_to` returns `ResetDone`, what was made, for the notice. A cancel after a part was
   done becomes `GitFailed` (the interface shows it) with `Cancelled.` first in the detail; one
   before any part stays `Cancelled`. A failure of the branch part is `The new branch could not
   be created. Nothing was changed.`, Git's words in the detail.

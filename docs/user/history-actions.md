@@ -52,6 +52,11 @@ The commit is the one NAME was at when you opened the menu.
 When HEAD is not on a branch, there is no branch to reset.
 The reference menus do not offer the entry, and **Reset here…** in the commit menu is disabled
 with "HEAD is not on a branch. Switch to a branch to reset it."
+This is also so while a rebase is stopped, because Git leaves HEAD on no branch until the rebase
+ends: use **Abort** or **Continue** in the banner instead.
+
+memegit's hard reset never changes the work inside submodules, even when your Git configuration
+sets `submodule.recurse`: a submodule keeps its files and its commit as they are.
 
 ### What happens to your work
 
@@ -78,16 +83,17 @@ The first choice that is not disabled is selected.
    Its name is in the field **New branch:**; it starts as `main-backup`, or `main-backup-2`,
    `main-backup-3` when that name is taken.
    Uncommitted changes, untracked files too, go to a stash first.
-   The name is checked as in the new branch dialog: "A branch named NAME exists.", "A branch name
-   is at most 250 bytes long.", "That is not a valid branch name." or "A tag or a remote branch
-   already has that name." shows under the field, and the dialog stays open so you can change it.
+   The name is checked as in the new branch dialog: "A branch named NAME exists.", "Each part of
+   a branch name is at most 250 bytes long.", "That is not a valid branch name." or "A tag or a
+   remote branch already has that name." shows under the field, and the dialog stays open so you can change it.
    This choice is disabled with "No commit leaves main, so a new branch has nothing to keep."
 2. **Stash my changes, then reset.**
    Uncommitted changes, untracked files too, go to a stash.
    The commits that leave main stay on no branch.
    This choice is disabled with "There are no uncommitted changes."
 3. **Discard everything, then reset.**
-   This is a hard reset, exactly as before memegit asked this question.
+   This is memegit's hard reset, the same as **Reset here: hard** was before memegit asked this
+   question; like every hard reset in memegit, it leaves the work inside submodules as it is.
    Under it, memegit says whether it can be undone, and what is removed:
    - every staged change, and every unstaged change to a tracked file, is removed (or lost, when
      it cannot be undone);
@@ -102,10 +108,17 @@ The first two choices lose nothing:
   When it cannot keep that copy (more than 5,000 files or 256 MiB, or a file it cannot read),
   both are disabled with "Ignored files are in the way of files in abc1234, and undo cannot keep
   a copy of them. Move them away first."
+  That is also so in a repository where undo keeps no copies at all (a sparse checkout or a
+  split index), whenever any ignored file is in the way.
+  Ignored files inside a folder that is untracked as a whole count too.
+  memegit checks up to 10,000 untracked files where abc1234 has files; when there are more, both
+  are disabled with "Too many untracked files are where the target has files to check each one.
+  Move them away first. Nothing was changed."
 - Both are disabled while an operation such as a merge or a rebase is stopped, or files have
   unresolved conflicts, with the same sentence as elsewhere ("A merge is in progress. Continue or
   abort it first."), because a stash cannot hold a conflict.
   **Discard everything** still works then: it clears the conflicts, as a hard reset does.
+  A stopped rebase is different: HEAD is on no branch then, so the question does not open.
 - Both are disabled with 'A file was added with "git add -N", which Git cannot stash. Stage or
   remove it first. Nothing was changed.' when such a file is in the index.
 - They leave the work inside submodules as it is, even when your Git configuration sets
@@ -135,7 +148,12 @@ refused with "The branch has moved since the question was asked. Nothing was cha
 is no longer on that branch. Nothing was changed."
 
 If a part fails, or you cancel it while it runs, the parts after it do not run, and the message
-says what was done, for example "The new branch was created; the reset did not happen."
+says what was done, read from the repository after the part stopped, for example "The new branch
+was created; the reset did not happen." or "Your changes are in the newest stash; the reset did
+not happen."
+A cancel that comes after Git finished the reset changes nothing: the reset is done, and the
+notice says so.
+The notice names the new branch and the stash only when they were made.
 If the new branch cannot be created, the message is "The new branch could not be created.
 Nothing was changed."
 A cancel before any part ran says nothing, because nothing was done.
