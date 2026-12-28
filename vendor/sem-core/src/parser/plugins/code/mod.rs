@@ -93,6 +93,48 @@ pub fn parse_tree(
     parse_tree_incremental(config, content, None)
 }
 
+// memegit: a parse its caller can stop, for a caller with a deadline and a cancel of
+// its own. See vendor/README.md, change six.
+/// [`parse_tree`], asking `stop` as the parse goes (tree-sitter's progress callback,
+/// with the same read as `tree_sitter::Parser::parse`): `None` once `stop` says yes,
+/// or when the language is unset.
+pub fn parse_tree_until(
+    config: &'static languages::LanguageConfig,
+    content: &str,
+    stop: &mut dyn FnMut() -> bool,
+) -> Option<tree_sitter::Tree> {
+    let language = (config.get_language)()?;
+
+    PARSER_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let parser = cache.entry(config.id).or_insert_with(|| {
+            let mut p = tree_sitter::Parser::new();
+            let _ = p.set_language(&language);
+            p
+        });
+
+        let bytes = content.as_bytes();
+        let len = bytes.len();
+        let mut progress = |_: &tree_sitter::ParseState| {
+            if stop() {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        };
+        let tree = parser.parse_with_options(
+            &mut |i, _| (i < len).then(|| &bytes[i..]).unwrap_or_default(),
+            None,
+            Some(tree_sitter::ParseOptions::new().progress_callback(&mut progress)),
+        );
+        if tree.is_none() {
+            // A stopped parse is kept to be resumed; the next one starts afresh.
+            parser.reset();
+        }
+        tree
+    })
+}
+
 /// One top-level import statement located by the tree-sitter parser: a direct
 /// child of the syntax-tree root whose node kind is an import kind for the
 /// file's language. Line numbers are 1-based; byte offsets are into the file.

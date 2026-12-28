@@ -307,11 +307,14 @@ fn the_time_limit_leaves_the_file_before_or_after_the_merge() {
         before,
         "not called once out of time"
     );
-    // In time when asked first, out of time when the merge returns.
-    let asked = std::cell::Cell::new(0);
+    // In time when asked first, out of time when the merge returns. The resolver's own
+    // thread (the guard's parses, the ask before the library) is always in time here.
+    let asked = std::sync::atomic::AtomicUsize::new(0);
     let expired = || {
-        asked.set(asked.get() + 1);
-        asked.get() > 1
+        if std::thread::current().name() == Some("memegit-auto-resolve") {
+            return false;
+        }
+        asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 1
     };
     let verdict = resolve_within(&c.base, &c.ours, &c.theirs, &c.path, &expired);
     assert_eq!(verdict, left(LeftReason::OutOfTime));

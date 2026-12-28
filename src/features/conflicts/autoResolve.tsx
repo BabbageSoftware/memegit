@@ -122,6 +122,8 @@ const LEFT: Record<LeftReason, string> = {
   SameValue: "Both sides added a member with the same value.",
   Generated: "This file is generated.",
   TooDeep: "The file nests too deeply to merge here.",
+  TooSlow: "The file takes too long to merge here.",
+  NoThread: "The merge could not be started for this file.",
   AttributesConflicted: "Git’s attributes file is in conflict. Resolve it first.",
   GitTooOld: "Automatic resolution needs Git 2.43 or newer.",
 };

@@ -1,66 +1,135 @@
-//! How deep a version nests, measured without recursing: the guard that keeps a file's
-//! content from overflowing the stack of the thread the library runs on.
+//! How deep a version nests, and how long its parse may take: the early refusal that
+//! leaves a file too deep for the resolver's stack before the library is called.
 //!
-//! The vendored library recurses over the syntax tree of the conflicted files, with no
-//! cap of its own. The deepest of those recursions, `weave-core`'s element merge
-//! (`merge_node` and `merge_collection`, for Go, JavaScript, TypeScript and Python), goes
-//! one call further down for every level of the tree where both sides changed something
-//! below, and any nesting makes such a level: brackets, but also `a + b + …`, `a.b.c…`,
-//! `!!!a`, `a ? b : c ? …`, `a => b => …`, `A<A<…>>`, `not not …`, `lambda: lambda: …`,
-//! which nest in the tree with at most one bracket in the text. A stack overflow cannot
-//! be caught: the whole app would quit. So each version's tree depth is measured first,
-//! and a version deeper than [`MAX_TREE_DEPTH`] is left for the person
-//! ([`LeftReason::TooDeep`](super::pure::LeftReason::TooDeep)) before the library sees it.
+//! What keeps file content from overflowing the stack is not this measure but a bound in
+//! the library itself. The vendored library's one recursion that file content can drive
+//! without limit, `weave-core`'s element merge (`merge_node` and `merge_collection`, for Go,
+//! JavaScript, TypeScript and Python), goes one call further down for every level of a
+//! tree where both sides changed something below. It runs not only on the versions'
+//! trees but on fragments it cuts out by line ranges and parses on their own, and a range
+//! that starts inside a string or a comment parses as code the whole file's tree holds as
+//! one token: no measure of the versions can see that depth. So the library counts its own
+//! depth (`weave_core::MAX_MERGE_DEPTH`, a `memegit:` change listed in
+//! `vendor/README.md`), refuses past [`MAX_TREE_DEPTH`], and says so
+//! (`weave_core::merge_went_too_deep`); the file is then left as
+//! [`LeftReason::TooDeep`](super::pure::LeftReason::TooDeep). The other recursions the
+//! merge reaches are bounded by what is named in `docs/architecture/auto-resolve.md` ("The
+//! depth guard"): parser limits for JSON and TOML, the bracket count (`pure::MAX_DEPTH`),
+//! and fixed small depths.
 //!
-//! The measure parses the version with the same function and grammar the library uses
-//! (`sem_core`'s `language_config_for_content` and `parse_tree`; tree-sitter's parser
-//! keeps its own stacks on the heap) and walks the tree with a cursor, which keeps its path
-//! on the heap too: nothing here uses stack per level. It counts every node the library
-//! can visit (named or not), so a level the library recurses through is a level counted:
-//! the measure cannot be lower than the library's tree recursion.
+//! This walk is the cheap, early refusal for depth the versions show: each version is
+//! parsed with the function and grammar the library uses (`sem_core`'s
+//! `language_config_for_content`, and its parse; tree-sitter keeps its own stacks on the
+//! heap) and its tree walked with a cursor, which keeps its path on the heap too. A version
+//! deeper than [`MAX_TREE_DEPTH`] is left before the library runs. It can under-count what
+//! the library will descend (the hidden depth above); the counter is the guarantee.
+//!
+//! The parses are bounded in time: [`PARSE_BUDGET`] for the three together, and the run's
+//! own limit and cancel, asked as the parse goes (tree-sitter's progress callback). A file
+//! whose parses run past the budget is left as
+//! [`LeftReason::TooSlow`](super::pure::LeftReason::TooSlow) before the library runs.
 //!
 //! JSON and TOML are not walked: their parsers refuse deep documents before any value is
 //! built (`serde_json` at 128 levels, `toml`'s parser at 80 levels of arrays, inline
 //! tables or dotted key parts), and `pure`'s bracket count (`MAX_DEPTH`) leaves deeper
 //! brackets first anyway.
-//!
-//! What the stack must hold, measured (`depth_tests.rs`, `measure`, in a debug build,
-//! whose frames are the largest): at most 20,164 bytes per level (TOML inline tables, in
-//! `toml`'s own parser; arrays in the element merge take 13,797, objects 8,456, every
-//! bracket-free chain 3,158). The arithmetic is at [`MAX_TREE_DEPTH`].
 
-use sem_core::parser::plugins::code::{language_config_for_content, parse_tree};
+use std::time::{Duration, Instant};
 
-use super::pure::Lang;
+use sem_core::parser::plugins::code::{language_config_for_content, parse_tree_until};
 
-/// The deepest syntax tree tried. 2.8 times the deepest real file found: of 23,496 files
-/// (the app's own sources, its vendored crates, its JavaScript dependencies and the Rust
-/// crates of a local Cargo registry), lightningcss's `ast.d.ts`, a union of some 360
-/// types, is 361 levels deep, and every other file is within 220 (`survey`).
+use super::pure::{Lang, LeftReason};
+
+/// The deepest the library's element merge descends, and the deepest syntax tree tried:
+/// the library's own bound, `weave_core::MAX_MERGE_DEPTH` (1,024). 2.8 times the deepest
+/// real file found: of 23,496 files (the app's own sources, its vendored crates, its
+/// JavaScript dependencies and the Rust crates of a local Cargo registry), lightningcss's
+/// `ast.d.ts`, a union of some 360 types, is 361 levels deep, and every other file is
+/// within 220 (`survey`).
 ///
-/// The stack it needs, with the worst measured cost per level rounded up to 20 KiB:
-/// `1,024 levels × 20 KiB = 20 MiB`. The library's thread has
-/// [`STACK_BYTES`](super::pure::STACK_BYTES) = 96 MiB, a safety factor of 4.8: enough for
-/// the merged output (which can join the nesting of both sides, so at most twice as deep)
-/// with room left over, and for the frames of a release build, which are smaller.
-pub const MAX_TREE_DEPTH: usize = 1024;
+/// The stack it needs: every recursion the merge can drive by file content, each bound
+/// times its worst measured cost, all on the resolver's own thread (the library cuts and
+/// re-parses its fragments on the thread that called it and starts none of its own),
+/// against that thread's [`STACK_BYTES`](super::pure::STACK_BYTES) = 96 MiB:
+///
+/// - the element merge held at this cap (`depth_tests.rs`, `measure_counted`: the smallest
+///   stack on which the library alone runs to its end at 2,000 levels): 14,166 KiB in a
+///   debug build for nested arrays, the worst kind of level (objects 8,842 KiB, any chain
+///   3,469 KiB), so at most 13.9 MiB, a safety factor of 6.9; 2,654 KiB with `cargo test
+///   --release`;
+/// - `toml`'s parser: at most 80 levels (its own limit) × 20,164 bytes (inline tables,
+///   debug) = 1.6 MiB;
+/// - `serde_json`: at most 128 levels × under 26 bytes;
+/// - the element merge's `terminates` (JavaScript `case` blocks): at most 256 levels, the
+///   bracket count over the whole text, of a small frame.
+///
+/// Not measured: the app's own release build (it uses the same profile as `cargo test
+/// --release`, fat LTO and one codegen unit, but is another binary), and anything on
+/// Windows.
+pub const MAX_TREE_DEPTH: usize = weave_core::MAX_MERGE_DEPTH;
 
-/// Whether `text`, a version of the file at `path` checked as `lang`, nests deeper than
-/// [`MAX_TREE_DEPTH`] in its syntax tree (code only; see the module's comment for data).
-pub(super) fn too_deep(lang: Lang, path: &str, text: &str) -> bool {
-    lang == Lang::Code && tree_depth(path, text, MAX_TREE_DEPTH) > MAX_TREE_DEPTH
+/// How long the guard's three parses may take together. Of nine real files of 213 to
+/// 294 KB, the slowest (Tailwind's `dist/lib.js`) takes 98 ms for the three with `cargo test
+/// --release` and 395 ms in a debug build (`depth_tests.rs`, `guard_cost`); the median of
+/// a hundred of this repository's own files is 1.2 ms. A version written to drive the
+/// parser's error recovery (300 KiB of `"` in a `.js` file) took 4.2 s, and the whole
+/// resolve 13 s. Two seconds clears the real files 20 times over in release and 5 times in
+/// debug.
+pub const PARSE_BUDGET: Duration = Duration::from_secs(2);
+
+/// Why the guard leaves the file at `path`, checked as `lang`, or `None` to go on: one of
+/// `texts` (base, ours, theirs) is deeper than [`MAX_TREE_DEPTH`] (`TooDeep`), its parses
+/// ran past [`PARSE_BUDGET`] (`TooSlow`), or `expired` (the run's limit or cancel) said
+/// yes while they ran (`OutOfTime`). Code only; see the module's comment for data.
+pub(super) fn refusal(
+    lang: Lang,
+    path: &str,
+    texts: [&str; 3],
+    expired: &dyn Fn() -> bool,
+) -> Option<LeftReason> {
+    if lang != Lang::Code {
+        return None;
+    }
+    let budget = Instant::now() + PARSE_BUDGET;
+    let mut why = None;
+    let mut stop = || {
+        if expired() {
+            why = Some(LeftReason::OutOfTime);
+        } else if Instant::now() >= budget {
+            why = Some(LeftReason::TooSlow);
+        }
+        why.is_some()
+    };
+    for text in texts {
+        match tree_depth_until(path, text, MAX_TREE_DEPTH, &mut stop) {
+            Some(depth) if depth > MAX_TREE_DEPTH => return Some(LeftReason::TooDeep),
+            Some(_) => {}
+            None => return Some(why.unwrap_or(LeftReason::TooSlow)),
+        }
+    }
+    None
 }
 
 /// The depth of the syntax tree the library's parser gives `text` for `path`: the root is
 /// 1, each child (named or not) one more than its parent. The walk stops once past
 /// `stop_above`, answering `stop_above + 1`. 0 when no tree is made (no grammar for the
-/// path, or a file the library does not parse either).
-pub(super) fn tree_depth(path: &str, text: &str, stop_above: usize) -> usize {
+/// path); `None` when `stop` stopped the parse.
+pub(super) fn tree_depth_until(
+    path: &str,
+    text: &str,
+    stop_above: usize,
+    stop: &mut dyn FnMut() -> bool,
+) -> Option<usize> {
     let Some(config) = language_config_for_content(text, path) else {
-        return 0;
+        return Some(0);
     };
-    let Some(tree) = parse_tree(config, text) else {
-        return 0;
+    let mut stopped = false;
+    let tree = parse_tree_until(config, text, &mut || {
+        stopped = stop();
+        stopped
+    });
+    let Some(tree) = tree else {
+        return (!stopped).then_some(0);
     };
     let mut cursor = tree.walk();
     let (mut depth, mut deepest) = (1usize, 1usize);
@@ -70,7 +139,7 @@ pub(super) fn tree_depth(path: &str, text: &str, stop_above: usize) -> usize {
             if depth > deepest {
                 deepest = depth;
                 if deepest > stop_above {
-                    return deepest;
+                    return Some(deepest);
                 }
             }
             continue;
@@ -80,13 +149,23 @@ pub(super) fn tree_depth(path: &str, text: &str, stop_above: usize) -> usize {
                 break;
             }
             if !cursor.goto_parent() {
-                return deepest;
+                return Some(deepest);
             }
             depth -= 1;
         }
     }
 }
 
+/// [`tree_depth_until`] with no stop (tests and measurements).
+#[cfg(test)]
+pub(super) fn tree_depth(path: &str, text: &str, stop_above: usize) -> usize {
+    tree_depth_until(path, text, stop_above, &mut || false).unwrap_or(0)
+}
+
 #[cfg(test)]
 #[path = "depth_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "depth_hidden_tests.rs"]
+mod hidden_tests;

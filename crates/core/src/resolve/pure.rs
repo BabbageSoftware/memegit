@@ -25,12 +25,15 @@
 //! 9. counted line by line, without trusting the library, the result keeps every change
 //!    of both sides ([`LeftReason::LinesLost`]; [`lines_kept`]).
 //!
-//! The library and every parse of the sides and the result run on a thread of their own
-//! with a [`STACK_BYTES`] stack, a panic caught; a version nested deeper than
-//! [`MAX_DEPTH`] in brackets or indentation, or deeper than
-//! [`MAX_TREE_DEPTH`](super::depth::MAX_TREE_DEPTH) in its syntax tree (`depth`, which
-//! also explains the stack's size), is left before the library sees it
-//! ([`LeftReason::TooDeep`]): a stack overflow cannot be caught.
+//! The library and every parse of the sides and the result run on one thread of their
+//! own with a [`STACK_BYTES`] stack, a panic caught ([`LeftReason::NoThread`] when it
+//! cannot be started). A stack overflow cannot be caught, so nesting is bounded: the
+//! library's element merge counts its own depth and refuses past
+//! [`MAX_TREE_DEPTH`](super::depth::MAX_TREE_DEPTH) (`depth` explains the bound and the
+//! stack's size), and a version nested deeper than [`MAX_DEPTH`] in brackets or
+//! indentation, or deeper than that in its syntax tree, is left before the library sees
+//! it; either way the file is left as [`LeftReason::TooDeep`]. The guard's parses are
+//! bounded in time ([`LeftReason::TooSlow`]).
 //!
 //! Before any of those, a file is tried only when each version is at most
 //! [`MAX_SIDE_BYTES`] ([`LeftReason::TooLarge`]), is UTF-8 text ([`LeftReason::NotText`]),
@@ -49,6 +52,7 @@
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use sem_core::model::entity::SemanticEntity;
 use sem_core::parser::plugins::create_default_registry;
@@ -68,10 +72,11 @@ pub const MAX_SIDE_BYTES: usize = 300 * 1024;
 /// whitespace characters on a line (256 levels of two spaces).
 pub const MAX_DEPTH: usize = 256;
 
-/// The stack of the thread the library runs on (and the thread the depth guard runs on):
-/// stated here, not the blocking pool's. Fits [`MAX_TREE_DEPTH`](super::depth::MAX_TREE_DEPTH)
-/// levels at the worst measured cost per level 4.8 times over (the arithmetic is at that
-/// constant). Only touched pages are ever committed: a merge that nests little uses little.
+/// The stack of the thread the guard and the library run on: stated here, not the blocking
+/// pool's. Fits [`MAX_TREE_DEPTH`](super::depth::MAX_TREE_DEPTH) levels of the library's
+/// deepest recursion at the worst measured cost per level several times over (the
+/// arithmetic is at that constant). Only touched pages are ever committed: a merge that
+/// nests little uses little.
 pub const STACK_BYTES: usize = 96 << 20;
 
 /// The library's own rules (`RuleSettled`) whose answer keeps both sides' text: the two
@@ -140,10 +145,10 @@ pub enum LeftReason {
     /// Rule 6: an enum changed differently on both sides, or, in a file with a layout
     /// attribute, a struct, union, enum or class so changed.
     EnumOrLayout,
-    /// Rule 7: the library, or a check run on its thread, panicked (caught), or that thread
-    /// could not be started.
+    /// Rule 7: the library, or a check run on its thread, panicked (caught).
     Panicked,
-    /// Rule 7: the run's time limit was reached before or during the merge.
+    /// Rule 7: the run's time limit was reached, or the run was cancelled, before or during
+    /// the merge.
     OutOfTime,
     /// Git converts the file when it writes it to the working tree (line endings, an
     /// encoding, a filter): the merged text cannot be written as it is.
@@ -163,8 +168,14 @@ pub enum LeftReason {
     Generated,
     /// A version nests brackets or indentation deeper than [`MAX_DEPTH`], or its syntax
     /// tree deeper than `MAX_TREE_DEPTH` (1,024 levels; `a + b + …`, `a.b.c…` and other
-    /// chains nest there without brackets).
+    /// chains nest there without brackets), or the library's merge went deeper than that
+    /// (text in a string or a comment it read as code).
     TooDeep,
+    /// The versions' parses took longer than the guard allows (`PARSE_BUDGET`, two seconds
+    /// for the three).
+    TooSlow,
+    /// The thread the merge runs on could not be started.
+    NoThread,
     /// A `.gitattributes` file is among the conflicted files: the attributes that decide
     /// how Git converts and merges each file cannot be trusted while it holds markers, so
     /// no file is tried.
@@ -253,14 +264,15 @@ pub fn resolve(base: &[u8], ours: &[u8], theirs: &[u8], path: &str) -> Verdict {
 
 /// Merges `ours` and `theirs` from `base` for the repository-relative `path` (its
 /// extension picks the grammar; nothing is read from it). `base` is empty for a file
-/// added on both sides. `expired` says whether the run's time limit is reached: asked
-/// before the library is called and again after it returns.
+/// added on both sides. `expired` says whether the run's time limit is reached or the run
+/// was cancelled: asked before the guard, as the guard parses, before the library is called
+/// and again after it returns.
 pub fn resolve_within(
     base: &[u8],
     ours: &[u8],
     theirs: &[u8],
     path: &str,
-    expired: &dyn Fn() -> bool,
+    expired: &(dyn Fn() -> bool + Sync),
 ) -> Verdict {
     let left = |reason| Verdict::Left { reason };
     if [base, ours, theirs]
@@ -290,28 +302,30 @@ pub fn resolve_within(
     if [b, o, t].into_iter().any(too_deep) {
         return left(LeftReason::TooDeep);
     }
-    // The syntax tree's depth, on the library's own thread (the parse is the library's).
-    match on_own_thread(|| {
-        [b, o, t]
-            .into_iter()
-            .any(|text| super::depth::too_deep(lang, path, text))
-    }) {
-        Some(false) => {}
-        Some(true) => return left(LeftReason::TooDeep),
-        None => return left(LeftReason::Panicked),
-    }
     // Rule 7.
     if expired() {
         return left(LeftReason::OutOfTime);
     }
-    #[cfg(any(test, feature = "test-support"))]
-    hooks::called();
+    let called = AtomicBool::new(false);
     let verdict = on_own_thread(|| {
-        let outcome = call_library(b, o, t, path);
-        judge(lang, path, [b, o, t], outcome)
+        // The syntax tree's depth and the parses' time (the parse is the library's).
+        if let Some(reason) = super::depth::refusal(lang, path, [b, o, t], expired) {
+            return left(reason);
+        }
+        // Rule 7.
+        if expired() {
+            return left(LeftReason::OutOfTime);
+        }
+        called.store(true, Ordering::Relaxed);
+        merge(lang, path, [b, o, t])
     });
-    let Some(verdict) = verdict else {
-        return left(LeftReason::Panicked);
+    #[cfg(any(test, feature = "test-support"))]
+    if called.load(Ordering::Relaxed) {
+        hooks::called();
+    }
+    let verdict = match verdict {
+        Ok(verdict) => verdict,
+        Err(reason) => return left(reason),
     };
     if expired() {
         return left(LeftReason::OutOfTime);
@@ -319,26 +333,41 @@ pub fn resolve_within(
     verdict
 }
 
-/// Runs `work` on a thread of its own with a [`STACK_BYTES`] stack, a panic caught:
-/// `None` when it panicked (or the thread could not be started).
-fn on_own_thread<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
+/// The library's merge of `[b, o, t]`, judged; on the library's thread.
+pub(super) fn merge(lang: Lang, path: &str, [b, o, t]: [&str; 3]) -> Verdict {
+    // Clear a refusal an earlier merge on this thread left.
+    weave_core::merge_went_too_deep();
+    let outcome = call_library(b, o, t, path);
+    // The element merge stopped at its depth bound: whatever else the library answered,
+    // the file nests too deeply.
+    if weave_core::merge_went_too_deep() {
+        return Verdict::Left {
+            reason: LeftReason::TooDeep,
+        };
+    }
+    judge(lang, path, [b, o, t], outcome)
+}
+
+/// Runs `work` on a thread of its own with a [`STACK_BYTES`] stack, a panic caught.
+fn on_own_thread<T: Send>(work: impl FnOnce() -> T + Send) -> Result<T, LeftReason> {
     on_own_thread_with(STACK_BYTES, work)
 }
 
-/// [`on_own_thread`] with a stack of `stack` bytes (a test measures the margin).
+/// [`on_own_thread`] with a stack of `stack` bytes (a test measures the margin):
+/// `Panicked` when `work` panicked, `NoThread` when the thread could not be started.
 pub(super) fn on_own_thread_with<T: Send>(
     stack: usize,
     work: impl FnOnce() -> T + Send,
-) -> Option<T> {
+) -> Result<T, LeftReason> {
     std::thread::scope(|scope| {
-        std::thread::Builder::new()
+        let Ok(thread) = std::thread::Builder::new()
             .name("memegit-auto-resolve".into())
             .stack_size(stack)
             .spawn_scoped(scope, || catch_unwind(AssertUnwindSafe(work)).ok())
-            .ok()?
-            .join()
-            .ok()
-            .flatten()
+        else {
+            return Err(LeftReason::NoThread);
+        };
+        thread.join().ok().flatten().ok_or(LeftReason::Panicked)
     })
 }
 
@@ -1605,16 +1634,14 @@ mod tests {
             let lang = language(path).unwrap();
             assert!(!too_deep(&ours), "{path}: the chain has no bracket");
             for stack in [STACK_BYTES, STACK_BYTES / 4] {
-                let verdict = on_own_thread_with(stack, || {
-                    let outcome = call_library(base, &ours, &theirs, path);
-                    judge(lang, path, [base, &ours, &theirs], outcome)
-                });
+                let verdict =
+                    on_own_thread_with(stack, || merge(lang, path, [base, &ours, &theirs]));
                 println!(
                     "CHAIN {path} {} MiB, {} operators: {verdict:?}",
                     stack >> 20,
                     ours.matches(" + ").count()
                 );
-                assert!(verdict.is_some(), "{path} at {} MiB panicked", stack >> 20);
+                assert!(verdict.is_ok(), "{path} at {} MiB panicked", stack >> 20);
             }
         }
     }

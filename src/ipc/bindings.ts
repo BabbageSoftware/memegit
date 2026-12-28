@@ -3758,12 +3758,12 @@ export type LeftReason =
  *  attribute, a struct, union, enum or class so changed.
  */
 "EnumOrLayout" | 
-/**
- *  Rule 7: the library, or a check run on its thread, panicked (caught), or that thread
- *  could not be started.
- */
+/**  Rule 7: the library, or a check run on its thread, panicked (caught). */
 "Panicked" | 
-/**  Rule 7: the run's time limit was reached before or during the merge. */
+/**
+ *  Rule 7: the run's time limit was reached, or the run was cancelled, before or during
+ *  the merge.
+ */
 "OutOfTime" | 
 /**
  *  Git converts the file when it writes it to the working tree (line endings, an
@@ -3792,9 +3792,17 @@ export type LeftReason =
 /**
  *  A version nests brackets or indentation deeper than [`MAX_DEPTH`], or its syntax
  *  tree deeper than `MAX_TREE_DEPTH` (1,024 levels; `a + b + …`, `a.b.c…` and other
- *  chains nest there without brackets).
+ *  chains nest there without brackets), or the library's merge went deeper than that
+ *  (text in a string or a comment it read as code).
  */
 "TooDeep" | 
+/**
+ *  The versions' parses took longer than the guard allows (`PARSE_BUDGET`, two seconds
+ *  for the three).
+ */
+"TooSlow" | 
+/**  The thread the merge runs on could not be started. */
+"NoThread" | 
 /**
  *  A `.gitattributes` file is among the conflicted files: the attributes that decide
  *  how Git converts and merges each file cannot be trusted while it holds markers, so

@@ -94,7 +94,12 @@ pub(crate) fn families() -> Vec<String> {
 /// theirs) has it: innermost, two leaves on two lines, ours changing the first and
 /// theirs the second, so that every level above holds both sides' edits. `None` when the
 /// language has no such construct. The flag: it is a statement, not a value.
-fn construct(lang: &str, construct: &str, n: usize, side: usize) -> Option<(String, bool)> {
+pub(super) fn construct(
+    lang: &str,
+    construct: &str,
+    n: usize,
+    side: usize,
+) -> Option<(String, bool)> {
     let data = matches!(lang, "json" | "toml");
     let (x, y) = match (data, side) {
         (false, 0) => ("b", "c"),
@@ -133,11 +138,11 @@ fn construct(lang: &str, construct: &str, n: usize, side: usize) -> Option<(Stri
         ("py", "lambda") => format!("{}{pair}", "lambda: ".repeat(n)),
         ("ts" | "js", "void") => format!("{}{pair}", "void ".repeat(n)),
         (_, "elseif") if c_like => {
-            let last = format!("if (q) {{\n{x};\n}} else {{\n{y};\n}}");
+            let last = format!("if (q) {{\n{x};\n{y};\n}}");
             return Some((format!("{}{last}", "if (a) {} else ".repeat(n)), true));
         }
         ("rs" | "go", "elseif") => {
-            let last = format!("if q {{\n{x};\n}} else {{\n{y};\n}}");
+            let last = format!("if q {{\n{x};\n{y};\n}}");
             return Some((format!("{}{last}", "if a {} else ".repeat(n)), true));
         }
         ("ts" | "rs" | "java", "generic") => {
@@ -483,21 +488,20 @@ fn child() {
     }
     if family.starts_with("parse-") {
         let parsed = pure::on_own_thread_with(stack, || pure::parses(lang, c.path, &c.ours));
-        println!("PROBE-SURVIVED parses={parsed:?}");
+        println!("PROBE-SURVIVED parses={:?}", parsed.ok());
         return;
     }
     let verdict = pure::on_own_thread_with(stack, || {
-        let outcome = pure::call_library(&c.base, &c.ours, &c.theirs, c.path);
-        pure::judge(lang, c.path, [&c.base, &c.ours, &c.theirs], outcome)
+        pure::merge(lang, c.path, [&c.base, &c.ours, &c.theirs])
     });
     match verdict {
-        Some(v) => println!("PROBE-SURVIVED {}", shown(&v)),
-        None => println!("PROBE-SURVIVED Panicked"),
+        Ok(v) => println!("PROBE-SURVIVED {}", shown(&v)),
+        Err(reason) => println!("PROBE-SURVIVED {reason:?}"),
     }
 }
 
 /// A verdict in one word: `Resolved`, or the reason it was left.
-fn shown(verdict: &pure::Verdict) -> String {
+pub(super) fn shown(verdict: &pure::Verdict) -> String {
     match verdict {
         pure::Verdict::Resolved { .. } => "Resolved".to_owned(),
         pure::Verdict::Left { reason } => format!("{reason:?}"),
@@ -695,12 +699,14 @@ fn every_family_past_the_cap_is_left_as_too_deep() {
     }
 }
 
-/// The danger, shown without risking the suite: a bracket-free chain the element merge
-/// descends, as long as the size cap allows, passes the bracket and indentation count
-/// and overflows the production stack when nothing else stops it (in a child process,
-/// which dies of it). Through the guarded `resolve`, in this process, it is left.
+/// The danger and what stops it, shown without risking the suite: a bracket-free chain
+/// the element merge descends, as long as the size cap allows, passes the bracket and
+/// indentation count. Given to the library alone (no walk first), on a 1 MiB stack, it
+/// overflows (in a child process, which dies of it): the recursion is real. On the
+/// production stack the library's own counter stops it and the file is left as too deep.
+/// Through the guarded `resolve`, in this process, the walk leaves it first.
 #[test]
-fn a_bracket_free_chain_overflows_the_stack_unguarded_and_is_left_guarded() {
+fn a_bracket_free_chain_is_stopped_by_the_librarys_counter() {
     for family in DESCENDED {
         let levels = levels_at_size_cap(family);
         let c = case(family, levels).expect("a case");
@@ -711,10 +717,16 @@ fn a_bracket_free_chain_overflows_the_stack_unguarded_and_is_left_guarded() {
             "{family}: the bracket count alone would leave it"
         );
         assert_eq!(
-            probe(family, levels, pure::STACK_BYTES),
+            probe(family, levels, 1 << 20),
             Probe::Overflowed,
-            "{family} at {levels} levels on the production stack, unguarded"
+            "{family} at {levels} levels on 1 MiB, the library alone"
         );
+        assert_eq!(
+            probe(family, levels, pure::STACK_BYTES),
+            Probe::Survived("TooDeep"),
+            "{family} at {levels} levels on the production stack, the library alone"
+        );
+        let before = pure::hooks::library_calls();
         let v = pure::resolve(
             c.base.as_bytes(),
             c.ours.as_bytes(),
@@ -727,6 +739,107 @@ fn a_bracket_free_chain_overflows_the_stack_unguarded_and_is_left_guarded() {
                 reason: pure::LeftReason::TooDeep
             },
             "{family}"
+        );
+        assert_eq!(pure::hooks::library_calls(), before, "{family}");
+    }
+}
+
+/// A version written to drive the parser's error recovery (`"` up to the size cap, in a
+/// `.js` file; seconds to parse) is left as too slow once the guard's parses pass
+/// [`PARSE_BUDGET`](super::PARSE_BUDGET), before the library runs. The run's limit or
+/// cancel, said while the guard parses, stops the parse at once.
+#[test]
+fn a_slow_parse_is_stopped_by_the_budget_and_by_the_run() {
+    let side = |last: &str| format!("{}\nx = {last}\n", "\"".repeat(pure::MAX_SIDE_BYTES - 16));
+    let (b, o, t) = (side("1"), side("2"), side("3"));
+    let before = pure::hooks::library_calls();
+    let start = Instant::now();
+    let v = pure::resolve(b.as_bytes(), o.as_bytes(), t.as_bytes(), "slow.js");
+    let took = start.elapsed();
+    assert_eq!(
+        v,
+        pure::Verdict::Left {
+            reason: pure::LeftReason::TooSlow
+        }
+    );
+    assert!(
+        took < super::PARSE_BUDGET + Duration::from_secs(1),
+        "{took:?}"
+    );
+    assert_eq!(pure::hooks::library_calls(), before);
+    // In time when asked on the caller's thread before the guard, out of time on the
+    // resolver's thread, where the guard parses.
+    let start = Instant::now();
+    let v = pure::resolve_within(b.as_bytes(), o.as_bytes(), t.as_bytes(), "slow.js", &|| {
+        std::thread::current().name() == Some("memegit-auto-resolve")
+    });
+    assert_eq!(
+        v,
+        pure::Verdict::Left {
+            reason: pure::LeftReason::OutOfTime
+        }
+    );
+    assert!(
+        start.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(pure::hooks::library_calls(), before);
+}
+
+/// A thread that cannot be started (a stack no system reserves) is its own reason.
+#[test]
+fn a_thread_that_cannot_start_is_no_thread() {
+    assert_eq!(
+        pure::on_own_thread_with(1 << 50, || 1),
+        Err(pure::LeftReason::NoThread)
+    );
+    assert_eq!(pure::on_own_thread_with(1 << 20, || 1), Ok(1));
+}
+
+/// The library's bound and the app's are one constant.
+#[test]
+fn the_librarys_bound_is_the_tree_cap() {
+    assert_eq!(weave_core::MAX_MERGE_DEPTH, super::MAX_TREE_DEPTH);
+    assert_eq!(super::MAX_TREE_DEPTH, 1024);
+}
+
+/// Measures the stack the library and the judge need with the element merge held at its
+/// counter: for each family the merge descends, chains and the bracketed ones, at 2,000
+/// levels (past the counter), the smallest stack (to 64 KiB) on which the library alone
+/// runs to its end, found by bisection in child processes, and that over the counter's
+/// 1,024 levels. Run by hand (minutes, debug or `--release`):
+/// `cargo test -p memegit-core --lib resolve::depth::tests::measure_counted -- --ignored
+/// --nocapture`.
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn measure_counted() {
+    for family in DESCENDED.iter().chain(&[
+        "ts-array-both",
+        "ts-object-both",
+        "py-array-both",
+        "py-object-both",
+        "go-paren-both",
+    ]) {
+        let levels = 2_000;
+        let (mut lo, mut hi) = (64usize << 10, pure::STACK_BYTES);
+        let at_hi = probe(family, levels, hi);
+        if !matches!(at_hi, Probe::Survived(_)) {
+            println!("COUNTED {family}: {at_hi:?} on the production stack");
+            continue;
+        }
+        while hi - lo > 64 << 10 {
+            let mid = lo + (hi - lo) / 2;
+            if matches!(probe(family, levels, mid), Probe::Survived(_)) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        println!(
+            "COUNTED {family}: {at_hi:?}, needs {} KiB, {} bytes per counted level",
+            hi >> 10,
+            hi / super::MAX_TREE_DEPTH
         );
     }
 }
@@ -903,65 +1016,78 @@ fn survey() {
     }
 }
 
-/// What the guard costs: the tree measure of a 5 MB file, and, for an ordinary conflict,
-/// the measure of its three versions against the whole `resolve`. Run by hand.
+/// What the guard costs against the whole `resolve`, on the files `MEMEGIT_DEPTH_FILES`
+/// names (comma-separated paths): each file is the base, ours inserts a comment line a
+/// third of the way down and theirs one two thirds down; best of 3 each. Prints each
+/// file's times, then the medians and the slowest guard. Run by hand, debug or
+/// `--release`.
 #[test]
 #[ignore = "a measurement, run by hand"]
 fn guard_cost() {
-    let unit = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../src/ipc/bindings.ts"
-    ))
-    .expect("bindings.ts");
-    let big = unit.repeat((5_000_000 / unit.len()) + 1);
-    let start = Instant::now();
-    let d = super::tree_depth("big.ts", &big, super::MAX_TREE_DEPTH);
-    println!(
-        "COST 5 MB ({} bytes): depth {d} in {:?}",
-        big.len(),
-        start.elapsed()
-    );
-    let small = Case {
-        path: "small.ts",
-        base: "export function f() {\n  return 1;\n}\n".to_owned(),
-        ours: "export function f() {\n  return 1;\n}\n\nexport function g() {\n  return 2;\n}\n"
-            .to_owned(),
-        theirs: "export function h() {\n  return 3;\n}\n\nexport function f() {\n  return 1;\n}\n"
-            .to_owned(),
-    };
-    for (name, c) in [
-        ("ordinary", small),
-        (
-            "unit",
-            Case {
-                path: "unit.ts",
-                base: unit.clone(),
-                ours: format!("{unit}\nexport const zz = 1;\n"),
-                theirs: format!("export const aa = 1;\n{unit}"),
-            },
-        ),
-    ] {
-        let rounds = 20;
-        let start = Instant::now();
-        for _ in 0..rounds {
-            for t in [&c.base, &c.ours, &c.theirs] {
-                std::hint::black_box(super::tree_depth(c.path, t, super::MAX_TREE_DEPTH));
+    let files = std::env::var("MEMEGIT_DEPTH_FILES").unwrap_or_default();
+    let (mut guards, mut wholes) = (Vec::new(), Vec::new());
+    for file in files.split(',').filter(|f| !f.is_empty()) {
+        let Ok(base) = std::fs::read_to_string(file) else {
+            continue;
+        };
+        let lines: Vec<&str> = base.split_inclusive('\n').collect();
+        let mark = if file.ends_with(".py") { "#" } else { "//" };
+        let insert = |at: usize, word: &str| {
+            let mut out = String::new();
+            for (i, line) in lines.iter().enumerate() {
+                if i == at {
+                    out.push_str(&format!("{mark} {word}\n"));
+                }
+                out.push_str(line);
             }
-        }
-        let guard = start.elapsed() / rounds;
-        let start = Instant::now();
-        for _ in 0..rounds {
+            out
+        };
+        let ours = insert(lines.len() / 3, "ours");
+        let theirs = insert(2 * lines.len() / 3, "theirs");
+        let path = file.rsplit('/').next().unwrap_or(file);
+        let Ok(lang) = pure::language(path) else {
+            continue;
+        };
+        let best = |work: &dyn Fn()| {
+            (0..3)
+                .map(|_| {
+                    let start = Instant::now();
+                    work();
+                    start.elapsed()
+                })
+                .min()
+                .unwrap_or_default()
+        };
+        let guard = best(&|| {
+            std::hint::black_box(super::refusal(lang, path, [&base, &ours, &theirs], &|| {
+                false
+            }));
+        });
+        let whole = best(&|| {
             std::hint::black_box(pure::resolve(
-                c.base.as_bytes(),
-                c.ours.as_bytes(),
-                c.theirs.as_bytes(),
-                c.path,
+                base.as_bytes(),
+                ours.as_bytes(),
+                theirs.as_bytes(),
+                path,
             ));
-        }
-        let whole = start.elapsed() / rounds;
+        });
         println!(
-            "COST {name} ({} bytes a side): guard {guard:?}, whole resolve {whole:?}",
-            c.base.len()
+            "COST {file} ({} bytes): guard {guard:?}, whole resolve {whole:?}",
+            base.len()
+        );
+        guards.push(guard);
+        wholes.push(whole);
+    }
+    let total_guard: Duration = guards.iter().sum();
+    let total_whole: Duration = wholes.iter().sum();
+    guards.sort();
+    wholes.sort();
+    if let (Some(g), Some(w)) = (guards.get(guards.len() / 2), wholes.get(wholes.len() / 2)) {
+        println!(
+            "COST {} files: guard median {g:?}, slowest {:?}; whole median {w:?}; guard \
+             {total_guard:?} of {total_whole:?} in all",
+            guards.len(),
+            guards.last().copied().unwrap_or_default()
         );
     }
 }

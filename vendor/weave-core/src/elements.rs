@@ -93,6 +93,24 @@ use tree_sitter::{Node, Tree};
 use crate::host::{Host, SetScope};
 use crate::merge::PARSER_REGISTRY;
 
+// memegit: a bound on the depth of the element merge, which recursed once per level
+// of a fragment's tree with no bound of its own; a fragment re-parsed from lines that
+// start inside a string or a comment can be as deep as its text is long. See
+// vendor/README.md, change five.
+/// The deepest the element merge descends. Past it the union refuses (`None`, the
+/// region stays a conflict) and [`merge_went_too_deep`] says so.
+pub const MAX_MERGE_DEPTH: usize = 1024;
+
+thread_local! {
+    static WENT_TOO_DEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether an element merge on this thread refused at [`MAX_MERGE_DEPTH`] since the
+/// last call. Clears the answer.
+pub fn merge_went_too_deep() -> bool {
+    WENT_TOO_DEEP.with(|c| c.replace(false))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lang {
     Go,
@@ -214,6 +232,7 @@ fn union_with(
         test_file: is_test_path(path),
         scope,
         srcs: [&srcs[0], &srcs[1], &srcs[2]],
+        depth: std::cell::Cell::new(0),
     };
     let roots = [
         trees[0].root_node(),
@@ -357,6 +376,8 @@ struct M<'a> {
     scope: &'a dyn Fn() -> SetScope,
     /// base, ours, theirs
     srcs: [&'a str; 3],
+    // memegit: how many `merge_node` calls are open (change five).
+    depth: std::cell::Cell<usize>,
 }
 
 fn kids(n: Node) -> Vec<Node> {
@@ -386,7 +407,22 @@ impl<'a> M<'a> {
         }
     }
 
+    // memegit: the depth counter of change five, around the published `merge_node`
+    // (renamed `merge_node_within`). `merge_collection` reaches `merge_node` again for
+    // each element it descends into, so this counts its levels too.
     fn merge_node(&self, n: [Node; 3]) -> Option<String> {
+        let depth = self.depth.get() + 1;
+        if depth > MAX_MERGE_DEPTH {
+            WENT_TOO_DEEP.with(|c| c.set(true));
+            return why(|| "the merge nests too deep".into());
+        }
+        self.depth.set(depth);
+        let merged = self.merge_node_within(n);
+        self.depth.set(depth - 1);
+        merged
+    }
+
+    fn merge_node_within(&self, n: [Node; 3]) -> Option<String> {
         let t: [&str; 3] = std::array::from_fn(|v| self.txt(v, n[v]));
         if let Some(x) = self.trivial(t) {
             return Some(x.to_string());
