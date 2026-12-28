@@ -369,6 +369,27 @@ What a frame does not redo:
   references read (`pillMarks`), never while drawing. Each mark is prepared once as a `Path2D`. A
   read that moved no mark (`sameMarks`, most fetches) schedules no frame. At most `MOST` = 3 marks
   per pill, then `+N`.
+- Pill layout (`placeLabels` in `draw.ts`) is the one place a pill's width is worked out: the
+  draw loop, the hit test (`pillAt`, `labelAt`), the hidden count, the hover card's spans and a
+  drag target's ring all use it. A pill is its text, 8 px of padding, and room for its icons:
+  `LOCAL_ROOM` (a mark and a gap) before a local branch's name for the local mark,
+  `REMOTE_ROOM` before a remote branch's name for its server's icon, a worktree's folder, and
+  after a local branch's name its servers' marks. A pill cut to fit cuts its name, never the
+  icon it starts with; its servers' marks give way, from the last, only when even an empty name
+  leaves too little room.
+- Two layouts (`layoutRow`, `chooseLayout`): B is the row without local marks, exactly the layout
+  before them; A is the same code with room for the local mark on each local pill. A is used
+  when it is perfect (nothing hidden, nothing cut, every server's mark shown), or when it costs nothing against B
+  (`costsNothing`): it hides no more labels, and every pill B places shows in A at least as many
+  servers' marks, a text not empty where B's is not, and at least as many code points of its
+  name, unless it is a local pill keeping its mark with at least `MIN_NAME` = 3 showing.
+  Otherwise B, for every local pill of the row together. B is laid out only when A is not
+  perfect. Both are written into buffers kept for the module's life; every consumer reads the
+  chosen one, so nothing is allocated once their lists have grown.
+  `localMark.property.test.ts` checks this against a verbatim copy of the layout before the
+  mark (`baseLayout.fixture.ts`) over seeded random rows at widths from 80 to 360.
+- The local mark (`drawLocalMark`) strokes `LOCAL_GLYPH` (`icons/hostPaths.ts`), the path the
+  panel's `LocalIcon` draws, prepared once as a `Path2D`: one cached stroke per local pill.
 - A ghost (what an action about to be chosen would do) adds dashed marks. With no ghost a frame
   does one null check and one integer compare per row in view, and allocates no marks.
 

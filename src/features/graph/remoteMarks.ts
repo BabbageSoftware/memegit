@@ -1,13 +1,14 @@
 /**
- * What the graph's pills say about remotes, worked out once per references read
+ * What the graph's pills say about where a branch is, worked out once per references read
  * (`pillMarks`), never while drawing: the icons a local branch's pill carries when a
  * counterpart of it is on the same commit, which remote labels fold into such a pill on its
  * row, and the server icon each remote branch's own pill starts with; and what a hover card
- * and a spoken description say about where. Each mark is prepared once as a `Path2D`; a
- * frame only looks labels up and fills prepared paths.
+ * and a spoken description say about where. Every local branch's pill starts with the local
+ * mark (`drawLocalMark`), as a remote branch's starts with its server's. Each mark is prepared
+ * once as a `Path2D`; a frame only looks labels up and fills or strokes prepared paths.
  */
 import type { GraphRow, RefLabel, Refs_Serialize } from "../../ipc/bindings";
-import { HOST_MARKS, SERVER_GLYPH } from "../icons/hostPaths";
+import { HOST_MARKS, LOCAL_GLYPH, SERVER_GLYPH } from "../icons/hostPaths";
 import { oneLine } from "../oplog/text";
 import { counterparts, serversOf, type Counterpart, type RemotePlace } from "../refs/branchRemotes";
 import { remoteOf } from "../refs/remoteOf";
@@ -30,9 +31,9 @@ export type BranchMarks = {
   more: string | null;
   /** How many kinds of server, shown or not. */
   total: number;
-  /** The card's lines, one per remote in order: `On origin (github.com)`, or `On NAME`. */
+  /** The card's lines: `On this computer`, then one per remote in order: `On origin (github.com)`, or `On NAME`. */
   where: readonly string[];
-  /** For a screen reader: `on origin`, `on origin and upstream`. */
+  /** For a screen reader, this computer first: `on this computer and origin`, `on this computer, origin and upstream`. */
   spoken: string;
 };
 
@@ -89,10 +90,15 @@ export function marksFor(places: readonly RemotePlace[]): BranchMarks {
     kinds: kinds.slice(0, MOST),
     more: kinds.length > MOST ? MORE[kinds.length - MOST] : null,
     total: kinds.length,
-    where: places.map(whereLine),
-    spoken: spokenPlaces(places.map((p) => p.remote)),
+    where: [HERE, ...places.map(whereLine)],
+    spoken: spokenPlaces([LOCAL, ...places.map((p) => p.remote)]),
   };
 }
+
+/** The card's line for the copy on this computer, before the remotes' lines. */
+const HERE = "On this computer";
+/** What a screen reader hears for the copy on this computer, before the remotes. */
+const LOCAL = "this computer";
 
 /** `On origin (github.com)`; `On NAME` when the address gives no host. */
 export function whereLine(place: RemotePlace): string {
@@ -135,6 +141,8 @@ export function remoteKind(label: RefLabel, marks: PillMarks | null): HostKind {
 
 /** The room a remote branch's pill keeps before its name for its server's icon: a mark and a gap. */
 export const REMOTE_ROOM = MARK_SIZE + MARK_GAP;
+/** The room a local branch's pill keeps before its name for the local mark: a mark and a gap, as a remote's. */
+export const LOCAL_ROOM = MARK_SIZE + MARK_GAP;
 
 /**
  * The room a pill keeps after its name for the first `shown` of `marks` (all it carries when
@@ -148,6 +156,8 @@ export function marksRoom(marks: BranchMarks, text: { width(s: string): number }
 
 /** The prepared paths, made on first use. */
 const prepared = new Map<HostKind, Path2D>();
+/** The local mark's prepared path, made on first use. */
+let localPath: Path2D | null = null;
 
 /** The prepared path of `kind`'s mark: made once per kind, on first use, then reused by every frame. */
 function pathOf(kind: HostKind): Path2D {
@@ -167,20 +177,39 @@ function pathOf(kind: HostKind): Path2D {
 export function drawHostMark(ctx: CanvasRenderingContext2D, kind: HostKind, x: number, cy: number, colour: string) {
   if (typeof Path2D === "undefined") return;
   const path = pathOf(kind);
+  if (kind === "other") {
+    strokeGlyph(ctx, path, x, cy, colour);
+    return;
+  }
   ctx.save();
   ctx.translate(x, cy - MARK_SIZE / 2);
-  if (kind === "other") {
-    ctx.scale(MARK_SIZE / 16, MARK_SIZE / 16);
-    ctx.strokeStyle = colour;
-    ctx.lineWidth = 1.5;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.stroke(path);
-  } else {
-    ctx.scale(MARK_SIZE / 24, MARK_SIZE / 24);
-    ctx.fillStyle = colour;
-    ctx.fill(path);
-  }
+  ctx.scale(MARK_SIZE / 24, MARK_SIZE / 24);
+  ctx.fillStyle = colour;
+  ctx.fill(path);
+  ctx.restore();
+}
+
+/**
+ * Draws the local mark (this computer), `MARK_SIZE` square, its left edge at `x` and centred
+ * on `cy`, stroked in `colour` as the panel's `LocalIcon` is. Its path is made on first use,
+ * then reused by every frame. Does nothing where there is no `Path2D` (a test's document).
+ */
+export function drawLocalMark(ctx: CanvasRenderingContext2D, x: number, cy: number, colour: string) {
+  if (typeof Path2D === "undefined") return;
+  if (localPath === null) localPath = new Path2D(LOCAL_GLYPH);
+  strokeGlyph(ctx, localPath, x, cy, colour);
+}
+
+/** Strokes one of the app's own 16 px glyphs at `MARK_SIZE`, as `icons.tsx` draws them: 1.5 px, round caps and joins. */
+function strokeGlyph(ctx: CanvasRenderingContext2D, path: Path2D, x: number, cy: number, colour: string) {
+  ctx.save();
+  ctx.translate(x, cy - MARK_SIZE / 2);
+  ctx.scale(MARK_SIZE / 16, MARK_SIZE / 16);
+  ctx.strokeStyle = colour;
+  ctx.lineWidth = 1.5;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.stroke(path);
   ctx.restore();
 }
 

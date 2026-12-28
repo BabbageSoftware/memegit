@@ -4,7 +4,7 @@
  * assistive technology: the button or heading it sits in carries the words.
  */
 import type { ReactNode } from "react";
-import { SERVER_GLYPH } from "./hostPaths";
+import { LOCAL_GLYPH, SERVER_GLYPH } from "./hostPaths";
 
 /** What every icon takes: classes for its size and colour (its stroke is `currentColor`). */
 type IconProps = { className?: string };
@@ -140,13 +140,11 @@ export function RepoIcon({ className }: IconProps) {
   );
 }
 
-/** A screen on a stand: this machine. */
+/** A screen on a stand: this machine. The graph's local pills start with the same glyph. */
 export function LocalIcon({ className }: IconProps) {
   return (
     <Svg className={className}>
-      <rect x="2" y="3" width="12" height="7.5" rx="1" />
-      <path d="M8 10.5v3" />
-      <path d="M5.5 13.5h5" />
+      <path d={LOCAL_GLYPH} />
     </Svg>
   );
 }

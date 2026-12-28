@@ -1,9 +1,10 @@
 /**
  * The graph's side of remote icons: a local branch on the same commit as a counterpart
  * carries its server's mark in its pill and that remote branch's pill folds into it on the
- * row, a remote branch's own pill starts with its server's icon, the marks are worked out
- * once per references read, the hover card says where, and the selected row's spoken
- * description says which remotes.
+ * row, a remote branch's own pill starts with its server's icon (and every local branch's
+ * with the local mark), the marks are worked out once per references read, the hover card
+ * says where (this computer first), and the selected row's spoken description says which
+ * remotes, `this computer` first.
  */
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -41,7 +42,11 @@ vi.mock("./remoteMarks", async (original) => {
 
 import { resetViews } from "../layout/viewState";
 import { GraphCanvas } from "./GraphCanvas";
+import { LOCAL_GLYPH } from "../icons/hostPaths";
 import { ROW_HEIGHT } from "./draw";
+
+/** The first characters of the local mark's path, which every local branch's pill starts with. */
+const LOCAL = LOCAL_GLYPH.slice(0, 6);
 
 const LONG_ROWS = 50;
 function row(index: number, refs: RefLabel[] = []): GraphRow {
@@ -156,18 +161,18 @@ async function show(refs: () => Refs_Serialize | null, refsWidth = 360) {
 
 test("a pushed branch's pill carries its server's mark; an unpushed one carries none", async () => {
   await show(() => refsOf(true));
-  // GitHub's mark, once: on `main`'s pill (row 3); `feature` (row 5) has none.
-  expect(marks).toEqual(["M12 .2"]);
+  // Each local pill starts with the local mark; GitHub's mark, once: on `main`'s pill (row 3); `feature` (row 5) has none.
+  expect(marks).toEqual([LOCAL, "M12 .2", LOCAL]);
 });
 
 test("a push (a new references read) gives the pill its mark in the next frame", async () => {
   let refs = refsOf(false);
   const view = await show(() => refs);
-  expect(marks).toEqual([]);
+  expect(marks).toEqual([LOCAL, LOCAL]);
   refs = refsOf(true);
   view.rerender(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refs={() => refs} refsWidth={360} />);
   await frame();
-  expect(marks).toEqual(["M12 .2"]);
+  expect(marks).toEqual([LOCAL, "M12 .2", LOCAL]);
 });
 
 test("a references read whose marks are equal schedules no frame; one that changes them still draws (B241)", async () => {
@@ -185,14 +190,16 @@ test("a references read whose marks are equal schedules no frame; one that chang
   again();
   expect(frames.length).toBe(1);
   await frame();
-  expect(marks).toEqual([]);
+  expect(marks).toEqual([LOCAL, LOCAL]);
   // Pushed again to another kind of server: a new mark.
   refs = { ...refsOf(true), remote_addresses: [{ name: "origin", address: "git@gitlab.com:o/app.git", separate_push: false, holds_secret: false }] };
   again();
   expect(frames.length).toBe(1);
   await frame();
-  expect(marks).toHaveLength(1);
-  expect(marks).not.toEqual(["M12 .2"]);
+  // The two local marks, and one server mark between them that is not GitHub's.
+  expect(marks).toHaveLength(3);
+  expect(marks[1]).not.toBe(LOCAL);
+  expect(marks[1]).not.toBe("M12 .2");
 });
 
 test("the marks are worked out once per references read, not per frame or render", async () => {
@@ -214,7 +221,7 @@ describe("the hover card", () => {
   const move = (x: number, y: number) => fireEvent.pointerMove(scroller(), { clientX: x, clientY: y, buttons: 0, pointerId: 1 });
   const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
 
-  test("a row with a pushed branch shows a card, though nothing is cut: its pill with the mark, then where, one line per remote", async () => {
+  test("a row with a pushed branch shows a card, though nothing is cut: its pill with the local mark and the server marks, then where: this computer, then one line per remote", async () => {
     const refs: Refs_Serialize = {
       ...refsOf(true),
       remotes: [
@@ -235,15 +242,17 @@ describe("the hover card", () => {
     await wait(120);
     const pill = card()!.querySelector<HTMLElement>("[data-label-index]")!;
     expect(pill.textContent).toBe("main");
-    // GitHub's mark, then the server glyph: one per kind, the active remote first.
+    // The local mark first, then GitHub's mark and the server glyph: one per kind, the active remote first.
     const icons = [...pill.querySelectorAll("svg")];
-    expect(icons.map((s) => s.getAttribute("viewBox"))).toEqual(["0 0 24 24", "0 0 16 16"]);
+    expect(icons.map((s) => s.getAttribute("viewBox"))).toEqual(["0 0 16 16", "0 0 24 24", "0 0 16 16"]);
+    expect(icons[0].querySelector("path")!.getAttribute("d")).toBe(LOCAL_GLYPH);
     expect([...card()!.querySelectorAll("[data-where]")].map((l) => l.textContent)).toEqual([
+      "On this computer",
       "On origin (github.com)",
       "On disk",
       "On upstream (github.com)",
     ]);
-    // The card is tall enough for its pill and the three lines.
+    // The card is tall enough for its pill and the four lines.
     expect(card()!.style.top).toBe(`${3 * ROW_HEIGHT}px`);
   });
 
@@ -252,7 +261,8 @@ describe("the hover card", () => {
     await show(() => refsOf(true));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const y = 3 * ROW_HEIGHT + 10;
-    // `feature` is drawn from 8 to 8 + 49 + 8; `main` after it, from 69, with its mark.
+    // `feature` is drawn from 8 to 8 + 14 + 49 + 8 (its local mark, its name, the padding); `main`
+    // after it, from 83 to 147, with its local mark and GitHub's.
     move(20, y);
     await wait(500);
     expect(card()).toBeNull();
@@ -261,9 +271,9 @@ describe("the hover card", () => {
     await wait(500);
     expect(card()).toBeNull();
     // Onto `main`: after 120 ms, not before; moves inside it restart nothing.
-    move(75, y);
-    await wait(100);
     move(90, y);
+    await wait(100);
+    move(100, y);
     await wait(20);
     expect(card()).not.toBeNull();
   });
@@ -273,7 +283,7 @@ describe("the hover card", () => {
     await show(() => refsOf(true));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const y = 3 * ROW_HEIGHT + 10;
-    move(75, y);
+    move(90, y);
     await wait(100);
     move(300, y);
     await wait(500);
@@ -290,15 +300,27 @@ describe("the hover card", () => {
     // `main` is no longer pushed: its pill carries no mark now.
     refs = refsOf(false);
     view.rerender(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refs={() => refs} refsWidth={360} />);
-    move(75, y);
+    move(90, y);
     await wait(500);
     expect(card()).toBeNull();
     // Pushed again, with the pointer resting on `main`: moving on it shows its card.
     refs = refsOf(true);
     view.rerender(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refs={() => refs} refsWidth={360} />);
-    move(80, y);
+    move(100, y);
     await wait(120);
     expect(card()).not.toBeNull();
+  });
+
+  test("a cut local pill's card shows it whole, the local mark first, and no line of where", async () => {
+    rowsAt = (i) => (i === 3 ? row(3, [local("2026-12-21-memegit-look")]) : row(i));
+    await show(() => refsOf(true), 100);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    move(20, 3 * ROW_HEIGHT + 10);
+    await wait(120);
+    const pill = card()!.querySelector<HTMLElement>("[data-label-index]")!;
+    expect(pill.textContent).toBe("2026-12-21-memegit-look");
+    expect(pill.firstElementChild!.querySelector("svg path")!.getAttribute("d")).toBe(LOCAL_GLYPH);
+    expect(card()!.querySelectorAll("[data-where]")).toHaveLength(0);
   });
 
   test("a row whose only branch is not pushed, with nothing cut, shows none", async () => {
@@ -315,7 +337,7 @@ test("the selected row's spoken description says which remotes its pushed branch
   const view = await show(() => refsOf(true));
   view.rerender(<GraphCanvas repoId={3} selectedOid={row(3).oid} onSelect={() => {}} refs={() => refsOf(true)} refsWidth={360} />);
   await frame();
-  expect(live()).toBe("summary 3; main, on origin");
+  expect(live()).toBe("summary 3; main, on this computer and origin");
   view.rerender(<GraphCanvas repoId={3} selectedOid={row(5).oid} onSelect={() => {}} refs={() => refsOf(true)} refsWidth={360} />);
   await frame();
   expect(live()).toBe("summary 5");
@@ -331,7 +353,7 @@ test("a push while the row stays selected is said again", async () => {
   refs = refsOf(true);
   view.rerender(<GraphCanvas repoId={3} selectedOid={row(3).oid} onSelect={() => {}} refs={() => refs} refsWidth={360} />);
   await frame();
-  expect(live()).toBe("summary 3; main, on origin");
+  expect(live()).toBe("summary 3; main, on this computer and origin");
 });
 
 describe("two remotes on the same server, one behind: drawing, hit test, hidden count, card and spoken text agree", () => {
@@ -354,8 +376,8 @@ describe("two remotes on the same server, one behind: drawing, hit test, hidden 
   const card = () => document.querySelector<HTMLElement>("[data-hover-card]");
   const move = (x: number, y: number) => fireEvent.pointerMove(scroller(), { clientX: x, clientY: y, buttons: 0, pointerId: 1 });
   const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
-  /** `main` is 28 px of text, 8 of padding, then the gap and GitHub's mark. */
-  const MAIN_END = 8 + 28 + 8 + 14;
+  /** `main` is its local mark and gap, 28 px of text, 8 of padding, then the gap and GitHub's mark. */
+  const MAIN_END = 8 + 14 + 28 + 8 + 14;
 
   beforeEach(() => {
     rowsAt = (i) => (i === 3 ? row(3, [local("main"), remoteLabel("fork/main")]) : i === 4 ? row(4, [remoteLabel("origin/main")]) : row(i));
@@ -363,8 +385,8 @@ describe("two remotes on the same server, one behind: drawing, hit test, hidden 
 
   test("one pill on `main`'s row with one icon; `origin/main` on its own row starts with its icon", async () => {
     await show(refs);
-    // `main`'s mark (row 3), then `origin/main`'s own icon (row 4): GitHub's both times.
-    expect(marks).toEqual(["M12 .2", "M12 .2"]);
+    // `main`'s local mark and GitHub's (row 3), then `origin/main`'s own icon (row 4): GitHub's.
+    expect(marks).toEqual([LOCAL, "M12 .2", "M12 .2"]);
   });
 
   test("the folded pill is `main` for a double-click and a menu; where `fork/main` would be there is nothing", async () => {
@@ -386,15 +408,15 @@ describe("two remotes on the same server, one behind: drawing, hit test, hidden 
     expect(onSwitch).toHaveBeenLastCalledWith({ kind: "Remote", name: "origin/main", oid: row(4).oid });
   });
 
-  test("the card lists `main` alone, with one icon and one line: On fork (github.com)", async () => {
+  test("the card lists `main` alone, with the local mark and one server icon, and two lines: On this computer, On fork (github.com)", async () => {
     await show(refs);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     move(20, 3 * ROW_HEIGHT + 10);
     await wait(120);
     const pills = [...card()!.querySelectorAll<HTMLElement>("[data-label-index]")];
     expect(pills.map((p) => p.textContent)).toEqual(["main"]);
-    expect([...pills[0].querySelectorAll("svg")].map((s) => s.getAttribute("viewBox"))).toEqual(["0 0 24 24"]);
-    expect([...card()!.querySelectorAll("[data-where]")].map((l) => l.textContent)).toEqual(["On fork (github.com)"]);
+    expect([...pills[0].querySelectorAll("svg")].map((s) => s.getAttribute("viewBox"))).toEqual(["0 0 16 16", "0 0 24 24"]);
+    expect([...card()!.querySelectorAll("[data-where]")].map((l) => l.textContent)).toEqual(["On this computer", "On fork (github.com)"]);
     // Nothing hidden on `origin/main`'s row, and its pill carries no marks: no card.
     move(20, 4 * ROW_HEIGHT + 10);
     await wait(500);
@@ -413,12 +435,12 @@ describe("two remotes on the same server, one behind: drawing, hit test, hidden 
     expect(card()!.querySelectorAll("[data-where]")).toHaveLength(0);
   });
 
-  test("the spoken description says `main, on fork`, and nothing of the remote rows", async () => {
+  test("the spoken description says `main, on this computer and fork`, and nothing of the remote rows", async () => {
     const live = () => document.getElementById(screen.getByLabelText("Commit graph").getAttribute("aria-describedby")!)!.textContent;
     const view = await show(refs);
     view.rerender(<GraphCanvas repoId={3} selectedOid={row(3).oid} onSelect={() => {}} refs={refs} refsWidth={360} />);
     await frame();
-    expect(live()).toBe("summary 3; main, on fork");
+    expect(live()).toBe("summary 3; main, on this computer and fork");
     view.rerender(<GraphCanvas repoId={3} selectedOid={row(4).oid} onSelect={() => {}} refs={refs} refsWidth={360} />);
     await frame();
     expect(live()).toBe("summary 4");

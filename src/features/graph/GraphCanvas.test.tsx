@@ -1755,7 +1755,8 @@ test("labels are laid out in the branch column", () => {
   expect(pills).toHaveLength(1);
   expect(pills[0].x).toBe(8);
   expect(pills[0].x + pills[0].w).toBeLessThanOrEqual(152);
-  expect(calls.some((c) => c.name === "fillText" && c.args[0] === "main" && c.args[1] === 12 && c.args[2] === cyOf(0))).toBe(true);
+  // After the pill's padding, the local mark and its gap.
+  expect(calls.some((c) => c.name === "fillText" && c.args[0] === "main" && c.args[1] === 12 + 14 && c.args[2] === cyOf(0))).toBe(true);
 });
 
 test("the current branch's pill is first, ticked, and replaces HEAD", () => {
@@ -1882,7 +1883,8 @@ test("each row has a band from its node to the column's edge and a bar where the
 
 test("a row with labels gets a line to its node's edge", () => {
   drawRows([{ ...withRefs([local("main")], 0), color: 2 }, row(1)]);
-  const move = calls.find((c) => c.name === "moveTo" && c.args[0] === 8 + 36 && c.args[1] === cyOf(0));
+  // From the pill's right end: its local mark and gap, `main` and the padding.
+  const move = calls.find((c) => c.name === "moveTo" && c.args[0] === 8 + 14 + 36 && c.args[1] === cyOf(0));
   expect(move).toBeTruthy();
   const rest = after("moveTo", (c) => c === move);
   expect(rest[1]).toMatchObject({ name: "lineTo", args: [175 - 4.5, cyOf(0)] });
