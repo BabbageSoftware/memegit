@@ -342,6 +342,14 @@ pub fn run() {
             });
             let handle = app.handle().clone();
             state.on_submodules_left_behind(move |id, paths| {
+                // The look runs after the write returned: a tab closed meanwhile hears
+                // nothing.
+                let open = handle
+                    .try_state::<state::AppState>()
+                    .is_some_and(|state| state.repo(id).is_ok());
+                if !open {
+                    return;
+                }
                 // The error names no path: they are the repository's text.
                 if let Err(e) = (events::SubmodulesLeftBehind { id, paths }).emit(&handle) {
                     eprintln!("memegit: could not send SubmodulesLeftBehind: {e}");

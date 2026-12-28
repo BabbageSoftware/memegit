@@ -718,6 +718,10 @@ impl Timeline {
     }
 }
 
+/// Who hears which submodules a step left behind ([`Steps::behind_listener`]): shared, so
+/// a look running after the write holds it only weakly.
+pub(crate) type BehindListener = Arc<dyn Fn(Vec<String>) + Send + Sync>;
+
 /// What a [`RepoWriter`](crate::write::RepoWriter) keeps for its steps.
 pub(crate) struct Steps {
     /// The timeline: lock it through `Steps::timeline`.
@@ -730,10 +734,13 @@ pub(crate) struct Steps {
     listener: OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// Called with the paths of the submodules a step left behind (see [`submodules`]).
     /// Set once (`RepoWriter::on_submodules_left_behind`); with none set nothing is looked at.
-    pub(crate) behind_listener: OnceLock<Box<dyn Fn(Vec<String>) + Send + Sync>>,
+    pub(crate) behind_listener: OnceLock<BehindListener>,
     /// HEAD moves the steps of the write holding the turn made, before and after each,
-    /// looked at once the turn is freed (`RepoWriter::tell_left_behind`).
+    /// looked at once the turn is freed (`RepoWriter::tell_left_behind`). Cleared when a
+    /// turn is taken, so a move a dropped or panicked write left is never told by another.
     pub(crate) behind_pending: Mutex<Vec<(record::HeadRecord, record::HeadRecord)>>,
+    /// The looks for submodules left behind that may still run, for tests to wait on.
+    pub(crate) behind_looks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// The time the newest step's before and after records took.
     last_cost: Mutex<Option<Duration>>,
     /// How many times a timeline read ran the target's planner: see
@@ -758,6 +765,7 @@ impl Steps {
             listener: OnceLock::new(),
             behind_listener: OnceLock::new(),
             behind_pending: Mutex::new(Vec::new()),
+            behind_looks: Mutex::new(Vec::new()),
             last_cost: Mutex::new(None),
             #[cfg(any(test, feature = "test-support"))]
             planner_runs: std::sync::atomic::AtomicU32::new(0),

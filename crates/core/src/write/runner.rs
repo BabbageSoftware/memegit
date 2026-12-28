@@ -121,12 +121,11 @@ fn keeps_submodule_recurse(args: &[String]) -> bool {
 
 /// Git's options before the subcommand that take their value as the next argument (Git
 /// 2.54 `git.c`, `handle_options`); each also has a `--name=value` form but `-C` and `-c`.
-const GLOBAL_OPTIONS_WITH_VALUE: [&str; 8] = [
+const GLOBAL_OPTIONS_WITH_VALUE: [&str; 7] = [
     "-C",
     "--git-dir",
     "--work-tree",
     "--namespace",
-    "--super-prefix",
     "--shallow-file",
     "--attr-source",
     "--config-env",
@@ -149,11 +148,10 @@ const OTHER_VALUELESS_GLOBAL_OPTIONS: [&str; 11] = [
 ];
 
 /// Git's options before the subcommand whose value only follows an `=`.
-const GLOBAL_OPTIONS_WITH_EQUALS: [&str; 9] = [
+const GLOBAL_OPTIONS_WITH_EQUALS: [&str; 8] = [
     "--git-dir",
     "--work-tree",
     "--namespace",
-    "--super-prefix",
     "--shallow-file",
     "--attr-source",
     "--exec-path",
@@ -2476,7 +2474,8 @@ mod tests {
             // A `-c` or `--config-env` with nothing after it: refused, not guessed.
             (&["-c"], true),
             (&["--config-env"], true),
-            // An option Git's list does not hold cannot be told apart: refused.
+            // An option Git's list does not hold cannot be told apart: refused. Git 2.54
+            // has no `--super-prefix`.
             (
                 &["--unknown", "x", "-c", "submodule.recurse=1", "switch"],
                 true,

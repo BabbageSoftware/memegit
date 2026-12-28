@@ -496,11 +496,12 @@ impl RepoWriter {
             }
         }
         .await;
+        let moves = self.take_head_moves();
         drop(turn);
         if tell || self.steps.take_pending() {
             self.steps.notify();
         }
-        self.tell_left_behind().await;
+        self.tell_left_behind(moves);
         result
     }
 }

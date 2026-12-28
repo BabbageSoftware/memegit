@@ -629,7 +629,9 @@ fn listening(repo: &TestRepo) -> (RepoWriter, Heard) {
     (writer, heard)
 }
 
-fn heard(heard: &Heard) -> Vec<Vec<String>> {
+/// What `heard` holds once every look `writer` started has ended.
+async fn heard(writer: &RepoWriter, heard: &Heard) -> Vec<Vec<String>> {
+    writer.submodule_looks_done().await;
     heard.lock().unwrap().clone()
 }
 
@@ -642,17 +644,21 @@ async fn a_switch_that_leaves_a_submodule_behind_says_so_once() {
     fx.repo.git(&["config", "submodule.recurse", "true"]);
     let (writer, notices) = listening(&fx.repo);
     writer.branch_switch("other").await.expect("switch");
-    assert_eq!(heard(&notices), [vec!["sm".to_string()]]);
+    assert_eq!(heard(&writer, &notices).await, [vec!["sm".to_string()]]);
 
     crate::common::undo_newest(&writer).await.expect("undo");
     assert_eq!(fx.repo.git(&["symbolic-ref", "--short", "HEAD"]), "main");
-    assert_eq!(heard(&notices).len(), 1, "sm is at main's commit again");
+    assert_eq!(
+        heard(&writer, &notices).await.len(),
+        1,
+        "sm is at main's commit again"
+    );
 
     writer.branch_switch("other").await.expect("switch");
     in_sm(&fx.repo, &["checkout", "-q", &fx.s2]);
     crate::common::undo_newest(&writer).await.expect("undo");
-    assert_eq!(heard(&notices).len(), 3);
-    assert_eq!(heard(&notices)[2], ["sm"]);
+    assert_eq!(heard(&writer, &notices).await.len(), 3);
+    assert_eq!(heard(&writer, &notices).await[2], ["sm"]);
 }
 
 /// A pull that moves the branch to a commit recording another commit for `sm` says so.
@@ -664,7 +670,7 @@ async fn a_pull_that_leaves_a_submodule_behind_says_so() {
         .pull(None, PullMode::FfOnly, no_progress(), &CancelToken::new())
         .await
         .expect("pull");
-    assert_eq!(heard(&notices), [vec!["sm".to_string()]]);
+    assert_eq!(heard(&writer, &notices).await, [vec!["sm".to_string()]]);
 }
 
 /// The person moved `sm` themselves, and both branches record the same commit for it: the
@@ -678,7 +684,7 @@ async fn nothing_is_said_when_the_step_did_not_leave_a_submodule_behind() {
     let (writer, notices) = listening(&fx.repo);
     writer.branch_switch("same").await.expect("switch");
     writer.stage(&["a.txt".to_string()]).await.expect("stage");
-    assert_eq!(heard(&notices), Vec::<Vec<String>>::new());
+    assert_eq!(heard(&writer, &notices).await, Vec::<Vec<String>>::new());
 
     let plain = TestRepo::new();
     plain.write("a.txt", b"a\n");
@@ -688,7 +694,7 @@ async fn nothing_is_said_when_the_step_did_not_leave_a_submodule_behind() {
     plain.commit("second");
     let (writer, notices) = listening(&plain);
     writer.branch_switch("main").await.expect("switch");
-    assert_eq!(heard(&notices), Vec::<Vec<String>>::new());
+    assert_eq!(heard(&writer, &notices).await, Vec::<Vec<String>>::new());
 }
 
 /// The person's own move of a submodule, committed, then taken back off the branch with
@@ -710,7 +716,7 @@ async fn a_staged_move_of_the_persons_own_is_not_told() {
             .git(&["diff", "--cached", "--name-only"])
             .contains("sm")
     );
-    assert_eq!(heard(&notices), Vec::<Vec<String>>::new());
+    assert_eq!(heard(&writer, &notices).await, Vec::<Vec<String>>::new());
 
     fx.repo.git(&["commit", "-q", "-m", "move sm"]);
     writer
@@ -718,14 +724,14 @@ async fn a_staged_move_of_the_persons_own_is_not_told() {
         .await
         .expect("soft reset");
     assert_eq!(fx.repo.git(&["rev-parse", "HEAD"]), base);
-    assert_eq!(heard(&notices), Vec::<Vec<String>>::new());
+    assert_eq!(heard(&writer, &notices).await, Vec::<Vec<String>>::new());
 
     // The ordinary switch still says so.
     fx.repo
         .git(&["reset", "-q", "--no-recurse-submodules", "--", "sm"]);
     in_sm(&fx.repo, &["checkout", "-q", &fx.s1]);
     writer.branch_switch("other").await.expect("switch");
-    assert_eq!(heard(&notices), [vec!["sm".to_string()]]);
+    assert_eq!(heard(&writer, &notices).await, [vec!["sm".to_string()]]);
 }
 
 /// Several submodules left behind are told in one notice.
@@ -763,7 +769,10 @@ async fn several_submodules_left_behind_are_told_together() {
     at(&s1);
     let (writer, notices) = listening(&repo);
     writer.branch_switch("other").await.expect("switch");
-    assert_eq!(heard(&notices), [vec!["sm".to_string(), "sm2".to_string()]]);
+    assert_eq!(
+        heard(&writer, &notices).await,
+        [vec!["sm".to_string(), "sm2".to_string()]]
+    );
 }
 
 /// Timing, run by hand (`--ignored --nocapture`): 40 switches between two branches in a
@@ -818,9 +827,9 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
 }
 
 /// Timing, run by hand (`--ignored --nocapture`): a switch that leaves 500 submodules
-/// behind (`main` records S1 for each, `other` S2; each is checked out at S1). Prints how
-/// long the write turn was held, how long the look for submodules left behind took after
-/// it was freed, and the whole switch; medians of 5.
+/// behind (`main` records S1 for each, `other` S2; each is checked out at S1). Prints, from
+/// the switch's start, when the write turn was freed, when the switch's result returned
+/// and when the notice was told; medians of 5.
 #[tokio::test]
 #[ignore = "timing, run by hand"]
 async fn turn_held_by_a_switch_leaving_500_submodules_behind() {
@@ -869,8 +878,9 @@ async fn turn_held_by_a_switch_leaving_500_submodules_behind() {
 
     let (writer, notices) = listening(&repo);
     let writer = std::sync::Arc::new(writer);
-    let (mut held, mut after, mut whole) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut held, mut returned, mut told) = (Vec::new(), Vec::new(), Vec::new());
     for _ in 0..5 {
+        let before = heard(&writer, &notices).await.len();
         let start = std::time::Instant::now();
         let watcher = {
             let writer = writer.clone();
@@ -884,15 +894,18 @@ async fn turn_held_by_a_switch_leaving_500_submodules_behind() {
                 std::time::Instant::now()
             })
         };
-        let before = heard(&notices).len();
         writer.branch_switch("other").await.expect("switch");
-        let end = std::time::Instant::now();
+        let back = std::time::Instant::now();
+        writer.submodule_looks_done().await;
+        let done = std::time::Instant::now();
         let freed = watcher.await.unwrap();
-        assert_eq!(heard(&notices).len(), before + 1);
-        assert_eq!(heard(&notices).last().unwrap().len(), N);
-        held.push((freed - start).as_secs_f64() * 1000.0);
-        after.push((end - freed).as_secs_f64() * 1000.0);
-        whole.push((end - start).as_secs_f64() * 1000.0);
+        let now = heard(&writer, &notices).await;
+        assert_eq!(now.len(), before + 1);
+        assert_eq!(now.last().unwrap().len(), N);
+        let ms = |at: std::time::Instant| (at - start).as_secs_f64() * 1000.0;
+        held.push(ms(freed));
+        returned.push(ms(back));
+        told.push(ms(done));
         repo.git(&["switch", "-q", "--no-recurse-submodules", "main"]);
     }
     let median = |v: &mut Vec<f64>| {
@@ -900,9 +913,9 @@ async fn turn_held_by_a_switch_leaving_500_submodules_behind() {
         v[v.len() / 2]
     };
     println!(
-        "TIMING | switch leaving {N} submodules behind | turn held {:.1} ms | look after the turn {:.1} ms | whole switch {:.1} ms",
+        "TIMING | switch leaving {N} submodules behind, from its start | turn freed {:.1} ms | result returned {:.1} ms | notice told {:.1} ms",
         median(&mut held),
-        median(&mut after),
-        median(&mut whole)
+        median(&mut returned),
+        median(&mut told)
     );
 }

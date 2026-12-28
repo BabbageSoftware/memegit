@@ -1,8 +1,8 @@
 /**
  * memegit never updates a submodule's working tree (the core turns `submodule.recurse` off for
  * every command that writes one), so a switch, a pull or another step that moved HEAD can leave
- * a submodule at another commit than the branch now records. The core says so once per step
- * (`SubmodulesLeftBehind`), and this raises it as information under that repository, so the
+ * a submodule at another commit than the branch now records. The core says so at most once per
+ * write, after the write's result (`SubmodulesLeftBehind`), and this raises it as information under that repository, so the
  * changes panel's row for the submodule is not taken for the person's own change.
  */
 import { events } from "../../ipc/bindings";

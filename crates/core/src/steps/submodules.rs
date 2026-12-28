@@ -15,8 +15,9 @@
 //! never initialised here (no `.git` in its folder) is not looked at; a `.git` file that
 //! points elsewhere is followed, read only.
 //!
-//! The look runs after the write has freed the repository's turn, so it never delays the
-//! next write. Cost: in a repository with no `.gitmodules` file in the working tree one
+//! The look runs on its own after the write has freed the repository's turn
+//! (`RepoWriter::tell_left_behind`), so it delays neither the write's result nor the next
+//! write. Cost: in a repository with no `.gitmodules` file in the working tree one
 //! file-system look and nothing else (`worth_a_look`). A submodule `git submodule update`
 //! cannot update has an entry there, so none is missed that the notice could help with.
 //! Otherwise the index is read once, and for each submodule entry two tree lookups and

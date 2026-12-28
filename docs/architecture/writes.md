@@ -186,9 +186,9 @@ command's own arguments would win over the environment, since Git reads those la
 `GitRunner::run` refuses such a command as an internal error before anything runs
 (`sets_submodule_recurse`), so no caller can override the rule. It is looked for among all of
 Git's options before the subcommand, also after one that takes its value as the next argument
-(`-C`, `--git-dir`, `--work-tree`, `--namespace`, `--super-prefix`, `--shallow-file`,
-`--attr-source`, as Git 2.54's `handle_options` lists them); a leading option not on Git's
-list is refused too, since what follows it cannot be told. The subcommand's own arguments are
+(`-C`, `--git-dir`, `--work-tree`, `--namespace`, `--shallow-file`, `--attr-source`, as Git
+2.54's `handle_options` lists them); a leading option not on Git's list (`--super-prefix`,
+which Git 2.54 no longer has, among them) is refused too, since what follows it cannot be told. The subcommand's own arguments are
 never looked at. The subcommand is found after `-c`,
 `-C`, `--<option>=<value>` and the global options that take no value; behind any other option
 it cannot be told and the command does not keep the setting, and a new command is covered
@@ -210,9 +210,10 @@ reads `false`, and a `git push` the hook runs no longer checks or pushes submodu
 `git submodule update` in a hook still works.
 
 After a step that moved HEAD, the step wrapper (`RepoWriter::run_step` and the join of a
-continue, skip or abort, `steps/wrap.rs`) notes HEAD's two records, and once the write has
-freed the repository's turn it tells `RepoWriter::on_submodules_left_behind` which submodules
-the move left behind (`steps/submodules.rs`): those checked out at another commit than HEAD's
+continue, skip or abort, `steps/wrap.rs`) notes HEAD's two records. Once the write has freed
+the repository's turn it starts a look of its own (a blocking task) and returns the write's
+result without waiting for it; the look tells `RepoWriter::on_submodules_left_behind` which
+submodules the move left behind (`steps/submodules.rs`): those checked out at another commit than HEAD's
 new commit records and the index stages, where HEAD's old commit recorded another commit for
 that path. Not told: a submodule the person moved themselves, recorded the same on both
 sides, or whose own move is staged (an undo or a soft reset of the commit that recorded it);
@@ -220,13 +221,17 @@ a conflicted one; one never initialised here (no `.git` in its folder). A `.git`
 points elsewhere is followed, read only. Not after a commit or an amend, whose recorded
 commit is what the person staged. A write of several steps (`reset_to`) is looked at once,
 from its first step's start to its last one's end. A rebase that stops and is then finished
-is two writes and may say so twice. The app relays it as `SubmodulesLeftBehind` and the
-interface raises one information notice. Cost: with no `.gitmodules` in the working tree, one
+is two writes and may say so twice. A move noted by a write that never told it (dropped or
+panicked) is cleared when the next turn is taken. The look holds the listener weakly, so
+nothing is told once the writer is gone, and the app drops a notice for a tab closed
+meanwhile (`lib.rs`). The app relays it as `SubmodulesLeftBehind` and the interface raises
+one information notice. Cost: with no `.gitmodules` in the working tree, one
 look at the file system; otherwise one index read, two tree lookups and one submodule HEAD read
 per submodule entry, all in-process (gix, each submodule opened isolated): no Git program, no
-hook, no network. None of it holds the turn: with 500 submodules left behind a switch held the
-turn about 104 ms where it held it about 410 ms with the look inside, and the look took about
-300 ms after it (`turn_held_by_a_switch_leaving_500_submodules_behind`). A 40-switch timing in
+hook, no network. None of it holds the turn or delays the result: with 500 submodules left
+behind a switch frees the turn and returns its result about 103 ms after it starts, where
+both took about 410 ms with the look inside the turn; the notice follows about 300 ms later
+(`turn_held_by_a_switch_leaving_500_submodules_behind`). A 40-switch timing in
 a repository without submodules (300 files) showed no difference (median about 25 ms before,
 23 ms after, within noise).
 

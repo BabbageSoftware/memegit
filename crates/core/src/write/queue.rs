@@ -232,6 +232,8 @@ impl RepoWriter {
         background: bool,
     ) -> WriteTurn<'a> {
         *self.holder.lock().unwrap_or_else(|e| e.into_inner()) = tokio::task::try_id();
+        // A HEAD move a dropped or panicked write noted is not this turn's to tell.
+        self.take_head_moves();
         WriteTurn {
             writer: self,
             cancel,
