@@ -256,7 +256,15 @@ These are left for you:
   `#[repr(…)]` attribute (`Both sides changed an enum or the layout of a type.`);
 - both sides added a member with the same value to one parent, such as two Python enum members
   or two constants of one Go `const` block given the same number
-  (`Both sides added a member with the same value.`).
+  (`Both sides added a member with the same value.`);
+- a version nests too deep to merge safely (`The file nests too deeply to merge here.`): more
+  than 256 brackets, a line indented by more than 512 spaces or tabs, or more than 1,024 levels
+  in its syntax. Chains such as `a + b + c + …`, `a.b.c…` or `!!!a` nest in the syntax without
+  brackets, so a very long one counts too, and so does one written inside a string or a comment
+  when the merge reads it as code. Ordinary files stay far below these limits; the deepest file
+  found among some 23,000 real ones is 361 levels deep;
+- reading a version takes too long (`The file takes too long to merge here.`): its three
+  versions take more than 2 seconds to read. Ordinary files take a small fraction of that.
 
 A file is also left when Git does not write it as stored or does not merge it as text, or when
 it was changed after the conflict.
@@ -281,8 +289,10 @@ The list under the banner gives one of these sentences for each file left:
 | `Both sides changed an enum or the layout of a type.` | See above. |
 | `The result would not keep every change from both sides.` | A line one side added or removed would be missing, or a line would be doubled or new. |
 | `Both sides added a member with the same value.` | See above. |
-| `The file nests too deeply to merge here.` | More than 256 brackets deep, or a line indented by more than 512 spaces or tabs. |
+| `The file nests too deeply to merge here.` | More than 256 brackets deep, a line indented by more than 512 spaces or tabs, or more than 1,024 levels deep in its syntax (a very long chain such as `a + b + …` counts, also inside a string or a comment). |
+| `The file takes too long to merge here.` | Reading its three versions takes more than 2 seconds. |
 | `The file could not be read as its language.` | The merge stopped unexpectedly on this file. |
+| `The merge could not be started for this file.` | The computer could not start the merge (it was out of resources). |
 | `The run ran out of time.` | The run reached its time limit of 5 seconds. |
 | `Git converts this file when it writes it (line endings, encoding or a filter).` | Your Git settings change the file between what Git stores and what is on disk. |
 | `Git does not merge this file as text.` | Your Git attributes give the file a merge driver, `-merge`, `binary`, `-text` or `-diff`. |

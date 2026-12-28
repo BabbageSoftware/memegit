@@ -273,6 +273,13 @@ Some tests are marked `#[ignore]` and do not run in `cargo test --workspace`:
   … in an isolated child", "… in a clean child", "… in a child", or "run only by …"). In
   `tests/it/` the parent finds the child's name with `common::test_name`. They are meant to
   run under their parent, not alone.
+- the automatic resolver's slow depth tests (`crates/core/src/resolve/depth_tests.rs` and
+  `depth_hidden_tests.rs`: depth hidden in strings and comments in every ending, at the size cap,
+  and the vendored library's depth counter on the production stack). After any change to the
+  vendored crates (`vendor/`) or to `crates/core/src/resolve/`, run
+  `cargo test -p memegit-core --lib resolve:: -- --ignored`. The measurements in
+  `depth_tests.rs` (`measure`, `measure_counted` and others) run only with
+  `MEMEGIT_DEPTH_MEASURE=1` set.
 
 ### The feature `test-support`
 

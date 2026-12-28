@@ -570,11 +570,25 @@ async fn try_file(
         Err(e) => return git_failed(e),
     }
     let owned = path.to_owned();
+    let cancel = turn.cancel().clone();
     let merged = tokio::task::spawn_blocking(move || {
         let [b, o, t] = &sides;
-        pure::resolve_within(b, o, t, &owned, &|| Instant::now() >= deadline)
+        pure::resolve_within(b, o, t, &owned, &|| {
+            Instant::now() >= deadline || cancel.is_cancelled()
+        })
     })
     .await;
+    // A cancel that stopped the merge: the file is not tried.
+    if turn.cancel().is_cancelled()
+        && matches!(
+            merged,
+            Ok(Verdict::Left {
+                reason: LeftReason::OutOfTime
+            })
+        )
+    {
+        return Tried::No(CANCELLED);
+    }
     let outcome = match merged {
         Err(e) => failed(CoreError {
             kind: ErrorKind::Internal,

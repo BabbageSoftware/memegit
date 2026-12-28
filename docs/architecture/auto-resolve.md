@@ -169,6 +169,11 @@ With an older Git, the first `merge-file` answers 129 and every later file is le
 - `MAX_DEPTH` = 256: a version nested deeper in `(`, `[`, `{`, or with a line indented by more
   than 512 spaces or tabs, is `TooDeep`, left before the library sees it, since a stack overflow
   cannot be caught.
+- `MAX_TREE_DEPTH` = 1,024 (`depth.rs`, the library's own `weave_core::MAX_MERGE_DEPTH`): a code
+  version whose syntax tree is deeper is `TooDeep` too, and so is a file whose merge the library
+  stopped at that depth. See [The depth guard](#the-depth-guard).
+- `PARSE_BUDGET` = 2 s (`depth.rs`) for the guard's three parses together: past it the file is
+  `TooSlow`.
 - The record is read up to 8 MiB (`MAX_RECORD_BYTES`, "far above 200 entries").
 
 ### Inside `resolve_within`
@@ -177,13 +182,18 @@ Before the library is called, in this order: `TooLarge`; `NotText` (a NUL byte w
 for one, `read::diff::is_binary`, or not UTF-8); `Generated` by name or by `@generated` or
 `DO NOT EDIT` in the first five lines of a version; `Declined` (an ending in
 `weave_core::DECLINED_EXTENSIONS`) or `NoGrammar` (an ending not in `EXTENSIONS`); `MarkerLine`
-on any input; `WhitespaceOnly`; `TooDeep`; `OutOfTime` (the run's deadline, asked through the
-`expired` closure).
+on any input; `WhitespaceOnly`; `TooDeep` by the bracket and indentation count (`too_deep`, on
+the calling thread); `OutOfTime` (the run's deadline or its cancel, asked through the `expired`
+closure). Then, on the library's thread (below): the syntax tree's depth (`depth::refusal`:
+`TooDeep`, or `TooSlow` when the three parses pass `PARSE_BUDGET`, or `OutOfTime` when `expired`
+says yes while they run); `OutOfTime` asked again.
 
 The library then runs `weave_core::entity_merge_fmt` with plain Git-style markers (length 7,
 not enhanced) and `Host::default()`, a host that grants nothing: no line merge in a process, no
-attribute reader. `validate_merge`, which reads files, is never called. `judge` then applies the
-rules that look at the answer, in this order; the first that fails is the reason:
+attribute reader. `validate_merge`, which reads files, is never called. When the library's
+element merge stopped at its depth bound (`weave_core::merge_went_too_deep`), the file is
+`TooDeep` whatever the library answered. Otherwise `judge` applies the rules that look at the
+answer, in this order; the first that fails is the reason:
 
 1. **Clean** (`NotClean`): no conflict, no warning, no fall-back to a line merge, and no audit
    row that is a conflict or a settling by the library's own rules that drops one side's text.
@@ -263,14 +273,105 @@ Its limits, both ways:
 
 ### The thread and its stack
 
-`on_own_thread` runs the library and every parse of the sides and the result on a scoped thread
-named `memegit-auto-resolve` with a `STACK_BYTES` (64 MiB) stack, inside `catch_unwind`. A panic
-or a thread that cannot start is `Panicked`. The run itself calls `resolve_within` through
-`tokio::task::spawn_blocking`, so the async runtime's threads never parse. A stack overflow
-cannot be caught, which is why `TooDeep` is decided before the library sees a version.
-`a_bracket_free_operator_chain_at_the_size_cap_fits_the_stack` runs a chain of `a + a + …` as
-long as the size cap allows, in TypeScript and Python, on the 64 MiB stack and on a quarter of
-it.
+`on_own_thread` runs the depth guard, the library and every parse of the sides and the result on
+one scoped thread per file, named `memegit-auto-resolve`, with a `STACK_BYTES` (96 MiB) stack,
+inside `catch_unwind`. A panic is `Panicked`; a thread that cannot start is `NoThread`. The
+library starts no thread of its own: the fragments it cuts out and re-parses are parsed on this
+thread too. The run itself calls `resolve_within` through `tokio::task::spawn_blocking`, so the
+async runtime's threads never parse; the blocking pool's own stack (2 MiB) runs only the checks
+that do not recurse. A stack overflow cannot be caught, which is why depth is bounded (below).
+The stack is reserved, not committed: a file that nests little touches little of it.
+
+### The depth guard
+
+A stack overflow cannot be caught, so every recursion that file content can drive must be
+bounded. What bounds each one:
+
+| Recursion (reachable from `entity_merge_fmt` or the parses `resolve_within` makes) | Driven by | Bound | Stack per level: debug / `cargo test --release` |
+| --- | --- | --- | --- |
+| `weave-core`'s element merge, `merge_node` ↔ `merge_collection` (`elements.rs`; Go, JavaScript, TypeScript, Python) | every tree level where both sides changed something below, in a version's tree or in a fragment the library cut out and re-parsed | its own counter, `MAX_MERGE_DEPTH` = 1,024 (vendored change five) | arrays 14,166 / 2,654; objects 8,842 / 1,790; chains 3,469 / 927 (bytes per counted level, the whole stack at the cap over 1,024) |
+| `elements.rs` `terminates` (a JavaScript `case`'s last statement block) | nested `{ … }` blocks | the bracket count, `MAX_DEPTH` = 256, counted over the whole text, strings and comments included | one small frame (not measured) |
+| `elements.rs` `label` | a Go `literal_element` | one step (the element's value is never another `literal_element`) | — |
+| `toml`'s parser (rule 4) and `toml_edit` (the library) | arrays, inline tables, dotted keys | 80 levels, its own `RecursionCheck`; the `unbounded` feature is off | 13,443 to 20,164 bytes (debug) |
+| `serde_json` (rule 4, the library's data union) | arrays, objects | 128 levels, its own limit | under 26 bytes |
+| weave `datafile.rs` values | data nesting | its own `MAX_DEPTH` = 256 | — |
+| weave `dataunion.rs` `merge3`, `agrees` | a parsed JSON or TOML value | the parsers' 128 and 80 | — |
+| weave `statement.rs` `statement_merge_inner` | nested statement blocks | its own `MAX_DEPTH` = 3 | — |
+| tree-sitter (C) | — | iterative: its parse and cursor stacks are on the heap; it recurses only over zero-width nodes | — |
+| sem-core's entity walk (`visit_node`), structural hash and the walks memegit uses | — | iterative worklists | — |
+
+Not reachable from what memegit calls (by reading the call paths): sem-core's dataflow lowering
+(`dataflow/lower.rs`: `stmt`, `places`, `val`), reached only through `EntityGraph::build`, which
+only `validate_merge` calls, and memegit never calls it; its call graphs (`parser/calls/*`),
+`scope_resolve.rs`, `graph.rs` and topology; the OCaml binding walk (OCaml is not compiled in);
+and the `oxc` fast path (not compiled). The recursion scan of both vendored crates
+(`weave-core/src` whole, sem-core's extraction path) found no other cycle.
+
+The guarantee is the counter: the element merge runs not only on the versions' trees but on
+fragments it cuts out by line ranges (`container.rs`, `indentation_member_spans`; a member's
+lines are merged through `elements::union`) and parses on their own, and a range that starts
+inside a template literal, a `"""` or `'''` string, a Go raw string or a `/* */` comment parses as
+code that the version's own tree holds as one token. Before the counter, such a file quit the app:
+a hidden `+a` chain of 40,000 levels (80 KB) in a debug build, `!` × 307,000 at the size cap in a
+release one. With it, the merge stops at 1,024 levels, the region stays a conflict, and
+`merge_went_too_deep` tells `pure::merge` to leave the file as `TooDeep`.
+
+`depth.rs` is the early, cheap refusal for depth a version shows. It parses each version with the
+library's own function and grammar and walks the tree with a cursor (no stack per level); a
+version deeper than `MAX_TREE_DEPTH`, which is `weave_core::MAX_MERGE_DEPTH`, is `TooDeep` before
+the library runs. It cannot see depth hidden in a string or a comment, and does not need to.
+The parses are bounded in time: `PARSE_BUDGET` (2 s) for the three, through tree-sitter's
+progress callback (`sem_core`'s `parse_tree_until`, vendored change six), which also asks the
+run's deadline and cancel; past the budget the file is `TooSlow`, past the deadline or on a
+cancel `OutOfTime` (and a cancelled run answers the file `NotTried::Cancelled`).
+
+JSON and TOML are not walked: `serde_json` refuses more than 128 levels (the `unbounded_depth`
+feature, which `cargo_metadata` turns on in the app's build, only adds `disable_recursion_limit`,
+and only `cargo_metadata` calls that, on its own deserializer at build time; no resolver path
+calls it), `toml`'s parser refuses more than 80 levels of arrays, inline tables or dotted key
+parts, and `MAX_DEPTH` leaves deeper brackets first anyway.
+
+The arithmetic (`depth.rs` at `MAX_TREE_DEPTH`): every bounded recursion runs on the resolver's
+thread, 96 MiB. The element merge held at its cap needs at most 14,166 KiB ≈ 13.9 MiB in a debug
+build (nested arrays, the worst level; `resolve::depth::tests::measure_counted` bisects the stack
+on which the library alone runs to its end at 2,000 levels), a safety factor of 6.9, and
+2,654 KiB with `cargo test --release`; `toml`'s parser at most 80 × 20,164 bytes = 1.6 MiB. Nothing recurses over the merged output: the judge parses it and
+walks it iteratively. The cap is 2.8 times the deepest real file found among 23,496
+(lightningcss's `ast.d.ts`, a union of some 360 types, 361 levels; every other file is within
+220).
+
+Not proven: the frames of the app's own release build (fat LTO, one codegen unit) were not
+measured, and nothing was measured on Windows.
+
+What the guard costs, with `cargo test --release` (`resolve::depth::tests::guard_cost`, best of
+3, ours and theirs each inserting a comment line): on 100 of this repository's own files, a
+median of 1.2 ms against a whole resolve of 8.5 ms (0.28 s of 1.8 s in all, 16 %); on nine real
+files of 213 to 294 KB, 19 to 98 ms against resolves of 130 to 610 ms. A debug build takes about
+four times as long (82 to 395 ms on the large files).
+
+The tests, in the default run: `depth_tests.rs`, `every_family_past_the_cap_is_left_as_too_deep`
+(every construct in every compiled-in language, and JSON and TOML);
+`the_named_deep_inputs_are_left_as_too_deep`; `the_librarys_counter_stops_one_level_past_the_cap`
+(the library alone, in this process: the first level count its counter stops is within a few
+levels of the cap, and one level less resolves);
+`a_version_exactly_at_the_cap_resolves_on_the_resolvers_thread` (1,024 levels resolve, 1,025 are
+left); `the_librarys_bound_is_the_tree_cap`; `a_slow_parse_is_stopped_by_the_budget_and_by_the_run`;
+`nested_comments_are_not_a_deep_tree_and_do_not_overflow`. `depth_hidden_tests.rs`, each input in a
+child process: a sweep of every deep family of every compiled-in grammar hidden in each of its
+string and comment forms (128 inputs at 5,000 levels; a broken counter turns them `Resolved`), and
+one hidden `!` chain at the size cap in a TypeScript template literal, which overflowed the stack
+before the counter. On a real repository:
+`a_file_that_nests_too_deep_is_left_and_the_others_are_resolved` (`auto_resolve_write.rs`).
+`a_bracket_free_operator_chain_at_the_size_cap_fits_the_stack` (`pure.rs`) runs a chain that only
+one side's function holds, which the element merge does not descend.
+
+Marked `#[ignore]`, run with `cargo test -p memegit-core --lib resolve:: -- --ignored` after any
+change to the vendored crates or to `resolve/` (a few minutes in a debug build):
+`a_bracket_free_chain_is_stopped_by_the_librarys_counter` (the library alone overflows 1 MiB on a
+chain at the size cap, in a child process, and on the production stack its counter leaves the
+file); a hidden `+a` chain of 80,000 levels in every ending the element merge takes and each of its
+string and comment forms; and `!` (`-` in Python) and `+a` at the size cap in every such ending.
+The measurements run only with `MEMEGIT_DEPTH_MEASURE=1`.
 
 ### Why `panic = "unwind"` stays
 
@@ -611,4 +712,9 @@ median under 150 ms.
   is what Git stages.
 - **`NotClean` has several causes** (a conflict, a warning, a line merge, a settling that drops a
   side); the interface says one sentence for all of them.
-- **The soft time limit**: a file already in the library when 5 s pass runs to its end.
+- **The soft time limit**: a file already in the library when 5 s pass runs to its end. The
+  guard's parses stop at their budget, the deadline or a cancel, but the library's own merge is
+  not stopped: a file that parses fast and merges slowly holds the run past its limit (a one-line
+  array of 38,000 elements in a test file took 6.5 s in a release build). The library's own
+  parses are not budgeted either, so a file whose guard parses finish just under the 2 s budget
+  can take about three times that in all (5.8 s seen in a release build).

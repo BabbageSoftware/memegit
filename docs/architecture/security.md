@@ -721,20 +721,39 @@ both sides, an empty blob into the object store (`git hash-object -w`).
 
 ### Repository content is merged behind caps, on a thread of its own
 
-- **Rule:** a version is merged only when it is at most 300 KiB, UTF-8 text, and nested at most
-  256 brackets deep (or 512 leading spaces or tabs); the library and every parse run on a thread
-  with a 64 MiB stack inside `catch_unwind`, and a run stops starting files after 200 files or
-  5 s.
-- **Why:** "a stack overflow cannot be caught", so depth is bounded before the library sees a
-  version; a panic leaves one file (`Panicked`) instead of ending the app, which is why the
-  release profile keeps `panic = "unwind"`; the size cap keeps one file near a tenth of a second
-  (`pure.rs` comments on `MAX_SIDE_BYTES`, `MAX_DEPTH`, `STACK_BYTES`).
-- **Where:** `resolve::pure::resolve_within`, `on_own_thread`, `too_deep`;
+- **Rule:** a version is merged only when it is at most 300 KiB, UTF-8 text, nested at most
+  256 brackets deep (or 512 leading spaces or tabs), and, for code, at most 1,024 levels deep in
+  its syntax tree (measured without recursing, after parses that may take 2 s for the three
+  versions together, stopped sooner by the run's limit or a cancel). The library's element
+  merge, the one recursion that file content can drive without a limit of its own, counts its
+  depth and refuses past the same 1,024 (a vendored change); the file is then left as too deep.
+  The guard and the library run on one thread with a 96 MiB stack inside `catch_unwind`, and a
+  run stops starting files after 200 files or 5 s.
+- **Why:** "a stack overflow cannot be caught". The library re-parses line ranges it cuts out of
+  a version on their own, and a range that starts in a string or a comment reads as code that
+  the version's own tree does not show, so no check before the library can bound its depth: the
+  counter in the library is the guarantee, and the tree measure an early refusal. Every other
+  recursion the merge reaches is bounded by a limit named in `docs/architecture/auto-resolve.md`
+  ("The depth guard"). A panic leaves one file (`Panicked`) instead of ending the app, which is
+  why the release profile keeps `panic = "unwind"`; the size cap keeps one file near a tenth of
+  a second (`pure.rs` comments on `MAX_SIDE_BYTES`, `MAX_DEPTH`, `STACK_BYTES`; `depth.rs` on
+  `MAX_TREE_DEPTH`, with the stack arithmetic, and `PARSE_BUDGET`).
+- **Not proven:** the stack per level was measured in debug builds and with
+  `cargo test --release`, not in the app's own release build (fat LTO, one codegen unit), which
+  inlines differently; nothing was measured on Windows. A file that parses fast and merges slowly
+  can still hold a run past its 5 s (a one-line array of 38,000 elements took 6.5 s).
+- **Where:** `resolve::pure::resolve_within`, `merge`, `on_own_thread`, `too_deep`;
+  `resolve::depth::refusal`; `weave_core::MAX_MERGE_DEPTH` and `merge_went_too_deep`
+  (`vendor/weave-core/src/elements.rs`); `sem_core`'s `parse_tree_until`;
   `resolve::ops::run` (`MAX_FILES`, `TIME_LIMIT`).
 - **Test:** `a_file_nested_ten_thousand_deep_is_left_before_the_library_and_the_process_lives`
   (`auto_resolve_guards.rs`), `a_panic_in_the_library_leaves_the_file` and
   `a_version_over_the_size_limit_is_left_without_calling_the_library` (`auto_resolve.rs`),
-  `a_bracket_free_operator_chain_at_the_size_cap_fits_the_stack` (`pure.rs`).
+  `a_bracket_free_operator_chain_at_the_size_cap_fits_the_stack` (`pure.rs`), the tests in
+  `resolve/depth_tests.rs` (`a_bracket_free_chain_is_stopped_by_the_librarys_counter`,
+  `a_version_exactly_at_the_cap_resolves_on_the_resolvers_thread`,
+  `a_slow_parse_is_stopped_by_the_budget_and_by_the_run`, among others), and in
+  `resolve/depth_hidden_tests.rs` (depth hidden in strings and comments, in child processes).
 
 ### A path from the interface is one the core has just listed as conflicted
 

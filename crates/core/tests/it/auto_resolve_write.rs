@@ -242,6 +242,50 @@ async fn the_file_and_time_limits_leave_the_rest() {
     assert_eq!(run.resolved, 0);
 }
 
+/// A function returning a bracket-free chain of 100,000 terms, its first two on their own
+/// lines: `first` and `second` are those two terms.
+fn deep_chain(first: &str, second: &str) -> Vec<u8> {
+    format!(
+        "export function g() {{\n  return ({first} +\n    {second}){};\n}}\n",
+        "+a".repeat(100_000)
+    )
+    .into_bytes()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_file_that_nests_too_deep_is_left_and_the_others_are_resolved() {
+    let repo = TestRepo::new();
+    repo.write("deep.ts", &deep_chain("b", "c"));
+    repo.write("src/lib.rs", &sides("a_rust_add_fns")[0]);
+    repo.commit("base");
+    repo.git(&["switch", "-q", "-c", "other"]);
+    repo.write("deep.ts", &deep_chain("b", "e"));
+    repo.write("src/lib.rs", &sides("a_rust_add_fns")[2]);
+    repo.commit("theirs");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("deep.ts", &deep_chain("d", "c"));
+    repo.write("src/lib.rs", &sides("a_rust_add_fns")[1]);
+    repo.commit("ours");
+    let (writer, _) = repo.writer();
+    let outcome = writer.merge("other", FastForward::Never).await.unwrap();
+    assert_eq!(outcome, OpOutcome::Conflicts);
+    let before = repo.read("deep.ts");
+    let run = writer.auto_resolve(None).await.unwrap();
+    let paths: Vec<_> = run.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["deep.ts", "src/lib.rs"]);
+    assert_eq!(
+        run.files[0].outcome,
+        AutoOutcome::Left {
+            reason: LeftReason::TooDeep
+        }
+    );
+    assert!(matches!(run.files[1].outcome, AutoOutcome::Resolved { .. }));
+    assert_eq!(run.resolved, 1);
+    // Left as Git wrote it, and still conflicted for the person.
+    assert_eq!(repo.read("deep.ts"), before);
+    assert_eq!(conflicted(&repo), ["deep.ts", "src/lib.rs"]);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn files_not_changed_on_both_sides_or_not_regular_are_not_tried() {
     let repo = TestRepo::new();
