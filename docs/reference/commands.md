@@ -286,7 +286,8 @@ files inside it. Move them away first. Nothing was changed.`
 | `unsetUpstream` | `id`, `branch`, `opId?` | `null` | step | Removes the upstream of local branch `branch` (`git branch --unset-upstream`). |
 | `tagCreate` | `id`, `name`, `target`, `message`, `opId?` | `null` | step | Makes the annotated tag `name` on the commit `target` resolves to now, with `message`. Undo deletes the tag while it is still the tag object the step made. |
 | `priorityBranches` | `id` | `string[]` | read | The repository's priority branches, most significant first. |
-| `priorityBranchesSet` | `id`, `names: string[]` | `string[]` | app | Saves `names` as the repository's priority branches and returns the list as saved, repeats dropped. |
+| `priorityBranchesSet` | `id`, `names: string[]` | `string[]` | app | Saves `names` (branch names and patterns) as the repository's priority list and returns the list as saved, repeats dropped. |
+| `priorityPatternCheck` | `pattern` | `null` | read | Whether `pattern` can go on a priority list; refused with the reason otherwise. Reads nothing and runs no Git. |
 
 Reported scopes: `Worktree`, `Index` and `Refs` for `branchSwitch`, `remoteBranchSwitch`, and
 `branchCreate` with `checkout`; `Refs` for the others that write. `setUpstream` and `unsetUpstream`
@@ -315,8 +316,13 @@ byte for byte, one of the names `git remote` lists in the same turn (`listed_rem
 a branch name. `unsetUpstream` refuses a branch with none: `NAME has no upstream to remove.`
 `tagCreate` checks the name with `is_tag_name` before any Git command sees it, and refuses `Tag NAME
 exists already.` and `A tag needs a message.` `priorityBranchesSet` refuses a name that is not a
-branch name (`“NAME” is not a branch name.`) and more than 16 names (`The priority list holds at
-most 16 branches.`), and then changes nothing.
+branch name (`“NAME” is not a branch name.`), a pattern `priorityPatternCheck` refuses, and more
+than 16 entries (`The priority list holds at most 16 branches.`), and then changes nothing.
+`priorityPatternCheck` refuses a pattern of more than 255 bytes (`A pattern is at most 255 bytes
+long.`), one with more than 8 wildcards (`A pattern takes at most 8 wildcards (* or ?).`), and one
+with no wildcard or that is not a branch name once every `*` and `?` is replaced by `x` (`A pattern
+has the form of a branch name with * or ? in it, like release/*.`). These sentences never repeat
+the pattern.
 
 ## Stashes
 

@@ -16,14 +16,16 @@
  * never waits for a running write; its failure is told as the usual notice, and the list
  * goes back to the one last confirmed.
  *
- * A name with no local branch stays on the list and takes no place: `ranked` skips it.
+ * An entry is a branch name or a pattern (it holds `*` or `?`): `expand` turns the list
+ * into the branches it stands for, as the core does for the graph. A name with no local
+ * branch stays on the list and takes no place: `ranked` skips it.
  */
 import { useSyncExternalStore } from "react";
 import { commands, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
 
-/** The most names a list holds. */
+/** The most entries a list holds, and the most branches it stands for. */
 export const MAX_PRIORITY = 16;
 
 /** No names: one frozen array, so a tab with no list always gives the same value (no render). */
@@ -142,16 +144,120 @@ function subscribe(cb: () => void): () => void {
   return () => void listeners.delete(cb);
 }
 
-/** The names on `priority` that are local branches, in list order: a branch's place is its number. */
-export function ranked(priority: readonly string[], locals: readonly { name: string }[]): string[] {
-  const names = new Set(locals.map((b) => b.name));
-  return priority.filter((n) => names.has(n));
+/** Whether list entry `entry` is a pattern: it holds `*` or `?`, which no branch name can. */
+export function isPattern(entry: string): boolean {
+  return entry.includes("*") || entry.includes("?");
 }
 
-/** `locals` with the ranked branches first, in list order, then the rest in the order given. */
+/**
+ * Whether `pattern` matches the whole of `name`: `*` any run of characters (`/` and the
+ * empty run included), `?` exactly one Unicode scalar value (a character outside the Basic
+ * Multilingual Plane is one, not two UTF-16 units), anything else itself, case and all.
+ * The core's `priority_glob::matches` is the same; both are held to
+ * `crates/core/tests/data/priority-glob.json`. Iterative: a mismatch goes back to the last
+ * `*` only, so no pattern takes long.
+ */
+export function matches(pattern: string, name: string): boolean {
+  let p = 0;
+  let n = 0;
+  // The last `*` seen: the place after it in the pattern (-1: none), and where its run ends in the name.
+  let after = -1;
+  let runEnd = 0;
+  while (n < name.length) {
+    const c = name.codePointAt(n)!;
+    const width = c > 0xffff ? 2 : 1;
+    const want = p < pattern.length ? pattern.codePointAt(p)! : -1;
+    if (want === 0x2a) {
+      p++;
+      after = p;
+      runEnd = n;
+      continue;
+    }
+    if (want === 0x3f) {
+      p++;
+      n += width;
+      continue;
+    }
+    if (want === c) {
+      p += width;
+      n += width;
+      continue;
+    }
+    if (after < 0) return false;
+    runEnd += name.codePointAt(runEnd)! > 0xffff ? 2 : 1;
+    p = after;
+    n = runEnd;
+  }
+  for (; p < pattern.length; p++) if (pattern[p] !== "*") return false;
+  return true;
+}
+
+/** One branch of the expanded list: its name, and the pattern that placed it (`null`: placed by its name). */
+export type Placed = { name: string; pattern: string | null };
+
+/**
+ * The branches list `priority` stands for, most significant first, at most `MAX_PRIORITY`,
+ * each with the pattern that placed it. `locals` are the local branches in the order the
+ * core gives them, the Local list's order (byte order of the name). A name stands for its
+ * branch when it exists; a pattern for every branch it matches that no name on the list
+ * names and no earlier pattern took, in `locals` order. The core's `priority_glob::expand`
+ * gives the same names.
+ */
+export function expand(priority: readonly string[], locals: readonly { name: string }[]): Placed[] {
+  const names = new Set(locals.map((b) => b.name));
+  const exact = new Set(priority.filter((e) => !isPattern(e)));
+  const out: Placed[] = [];
+  const placed = new Set<string>();
+  for (const entry of priority) {
+    if (out.length === MAX_PRIORITY) break;
+    if (!isPattern(entry)) {
+      if (names.has(entry) && !placed.has(entry)) {
+        placed.add(entry);
+        out.push({ name: entry, pattern: null });
+      }
+      continue;
+    }
+    for (const { name } of locals) {
+      if (out.length === MAX_PRIORITY) break;
+      if (!exact.has(name) && !placed.has(name) && matches(entry, name)) {
+        placed.add(name);
+        out.push({ name, pattern: entry });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * The branches `priority` stands for, in order: a branch's place is its number. A list of
+ * names only is filtered as it always was, with no pattern work.
+ */
+export function ranked(priority: readonly string[], locals: readonly { name: string }[]): string[] {
+  if (!priority.some(isPattern)) {
+    const names = new Set(locals.map((b) => b.name));
+    return priority.filter((n) => names.has(n));
+  }
+  return expand(priority, locals).map((p) => p.name);
+}
+
+/** `locals` with the branches `priority` stands for first, in its order, then the rest in the order given. */
 export function byPriority<T extends { name: string }>(locals: readonly T[], priority: readonly string[]): T[] {
   if (priority.length === 0) return [...locals];
-  const place = new Map(priority.map((n, i) => [n, i]));
+  const order = priority.some(isPattern) ? ranked(priority, locals) : priority;
+  const place = new Map(order.map((n, i) => [n, i]));
   const first = locals.filter((b) => place.has(b.name)).sort((a, b) => place.get(a.name)! - place.get(b.name)!);
   return [...first, ...locals.filter((b) => !place.has(b.name))];
+}
+
+/**
+ * Asks the core whether `pattern` can go on a priority list: `null` when it can, else the
+ * reason, a fixed sentence. The dialog shows it at its field, not as a notice.
+ */
+export async function patternRefusal(pattern: string): Promise<string | null> {
+  try {
+    await commands.priorityPatternCheck(pattern);
+    return null;
+  } catch (err) {
+    return toCoreError(err).message;
+  }
 }

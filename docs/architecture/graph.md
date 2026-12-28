@@ -33,8 +33,10 @@ their parents, each commit on a lane with the lines that join it to its parents.
     ignored) get rows. The others still count toward the limit. With no e-mail nobody's commits
     are shown.
 - `email`: the person's e-mail, from `Repo::user_email`, read fresh each time a graph starts.
-- `priority`: the priority branches, most significant first. A name that is no local branch, or a
-  repeat, is ignored, and so is every name past the 16th (`MOST` in `priority.rs`).
+- `priority`: the priority list, most significant first: branch names and patterns (entries with
+  `*` or `?`). The walk turns it into branches with `priority_glob::expand` (below). A name that is
+  no local branch, or a repeat, is ignored, and so is every branch past the 16th (`MOST` in
+  `priority_glob.rs`).
 
 The walk stops after `limit` commits. No commit is read unless it gets a row, is a parent of one
 (its line needs it), or a reference points at it; priority lines read a little more (below). In
@@ -145,7 +147,25 @@ here does any work.
 
 The list is saved per repository in the settings (`priority_branches`, keyed by the canonical
 common git directory, so every worktree of a repository shares it; at most
-`MAX_PRIORITY_BRANCHES` = 16).
+`MAX_PRIORITY_BRANCHES` = 16 entries).
+
+An entry is a branch name or a pattern: an entry with `*` or `?`, which no branch name can hold.
+`*` matches any run of characters, `/` and the empty run included; `?` matches one Unicode scalar
+value. Nothing else is special, and a pattern is matched against the whole short name of a local
+branch, case and all. `priority_glob.rs` holds the matcher and the expansion. Its interface twin is
+`src/features/priority/priority.ts` (`matches`, `expand`), which orders the left panel; both are
+held to one table, `crates/core/tests/data/priority-glob.json`. The matcher is iterative and goes
+back only to the last `*`, so it stays linear in practice; no regular expression is built.
+
+`expand` goes through the entries in order. A name stands for its branch when it exists. A pattern
+stands for every local branch it matches that no name on the list names and no earlier pattern
+took, in the Local list's order: byte order of the name, the order the reference store yields
+references in (`Tips::read` sorts them by full name; `read::refs::list` gets the local branches
+from gix in the same order). The result is cut after 16 branches, and then lines are made from it
+as from a list of names. `Walk::tips` (`store.rs`) expands once per graph build, and only when the list
+holds a pattern; a list of names only is handed to `Lines::new` as it is, so it does exactly what it
+did before patterns. Expanding 5,000 local branches by 16 patterns takes about 1.4 ms in a release
+build (11 ms in a debug one) (`priority_glob::tests::expanding_five_thousand_branches_by_sixteen_patterns_is_quick`).
 
 ## Runs
 

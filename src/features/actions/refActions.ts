@@ -46,7 +46,7 @@ import { fullName, type RefTarget } from "../refs/target";
 import { checkedOutAt, goneText, HERE, lockedText, mainBranchText, openWorktree, SHOWN_HERE, worktreeAt, type WorktreeTarget } from "../worktrees/worktrees";
 import { oneLine } from "../oplog/text";
 import { isUnborn } from "../status/head";
-import { MAX_PRIORITY, priorityOf, setPriority } from "../priority/priority";
+import { MAX_PRIORITY, expand, isPattern, priorityOf, setPriority } from "../priority/priority";
 import { mergePreview } from "../settings/fastForward";
 import { finishAction } from "../flow/flowActions";
 import { flowOf, kindOf, ready } from "../flow/flow";
@@ -340,13 +340,26 @@ function deleteRemoteEntry(bench: Workbench, full: string, oid: string, busy: st
 /**
  * The end of a local branch's menu: `Make NAME a priority branch` (at the end of the list;
  * refused when the list is full) or `Remove NAME from the priority branches`, then
- * `Priority branches…`. The list is the app's setting, not a write: no running write
- * disables them. Each reads the list as it is when chosen.
+ * `Priority branches…`. A branch on the list only through a pattern says so instead, in a
+ * disabled entry: it cannot be taken off alone, only with its pattern in the dialog. The
+ * list is the app's setting, not a write: no running write disables them. Each reads the
+ * list as it is when chosen.
  */
 function priorityEntries(bench: Workbench, name: string): Entry[] {
   const { repoId } = bench;
   const list = priorityOf(repoId);
-  const toggle: Action = list.includes(name)
+  // Patterns are matched only when the list has one and the branch is not named on it.
+  const by = !list.includes(name) && list.some(isPattern) ? expand(list, bench.refs()?.locals ?? []).find((p) => p.name === name)?.pattern : undefined;
+  const toggle: Action = by
+    ? {
+        kind: "run",
+        id: "branch.priority.pattern",
+        label: `${name} is a priority branch by the pattern ${by}`,
+        disabled: "Change or remove the pattern under Priority branches…",
+        preview: null,
+        run: () => {},
+      }
+    : list.includes(name)
     ? {
         kind: "run",
         id: "branch.priority.remove",

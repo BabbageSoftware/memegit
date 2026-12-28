@@ -567,6 +567,23 @@ describe("priority branches", () => {
     expect(tail(FEAT)[1]).toEqual({ id: "branch.priority.remove", label: "Remove feat from the priority branches", disabled: null, preview: null });
   });
 
+  test("a branch on the list only through a pattern says so, disabled, and offers no Make", async () => {
+    await hold(["f*"]);
+    const by = { id: "branch.priority.pattern", label: "feat is a priority branch by the pattern f*", disabled: "Change or remove the pattern under Priority branches…", preview: null };
+    expect(tail(FEAT)).toEqual(["separator", by, { id: "branch.priority", label: "Priority branches…", disabled: null, preview: null }]);
+    expect(tail(MAIN)[1]).toEqual({ id: "branch.priority.add", label: "Make main a priority branch", disabled: null, preview: null });
+    showRefMenu(FEAT);
+    const item = screen.getByRole("menuitem", { name: "feat is a priority branch by the pattern f*" });
+    expect(item.getAttribute("aria-disabled") ?? String((item as HTMLButtonElement).disabled)).toBe("true");
+    expect(screen.queryByRole("menuitem", { name: "Make feat a priority branch" })).toBeNull();
+    cleanup();
+    // The earlier of two patterns places it; a name on the list wins over every pattern.
+    await hold(["nothing/*", "*a*", "f*"]);
+    expect(tail(FEAT)[1]).toMatchObject({ label: "feat is a priority branch by the pattern *a*" });
+    await hold(["f*", "feat"]);
+    expect(tail(FEAT)[1]).toEqual({ id: "branch.priority.remove", label: "Remove feat from the priority branches", disabled: null, preview: null });
+  });
+
   test("the priority entries are not disabled while a write runs", async () => {
     await hold(["main"]);
     const busy = "Wait for “Merging feat” to finish";

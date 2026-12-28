@@ -175,20 +175,47 @@ You order them, and the app shows them in that order:
   from the upstream's tip, when reading at most 1,000 commits shows this; past that, it starts
   from the branch's own tip.
 
+### Patterns
+
+An entry on the list can also be a pattern: a branch name with `*` or `?` in it, like `release/*`.
+No branch name can hold either character, so a pattern never mixes with a name.
+
+- `*` matches any characters, including `/`, or none.
+- `?` matches exactly one character.
+- Nothing else is special, and a pattern must match the whole branch name, capitals and all.
+
+A pattern stands for every local branch it matches, in the order the **Local** list sorts them, each
+with a number and a lane of its own.
+The app goes through the list from the top:
+
+- A name stands for its branch, when it exists.
+- A pattern stands for the branches it matches, but not a branch named on the list (that one keeps
+  its own place, above or below) and not a branch an earlier pattern took.
+- A pattern that matches no branch takes no place and no number.
+- After 16 branches, the rest take no place.
+
+For example, with the list `main`, `release/*` and the branches `main`, `release/1.0`, `release/1.1`
+and `feature/x`, the priority branches are `main`, `release/1.0` and `release/1.1`, in that order.
+Put `release/1.1` on the list before `release/*`, and it comes second, before `release/1.0`.
+
+A pattern holds at most 255 bytes and at most 8 wildcards, and with each `*` and `?` replaced by a
+letter it must be a valid branch name.
+
 The list:
 
-- holds at most 16 branches;
+- holds at most 16 entries, names and patterns, and stands for at most 16 branches;
 - belongs to the repository: every worktree of the repository shares one list, and a change
   shows in every open tab of it;
 - is kept in the app's settings, not in the repository;
 - keeps a name whose branch no longer exists; that name takes no place and no number;
-- follows a rename: a renamed branch keeps its place under its new name.
+- follows a rename: a renamed branch keeps its place under its new name; a pattern never changes.
 
 A change to the list is not a step: ⌘Z does not undo it.
 Change the list again to put it back.
 
 Setting up git flow adds its production and development branches at the end of the list, unless
-they are on it already or the earlier git flow settings named them, and only while the list has
+they are on it already (by name, or matched by a pattern on it) or the earlier git flow settings
+named them, and only while the list has
 room for them.
 See [Git flow](git-flow.md).
 
@@ -198,19 +225,29 @@ See [Git flow](git-flow.md).
   It is added at the end of the list.
   When the list is full, the entry is disabled with `The priority list is full (16 branches).`
 - Choose `Remove NAME from the priority branches` to take it off.
+- A branch on the list only through a pattern says `NAME is a priority branch by the pattern
+  PATTERN` instead, disabled: it cannot be taken off alone.
+  Change or remove the pattern in the dialog.
 
 ### Order them
 
 1. Choose **Priority branches…** on any local branch's menu.
 2. The dialog **Priority branches** says `The first is the most significant: on top in the list,
    leftmost in the graph.`
-3. Each row shows the branch's number and name, and three buttons: `Move NAME up`, `Move NAME
-   down` and `Remove NAME from the priority branches`.
-   A name with no branch says `no such branch`.
+3. Each row shows an entry of the list, and three buttons: `Move NAME up`, `Move NAME down` and
+   `Remove NAME from the priority branches`.
+   A name shows its branch's number; a name with no branch says `no such branch`.
+   A pattern shows how many branches it stands for (`2 branches`; point at it to see their names),
+   or `no branch matches`.
 4. To add a branch, choose it under **Add a branch:** (`choose a local branch`).
    It goes at the end.
-   The picker is disabled when the list is full.
-5. Press **Done** or Escape.
+5. To add a pattern, type it under **Add a pattern:** (`* matches any characters, ? matches one.
+   Example: release/*`) and press **Add** or Return.
+   It goes at the end.
+   A pattern the app refuses, or one already on the list, stays in the field with the reason below
+   it.
+   The picker and the field are disabled when the list is full.
+6. Press **Done** or Escape.
 
 Each press is saved at once, and the left panel and the graph follow.
 There is no Cancel.

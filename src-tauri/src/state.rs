@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use memegit_core::github::GithubAccount;
 use memegit_core::github::pull_list::PullAnswer;
 use memegit_core::github::pulls::{GithubRepo, OpenPull};
-use memegit_core::graph::{GraphLen, GraphOptions, GraphScope, GraphStore};
+use memegit_core::graph::{GraphLen, GraphOptions, GraphScope, GraphStore, priority_glob};
 use memegit_core::oplog::{OpLog, OpLogEntry};
 use memegit_core::platform::GitLocation;
 use memegit_core::prompt::{PromptHub, PromptRequest};
@@ -1862,9 +1862,9 @@ impl AppState {
     /// Saves `names` as the priority branches of open repository `id`, most significant
     /// first, and returns every open tab of that repository whose folder is there (`id`
     /// included: worktrees of one repository share the list), whose graphs and panels must
-    /// follow. A name that
-    /// is not a branch name, or more than [`settings::MAX_PRIORITY_BRANCHES`] names, is
-    /// refused and changes nothing; repeats are dropped after that check, the first
+    /// follow. An entry that
+    /// is neither a branch name nor an accepted pattern, or more than
+    /// [`settings::MAX_PRIORITY_BRANCHES`] entries, is refused and changes nothing; repeats are dropped after that check, the first
     /// kept; an empty list removes the repository's entry. The same list again saves
     /// nothing and returns no tabs. Without a settings file (measurement mode) it is kept
     /// for this run only.
@@ -1889,12 +1889,15 @@ impl AppState {
     }
 
     /// Branch `from` of open repository `id` was renamed to `to` in the app: when `from`
-    /// is on the repository's priority list, `to` takes its place and every open tab of the
+    /// is on the repository's priority list by name (a pattern is never rewritten), `to` takes its place and every open tab of the
     /// repository whose folder is there is returned, as `AppState::set_priority_branches`
     /// does. When it is not, nothing is saved and no tab is returned.
     pub fn rename_priority_branch(&self, id: RepoId, from: &str, to: &str) -> Result<Vec<RepoId>> {
         self.change_priority(id, |list| {
-            let at = list.iter().position(|name| name == from)?;
+            // Only a name follows a rename: a pattern is never rewritten, even if asked.
+            let at = list
+                .iter()
+                .position(|name| name == from && !priority_glob::is_pattern(name))?;
             // `to` may already be on the list, as a name with no branch: its first place is kept.
             let mut next: Vec<String> = Vec::with_capacity(list.len());
             for (i, name) in list.iter().enumerate() {
@@ -2536,13 +2539,28 @@ fn term_closed() -> CoreError {
     CoreError::new(ErrorKind::Io, "That terminal is no longer open.")
 }
 
-/// Refuses `names` for the priority list when one is not a branch name.
+/// Refuses `names` for the priority list when one is neither a branch name nor a pattern
+/// the list accepts (see [`check_priority_pattern`]).
 pub(crate) fn check_priority_names<S: AsRef<str>>(names: &[S]) -> Result<()> {
-    match names.iter().find(|name| !is_branch_name(name.as_ref())) {
-        Some(bad) => Err(CoreError::new(
-            ErrorKind::Internal,
-            format!("“{}” is not a branch name.", bad.as_ref()),
-        )),
+    for name in names.iter().map(AsRef::as_ref) {
+        if priority_glob::is_pattern(name) {
+            check_priority_pattern(name)?;
+        } else if !is_branch_name(name) {
+            return Err(CoreError::new(
+                ErrorKind::Internal,
+                format!("“{name}” is not a branch name."),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses `pattern` for the priority list when `priority_glob::pattern_refusal` gives a
+/// reason (no wildcard among them). The sentence is fixed: the text given is not repeated,
+/// since it comes from the interface and may be anything.
+pub(crate) fn check_priority_pattern(pattern: &str) -> Result<()> {
+    match priority_glob::pattern_refusal(pattern) {
+        Some(why) => Err(CoreError::new(ErrorKind::Internal, why)),
         None => Ok(()),
     }
 }
@@ -3320,6 +3338,76 @@ pub(crate) mod tests {
         // An empty list removes the repository's entry.
         state.set_priority_branches(a, Vec::new()).unwrap();
         assert!(settings::load(&f.config()).priority_branches.is_empty());
+    }
+
+    #[test]
+    fn a_pattern_is_kept_on_the_list_and_survives_a_restart() {
+        let f = Fixture::new();
+        let state = f.state();
+        let a = state.open(&f.repo("a")).unwrap().id;
+        let list = names(&["main", "release/*", "v?.*", "release/*"]);
+        state.set_priority_branches(a, list).unwrap();
+        assert_eq!(
+            state.priority_branches(a).unwrap(),
+            ["main", "release/*", "v?.*"]
+        );
+        assert_eq!(
+            settings::load(&f.config())
+                .priority_branches
+                .into_values()
+                .collect::<Vec<_>>(),
+            [names(&["main", "release/*", "v?.*"])]
+        );
+        let state = f.state();
+        let a = state.open(&f.repo("a")).unwrap().id;
+        assert_eq!(
+            state.priority_branches(a).unwrap(),
+            ["main", "release/*", "v?.*"]
+        );
+        // A rename follows a name only: the pattern is never rewritten.
+        assert_eq!(
+            state.rename_priority_branch(a, "release/*", "x").unwrap(),
+            Vec::<RepoId>::new()
+        );
+        state.rename_priority_branch(a, "main", "trunk").unwrap();
+        assert_eq!(
+            state.priority_branches(a).unwrap(),
+            ["trunk", "release/*", "v?.*"]
+        );
+    }
+
+    #[test]
+    fn a_bad_pattern_is_refused_with_a_sentence_that_does_not_repeat_it() {
+        let f = Fixture::new();
+        let state = f.state();
+        let a = state.open(&f.repo("a")).unwrap().id;
+        state.set_priority_branches(a, names(&["main"])).unwrap();
+        for (bad, why) in [
+            (
+                "*a*a*a*a*a*a*a*a*",
+                "A pattern takes at most 8 wildcards (* or ?).",
+            ),
+            (
+                "a..*",
+                "A pattern has the form of a branch name with * or ? in it, like release/*.",
+            ),
+            (
+                "-*",
+                "A pattern has the form of a branch name with * or ? in it, like release/*.",
+            ),
+        ] {
+            let e = state
+                .set_priority_branches(a, names(&["main", bad]))
+                .unwrap_err();
+            assert_eq!(e.message, why);
+            assert_eq!(check_priority_pattern(bad).unwrap_err().message, why);
+        }
+        assert_eq!(
+            check_priority_pattern("main").unwrap_err().message,
+            "A pattern has the form of a branch name with * or ? in it, like release/*."
+        );
+        assert!(check_priority_pattern("release/*").is_ok());
+        assert_eq!(state.priority_branches(a).unwrap(), ["main"]);
     }
 
     #[test]

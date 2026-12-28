@@ -1224,6 +1224,16 @@ describe("priority branches", () => {
     expect(within(boxOf("develop")).getByLabelText("Priority 1")).toBeTruthy();
   });
 
+  test("a pattern puts the branches it matches first, in name order, numbered", async () => {
+    const locals = [local("a"), local("main", true), local("release/1.0"), local("release/1.1")];
+    await show({ ...refs, locals }, ["release/1.1", "release/*", "nope/*", "main"]);
+    expect(localNames()).toEqual(["release/1.1", "release/1.0", "main", "a"]);
+    expect(within(boxOf("release/1.1")).getByLabelText("Priority 1")).toBeTruthy();
+    expect(within(boxOf("release/1.0")).getByLabelText("Priority 2")).toBeTruthy();
+    expect(within(boxOf("main")).getByLabelText("Priority 3")).toBeTruthy();
+    expect(within(boxOf("a")).queryByLabelText(/^Priority/)).toBeNull();
+  });
+
   test("a detached HEAD's line stays above the priority branches", async () => {
     await show({ ...refs, head: { Detached: oid("e") }, locals: [local("a"), local("main")] }, ["main"]);
     expect(localNames()).toEqual(["detached at eeeeeee", "main", "a"]);

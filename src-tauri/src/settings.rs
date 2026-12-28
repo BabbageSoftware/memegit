@@ -10,9 +10,10 @@ use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::path::Path;
 
+use memegit_core::graph::priority_glob;
 use memegit_core::write::conflict_ops::create_temp;
 use memegit_core::write::remote_ops::PullMode;
-use memegit_core::{CoreError, ErrorKind, Result, is_branch_name};
+use memegit_core::{CoreError, ErrorKind, Result};
 use serde::{Deserialize, Serialize};
 
 /// The settings file's name, in the app's config folder.
@@ -167,8 +168,8 @@ fn auto_fetch_or_default<'de, D: serde::Deserializer<'de>>(
 }
 
 /// The priority lists as saved: anything but an object is none, a key whose value is not
-/// a list is dropped, and each list keeps only its strings that are branch names, the
-/// first of repeats, at most [`MAX_PRIORITY_BRANCHES`]; a list left empty is dropped. The
+/// a list is dropped, and each list keeps only its strings that are branch names or
+/// patterns the list accepts (`priority_glob::is_entry`), the first of repeats, at most [`MAX_PRIORITY_BRANCHES`]; a list left empty is dropped. The
 /// rest of the file is kept.
 fn priority_lists<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -187,7 +188,7 @@ fn priority_lists<'de, D: serde::Deserializer<'de>>(
                 if names.len() == MAX_PRIORITY_BRANCHES {
                     break;
                 }
-                if is_branch_name(name) && !names.iter().any(|n| n == name) {
+                if priority_glob::is_entry(name) && !names.iter().any(|n| n == name) {
                     names.push(name.to_string());
                 }
             }
@@ -646,14 +647,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join(FILE),
-            r#"{"priority_branches": {"/r": ["main", "", "-x", "a..b", "main", "develop", 7], "/e": ["", 1]}}"#,
+            r#"{"priority_branches": {"/r": ["main", "", "-x", "a..b", "main", "release/*", "a..*", "*a*a*a*a*a*a*a*a*a", "release/*", "develop", 7], "/e": ["", 1]}}"#,
         )
         .unwrap();
         assert_eq!(
             load(dir.path()).priority_branches,
             BTreeMap::from([(
                 "/r".to_string(),
-                vec!["main".to_string(), "develop".to_string()]
+                vec![
+                    "main".to_string(),
+                    "release/*".to_string(),
+                    "develop".to_string()
+                ]
             )]),
             "a key whose list ends empty is dropped"
         );

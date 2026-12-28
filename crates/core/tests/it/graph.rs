@@ -1789,6 +1789,77 @@ fn a_name_with_no_branch_takes_no_lane() {
     );
 }
 
+/// `main`: A; `release/1.0`: A ← R0; `release/1.1`: A ← R1; `feature/x`: A ← F. Commit
+/// times rise in that order. Returns A, R0, R1 and F.
+fn release_history(t: &TestRepo) -> [String; 4] {
+    let a = t.commit_at("A", T + 1);
+    let on = |branch: &str, summary: &str, at: i64| {
+        t.git(&["checkout", "-q", "-b", branch, &a]);
+        t.commit_at(summary, at)
+    };
+    let r0 = on("release/1.0", "R0", T + 2);
+    let r1 = on("release/1.1", "R1", T + 3);
+    let f = on("feature/x", "F", T + 4);
+    t.git(&["checkout", "-q", "main"]);
+    [a, r0, r1, f]
+}
+
+#[test]
+fn a_pattern_gives_each_branch_it_matches_a_lane_in_name_order() {
+    let t = TestRepo::new();
+    let [a, r0, r1, f] = release_history(&t);
+    let repo = t.repo();
+    for exact in [false, true] {
+        let rows = rows_with_priority(&repo, GraphScope::All, &["main", "release/*"], exact);
+        assert_eq!(
+            [&a, &r0, &r1].map(|oid| lane_of(&rows, oid)),
+            [0, 1, 2],
+            "exact: {exact}"
+        );
+        assert!(lane_of(&rows, &f) >= 3);
+        assert!(
+            rows == rows_with_priority(
+                &repo,
+                GraphScope::All,
+                &["main", "release/1.0", "release/1.1"],
+                exact
+            )
+        );
+    }
+}
+
+#[test]
+fn a_name_before_a_pattern_keeps_its_own_place() {
+    let t = TestRepo::new();
+    let [a, r0, r1, _] = release_history(&t);
+    let repo = t.repo();
+    let rows = with_priority(
+        &repo,
+        GraphScope::All,
+        &["main", "release/1.1", "release/*"],
+    );
+    assert_eq!([&a, &r1, &r0].map(|oid| lane_of(&rows, oid)), [0, 1, 2]);
+    // A name after the pattern keeps its place too: the pattern leaves it out.
+    let rows = with_priority(
+        &repo,
+        GraphScope::All,
+        &["release/*", "main", "release/1.0"],
+    );
+    assert_eq!([&r1, &r0].map(|oid| lane_of(&rows, oid)), [0, 2]);
+    assert!(
+        rows == with_priority(
+            &repo,
+            GraphScope::All,
+            &["release/1.1", "main", "release/1.0"]
+        )
+    );
+    // A pattern that matches nothing takes no lane.
+    assert!(
+        with_priority(&repo, GraphScope::All, &["nope/*", "main"])
+            == with_priority(&repo, GraphScope::All, &["main"])
+    );
+}
+
 #[test]
 fn two_priority_branches_at_one_commit_give_it_to_the_first() {
     let t = TestRepo::new();

@@ -8,7 +8,8 @@
 //! checked-out branch instead of every reference. Labels are still read from every
 //! reference, and order, lanes and the limit work as in `All`.
 //!
-//! `GraphOptions::priority` names the priority branches. Each that is a local branch keeps
+//! `GraphOptions::priority` lists the priority branches, by name or by pattern (see
+//! [`priority_glob`], which turns the list into branches). Each that is a local branch keeps
 //! a lane, the first the leftmost, in every scope: its line (the commits reached from its
 //! tip by first parents, or from its upstream's tip when reading at most 1,000 commits
 //! shows that it is ahead and the branch has nothing of its own) runs there in the colour of its place, and a commit on several
@@ -18,6 +19,7 @@
 mod history;
 mod layout;
 mod priority;
+pub mod priority_glob;
 mod run;
 mod search;
 mod store;
@@ -57,8 +59,9 @@ pub struct GraphOptions {
     pub scope: GraphScope,
     /// The person's e-mail, as `Repo::user_email` gives it. Only `Mine` uses it.
     pub email: Option<String>,
-    /// Priority branches: local branch short names, most significant first. A name that is
-    /// no local branch, or that is given again, is ignored, as is every name past the 16th.
+    /// Priority branches: local branch short names and patterns, most significant first,
+    /// turned into branches by [`priority_glob::expand`]. A name that is no local branch,
+    /// or that is given again, is ignored, as is every branch past the 16th.
     pub priority: Vec<String>,
 }
 
