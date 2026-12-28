@@ -16,7 +16,7 @@ const commands = await vi.hoisted(async () => ({
   promptCurrent: vi.fn(() => Promise.resolve([])),
   shellEnvFallback: vi.fn(() => Promise.resolve(null)),
   promptHelperMissing: vi.fn(() => Promise.resolve(null)),
-  // No new version of memegit.
+  // No new version of GitPerseus.
   updateCheck: vi.fn(() => Promise.resolve(null)),
   appVersion: vi.fn(),
   startupCheck: vi.fn(),

@@ -12,7 +12,7 @@
  * still loading, by its id.
  *
  * Under the list, always: a repository may be missing because its organisation has not
- * approved memegit, with `Grant access on GitHub`, which asks the core to open memegit's
+ * approved GitPerseus, with `Grant access on GitHub`, which asks the core to open GitPerseus's
  * access page on GitHub (the core builds the address).
  *
  * The filter narrows by any part of `owner/name`, in memory. Only the lines in view are in
@@ -52,7 +52,7 @@ export const POLL_MS = 150;
 
 /**
  * Always under the list: why a repository the person expects may be missing, followed by
- * a link-styled `Grant access on GitHub` that opens memegit's access page on GitHub.
+ * a link-styled `Grant access on GitHub` that opens GitPerseus's access page on GitHub.
  */
 export const HELP = MISSING_REPOSITORY;
 /** The button after `HELP` (the sentence `sentences.ts` keeps). */

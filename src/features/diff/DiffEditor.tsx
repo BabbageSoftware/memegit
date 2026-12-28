@@ -351,7 +351,7 @@ function hunkHeaders(
 /** A visible caret where lines can be selected with the keyboard. */
 const caretTheme = EditorView.theme({ ".cm-content": { caretColor: "var(--mg-fg)" } });
 
-/** memegit's own look, from the theme's variables: follows light and dark by itself. */
+/** GitPerseus's own look, from the theme's variables: follows light and dark by itself. */
 const diffTheme = EditorView.theme({
   "&": {
     height: "100%",

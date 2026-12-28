@@ -50,9 +50,9 @@ test("a failed run's notice: the headline, the reason then Git's words, and Gran
   render(<Toasts />);
   act(() => notifyError(failed(note("OrgNotApproved"))));
   const n = notifications()[0];
-  expect(n.message).toBe("memegit has no access to acme/app on GitHub");
+  expect(n.message).toBe("GitPerseus has no access to acme/app on GitHub");
   expect(n.detail).toBe(
-    "GitHub refused memegit access to acme/app. If it belongs to an organisation, the organisation may need to approve memegit: grant access if you own acme, or request it and wait for an owner of acme to approve it.\n\n" +
+    "GitHub refused GitPerseus access to acme/app. If it belongs to an organisation, the organisation may need to approve GitPerseus: grant access if you own acme, or request it and wait for an owner of acme to approve it.\n\n" +
       "fatal: repository 'https://github.com/acme/app.git/' not found\nremote: Repository not found.",
   );
   expect(n.logEntry).toBe(4);
@@ -66,21 +66,21 @@ test("a failed run's notice: the headline, the reason then Git's words, and Gran
 
 test("each finding has its own reason and button; the account is named by its login when known", () => {
   notifyError(failed(note("NotVisible", null)));
-  expect(notifications()[0]).toMatchObject({ message: "memegit has no access to acme/app on GitHub", action: { label: "Grant access on GitHub" } });
+  expect(notifications()[0]).toMatchObject({ message: "GitPerseus has no access to acme/app on GitHub", action: { label: "Grant access on GitHub" } });
   expect(notifications()[0].detail).toMatch(/^GitHub does not show this repository to your GitHub account: it may not exist/);
   notifyError(failed(note("SignOnNeeded")));
   expect(notifications()[0].action?.label).toBe("Sign in to the organisation");
   expect(notifications()[0].detail).toMatch(/^The organisation acme uses single sign-on: sign in to it with your GitHub account octo-me before/);
   notifyError(failed(note("ReadOnly")));
   expect(notifications()[0]).toMatchObject({
-    message: "Your GitHub account, or memegit's access, does not allow pushing to acme/app",
+    message: "Your GitHub account, or GitPerseus's access, does not allow pushing to acme/app",
     action: { label: "Open on GitHub" },
     also: { label: "Grant access on GitHub" },
   });
   expect(notifications()[0].detail).toMatch(
-    /^Your GitHub account octo-me can read this repository but GitHub does not let memegit push to it: the account may lack write access, or the repository's organisation may not have approved memegit\./,
+    /^Your GitHub account octo-me can read this repository but GitHub does not let GitPerseus push to it: the account may lack write access, or the repository's organisation may not have approved GitPerseus\./,
   );
-  // Open on GitHub names the remote; Grant access opens memegit's own page.
+  // Open on GitHub names the remote; Grant access opens GitPerseus's own page.
   act(() => notifications()[0].action!.run(() => {}));
   expect(commands.githubAccessOpen).toHaveBeenCalledWith(3, "origin");
   act(() => notifications()[0].also!.run(() => {}));
@@ -90,8 +90,8 @@ test("each finding has its own reason and button; the account is named by its lo
 test("a run with findings on two remotes shows a notice for each, with its own repository and button", () => {
   notifyError(failed([{ ...note("NotVisible"), remote: "fork", name: "fork" }, note("SignOnNeeded")]));
   const [second, first] = notifications();
-  expect(first).toMatchObject({ message: "memegit has no access to acme/fork on GitHub", action: { label: "Grant access on GitHub" } });
-  expect(second).toMatchObject({ message: "memegit has no access to acme/app on GitHub", action: { label: "Sign in to the organisation" } });
+  expect(first).toMatchObject({ message: "GitPerseus has no access to acme/fork on GitHub", action: { label: "Grant access on GitHub" } });
+  expect(second).toMatchObject({ message: "GitPerseus has no access to acme/app on GitHub", action: { label: "Sign in to the organisation" } });
   act(() => first.action!.run(() => {}));
   expect(commands.githubAccessOpen).toHaveBeenLastCalledWith(3, "fork");
 });
@@ -102,14 +102,14 @@ test("an old notice's button whose finding is gone opens nothing and says so pla
   await act(async () => notifications()[0].action!.run(() => {}));
   expect(notifications()[0]).toMatchObject({
     kind: "info",
-    message: "memegit no longer finds an access problem with acme/app. Fetch or push again to check.",
+    message: "GitPerseus no longer finds an access problem with acme/app. Fetch or push again to check.",
   });
   expect(notifications().filter((n) => n.kind === "error")).toHaveLength(1);
 });
 
 test("names from GitHub and the remote are shown on one line", () => {
   notifyError(failed({ ...note("OrgNotApproved"), owner: "ac\nme", login: "a\u202eb" }));
-  expect(notifications()[0].message).toBe("memegit has no access to ac[U+000A]me/app on GitHub");
+  expect(notifications()[0].message).toBe("GitPerseus has no access to ac[U+000A]me/app on GitHub");
   expect(notifications()[0].detail).toContain("access to ac[U+000A]me/app.");
 });
 
@@ -127,7 +127,7 @@ test("a failure without a finding is shown as before", () => {
 test("the automatic fetch's notice of a finding is worded as the run's, with its button", () => {
   notifyAutoFetchFailed(3, { ...failed(note("OrgNotApproved")), message: "Auto fetch failed for app" });
   const n = notifications()[0];
-  expect(n).toMatchObject({ message: "memegit has no access to acme/app on GitHub", inStatusBar: false, action: { label: "Grant access on GitHub" } });
+  expect(n).toMatchObject({ message: "GitPerseus has no access to acme/app on GitHub", inStatusBar: false, action: { label: "Grant access on GitHub" } });
   expect(n.detail).toContain("Auto fetch failed for app");
   act(() => n.action!.run(() => {}));
   expect(commands.githubAccessOpen).toHaveBeenCalledWith(3, "origin");
@@ -170,9 +170,9 @@ test("a remote with a finding shows the warning mark and its menu offers the fin
   expect((await line("origin")).querySelector("[data-testid=access-mark]")).toBeNull();
   await emit("githubAccessChanged", { id: 3, marks: [note("OrgNotApproved")] });
   const mark = (await line("origin")).querySelector("[data-testid=access-mark]") as HTMLElement;
-  expect(mark.getAttribute("title")).toBe("memegit has no access to acme/app on GitHub\nOpen the remote's menu for Grant access on GitHub…");
+  expect(mark.getAttribute("title")).toBe("GitPerseus has no access to acme/app on GitHub\nOpen the remote's menu for Grant access on GitHub…");
   expect(mark.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
-  expect(mark.textContent).toBe(", memegit has no access to acme/app on GitHub");
+  expect(mark.textContent).toBe(", GitPerseus has no access to acme/app on GitHub");
   expect((await line("mirror")).querySelector("[data-testid=access-mark]")).toBeNull();
   // Another tab's marks are its own.
   expect(accessMarkOf(4, "origin")).toBeNull();
@@ -205,5 +205,5 @@ test("a remote with a finding shows the warning mark and its menu offers the fin
 });
 
 test("the picker's line names why a repository may be missing", () => {
-  expect(MISSING_REPOSITORY).toBe("Missing a repository? Its organisation may not have approved memegit.");
+  expect(MISSING_REPOSITORY).toBe("Missing a repository? Its organisation may not have approved GitPerseus.");
 });

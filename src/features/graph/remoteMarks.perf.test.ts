@@ -1,9 +1,9 @@
 /**
  * The graph's frame with every local branch carrying marks against the same graph without, and
  * with every row too crowded for its local marks (laid out twice).
- * The timing runs only when asked (`MEMEGIT_PERF=1`), as a measurement, never a gate:
+ * The timing runs only when asked (`PERSEUS_PERF=1`), as a measurement, never a gate:
  *
- *   MEMEGIT_PERF=1 NODE_OPTIONS=--expose-gc npx vitest run src/features/graph/remoteMarks.perf.test.ts
+ *   PERSEUS_PERF=1 NODE_OPTIONS=--expose-gc npx vitest run src/features/graph/remoteMarks.perf.test.ts
  *
  * What always runs: a frame makes no `Path2D` after the first and works out no marks; with
  * 1,000 rows of labels in view, a frame, the hit test and the hidden count allocate no map,
@@ -216,7 +216,7 @@ test("with 1,000 rows of labels, folded and not, placing them allocates no map, 
   expect(calls.pillMarks).toBe(before);
 });
 
-test.skipIf(!process.env.MEMEGIT_PERF)("measure: a frame with every local branch marked against the same frame without", () => {
+test.skipIf(!process.env.PERSEUS_PERF)("measure: a frame with every local branch marked against the same frame without", () => {
   vi.stubGlobal("Path2D", class {});
   const data = rows();
   const plain = input(null, data);

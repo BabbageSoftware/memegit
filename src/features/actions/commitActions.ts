@@ -30,7 +30,7 @@ export const NO_HEAD = "There is no commit on the current branch yet";
 export const NOT_ON_BRANCH = "HEAD is not on a branch. Switch to a branch to reset it.";
 
 /** Why cherry-pick and revert are disabled for a merge commit. */
-export const MERGE_COMMIT = "memegit cannot do this with a merge commit: it needs a choice of parent";
+export const MERGE_COMMIT = "GitPerseus cannot do this with a merge commit: it needs a choice of parent";
 
 /**
  * The commit menu's entries for `commit`, in its order, separators included; `busy` (the

@@ -1,5 +1,5 @@
 /**
- * New versions of memegit, from the project's GitHub releases (`src-tauri/src/updates.rs`).
+ * New versions of GitPerseus, from the project's GitHub releases (`src-tauri/src/updates.rs`).
  *
  * `startUpdates` runs once the app has started. The first time (`auto_update` still null
  * in the settings) it asks, in a notice that stays until answered, whether updates install
@@ -7,7 +7,7 @@
  * looks for a new version at once and every {@link CHECK_EVERY_MS}:
  *
  * - updates install automatically: the new version is downloaded in the background and
- *   installed when memegit quits; a notice says so and offers `Restart now`.
+ *   installed when GitPerseus quits; a notice says so and offers `Restart now`.
  * - otherwise: a notice says a new version is available and offers `Update now`. It stays
  *   until dismissed, and every later look raises it again while the version is still new,
  *   so the person is reminded.
@@ -39,7 +39,7 @@ function askOnce(): void {
   };
   addNotification({
     kind: "info",
-    message: "Install new versions of memegit automatically? They download in the background and install when you quit memegit. You can change this in Settings.",
+    message: "Install new versions of GitPerseus automatically? They download in the background and install when you quit GitPerseus. You can change this in Settings.",
     detail: null,
     action: { label: "Install automatically", repoId: null, run: choose(true) },
     also: { label: "Ask me first", repoId: null, run: choose(false) },
@@ -57,11 +57,11 @@ function installNow(dismiss: () => void): void {
   );
 }
 
-/** Says `found` is ready and installs when memegit quits, offering a restart now. */
+/** Says `found` is ready and installs when GitPerseus quits, offering a restart now. */
 function sayReady(found: UpdateFound): void {
   addNotification({
     kind: "info",
-    message: `memegit ${found.version} is ready. It installs when you quit memegit.`,
+    message: `GitPerseus ${found.version} is ready. It installs when you quit GitPerseus.`,
     detail: found.notes ?? null,
     action: { label: "Restart now", repoId: null, run: installNow },
     leaves: false,
@@ -73,7 +73,7 @@ function sayReady(found: UpdateFound): void {
 function remind(found: UpdateFound): void {
   addNotification({
     kind: "info",
-    message: `memegit ${found.version} is available. You have ${found.current_version}.`,
+    message: `GitPerseus ${found.version} is available. You have ${found.current_version}.`,
     detail: found.notes ?? null,
     action: { label: "Update now", repoId: null, run: installNow },
     leaves: false,
@@ -93,7 +93,7 @@ export async function look(): Promise<void> {
     if (!found) return;
     automatic = (await commands.settingsGet()).auto_update === true;
   } catch (e) {
-    console.warn("memegit: could not look for a new version:", toCoreError(e).message);
+    console.warn("perseus: could not look for a new version:", toCoreError(e).message);
     return;
   }
   if (!automatic) {

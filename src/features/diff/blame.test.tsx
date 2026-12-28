@@ -196,7 +196,7 @@ test("each new refusal says why in its own words", async () => {
   const words: [BlameAnswer, string][] = [
     [{ Refused: "Filtered" }, "Blame is not shown for files that pass through a filter, such as Git LFS files."],
     [{ Refused: "PartialClone" }, "Blame is not shown: this repository is a partial clone, and the history of this file may not be on this computer."],
-    [{ Refused: "TooMuchOutput" }, "Blame is not shown: Git's answer for this file is larger than memegit reads."],
+    [{ Refused: "TooMuchOutput" }, "Blame is not shown: Git's answer for this file is larger than GitPerseus reads."],
   ];
   act(() => setBlameOn(1, true));
   for (const [answer, sentence] of words) {

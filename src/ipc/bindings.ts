@@ -77,14 +77,14 @@ export const commands = {
 	graphSearch: (id: RepoId, query: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphMatches_Serialize>("graph_search", { id, query }, options),
 	/**
 	 * Matches `skip..skip + 500`, newest first, of a search of the whole history of tab `id`'s
-	 * graph's scope for `query` (see `memegit_core::graph::search_history`): every commit, not
+	 * graph's scope for `query` (see `perseus_core::graph::search_history`): every commit, not
 	 * only the loaded ones, whose message, author name or e-mail contains `query` (taken
 	 * literally, ignoring case), or whose id starts with it (4 to 64 hexadecimal digits). Each
 	 * match says its row in the current graph, if it has one.
 	 * 
 	 * Runs as operation `op_id` (a UUID, checked by `AppState::op_begin`), which `op_cancel`
 	 * ends at once (`Cancelled`). A `query` holding NUL, or longer than
-	 * `memegit_core::graph::MAX_HISTORY_QUERY` bytes, is refused before anything is read. The
+	 * `perseus_core::graph::MAX_HISTORY_QUERY` bytes, is refused before anything is read. The
 	 * scope and e-mail are the graph's, never the interface's. Runs no Git and logs nothing.
 	 */
 	graphSearchHistory: (id: RepoId, query: string, skip: number, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphHistory_Serialize>("graph_search_history", { id, query, skip, opId }, options),
@@ -244,14 +244,14 @@ export const commands = {
 	updateInstall: (options?: InvokeOptions) => __TAURI_INVOKE<null>("update_install", undefined, options),
 	/**
 	 * Waits for the login shell's environment lookup to finish, then says why Git runs
-	 * with the environment memegit was started with instead, or `None` when it does not.
+	 * with the environment GitPerseus was started with instead, or `None` when it does not.
 	 * The reason names the shell and what went wrong; it never holds a variable's value.
 	 * `None` too when Git was not found: then no Git command runs at all.
 	 */
 	shellEnvFallback: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("shell_env_fallback", undefined, options),
 	/**
 	 * Why Git cannot ask for a password or passphrase in this run (the askpass helper was
-	 * not found beside memegit, or the prompt service did not start), for a notice at
+	 * not found beside GitPerseus, or the prompt service did not start), for a notice at
 	 * startup like [`shell_env_fallback`]'s; `None` when prompts work.
 	 */
 	promptHelperMissing: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("prompt_helper_missing", undefined, options),
@@ -991,7 +991,7 @@ export const commands = {
 	 * 
 	 * Refused before anything is made, among other checks: no sign-in or no `repo`
 	 * permission, a `remote` that is not, byte for byte, a configured remote with a GitHub
-	 * address, and a `name` that is not one memegit adds or is taken. The request runs
+	 * address, and a `name` that is not one GitPerseus adds or is taken. The request runs
 	 * outside every write turn and is logged as `Fork OWNER/NAME on GitHub`; the remote is
 	 * added last, as an ordinary step, so `RepoChanged` is sent only when the fork ended
 	 * well.
@@ -1012,7 +1012,7 @@ export const commands = {
 	githubOpen: (id: RepoId, what: Open, options?: InvokeOptions) => __TAURI_INVOKE<null>("github_open", { id, what }, options),
 	/**
 	 * Opens, in the browser, the page of the finding held for remote `remote` of tab `id`: the
-	 * app's access page on GitHub (an organisation that has not approved memegit, a repository
+	 * app's access page on GitHub (an organisation that has not approved GitPerseus, a repository
 	 * not visible), the organisation's sign-on page, or the repository's page (read only).
 	 * `remote` is untrusted: only compared with the names the marks are held by. `true` when
 	 * a page was opened; `false`, with nothing opened, when no finding is held for it any more
@@ -1021,7 +1021,7 @@ export const commands = {
 	 */
 	githubAccessOpen: (id: RepoId, remote: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("github_access_open", { id, remote }, options),
 	/**
-	 * Opens memegit's access page on GitHub (the OAuth App's page under the person's
+	 * Opens GitPerseus's access page on GitHub (the OAuth App's page under the person's
 	 * settings, where each organisation is granted or asked for access). Takes nothing.
 	 */
 	githubAppAccessOpen: (options?: InvokeOptions) => __TAURI_INVOKE<null>("github_app_access_open", undefined, options),
@@ -1075,7 +1075,7 @@ export const commands = {
 	 */
 	prRefresh: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<PrRefresh_Serialize>("pr_refresh", { id }, options),
 	/**
-	 * Opens pull request `number` of repository `id` in the browser, only when memegit knows
+	 * Opens pull request `number` of repository `id` in the browser, only when GitPerseus knows
 	 * it: one the panel's list holds for the repository, remote and account as they are now;
 	 * one held for the current branch; or one created here this session, into the repository
 	 * behind the active remote now or into its parent as the held list names it. Any other
@@ -1560,7 +1560,7 @@ export type BlameRefusal =
 "Filtered" | 
 /**
  *  The repository is a partial clone and Git failed, most likely for objects it does not
- *  have: memegit never lets a read fetch them.
+ *  have: GitPerseus never lets a read fetch them.
  */
 "PartialClone" | 
 /**  Git printed more than [`MAX_OUTPUT`] for it. */
@@ -1754,7 +1754,7 @@ export type CannotUndo =
  */
 "ChangedInSettings" | 
 /**
- *  The remote's name is outside memegit's name rule (Git allows `team/fork`), so the
+ *  The remote's name is outside GitPerseus's name rule (Git allows `team/fork`), so the
  *  step kept no name to undo it by.
  */
 "NameOutsideRule" | 
@@ -2198,7 +2198,7 @@ export type ErrorKind =
 "BareRepo" | 
 /**  No usable `git` program was found. */
 "GitMissing" | 
-/**  The `git` program found is older than the version memegit needs. */
+/**  The `git` program found is older than the version GitPerseus needs. */
 "GitTooOld" | 
 /**
  *  A path from the interface the core may not act on: not inside the working tree, or
@@ -2271,7 +2271,7 @@ export type ErrorKind =
  */
 "PullAlreadyOpen" | 
 /**
- *  GitHub refused a pull request for a reason memegit does not tell apart ("any
+ *  GitHub refused a pull request for a reason GitPerseus does not tell apart ("any
  *  other 422"): the interface asks for the branch's open pull requests again.
  */
 "PullRefused" | 
@@ -2463,11 +2463,11 @@ export type FileDiff_Serialize = {
 	stamp: string,
 };
 
-/**  Why memegit's sign-in cannot reach a repository, as the check found it. */
+/**  Why GitPerseus's sign-in cannot reach a repository, as the check found it. */
 export type Finding = 
 /**
  *  `404`: the repository does not exist, this account cannot see it, or its
- *  organisation has not approved memegit. Its button opens the app's access page.
+ *  organisation has not approved GitPerseus. Its button opens the app's access page.
  */
 "NotVisible" | 
 /**
@@ -2482,7 +2482,7 @@ export type Finding =
 "SignOnNeeded" | 
 /**
  *  Any other `403` that is not a rate limit: the organisation restricts third-party
- *  apps and has not approved memegit. Its button opens the app's access page.
+ *  apps and has not approved GitPerseus. Its button opens the app's access page.
  */
 "OrgNotApproved";
 
@@ -2849,7 +2849,7 @@ export type GithubRepo = {
  *  per working folder per app run (each worktree counts once); the run goes on as before.
  *  Carries nothing from Git or from the address. Relayed from the prompt hub in `lib.rs`.
  *  The interface says: `This repository's own Git settings change how it connects.
- *  memegit will not use your GitHub sign-in here.`
+ *  GitPerseus will not use your GitHub sign-in here.`
  */
 export type GithubSignInBlocked = GithubSignInBlocked_Serialize | GithubSignInBlocked_Deserialize;
 
@@ -2861,7 +2861,7 @@ export type GithubSignInBlocked = GithubSignInBlocked_Serialize | GithubSignInBl
  *  per working folder per app run (each worktree counts once); the run goes on as before.
  *  Carries nothing from Git or from the address. Relayed from the prompt hub in `lib.rs`.
  *  The interface says: `This repository's own Git settings change how it connects.
- *  memegit will not use your GitHub sign-in here.`
+ *  GitPerseus will not use your GitHub sign-in here.`
  */
 export type GithubSignInBlocked_Deserialize = {
 	/**  The tab whose run raised the notice. */
@@ -2878,7 +2878,7 @@ export type GithubSignInBlocked_Deserialize = {
  *  per working folder per app run (each worktree counts once); the run goes on as before.
  *  Carries nothing from Git or from the address. Relayed from the prompt hub in `lib.rs`.
  *  The interface says: `This repository's own Git settings change how it connects.
- *  memegit will not use your GitHub sign-in here.`
+ *  GitPerseus will not use your GitHub sign-in here.`
  */
 export type GithubSignInBlocked_Serialize = {
 	/**  The tab whose run raised the notice. */
@@ -2933,7 +2933,7 @@ export type GithubSignInNeeded_Serialize = {
  *  Sent before a foreground push to an eligible `https://github.com/…` address starts, at
  *  most once per working folder per app run; the push goes on as before. Carries nothing from
  *  Git or from the address. The interface says: `This repository runs its own program when
- *  you push. memegit will not use your GitHub sign-in for pushes here.` Relayed from the
+ *  you push. GitPerseus will not use your GitHub sign-in for pushes here.` Relayed from the
  *  prompt hub in `lib.rs`.
  */
 export type GithubSignInPushBlocked = GithubSignInPushBlocked_Serialize | GithubSignInPushBlocked_Deserialize;
@@ -2944,7 +2944,7 @@ export type GithubSignInPushBlocked = GithubSignInPushBlocked_Serialize | Github
  *  Sent before a foreground push to an eligible `https://github.com/…` address starts, at
  *  most once per working folder per app run; the push goes on as before. Carries nothing from
  *  Git or from the address. The interface says: `This repository runs its own program when
- *  you push. memegit will not use your GitHub sign-in for pushes here.` Relayed from the
+ *  you push. GitPerseus will not use your GitHub sign-in for pushes here.` Relayed from the
  *  prompt hub in `lib.rs`.
  */
 export type GithubSignInPushBlocked_Deserialize = {
@@ -2960,7 +2960,7 @@ export type GithubSignInPushBlocked_Deserialize = {
  *  Sent before a foreground push to an eligible `https://github.com/…` address starts, at
  *  most once per working folder per app run; the push goes on as before. Carries nothing from
  *  Git or from the address. The interface says: `This repository runs its own program when
- *  you push. memegit will not use your GitHub sign-in for pushes here.` Relayed from the
+ *  you push. GitPerseus will not use your GitHub sign-in for pushes here.` Relayed from the
  *  prompt hub in `lib.rs`.
  */
 export type GithubSignInPushBlocked_Serialize = {
@@ -2987,14 +2987,14 @@ export type GithubStatus_Deserialize = {
 	notice?: string | null,
 	/**
 	 *  Connected, and GitHub granted the `repo` permission, so the person's repositories
-	 *  can be listed. False for a sign-in kept before memegit asked for it, and once
+	 *  can be listed. False for a sign-in kept before GitPerseus asked for it, and once
 	 *  GitHub refuses a listing for want of it. Known without a request.
 	 */
 	can_list: boolean,
 	/**
 	 *  Said once, by the generate that put the key in place, when it could not remove a
-	 *  file it made (`memegit's new SSH key is in place. A leftover file could not be
-	 *  removed: PATH. memegit does not use it; you can delete it.`); `None` otherwise. Left
+	 *  file it made (`GitPerseus's new SSH key is in place. A leftover file could not be
+	 *  removed: PATH. GitPerseus does not use it; you can delete it.`); `None` otherwise. Left
 	 *  out when `None`, so a status built by hand may leave it out.
 	 */
 	key_notice?: string | null,
@@ -3014,14 +3014,14 @@ export type GithubStatus_Serialize = {
 	notice: string | null,
 	/**
 	 *  Connected, and GitHub granted the `repo` permission, so the person's repositories
-	 *  can be listed. False for a sign-in kept before memegit asked for it, and once
+	 *  can be listed. False for a sign-in kept before GitPerseus asked for it, and once
 	 *  GitHub refuses a listing for want of it. Known without a request.
 	 */
 	can_list: boolean,
 	/**
 	 *  Said once, by the generate that put the key in place, when it could not remove a
-	 *  file it made (`memegit's new SSH key is in place. A leftover file could not be
-	 *  removed: PATH. memegit does not use it; you can delete it.`); `None` otherwise. Left
+	 *  file it made (`GitPerseus's new SSH key is in place. A leftover file could not be
+	 *  removed: PATH. GitPerseus does not use it; you can delete it.`); `None` otherwise. Left
 	 *  out when `None`, so a status built by hand may leave it out.
 	 */
 	key_notice?: string,
@@ -3408,7 +3408,7 @@ export type GraphRow = {
 export type GraphRun = {
 	/**  The generation of the graph that answered; rows of an older one are stale. */
 	generation: number,
-	/**  Newest first; see `memegit_core::graph::Run`. */
+	/**  Newest first; see `perseus_core::graph::Run`. */
 	commits: RunCommit[],
 	/**  Whether it stopped at `MAX_RUN` commits (a target past `REACH` rows does not set it). */
 	capped: boolean,
@@ -4359,7 +4359,7 @@ export type PrInput_Deserialize = {
 	reviewers: string[],
 	/**  Logins to assign: at most 10, each in a login's shape. */
 	assignees: string[],
-	/**  Label names: at most 20, each in the shape memegit sends (`pulls::is_label_name`). */
+	/**  Label names: at most 20, each in the shape GitPerseus sends (`pulls::is_label_name`). */
 	labels: string[],
 	/**  Push the branch first. */
 	push: boolean,
@@ -4393,7 +4393,7 @@ export type PrInput_Serialize = {
 	reviewers: string[],
 	/**  Logins to assign: at most 10, each in a login's shape. */
 	assignees: string[],
-	/**  Label names: at most 20, each in the shape memegit sends (`pulls::is_label_name`). */
+	/**  Label names: at most 20, each in the shape GitPerseus sends (`pulls::is_label_name`). */
 	labels: string[],
 	/**  Push the branch first. */
 	push: boolean,
@@ -4763,11 +4763,11 @@ export type PreviewKey =
 /**  Undo: the remote the step added removed. */
 "UndoRemoteRemove" | 
 /**
- *  The active remote written to `memegit.activeRemote` (also by a rename, and by an
+ *  The active remote written to `perseus.activeRemote` (also by a rename, and by an
  *  undo).
  */
 "RemoteSetActive" | 
-/**  `memegit.activeRemote` removed (a removal of the active remote, or an undo). */
+/**  `perseus.activeRemote` removed (a removal of the active remote, or an undo). */
 "UndoActiveRemoteUnset" | 
 /**  A linked worktree added for an existing branch (also an undo). */
 "WorktreeAdd" | 
@@ -4997,7 +4997,7 @@ export type Publish = {
 	/**  The tab of the repository to publish. */
 	id: RepoId,
 	/**
-	 *  The remote to add; refused unless it is a name memegit adds and not taken
+	 *  The remote to add; refused unless it is a name GitPerseus adds and not taken
 	 *  (`repos_write::check_new_remote`).
 	 */
 	remote: string,
@@ -5768,10 +5768,10 @@ export type RemoteLook_Deserialize = {
 	 */
 	next_active?: string | null,
 	/**
-	 *  The removal can be undone: memegit can keep everything its undo puts back (see
+	 *  The removal can be undone: GitPerseus can keep everything its undo puts back (see
 	 *  [`kept_settings`](crate::steps::remotes::kept_settings)). False when a setting of
 	 *  the remote, or one Git removes with it, may hold a password or token or is not
-	 *  text, and for a name outside memegit's name rule. The dialog then says so.
+	 *  text, and for a name outside GitPerseus's name rule. The dialog then says so.
 	 */
 	undoable: boolean,
 	/**
@@ -5811,10 +5811,10 @@ export type RemoteLook_Serialize = {
 	 */
 	next_active: string | null,
 	/**
-	 *  The removal can be undone: memegit can keep everything its undo puts back (see
+	 *  The removal can be undone: GitPerseus can keep everything its undo puts back (see
 	 *  [`kept_settings`](crate::steps::remotes::kept_settings)). False when a setting of
 	 *  the remote, or one Git removes with it, may hold a password or token or is not
-	 *  text, and for a name outside memegit's name rule. The dialog then says so.
+	 *  text, and for a name outside GitPerseus's name rule. The dialog then says so.
 	 */
 	undoable: boolean,
 	/**
@@ -6556,7 +6556,7 @@ export type StepKind =
 "DeleteRemoteBranch" | 
 /**  A remote added (`remote_add`); undone by removing it. */
 "RemoteAdd" | 
-/**  The active remote chosen (`remote_set_active`): the `memegit.activeRemote` setting. */
+/**  The active remote chosen (`remote_set_active`): the `perseus.activeRemote` setting. */
 "RemoteSetActive" | 
 /**  A remote renamed (`remote_rename`). */
 "RemoteRename" | 
@@ -6618,9 +6618,9 @@ export type StepsChanged = {
 /**
  *  A step in repository `id` moved HEAD and left the submodules at `paths` checked out at
  *  another commit than the one HEAD now records, where HEAD's old commit recorded another
- *  one too: memegit never updates a submodule. Sent from `lib.rs`, at most once per write
+ *  one too: GitPerseus never updates a submodule. Sent from `lib.rs`, at most once per write
  *  (a rebase that stops and is then finished is two), never with an empty list. The paths are the repository's own text. The interface says, as
- *  information: `Submodule PATH is not at the commit this branch records. memegit does not
+ *  information: `Submodule PATH is not at the commit this branch records. GitPerseus does not
  *  update submodules: run "git submodule update" in the terminal.`, or for several `N
  *  submodules are not at the commits this branch records. …`.
  */
@@ -6865,10 +6865,10 @@ export type UndoTarget_Serialize =
 	older: boolean,
 } }) & { Blocked?: never; Step?: never };
 
-/**  A newer version of memegit than the one running, as its release announces it. */
+/**  A newer version of GitPerseus than the one running, as its release announces it. */
 export type UpdateFound = UpdateFound_Serialize | UpdateFound_Deserialize;
 
-/**  A newer version of memegit than the one running, as its release announces it. */
+/**  A newer version of GitPerseus than the one running, as its release announces it. */
 export type UpdateFound_Deserialize = {
 	/**  The new version, as `1.2.3`. */
 	version: string,
@@ -6878,7 +6878,7 @@ export type UpdateFound_Deserialize = {
 	notes?: string | null,
 };
 
-/**  A newer version of memegit than the one running, as its release announces it. */
+/**  A newer version of GitPerseus than the one running, as its release announces it. */
 export type UpdateFound_Serialize = {
 	/**  The new version, as `1.2.3`. */
 	version: string,

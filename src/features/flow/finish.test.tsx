@@ -129,7 +129,7 @@ function deferred<T>() {
 }
 
 let release = () => {};
-async function hold(label = "Pushing memegit") {
+async function hold(label = "Pushing perseus") {
   const held = new Promise<void>((r) => (release = r));
   runWrite(1, label, () => held);
   await settle();
@@ -520,11 +520,11 @@ describe("running a finish", () => {
   });
 
   it("does not start while another write runs", async () => {
-    await hold("Pushing memegit");
+    await hold("Pushing perseus");
     await act(() => runFinish(bench, RELEASE, "Release 1.4.0"));
     expect(calls()).toEqual([]);
-    expect(said()).toEqual(["Wait for “Pushing memegit” to finish."]);
-    expect(writeInFlight(1)).toBe("Pushing memegit");
+    expect(said()).toEqual(["Wait for “Pushing perseus” to finish."]);
+    expect(writeInFlight(1)).toBe("Pushing perseus");
   });
 
   it("the stop notice's button opens the finish dialog again, also from another tab", async () => {
@@ -731,12 +731,12 @@ describe("where Finish is", () => {
     // A running write first.
     await hold();
     menu(localTarget("feature/login"));
-    expect([finishOf().disabled, finishOf().title]).toEqual([true, "Wait for “Pushing memegit” to finish"]);
+    expect([finishOf().disabled, finishOf().title]).toEqual([true, "Wait for “Pushing perseus” to finish"]);
   });
 
   it("is in the toolbar menu when the current branch is a flow branch", async () => {
     await followStatus(CLEAN);
-    render(<Toolbar bench={bench} refs={READY} name="memegit" head={READY.head} />);
+    render(<Toolbar bench={bench} refs={READY} name="perseus" head={READY.head} />);
     fireEvent.click(screen.getByRole("button", { name: "Git flow" }));
     const menuEl = screen.getByRole("menu", { name: "Git flow" });
     expect(within(menuEl).getAllByRole("menuitem").map((b) => b.textContent)).toEqual([
@@ -752,7 +752,7 @@ describe("where Finish is", () => {
 
     // On develop: no finish.
     refsNow = { ...READY, head: { Branch: "develop" } };
-    render(<Toolbar bench={bench} refs={refsNow} name="memegit" head={refsNow.head} />);
+    render(<Toolbar bench={bench} refs={refsNow} name="perseus" head={refsNow.head} />);
     fireEvent.click(screen.getByRole("button", { name: "Git flow" }));
     expect(screen.getAllByRole("menuitem").some((b) => b.textContent!.startsWith("Finish"))).toBe(false);
   });
@@ -763,7 +763,7 @@ describe("where Finish is", () => {
   }
   const workspace = (): WorkspaceContext => ({
     bench,
-    name: "memegit",
+    name: "perseus",
     status: () => CLEAN,
     selected: () => null,
     graph: () => null,
@@ -838,7 +838,7 @@ describe("Push tag", () => {
     }
     const ws: WorkspaceContext = {
       bench,
-      name: "memegit",
+      name: "perseus",
       status: () => CLEAN,
       selected: () => null,
       graph: () => null,

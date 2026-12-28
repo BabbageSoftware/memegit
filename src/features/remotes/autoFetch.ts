@@ -14,7 +14,7 @@
  *   link follows it. It stays out of the status bar, so the receipt of the person's last
  *   action stays there. When the streak's error is `SignInFailed` (the GitHub sign-in
  *   could not answer), that one notification offers `Connect…`. When it carries an access
- *   finding (a GitHub remote memegit's sign-in cannot reach), it is worded as the failed
+ *   finding (a GitHub remote GitPerseus's sign-in cannot reach), it is worded as the failed
  *   run's notice is (`github/access.ts`), with the finding's button; the core sends each
  *   finding once per remote, not every minute;
  * - whether the window is visible: once at the start (the timer fetches nothing before),

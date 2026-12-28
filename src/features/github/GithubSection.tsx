@@ -9,8 +9,8 @@
  *   sign-in.` (a fetch, push or clone to `https://github.com/…` can be answered by the
  *   sign-in when the core's conditions hold; otherwise the run uses the person's own
  *   credentials); under them, when the sign-in
- *   cannot list repositories (connected before memegit asked for `repo`, or GitHub
- *   refused a listing for want of it), `memegit cannot list your repositories yet.` and
+ *   cannot list repositories (connected before GitPerseus asked for `repo`, or GitHub
+ *   refused a listing for want of it), `GitPerseus cannot list your repositories yet.` and
  *   `Connect again`, which runs the same connect: the old sign-in stays until the new one
  *   arrives, and cancelling keeps it. With no key, `Generate an SSH key
  *   and add it to GitHub`; with one, `SSH key added to GitHub`, its fingerprint and

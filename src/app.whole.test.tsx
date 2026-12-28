@@ -210,7 +210,7 @@ test("Cmd+Z, Enter undoes the newest step of the active repository", async () =>
   commands.stepsList.mockImplementation((id: number) =>
     Promise.resolve(
       id === alpha.id
-        ? { steps: [], target: { Step: { number: 5, title: "Stage a.txt", finish: false, first_command: "memegit puts the saved staging area in place" } } }
+        ? { steps: [], target: { Step: { number: 5, title: "Stage a.txt", finish: false, first_command: "GitPerseus puts the saved staging area in place" } } }
         : { steps: [], target: { Nothing: { older: false } } },
     ),
   );
@@ -218,7 +218,7 @@ test("Cmd+Z, Enter undoes the newest step of the active repository", async () =>
     step: 5,
     title: "Undo: Stage a.txt",
     lines: [{ text: "Puts the staging area back as it was.", paths: [] }],
-    commands: ["memegit puts the saved staging area in place"],
+    commands: ["GitPerseus puts the saved staging area in place"],
     refusal: null,
   });
   commands.undoRun.mockResolvedValue({ title: "Stage a.txt", commit_message: null });

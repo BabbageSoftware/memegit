@@ -1216,13 +1216,13 @@ test("commit menu, a merge commit", () => {
         "danger": false,
         "disabled": true,
         "text": "Cherry-pick ddddddd",
-        "title": "memegit cannot do this with a merge commit: it needs a choice of parent",
+        "title": "GitPerseus cannot do this with a merge commit: it needs a choice of parent",
       },
       {
         "danger": false,
         "disabled": true,
         "text": "Revert ddddddd",
-        "title": "memegit cannot do this with a merge commit: it needs a choice of parent",
+        "title": "GitPerseus cannot do this with a merge commit: it needs a choice of parent",
       },
       {
         "danger": false,
@@ -1246,7 +1246,7 @@ test("commit menu, a merge commit", () => {
         "danger": false,
         "disabled": true,
         "text": "Rebase interactively from here…",
-        "title": "These commits include a merge. memegit does not rebase merges interactively.",
+        "title": "These commits include a merge. GitPerseus does not rebase merges interactively.",
       },
       {
         "danger": false,
@@ -1434,19 +1434,19 @@ test("run menu, a merge in it", () => {
         "danger": false,
         "disabled": true,
         "text": "Squash 3 commits…",
-        "title": "These commits include a merge. memegit does not rebase merges interactively.",
+        "title": "These commits include a merge. GitPerseus does not rebase merges interactively.",
       },
       {
         "danger": false,
         "disabled": true,
         "text": "Drop 3 commits…",
-        "title": "These commits include a merge. memegit does not rebase merges interactively.",
+        "title": "These commits include a merge. GitPerseus does not rebase merges interactively.",
       },
       {
         "danger": false,
         "disabled": true,
         "text": "Rebase interactively from here…",
-        "title": "These commits include a merge. memegit does not rebase merges interactively.",
+        "title": "These commits include a merge. GitPerseus does not rebase merges interactively.",
       },
       {
         "danger": false,

@@ -19,7 +19,7 @@ import { leftBehindMessage, startSubmodulesLeftBehind } from "./submodulesLeftBe
 
 afterEach(() => clearAll());
 
-const ADVICE = 'memegit does not update submodules: run "git submodule update" in the terminal.';
+const ADVICE = 'GitPerseus does not update submodules: run "git submodule update" in the terminal.';
 
 test("one submodule is named; several are counted", () => {
   expect(leftBehindMessage(["libs/sm"])).toBe(`Submodule libs/sm is not at the commit this branch records. ${ADVICE}`);

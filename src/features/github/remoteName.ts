@@ -14,7 +14,7 @@ export const remoteTaken = (name: string) => `A remote named ${oneLine(name)} al
 
 /**
  * What is wrong with `name` as a new remote's name, given the remotes `taken`: the names
- * memegit adds (letters, digits, `.`, `_`, `-`; not starting with `.` or `-`; not ending
+ * GitPerseus adds (letters, digits, `.`, `_`, `-`; not starting with `.` or `-`; not ending
  * with `.` or `.lock`; no `..`; not `HEAD`), and none taken, letter case aside.
  */
 export function remoteNameProblem(name: string, taken: readonly string[]): string | null {

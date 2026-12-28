@@ -19,7 +19,7 @@
  * setting at each such stop; the switch shows what the core saved, and a read answered
  * after a choice never undoes it.
  *
- * `Updates` is whether a new version of memegit downloads in the background and installs
+ * `Updates` is whether a new version of GitPerseus downloads in the background and installs
  * when the app quits (`features/updates`); off, and while the first start's question is
  * unanswered, a new version is only announced.
  */
@@ -293,7 +293,7 @@ export function GeneralSection({ top, fail }: Props) {
           Install updates automatically
         </label>
         <p id={updateHelp} className={HELP}>
-          A new version downloads in the background and installs when you quit memegit. When this is off, memegit
+          A new version downloads in the background and installs when you quit GitPerseus. When this is off, GitPerseus
           reminds you when a new version is available and installs it only when you press Update now.
         </p>
       </Row>

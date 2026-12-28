@@ -209,7 +209,7 @@ test("pullText holds every sentence of the design, verbatim", () => {
   expect(text.branchNotOnGithub("main")).toBe("main is not on GitHub. Push it, then try again.");
   expect(text.REFUSED).toBe("GitHub refused the pull request.");
   expect(text.SIGN_IN_AGAIN).toBe("Sign in to GitHub again.");
-  expect(text.NOT_ALLOWED).toBe("GitHub did not allow this. The repository's organization may need to approve memegit, or your account may not have access.");
+  expect(text.NOT_ALLOWED).toBe("GitHub did not allow this. The repository's organization may need to approve GitPerseus, or your account may not have access.");
   expect(text.RATE_LIMITED).toBe("GitHub's request limit is reached. Try again later.");
   expect(text.UNREACHABLE).toBe("Could not reach GitHub. Try again.");
   // The chip and the log.
@@ -277,7 +277,7 @@ test("a refused open is reported as a failed action", async () => {
 test("the chips stand straight after the branch's name in the top bar", async () => {
   const refs = refsOf();
   const bench: Workbench = { repoId: 1, refs: () => refs, watch: () => ({ signal: new AbortController().signal, stop: () => {} }), openDialog: () => {} };
-  render(<Toolbar bench={bench} refs={refs} name="memegit" head={refs.head} />);
+  render(<Toolbar bench={bench} refs={refs} name="perseus" head={refs.head} />);
   await flush();
   await answer([pr(12)]);
   const name = screen.getByText("main");
@@ -322,13 +322,13 @@ test("a new branch, a new active remote and a new address each ask once; an unre
 test("a fetch, a pull and a push each ask once when they end", async () => {
   await show(refsOf());
   await answer([]);
-  await act(async () => void (await fetchRepo(1, "memegit")));
+  await act(async () => void (await fetchRepo(1, "perseus")));
   expect(commands.prRefresh).toHaveBeenCalledTimes(2);
   await answer([]);
-  await act(async () => void (await pullRepo(1, "memegit")));
+  await act(async () => void (await pullRepo(1, "perseus")));
   expect(commands.prRefresh).toHaveBeenCalledTimes(3);
   await answer([]);
-  await act(async () => void (await pushRepo(1, "memegit", null, null, null)));
+  await act(async () => void (await pushRepo(1, "perseus", null, null, null)));
   expect(commands.prRefresh).toHaveBeenCalledTimes(4);
 });
 
@@ -347,7 +347,7 @@ test("a fetch by hand that tells its new status asks once, not twice", async () 
     await new Promise((r) => setTimeout(r, 0));
     return null;
   });
-  await act(async () => void (await fetchRepo(1, "memegit")));
+  await act(async () => void (await fetchRepo(1, "perseus")));
   expect(commands.prRefresh).toHaveBeenCalledTimes(2);
 });
 
@@ -458,7 +458,7 @@ test("refreshes asked for while one is in flight for the same key run once more 
   await flush();
   expect(commands.prRefresh).toHaveBeenCalledTimes(1);
   // A push that ends while the request runs is not lost.
-  await act(async () => void (await pushRepo(1, "memegit", null, null, null)));
+  await act(async () => void (await pushRepo(1, "perseus", null, null, null)));
   expect(commands.prRefresh).toHaveBeenCalledTimes(1);
   await answer([pr(12)]);
   expect(chipNames()).toEqual(["#12"]);

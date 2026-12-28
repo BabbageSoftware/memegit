@@ -15,7 +15,7 @@ const commands = await vi.hoisted(async () => ({
   promptCurrent: vi.fn(() => Promise.resolve([])),
   shellEnvFallback: vi.fn(() => Promise.resolve(null)),
   promptHelperMissing: vi.fn(() => Promise.resolve(null)),
-  // No new version of memegit.
+  // No new version of GitPerseus.
   updateCheck: vi.fn(() => Promise.resolve(null)),
   appVersion: vi.fn(),
   startupCheck: vi.fn(),
@@ -127,12 +127,12 @@ beforeEach(() => {
 test("App renders the app name and version from app_version()", async () => {
   render(<App />);
   expect(await screen.findByText("9.8.7")).toBeTruthy();
-  expect(screen.getByText("memegit")).toBeTruthy();
+  expect(screen.getByText("GitPerseus")).toBeTruthy();
 });
 
 test("the window's right-click guard is on: no browser menu on the app's name, a Control-click on the Open button runs nothing", async () => {
   render(<App />);
-  const name = await screen.findByText("memegit");
+  const name = await screen.findByText("GitPerseus");
   expect(fireEvent.contextMenu(name)).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "Open…" }), { ctrlKey: true });
   expect(commands.repoOpenDialog).not.toHaveBeenCalled();
@@ -433,7 +433,7 @@ test("the header's repository name and HEAD are cut to their room", async () => 
 test("a startup failure that is not about Git's version says what it is once, and Retry checks again", async () => {
   commands.startupCheck.mockRejectedValueOnce({ kind: "Io", message: "The settings folder cannot be created.", detail: "permission denied" });
   render(<App />);
-  expect(await screen.findByRole("heading", { name: "memegit could not start" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "GitPerseus could not start" })).toBeTruthy();
   expect(screen.queryByText(/Git 2\.35/)).toBeNull();
   expect(screen.getAllByText("The settings folder cannot be created.")).toHaveLength(1);
   expect(screen.getByText("permission denied")).toBeTruthy();
@@ -446,7 +446,7 @@ test("a startup failure that is not about Git's version says what it is once, an
 test("a missing Git is named as missing, not as too old", async () => {
   commands.startupCheck.mockRejectedValue({ kind: "GitMissing", message: "git was not found on PATH.", detail: null });
   render(<App />);
-  expect(await screen.findByRole("heading", { name: /memegit cannot find Git/ })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: /GitPerseus cannot find Git/ })).toBeTruthy();
   expect(screen.queryByText(/2\.35 or newer/)).toBeNull();
 });
 

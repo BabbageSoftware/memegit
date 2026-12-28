@@ -1,6 +1,6 @@
 /**
  * `Delete REMOTE/NAME…`: deleting a branch on the server, always asked first. It says
- * `Delete NAME on REMOTE? This removes the branch on the server for everyone. memegit
+ * `Delete NAME on REMOTE? This removes the branch on the server for everyone. GitPerseus
  * cannot undo it.`, and when local branches track it, names them and says they are kept.
  * The button says exactly what it does: `Delete REMOTE/NAME`. Mounted while open only.
  *
@@ -79,7 +79,7 @@ export function DeleteRemoteBranchDialog({ bench, remote, name, oid, onClose }: 
             {`Delete ${oneLine(name)} on ${oneLine(remote)}?`}
           </h2>
           <div id={linesId} className="flex select-text flex-col gap-2 break-words">
-            <p className="text-danger">This removes the branch on the server for everyone. memegit cannot undo it.</p>
+            <p className="text-danger">This removes the branch on the server for everyone. GitPerseus cannot undo it.</p>
             {kept && <p>{kept}</p>}
           </div>
           {busy && <p className="text-xs text-fg-muted">{busy}.</p>}

@@ -42,7 +42,7 @@ export type RemoteOp = {
   kind: OpKind;
   /** The repository it runs in; null for a clone. */
   repoId: RepoId | null;
-  /** What is running, e.g. "Fetching memegit". Never holds an address. */
+  /** What is running, e.g. "Fetching perseus". Never holds an address. */
   label: string;
   /** Git's phase name ("Receiving objects"), from the core's fixed list; null before the first. */
   phase: string | null;

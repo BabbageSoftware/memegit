@@ -68,7 +68,7 @@ test("hiddenLabels is false when every label fits", () => {
 });
 
 test("hiddenLabels is true for a cut first name", () => {
-  expect(hiddenLabels(row([local("2026-12-21-memegit-look")]), 160, null, new TextFitter())).toBe(true);
+  expect(hiddenLabels(row([local("2026-12-21-perseus-look")]), 160, null, new TextFitter())).toBe(true);
 });
 
 test("hiddenLabels is true when a count is placed", () => {
@@ -80,7 +80,7 @@ test("hiddenLabels agrees with what drawGraph drew at 80, 160 and 360 px", () =>
   const rows = [
     row([local("main")]),
     row([HEAD, local("main"), remote("origin/main"), local("typo-for-play-gy"), tag("v1")]),
-    row([local("2026-12-21-memegit-look"), local("x")]),
+    row([local("2026-12-21-perseus-look"), local("x")]),
     row([tag("v1"), tag("v2")]),
     row([HEAD, local("feature")]),
   ];
@@ -201,7 +201,7 @@ describe("a local branch on a remote carries its server's icons", () => {
   const marks = localMarks([
     ["main", marksFor([github])],
     ["fix", marksFor([github, other])],
-    ["2026-12-21-memegit-look", marksFor([github])],
+    ["2026-12-21-perseus-look", marksFor([github])],
   ]);
   const one = MARK_GAP + MARK_SIZE;
   /** Every local branch's pill starts with the local mark, before its name. */
@@ -294,7 +294,7 @@ describe("a local branch on a remote carries its server's icons", () => {
   });
 
   test("a pill shortened for lack of room shortens the name, never the icons", () => {
-    const r = row([local("2026-12-21-memegit-look")]);
+    const r = row([local("2026-12-21-perseus-look")]);
     const plain = frame(r, 160, null, null).texts[0];
     const { texts, drawnMarks } = frame(r, 160, null, marks);
     expect(texts[0].endsWith("…")).toBe(true);
@@ -319,7 +319,7 @@ describe("a local branch on a remote carries its server's icons", () => {
     const all = (kind: "github" | "gitlab" | "bitbucket" | "other", remote: string) => ({ remote, server: { kind, host: null } });
     const four = marksFor([all("gitlab", "a"), all("github", "b"), all("other", "c"), all("bitbucket", "d")]);
     const three = marksFor([all("gitlab", "a"), all("github", "b"), all("other", "c")]);
-    const LONG = "2026-12-21-memegit-look";
+    const LONG = "2026-12-21-perseus-look";
     const narrow = localMarks([
       [LONG, four],
       ["x", three],
@@ -542,7 +542,7 @@ describe("a remote branch's pill starts with its server's icon; a local pill fol
   });
 
   test("the narrowest column: a remote pill keeps its icon and shortens its name, then joins the hidden labels whole", () => {
-    const LONG = "origin/2026-12-21-memegit-look";
+    const LONG = "origin/2026-12-21-perseus-look";
     const end = REFS_MIN - PAD;
     // First on its row: the icon stays, the name is cut.
     const alone = row([remote(LONG)]);
@@ -708,7 +708,7 @@ describe("a local branch's pill starts with the local mark", () => {
   });
 
   test("cut to fit, the pill keeps its mark whole and cuts the name", () => {
-    const r = row([local("2026-12-21-memegit-look")]);
+    const r = row([local("2026-12-21-perseus-look")]);
     const { out } = frame(r, REFS_MIN, null);
     expect(out[0]).toEqual({ what: LOCAL, x: PAD + 4, right: PAD + 4 + MARK_SIZE });
     expect(out[1].what.endsWith("…")).toBe(true);
@@ -801,13 +801,13 @@ describe("a local branch's pill starts with the local mark", () => {
 
   test("a name cut with 3 characters or more keeps the mark; with fewer, the mark gives way", () => {
     // Alone at 80 px: `2026-…` beside the mark.
-    const alone = row([local("2026-12-21-memegit-look")]);
+    const alone = row([local("2026-12-21-perseus-look")]);
     const { out } = frame(alone, REFS_MIN, null);
     expect(out[0].what).toBe(LOCAL);
     expect(out[1].what).toBe("2026-…");
     // With a count to keep room for, the mark would leave `20…` and `+1`: drawn without marks,
     // `2026…` and `b` both show.
-    const crowded = row([local("2026-12-21-memegit-look"), local("b")]);
+    const crowded = row([local("2026-12-21-perseus-look"), local("b")]);
     expect(frame(crowded, REFS_MIN, null).out.map((d) => d.what)).toEqual(["2026…", "b"]);
     agrees(crowded, REFS_MIN, null, null);
   });

@@ -96,7 +96,7 @@ test("connected without a key: generate one, then its fingerprint shows", async 
 });
 
 test("a generate that put the key in place but left a file says so once, and shows the key", async () => {
-  const said = "memegit's new SSH key is in place. A leftover file could not be removed: /x/memegit_ed25519.new.1-2. memegit does not use it; you can delete it.";
+  const said = "GitPerseus's new SSH key is in place. A leftover file could not be removed: /x/perseus_ed25519.new.1-2. GitPerseus does not use it; you can delete it.";
   commands.githubStatus.mockResolvedValue(status({ connected: true, login: "octocat" }));
   commands.githubGenerateKey.mockResolvedValue({ ...status({ connected: true, login: "octocat", key_fingerprint: FP }), key_notice: said });
   render(<GithubSection top />);
@@ -335,7 +335,7 @@ test("connected without the repo permission: the sentence and Connect again, whi
   commands.githubConnectStatus.mockResolvedValue("Starting");
   render(<GithubSection top />);
   await settle();
-  expect(CANNOT_LIST).toBe("memegit cannot list your repositories yet.");
+  expect(CANNOT_LIST).toBe("GitPerseus cannot list your repositories yet.");
   const line = screen.getByText(CANNOT_LIST);
   // Under `Connected as LOGIN`.
   expect(screen.getByText("Connected as octocat").compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

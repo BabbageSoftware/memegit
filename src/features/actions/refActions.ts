@@ -126,7 +126,7 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
       w({ id: "remote.setAddress", label: "Change address…", preview: "RemoteSetAddress", run: () => bench.openDialog({ kind: "RemoteAddress", name }) }),
       w({ id: "remote.remove", label: `Remove ${oneLine(name)}…`, danger: true, preview: "RemoteRemove", run: () => bench.openDialog({ kind: "RemoveRemote", name }) }),
       // Open on GitHub and Fork on GitHub…, on a remote whose address is on github.com; and
-      // the access finding's button, on a remote memegit's sign-in cannot reach.
+      // the access finding's button, on a remote GitPerseus's sign-in cannot reach.
       ...withSeparator([...accessEntries(bench, name), ...remoteGithubEntries(bench, name, busy)]),
     ];
   }

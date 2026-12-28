@@ -214,9 +214,9 @@ test("`✓ main`, `feature` and `v1` all show at 160 px; a shared `main` on 3 re
 
 test("a row that fits keeps its local marks; a cut name with 3 or more characters keeps its mark", () => {
   expect(check(row([local("main"), tag("v1")]), 160, null, marksOfRows([])).withLocal).toBe(true);
-  const cut = check(row([local("2026-12-21-memegit-look")]), REFS_MIN, null, marksOfRows([]));
+  const cut = check(row([local("2026-12-21-perseus-look")]), REFS_MIN, null, marksOfRows([]));
   expect(cut.withLocal).toBe(true);
-  expect(seen("2026-12-21-memegit-look", cut.pills[0].shown, false)).toBeGreaterThanOrEqual(3);
+  expect(seen("2026-12-21-perseus-look", cut.pills[0].shown, false)).toBeGreaterThanOrEqual(3);
 });
 
 /** A small seeded generator, so a failure names its case and repeats. */

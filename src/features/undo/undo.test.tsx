@@ -40,7 +40,7 @@ const PLAN = {
     { text: "Puts back the content of 8 files:", paths: ["a", "b", "c", "d", "e", "f", "g", "h"] },
     { text: "Puts the staging area back as it was.", paths: [] },
   ],
-  commands: ["memegit writes the saved content of 8 files back", "memegit puts the saved staging area in place"],
+  commands: ["GitPerseus writes the saved content of 8 files back", "GitPerseus puts the saved staging area in place"],
   refusal: null,
 };
 
@@ -193,7 +193,7 @@ test("Enter on Cancel cancels; a repeated or composing Enter runs nothing", asyn
 test("a failed undo is shown as the core's error and the dialog closes", async () => {
   commands.undoRun.mockRejectedValue({
     kind: "Git",
-    message: "The undo stopped half-way: memegit puts the saved staging area in place failed. Press ⌘Z to finish it.",
+    message: "The undo stopped half-way: GitPerseus puts the saved staging area in place failed. Press ⌘Z to finish it.",
     detail: "index.lock exists",
   });
   render(<Harness activeId={1} />);
@@ -202,7 +202,7 @@ test("a failed undo is shown as the core's error and the dialog closes", async (
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Undo" }));
   await settle();
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(screen.getByRole("alert").textContent).toContain("The undo stopped half-way: memegit puts the saved staging area in place failed. Press ⌘Z to finish it.");
+  expect(screen.getByRole("alert").textContent).toContain("The undo stopped half-way: GitPerseus puts the saved staging area in place failed. Press ⌘Z to finish it.");
   expect(screen.queryByText(/^Undone:/)).toBeNull();
 });
 
@@ -225,7 +225,7 @@ test("a refusal shows its reason and only Close", async () => {
 });
 
 /** The core's refusal of a stuck finish whose files cannot be looked at (engine.rs STUCK_FILES). */
-const STUCK_FILES = "memegit could not look at the files where the undo stopped, so it cannot finish it yet. Press ⌘Z again once they can be read, or drop the step.";
+const STUCK_FILES = "GitPerseus could not look at the files where the undo stopped, so it cannot finish it yet. Press ⌘Z again once they can be read, or drop the step.";
 
 /** Answers the Drop step confirmation with its action. */
 function confirmDrop() {
@@ -670,7 +670,7 @@ test("undoing a commit puts its message in an empty commit box and leaves a writ
     step: 3,
     title: "Undo: Commit: fix typo",
     lines: [{ text: "Moves main back to a1b2c3d; the changes stay staged.", paths: [] }],
-    commands: ["git update-ref -m 'memegit: undo Commit: fix typo' refs/heads/main aaaaaaa bbbbbbb"],
+    commands: ["git update-ref -m 'GitPerseus: undo Commit: fix typo' refs/heads/main aaaaaaa bbbbbbb"],
     refusal: null,
   });
   commands.undoRun.mockResolvedValue({ title: "Commit: fix typo", commit_message: "fix typo\n\nIn the README." });
@@ -752,7 +752,7 @@ function PaletteHarness() {
   );
 }
 
-const COMMIT_UNDO = "git update-ref -m 'memegit: undo Commit: fix' refs/heads/main aaaaaaa bbbbbbb";
+const COMMIT_UNDO = "git update-ref -m 'GitPerseus: undo Commit: fix' refs/heads/main aaaaaaa bbbbbbb";
 
 test("the palette lists Undo with the plan's first command, or disabled with the reason", async () => {
   const step: StepList = {
@@ -1086,7 +1086,7 @@ test("a Discard whose undoCover never answers is not stuck: a press after 5 s as
 
 test("the core's refusal to discard without its copy is shown as a write error", async () => {
   commands.status.mockResolvedValue(STATUS);
-  commands.discard.mockRejectedValue({ kind: "Internal", message: "memegit could not keep what undo needs, so nothing was changed.", detail: null });
+  commands.discard.mockRejectedValue({ kind: "Internal", message: "GitPerseus could not keep what undo needs, so nothing was changed.", detail: null });
   render(
     <>
       <Notices />
@@ -1100,7 +1100,7 @@ test("the core's refusal to discard without its copy is shown as a write error",
   passArming();
   fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));
   await settle();
-  expect(screen.getByRole("alert").textContent).toContain("memegit could not keep what undo needs, so nothing was changed.");
+  expect(screen.getByRole("alert").textContent).toContain("GitPerseus could not keep what undo needs, so nothing was changed.");
 });
 
 test("undoing Add worktree closes the tab that shows that worktree, as a removal does", async () => {

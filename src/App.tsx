@@ -282,9 +282,9 @@ export default function App() {
     const { kind, message, detail } = startup.error;
     // Only a Git problem is said to be one; the core's message says the rest, once.
     const heading =
-      kind === "GitTooOld" ? "memegit needs Git 2.35 or newer"
-      : kind === "GitMissing" ? "memegit cannot find Git"
-      : "memegit could not start";
+      kind === "GitTooOld" ? "GitPerseus needs Git 2.35 or newer"
+      : kind === "GitMissing" ? "GitPerseus cannot find Git"
+      : "GitPerseus could not start";
     return (
       <main className="flex h-screen flex-col items-center justify-center gap-2 bg-bg p-8 text-center text-fg">
         <h1 className="text-xl font-semibold">{heading}</h1>
@@ -352,7 +352,7 @@ export default function App() {
         </main>
       ) : (
         <main className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1">
-          <h1 className="text-2xl font-semibold">memegit</h1>
+          <h1 className="text-2xl font-semibold">GitPerseus</h1>
           {version && <p className="text-sm text-fg-muted">{version}</p>}
           {startup.state === "ready" && recent.length > 0 && (
             <ul aria-label="Recent repositories" className="mt-4 flex flex-col items-center gap-1 text-sm">

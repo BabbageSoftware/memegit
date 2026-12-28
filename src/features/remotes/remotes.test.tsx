@@ -29,7 +29,7 @@ const commands = await vi.hoisted(async () => ({
   promptCurrent: vi.fn(),
   shellEnvFallback: vi.fn(() => Promise.resolve(null)),
   promptHelperMissing: vi.fn(() => Promise.resolve(null)),
-  // No new version of memegit.
+  // No new version of GitPerseus.
   updateCheck: vi.fn(() => Promise.resolve(null)),
   status: vi.fn(),
   // A pull that stops with conflicts: the setting to resolve them at once is off, and the
@@ -969,7 +969,7 @@ test("a pull that returns Conflicts shows the conflict banner", async () => {
 const tab = (id: number, name: string) => ({ id, name, path: `/src/${name}`, head: { Branch: "main" } });
 
 test("CloneDialog takes a URL, picks a destination through pick_directory, and opens the result in a new tab", async () => {
-  commands.appVersion.mockResolvedValue("memegit 0.1.0");
+  commands.appVersion.mockResolvedValue("GitPerseus 0.1.0");
   commands.startupCheck.mockResolvedValue(null);
   commands.sessionRestore.mockResolvedValue({ tabs: [tab(1, "alpha")], active: 0, recent: [], dropped: [] });
   render(<App />);
@@ -1006,7 +1006,7 @@ test("CloneDialog takes a URL, picks a destination through pick_directory, and o
 });
 
 test("a password pasted in a clone address is said not to be used, and a user name is hinted at without echoing it", async () => {
-  commands.appVersion.mockResolvedValue("memegit 0.1.0");
+  commands.appVersion.mockResolvedValue("GitPerseus 0.1.0");
   commands.startupCheck.mockResolvedValue(null);
   commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [] });
   render(<App />);
@@ -1079,7 +1079,7 @@ test("the indicator's spoken progress changes at most once a second; the visible
 });
 
 test("a clone the core refuses can be tried again from its notice, with the address and folder kept", async () => {
-  commands.appVersion.mockResolvedValue("memegit 0.1.0");
+  commands.appVersion.mockResolvedValue("GitPerseus 0.1.0");
   commands.startupCheck.mockResolvedValue(null);
   commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [] });
   render(<App />);
@@ -1126,7 +1126,7 @@ test("a run that ends cancelled while its spoken text waits leaves no timer behi
 });
 
 test("a clone retried from its notice never shows or keeps a password typed in the address", async () => {
-  commands.appVersion.mockResolvedValue("memegit 0.1.0");
+  commands.appVersion.mockResolvedValue("GitPerseus 0.1.0");
   commands.startupCheck.mockResolvedValue(null);
   commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [], notices: [], seq: 1 });
   render(<App />);

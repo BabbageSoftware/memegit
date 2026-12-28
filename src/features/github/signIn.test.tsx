@@ -25,7 +25,7 @@ import { closeConnect } from "./connect";
 import { PublishDialog } from "./NewRepositoryDialog";
 import { BLOCKED, NEEDED, PUSH_BLOCKED } from "./SignInLayer";
 
-const SIGN_IN_FAILED = "memegit could not sign in to GitHub for this run. Connect again, or ask the organisation to allow memegit.";
+const SIGN_IN_FAILED = "GitPerseus could not sign in to GitHub for this run. Connect again, or ask the organisation to allow GitPerseus.";
 
 const alpha = { id: 1, name: "alpha", path: "/work/alpha", head: { Branch: "main" } };
 const beta = { id: 2, name: "be\u202eta", path: "/work/beta", head: { Branch: "trunk" } };
@@ -92,8 +92,8 @@ test("not connected, HTTPS to GitHub: information with Connect…, which opens t
 test("the repository's own settings, and a push hook: information with no button, for a tab that is not shown too", async () => {
   await emit("githubSignInBlocked", { id: beta.id, op_id: "op-2" });
   await emit("githubSignInPushBlocked", { id: beta.id, op_id: "op-3" });
-  expect(BLOCKED).toBe("This repository's own Git settings change how it connects. memegit will not use your GitHub sign-in here.");
-  expect(PUSH_BLOCKED).toBe("This repository runs its own program when you push. memegit will not use your GitHub sign-in for pushes here.");
+  expect(BLOCKED).toBe("This repository's own Git settings change how it connects. GitPerseus will not use your GitHub sign-in here.");
+  expect(PUSH_BLOCKED).toBe("This repository runs its own program when you push. GitPerseus will not use your GitHub sign-in for pushes here.");
   const shown = notifications();
   expect(shown.map((n) => [n.kind, n.message, n.action])).toEqual([
     ["info", PUSH_BLOCKED, null],

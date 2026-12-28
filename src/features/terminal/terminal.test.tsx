@@ -31,7 +31,7 @@ const commands = await vi.hoisted(async () => ({
   promptCurrent: vi.fn(() => Promise.resolve([])),
   shellEnvFallback: vi.fn(() => Promise.resolve(null)),
   promptHelperMissing: vi.fn(() => Promise.resolve(null)),
-  // No new version of memegit.
+  // No new version of GitPerseus.
   updateCheck: vi.fn(() => Promise.resolve(null)),
   // The active tab's references, read for the header and the status bar; not answered here.
   refsList: vi.fn(() => new Promise(() => {})),

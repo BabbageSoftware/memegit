@@ -649,7 +649,7 @@ describe("the GitHub tab", () => {
   test.each([
     ["not set up in this build", { ...CONNECTED, set_up: false, connected: false, login: null, can_list: false }, "GitHub sign-in is not set up in this build.", null],
     ["not connected", { ...CONNECTED, connected: false, login: null, can_list: false }, "Connect to GitHub to choose from your repositories.", "Connect…"],
-    ["connected but unable to list", { ...CONNECTED, can_list: false }, "memegit cannot list your repositories yet.", "Connect again"],
+    ["connected but unable to list", { ...CONNECTED, can_list: false }, "GitPerseus cannot list your repositories yet.", "Connect again"],
   ])("%s: its sentence, and GitHub is asked for nothing", async (_, status, sentence, button) => {
     commands.githubStatus.mockResolvedValue(status);
     render(<AddRemoteDialog bench={benchWith([{ name: "origin", address: "https://github.com/up/app.git" }])} taken={["origin"]} onClose={() => {}} onFork={() => {}} />);
@@ -701,7 +701,7 @@ describe("the GitHub tab", () => {
     expect(screen.queryByRole("textbox", { name: "Filter repositories" })).toBeNull();
     await act(async () => answer({ ...CONNECTED, can_list: false }));
     await flush();
-    expect(screen.getByText("memegit cannot list your repositories yet.")).toBeTruthy();
+    expect(screen.getByText("GitPerseus cannot list your repositories yet.")).toBeTruthy();
     expect(commands.githubReposStart).not.toHaveBeenCalled();
   });
 
@@ -724,7 +724,7 @@ describe("the GitHub tab", () => {
     await act(async () => answers[1]({ ...CONNECTED, can_list: false }));
     await act(async () => answers[0](CONNECTED));
     await flush();
-    expect(screen.getByText("memegit cannot list your repositories yet.")).toBeTruthy();
+    expect(screen.getByText("GitPerseus cannot list your repositories yet.")).toBeTruthy();
   });
 
   test("connected: Repository, the filter and the list; asked once, and kept while the tabs change", async () => {
@@ -929,7 +929,7 @@ describe("the GitHub tab", () => {
 
   test.each([
     ["SignedOut", "GitHub no longer accepts this sign-in. Connect again.", { ...CONNECTED, connected: false, login: null, can_list: false }, "Connect to GitHub to choose from your repositories.", "Connect…"],
-    ["NoPermission", "memegit cannot list your repositories yet. Connect again in the GitHub section of Settings.", { ...CONNECTED, can_list: false }, "memegit cannot list your repositories yet.", "Connect again"],
+    ["NoPermission", "GitPerseus cannot list your repositories yet. Connect again in the GitHub section of Settings.", { ...CONNECTED, can_list: false }, "GitPerseus cannot list your repositories yet.", "Connect again"],
   ])("GitHub refusing the listing (%s): the status read again moves the tab to its sentence", async (problem, message, after, sentence, button) => {
     commands.githubReposRead.mockResolvedValue(page([], { Failed: { problem, message } }));
     commands.githubStatus.mockResolvedValueOnce(CONNECTED).mockResolvedValue(after);

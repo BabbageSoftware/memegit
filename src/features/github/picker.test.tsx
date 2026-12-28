@@ -78,7 +78,7 @@ test("its layout: title, Refresh, filter, lines with private, the help line, the
   expect(document.activeElement).toBe(filter());
   expect(lines()).toEqual(["octocat/appprivate", "octocat/dotfiles", "some-org/serviceprivate"]);
   expect(screen.getByText(HELP, { exact: false })).toBeTruthy();
-  expect(HELP).toBe("Missing a repository? Its organisation may not have approved memegit.");
+  expect(HELP).toBe("Missing a repository? Its organisation may not have approved GitPerseus.");
   expect(form().value).toBe("SSH");
   expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
   expect(screen.queryByText(TRUNCATED)).toBeNull();
@@ -187,7 +187,7 @@ test("no network: one sentence and Retry, which asks again", async () => {
 test("a refused sign-in or a missing permission: the sentence, and no Retry", async () => {
   for (const [problem, message] of [
     ["SignedOut", "GitHub no longer accepts this sign-in. Connect again."],
-    ["NoPermission", "memegit cannot list your repositories yet. Connect again in the GitHub section of Settings."],
+    ["NoPermission", "GitPerseus cannot list your repositories yet. Connect again in the GitHub section of Settings."],
   ]) {
     commands.githubReposRead.mockResolvedValueOnce(page(1, [], 0, { Failed: { problem, message } }));
     await open();

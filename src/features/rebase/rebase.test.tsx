@@ -149,10 +149,10 @@ test("the warning line names the first remote branch", async () => {
 });
 
 test("a refusal of the read is shown and nothing can be rebased", async () => {
-  commands.rebaseList.mockRejectedValue({ kind: "GitFailed", message: "These commits include a merge. memegit does not rebase merges interactively." });
+  commands.rebaseList.mockRejectedValue({ kind: "GitFailed", message: "These commits include a merge. GitPerseus does not rebase merges interactively." });
   render(<RebaseDialog bench={bench} from={{ Commit: id("a") }} ontoName={null} onClose={onClose} />);
   await settle();
-  expect(screen.getByText("These commits include a merge. memegit does not rebase merges interactively.")).toBeTruthy();
+  expect(screen.getByText("These commits include a merge. GitPerseus does not rebase merges interactively.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Rebase" })).toBeNull();
 });
 
