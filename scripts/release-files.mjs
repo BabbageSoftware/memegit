@@ -121,7 +121,9 @@ export function winget(version, setup, description = DESCRIPTION) {
     // The installer is Tauri's NSIS one, per user (tauri.windows.conf.json). Its entry in
     // Apps & features is the key `memegit` with Publisher `memegit`: Tauri's template names
     // the key after the product and, with no `bundle.publisher` set, the publisher after the
-    // identifier's second part. Naming them lets winget match an installed copy.
+    // identifier's second part. Naming them lets winget match an installed copy. The locale
+    // manifest's Publisher differs on purpose: it is the name winget shows, while this one is
+    // what the installer registers.
     [`${PACKAGE_ID}.installer.yaml`]:
       wingetHeader(version, "installer") +
       `PackageIdentifier: ${q(PACKAGE_ID)}\n` +
@@ -150,7 +152,7 @@ export function winget(version, setup, description = DESCRIPTION) {
       `PackageIdentifier: ${q(PACKAGE_ID)}\n` +
       `PackageVersion: ${q(version)}\n` +
       `PackageLocale: ${q("en-US")}\n` +
-      `Publisher: ${q("Babbage Software")}\n` +
+      `Publisher: ${q("BabbageSoftware")}\n` +
       `PublisherUrl: ${q("https://github.com/BabbageSoftware")}\n` +
       `PublisherSupportUrl: ${q(`${REPO}/issues`)}\n` +
       `PackageName: ${q("memegit")}\n` +
