@@ -114,7 +114,7 @@ version = "0.5"
 
 [dependencies.sem-core]
 version = "0.29"
-# memegit: only the core grammars; no git2/libgit2, rayon or memmap2. The
+# perseus: only the core grammars; no git2/libgit2, rayon or memmap2. The
 # published manifest asks for ["git", "parallel", "grammar-all", "mmap"].
 # See vendor/README.md.
 features = ["grammar-core"]

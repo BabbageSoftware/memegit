@@ -49,7 +49,7 @@ use xxhash_rust::xxh3::Xxh3;
 use crate::model::entity::SemanticEntity;
 
 const SHARDS: usize = 8;
-// memegit: unused since `config()` is a constant (see below).
+// perseus: unused since `config()` is a constant (see below).
 #[allow(dead_code)]
 const DEFAULT_CAPACITY_BYTES: usize = 64 * 1024 * 1024;
 
@@ -63,19 +63,19 @@ struct Config {
     disk_dir: Option<PathBuf>,
 }
 
-// memegit: the configuration is a constant. The published `config()` read
+// perseus: the configuration is a constant. The published `config()` read
 // `SEM_PARSE_CACHE`, `SEM_PARSE_CACHE_BYTES`, `SEM_PARSE_CACHE_DISK`,
 // `SEM_PARSE_CACHE_DIR`, `XDG_CACHE_HOME` and `HOME` from the environment and,
-// when asked to, wrote entity lists to a directory on disk. memegit reads no
+// when asked to, wrote entity lists to a directory on disk. GitPerseus reads no
 // environment through a library and writes no file the person did not ask for,
 // so the cache is in memory only, with a fixed cap, and never on disk.
 // See vendor/README.md.
-const MEMEGIT_CAPACITY_BYTES: usize = 32 * 1024 * 1024;
+const PERSEUS_CAPACITY_BYTES: usize = 32 * 1024 * 1024;
 
 fn config() -> &'static Config {
     static CONFIG: Config = Config {
         enabled: true,
-        capacity_bytes: MEMEGIT_CAPACITY_BYTES,
+        capacity_bytes: PERSEUS_CAPACITY_BYTES,
         disk_dir: None,
     };
     &CONFIG

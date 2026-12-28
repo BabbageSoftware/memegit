@@ -93,7 +93,7 @@ use tree_sitter::{Node, Tree};
 use crate::host::{Host, SetScope};
 use crate::merge::PARSER_REGISTRY;
 
-// memegit: a bound on the depth of the element merge, which recursed once per level
+// perseus: a bound on the depth of the element merge, which recursed once per level
 // of a fragment's tree with no bound of its own; a fragment re-parsed from lines that
 // start inside a string or a comment can be as deep as its text is long. See
 // vendor/README.md, change five.
@@ -256,7 +256,7 @@ fn union_with(
 /// A refusal, said out loud when `WEAVE_DEBUG_ELEMENTS` is set: which guard
 /// declined. Always `None`.
 fn why<T>(reason: impl FnOnce() -> String) -> Option<T> {
-    // memegit: the `WEAVE_DEBUG_ELEMENTS` environment read (and the print to
+    // perseus: the `WEAVE_DEBUG_ELEMENTS` environment read (and the print to
     // stderr it switched on) is removed. See vendor/README.md.
     let _ = reason;
     None
@@ -376,7 +376,7 @@ struct M<'a> {
     scope: &'a dyn Fn() -> SetScope,
     /// base, ours, theirs
     srcs: [&'a str; 3],
-    // memegit: how many `merge_node` calls are open (change five).
+    // perseus: how many `merge_node` calls are open (change five).
     depth: std::cell::Cell<usize>,
 }
 
@@ -407,7 +407,7 @@ impl<'a> M<'a> {
         }
     }
 
-    // memegit: the depth counter of change five, around the published `merge_node`
+    // perseus: the depth counter of change five, around the published `merge_node`
     // (renamed `merge_node_within`). `merge_collection` reaches `merge_node` again for
     // each element it descends into, so this counts its levels too.
     fn merge_node(&self, n: [Node; 3]) -> Option<String> {

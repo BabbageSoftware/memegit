@@ -147,8 +147,8 @@ use crate::parser::plugins::code::languages::get_language_config;
 use crate::parser::registry::ParserRegistry;
 use crate::parser::scope_resolve::PrecomputedFileFacts;
 
-// memegit: the on-disk facts store is not built. Without the `facts-store` feature
-// (off in memegit's build) its CBOR calls answer "no": a load is a clean miss and a
+// perseus: the on-disk facts store is not built. Without the `facts-store` feature
+// (off in GitPerseus's build) its CBOR calls answer "no": a load is a clean miss and a
 // save fails, so the `ciborium` crates are not compiled. The merge never reaches here.
 #[cfg(not(feature = "facts-store"))]
 mod ciborium {

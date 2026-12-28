@@ -33,5 +33,5 @@ pub use merge::{
     EntityAudit, MergeResult, ResolutionStrategy, DECLINED_EXTENSIONS, LINE_RULE_EXTENSIONS,
 };
 pub use validate::{validate_merge, ModifiedEntity, SemanticWarning};
-// memegit: the element merge's depth bound (vendor/README.md, change five).
+// perseus: the element merge's depth bound (vendor/README.md, change five).
 pub use elements::{merge_went_too_deep, MAX_MERGE_DEPTH};
