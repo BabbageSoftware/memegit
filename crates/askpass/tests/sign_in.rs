@@ -538,12 +538,31 @@ fn traces_injected_settings_and_key_logs_are_removed_and_the_token_is_in_no_envi
         "GIT_CURL_VERBOSE=",
         "GIT_SSL_NO_VERIFY=",
         "SSLKEYLOGFILE=",
-        "GIT_CONFIG_COUNT=",
-        "GIT_CONFIG_KEY_0=",
-        "GIT_CONFIG_VALUE_0=",
     ] {
         assert!(!env.lines().any(|l| l.starts_with(gone)), "{gone} kept");
     }
+    // The injected setting (`http.proxy`) is gone: the only setting through the environment
+    // is the runner's own `submodule.recurse=false`, numbered alone. Anything else fails.
+    let mut settings: Vec<&str> = env
+        .lines()
+        .filter(|l| {
+            ["GIT_CONFIG_COUNT=", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"]
+                .iter()
+                .any(|p| l.starts_with(p))
+        })
+        .collect();
+    settings.sort_unstable();
+    assert_eq!(
+        settings,
+        [
+            "GIT_CONFIG_COUNT=1",
+            "GIT_CONFIG_KEY_0=submodule.recurse",
+            "GIT_CONFIG_VALUE_0=false",
+        ],
+        "{env}"
+    );
+    assert!(!env.contains("http.proxy"), "{env}");
+    assert!(!env.contains("127.0.0.1:9"), "{env}");
     // Trace2 is switched off by the runner for every run: present only as `0`.
     for off in ["GIT_TRACE2=", "GIT_TRACE2_EVENT=", "GIT_TRACE2_PERF="] {
         for line in env.lines().filter(|l| l.starts_with(off)) {

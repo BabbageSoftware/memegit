@@ -131,8 +131,9 @@ No undo reaches into a submodule, whatever `submodule.recurse` says: undo keeps 
 the work inside one. `reset --keep`, `switch` and `restore --worktree` are run with
 `--no-recurse-submodules` (each has had it since Git 2.23 or earlier, before the oldest Git
 memegit supports, 2.35), and every Git command an undo runs gets `submodule.recurse=false`
-through the environment (`engine::run_action`), which covers those with no such flag
-(`stash pop`, `worktree add`). An index put-back compares the entries again once it
+through the environment from the runner, as every command but a fetch, a push and a few others
+does ([writes.md](writes.md#no-command-reaches-into-a-submodule)), which covers those with no
+such flag (`stash pop`, `worktree add`). An index put-back compares the entries again once it
 holds `index.lock`, so a `git add` made after the check is never overwritten
 (`files::put_index_back`).
 

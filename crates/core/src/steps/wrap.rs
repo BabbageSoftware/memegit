@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 
 use crate::read::status::{OpKind, in_progress};
 use crate::steps::engine::blocking;
-use crate::steps::record::{self, Before, Record, records_run, refuses_without_record};
+use crate::steps::record::{self, Before, HeadRecord, Record, records_run, refuses_without_record};
 use crate::steps::scope::{self, MainRule, StepScope};
 use crate::steps::spec::{self, StepArgs, StepSpec, main_keys};
+use crate::steps::submodules;
 use crate::steps::{ANOTHER_PROGRAM, CannotUndo, Step, StepKind, UndoState, files, refs};
 use crate::write::history_ops::op_name;
 use crate::write::runner::epoch_ms;
@@ -73,6 +74,106 @@ impl RepoWriter {
     /// Set once; later calls are ignored.
     pub fn on_steps_changed(&self, listener: impl Fn() + Send + Sync + 'static) {
         self.steps.set_listener(Box::new(listener));
+    }
+
+    /// Calls `listener` with the paths of the submodules a step left behind: after a step
+    /// that moved HEAD, the submodules checked out at another commit than the one HEAD now
+    /// records, where HEAD's old commit recorded another one too ([`submodules`]). Called
+    /// from a look of its own after the write freed the turn and returned, never once this
+    /// writer is gone, at most once per write (a rebase that stops and is
+    /// then finished is two), never with an empty list. Set once; later calls are ignored.
+    /// With no listener nothing is looked at.
+    ///
+    /// [`submodules`]: crate::steps::submodules
+    pub fn on_submodules_left_behind(
+        &self,
+        listener: impl Fn(Vec<String>) + Send + Sync + 'static,
+    ) {
+        let _ = self.steps.behind_listener.set(Arc::new(listener));
+    }
+
+    /// Notes, inside the write turn, that a step of `kind` moved HEAD from `before` to
+    /// `after`, for [`RepoWriter::tell_left_behind`] to look at once the turn is freed. Only
+    /// compares the two records: nothing is read here.
+    fn note_head_move(&self, kind: StepKind, before: &HeadRecord, after: &HeadRecord) {
+        if self.steps.behind_listener.get().is_none()
+            || !submodules::may_leave_behind(kind)
+            || !submodules::moved(before, after)
+        {
+            return;
+        }
+        let mut pending = self
+            .steps
+            .behind_pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        pending.push((before.clone(), after.clone()));
+    }
+
+    /// Takes the HEAD moves the write holding the turn noted ([`RepoWriter::note_head_move`]),
+    /// for [`RepoWriter::tell_left_behind`] once the turn is freed. Taken while the turn is
+    /// still held: the next write's turn clears whatever a write left (`RepoWriter::take`).
+    pub(crate) fn take_head_moves(&self) -> Vec<(HeadRecord, HeadRecord)> {
+        std::mem::take(
+            &mut *self
+                .steps
+                .behind_pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
+    }
+
+    /// Starts the look for the submodules the HEAD moves `moves` of one write left behind,
+    /// taken together (from the first move's start to the last one's end): one notice per
+    /// write. Called with the write turn freed, and returns at once: the look runs on its
+    /// own (a blocking task, reads only), so it delays neither the write's result nor the
+    /// next write; a write that slips in between can at worst make the notice stale. It
+    /// holds the listener weakly: once this writer is gone (its tab closed) nothing is
+    /// told. A panic inside it ends only the look. In a repository with no `.gitmodules`
+    /// the look is one look at the file system.
+    pub(crate) fn tell_left_behind(&self, moves: Vec<(HeadRecord, HeadRecord)>) {
+        let (Some(listener), Some((before, _)), Some((_, after))) = (
+            self.steps.behind_listener.get(),
+            moves.first(),
+            moves.last(),
+        ) else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let listener = Arc::downgrade(listener);
+        let (repo, before, after) = (self.repo().clone(), before.clone(), after.clone());
+        let look = runtime.spawn_blocking(move || {
+            let paths = submodules::left_behind(&repo, &before, &after);
+            if let (false, Some(listener)) = (paths.is_empty(), listener.upgrade()) {
+                listener(paths);
+            }
+        });
+        let mut looks = self
+            .steps
+            .behind_looks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        looks.retain(|look| !look.is_finished());
+        looks.push(look);
+    }
+
+    /// Tests: waits until every look for submodules left behind started so far has ended
+    /// (and told its listener).
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub async fn submodule_looks_done(&self) {
+        let looks = std::mem::take(
+            &mut *self
+                .steps
+                .behind_looks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        for look in looks {
+            let _ = look.await;
+        }
     }
 
     /// Tests: the most content one step copies, in place of [`MAX_COPY_BYTES`].
@@ -167,10 +268,12 @@ impl RepoWriter {
     ) -> Result<T> {
         Box::pin(async move {
             let (result, tell) = self.run_step_unboxed(spec, &turn, body, false).await;
+            let moves = self.take_head_moves();
             drop(turn);
             if tell {
                 self.steps.notify();
             }
+            self.tell_left_behind(moves);
             result
         })
         .await
@@ -314,6 +417,7 @@ impl RepoWriter {
                 .unwrap_or_else(|_| self.after_failed(&before_record));
         record_cost += record_clock.elapsed();
         self.steps.set_last_cost(record_cost);
+        let heads = (spec.kind, before_record.head.clone(), after.head.clone());
 
         let undo = first_state(
             spec.kind,
@@ -416,6 +520,8 @@ impl RepoWriter {
         if logs_gc {
             scope::with(scope, turn.log_line(GC_HELD, Some(0), "", false)).await;
         }
+        let (kind, head_before, head_after) = heads;
+        self.note_head_move(kind, &head_before, &head_after);
         (result, true)
     }
 
@@ -446,6 +552,8 @@ impl RepoWriter {
             blocking(move || record::after(&spec, number, true, &held, &repo, &store))
                 .await
                 .unwrap_or_else(|_| self.after_failed(&before));
+        // From where the operation started to where it ended or stopped now.
+        let heads = (before.head.clone(), after.head.clone());
         let logs_gc = {
             let mut timeline = self.steps.timeline();
             let ended = after.in_progress.is_none();
@@ -478,6 +586,7 @@ impl RepoWriter {
         if logs_gc {
             scope::with(scope, turn.log_line(GC_HELD, Some(0), "", false)).await;
         }
+        self.note_head_move(kind, &heads.0, &heads.1);
         result
     }
 }
@@ -728,5 +837,91 @@ mod tests {
             }
         );
         assert_eq!(step.after.in_progress, None);
+    }
+
+    /// A HEAD move noted by a write that never told it (dropped or panicked before its turn
+    /// was freed) is cleared when the next turn is taken: the next write does not tell it.
+    #[tokio::test]
+    async fn a_move_a_lost_write_noted_is_not_told_by_the_next() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = crate::platform::canonical(root.path()).unwrap();
+        // A submodule checked out at C1, in a superproject whose HEAD (B) and index record
+        // C2, where its parent A recorded C1: B's move from A left it behind.
+        let sub = dir.join("sm");
+        std::fs::create_dir_all(&sub).unwrap();
+        git(&sub, &["init", "-q", "-b", "main"]);
+        let commit = |at: &Path, message: &str| {
+            git(
+                at,
+                &[
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@e",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    message,
+                ],
+            );
+            git(at, &["rev-parse", "HEAD"])
+        };
+        let c1 = commit(&sub, "c1");
+        let c2 = commit(&sub, "c2");
+        git(&sub, &["checkout", "-q", &c1]);
+        git(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(
+            dir.join(".gitmodules"),
+            "[submodule \"sm\"]\n\tpath = sm\n\turl = ./sm\n",
+        )
+        .unwrap();
+        git(&dir, &["add", ".gitmodules"]);
+        let gitlink = |id: &str| format!("160000,{id},sm");
+        git(
+            &dir,
+            &["update-index", "--add", "--cacheinfo", &gitlink(&c1)],
+        );
+        let a = commit(&dir, "a");
+        git(&dir, &["update-index", "--cacheinfo", &gitlink(&c2)]);
+        let b = commit(&dir, "b");
+        let head = |id: &str| HeadRecord::Branch {
+            name: "main".into(),
+            id: gix::ObjectId::from_hex(id.as_bytes()).unwrap(),
+        };
+
+        let env = crate::test_env::git_env(&dir);
+        let runner = GitRunner::new(
+            platform::locate_git().unwrap(),
+            EnvSource::fixed(env),
+            Arc::new(OpLog::new(|_| {})),
+            None,
+            None,
+        );
+        let writer = RepoWriter::new(Repo::open_isolated(&dir).unwrap(), Arc::new(runner), 1);
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = heard.clone();
+        writer.on_submodules_left_behind(move |paths| into.lock().unwrap().push(paths));
+        let told = async || {
+            writer.submodule_looks_done().await;
+            std::mem::take(&mut *heard.lock().unwrap())
+        };
+
+        // The move, told: the look finds `sm`.
+        writer.note_head_move(StepKind::Switch, &head(&a), &head(&b));
+        let moves = writer.take_head_moves();
+        writer.tell_left_behind(moves);
+        assert_eq!(told().await, [vec!["sm".to_string()]]);
+
+        // The same move, left by a write that never told it; the next write takes the turn.
+        writer.note_head_move(StepKind::Switch, &head(&a), &head(&b));
+        let turn = writer.turn().await.unwrap();
+        let moves = writer.take_head_moves();
+        drop(turn);
+        assert!(moves.is_empty());
+        writer.tell_left_behind(moves);
+        std::fs::write(dir.join("x.txt"), "x\n").unwrap();
+        writer.stage(&["x.txt".into()]).await.unwrap();
+        assert_eq!(told().await, Vec::<Vec<String>>::new());
     }
 }

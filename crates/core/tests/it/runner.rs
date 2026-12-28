@@ -226,6 +226,61 @@ async fn variables_git_sets_for_its_children_are_removed_and_profile_settings_ke
     assert_eq!(env["GIT_REFLOG_ACTION"], "chosen");
 }
 
+/// Every command but the allow-list's runs with `submodule.recurse=false`, after the
+/// settings the source passes, held gc's and the command's own, which all still arrive;
+/// `config` (on the list) reads the person's setting.
+#[tokio::test]
+async fn submodule_recurse_is_off_for_every_command_but_the_allow_lists() {
+    let repo = TestRepo::new();
+    repo.git(&["config", "submodule.recurse", "true"]);
+    let mut env = isolated_env(&repo);
+    env.insert("GIT_CONFIG_COUNT".into(), "1".into());
+    env.insert("GIT_CONFIG_KEY_0".into(), "memegit.test".into());
+    env.insert("GIT_CONFIG_VALUE_0".into(), "kept".into());
+    let s = setup_with(repo, EnvSource::fixed(env), None);
+
+    let mut c = cmd(&["var", "-l"]);
+    c.hold_gc = true;
+    c.config = vec![("memegit.own".into(), "set".into())];
+    let out = String::from_utf8(s.writer.run(c).await.unwrap().stdout).unwrap();
+    let lines: Vec<&str> = out.lines().collect();
+    for line in ["memegit.test=kept", "gc.auto=0", "memegit.own=set"] {
+        assert!(lines.contains(&line), "{line} in {out}");
+    }
+    let last = lines
+        .iter()
+        .rev()
+        .find(|l| l.starts_with("submodule.recurse="));
+    assert_eq!(last, Some(&"submodule.recurse=false"), "{out}");
+
+    let out = s
+        .writer
+        .run(cmd(&["config", "--get", "submodule.recurse"]))
+        .await
+        .unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "true");
+}
+
+/// A command whose own arguments set `submodule.recurse` is refused before Git starts:
+/// such a `-c` would hold over the runner's `false`.
+#[tokio::test]
+async fn a_command_that_sets_submodule_recurse_itself_is_refused() {
+    let s = setup();
+    for setting in ["submodule.recurse=true", "SubModule.Recurse=1"] {
+        let err = s
+            .writer
+            .run(cmd(&["-c", setting, "var", "-l"]))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Internal);
+        assert_eq!(
+            err.message,
+            "memegit refused to run a Git command that sets submodule.recurse itself. Nothing was run."
+        );
+    }
+    assert!(s.oplog.list().is_empty(), "nothing ran");
+}
+
 #[tokio::test]
 async fn a_failure_shows_no_secret_in_message_or_detail() {
     let s = setup();

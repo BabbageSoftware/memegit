@@ -121,6 +121,7 @@ one given through the environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`,
 | `http.sslVerify=true`, `http.proactiveAuth=basic`, `http.emptyAuth=false`, also as `http.<address>.<name>` for each of the run's addresses | as above | a run the sign-in answers | certificates checked; the answer spent before the first request |
 | `core.hooksPath=/dev/null`, `maintenance.auto=false`, `gc.auto=0` | as above | a fetch or clone the sign-in answers | no hook, maintenance or gc runs inside the run |
 | `push.recurseSubmodules=no` | as above | a push the sign-in answers | no submodule push inside the run |
+| `submodule.recurse=false` | environment (`command_config`), after the command's own settings; a command whose arguments set `submodule.recurse` is refused | every command except `fetch`, `push`, `ls-remote` and `config` (`KEEPS_SUBMODULE_RECURSE`) | no command changes the files inside a submodule's working tree ([../architecture/writes.md](../architecture/writes.md#no-command-reaches-into-a-submodule)) |
 | `gc.auto=0`, `maintenance.auto=false` | environment (`hold_gc`) | every command run through the repository's write turn while a step of a kind `refs::holds_gc` lists can be undone or finished | gc must not remove what an undo needs |
 | `commit.cleanup=verbatim`, `i18n.commitEncoding=UTF-8`, `rebase.updateRefs=false`, `rebase.rebaseMerges=false` | environment (`GitCmd::config`, `steering_config`) | every run of an interactive rebase the app started | each message's bytes kept as typed and labelled UTF-8; no other branch moved |
 | `mergetool.keepBackup=false` | `-c` | `git mergetool`, when the person's `mergetool.keepBackup` is not true | no `.orig` copy left beside the file |
@@ -178,8 +179,9 @@ environment and gives it, in this order:
    The command's own variables (step 5) may set a removed name again; the removal applies to
    the inherited environment only.
 
-3. With `hold_gc`, then the command's `config`: the settings of the previous section, as
-   `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` numbered after the inherited
+3. With `hold_gc`, then the command's `config`, then `submodule.recurse=false` (every command
+   but `fetch`, `push`, `ls-remote` and `config`): the settings of the previous
+   section, as `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` numbered after the inherited
    `GIT_CONFIG_COUNT` settings, and the new `GIT_CONFIG_COUNT`.
 4. The prompt socket and the run's token (`MEMEGIT_ASKPASS_SOCK`, `MEMEGIT_ASKPASS_TOKEN`),
    when the run has a token.

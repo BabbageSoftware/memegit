@@ -33,6 +33,7 @@ the window is gone". The interface listens to none of Tauri's built-in window ev
 | `AutoFetchFailed` | `auto-fetch-failed` | one repository | once per failure streak, and once per access finding and remote |
 | `GithubAccessChanged` | `github-access-changed` | one repository | only when its marks changed |
 | `MergeNotRecorded` | `merge-not-recorded` | one repository | once per merge record |
+| `SubmodulesLeftBehind` | `submodules-left-behind` | one repository | at most once per write |
 
 `RepoId` is the tab's id (`state::RepoId`, a `u32`). The `src/ipc/events.ts` helpers
 (`onRepoChanged`, `onRepoGone`, `onGraphProgress`, `onPrCreateSending`) filter by that id and
@@ -135,6 +136,26 @@ return a function that stops listening, safe to call before the listener is in p
   someone asked about it. Its first read waits until the listener is in place, so a change
   announced in between is not missed.
 - **Carries:** the id only.
+
+### `SubmodulesLeftBehind`
+
+- **Payload:** `SubmodulesLeftBehind { id: RepoId, paths: Vec<String> }`.
+- **Cause:** a step moved HEAD and left submodules checked out at another commit than HEAD's
+  new commit records and the index stages, where HEAD's old commit recorded another commit for
+  the path too (`RepoWriter::on_submodules_left_behind`, `crates/core/src/steps/wrap.rs` and
+  `steps/submodules.rs`), relayed by `AppState::on_submodules_left_behind` in `lib.rs`. Looked
+  at after the write frees the repository's turn and returns its result, on its own; dropped
+  for a tab closed meanwhile. At most once per write, never with an empty
+  list; not after a commit or an amend. A rebase that stops and is then finished is two writes
+  and may send it twice. A submodule never initialised here, a conflicted one, and one whose
+  own move the person staged are not sent; a `.git` file that points elsewhere is followed,
+  read only.
+- **Listener:** `changes/submodulesLeftBehind.ts` (started once, in `main.tsx`) raises one
+  information notification under the repository: `Submodule <path> is not at the commit this
+  branch records. memegit does not update submodules: run "git submodule update" in the
+  terminal.`, or `<N> submodules are not at the commits this branch records. …` for several.
+- **Carries:** the submodules' paths, the repository's own text: shown only through `oneLine`,
+  never logged.
 
 ## The operation log
 

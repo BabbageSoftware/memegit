@@ -59,6 +59,7 @@ mod ssh_identity;
 mod stash_ops;
 mod status;
 mod steps;
+mod submodule_recurse;
 mod sync;
 mod tag_ops;
 mod undo_files;

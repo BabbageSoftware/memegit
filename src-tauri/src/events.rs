@@ -89,6 +89,21 @@ pub struct StepsChanged {
     pub id: RepoId,
 }
 
+/// A step in repository `id` moved HEAD and left the submodules at `paths` checked out at
+/// another commit than the one HEAD now records, where HEAD's old commit recorded another
+/// one too: memegit never updates a submodule. Sent from `lib.rs`, at most once per write
+/// (a rebase that stops and is then finished is two), never with an empty list. The paths are the repository's own text. The interface says, as
+/// information: `Submodule PATH is not at the commit this branch records. memegit does not
+/// update submodules: run "git submodule update" in the terminal.`, or for several `N
+/// submodules are not at the commits this branch records. …`.
+#[derive(Serialize, specta::Type, tauri_specta::Event, Clone, Debug)]
+pub struct SubmodulesLeftBehind {
+    /// The tab whose step left them.
+    pub id: RepoId,
+    /// The submodules' paths, relative to the working tree.
+    pub paths: Vec<String>,
+}
+
 /// A command was added to the operation log. Sent from `lib.rs` by the operation log's
 /// callback; the entry's command and output are redacted by the core as it is added.
 #[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
@@ -206,7 +221,8 @@ pub fn all() -> tauri_specta::Events {
         PromptWithdrawn,
         RepoChanged,
         RepoGone,
-        StepsChanged
+        StepsChanged,
+        SubmodulesLeftBehind
     ]
 }
 

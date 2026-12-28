@@ -32,6 +32,7 @@ pub mod worktree_ops;
 pub use conflict_ops::ConflictSide;
 pub use env::EnvSource;
 pub use history_ops::{FastForward, OpOutcome, ResetMode};
+pub use index_ops::SUBMODULE_NOT_DISCARDED;
 pub use merge_tool_ops::MergeToolOutcome;
 pub use queue::{RepoWriter, WriteTurn, cancellable};
 pub use runner::{CancelToken, GitCmd, GitOutput, GitRunner, LineCallback};

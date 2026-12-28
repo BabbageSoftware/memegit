@@ -199,13 +199,24 @@ fn parse_env(text: &str) -> HashMap<String, String> {
 /// Panics unless `env`, the environment a Git of a test handed on, holds nothing of the
 /// hostile environment and its home is inside `root`. (Git sets some variables itself for
 /// what it starts, `GIT_INDEX_FILE` for a hook among them, and the core's runner sets its
-/// own askpass and SSH command: those may be there, never with a hostile value. `core`
-/// says the run went through the core's runner.)
+/// own askpass and SSH command, and its own settings through `GIT_CONFIG_COUNT`
+/// (`submodule.recurse=false`, held gc's): those may be there, never with a hostile value
+/// or another setting. `core` says the run went through the core's runner.)
 fn assert_clean(env: &HashMap<String, String>, root: &Path, what: &str, core: bool) {
     for (key, value) in env {
         assert!(!value.contains(MARK), "{what}: {key}={value}");
+        if key.starts_with("GIT_CONFIG_KEY_") {
+            assert!(core, "{what}: {key}={value}");
+            let runners = ["submodule.recurse", "gc.auto", "maintenance.auto"];
+            assert!(runners.contains(&value.as_str()), "{what}: {key}={value}");
+        }
     }
-    let core_sets = ["GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS"];
+    let core_sets = [
+        "GIT_SSH_COMMAND",
+        "GIT_ASKPASS",
+        "SSH_ASKPASS",
+        "GIT_CONFIG_COUNT",
+    ];
     for key in [
         "GIT_WORK_TREE",
         "GIT_SSH_COMMAND",

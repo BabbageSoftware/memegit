@@ -19,6 +19,7 @@ import { loadPreviews } from "./features/palette/previews";
 import { startAutoFetch } from "./features/remotes/autoFetch";
 import { startAccessMarks } from "./features/github/access";
 import { startMergeNotRecorded } from "./features/pulls/mergeNotRecorded";
+import { startSubmodulesLeftBehind } from "./features/changes/submodulesLeftBehind";
 import { readUpdateAnswer } from "./features/updates/updates";
 
 /**
@@ -52,6 +53,9 @@ startAccessMarks((e) => notifyError(toCoreError(e)));
 
 // A merge GitHub made whose step could not be recorded: said at once, under its repository.
 startMergeNotRecorded((e) => notifyError(toCoreError(e)));
+
+// A step that moved HEAD and left submodules at other commits: said once, as information.
+startSubmodulesLeftBehind((e) => notifyError(toCoreError(e)));
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

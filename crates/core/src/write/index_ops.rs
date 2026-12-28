@@ -25,6 +25,12 @@ use crate::write::patch::{self, LineSelection};
 use crate::write::{CancelToken, GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, HeadState, Repo, Result, platform};
 
+/// What a discard that names a submodule answers, with nothing discarded: memegit never
+/// changes the files inside a submodule, and Git cannot discard the entry otherwise.
+pub const SUBMODULE_NOT_DISCARDED: &str = "memegit does not change files inside a \
+    submodule. Open the submodule as its own repository to discard changes there. Nothing \
+    was discarded.";
+
 /// Makes every pathspec Git reads a literal path.
 const LITERAL: (&str, &str) = ("GIT_LITERAL_PATHSPECS", "1");
 
@@ -127,12 +133,14 @@ impl RepoWriter {
     /// index (staged changes stay staged). An untracked file, symbolic link or folder entry
     /// (ending in `/`) named in `paths` is deleted: a named file even when it is ignored, but
     /// inside a named folder only files that are not ignored. A symbolic link is removed,
-    /// never followed. A tracked submodule goes to Git's restore, which leaves what is
-    /// inside it alone.
+    /// never followed.
     ///
     /// Every path is checked first; if any is outside the repository, reached through a
     /// symbolic link or a file, neither tracked nor present, a tracked file that is now a
-    /// folder, or a separate repository, nothing is discarded and the error names it.
+    /// folder, or a separate repository, nothing is discarded and the error names it. A
+    /// checked-out submodule, or a path inside a submodule, named in `paths` is refused the
+    /// same way, with [`SUBMODULE_NOT_DISCARDED`]: memegit never changes the files inside
+    /// one.
     pub async fn discard(&self, paths: &[String]) -> Result<()> {
         if paths.is_empty() {
             return Ok(());
@@ -488,12 +496,25 @@ fn plan_discard(repo: &Repo, paths: &[String]) -> Result<DiscardPlan> {
             .and_then(|i| i.entry_by_path(name.as_bytes().as_bstr()))
             .map(|e| e.mode);
         let tracked = mode.is_some();
-        // A submodule (a commit entry) is a real folder; Git's restore leaves its contents
-        // alone.
+        // A submodule (a commit entry) is a real folder. Discarding its changes would mean
+        // changing the files inside it, which memegit never does (a restore that recursed
+        // into it would put back its files and empty its index), so nothing is discarded.
         let submodule = mode == Some(gix::index::entry::Mode::COMMIT);
+        // A path inside a submodule (the interface lists only the submodule's entry): Git's
+        // clean would not go in and the discard would only seem to have happened.
+        let inside_submodule = index.as_ref().is_some_and(|index| {
+            name.match_indices('/').any(|(at, _)| {
+                index
+                    .entry_by_path(name.as_bytes()[..at].as_bstr())
+                    .is_some_and(|e| e.mode == gix::index::entry::Mode::COMMIT)
+            })
+        });
+        if inside_submodule {
+            return refuse(SUBMODULE_NOT_DISCARDED.into());
+        }
         let disk = on_disk(repo.workdir(), name);
         match (tracked && !is_folder, disk) {
-            (true, OnDisk::Folder) if submodule => plan.tracked.push(name.to_owned()),
+            (true, OnDisk::Folder) if submodule => return refuse(SUBMODULE_NOT_DISCARDED.into()),
             // Git's restore would put an empty folder in its place.
             (true, OnDisk::Other) if submodule => {
                 return refuse(format!(

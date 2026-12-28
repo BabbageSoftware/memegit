@@ -156,12 +156,89 @@ from an empty environment (`env_clear`), so nothing else reaches it.
    can open, Git's messages are in English, which the parsers rely on, and no trace reaches
    standard error.
 3. With `hold_gc`, `gc.auto=0` and `maintenance.auto=false`, then the command's `config`,
-   as `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` numbered after the source's own
-   `GIT_CONFIG_COUNT` settings. Why the environment and not `-c`: the command as logged does
-   not change.
+   then `submodule.recurse=false` for every command but `fetch`, `push`, `ls-remote` and
+   `config` (see below), as `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` numbered after
+   the source's own `GIT_CONFIG_COUNT` settings. Why the environment and not `-c`: the command
+   as logged does not change.
 4. The prompt socket and the run's prompt token.
 5. The command's `extra_env`. `GitRunner::run` puts the one `GIT_SSH_COMMAND` the app sets
    at its front, so the command's own variables win.
+
+### No command reaches into a submodule
+
+A memegit action never changes files inside a submodule's working tree because of
+`submodule.recurse`. With `submodule.recurse=true` in the person's configuration, Git makes the
+commands that write the working tree write inside each submodule too: a `switch` puts back a
+file edited there, a `merge --abort` or `cherry-pick --abort` does the same, a `restore` of the
+submodule's entry also empties the submodule's index. memegit's questions never name a file
+inside a submodule and its undo keeps no copy of one, so that work would be lost for good.
+
+The rule lives in the runner, not at each call site: `command_config` (`runner.rs`) gives every
+command `submodule.recurse=false`, after the command's own `config` so it holds over a setting
+there and in every configuration file, except the subcommands in `KEEPS_SUBMODULE_RECURSE`:
+`fetch`, `push`, `ls-remote` and `config`. None of them writes a working tree, and the setting
+is the person's to keep there: an explicit `false` on a fetch would also turn off Git's
+on-demand fetching of the submodule commits that new superproject commits record, and `git
+config` would read the runner's value back as the person's. `clone` is not on the list: it
+writes a working tree, and Git's clone does not read `submodule.recurse`, so the value it gets
+changes nothing. A `-c submodule.recurse=…` (or `--config-env[=| ]submodule.recurse=…`) in a
+command's own arguments would win over the environment, since Git reads those later:
+`GitRunner::run` refuses such a command as an internal error before anything runs
+(`sets_submodule_recurse`), so no caller can override the rule. It is looked for among all of
+Git's options before the subcommand, also after one that takes its value as the next argument
+(`-C`, `--git-dir`, `--work-tree`, `--namespace`, `--shallow-file`, `--attr-source`, as Git
+2.54's `handle_options` lists them); a leading option not on Git's list (`--super-prefix`,
+which Git 2.54 no longer has, among them) is refused too, since what follows it cannot be told. The subcommand's own arguments are
+never looked at. The subcommand is found after `-c`,
+`-C`, `--<option>=<value>` and the global options that take no value; behind any other option
+it cannot be told and the command does not keep the setting, and a new command is covered
+without anyone remembering it. The reads the runner starts to ask Git
+about its configuration (`probe`, `probe_blocking`, the `core.sshCommand` question) get no
+setting: they write nothing, and they must see the person's configuration as it is.
+
+A pull is a fetch then a `merge` or `rebase`, two commands (`pull_in_turn`): its fetch keeps the
+person's setting, so the submodules' new commits are fetched as before, and its merge or
+rebase does not update the submodules' working trees. A fetch the GitHub sign-in answers is the
+exception: it runs `--no-recurse-submodules` (`sign_in_plan`, `net.rs`) and fetches no submodule.
+A person who relied on Git updating submodules runs `git submodule update` afterwards. A hard
+reset and the undo commands also say `--no-recurse-submodules` themselves.
+
+Git started by a hook inherits the environment, so for every Git command a hook runs
+`submodule.recurse` is `false`: it does not recurse unless it asks with
+`--recurse-submodules`, a hook that reads the setting (`git config --get submodule.recurse`)
+reads `false`, and a `git push` the hook runs no longer checks or pushes submodules.
+`git submodule update` in a hook still works.
+
+After a step that moved HEAD, the step wrapper (`RepoWriter::run_step` and the join of a
+continue, skip or abort, `steps/wrap.rs`) notes HEAD's two records. Once the write has freed
+the repository's turn it starts a look of its own (a blocking task) and returns the write's
+result without waiting for it; the look tells `RepoWriter::on_submodules_left_behind` which
+submodules the move left behind (`steps/submodules.rs`): those checked out at another commit than HEAD's
+new commit records and the index stages, where HEAD's old commit recorded another commit for
+that path. Not told: a submodule the person moved themselves, recorded the same on both
+sides, or whose own move is staged (an undo or a soft reset of the commit that recorded it);
+a conflicted one; one never initialised here (no `.git` in its folder). A `.git` file that
+points elsewhere is followed, read only. Not after a commit or an amend, whose recorded
+commit is what the person staged. A write of several steps (`reset_to`) is looked at once,
+from its first step's start to its last one's end. A rebase that stops and is then finished
+is two writes and may say so twice. A move noted by a write that never told it (dropped or
+panicked) is cleared when the next turn is taken. The look holds the listener weakly, so
+nothing is told once the writer is gone, and the app drops a notice for a tab closed
+meanwhile (`lib.rs`). The app relays it as `SubmodulesLeftBehind` and the interface raises
+one information notice. Cost: with no `.gitmodules` in the working tree, one
+look at the file system; otherwise one index read, two tree lookups and one submodule HEAD read
+per submodule entry, all in-process (gix, each submodule opened isolated): no Git program, no
+hook, no network. None of it holds the turn or delays the result: with 500 submodules left
+behind a switch frees the turn and returns its result about 103 ms after it starts, where
+both took about 410 ms with the look inside the turn; the notice follows about 300 ms later
+(`turn_held_by_a_switch_leaving_500_submodules_behind`). A 40-switch timing in
+a repository without submodules (300 files) showed no difference (median about 25 ms before,
+23 ms after, within noise).
+
+A discard of a submodule's entry, or of a path inside a submodule, is refused before any command
+runs (`SUBMODULE_NOT_DISCARDED`, `index_ops.rs`, decided from the index read inside the write
+turn): Git could only discard the entry by changing the files inside the submodule, and its
+`clean` does not go inside one, so the discard would only seem to have happened. Staging the entry stages the submodule's commit and touches no file.
 
 `GitRunner::ssh_command` decides that `GIT_SSH_COMMAND`. It sets `ssh`, then `-o BatchMode=yes` when
 the command's prompts are refused, then the app's own key (`identity_option`) when the key is a

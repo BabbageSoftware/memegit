@@ -1089,9 +1089,8 @@ async fn run_action(turn: &WriteTurn<'_>, action: &Action) -> std::result::Resul
             // An undo never reaches into a submodule, whatever the person's configuration
             // says: undo keeps no copy of the work inside one. The commands that have a flag
             // for it say so too (`reset`, `switch`, `restore`: `--no-recurse-submodules`);
-            // this covers those that have none (`stash pop`, `worktree add`).
-            cmd.config
-                .push(("submodule.recurse".into(), "false".into()));
+            // the runner gives every one of them, those with none among them (`stash pop`,
+            // `worktree add`), `submodule.recurse=false` (`runner::KEEPS_SUBMODULE_RECURSE`).
             if *literal {
                 cmd.extra_env
                     .push(("GIT_LITERAL_PATHSPECS".into(), "1".into()));
