@@ -619,6 +619,83 @@ async fn a_folder_left_by_a_killed_run_is_found_by_its_name() {
     assert!(leftovers(&repo).is_empty());
 }
 
+/// A rebase the app stopped while it was called memegit (up to 0.2.2) kept its messages in
+/// `rebase-merge/memegit`: a continue after the rename still gives each reworded commit the
+/// message typed in the dialog.
+#[tokio::test(flavor = "current_thread")]
+async fn a_rebase_stopped_before_the_rename_keeps_its_messages() {
+    let (repo, _, other) = conflicting();
+    let from = RebaseFrom::Onto("refs/heads/other".into());
+    let l = list(&repo, from.clone());
+    let mut p = plan(&l, from, &[Reword, Reword, Pick, Reword]);
+    p.lines[0].message = Some("four, after a stop\n".into());
+    p.lines[1].message = Some("three, after a stop\n".into());
+    p.lines[3].message = Some("one, before the stop\n".into());
+    let (writer, _) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
+    drop(writer);
+    let rebase = repo.path().join(".git/rebase-merge");
+    std::fs::rename(rebase.join("perseus"), rebase.join("memegit")).unwrap();
+
+    let (writer, _) = repo.writer();
+    repo.write("two.txt", b"two resolved\n");
+    writer.conflict_mark_resolved("two.txt").await.unwrap();
+    assert_eq!(
+        writer.op_continue(false).await.unwrap(),
+        OpOutcome::Conflicts
+    );
+    assert!(
+        !rebase.join("perseus").exists(),
+        "nothing moved into the new name"
+    );
+    repo.write("four.txt", b"four resolved\n");
+    writer.conflict_mark_resolved("four.txt").await.unwrap();
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
+    assert_eq!(
+        subjects(&repo, &other),
+        [
+            "four, after a stop",
+            "three, after a stop",
+            "two",
+            "one, before the stop"
+        ]
+    );
+}
+
+/// A link at the old name is never taken for the folder.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_link_at_the_old_rebase_folder_is_not_followed() {
+    let (repo, _, other) = conflicting();
+    let from = RebaseFrom::Onto("refs/heads/other".into());
+    let l = list(&repo, from.clone());
+    let mut p = plan(&l, from, &[Reword, Reword, Pick, Reword]);
+    p.lines[0].message = Some("four, after a stop\n".into());
+    p.lines[1].message = Some("three, after a stop\n".into());
+    p.lines[3].message = Some("one, before the stop\n".into());
+    let (writer, _) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
+    drop(writer);
+    let rebase = repo.path().join(".git/rebase-merge");
+    let elsewhere = tempfile::tempdir().unwrap();
+    let moved = elsewhere.path().join("kept");
+    std::fs::rename(rebase.join("perseus"), &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, rebase.join("memegit")).unwrap();
+
+    let (writer, _) = repo.writer();
+    repo.write("two.txt", b"two resolved\n");
+    writer.conflict_mark_resolved("two.txt").await.unwrap();
+    writer.op_continue(false).await.unwrap();
+    repo.write("four.txt", b"four resolved\n");
+    writer.conflict_mark_resolved("four.txt").await.unwrap();
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
+    // Git kept the commits' own messages: the folder behind the link was not read.
+    assert_eq!(
+        subjects(&repo, &other),
+        ["four", "three", "two", "one, before the stop"]
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn what_the_app_writes_is_readable_by_the_person_only() {

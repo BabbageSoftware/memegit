@@ -151,7 +151,9 @@ The core writes these files in a repository itself:
   (`write/conflict_ops.rs`);
 - the interactive rebase's files in the git directory (`write/rebase_interactive.rs`): its folder
   `perseus-rebase` with the todo list and messages, moved to `rebase-merge/perseus` while the
-  rebase is stopped and removed otherwise, the message and stop record files there, and Git's own
+  rebase is stopped and removed otherwise (a rebase memegit 0.2.2 stopped is read from
+  `rebase-merge/memegit` while `rebase-merge/perseus` is absent, when it is a folder and not a link:
+  `kept_dir`), the message and stop record files there, and Git's own
   `rebase-merge/git-rebase-todo` rewritten and put back as it was;
 - when a step is recorded (`steps/files.rs`, `steps/record.rs`): index copies in
   `<git dir>/perseus/undo`, one folder per running app, and the content of the files the step may

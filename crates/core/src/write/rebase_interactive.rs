@@ -132,6 +132,9 @@ pub const EMPTY_MESSAGE: &str = "A reworded or squashed commit needs a message."
 const STAGING: &str = "perseus-rebase";
 /// Where it is kept while the rebase is stopped, in `rebase-merge`.
 const KEPT: &str = "perseus";
+/// Where the app kept it before its rename (memegit, up to 0.2.2), in `rebase-merge`: read
+/// in place of [`KEPT`] while that one is absent ([`kept_dir`]).
+const OLD_KEPT: &str = "memegit";
 /// The todo list's file in the folder.
 const TODO: &str = "todo";
 
@@ -493,6 +496,21 @@ fn keep_or_remove(git_dir: &Path) {
     remove_folder(&staging);
 }
 
+/// The folder a stopped rebase the app started keeps its messages and stop record in, in
+/// `rebase` (Git's `rebase-merge`): [`KEPT`]; while nothing is there, [`OLD_KEPT`] when it is
+/// a folder (not a link), so a rebase memegit 0.2.2 stopped continues with the messages
+/// typed in its dialog. Its files are read as the new folder's are.
+fn kept_dir(rebase: &Path) -> PathBuf {
+    let new = rebase.join(KEPT);
+    if std::fs::symlink_metadata(&new).is_err() {
+        let old = rebase.join(OLD_KEPT);
+        if std::fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir()) {
+            return old;
+        }
+    }
+    new
+}
+
 /// Removes the folder at `path` and everything in it; a link there is removed itself.
 fn remove_folder(path: &Path) {
     let _ = match std::fs::symlink_metadata(path) {
@@ -630,7 +648,7 @@ pub(crate) fn finishing(repo: &Repo, kind: OpKind, goes: bool, cmd: &mut GitCmd)
         return finish;
     }
     let rebase = git_dir.join("rebase-merge");
-    let kept = rebase.join(KEPT);
+    let kept = kept_dir(&rebase);
     if !kept.is_dir() {
         return finish;
     }
@@ -923,7 +941,7 @@ pub(crate) fn stop(repo: &Repo) -> Stop {
 /// stop is other unless the record's line is the line stopped now and its HEAD is HEAD.
 pub(crate) fn stop_and_head_moved(repo: &Repo) -> (Stop, bool) {
     let rebase = repo.git_dir().join("rebase-merge");
-    let Ok(text) = std::fs::read_to_string(rebase.join(KEPT).join(STOP_RECORD)) else {
+    let Ok(text) = std::fs::read_to_string(kept_dir(&rebase).join(STOP_RECORD)) else {
         return (Stop::Other, false);
     };
     let mut words = text.split_whitespace();
@@ -965,7 +983,7 @@ fn head_id(repo: &Repo) -> Option<ObjectId> {
 pub(crate) async fn record_stop(turn: &WriteTurn<'_>) {
     let repo = turn.repo();
     let rebase = repo.git_dir().join("rebase-merge");
-    let kept = rebase.join(KEPT);
+    let kept = kept_dir(&rebase);
     if !kept.is_dir() {
         return;
     }
@@ -1011,7 +1029,7 @@ fn refused_now(
     head: ObjectId,
     merge_msg: bool,
 ) -> bool {
-    if !rebase.join(KEPT).join(line.to_string()).is_file() || rescheduled(rebase, line) {
+    if !kept_dir(rebase).join(line.to_string()).is_file() || rescheduled(rebase, line) {
         return false;
     }
     if head == line {
@@ -1070,7 +1088,7 @@ pub(crate) fn amend_refused_message(repo: &Repo) -> Option<GitCmd> {
     }
     let rebase = repo.git_dir().join("rebase-merge");
     let (_, id) = current_line(&rebase.join("done"))?;
-    let file = rebase.join(KEPT).join(id.to_string());
+    let file = kept_dir(&rebase).join(id.to_string());
     let file = file.to_str()?.to_string();
     // `--only` with no path: the message only; what the person staged stays staged.
     let mut cmd = GitCmd::new(["commit", "--amend", "--only", "--allow-empty", "-F"]);

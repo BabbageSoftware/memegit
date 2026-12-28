@@ -786,6 +786,58 @@ async fn a_writer_keeps_its_copies_in_its_own_folder_and_removes_only_its_own() 
     );
 }
 
+/// The undo folder of the app before its rename (memegit, up to 0.2.2) is swept by the same
+/// rule: what an ended process left goes, a live process's folder stays, and nothing new is
+/// written there.
+#[tokio::test(flavor = "current_thread")]
+async fn the_old_apps_undo_folder_is_swept_by_the_same_rule() {
+    let repo = changed();
+    let git_dir = Repo::open_isolated(repo.path())
+        .unwrap()
+        .git_dir()
+        .to_path_buf();
+    let old = git_dir.join("memegit/undo");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("7-before.index"), b"old").unwrap();
+    let dead = format!("{}-0a0b0c", dead_pid());
+    std::fs::create_dir_all(old.join(&dead)).unwrap();
+    std::fs::write(old.join(&dead).join("1-before.index"), b"old").unwrap();
+    let live = format!("{}-ffffff", std::process::id());
+    std::fs::create_dir_all(old.join(&live)).unwrap();
+    std::fs::write(old.join(&live).join("1-before.index"), b"theirs").unwrap();
+
+    let (writer, _) = repo.writer();
+    assert_eq!(names_in(&old), BTreeSet::from([live.clone()]));
+    writer.stage(&paths(&["a.txt"])).await.unwrap();
+    assert_eq!(
+        writer.undo_folder().parent().unwrap(),
+        git_dir.join(steps::UNDO_DIR)
+    );
+    assert_eq!(names_in(&old), BTreeSet::from([live.clone()]));
+    assert_eq!(
+        std::fs::read(old.join(&live).join("1-before.index")).unwrap(),
+        b"theirs"
+    );
+}
+
+/// A link at the old undo folder's name is not followed: what it points at stays.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_link_at_the_old_undo_folder_is_not_followed() {
+    let repo = changed();
+    let git_dir = Repo::open_isolated(repo.path())
+        .unwrap()
+        .git_dir()
+        .to_path_buf();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let dead = format!("{}-0a0b0c", dead_pid());
+    std::fs::create_dir_all(elsewhere.path().join(&dead)).unwrap();
+    std::fs::create_dir_all(git_dir.join("memegit")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), git_dir.join("memegit/undo")).unwrap();
+    let (_writer, _) = repo.writer();
+    assert_eq!(names_in(elsewhere.path()), BTreeSet::from([dead]));
+}
+
 /// Two writers on one repository (two instances of the app, or a tab reopened while a
 /// command of the old one still runs): each undoes its own step.
 #[tokio::test(flavor = "current_thread")]

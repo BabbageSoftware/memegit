@@ -406,7 +406,11 @@ file as `Panicked`.
 
 ## The record of a run
 
-`store.rs` keeps, under the git directory, `perseus/auto-resolve/`:
+`store.rs` keeps, under the git directory, `perseus/auto-resolve/`. While nothing is at that
+name, it uses `memegit/auto-resolve/` instead when that is a folder and not a link (`OLD_DIR`: the
+folder of the app before its rename, memegit up to 0.2.2), so a stop memegit resolved automatically
+can still be accepted or put back after the update; its record is read as untrusted as the new
+one's, and the old folder goes with its stop as the new one does.
 
 - `<hash of the path>.orig`: the bytes each written file held before (`original_path`). The name
   comes from a hash of the path (Git's blob id of the path's bytes), never from the record.

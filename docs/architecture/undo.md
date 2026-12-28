@@ -70,7 +70,10 @@ writer has a folder of its own, so two writers on one repository (two instances 
 or a tab reopened while a command of the old one still runs) never read or remove each
 other's copies. `UndoStore::sweep` removes folders named for a process that no longer exists,
 never a folder of a live process and never one whose name is not `<pid>-…`. A file or link in
-the shared folder is removed as an entry, never followed.
+the shared folder is removed as an entry, never followed. It sweeps the folder the app used
+before its rename, `<git dir>/memegit/undo/` (`OLD_UNDO_DIR`, memegit up to 0.2.2), by the same
+rule, when that folder and its parent are folders and not links; nothing is ever written there.
+Undo copies do not outlive the writer that made them, so nothing an old copy kept is undone from.
 
 Limits: one step copies at most `MAX_COPY_BYTES` (256 MiB) and `MAX_COPY_FILES` (5,000) files.
 Above either, the step cannot be undone.

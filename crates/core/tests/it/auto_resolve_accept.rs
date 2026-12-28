@@ -503,3 +503,59 @@ async fn undoing_a_side_taken_on_an_edited_file_keeps_the_edits_safe() {
     );
     assert_eq!(repo.read("src/lib.rs"), b"edited by hand\n");
 }
+
+/// What automatic resolution kept while the app was called memegit (up to 0.2.2), in
+/// `.git/memegit/auto-resolve`, is read while the new folder is absent: the file is listed,
+/// its conflict can be put back, and the old folder goes with its last entry.
+#[tokio::test(flavor = "current_thread")]
+async fn what_the_app_kept_before_its_rename_is_still_put_back() {
+    let repo = merged(&[ADD_FNS, REAL]).await;
+    let before = repo.read("src/lib.rs");
+    let (writer, _) = repo.writer();
+    writer.auto_resolve(None).await.unwrap();
+    drop(writer);
+    let old = repo.path().join(".git/memegit/auto-resolve");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::rename(store(&repo), &old).unwrap();
+
+    assert_eq!(listed(&repo), ["src/lib.rs"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer.auto_put_back("src/lib.rs", false).await.unwrap(),
+        PutBack::Done
+    );
+    assert_eq!(repo.read("src/lib.rs"), before);
+    assert_eq!(conflicted(&repo), ["src/lib.rs", "src/real.rs"]);
+    assert!(!old.exists());
+    assert!(!store(&repo).exists());
+}
+
+/// The new folder wins over the old one, and a link at the old name is never followed.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn the_old_folder_is_not_read_beside_the_new_one_nor_through_a_link() {
+    let repo = merged(&[ADD_FNS, REAL]).await;
+    let (writer, _) = repo.writer();
+    writer.auto_resolve(None).await.unwrap();
+    drop(writer);
+    let old = repo.path().join(".git/memegit/auto-resolve");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    // A copy at the old name while the new folder holds an empty record: not listed.
+    let copy = |from: &std::path::Path, to: &std::path::Path| {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    };
+    copy(&store(&repo), &old);
+    std::fs::write(record(&repo), b"{}").unwrap();
+    assert!(listed(&repo).is_empty());
+    // A link at the old name, with no new folder: not listed either.
+    std::fs::remove_dir_all(store(&repo)).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let moved = elsewhere.path().join("kept");
+    std::fs::rename(&old, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &old).unwrap();
+    assert!(listed(&repo).is_empty());
+}
