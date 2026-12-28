@@ -349,20 +349,29 @@ median of 1.2 ms against a whole resolve of 8.5 ms (0.28 s of 1.8 s in all, 16 %
 files of 213 to 294 KB, 19 to 98 ms against resolves of 130 to 610 ms. A debug build takes about
 four times as long (82 to 395 ms on the large files).
 
-The tests: `depth_tests.rs`, `every_family_past_the_cap_is_left_as_too_deep` (every construct in
-every compiled-in language, and JSON and TOML); `the_named_deep_inputs_are_left_as_too_deep`;
+The tests, in the default run: `depth_tests.rs`, `every_family_past_the_cap_is_left_as_too_deep`
+(every construct in every compiled-in language, and JSON and TOML);
+`the_named_deep_inputs_are_left_as_too_deep`; `the_librarys_counter_stops_one_level_past_the_cap`
+(the library alone, in this process: the first level count its counter stops is within a few
+levels of the cap, and one level less resolves);
+`a_version_exactly_at_the_cap_resolves_on_the_resolvers_thread` (1,024 levels resolve, 1,025 are
+left); `the_librarys_bound_is_the_tree_cap`; `a_slow_parse_is_stopped_by_the_budget_and_by_the_run`;
+`nested_comments_are_not_a_deep_tree_and_do_not_overflow`. `depth_hidden_tests.rs`, each input in a
+child process: a sweep of every deep family of every compiled-in grammar hidden in each of its
+string and comment forms (128 inputs at 5,000 levels; a broken counter turns them `Resolved`), and
+one hidden `!` chain at the size cap in a TypeScript template literal, which overflowed the stack
+before the counter. On a real repository:
+`a_file_that_nests_too_deep_is_left_and_the_others_are_resolved` (`auto_resolve_write.rs`).
+`a_bracket_free_operator_chain_at_the_size_cap_fits_the_stack` (`pure.rs`) runs a chain that only
+one side's function holds, which the element merge does not descend.
+
+Marked `#[ignore]`, run with `cargo test -p memegit-core --lib resolve:: -- --ignored` after any
+change to the vendored crates or to `resolve/` (a few minutes in a debug build):
 `a_bracket_free_chain_is_stopped_by_the_librarys_counter` (the library alone overflows 1 MiB on a
 chain at the size cap, in a child process, and on the production stack its counter leaves the
-file); `a_version_exactly_at_the_cap_resolves_on_the_resolvers_thread` (1,024 levels resolve,
-1,025 are left); `the_librarys_bound_is_the_tree_cap`; `a_slow_parse_is_stopped_by_the_budget_and_by_the_run`;
-`nested_comments_are_not_a_deep_tree_and_do_not_overflow`. `depth_hidden_tests.rs`, each input
-in a child process: a hidden `+a` chain of 80,000 levels in every ending the element merge takes
-and each of its string and comment forms; `!` (`-` in Python) and `+a` at the size cap; and a
-sweep of every deep family of every compiled-in grammar hidden in each of its string and comment
-forms. On a real repository: `a_file_that_nests_too_deep_is_left_and_the_others_are_resolved`
-(`auto_resolve_write.rs`). `a_bracket_free_operator_chain_at_the_size_cap_fits_the_stack`
-(`pure.rs`) runs a chain that only one side's function holds, which the element merge does not
-descend.
+file); a hidden `+a` chain of 80,000 levels in every ending the element merge takes and each of its
+string and comment forms; and `!` (`-` in Python) and `+a` at the size cap in every such ending.
+The measurements run only with `MEMEGIT_DEPTH_MEASURE=1`.
 
 ### Why `panic = "unwind"` stays
 
@@ -706,4 +715,6 @@ median under 150 ms.
 - **The soft time limit**: a file already in the library when 5 s pass runs to its end. The
   guard's parses stop at their budget, the deadline or a cancel, but the library's own merge is
   not stopped: a file that parses fast and merges slowly holds the run past its limit (a one-line
-  array of 38,000 elements in a test file took 6.5 s in a release build).
+  array of 38,000 elements in a test file took 6.5 s in a release build). The library's own
+  parses are not budgeted either, so a file whose guard parses finish just under the 2 s budget
+  can take about three times that in all (5.8 s seen in a release build).

@@ -200,6 +200,9 @@ fn inputs(test: &str) -> Vec<(String, Case)> {
     match test {
         "named" => named(),
         "at_size_cap" => at_size_cap(),
+        // The cheapest of them (about 4 s in a debug build), `!` in a TypeScript template
+        // literal, which overflowed the resolver's stack before the library's counter.
+        "one_at_size_cap" => at_size_cap().into_iter().take(1).collect(),
         _ => sweep(),
     }
 }
@@ -326,13 +329,24 @@ fn the_tree_walk_does_not_see_hidden_depth() {
 }
 
 #[test]
+#[ignore = "slow (about a minute in a debug build): run with `-- --ignored` after any change to \
+            the vendored crates or to `resolve/`"]
 fn a_hidden_chain_in_every_ending_and_form_is_left_as_too_deep() {
     assert_left_too_deep("named");
 }
 
 #[test]
+#[ignore = "slow (about a minute in a debug build): run with `-- --ignored` after any change to \
+            the vendored crates or to `resolve/`"]
 fn a_hidden_chain_at_the_size_cap_is_left_as_too_deep() {
     assert_left_too_deep("at_size_cap");
+}
+
+/// The end-to-end proof in the default run: one hidden chain at the size cap, which
+/// overflowed the stack before the library's counter, is left and the process lives.
+#[test]
+fn one_hidden_chain_at_the_size_cap_is_left_as_too_deep() {
+    assert_left_too_deep("one_at_size_cap");
 }
 
 #[test]

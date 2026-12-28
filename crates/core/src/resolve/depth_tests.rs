@@ -544,11 +544,14 @@ fn brackets(text: &str) -> usize {
 /// which leaves out what the run uses before any nesting. A family that does not overflow
 /// 512 KiB at [`PROBE_LEVELS`] levels (or the size cap, if lower) uses less than 512 KiB
 /// over that many. Run by hand (minutes):
-/// `cargo test -p memegit-core --lib resolve::depth::tests::measure -- --ignored
-/// --nocapture`, optionally with `MEMEGIT_DEPTH_ONLY=ts-paren,go-` to pick families.
+/// `MEMEGIT_DEPTH_MEASURE=1 cargo test -p memegit-core --lib resolve::depth::tests::measure --
+/// --ignored --nocapture`, optionally with `MEMEGIT_DEPTH_ONLY=ts-paren,go-` to pick families.
 #[test]
-#[ignore = "a measurement, run by hand"]
+#[ignore = "a measurement, run by hand with MEMEGIT_DEPTH_MEASURE=1"]
 fn measure() {
+    if !measuring() {
+        return;
+    }
     const SMALL: usize = 512 << 10;
     let only = std::env::var("MEMEGIT_DEPTH_ONLY").unwrap_or_default();
     for family in families() {
@@ -590,14 +593,23 @@ fn measure() {
     }
 }
 
+/// Whether the measurements run: only with `MEMEGIT_DEPTH_MEASURE` set, so that
+/// `-- --ignored`, which runs the slow guards of the guard, skips them (minutes each).
+fn measuring() -> bool {
+    std::env::var_os("MEMEGIT_DEPTH_MEASURE").is_some()
+}
+
 /// The most levels [`measure`] tries.
 const PROBE_LEVELS: usize = 20_000;
 
 /// Each family at 5 levels, in process: its verdict and measure (a sanity check of the
 /// generated versions).
 #[test]
-#[ignore = "a measurement, run by hand"]
+#[ignore = "a measurement, run by hand with MEMEGIT_DEPTH_MEASURE=1"]
 fn show() {
+    if !measuring() {
+        return;
+    }
     for family in families() {
         let c = case(&family, 5).expect("a case");
         let v = pure::resolve(
@@ -616,8 +628,11 @@ fn show() {
 }
 
 #[test]
-#[ignore = "a measurement, run by hand"]
+#[ignore = "a measurement, run by hand with MEMEGIT_DEPTH_MEASURE=1"]
 fn measure_wide() {
+    if !measuring() {
+        return;
+    }
     for family in [
         "wide-ts-array",
         "wide-ts-functions",
@@ -706,6 +721,8 @@ fn every_family_past_the_cap_is_left_as_too_deep() {
 /// production stack the library's own counter stops it and the file is left as too deep.
 /// Through the guarded `resolve`, in this process, the walk leaves it first.
 #[test]
+#[ignore = "slow (about 48 s in a debug build): run with `-- --ignored` after any change to the \
+            vendored crates or to `resolve/`"]
 fn a_bracket_free_chain_is_stopped_by_the_librarys_counter() {
     for family in DESCENDED {
         let levels = levels_at_size_cap(family);
@@ -797,6 +814,46 @@ fn a_thread_that_cannot_start_is_no_thread() {
     assert_eq!(pure::on_own_thread_with(1 << 20, || 1), Ok(1));
 }
 
+/// The library's counter, cheaply, in this process: the library alone (no tree walk first)
+/// merges a chain whose merge stays within [`MAX_TREE_DEPTH`](super::MAX_TREE_DEPTH) levels,
+/// and leaves the chain one level deeper as too deep.
+#[test]
+fn the_librarys_counter_stops_one_level_past_the_cap() {
+    let family = "ts-member-both";
+    let alone = |n: usize| {
+        let c = case(family, n).expect("a case");
+        let lang = pure::language(c.path).expect("a language");
+        pure::on_own_thread_with(pure::STACK_BYTES, || {
+            pure::merge(lang, c.path, [&c.base, &c.ours, &c.theirs])
+        })
+        .expect("no panic")
+    };
+    let too_deep = pure::Verdict::Left {
+        reason: pure::LeftReason::TooDeep,
+    };
+    // The first level count the counter stops, by bisection.
+    let (mut lo, mut hi) = (super::MAX_TREE_DEPTH / 2, 2 * super::MAX_TREE_DEPTH);
+    assert_ne!(alone(lo), too_deep);
+    assert_eq!(alone(hi), too_deep);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if alone(mid) == too_deep {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    assert!(
+        matches!(alone(lo), pure::Verdict::Resolved { .. }),
+        "{lo} levels"
+    );
+    // Within a few levels of the cap: the fragment's root sits a few levels below the file's.
+    assert!(
+        hi.abs_diff(super::MAX_TREE_DEPTH) < 16,
+        "stops at {hi} levels"
+    );
+}
+
 /// The library's bound and the app's are one constant.
 #[test]
 fn the_librarys_bound_is_the_tree_cap() {
@@ -809,11 +866,14 @@ fn the_librarys_bound_is_the_tree_cap() {
 /// levels (past the counter), the smallest stack (to 64 KiB) on which the library alone
 /// runs to its end, found by bisection in child processes, and that over the counter's
 /// 1,024 levels. Run by hand (minutes, debug or `--release`):
-/// `cargo test -p memegit-core --lib resolve::depth::tests::measure_counted -- --ignored
-/// --nocapture`.
+/// `MEMEGIT_DEPTH_MEASURE=1 cargo test -p memegit-core --lib
+/// resolve::depth::tests::measure_counted -- --ignored --nocapture`.
 #[test]
-#[ignore = "a measurement, run by hand"]
+#[ignore = "a measurement, run by hand with MEMEGIT_DEPTH_MEASURE=1"]
 fn measure_counted() {
+    if !measuring() {
+        return;
+    }
     for family in DESCENDED.iter().chain(&[
         "ts-array-both",
         "ts-object-both",

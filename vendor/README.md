@@ -125,3 +125,8 @@ tries YAML files.
 4. Run the resolver's tests: `cargo test -p memegit-core --test it auto_resolve`
    (the `auto_resolve*` modules of `crates/core/tests/it/`) and
    `cargo test -p memegit-core --test auto_resolve_cache`.
+5. Run the resolver's slow tests too, which the default run skips:
+   `cargo test -p memegit-core --lib resolve:: -- --ignored` (a few minutes in a
+   debug build: depth hidden in strings and comments in every ending, at the size
+   cap, and the library's counter on the production stack). Run them after any
+   change to the vendored crates or to `crates/core/src/resolve/`.
