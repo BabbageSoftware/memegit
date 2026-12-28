@@ -55,6 +55,18 @@ function crowdedRows(count = ROWS): GraphRow[] {
   }));
 }
 
+/** Rows whose labels all fit with their local marks at 360 px: the representative frame, laid out once a row. */
+function fittingRows(): GraphRow[] {
+  return Array.from({ length: ROWS }, (_, i) => ({
+    ...rows()[i],
+    refs: [
+      { name: `fix-${i}`, kind: "Local" },
+      { name: `dev-${i}`, kind: "Local" },
+      { name: `v${i}`, kind: "Tag" },
+    ],
+  }));
+}
+
 function everyBranchMarked(rows = ROWS): PillMarks {
   const local = new Map();
   const foldsInto = new Map<string, string[]>();
@@ -223,19 +235,23 @@ test.skipIf(!process.env.MEMEGIT_PERF)("measure: a frame with every local branch
   // Every row too crowded for its local marks at 140 px: each is laid out twice.
   const crowded = { ...input(null, crowdedRows()), refsWidth: 140 };
   const N = 5000;
-  const results: Record<string, { ms: number; bytesPerFrame: number }[]> = { plain: [], marked: [], crowded: [] };
+  // Every row fits with its local marks: one layout a row.
+  const fit = input(null, fittingRows());
+  const results: Record<string, { ms: number; bytesPerFrame: number }[]> = { fit: [], plain: [], marked: [], crowded: [] };
   for (let round = 0; round < 3; round++) {
+    results.fit.push(run(fit, N));
     results.plain.push(run(plain, N));
     results.marked.push(run(marked, N));
     results.crowded.push(run(crowded, N));
   }
   const best = (r: { ms: number }[]) => Math.min(...r.map((x) => x.ms));
   console.log(
-    `graph frame, ${ROWS} rows, ${ROWS * 2} local branches marked (${ROWS * 3} marks): ` +
-      `plain ${best(results.plain).toFixed(4)} ms, marked ${best(results.marked).toFixed(4)} ms ` +
+    `graph frame, ${ROWS} rows: fitting ${best(results.fit).toFixed(4)} ms (rounds ${results.fit.map((r) => r.ms.toFixed(4)).join("/")}); ` +
+      `${ROWS * 2} local branches marked (${ROWS * 3} marks): ` +
+      `plain (each row hides its remote: both layouts) ${best(results.plain).toFixed(4)} ms, marked ${best(results.marked).toFixed(4)} ms ` +
       `(rounds plain ${results.plain.map((r) => r.ms.toFixed(4)).join("/")}, marked ${results.marked.map((r) => r.ms.toFixed(4)).join("/")}); ` +
       `crowded at 140 px ${best(results.crowded).toFixed(4)} ms (rounds ${results.crowded.map((r) => r.ms.toFixed(4)).join("/")}); ` +
-      `heap growth per frame plain ${results.plain.map((r) => r.bytesPerFrame.toFixed(0)).join("/")} B, marked ${results.marked.map((r) => r.bytesPerFrame.toFixed(0)).join("/")} B, crowded ${results.crowded.map((r) => r.bytesPerFrame.toFixed(0)).join("/")} B${gc ? "" : " (no gc: run with NODE_OPTIONS=--expose-gc)"}`,
+      `heap growth per frame fitting ${results.fit.map((r) => r.bytesPerFrame.toFixed(0)).join("/")} B, plain ${results.plain.map((r) => r.bytesPerFrame.toFixed(0)).join("/")} B, marked ${results.marked.map((r) => r.bytesPerFrame.toFixed(0)).join("/")} B, crowded ${results.crowded.map((r) => r.bytesPerFrame.toFixed(0)).join("/")} B${gc ? "" : " (no gc: run with NODE_OPTIONS=--expose-gc)"}`,
   );
   expect(best(results.marked)).toBeGreaterThan(0);
 });
