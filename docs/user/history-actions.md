@@ -156,6 +156,11 @@ notice says so.
 A cancel that comes while Git is rewriting files, before it moved main, says where your work is
 and then "The reset may not have finished: some files were changed."
 ⌘Z then puts those files back, and the next ⌘Z takes your changes out of the stash as usual.
+If the stopped reset had already created a file that only abc1234 has, that file stays after
+⌘Z, as an untracked file.
+If one of your own untracked files with the same path is in the stash, the next ⌘Z is refused
+with "Files Git does not track are where the undo would write: … Move them away first."
+Remove or move that file, then press ⌘Z again.
 A cancel of **Discard everything** says nothing, as the cancel of any hard reset does, even when
 some files were already changed: ⌘Z puts them back.
 The notice names the new branch and the stash only when they were made.
