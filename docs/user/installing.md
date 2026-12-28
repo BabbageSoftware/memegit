@@ -68,9 +68,12 @@ shows that the file was built from this repository by its release workflow.
 
 ## Coming from memegit
 
-GitPerseus was called memegit up to version 0.2.2. memegit 0.2.2 updates itself to GitPerseus.
+GitPerseus was called memegit up to version 0.2.2. memegit 0.2.2's updater is built to install
+GitPerseus as its next version: it reads the same release address, and GitPerseus's update
+packages are signed with the same key. You can also install GitPerseus fresh, as above.
 
-**What comes along.** The first time GitPerseus starts, it copies across, once:
+**What comes along.** While GitPerseus has no settings file of its own (in practice, at its first
+start), it copies across:
 
 - your settings: theme, recent repositories, open tabs, how many commits load, merging, the
   default pull, auto fetch, priority branches, automatic conflict resolution and automatic
@@ -79,9 +82,18 @@ GitPerseus was called memegit up to version 0.2.2. memegit 0.2.2 updates itself 
 - the SSH key memegit made for GitHub, so a key you added to GitHub keeps working. It is still
   listed on GitHub as `memegit (<date>)`.
 
-Inside each repository, GitPerseus also finishes what memegit left stopped there: a conflict it
-resolved automatically, and an interactive rebase stopped on a line. memegit's own folders are
-never changed or deleted.
+memegit's settings folders are only read, never changed. Inside each repository, GitPerseus
+finishes what memegit left stopped there, in memegit's folders under `.git`:
+
+- a conflict memegit resolved automatically (`.git/memegit/auto-resolve`): GitPerseus uses that
+  folder while it has none of its own, and removes it when the stop ends, as memegit would have;
+- an interactive rebase memegit stopped on a line (`.git/rebase-merge/memegit`): continue and skip
+  keep the messages you typed;
+- copies memegit kept for undo (`.git/memegit/undo`): those of a memegit that is no longer running
+  are removed, as memegit removed its own.
+
+An interactive rebase whose memegit was ended in the middle of a run (not stopped on a line)
+continues with Git's own messages: the ones you typed in memegit's dialog are lost.
 
 **What does not come along.**
 
@@ -102,11 +114,17 @@ with `git config --unset memegit.activeRemote`.
 
 **After the update.**
 
-- macOS: the update replaces the app inside its folder, so it can still be at
-  `/Applications/memegit.app`. You can rename it to `GitPerseus.app` while it is not running.
-- Windows: GitPerseus installs into `%LOCALAPPDATA%\GitPerseus`; memegit's own install in
-  `%LOCALAPPDATA%\memegit` can stay beside it. If memegit is still listed in **Settings** ›
-  **Apps**, uninstall it there; your settings and key have been copied already.
-- memegit's folders can be deleted by hand once you no longer need them: on macOS
+- macOS: the update replaces what is inside the app's bundle and keeps the bundle where it is,
+  so the updated app keeps its old name, `memegit.app`, in Applications. It is GitPerseus, and it
+  updates itself from then on. To have the new name, quit it, install GitPerseus fresh (as
+  above), then delete `memegit.app`. Do not keep both: they are the same app, and each would
+  update itself.
+- Windows: GitPerseus's installer installs into `%LOCALAPPDATA%\GitPerseus`, beside memegit's
+  `%LOCALAPPDATA%\memegit`, which it does not remove. When it finds memegit's Start menu
+  shortcut, it puts a GitPerseus shortcut in its place and removes memegit's; the same for a
+  desktop shortcut. A taskbar pin of memegit is not changed: unpin it and pin GitPerseus.
+  memegit stays listed in **Settings** › **Apps**: once GitPerseus has started once (it copies
+  your settings and key then), uninstall memegit there. GitPerseus and its shortcut stay.
+- memegit's settings folders can be deleted by hand once GitPerseus has started once: on macOS
   `~/Library/Application Support/com.memegit.app`; on Windows `%APPDATA%\com.memegit.app` and
   `%LOCALAPPDATA%\com.memegit.app`.
