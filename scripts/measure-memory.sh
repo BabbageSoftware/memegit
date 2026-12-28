@@ -9,12 +9,12 @@
 # Usage: scripts/measure-memory.sh [<repo>]   empty window, or <repo> open as the only tab
 #        scripts/measure-memory.sh --self-test
 # Refuses to run while another app is starting WebKit processes, since those would
-# be counted. The app binary is target/release/memegit; MEMEGIT_BIN overrides it.
+# be counted. The app binary is target/release/perseus; PERSEUS_BIN overrides it.
 # Every process started here is stopped by its process ID on exit, failure and Ctrl-C.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-bin="${MEMEGIT_BIN:-$root/target/release/memegit}"
+bin="${PERSEUS_BIN:-$root/target/release/perseus}"
 LIMIT_MB=250
 WAIT_S=30
 
@@ -159,7 +159,7 @@ if [ "$#" -eq 1 ]; then
   repo_args=(--repo "$(cd "$1" && pwd)")
 fi
 
-work="$(mktemp -d "${TMPDIR:-/tmp}/memegit-memory.XXXXXX")"
+work="$(mktemp -d "${TMPDIR:-/tmp}/perseus-memory.XXXXXX")"
 
 # Helpers another app starts during the run would be counted as ours: refuse to
 # start while any are appearing.

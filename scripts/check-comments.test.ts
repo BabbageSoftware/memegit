@@ -17,7 +17,7 @@ const roots: string[] = [];
 
 /** Writes `files` (path under the root: text) under a new temporary root and returns it. */
 function tree(files: Record<string, string>): string {
-  const root = mkdtempSync(join(tmpdir(), "memegit-comments-"));
+  const root = mkdtempSync(join(tmpdir(), "perseus-comments-"));
   roots.push(root);
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });

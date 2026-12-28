@@ -55,7 +55,7 @@ test.skipIf(process.platform === "win32")(
   () => {
     const r = run(0, join(root, "src"));
     expect(r.status).toBe(0);
-    expect(r.args).toEqual(["test", "-p", "memegit", "--lib", "bindings_are_current"]);
+    expect(r.args).toEqual(["test", "-p", "perseus", "--lib", "bindings_are_current"]);
     expect(r.update).toBe("1");
     expect(realpathSync(r.cwd)).toBe(realpathSync(root));
   },

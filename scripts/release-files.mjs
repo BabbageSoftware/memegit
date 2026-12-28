@@ -5,10 +5,10 @@
  * - `SHA256SUMS`: the SHA-256 of each installer and update package, in the format
  *   `shasum -a 256 -c` reads, sorted by name. The `.sig` files and `latest.json` are left
  *   out: they are checked by the updater, not by a person.
- * - `memegit.json`: a Scoop manifest, installable by address
- *   (`scoop install https://github.com/BabbageSoftware/memegit/releases/latest/download/memegit.json`).
+ * - `perseus.json`: a Scoop manifest, installable by address
+ *   (`scoop install https://github.com/BabbageSoftware/perseus/releases/latest/download/perseus.json`).
  * - `winget/`: the three-file manifest set for winget's community repository, package
- *   `BabbageSoftware.memegit`. A person submits it (docs/develop/releasing.md).
+ *   `BabbageSoftware.GitPerseus`. A person submits it (docs/develop/releasing.md).
  * - `release-notes.md`: the release's body, which the workflow sets with `gh release edit`.
  *   It is written here so a test can read it; it is not uploaded as an asset.
  *
@@ -28,8 +28,8 @@ import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "n
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const REPO = "https://github.com/BabbageSoftware/memegit";
-const PACKAGE_ID = "BabbageSoftware.memegit";
+const REPO = "https://github.com/BabbageSoftware/perseus";
+const PACKAGE_ID = "BabbageSoftware.GitPerseus";
 // A schema version every current winget client reads; a newer one can be used when the
 // manifest is submitted (docs/develop/releasing.md).
 const MANIFEST_VERSION = "1.6.0";
@@ -42,10 +42,10 @@ class Refused extends Error {}
 /** The three assets this script reads, by kind: the name each must have and the pattern that finds a stray one of the same kind. */
 function expectedAssets(version) {
   return [
-    { kind: "Windows setup", name: `memegit_${version}_x64-setup.exe`, like: /-setup\.exe$/ },
-    { kind: "Mac disk image", name: `memegit_${version}_aarch64.dmg`, like: /\.dmg$/ },
+    { kind: "Windows setup", name: `GitPerseus_${version}_x64-setup.exe`, like: /-setup\.exe$/ },
+    { kind: "Mac disk image", name: `GitPerseus_${version}_aarch64.dmg`, like: /\.dmg$/ },
     // The updater's package has no version in its name (tauri-action names it so).
-    { kind: "Mac update package", name: "memegit_aarch64.app.tar.gz", like: /\.app\.tar\.gz$/ },
+    { kind: "Mac update package", name: "GitPerseus_aarch64.app.tar.gz", like: /\.app\.tar\.gz$/ },
   ];
 }
 
@@ -90,7 +90,7 @@ function sums(assets) {
 /** The header of each winget file: what wrote it, and the schema an editor checks it against. */
 function wingetHeader(version, schema) {
   return (
-    `# Written by scripts/release-files.mjs for memegit ${version}.\n` +
+    `# Written by scripts/release-files.mjs for GitPerseus ${version}.\n` +
     `# yaml-language-server: $schema=https://aka.ms/winget-manifest.${schema}.${MANIFEST_VERSION}.schema.json\n`
   );
 }
@@ -119,11 +119,9 @@ export function winget(version, setup, description = DESCRIPTION) {
       `ManifestType: ${q("version")}\n` +
       `ManifestVersion: ${q(MANIFEST_VERSION)}\n`,
     // The installer is Tauri's NSIS one, per user (tauri.windows.conf.json). Its entry in
-    // Apps & features is the key `memegit` with Publisher `memegit`: Tauri's template names
-    // the key after the product and, with no `bundle.publisher` set, the publisher after the
-    // identifier's second part. Naming them lets winget match an installed copy. The locale
-    // manifest's Publisher differs on purpose: it is the name winget shows, while this one is
-    // what the installer registers.
+    // Apps & features is the key `GitPerseus` with Publisher `BabbageSoftware`: Tauri's template
+    // names the key after the product and the publisher after `bundle.publisher`
+    // (tauri.conf.json). Naming them lets winget match an installed copy.
     [`${PACKAGE_ID}.installer.yaml`]:
       wingetHeader(version, "installer") +
       `PackageIdentifier: ${q(PACKAGE_ID)}\n` +
@@ -136,11 +134,11 @@ export function winget(version, setup, description = DESCRIPTION) {
       `- ${q("silent")}\n` +
       `- ${q("silentWithProgress")}\n` +
       `UpgradeBehavior: ${q("install")}\n` +
-      `ProductCode: ${q("memegit")}\n` +
+      `ProductCode: ${q("GitPerseus")}\n` +
       `AppsAndFeaturesEntries:\n` +
-      `- DisplayName: ${q("memegit")}\n` +
-      `  Publisher: ${q("memegit")}\n` +
-      `  ProductCode: ${q("memegit")}\n` +
+      `- DisplayName: ${q("GitPerseus")}\n` +
+      `  Publisher: ${q("BabbageSoftware")}\n` +
+      `  ProductCode: ${q("GitPerseus")}\n` +
       `Installers:\n` +
       `- Architecture: ${q("x64")}\n` +
       `  InstallerUrl: ${q(url)}\n` +
@@ -155,7 +153,7 @@ export function winget(version, setup, description = DESCRIPTION) {
       `Publisher: ${q("BabbageSoftware")}\n` +
       `PublisherUrl: ${q("https://github.com/BabbageSoftware")}\n` +
       `PublisherSupportUrl: ${q(`${REPO}/issues`)}\n` +
-      `PackageName: ${q("memegit")}\n` +
+      `PackageName: ${q("GitPerseus")}\n` +
       `PackageUrl: ${q(REPO)}\n` +
       `License: ${q("MIT")}\n` +
       `LicenseUrl: ${q(`${REPO}/blob/main/LICENSE`)}\n` +
@@ -169,14 +167,14 @@ export function winget(version, setup, description = DESCRIPTION) {
 }
 
 /**
- * The PowerShell lines that find memegit's own install folder: the one its uninstall entry
+ * The PowerShell lines that find GitPerseus's own install folder: the one its uninstall entry
  * names (the person may have chosen another at an earlier interactive install), else the
- * default of Tauri's per-user NSIS template, `%LOCALAPPDATA%\memegit`.
+ * default of Tauri's per-user NSIS template, `%LOCALAPPDATA%\GitPerseus`.
  */
 const FIND_INSTALL_DIR = [
-  "$key = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\memegit'",
+  "$key = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\GitPerseus'",
   "$installDir = (Get-ItemProperty -LiteralPath $key -Name InstallLocation -ErrorAction SilentlyContinue).InstallLocation",
-  "if ($installDir) { $installDir = $installDir.Trim('\"') } else { $installDir = Join-Path $env:LOCALAPPDATA 'memegit' }",
+  "if ($installDir) { $installDir = $installDir.Trim('\"') } else { $installDir = Join-Path $env:LOCALAPPDATA 'GitPerseus' }",
 ];
 
 /**
@@ -185,27 +183,27 @@ const FIND_INSTALL_DIR = [
  * uninstalling runs the app's own uninstaller. It is run in place (`_?=`) so the wait
  * covers the whole uninstall, as Tauri's installer does when it replaces an older copy;
  * run so, it cannot delete itself, which the script does, but only after an uninstall that
- * succeeded: a failed one (a memegit it could not close, say) leaves the app in place, and
+ * succeeded: a failed one (a GitPerseus it could not close, say) leaves the app in place, and
  * its uninstaller with it. Scoop runs this uninstaller before each `scoop update` too.
  */
 function scoop(version, setup) {
-  const url = (v) => `${REPO}/releases/download/v${v}/memegit_${v}_x64-setup.exe#/setup.exe`;
+  const url = (v) => `${REPO}/releases/download/v${v}/GitPerseus_${v}_x64-setup.exe#/setup.exe`;
   const manifest = {
     version,
     description: DESCRIPTION,
     homepage: REPO,
     license: "MIT",
     notes: [
-      "memegit's own installer put it in its own folder (normally %LOCALAPPDATA%\\memegit, not Scoop's), with a Start menu shortcut and a desktop shortcut.",
-      "memegit updates itself, so the version Scoop lists can be older than the one installed.",
-      "`scoop uninstall memegit` and `scoop update memegit` run memegit's own uninstaller, which closes a running memegit.",
+      "GitPerseus's own installer put it in its own folder (normally %LOCALAPPDATA%\\GitPerseus, not Scoop's), with a Start menu shortcut and a desktop shortcut.",
+      "GitPerseus updates itself, so the version Scoop lists can be older than the one installed.",
+      "`scoop uninstall perseus` and `scoop update perseus` run GitPerseus's own uninstaller, which closes a running GitPerseus.",
     ],
     architecture: { "64bit": { url: url(version), hash: setup.sha256 } },
     installer: {
       script: [
         "$setup = Join-Path $dir 'setup.exe'",
         "$process = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru",
-        "if ($process.ExitCode -ne 0) { throw \"The memegit installer ended with exit code $($process.ExitCode). Quit memegit, then try again.\" }",
+        "if ($process.ExitCode -ne 0) { throw \"The GitPerseus installer ended with exit code $($process.ExitCode). Quit GitPerseus, then try again.\" }",
       ],
     },
     uninstaller: {
@@ -214,7 +212,7 @@ function scoop(version, setup) {
         "$uninstaller = Join-Path $installDir 'uninstall.exe'",
         "if (Test-Path -LiteralPath $uninstaller) {",
         "    $process = Start-Process -FilePath $uninstaller -ArgumentList '/S', \"_?=$installDir\" -Wait -PassThru",
-        "    if ($process.ExitCode -ne 0) { throw \"memegit's uninstaller ended with exit code $($process.ExitCode), and memegit is still installed. Quit memegit, then try again.\" }",
+        "    if ($process.ExitCode -ne 0) { throw \"GitPerseus's uninstaller ended with exit code $($process.ExitCode), and GitPerseus is still installed. Quit GitPerseus, then try again.\" }",
         "    Remove-Item -LiteralPath $uninstaller -Force -ErrorAction SilentlyContinue",
         "    Remove-Item -LiteralPath $installDir -ErrorAction SilentlyContinue",
         "}",
@@ -233,21 +231,21 @@ function releaseNotes(version) {
 
 **Windows 10 or 11 (x64)**
 
-- winget (once the package is accepted into winget's community repository): \`winget install BabbageSoftware.memegit\`
-- Scoop: \`scoop install ${REPO}/releases/latest/download/memegit.json\`
-- Or run [memegit_${version}_x64-setup.exe](${base}/memegit_${version}_x64-setup.exe). SmartScreen warns about an unknown publisher the first time: choose **More info**, then **Run anyway**.
+- winget (once the package is accepted into winget's community repository): \`winget install BabbageSoftware.GitPerseus\`
+- Scoop: \`scoop install ${REPO}/releases/latest/download/perseus.json\`
+- Or run [GitPerseus_${version}_x64-setup.exe](${base}/GitPerseus_${version}_x64-setup.exe). SmartScreen warns about an unknown publisher the first time: choose **More info**, then **Run anyway**.
 
 **macOS 13.3 or later on Apple silicon**
 
-- In Terminal: \`curl -fsSL https://raw.githubusercontent.com/BabbageSoftware/memegit/main/install.sh | sh\` (read it first at that address). It checks the download against this release's \`SHA256SUMS\` and checks the app's ad-hoc code seal, which catches a damaged or altered download, then installs memegit in Applications.
-- Or open [memegit_${version}_aarch64.dmg](${base}/memegit_${version}_aarch64.dmg) and drag memegit into Applications. At the first open, choose **Open Anyway** in System Settings → Privacy & Security.
+- In Terminal: \`curl -fsSL https://raw.githubusercontent.com/BabbageSoftware/perseus/main/install.sh | sh\` (read it first at that address). It checks the download against this release's \`SHA256SUMS\` and checks the app's ad-hoc code seal, which catches a damaged or altered download, then installs GitPerseus in Applications.
+- Or open [GitPerseus_${version}_aarch64.dmg](${base}/GitPerseus_${version}_aarch64.dmg) and drag GitPerseus into Applications. At the first open, choose **Open Anyway** in System Settings → Privacy & Security.
 
-memegit updates itself after that.
+GitPerseus updates itself after that.
 
 ## Verify a download
 
 - Checksums: download \`SHA256SUMS\` beside the file, then \`shasum -a 256 -c SHA256SUMS --ignore-missing\`.
-- Build provenance: \`gh attestation verify <file> -R BabbageSoftware/memegit\` shows the file was built by this repository's release workflow; this is the check that ties a file to this repository.
+- Build provenance: \`gh attestation verify <file> -R BabbageSoftware/perseus\` shows the file was built by this repository's release workflow; this is the check that ties a file to this repository.
 
 See the commits since the last release.
 `;
@@ -265,7 +263,7 @@ function writeReleaseFiles(version, assetsFolder, out) {
   const setup = assets.find((a) => a.kind === "Windows setup");
   const files = {
     SHA256SUMS: sums(assets),
-    "memegit.json": scoop(version, setup),
+    "perseus.json": scoop(version, setup),
     "release-notes.md": releaseNotes(version),
   };
   for (const [name, text] of Object.entries(winget(version, setup))) files[`winget/${name}`] = text;

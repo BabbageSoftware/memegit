@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Checks the stack of a built Windows `memegit.exe`, which this Mac cannot run:
+ * Checks the stack of a built Windows `perseus.exe`, which this Mac cannot run:
  *
  * - its main thread's stack reserve (`SizeOfStackReserve` in the PE optional header) must be
  *   at least 8 MiB, what `src-tauri/build.rs` links it with (the linker's default is 1 MiB,
@@ -22,7 +22,7 @@
  * The release workflow (.github/workflows/release.yml, Windows build) runs it on the exe the
  * build left behind; scripts/windows/check.ps1 runs it after a `-Bundle` build.
  *
- * Usage: node scripts/check-windows-exe.mjs [--allow-missing-probe] <path to memegit.exe>
+ * Usage: node scripts/check-windows-exe.mjs [--allow-missing-probe] <path to perseus.exe>
  *
  * Reads the file only. Exit status 0 when both checks pass, 1 when one fails or the file is
  * refused (not a PE file, or cut short), 2 for a wrong command line.
@@ -189,7 +189,7 @@ function main(args) {
   const allowMissingProbe = args.includes("--allow-missing-probe");
   const paths = args.filter((a) => a !== "--allow-missing-probe");
   if (paths.length !== 1 || paths[0].startsWith("--")) {
-    console.error("usage: node scripts/check-windows-exe.mjs [--allow-missing-probe] <path to memegit.exe>");
+    console.error("usage: node scripts/check-windows-exe.mjs [--allow-missing-probe] <path to perseus.exe>");
     return 2;
   }
   let buf;

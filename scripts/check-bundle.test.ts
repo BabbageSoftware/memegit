@@ -15,7 +15,7 @@ afterEach(() => {
 
 /** Builds a fake `dist/` whose index.html loads an entry, a preloaded chunk, a stylesheet; plus one lazy chunk. */
 function makeDist(sizes: { entry: number; preload: number; css: number; lazy: number }): string {
-  const dist = mkdtempSync(join(tmpdir(), "memegit-dist-"));
+  const dist = mkdtempSync(join(tmpdir(), "perseus-dist-"));
   dirs.push(dist);
   mkdirSync(join(dist, "assets"));
   writeFileSync(
@@ -52,7 +52,7 @@ test.skipIf(onWindows)("check-bundle fails when entry JS+CSS and static imports 
 });
 
 test.skipIf(onWindows)("check-bundle fails when dist has no index.html", () => {
-  const dist = mkdtempSync(join(tmpdir(), "memegit-dist-"));
+  const dist = mkdtempSync(join(tmpdir(), "perseus-dist-"));
   dirs.push(dist);
   expect(runCheck(dist).status).not.toBe(0);
 });

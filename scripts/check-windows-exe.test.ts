@@ -1,5 +1,5 @@
 /**
- * Tests for `scripts/check-windows-exe.mjs`, which checks a built Windows `memegit.exe`'s
+ * Tests for `scripts/check-windows-exe.mjs`, which checks a built Windows `perseus.exe`'s
  * stack reserve and its largest stack frames. Each test builds a small PE file in memory: a
  * header with a given stack reserve, and a `.text` section holding MSVC's stack probe and
  * `mov eax, imm32; call probe` sequences that ask it for given frames. Some run the script with
@@ -86,7 +86,7 @@ function code(frames: number[], probe = true): Buffer {
 
 /** Runs the script on `bytes`, written to a file. */
 function runOn(bytes: Buffer) {
-  const file = join(tempDir(), "memegit.exe");
+  const file = join(tempDir(), "perseus.exe");
   writeFileSync(file, bytes);
   return spawnSync(process.execPath, [script, file], { encoding: "utf8" });
 }
@@ -147,7 +147,7 @@ test("an x64 file without the probe's bytes fails, saying the pattern needs upda
 });
 
 test("--allow-missing-probe turns a missing probe into a notice, and only the reserve decides", () => {
-  const file = join(tempDir(), "memegit.exe");
+  const file = join(tempDir(), "perseus.exe");
   writeFileSync(file, pe({ reserve: 8 * MiB, text: code([MiB], false) }));
   const passing = spawnSync(process.execPath, [script, "--allow-missing-probe", file], { encoding: "utf8" });
   expect(passing.status).toBe(0);
@@ -214,7 +214,7 @@ test("a missing file and a wrong command line are refused", () => {
   expect(missing.stderr).toMatch(/^check-windows-exe: cannot read /);
   const usage = spawnSync(process.execPath, [script], { encoding: "utf8" });
   expect(usage.status).toBe(2);
-  expect(usage.stderr).toBe("usage: node scripts/check-windows-exe.mjs [--allow-missing-probe] <path to memegit.exe>\n");
+  expect(usage.stderr).toBe("usage: node scripts/check-windows-exe.mjs [--allow-missing-probe] <path to perseus.exe>\n");
   expect(spawnSync(process.execPath, [script, "--allow-missing-probe"], { encoding: "utf8" }).status).toBe(2);
   expect(spawnSync(process.execPath, [script, "--other", "x.exe"], { encoding: "utf8" }).status).toBe(2);
 });

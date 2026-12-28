@@ -67,12 +67,12 @@ function edge(pkg: string, ...kinds: (string | null)[]) {
 
 test("the Rust walk follows normal edges only, never into a proc-macro, and leaves workspace members out", () => {
   const meta = {
-    workspace_members: ["memegit", "memegit-core", "memegit-askpass", "memegit-fixtures"],
+    workspace_members: ["perseus", "perseus-core", "perseus-askpass", "perseus-fixtures"],
     packages: [
-      crate("memegit"),
-      crate("memegit-core"),
-      crate("memegit-askpass"),
-      crate("memegit-fixtures"),
+      crate("perseus"),
+      crate("perseus-core"),
+      crate("perseus-askpass"),
+      crate("perseus-fixtures"),
       crate("normal"),
       crate("both"),
       crate("dev-only"),
@@ -86,20 +86,20 @@ test("the Rust walk follows normal edges only, never into a proc-macro, and leav
     resolve: {
       nodes: [
         {
-          id: "memegit",
+          id: "perseus",
           deps: [
-            edge("memegit-core", null, "dev"),
+            edge("perseus-core", null, "dev"),
             edge("dev-only", "dev"),
             edge("build-only", "build"),
             edge("macro", null),
             edge("both", "build", null),
           ],
         },
-        { id: "memegit-core", deps: [edge("normal", null)] },
+        { id: "perseus-core", deps: [edge("normal", null)] },
         { id: "normal", deps: [edge("deep", null)] },
         { id: "macro", deps: [edge("macro-dep", null)] },
-        { id: "memegit-askpass", deps: [edge("askpass-dep", null)] },
-        { id: "memegit-fixtures", deps: [edge("fixtures-dep", null)] },
+        { id: "perseus-askpass", deps: [edge("askpass-dep", null)] },
+        { id: "perseus-fixtures", deps: [edge("fixtures-dep", null)] },
         { id: "dev-only", deps: [] },
         { id: "build-only", deps: [] },
       ],
@@ -111,9 +111,9 @@ test("the Rust walk follows normal edges only, never into a proc-macro, and leav
 
 test("the Rust list is the union of the targets' graphs", () => {
   const meta = (only: string) => ({
-    workspace_members: ["memegit"],
-    packages: [crate("memegit"), crate("shared"), crate(only)],
-    resolve: { nodes: [{ id: "memegit", deps: [edge("shared", null), edge(only, null)] }] },
+    workspace_members: ["perseus"],
+    packages: [crate("perseus"), crate("shared"), crate(only)],
+    resolve: { nodes: [{ id: "perseus", deps: [edge("shared", null), edge(only, null)] }] },
   });
   const names = rustPackages([meta("arm-only"), meta("x86-only")]).map((p: { name: string }) => p.name).sort();
   expect(names).toEqual(["arm-only", "shared", "x86-only"]);
@@ -518,12 +518,12 @@ function fakeRepo() {
     "src-tauri/Cargo.toml": "",
   });
   const meta = {
-    workspace_members: ["memegit"],
+    workspace_members: ["perseus"],
     packages: [
-      { ...crate("memegit"), version: "0.1.0", source: null, manifest_path: join(root, "src-tauri", "Cargo.toml") },
+      { ...crate("perseus"), version: "0.1.0", source: null, manifest_path: join(root, "src-tauri", "Cargo.toml") },
       { ...crate("c"), version: "1.0.0", source: "registry+x", license: "Apache-2.0", authors: [], manifest_path: join(reg, "Cargo.toml") },
     ],
-    resolve: { nodes: [{ id: "memegit", deps: [edge("c", null)] }] },
+    resolve: { nodes: [{ id: "perseus", deps: [edge("c", null)] }] },
   };
   const lines: string[] = [];
   const io = { root, cargo: () => meta, out: (l: string) => lines.push(l), err: (l: string) => lines.push(l) };

@@ -9,12 +9,12 @@
 #
 # Usage: scripts/measure-stage.sh
 #        scripts/measure-stage.sh --self-test   checks the pass/fail rules on sample files
-# The app binary is target/release/memegit; MEMEGIT_BIN overrides it. Every process
+# The app binary is target/release/perseus; PERSEUS_BIN overrides it. Every process
 # started here is stopped by its process ID on exit, failure and Ctrl-C.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-bin="${MEMEGIT_BIN:-$root/target/release/memegit}"
+bin="${PERSEUS_BIN:-$root/target/release/perseus}"
 fixture="$root/target/fixtures/tree"
 # The app ends a run itself 30 s after it starts; this catches an app that cannot.
 WATCHDOG_S=45
@@ -51,7 +51,7 @@ JS
 }
 
 self_test() {
-  work="$(mktemp -d "${TMPDIR:-/tmp}/memegit-stage.XXXXXX")"
+  work="$(mktemp -d "${TMPDIR:-/tmp}/perseus-stage.XXXXXX")"
   local name json status expect got errors=0
   # name | file contents | app exit status | expected verdict
   while IFS='|' read -r name json status expect; do
