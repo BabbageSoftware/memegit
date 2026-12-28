@@ -1,6 +1,8 @@
 //! Runs one `git` command: explicit argument vector and working directory, never a
-//! shell; a fixed environment so no prompt or editor can open; cancellable, ending
-//! every process the command started; logged in the operation log.
+//! shell; a fixed environment so no prompt or editor can open, and in which no command
+//! but a fetch, a push and a few others reaches into a submodule's working tree
+//! ([`KEEPS_SUBMODULE_RECURSE`]); cancellable, ending every process the command started;
+//! logged in the operation log.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -60,6 +62,71 @@ pub(crate) const TRACE_VARS: [&str; 2] = ["GIT_TRACE*", "GIT_CURL_VERBOSE"];
 /// `perfTarget` in the person's global or system configuration, which could name standard
 /// error too.
 const TRACE2_OFF: [&str; 3] = ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"];
+
+/// The Git subcommands that keep the person's `submodule.recurse`; every other command
+/// the runner starts gets `submodule.recurse=false` ([`command_config`]).
+///
+/// With `submodule.recurse=true` Git makes the commands that write the working tree
+/// (`switch`, `checkout`, `restore`, `reset`, `read-tree`, a merge's or a cherry-pick's
+/// `--abort`) write inside each submodule's working tree too: a switch puts back a file
+/// edited there, a restore of the submodule's entry empties its index. memegit's questions
+/// never name a file inside a submodule and its undo keeps no copy of one, so that work
+/// would be lost with no way back. The rule is the other way round from a list of the
+/// commands that write, so a command added later, or one whose Git learns to recurse, is
+/// covered without anyone remembering it: only the commands here keep the setting.
+///
+/// Each of them never writes a working tree, and for each the setting is the person's to
+/// keep: `fetch` and `push` (`submodule.recurse` is their default for fetching the
+/// submodules' new commits and for checking them before a push; an explicit `false`
+/// would also turn off Git's on-demand fetching of the commits a superproject's new
+/// commits record, which a pull then lacks), `ls-remote` and `clone` (a clone is made
+/// `--no-checkout --no-recurse-submodules` and a new clone holds no work), and `config`
+/// (a setting given this way would be read back as the person's own).
+const KEEPS_SUBMODULE_RECURSE: [&str; 5] = ["fetch", "push", "ls-remote", "clone", "config"];
+
+/// Git's global options that take no value, which may come before the subcommand.
+const VALUELESS_GLOBAL_OPTIONS: [&str; 9] = [
+    "--literal-pathspecs",
+    "--glob-pathspecs",
+    "--noglob-pathspecs",
+    "--icase-pathspecs",
+    "--no-pager",
+    "--no-replace-objects",
+    "--no-optional-locks",
+    "--no-lazy-fetch",
+    "--no-advice",
+];
+
+/// Whether `git args` keeps the person's `submodule.recurse` (see
+/// [`KEEPS_SUBMODULE_RECURSE`]), decided from its subcommand alone. The subcommand is
+/// the first argument after `-c <setting>`, `-C <folder>`, `--<option>=<value>` and the
+/// [`VALUELESS_GLOBAL_OPTIONS`]; behind any other option (`--git-dir <folder>`) it cannot
+/// be told, and the command does not keep the setting.
+fn keeps_submodule_recurse(args: &[String]) -> bool {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-c" | "-C" => {
+                iter.next();
+            }
+            a if VALUELESS_GLOBAL_OPTIONS.contains(&a) => {}
+            a if a.starts_with("--") && a.contains('=') => {}
+            a if a.starts_with('-') => return false,
+            a => return KEEPS_SUBMODULE_RECURSE.contains(&a),
+        }
+    }
+    false
+}
+
+/// The settings `git args` gets through the environment: the command's own `config`,
+/// then `submodule.recurse=false` unless the command keeps the person's setting
+/// ([`keeps_submodule_recurse`]). Last, so it holds over a setting of the command's.
+fn command_config(args: &[String], mut config: Vec<(String, String)>) -> Vec<(String, String)> {
+    if !keeps_submodule_recurse(args) {
+        config.push(("submodule.recurse".into(), "false".into()));
+    }
+    config
+}
 
 /// Where the askpass helper finds the prompt socket, and the token it presents.
 const ASKPASS_SOCK: &str = "MEMEGIT_ASKPASS_SOCK";
@@ -166,7 +233,9 @@ pub struct GitCmd {
     pub hold_gc: bool,
     /// Settings for this command only, given to Git through the environment
     /// (`GIT_CONFIG_COUNT`, after the source's own and `hold_gc`'s) so the command as logged
-    /// does not change. They override every configuration file.
+    /// does not change. They override every configuration file. The runner adds
+    /// `submodule.recurse=false` after them for every command but a few
+    /// ([`KEEPS_SUBMODULE_RECURSE`]).
     pub config: Vec<(String, String)>,
     /// Git's output passes the subject filter (`without_subjects`: only whole lines of its
     /// message-free forms pass, every other line becomes fixed words) before it is logged
@@ -589,7 +658,7 @@ impl GitRunner {
                 prompt_env,
                 extra_env,
                 hold_gc,
-                config,
+                command_config(&args, config),
             ))
             .stdin(if stdin.is_some() {
                 Stdio::piped()
@@ -2189,6 +2258,93 @@ mod tests {
         assert_eq!(env["GIT_CONFIG_KEY_3"], "commit.cleanup");
         assert_eq!(env["GIT_CONFIG_VALUE_3"], "verbatim");
         assert_eq!(env["GIT_CONFIG_COUNT"], "4");
+    }
+
+    /// Which commands keep the person's `submodule.recurse`: the allow-list's, found after
+    /// any global option; every other command, and one whose subcommand cannot be told,
+    /// gets `false`.
+    #[test]
+    fn only_the_allow_lists_commands_keep_submodule_recurse() {
+        for (args, keeps) in [
+            (&["fetch", "--prune", "--", "origin"][..], true),
+            (&["-c", "protocol.ext.allow=never", "fetch", "origin"], true),
+            (&["push", "origin", "main"], true),
+            (&["ls-remote", "origin"], true),
+            (&["clone", "--no-checkout", "--", "u", "d"], true),
+            (&["config", "--get", "user.name"], true),
+            (&["switch", "--no-guess", "--end-of-options", "main"], false),
+            (&["checkout", "main"], false),
+            (&["restore", "--worktree"], false),
+            (&["reset", "--hard"], false),
+            (&["merge", "--abort"], false),
+            (&["rebase", "--continue"], false),
+            (&["cherry-pick", "--abort"], false),
+            (&["revert", "x"], false),
+            (&["stash", "pop", "stash@{0}"], false),
+            (&["worktree", "add", "--", "p", "b"], false),
+            (&["--literal-pathspecs", "rm", "--", "p"], false),
+            (&["checkout-index", "--force"], false),
+            (&["read-tree", "-u", "-m", "x"], false),
+            (&["pull"], false),
+            (&["submodule", "update"], false),
+            (&["status"], false),
+            (&["--no-pager", "--git-dir=/r", "-C", "/w", "push"], true),
+            // Behind an option whose value is the next argument, the subcommand cannot be
+            // told: not kept, even when the value looks like one on the list.
+            (&["--git-dir", "fetch", "switch", "x"], false),
+            (&["--unknown", "fetch"], false),
+            (&[], false),
+        ] {
+            assert_eq!(keeps_submodule_recurse(&strings(args)), keeps, "{args:?}");
+            let config = command_config(&strings(args), Vec::new());
+            let off = vec![("submodule.recurse".to_string(), "false".to_string())];
+            assert_eq!(config.is_empty(), keeps, "{args:?}");
+            assert!(keeps || config == off, "{args:?}");
+        }
+    }
+
+    /// `submodule.recurse=false` comes after every other setting and holds over the
+    /// command's own: the source's settings, held gc's and the command's all arrive,
+    /// numbered after one another.
+    #[test]
+    fn submodule_recurse_off_is_numbered_after_every_other_setting() {
+        let base: HashMap<String, String> = [
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "safe.directory"),
+            ("GIT_CONFIG_VALUE_0", "/r"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let own = vec![
+            ("protocol.allow".to_string(), "never".to_string()),
+            ("submodule.recurse".to_string(), "true".to_string()),
+        ];
+        let config = command_config(&strings(&["switch", "main"]), own);
+        let env: HashMap<_, _> =
+            child_env(&base, &[], Path::new("/ask"), vec![], vec![], true, config)
+                .into_iter()
+                .collect();
+        let settings: Vec<(&str, &str)> = (0..6)
+            .map(|i| {
+                (
+                    env[&format!("GIT_CONFIG_KEY_{i}")].as_str(),
+                    env[&format!("GIT_CONFIG_VALUE_{i}")].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            settings,
+            [
+                ("safe.directory", "/r"),
+                ("gc.auto", "0"),
+                ("maintenance.auto", "false"),
+                ("protocol.allow", "never"),
+                ("submodule.recurse", "true"),
+                ("submodule.recurse", "false"),
+            ]
+        );
+        assert_eq!(env["GIT_CONFIG_COUNT"], "6");
     }
 
     #[test]

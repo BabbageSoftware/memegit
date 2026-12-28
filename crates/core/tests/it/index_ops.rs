@@ -5,6 +5,7 @@ use crate::common::{TestRepo, write_executable};
 use memegit_core::ErrorKind;
 use memegit_core::read::commits::ChangeKind;
 use memegit_core::read::diff::{self, DiffBody, FileDiff, LineKind, WorktreeSide};
+use memegit_core::write::SUBMODULE_NOT_DISCARDED;
 use memegit_core::write::patch::LineSelection;
 
 fn paths(list: &[&str]) -> Vec<String> {
@@ -1076,10 +1077,11 @@ async fn discard_refuses_a_tracked_file_whose_folder_is_now_a_file_or_a_link() {
     );
 }
 
-/// A tracked submodule is a real folder on disk; it is not refused as a file that became
-/// a folder, and Git's restore leaves everything inside it alone.
+/// A tracked submodule is a real folder on disk: discarding it would change the files
+/// inside it, which memegit never does, so the discard is refused with the app's sentence,
+/// no Git command runs and nothing is discarded, the other file named with it neither.
 #[tokio::test]
-async fn discard_with_a_submodule_restores_the_file_and_leaves_the_submodule_alone() {
+async fn discard_with_a_submodule_is_refused_and_leaves_everything_alone() {
     let repo = TestRepo::new();
     repo.write("f.txt", b"head\n");
     repo.write("sub/inside.txt", b"committed in the submodule\n");
@@ -1104,11 +1106,13 @@ async fn discard_with_a_submodule_restores_the_file_and_leaves_the_submodule_alo
     repo.write("f.txt", b"changed\n");
     repo.write("sub/inside.txt", b"changed in the submodule\n");
     repo.write("sub/untracked.txt", b"untracked in the submodule\n");
-    let (writer, _) = repo.writer();
+    let (writer, oplog) = repo.writer();
 
-    writer.discard(&paths(&["sub", "f.txt"])).await.unwrap();
+    let err = writer.discard(&paths(&["sub", "f.txt"])).await.unwrap_err();
 
-    assert_eq!(repo.read("f.txt"), b"head\n");
+    assert_eq!(err.message, SUBMODULE_NOT_DISCARDED);
+    assert!(oplog.list().is_empty(), "no Git command may run");
+    assert_eq!(repo.read("f.txt"), b"changed\n");
     assert_eq!(repo.read("sub/inside.txt"), b"changed in the submodule\n");
     assert_eq!(
         repo.read("sub/untracked.txt"),
