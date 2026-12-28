@@ -731,6 +731,9 @@ pub(crate) struct Steps {
     /// Called with the paths of the submodules a step left behind (see [`submodules`]).
     /// Set once (`RepoWriter::on_submodules_left_behind`); with none set nothing is looked at.
     pub(crate) behind_listener: OnceLock<Box<dyn Fn(Vec<String>) + Send + Sync>>,
+    /// HEAD moves the steps of the write holding the turn made, before and after each,
+    /// looked at once the turn is freed (`RepoWriter::tell_left_behind`).
+    pub(crate) behind_pending: Mutex<Vec<(record::HeadRecord, record::HeadRecord)>>,
     /// The time the newest step's before and after records took.
     last_cost: Mutex<Option<Duration>>,
     /// How many times a timeline read ran the target's planner: see
@@ -754,6 +757,7 @@ impl Steps {
             store: Arc::new(UndoStore::new(git_dir)),
             listener: OnceLock::new(),
             behind_listener: OnceLock::new(),
+            behind_pending: Mutex::new(Vec::new()),
             last_cost: Mutex::new(None),
             #[cfg(any(test, feature = "test-support"))]
             planner_runs: std::sync::atomic::AtomicU32::new(0),

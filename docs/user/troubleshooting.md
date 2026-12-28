@@ -165,9 +165,11 @@ After you switch branches, check out a commit, pull, merge, rebase, cherry-pick 
 them, a submodule keeps the commit and the files it had, and the changes panel may list it as
 changed.
 When the action left a submodule at another commit than the branch now records, memegit says
-so once: "Submodule <path> is not at the commit this branch records. memegit does not update
+so once (a rebase that stops for a conflict and that you then finish may say it twice): "Submodule <path> is not at the commit this branch records. memegit does not update
 submodules: run "git submodule update" in the terminal." (for several: "<N> submodules are not
 at the commits this branch records. …").
+A submodule that was never set up in this folder (`git submodule update --init` never ran)
+has nothing to be behind and gets no notice.
 Do not stage and commit that row unless you mean to: the commit would record the submodule's
 old commit on the branch.
 To check out the commit the branch records, run `git submodule update` in the

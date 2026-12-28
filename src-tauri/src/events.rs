@@ -91,8 +91,8 @@ pub struct StepsChanged {
 
 /// A step in repository `id` moved HEAD and left the submodules at `paths` checked out at
 /// another commit than the one HEAD now records, where HEAD's old commit recorded another
-/// one too: memegit never updates a submodule. Sent from `lib.rs`, once per step, never
-/// with an empty list. The paths are the repository's own text. The interface says, as
+/// one too: memegit never updates a submodule. Sent from `lib.rs`, at most once per write
+/// (a rebase that stops and is then finished is two), never with an empty list. The paths are the repository's own text. The interface says, as
 /// information: `Submodule PATH is not at the commit this branch records. memegit does not
 /// update submodules: run "git submodule update" in the terminal.`, or for several `N
 /// submodules are not at the commits this branch records. …`.

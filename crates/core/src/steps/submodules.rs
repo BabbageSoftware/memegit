@@ -7,12 +7,17 @@
 //! changes panel's row for it is not taken for their own change.
 //!
 //! A submodule counts only when the step left it behind: HEAD's new commit records
-//! another commit for its path than HEAD's old commit did, and the submodule is checked
-//! out at another commit than the new one. A submodule the person moved themselves, whose
-//! commit the branch records the same on both sides, does not.
+//! another commit for its path than HEAD's old commit did, the index stages that same new
+//! commit, and the submodule is checked out at another commit than the new one. A
+//! submodule the person moved themselves does not count: one whose commit the branch
+//! records the same on both sides, or whose own move is staged (after an undo or a soft
+//! reset of the commit that recorded it). Nor does a conflicted one. A submodule that was
+//! never initialised here (no `.git` in its folder) is not looked at; a `.git` file that
+//! points elsewhere is followed, read only.
 //!
-//! Cost: in a repository with no `.gitmodules` file in the working tree one file-system
-//! look and nothing else (`may_have_submodules`). A submodule `git submodule update`
+//! The look runs after the write has freed the repository's turn, so it never delays the
+//! next write. Cost: in a repository with no `.gitmodules` file in the working tree one
+//! file-system look and nothing else (`worth_a_look`). A submodule `git submodule update`
 //! cannot update has an entry there, so none is missed that the notice could help with.
 //! Otherwise the index is read once, and for each submodule entry two tree lookups and
 //! a read of the submodule's HEAD. Everything is read in-process (gix): no Git program,
@@ -36,6 +41,12 @@ fn commit_of(head: &HeadRecord) -> Option<ObjectId> {
         HeadRecord::Branch { id, .. } | HeadRecord::Detached(id) => Some(*id),
         HeadRecord::Unborn(_) => None,
     }
+}
+
+/// Whether HEAD moved to another commit (from none, too).
+pub(crate) fn moved(before: &HeadRecord, after: &HeadRecord) -> bool {
+    let after = commit_of(after);
+    after.is_some() && commit_of(before) != after
 }
 
 /// Whether there is anything to look at: HEAD moved to a commit, and the working tree
@@ -77,20 +88,22 @@ pub(crate) fn left_behind(repo: &Repo, before: &HeadRecord, after: &HeadRecord) 
             .map(|e| e.object_id())
     };
     let mut paths: Vec<String> = Vec::new();
-    let mut seen: Option<String> = None;
     for entry in index.entries() {
-        if entry.mode != gix::index::entry::Mode::COMMIT {
+        // A conflicted submodule is the person's to resolve: not told.
+        if entry.mode != gix::index::entry::Mode::COMMIT
+            || entry.stage() != gix::index::entry::Stage::Unconflicted
+        {
             continue;
         }
         let path = entry.path(&index).to_string();
-        // A conflicted submodule has several entries, one after another: looked at once.
-        if seen.as_ref() == Some(&path) {
-            continue;
-        }
-        seen = Some(path.clone());
         let Some(new) = recorded(&new_tree, &path) else {
             continue;
         };
+        // Staged at another commit than HEAD records: the person's own move (an undone or
+        // soft-reset commit of it), which `git submodule update` would undo, not finish.
+        if entry.id != new {
+            continue;
+        }
         if old_tree.as_ref().and_then(|t| recorded(t, &path)) == Some(new) {
             continue;
         }

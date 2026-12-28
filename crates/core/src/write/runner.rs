@@ -119,10 +119,55 @@ fn keeps_submodule_recurse(args: &[String]) -> bool {
     false
 }
 
-/// Whether `git args` sets `submodule.recurse` itself, before its subcommand: `-c
-/// submodule.recurse[=…]` or `--config-env=submodule.recurse=…`, the key in any case. Git
-/// reads such a setting after the environment's, so it would win over the runner's
-/// `false`; [`GitRunner::run`] refuses such a command.
+/// Git's options before the subcommand that take their value as the next argument (Git
+/// 2.54 `git.c`, `handle_options`); each also has a `--name=value` form but `-C` and `-c`.
+const GLOBAL_OPTIONS_WITH_VALUE: [&str; 8] = [
+    "-C",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--super-prefix",
+    "--shallow-file",
+    "--attr-source",
+    "--config-env",
+];
+
+/// Git's options before the subcommand that take no value: [`VALUELESS_GLOBAL_OPTIONS`],
+/// and those no memegit command uses but that may still lead one.
+const OTHER_VALUELESS_GLOBAL_OPTIONS: [&str; 11] = [
+    "-p",
+    "--paginate",
+    "-P",
+    "--bare",
+    "--no-literal-pathspecs",
+    "--exec-path",
+    "--html-path",
+    "--man-path",
+    "--info-path",
+    "--version",
+    "--help",
+];
+
+/// Git's options before the subcommand whose value only follows an `=`.
+const GLOBAL_OPTIONS_WITH_EQUALS: [&str; 9] = [
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--super-prefix",
+    "--shallow-file",
+    "--attr-source",
+    "--exec-path",
+    "--list-cmds",
+    "--config-env",
+];
+
+/// Whether `git args` may set `submodule.recurse` itself, before its subcommand: `-c
+/// submodule.recurse[=…]` or `--config-env[=| ]submodule.recurse=…`, the key in any case,
+/// wherever it comes among Git's options before the subcommand (after `--git-dir <dir>`,
+/// say). An option there that Git's own list does not hold cannot be told apart, so it
+/// counts as setting it: refused, not guessed. Git reads such a setting after the
+/// environment's, so it would win over the runner's `false`; [`GitRunner::run`] refuses
+/// such a command. Arguments after the subcommand are the subcommand's, never looked at.
 fn sets_submodule_recurse(args: &[String]) -> bool {
     let is_key = |setting: &str| {
         let key = setting.split_once('=').map_or(setting, |(key, _)| key);
@@ -130,22 +175,27 @@ fn sets_submodule_recurse(args: &[String]) -> bool {
     };
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "-c" => {
-                if iter.next().is_some_and(|setting| is_key(setting)) {
-                    return true;
-                }
+        let a = arg.as_str();
+        if !a.starts_with('-') {
+            return false;
+        }
+        if a == "-c" || a == "--config-env" {
+            if iter.next().is_none_or(|setting| is_key(setting)) {
+                return true;
             }
-            "-C" => {
-                iter.next();
+        } else if GLOBAL_OPTIONS_WITH_VALUE.contains(&a) {
+            iter.next();
+        } else if let Some(value) = a.strip_prefix("--config-env=") {
+            if is_key(value) {
+                return true;
             }
-            a if a.starts_with("--config-env=") => {
-                if is_key(&a["--config-env=".len()..]) {
-                    return true;
-                }
-            }
-            a if a.starts_with('-') => {}
-            _ => return false,
+        } else if VALUELESS_GLOBAL_OPTIONS.contains(&a)
+            || OTHER_VALUELESS_GLOBAL_OPTIONS.contains(&a)
+            || a.split_once('=')
+                .is_some_and(|(name, _)| GLOBAL_OPTIONS_WITH_EQUALS.contains(&name))
+        {
+        } else {
+            return true;
         }
     }
     false
@@ -2372,6 +2422,69 @@ mod tests {
                 true,
             ),
             (&["--config-env=submodule.recurse=V", "switch"], true),
+            (&["--config-env", "submodule.recurse=V", "switch"], true),
+            (&["--config-env", "SubModule.Recurse=V", "switch"], true),
+            (
+                &["--git-dir", "/r", "-c", "submodule.recurse=1", "switch"],
+                true,
+            ),
+            (
+                &["--git-dir=/r", "-c", "submodule.recurse=1", "switch"],
+                true,
+            ),
+            (
+                &["--work-tree", "/w", "-c", "submodule.recurse=1", "switch"],
+                true,
+            ),
+            (
+                &["--namespace", "n", "-c", "submodule.recurse=1", "switch"],
+                true,
+            ),
+            (
+                &[
+                    "--super-prefix",
+                    "p/",
+                    "-c",
+                    "submodule.recurse=1",
+                    "switch",
+                ],
+                true,
+            ),
+            (
+                &["--shallow-file", "f", "-c", "submodule.recurse=1", "switch"],
+                true,
+            ),
+            (
+                &[
+                    "--attr-source",
+                    "HEAD",
+                    "-c",
+                    "submodule.recurse=1",
+                    "switch",
+                ],
+                true,
+            ),
+            (&["-C", "/w", "-c", "submodule.recurse=1", "switch"], true),
+            (
+                &["--bare", "-p", "-P", "-c", "submodule.recurse", "log"],
+                true,
+            ),
+            (
+                &["--exec-path=/x", "-c", "submodule.recurse=1", "switch"],
+                true,
+            ),
+            // A `-c` or `--config-env` with nothing after it: refused, not guessed.
+            (&["-c"], true),
+            (&["--config-env"], true),
+            // An option Git's list does not hold cannot be told apart: refused.
+            (
+                &["--unknown", "x", "-c", "submodule.recurse=1", "switch"],
+                true,
+            ),
+            (&["--list", "switch"], true),
+            // Other keys, values that only look like the key, and the subcommand's own words.
+            (&["-c", "submodule.fetchJobs=4", "fetch"], false),
+            (&["-c", "submodule.sm.update=none", "switch"], false),
             (&["-c", "submodule.recurseX=1", "switch"], false),
             (
                 &["-c", "a=b", "switch", "-c", "submodule.recurse=true"],
@@ -2379,6 +2492,20 @@ mod tests {
             ),
             (&["switch", "--create", "submodule.recurse"], false),
             (&["-C", "submodule.recurse=true", "status"], false),
+            (&["--git-dir", "-c", "status"], false),
+            (&["--list-cmds=main", "help"], false),
+            (
+                &[
+                    "--literal-pathspecs",
+                    "--no-optional-locks",
+                    "rm",
+                    "--",
+                    "p",
+                ],
+                false,
+            ),
+            (&["--exec-path"], false),
+            (&["--config-env", "user.name=V", "commit"], false),
             (&[], false),
         ] {
             assert_eq!(sets_submodule_recurse(&strings(args)), sets, "{args:?}");

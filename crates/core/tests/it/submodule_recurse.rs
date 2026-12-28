@@ -691,6 +691,43 @@ async fn nothing_is_said_when_the_step_did_not_leave_a_submodule_behind() {
     assert_eq!(heard(&notices), Vec::<Vec<String>>::new());
 }
 
+/// The person's own move of a submodule, committed, then taken back off the branch with
+/// its move still staged (an undo of the commit, a soft reset over it): HEAD now records
+/// the old commit, but the index stages the person's, so `git submodule update` would undo
+/// their move rather than finish anything. Nothing is said.
+#[tokio::test]
+async fn a_staged_move_of_the_persons_own_is_not_told() {
+    let fx = behind();
+    let base = fx.repo.git(&["rev-parse", "HEAD"]);
+    in_sm(&fx.repo, &["checkout", "-q", &fx.s2]);
+    fx.repo.git(&["add", "sm"]);
+    let (writer, notices) = listening(&fx.repo);
+    writer.commit("move sm", false).await.expect("commit");
+    crate::common::undo_newest(&writer).await.expect("undo");
+    assert_eq!(fx.repo.git(&["rev-parse", "HEAD"]), base);
+    assert!(
+        fx.repo
+            .git(&["diff", "--cached", "--name-only"])
+            .contains("sm")
+    );
+    assert_eq!(heard(&notices), Vec::<Vec<String>>::new());
+
+    fx.repo.git(&["commit", "-q", "-m", "move sm"]);
+    writer
+        .reset(&base, memegit_core::write::ResetMode::Soft)
+        .await
+        .expect("soft reset");
+    assert_eq!(fx.repo.git(&["rev-parse", "HEAD"]), base);
+    assert_eq!(heard(&notices), Vec::<Vec<String>>::new());
+
+    // The ordinary switch still says so.
+    fx.repo
+        .git(&["reset", "-q", "--no-recurse-submodules", "--", "sm"]);
+    in_sm(&fx.repo, &["checkout", "-q", &fx.s1]);
+    writer.branch_switch("other").await.expect("switch");
+    assert_eq!(heard(&notices), [vec!["sm".to_string()]]);
+}
+
 /// Several submodules left behind are told in one notice.
 #[tokio::test]
 async fn several_submodules_left_behind_are_told_together() {
@@ -763,5 +800,109 @@ async fn switch_timing_without_submodules() {
     println!(
         "TIMING | switch, no submodule | mean {mean:.2} ms | median {:.2} ms",
         times[times.len() / 2]
+    );
+}
+
+/// Copies the folder `from` to `to`, files and folders only.
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// Timing, run by hand (`--ignored --nocapture`): a switch that leaves 500 submodules
+/// behind (`main` records S1 for each, `other` S2; each is checked out at S1). Prints how
+/// long the write turn was held, how long the look for submodules left behind took after
+/// it was freed, and the whole switch; medians of 5.
+#[tokio::test]
+#[ignore = "timing, run by hand"]
+async fn turn_held_by_a_switch_leaving_500_submodules_behind() {
+    const N: usize = 500;
+    let (sub, s1, s2) = source();
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("first");
+    // One clone with its own `.git` folder, copied N times: no Git process per submodule.
+    let seed = repo.path().parent().unwrap().join("seed");
+    let out = crate::common::git_output(
+        repo.path().parent().unwrap(),
+        &["clone", "-q", sub.path().to_str().unwrap(), "seed"],
+    );
+    assert!(out.status.success());
+    assert!(
+        crate::common::git_output(&seed, &["checkout", "-q", &s1])
+            .status
+            .success()
+    );
+    let mut modules = String::new();
+    let (mut at_s1, mut at_s2) = (
+        vec!["update-index".to_string(), "--add".to_string()],
+        Vec::new(),
+    );
+    at_s2.extend(at_s1.clone());
+    for i in 0..N {
+        let path = format!("m/sm{i}");
+        copy_tree(&seed, &repo.path().join(&path));
+        modules.push_str(&format!(
+            "[submodule \"{path}\"]\n\tpath = {path}\n\turl = {}\n",
+            sub.path().display()
+        ));
+        at_s1.extend(["--cacheinfo".to_string(), format!("160000,{s1},{path}")]);
+        at_s2.extend(["--cacheinfo".to_string(), format!("160000,{s2},{path}")]);
+    }
+    repo.write(".gitmodules", modules.as_bytes());
+    repo.git(&["add", ".gitmodules"]);
+    repo.git(&at_s1.iter().map(String::as_str).collect::<Vec<_>>());
+    repo.git(&["commit", "-q", "-m", "at S1"]);
+    repo.git(&["branch", "other"]);
+    repo.git(&["switch", "-q", "other"]);
+    repo.git(&at_s2.iter().map(String::as_str).collect::<Vec<_>>());
+    repo.git(&["commit", "-q", "-m", "at S2"]);
+    repo.git(&["switch", "-q", "--no-recurse-submodules", "main"]);
+
+    let (writer, notices) = listening(&repo);
+    let writer = std::sync::Arc::new(writer);
+    let (mut held, mut after, mut whole) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        let watcher = {
+            let writer = writer.clone();
+            tokio::spawn(async move {
+                while !writer.turn_held() {
+                    tokio::task::yield_now().await;
+                }
+                while writer.turn_held() {
+                    tokio::time::sleep(std::time::Duration::from_micros(200)).await;
+                }
+                std::time::Instant::now()
+            })
+        };
+        let before = heard(&notices).len();
+        writer.branch_switch("other").await.expect("switch");
+        let end = std::time::Instant::now();
+        let freed = watcher.await.unwrap();
+        assert_eq!(heard(&notices).len(), before + 1);
+        assert_eq!(heard(&notices).last().unwrap().len(), N);
+        held.push((freed - start).as_secs_f64() * 1000.0);
+        after.push((end - freed).as_secs_f64() * 1000.0);
+        whole.push((end - start).as_secs_f64() * 1000.0);
+        repo.git(&["switch", "-q", "--no-recurse-submodules", "main"]);
+    }
+    let median = |v: &mut Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    println!(
+        "TIMING | switch leaving {N} submodules behind | turn held {:.1} ms | look after the turn {:.1} ms | whole switch {:.1} ms",
+        median(&mut held),
+        median(&mut after),
+        median(&mut whole)
     );
 }

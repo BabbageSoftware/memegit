@@ -500,6 +500,7 @@ impl RepoWriter {
         if tell || self.steps.take_pending() {
             self.steps.notify();
         }
+        self.tell_left_behind().await;
         result
     }
 }

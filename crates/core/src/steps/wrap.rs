@@ -79,7 +79,8 @@ impl RepoWriter {
     /// Calls `listener` with the paths of the submodules a step left behind: after a step
     /// that moved HEAD, the submodules checked out at another commit than the one HEAD now
     /// records, where HEAD's old commit recorded another one too ([`submodules`]). Called
-    /// at most once per step, never with an empty list. Set once; later calls are ignored.
+    /// after the write frees the turn, at most once per write (a rebase that stops and is
+    /// then finished is two), never with an empty list. Set once; later calls are ignored.
     /// With no listener nothing is looked at.
     ///
     /// [`submodules`]: crate::steps::submodules
@@ -90,19 +91,49 @@ impl RepoWriter {
         let _ = self.steps.behind_listener.set(Box::new(listener));
     }
 
-    /// Tells the listener of [`RepoWriter::on_submodules_left_behind`] which submodules
-    /// the move of HEAD from `before` to `after` by a step of `kind` left behind, if any.
-    /// In a repository with no `.gitmodules` this is one look at the file system.
-    async fn tell_left_behind(&self, kind: StepKind, before: HeadRecord, after: HeadRecord) {
-        let Some(listener) = self.steps.behind_listener.get() else {
-            return;
-        };
-        if !submodules::may_leave_behind(kind)
-            || !submodules::worth_a_look(self.repo(), &before, &after)
+    /// Notes, inside the write turn, that a step of `kind` moved HEAD from `before` to
+    /// `after`, for [`RepoWriter::tell_left_behind`] to look at once the turn is freed. Only
+    /// compares the two records: nothing is read here.
+    fn note_head_move(&self, kind: StepKind, before: &HeadRecord, after: &HeadRecord) {
+        if self.steps.behind_listener.get().is_none()
+            || !submodules::may_leave_behind(kind)
+            || !submodules::moved(before, after)
         {
             return;
         }
-        let repo = self.repo().clone();
+        let mut pending = self
+            .steps
+            .behind_pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        pending.push((before.clone(), after.clone()));
+    }
+
+    /// Tells the listener of [`RepoWriter::on_submodules_left_behind`] which submodules
+    /// the HEAD moves noted since the last call ([`RepoWriter::note_head_move`]) left
+    /// behind, taken together (from the first move's start to the last one's end): one
+    /// notice per write. Called with the write turn freed, so the reads never delay the
+    /// next write; a write that slips in between can at worst make the notice stale. In a
+    /// repository with no `.gitmodules` this is one look at the file system.
+    pub(crate) async fn tell_left_behind(&self) {
+        let pending = std::mem::take(
+            &mut *self
+                .steps
+                .behind_pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        let (Some(listener), Some((before, _)), Some((_, after))) = (
+            self.steps.behind_listener.get(),
+            pending.first(),
+            pending.last(),
+        ) else {
+            return;
+        };
+        if !submodules::worth_a_look(self.repo(), before, after) {
+            return;
+        }
+        let (repo, before, after) = (self.repo().clone(), before.clone(), after.clone());
         let paths = blocking(move || submodules::left_behind(&repo, &before, &after))
             .await
             .unwrap_or_default();
@@ -207,6 +238,7 @@ impl RepoWriter {
             if tell {
                 self.steps.notify();
             }
+            self.tell_left_behind().await;
             result
         })
         .await
@@ -454,7 +486,7 @@ impl RepoWriter {
             scope::with(scope, turn.log_line(GC_HELD, Some(0), "", false)).await;
         }
         let (kind, head_before, head_after) = heads;
-        self.tell_left_behind(kind, head_before, head_after).await;
+        self.note_head_move(kind, &head_before, &head_after);
         (result, true)
     }
 
@@ -519,7 +551,7 @@ impl RepoWriter {
         if logs_gc {
             scope::with(scope, turn.log_line(GC_HELD, Some(0), "", false)).await;
         }
-        self.tell_left_behind(kind, heads.0, heads.1).await;
+        self.note_head_move(kind, &heads.0, &heads.1);
         result
     }
 }
