@@ -224,7 +224,12 @@ See [Git flow](git-flow.md).
 - Choose `Make NAME a priority branch` on a local branch's menu.
   It is added at the end of the list.
   When the list is full, the entry is disabled with `The priority list is full (16 branches).`
+  When the list already stands for 16 branches (its patterns took every place), the entry is
+  disabled with `16 branches are priority branches already. Remove one under Priority branches…`:
+  the branch would get no place.
 - Choose `Remove NAME from the priority branches` to take it off.
+  When a pattern on the list also matches it, it stays a priority branch, now through the
+  pattern, and its menu then says so.
 - A branch on the list only through a pattern says `NAME is a priority branch by the pattern
   PATTERN` instead, disabled: it cannot be taken off alone.
   Change or remove the pattern in the dialog.
@@ -236,17 +241,24 @@ See [Git flow](git-flow.md).
    leftmost in the graph.`
 3. Each row shows an entry of the list, and three buttons: `Move NAME up`, `Move NAME down` and
    `Remove NAME from the priority branches`.
-   A name shows its branch's number; a name with no branch says `no such branch`.
-   A pattern shows how many branches it stands for (`2 branches`; point at it to see their names),
-   or `no branch matches`.
+   A name shows its branch's number; a name with no branch says `no such branch`, and a name
+   whose branch exists but gets no place (the entries above it already stand for 16 branches)
+   says `past the 16th place`.
+   A pattern shows how many branches it stands for (`2 branches`; point at it, or move to its
+   buttons, to hear or see their names).
+   When some of the branches it could take get no place, it says `2 of 5 branches`.
+   It says `0 branches` when every branch it matches is named on the list or taken by an entry
+   above it, and `no branch matches` when it matches none.
 4. To add a branch, choose it under **Add a branch:** (`choose a local branch`).
    It goes at the end.
+   The picker offers the local branches that are not on the list and not placed by a pattern.
 5. To add a pattern, type it under **Add a pattern:** (`* matches any characters, ? matches one.
    Example: release/*`) and press **Add** or Return.
    It goes at the end.
    A pattern the app refuses, or one already on the list, stays in the field with the reason below
    it.
-   The picker and the field are disabled when the list is full.
+   The picker and the field are disabled when the list is full, and when it already stands for
+   16 branches (what they add would get no place).
 6. Press **Done** or Escape.
 
 Each press is saved at once, and the left panel and the graph follow.
@@ -333,7 +345,7 @@ See [Merging](merging.md) and [Pull, push and fetch](sync.md).
   Try the switch again.
 - `There is no remote named "NAME".`
   The remote was removed or renamed; choose another in **Set upstream…**.
-- `“NAME” is not a branch name.`
+- `That is not a branch name.`
   The priority list takes only branch names, and the list was not changed.
   Choose a branch from the menu or the dialog's picker.
 - `"NAME" only names the remote's default branch. Switch to that branch instead.`

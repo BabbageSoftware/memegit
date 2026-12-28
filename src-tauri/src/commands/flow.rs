@@ -391,7 +391,7 @@ mod tests {
             .set_priority_branches(id, names(&["develop"]))
             .unwrap();
         let e = add_to_priority(&state, id, &[], ["main", "a..b"]).unwrap_err();
-        assert_eq!(e.message, "“a..b” is not a branch name.");
+        assert_eq!(e.message, "That is not a branch name.");
         assert_eq!(state.priority_branches(id).unwrap(), ["develop"]);
     }
 

@@ -155,7 +155,10 @@ value. Nothing else is special, and a pattern is matched against the whole short
 branch, case and all. `priority_glob.rs` holds the matcher and the expansion. Its interface twin is
 `src/features/priority/priority.ts` (`matches`, `expand`), which orders the left panel; both are
 held to one table, `crates/core/tests/data/priority-glob.json`. The matcher is iterative and goes
-back only to the last `*`, so it stays linear in practice; no regular expression is built.
+back only to the last `*`; no regular expression is built. Its worst case is about the pattern's
+length times the name's: a pattern of a long literal after `*`, against many long names that
+nearly match it. Only the person can make both, and patterns are held to 255 bytes and 8
+wildcards.
 
 `expand` goes through the entries in order. A name stands for its branch when it exists. A pattern
 stands for every local branch it matches that no name on the list names and no earlier pattern

@@ -229,15 +229,51 @@ export function expand(priority: readonly string[], locals: readonly { name: str
 }
 
 /**
+ * The refusal of a branch added to a list that already stands for 16 branches: it would get
+ * no place. The core refuses such an addition with the same sentence.
+ */
+export const NO_PLACE = "16 branches are priority branches already. Remove one under Priority branches…";
+
+/** The last expansion: the list and the branches it was made from, and what it gave. */
+let last: { list: readonly string[]; locals: readonly { name: string }[]; placed: readonly Placed[]; names: readonly string[] } | null = null;
+/** Expansions made, for the tests that prove the memo holds. */
+let made = 0;
+
+/**
+ * `expand(priority, locals)`, made once per pair: the menus, the palette's rows and the
+ * dialog's renders ask again and again with the same two arrays. Identity is enough: the
+ * store's lists are frozen and replaced on every change, and `locals` is the array of one
+ * references read, replaced by the next read and never changed in place.
+ */
+export function placedOf(priority: readonly string[], locals: readonly { name: string }[]): readonly Placed[] {
+  return remembered(priority, locals).placed;
+}
+
+/** The memo behind `placedOf` and `ranked`. */
+function remembered(priority: readonly string[], locals: readonly { name: string }[]) {
+  if (last === null || last.list !== priority || last.locals !== locals) {
+    made++;
+    const placed = Object.freeze(expand(priority, locals));
+    last = { list: priority, locals, placed, names: Object.freeze(placed.map((p) => p.name)) };
+  }
+  return last;
+}
+
+/** How many expansions `placedOf` and `ranked` have made: for tests. */
+export function expansionsMade(): number {
+  return made;
+}
+
+/**
  * The branches `priority` stands for, in order: a branch's place is its number. A list of
  * names only is filtered as it always was, with no pattern work.
  */
-export function ranked(priority: readonly string[], locals: readonly { name: string }[]): string[] {
+export function ranked(priority: readonly string[], locals: readonly { name: string }[]): readonly string[] {
   if (!priority.some(isPattern)) {
     const names = new Set(locals.map((b) => b.name));
     return priority.filter((n) => names.has(n));
   }
-  return expand(priority, locals).map((p) => p.name);
+  return remembered(priority, locals).names;
 }
 
 /** `locals` with the branches `priority` stands for first, in its order, then the rest in the order given. */

@@ -48,7 +48,7 @@ import { currentGhost } from "../ghost/ghostStore";
 import { CommitMenu } from "../graph/CommitMenu";
 import { writeInFlight } from "../layout/writeGate";
 import { clearNotices, Notices } from "../oplog/Notice";
-import { forgetPriority, loadPriority } from "../priority/priority";
+import { NO_PLACE, expansionsMade, forgetPriority, loadPriority } from "../priority/priority";
 import { write, type Workbench } from "./actions";
 import { RefMenu, type RefTarget } from "./RefMenu";
 
@@ -582,6 +582,28 @@ describe("priority branches", () => {
     expect(tail(FEAT)[1]).toMatchObject({ label: "feat is a priority branch by the pattern *a*" });
     await hold(["f*", "feat"]);
     expect(tail(FEAT)[1]).toEqual({ id: "branch.priority.remove", label: "Remove feat from the priority branches", disabled: null, preview: null });
+  });
+
+  test("with 16 branches placed, Make NAME is disabled: it would get no place", async () => {
+    const r16 = Array.from({ length: 16 }, (_, i) => ({ ...refs.locals[0], name: `a/${String(i).padStart(2, "0")}` }));
+    // a/00 … a/15 fill the places; a/16 matches but is cut; feat and main match nothing.
+    current = { ...refs, locals: [...r16, { ...refs.locals[0], name: "a/16" }, ...refs.locals] };
+    await hold(["a/*"]);
+    const make = (name: string) => ({ id: "branch.priority.add", label: `Make ${name} a priority branch`, disabled: NO_PLACE, preview: null });
+    expect(tail(FEAT)[1]).toEqual(make("feat"));
+    expect(tail({ kind: "Local", name: "a/16", oid: oid("b"), isHead: false })[1]).toEqual(make("a/16"));
+    expect(tail({ kind: "Local", name: "a/03", oid: oid("b"), isHead: false })[1]).toMatchObject({ label: "a/03 is a priority branch by the pattern a/*" });
+    // A name on the list past the cut can still be removed.
+    await hold(["a/*", "main"]);
+    expect(tail(MAIN)[1]).toEqual({ id: "branch.priority.remove", label: "Remove main from the priority branches", disabled: null, preview: null });
+    current = refs;
+  });
+
+  test("many menus over one references read expand the list once", async () => {
+    await hold(["f*", "nothing/*"]);
+    const before = expansionsMade();
+    for (let i = 0; i < 50; i++) for (const target of [FEAT, MAIN]) refMenuEntries(bench, target, null);
+    expect(expansionsMade()).toBe(before + 1);
   });
 
   test("the priority entries are not disabled while a write runs", async () => {

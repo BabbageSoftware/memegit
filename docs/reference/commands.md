@@ -1,10 +1,10 @@
 # Commands
 
-The interface can call 162 commands. This page lists each of them, grouped by what it is for. The
+The interface can call 163 commands. This page lists each of them, grouped by what it is for. The
 count is the length of the `collect_commands!` list in `specta_builder` (`src-tauri/src/lib.rs`).
 It equals the number of functions under `src-tauri/src/` with the `#[tauri::command]` attribute
 and the number of entries in the `commands` object of the generated `src/ipc/bindings.ts`. The
-three lists name the same 162 commands.
+three lists name the same 163 commands.
 
 Events are listed on [events.md](events.md), the settings file on [settings.md](settings.md), the
 Git configuration keys on [git-config.md](git-config.md). The other reference pages are listed on
@@ -316,8 +316,11 @@ byte for byte, one of the names `git remote` lists in the same turn (`listed_rem
 a branch name. `unsetUpstream` refuses a branch with none: `NAME has no upstream to remove.`
 `tagCreate` checks the name with `is_tag_name` before any Git command sees it, and refuses `Tag NAME
 exists already.` and `A tag needs a message.` `priorityBranchesSet` refuses a name that is not a
-branch name (`“NAME” is not a branch name.`), a pattern `priorityPatternCheck` refuses, and more
-than 16 entries (`The priority list holds at most 16 branches.`), and then changes nothing.
+more than 16 entries (`The priority list holds at most 16 branches.`, checked first), a name that
+is not a branch name (`That is not a branch name.`), a pattern `priorityPatternCheck` refuses, and
+a name not on the list before whose branch exists but would get no place because the list's
+patterns already stand for 16 branches (`16 branches are priority branches already. Remove one
+under Priority branches…`), and then changes nothing.
 `priorityPatternCheck` refuses a pattern of more than 255 bytes (`A pattern is at most 255 bytes
 long.`), one with more than 8 wildcards (`A pattern takes at most 8 wildcards (* or ?).`), and one
 with no wildcard or that is not a branch name once every `*` and `?` is replaced by `x` (`A pattern

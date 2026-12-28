@@ -46,7 +46,7 @@ import { fullName, type RefTarget } from "../refs/target";
 import { checkedOutAt, goneText, HERE, lockedText, mainBranchText, openWorktree, SHOWN_HERE, worktreeAt, type WorktreeTarget } from "../worktrees/worktrees";
 import { oneLine } from "../oplog/text";
 import { isUnborn } from "../status/head";
-import { MAX_PRIORITY, expand, isPattern, priorityOf, setPriority } from "../priority/priority";
+import { MAX_PRIORITY, NO_PLACE, isPattern, placedOf, priorityOf, setPriority } from "../priority/priority";
 import { mergePreview } from "../settings/fastForward";
 import { finishAction } from "../flow/flowActions";
 import { flowOf, kindOf, ready } from "../flow/flow";
@@ -341,15 +341,19 @@ function deleteRemoteEntry(bench: Workbench, full: string, oid: string, busy: st
  * The end of a local branch's menu: `Make NAME a priority branch` (at the end of the list;
  * refused when the list is full) or `Remove NAME from the priority branches`, then
  * `Priority branches…`. A branch on the list only through a pattern says so instead, in a
- * disabled entry: it cannot be taken off alone, only with its pattern in the dialog. The
+ * disabled entry: it cannot be taken off alone, only with its pattern in the dialog. When
+ * the list already stands for 16 branches, `Make NAME…` is disabled: the name would get no
+ * place. The
  * list is the app's setting, not a write: no running write disables them. Each reads the
  * list as it is when chosen.
  */
 function priorityEntries(bench: Workbench, name: string): Entry[] {
   const { repoId } = bench;
   const list = priorityOf(repoId);
-  // Patterns are matched only when the list has one and the branch is not named on it.
-  const by = !list.includes(name) && list.some(isPattern) ? expand(list, bench.refs()?.locals ?? []).find((p) => p.name === name)?.pattern : undefined;
+  // Patterns are matched only when the list has one and the branch is not named on it;
+  // without a pattern every existing name has a place, so the list is never expanded.
+  const placed = !list.includes(name) && list.some(isPattern) ? placedOf(list, bench.refs()?.locals ?? NO_LOCALS) : null;
+  const by = placed?.find((p) => p.name === name)?.pattern;
   const toggle: Action = by
     ? {
         kind: "run",
@@ -372,12 +376,16 @@ function priorityEntries(bench: Workbench, name: string): Entry[] {
         kind: "run",
         id: "branch.priority.add",
         label: `Make ${name} a priority branch`,
-        disabled: list.length >= MAX_PRIORITY ? `The priority list is full (${MAX_PRIORITY} branches).` : null,
+        // An entry that could get no place is never added.
+        disabled: list.length >= MAX_PRIORITY ? `The priority list is full (${MAX_PRIORITY} branches).` : placed && placed.length >= MAX_PRIORITY ? NO_PLACE : null,
         preview: null,
         run: () => void setPriority(repoId, [...priorityOf(repoId).filter((n) => n !== name), name]),
       };
   return ["separator", toggle, priorityDialogAction(bench)];
 }
+
+/** No local branches read yet: one array, so the expansion memo is not missed for it. */
+const NO_LOCALS: readonly { name: string }[] = Object.freeze([]);
 
 /** Priority branches…: opens the dialog that chooses and orders them. Not a write: never disabled. */
 export function priorityDialogAction(bench: Workbench): Action {

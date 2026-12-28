@@ -30,7 +30,9 @@ pub fn is_pattern(entry: &str) -> bool {
 /// Whether `pattern` matches the whole of `name`.
 ///
 /// Iterative: on a mismatch it goes back only to the last `*`, which then takes one more
-/// character, so even `*a*a*a*a*a*a*a*b` against 200 `a`s takes a few thousand steps.
+/// character. The worst case is about the pattern's length times the name's (a long
+/// literal after a `*` against a long name of near misses); patterns are held to 255 bytes
+/// and 8 wildcards, and `*a*a*a*a*a*a*a*b` against 200 `a`s takes a few thousand steps.
 pub fn matches(pattern: &str, name: &str) -> bool {
     let (p, n) = (pattern.as_bytes(), name);
     let (mut pi, mut ni) = (0, 0);
@@ -121,16 +123,36 @@ pub fn is_entry(entry: &str) -> bool {
     }
 }
 
+/// The short names of `repo`'s local branches in the Local list's order (byte order of the
+/// name, as the reference store yields them), the same set `read::refs::list` shows: a
+/// reference that cannot be read, or that leads to no commit id at all, is left out.
+pub fn local_branches(repo: &crate::Repo) -> crate::Result<Vec<String>> {
+    let gix = repo.gix_for_read()?;
+    let failed =
+        |e: &dyn std::fmt::Display| crate::read::read_error("Could not read the branches.", e);
+    let platform = gix.references().map_err(|e| failed(&e))?;
+    let mut names = Vec::new();
+    for mut reference in platform.local_branches().map_err(|e| failed(&e))?.flatten() {
+        if reference.target().try_id().is_none() && reference.peel_to_id().is_err() {
+            continue;
+        }
+        names.push(reference.name().shorten().to_string());
+    }
+    Ok(names)
+}
+
 /// Why pattern `pattern` cannot go on a priority list, `None` when it can. The sentences
 /// are fixed: they never repeat the text given.
 ///
 /// A pattern holds 1 to [`MAX_PATTERN_BYTES`] bytes, at least one wildcard and at most
 /// [`MAX_WILDCARDS`], and with every wildcard replaced by `x` is a branch name.
 pub fn pattern_refusal(pattern: &str) -> Option<&'static str> {
-    let wildcards = pattern.bytes().filter(|&b| b == b'*' || b == b'?').count();
+    // The length first, so nothing below reads more than 255 bytes of what was sent.
     if pattern.len() > MAX_PATTERN_BYTES {
-        Some("A pattern is at most 255 bytes long.")
-    } else if wildcards > MAX_WILDCARDS {
+        return Some("A pattern is at most 255 bytes long.");
+    }
+    let wildcards = pattern.bytes().filter(|&b| b == b'*' || b == b'?').count();
+    if wildcards > MAX_WILDCARDS {
         Some("A pattern takes at most 8 wildcards (* or ?).")
     } else if wildcards == 0 || !is_branch_name(&pattern.replace(['*', '?'], "x")) {
         Some("A pattern has the form of a branch name with * or ? in it, like release/*.")

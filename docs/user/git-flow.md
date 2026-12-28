@@ -43,8 +43,8 @@ To change the settings later, choose **Git flow settings…**, or open [Settings
 section **Git flow**, and press **Save**.
 
 The production and development branches are added at the end of the priority branches, unless
-they are on that list already (by name, or matched by a pattern on it) or the earlier settings
-named them, and only while the list has
+they are on that list already (by name, or matched by a pattern on it, even a pattern whose
+matches are past the 16th place) or the earlier settings named them, and only while the list has
 room for them (it holds at most 16).
 See [Branches](branches.md#priority-branches).
 
